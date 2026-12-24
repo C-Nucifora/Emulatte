@@ -1,0 +1,37 @@
+# Avo engine
+
+Emulatte builds `avo-vmm` from [nizwar/avo at 8758854f168bcc1f13e9988e3177d2f03407994a](https://github.com/nizwar/avo/tree/8758854f168bcc1f13e9988e3177d2f03407994a).
+Copyright 2026 Avo contributors.
+
+The [LICENSE](LICENSE) and [NOTICE](NOTICE) are verbatim copies from that
+revision. The notice describes all of Avo, including components outside this
+engine.
+
+## Which licence applies
+
+- The engine uses the `avo-vmm`, `hvf` and `hvf-sys` crates under
+  `engine/hvf`. Avo's notice, both READMEs and the workspace `Cargo.toml`
+  declare BSD-3-Clause for those crates. The archive omits the full BSD text.
+  We reconstructed [LICENSE-BSD-3-Clause](LICENSE-BSD-3-Clause) from the
+  [SPDX text](https://github.com/spdx/license-list-data/blob/8ef412df51e71cd92dafdf837676973375627222/text/BSD-3-Clause.txt)
+  and the copyright line in Avo's notice. Avo supplies no separate copyright
+  line for the engine.
+- The embedded Vulkan layer also uses `guest/gfxsync/src/frag_outputs.c` and
+  `guest/gfxsync/src/frag_outputs.h` unchanged. We apply Avo's root Apache-2.0
+  licence to both files. They are outside the engine crates and carry no
+  separate licence headers.
+
+## Local changes
+
+Emulatte's `Tools/Engine/avo-vmm-user.patch` requests shutdown through
+the guest service, sets SELinux to enforcing, disables the serial console
+and removes debug ramdisk overrides. It also creates sparse data disks and
+checks the writable disk set on restart. It changes `android.rs`,
+`cuttlefish.rs`, `main.rs`, `sparse.rs` and `virtio/gpu/guest.rs` under
+`engine/hvf/vmm/src`.
+
+Only the `--offline` build applies `Tools/Engine/avo-vmm-offline.patch`.
+It points the workspace and lockfile at six pinned GitHub sources and removes
+the unused `defmt?/alloc` entry from smoltcp's manifest. The local changes
+follow Emulatte's Apache-2.0 licence. The upstream terms still apply
+to the original code.

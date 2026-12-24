@@ -1,0 +1,158 @@
+# Local engine and GPU renderer
+
+These scripts build `avo-vmm` and an optional Metal renderer from pinned sources, for local development on an Apple Silicon Mac with macOS 15 or later. Run the commands from the project root in an arm64 shell.
+
+Neither script downloads an Avo release binary or starts a VM.
+
+## Build the engine
+
+Use Xcode Command Line Tools, Python 3.9 or later and a current stable Rust toolchain. The toolchain needs its copyright report and the licence texts for its standard library dependencies. Some distributions supply those texts with `rust-src`.
+
+```sh
+Tools/Engine/build-avo-vmm.sh
+```
+
+The script downloads Avo at commit `8758854f168bcc1f13e9988e3177d2f03407994a`, checks the archive's SHA-256, and extracts `engine/hvf`, two Vulkan layer files, `frag_outputs.c` and `frag_outputs.h`, and the upstream licence and notice. It applies [avo-vmm-user.patch](avo-vmm-user.patch) and builds with `cargo --locked`. No Avo host app or `avo_kit` submodule is part of the build.
+
+[collect-avo-licenses.py](collect-avo-licenses.py) uses the selected Cargo dependency tree and the installed Rust toolchain to populate `build/Engine/licenses`. Review its `INDEX.txt` for the exact sources. The Rust report can include notices from files outside this architecture.
+
+To use a saved copy of the Avo archive and a full Cargo cache, run
+
+```sh
+CARGO_NET_OFFLINE=true Tools/Engine/build-avo-vmm.sh /path/to/avo.tar.gz
+```
+
+### Build without crates.io
+
+Use `--offline` when Cargo can't reach crates.io. It takes six crates from GitHub commits listed in [avo-vmm-crates.txt](avo-vmm-crates.txt). If GitHub is reachable, fetch them like this.
+
+```sh
+crates=/path/to/crate-archives
+mkdir -p "$crates"
+while read -r name repo _ commit _; do
+    curl -fsS "https://codeload.github.com/$repo/tar.gz/$commit" \
+        -o "$crates/$name.tar.gz" || break
+done < Tools/Engine/avo-vmm-crates.txt
+
+Tools/Engine/build-avo-vmm.sh --offline /path/to/avo.tar.gz "$crates"
+```
+
+`--offline` needs all of the following before it starts.
+
+- The pinned Avo archive.
+- A directory with the six `<name>.tar.gz` files.
+- Cargo cache copies of bitflags 1.3.2, byteorder 1.5.0, libc 0.2.191, log 0.4.34 and stable_deref_trait 1.2.1.
+- Cargo index entries for those five and for wasi, windows-link and windows-sys. macOS builds don't compile the last three.
+
+The script checks each archive's SHA-256 and applies [avo-vmm-offline.patch](avo-vmm-offline.patch). That patch points Cargo at the six local sources, removes their registry checksums and drops smoltcp's unused `defmt?/alloc` feature entry. The hashes pin what GitHub served. They don't show that the sources match the crates.io packages. Cargo prints lint warnings from `managed` in this mode.
+
+## Build the renderer
+
+You need full Xcode, CMake and Ninja.
+
+```sh
+Tools/Engine/build-renderer.sh
+```
+
+For saved sources, set `RENDERER_ARCHIVES` to an **absolute** directory path. Name each file `<full commit>.tgz`. The script then reads archives from there and checks the same hashes.
+
+```sh
+RENDERER_ARCHIVES=/path/to/renderer-archives Tools/Engine/build-renderer.sh
+```
+
+[renderer.sources](renderer.sources) holds the full commit and SHA-256 for every archive.
+
+| Source | Pin | Use |
+| --- | --- | --- |
+| gfxstream | `ec3143b4ac34` | Renderer backend |
+| Vulkan-Headers | `c46850864f46` | Headers for the loader |
+| Vulkan-Loader | `f866657ff687` | `libvulkan.dylib`, version 1.4.365 |
+| MoltenVK | `458870543b9b` | Vulkan on Metal, version 1.4.0 |
+| Avo | `8758854f168b` | ASTC sampling patch and notices |
+| cereal, SPIRV-Cross, SPIRV-Tools, SPIRV-Headers, a second Vulkan-Headers | See `renderer.sources` | MoltenVK dependencies |
+
+The script also checks each MoltenVK dependency against the revision MoltenVK records for it.
+
+### Licence files
+
+The script copies licences, notices, source headers and an index into `build/Renderer/licenses/`. The index records the source pins and the scope of the Avo change. Some upstream SGI notices lack first-publication dates. When changing a pin, check the actual library inputs again and update the hash, `Pkg.BuildId` and the notice list in [build-renderer.sh](build-renderer.sh).
+
+## Outputs and app settings
+
+Build the app with `Tools/build-macos.sh`. Open **Android Runtime**, keep the connection on **Local engine**, then choose these.
+
+| App setting | Choose |
+| --- | --- |
+| Engine | `build/Engine/avo-vmm` |
+| GPU renderer | The `build/Renderer` folder, or nothing for software rendering |
+| Android images | Your own image folder |
+
+The renderer folder holds `lib64/`, `licenses/` and `source.properties`. The renderer script replaces an existing `build/Renderer` only if it recognises it as its own.
+
+## Bring your own image
+
+The scripts don't supply Android. Follow [the image guide](../../Android/Image/README.md) to build an ARM64 Cuttlefish `user` image with `EmulatteGuestService`. That image has not been built or booted yet.
+
+The app requires these files to be present and non-empty in the image folder.
+
+```text
+boot.img          init_boot.img            vendor_boot.img
+super.img         userdata.img             vbmeta.img
+vbmeta_system.img vbmeta_system_dlkm.img   vbmeta_vendor_dlkm.img
+```
+
+Run [the image verifier](../../Android/Image/verify-images.md) before choosing the folder. The app checks that the files exist and have content. It can't authenticate an image. Google apps and Google service packages are not supplied.
+
+## Changes to engine behaviour
+
+[avo-vmm-user.patch](avo-vmm-user.patch) makes these changes.
+
+- When the parent process exits or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. The engine allows 30 seconds after parent exit or 10 seconds after `SIGTERM` and exits with status 1 if Android stays up. A normal Stop waits for the guest unless the user confirms a forced stop.
+- The boot configuration requests enforcing SELinux and turns the serial console off. The engine still reports an unlocked orange boot state.
+- The engine leaves `force_debuggable` and `adb_debug.prop` out of the ramdisk and rejects `--properties`. The image carries its own EGL and shader cache settings.
+
+The shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
+
+### Instance storage
+
+Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.
+
+Emulatte keeps a private snapshot of the nine images and identifies the set by file contents. Selecting a new folder with identical files reopens the same instance. Selecting changed images creates another instance. Normal restarts use the snapshot even if the original folder moves.
+
+The engine keeps `super.img`, `userdata.img`, `vbmeta.img`, `metadata.img`, `misc.img` and `frp.img` under `--instance`. It refuses separate `--userdata` or `--disks` paths. The `disks.manifest` file records the six sizes. A missing or inconsistent set stops startup. Stop the VM before backing up the complete instance. Restore the whole directory together.
+
+## Defaults and limits
+
+The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display and software rendering. A new configuration uses the highest reported refresh rate among the Mac's screens, within the supported range. If no screen reports a rate, it starts at 60 Hz. The saved setting applies to all guest displays. The app passes `--no-microphone` to the engine.
+
+| Setting | Accepted |
+| --- | --- |
+| Virtual CPUs | 1 to the hypervisor's maximum on this Mac |
+| Memory | Up to this Mac's physical memory |
+| Memory with a GPU renderer | Also at most 30,720 MiB |
+| Display width and height | 64 to 8192 pixels each |
+| Refresh rate | 24 to 240 Hz |
+
+Display 0 belongs to Android System. Displays 1 to 15 each support ten touch contacts, with one keyboard and one gamepad across the VM. Android's multi-file EGL cache is 128 MiB. The engine's Mac GPU cache uses up to 2 GiB, a 512 MiB file limit and a 30-day retention period. Console logs rotate at 16 MiB. The hybrid vsock transport accepts up to 256 guest-initiated connections and uses a 256 KiB host receive buffer per connection. Darwin's Unix socket paths leave 103 bytes for the complete path before the terminating NUL.
+
+## Signing
+
+The engine gets an ad hoc signature with one entitlement, `com.apple.security.hypervisor`, from [Engine.entitlements](Engine.entitlements). It has no microphone entitlement, keeps library validation on by not requesting an exception, and has no hardened runtime. The script checks the signature and embedded entitlement before it installs the binary. Renderer libraries are signed ad hoc too.
+
+These signatures are for local use. They are not a release or distribution clearance.
+
+## Repeatability
+
+Two clean `--offline` engine builds produced byte-identical output, and so did two clean renderer builds. Each pair used the same toolchain. Other toolchains, other Macs and the default crates.io engine build were not compared. The scripts pin sources but not Rust, Xcode, CMake or Ninja.
+
+To keep local paths out of the binaries, the engine script remaps the Cargo home and temporary directory. It skips this if you set `RUSTC_WRAPPER`. The renderer script remaps its work directory for gfxstream only and sets no remap flags for the loader or MoltenVK.
+
+## Test status
+
+An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Android userspace, SurfaceFlinger and games still need testing.
+
+## Before sharing anything
+
+Keep these builds local. Don't commit them, redistribute them or swap in Avo release binaries.
+
+The [engine notice](../../ThirdParty/AvoEngine/README.md) explains the mixed licences. Avo's root licence covers the two Vulkan layer files under Apache 2.0. Avo's notice and Cargo manifests declare BSD 3-Clause for the engine crates, but the archive lacks the full BSD text and a separate engine copyright line. The packaged BSD text uses the standard SPDX wording and the copyright in Avo's notice. Confirm this attribution and review the dependency and renderer notices before distributing a binary.

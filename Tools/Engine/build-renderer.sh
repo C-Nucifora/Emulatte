@@ -1,0 +1,203 @@
+#!/bin/bash
+# Assemble an Apple silicon development renderer from pinned source archives.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+if [[ $(uname -sm) != 'Darwin arm64' ]]; then
+    echo 'Use an Apple silicon Mac with full Xcode.' >&2
+    exit 1
+fi
+tools=(cmake ninja xcodebuild xcrun shasum tar patch unzip lipo codesign)
+if [[ -z ${RENDERER_ARCHIVES:-} ]]; then tools+=(curl); fi
+for tool in "${tools[@]}"; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+done
+if ! xcodebuild -version >/dev/null || ! sdk=$(xcrun --sdk macosx --show-sdk-path) ||
+    [[ ! -d "$sdk" ]]; then
+    echo 'Select full Xcode with the macOS SDK before building the renderer.' >&2
+    exit 1
+fi
+if [[ -n ${RENDERER_ARCHIVES:-} ]]; then
+    RENDERER_ARCHIVES=$(cd "$RENDERER_ARCHIVES" && pwd)
+fi
+work=$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/player-renderer.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+out="$work/Renderer"
+
+# No Git submodules or mutable branches. Verify even a local archive before use.
+while read -r directory repo revision sha256; do
+    archive="$work/$revision.tgz"
+    if [[ -n "${RENDERER_ARCHIVES:-}" ]]; then
+        cp "$RENDERER_ARCHIVES/$revision.tgz" "$archive"
+    else
+        curl -fsSL --proto '=https' "https://codeload.github.com/$repo/tar.gz/$revision" -o "$archive"
+    fi
+    printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+    mkdir -p "$directory"
+    case "$directory" in
+        avo)
+            # Only the ASTC format fix and its notices. The app and AvoKit are not dependencies.
+            tar -xzf "$archive" -C avo --strip-components 1 \
+                "avo-$revision/scripts/gfxstream-patches/0002-hide-linear-astc-sampling.patch" \
+                "avo-$revision/LICENSE" "avo-$revision/NOTICE"
+            cmp avo/LICENSE "$root/ThirdParty/AvoEngine/LICENSE"
+            cmp avo/NOTICE "$root/ThirdParty/AvoEngine/NOTICE"
+            ;;
+        *)
+            if [[ "$directory" == mvk/External/* ]]; then
+                reference="mvk/ExternalRevisions/${repo##*/}_repo_revision"
+                [[ $(cat "$reference") == "$revision" ]] || { echo "Wrong pin for $repo" >&2; exit 1; }
+            fi
+            tar -xzf "$archive" -C "$directory" --strip-components 1
+            if [[ "$directory" == mvk ]]; then mvk_revision="$revision"; fi
+            ;;
+    esac
+    printf '%s/  %s@%s\n' "$directory" "$repo" "$revision" >> "$work/pins.txt"
+done < "$root/Tools/Engine/renderer.sources"
+
+patch -d gfxstream -p1 -F 0 < avo/scripts/gfxstream-patches/0002-hide-linear-astc-sampling.patch
+common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 "-DCMAKE_OSX_SYSROOT=$sdk")
+cmake -S headers -B headers-build "${common[@]}"
+cmake --install headers-build --prefix "$work/header-install"
+cmake -S loader -B loader-build "${common[@]}" \
+    -DVULKAN_HEADERS_INSTALL_DIR="$work/header-install" -DBUILD_TESTS=OFF
+cmake --build loader-build
+
+# Keep local paths out of __FILE__ and object timestamps out of the debug map.
+map="-ffile-prefix-map=\"$work\"=."
+cmake -S gfxstream -B gfxstream-build "${common[@]}" \
+    -DBUILD_STANDALONE=ON -DDEPENDENCY_RESOLUTION=AOSP \
+    -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-S,-reproducible \
+    "-DCMAKE_C_FLAGS=$map" "-DCMAKE_OBJC_FLAGS=$map" \
+    "-DCMAKE_CXX_FLAGS=$map -Wno-error=deprecated-declarations" \
+    "-DCMAKE_OBJCXX_FLAGS=$map -Wno-error=deprecated-declarations"
+cmake --build gfxstream-build --target gfxstream_backend
+
+# Use the same pre-generated SPIRV-Tools headers as MoltenVK's fetchDependencies.
+# Its version script otherwise calls git in a source archive with no history.
+(
+    cd mvk
+    unzip -q -n -d External/SPIRV-Tools Templates/spirv-tools/build.zip
+    revision_script=Scripts/gen_moltenvk_rev_hdr.sh
+    sed -i.bak "s/^MVK_GIT_REV=.*/MVK_GIT_REV=$mvk_revision/" "$revision_script"
+    grep -qxF "MVK_GIT_REV=$mvk_revision" "$revision_script"
+    rm "$revision_script.bak"
+    settings=(ARCHS=arm64 MACOSX_DEPLOYMENT_TARGET=15.0 CODE_SIGNING_ALLOWED=NO)
+    SKIP_PACKAGING=Y xcodebuild -quiet -project ExternalDependencies.xcodeproj \
+        -scheme ExternalDependencies-macOS -destination 'generic/platform=macOS' \
+        -configuration Release -derivedDataPath "$work/mvk-deps" "${settings[@]}" build
+    SKIP_PACKAGING='' PROJECT_DIR="$PWD" CONFIGURATION=Release bash Scripts/create_ext_lib_xcframeworks.sh
+    ln -s Release External/build/Latest
+    xcodebuild -quiet -project MoltenVK/MoltenVK.xcodeproj -target MoltenVK-macOS-dylib \
+        -configuration Release -sdk macosx "${settings[@]}" \
+        SYMROOT="$work/mvk-out" OBJROOT="$work/mvk-obj" build
+)
+
+mkdir -p "$out/lib64/vulkan" "$out/licenses"
+cp "$work/gfxstream-build/libgfxstream_backend.dylib" "$out/lib64/"
+cp -L "$work/loader-build/loader/libvulkan.dylib" "$out/lib64/vulkan/"
+cp "$work/mvk-out/Release/libMoltenVK.dylib" "$work/mvk/MoltenVK/icd/MoltenVK_icd.json" "$out/lib64/vulkan/"
+for file in "$out"/lib64/*.dylib "$out"/lib64/vulkan/*.dylib; do
+    lipo "$file" -verify_arch arm64
+    codesign --force --sign - --timestamp=none "$file"
+    codesign --verify --strict "$file"
+done
+
+# Keep the full set of top-level third-party licences from this gfxstream pin.
+for item in gfxstream/LICENSE \
+    gfxstream/third_party/{drm,glm,opengl,renderdoc,vulkan}/LICENSE \
+    gfxstream/third_party/{android,astc-encoder,fuchsia,qnx,stb,vulkan_docs,x11,xcb}/LICENSE \
+    loader/LICENSE.txt loader/LICENSES headers/LICENSE.md headers/LICENSES \
+    mvk/LICENSE mvk/External/cereal/LICENSE mvk/External/SPIRV-Cross/LICENSE \
+    mvk/External/SPIRV-Cross/LICENSES mvk/External/SPIRV-Tools/LICENSE \
+    mvk/External/SPIRV-Tools/external/spirv-headers/LICENSE \
+    mvk/External/Vulkan-Headers/LICENSE.md mvk/External/Vulkan-Headers/LICENSES \
+    avo/LICENSE avo/NOTICE; do
+    mkdir -p "$out/licenses/$(dirname "$item")"
+    cp -R "$item" "$out/licenses/$(dirname "$item")/"
+done
+
+# Some upstream licences are templates or differ from the headers used on macOS.
+# Copy the first block or line comment, skipping any include guards.
+source_notice() {
+    awk '
+        NR == 1 && /^\/\/ Copyright/ { lines = 1 }
+        lines && !/^\/\// { complete = 1; exit }
+        /^\/\*/ { block = 1 }
+        lines || block { print; if (/Copyright/) found = 1 }
+        block && /\*\/$/ { complete = 1; exit }
+        END { if (!found || !complete) exit 1 }
+    ' "$1" || { echo "Missing source notice in $1" >&2; exit 1; }
+}
+source_notice loader/loader/cJSON.c > "$out/licenses/loader/cJSON-LICENSE"
+grep -q 'Dave Gamble and cJSON contributors' "$out/licenses/loader/cJSON-LICENSE"
+opengl=gfxstream/third_party/opengl/include
+cross=mvk/External/SPIRV-Cross
+spirv=mvk/External/SPIRV-Tools
+unified="$spirv/external/spirv-headers/include/spirv/unified1"
+for source in loader/loader/loader_json.c \
+    gfxstream/third_party/drm/include/drm/drm_fourcc.h \
+    gfxstream/third_party/renderdoc/include/renderdoc_app.h \
+    "$opengl"/{GL/GLcorearb,GLES2/gl2,GLES2/gl2ext,GLES3/gl3,GLES3/gl31,GLES3/gl32,KHR/khrplatform}.h \
+    "$cross"/{GLSL.std.450.h,spirv.hpp} \
+    "$unified"/{GLSL.std.450.h,NonSemanticClspvReflection.h,OpenCL.std.h,spirv.hpp11} \
+    "$spirv"/build/{DebugInfo,NonSemanticShaderDebugInfo100,OpenCLDebugInfo100}.h; do
+    printf '%s\n' "$source"
+    source_notice "$source"
+    printf '\n'
+done > "$out/licenses/source-notices.txt"
+
+# The dual-licensed files share the terms in their respective LICENSES/ directories.
+for source in headers/include/vk_video/*.h headers/include/vulkan/{vk_icd,vk_layer,vk_platform,vulkan}.h \
+    headers/include/vulkan/vulkan_{beta,core,macos,metal}.h \
+    "$cross"/spirv_{cfg,cross,cross_parsed_ir,glsl,msl,parser,reflect}.{cpp,hpp} \
+    "$cross"/spirv_{common,cross_containers,cross_error_handling}.hpp; do
+    printf '%s\n' "$source"
+    grep 'Copyright ' "$source"
+    grep 'SPDX-License-Identifier: Apache-2.0 OR MIT' "$source"
+    printf '\n'
+done >> "$out/licenses/source-notices.txt"
+
+cat > "$out/licenses/INDEX.txt" <<'INDEX'
+Emulatte renderer licences
+
+gfxstream/ covers the backend and retains upstream third_party/ licences
+for other platforms too. loader/ and headers/ cover the Vulkan loader and
+its headers. mvk/ covers MoltenVK and its External/ dependencies.
+
+Avo supplies only scripts/gfxstream-patches/0002-hide-linear-astc-sampling.patch.
+It changes gfxstream/host/vulkan/vk_decoder_global_state.cpp to hide sampling
+of linear-tiled ASTC LDR formats on macOS. avo/NOTICE covers the wider Avo
+project, including the app and engine that this renderer excludes.
+
+loader/cJSON-LICENSE and source-notices.txt retain notices from the pinned files.
+The SPIRV-Tools build/ headers come from MoltenVK's Templates/spirv-tools/build.zip.
+The OpenGL ES headers give no first-publication dates for the SGI licence.
+These notices do not establish clearance for redistribution.
+
+Licence directory and source revision
+INDEX
+cat "$work/pins.txt" >> "$out/licenses/INDEX.txt"
+
+cat > "$out/source.properties" <<'METADATA'
+Pkg.Desc=Emulatte local Metal renderer
+Pkg.Revision=emulatte.1
+Pkg.BuildId=gfxstream-ec3143b4ac34.loader-1.4.365.moltenvk-1.4.0.avo-8758854-astc
+METADATA
+
+mkdir -p "$root/build"
+dest="$root/build/Renderer"
+if [[ -e "$dest" || -L "$dest" ]]; then
+    if [[ -L "$dest" ]] || ! grep -qxF 'Pkg.Desc=Emulatte local Metal renderer' "$dest/source.properties"; then
+        echo "Refusing to replace an unrelated item at $dest" >&2
+        exit 1
+    fi
+    mv "$dest" "$work/previous"
+fi
+if ! mv "$out" "$dest"; then
+    if [[ -d "$work/previous" ]]; then mv "$work/previous" "$dest"; fi
+    exit 1
+fi
+echo "Built $dest"
