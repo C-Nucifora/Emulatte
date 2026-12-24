@@ -40,14 +40,14 @@ struct BundleTarget {
       throw PackageError.malformed("Multiple APK variants match Android API \(sdk).")
     }
     let preferred = Set(languages.compactMap {
-      $0.split(whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased()
+      $0.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map { currentCode(String($0)) }
     })
     var selected = Set<String>()
     for description in matches[0].descriptions {
       guard let path = try description.string(2) else { throw PackageError.noBaseAPK }
       // ApkTargeting.language_targeting = 3, SplitApkMetadata.split_id = 1.
       if let language = try description.messages(1).first?.messages(3).first,
-        language.hasContent(1), try preferred.isDisjoint(with: language.strings(1).map { $0.lowercased() }),
+        language.hasContent(1), try preferred.isDisjoint(with: language.strings(1).map(currentCode)),
         let id = try description.messages(3).first?.string(1), !id.isEmpty
       {
         skipped.append(id)
@@ -56,6 +56,14 @@ struct BundleTarget {
       }
     }
     candidates.removeAll { !selected.contains($0.path) }
+  }
+
+  /// Android and its build tools still use codes that ISO 639 replaced for these languages.
+  private static let replacedCodes = ["iw": "he", "in": "id", "ji": "yi"]
+
+  private static func currentCode(_ language: String) -> String {
+    let code = language.lowercased()
+    return replacedCodes[code] ?? code
   }
 
   /// Only choose a configuration when the table describes a supported targeting dimension.
