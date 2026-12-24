@@ -129,6 +129,14 @@ duration. Check `launch.png` and the adb foreground result. A detailed splash
 screen can qualify. A low-contrast app can fail. Neither timing tells you
 when the first control responds.
 
+### Notification actions
+
+The suite sends malformed and unknown IDs to `notifications.open` and
+`notifications.dismiss`. It checks for `refused` and `stale`, then for
+`locked` under keyguard. Only the simulator acts on live IDs. It posts
+test alerts, checks removal after a click or dismissal, retries the
+expired IDs and checks that an ongoing alert stays.
+
 ### Accessibility and text
 
 The suite checks `disabled` without a session, then opens `a11y.session`.

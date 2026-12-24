@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import hashlib
 import select
 import time
+import uuid
 
 from device_common import HUMAN, RESTORE, ROOT, SAFE, fields, need
 from frames import Unavailable
@@ -291,8 +292,10 @@ class StateChecks:
             "obb.import": dict(package=package, name=name, size=0),
             "obb.remove": dict(package=package, name=name), "folder.attach": dict(root=ROOT),
         }
-        coded = {"launch", "app.stop", "uninstall", "app.settings", "app.clear.request",
-                 "settings.open", "content.offer"}
+        for op in ("notifications.open", "notifications.dismiss"):
+            denied[op] = dict(id=str(uuid.uuid4()), **self.notification_args(op))
+        coded = {"notifications.open", "notifications.dismiss", "launch", "app.stop", "uninstall",
+                 "app.settings", "app.clear.request", "settings.open", "content.offer"}
 
         def block(op, args, code):
             if op in ("app.stop", "uninstall"):

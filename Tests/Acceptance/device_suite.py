@@ -15,6 +15,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import uuid
 
 from accessibility import AccessibilityChecks, check_text
 from frames import Unavailable, save_png
@@ -173,6 +174,12 @@ class Suite(StateChecks, AccessibilityChecks):
         self.check("notifications.status", SAFE, "boolean allowed", self.notifications_status)
         self.check("notifications.request", HUMAN, "current access", self.notifications_request)
         self.check("notifications.watch", SAFE, "ready or denied without access", self.notifications)
+        for op in ("notifications.open", "notifications.dismiss"):
+            args = self.notification_args(op)
+            self.check(op + ".invalid", SAFE, "refused", self.reject, op, "refused",
+                       id="not a token", **args)
+            self.check(op + ".unknown", SAFE, "stale", self.reject, op, "stale",
+                       id=str(uuid.uuid4()), **args)
         self.check("folder.attach", SAFE, "root accepted, second share denied", self.folder)
         self.check("text.attach", SAFE, "ready then idle or editor", self.text, False)
         for port in (-1, 16):
@@ -232,6 +239,12 @@ class Suite(StateChecks, AccessibilityChecks):
         require(reply["allowed"] is allowed, str(reply))
         return reply
 
+    def notification_args(self, op):
+        if op == "notifications.dismiss":
+            return {}
+        return dict(package=self.package, activity=self.app["activity"] if self.app else "missing",
+                    display=self.display["id"] if self.display else 0)
+
     def notifications(self, locked=False):
         if not self.notifications_status()["allowed"]:
             result = self.reject("notifications.watch")
@@ -244,6 +257,20 @@ class Suite(StateChecks, AccessibilityChecks):
             require(event == "ready", event)
             if locked:
                 self.quiet(pair)
+            elif self.sim:
+                # Never open or clear a real user's notification during a device check.
+                for op in ("notifications.open", "notifications.dismiss"):
+                    self.sim.post_notification()
+                    post = receive(pair[1])
+                    require(post["event"] == "posted", "Expected a simulated notification")
+                    args = dict(id=post["id"], **self.notification_args(op))
+                    self.call(op, **args)
+                    removed = receive(pair[1])
+                    require(removed["event"] == "removed" and removed["id"] == post["id"],
+                            "Expected removal of the same notification")
+                    self.reject(op, "stale", **args)
+                self.sim.post_notification(ongoing=True)
+                self.reject("notifications.dismiss", "refused", id=receive(pair[1])["id"])
             return event
 
     def folder(self):

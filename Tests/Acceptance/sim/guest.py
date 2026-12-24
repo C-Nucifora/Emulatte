@@ -3,6 +3,7 @@
 import base64
 import struct
 import time
+import uuid
 import zlib
 
 SERVICE = "org.local.emulatte.guest"
@@ -111,8 +112,10 @@ class Android:
             peer.port = req["port"]
             if not 0 <= peer.port <= 15:
                 return error("Invalid port")
-        if op == "notifications.watch" and not self.notifications:
-            return error("Grant access")
+        if op == "notifications.watch":
+            if not self.notifications:
+                return error("Grant access")
+            peer.posts = {}
         if peers and op in ("clipboard.watch", "folder.attach"):
             return error("Already connected", "busy" if op == "clipboard.watch" else None)
         peers.add(peer)
@@ -132,6 +135,43 @@ class Android:
                                     inputType=1, imeOptions=0, password=False, restart=False))
                 else:
                     peer.reply(dict(event="idle"))
+
+    def post_notification(self, ongoing=False):
+        with self.lock:
+            if self.locked or not self.notifications:
+                return
+            for peer in list(self.watchers.get("notifications.watch", ())):
+                token = str(uuid.uuid4())
+                peer.posts[token] = ongoing
+                try:
+                    peer.reply(dict(event="posted", id=token, package=self.app["package"],
+                                    label=self.app["label"], title="Test", text="Public"))
+                except OSError:
+                    self.watchers["notifications.watch"].discard(peer)
+
+    def notification_action(self, op, req):
+        token = req.get("id")
+        try:
+            if not isinstance(token, str) or str(uuid.UUID(token)) != token:
+                raise ValueError
+        except ValueError:
+            return error("Invalid notification id", "refused")
+        if self.locked:
+            return error("Unlock Android", "locked")
+        for peer in self.watchers.get("notifications.watch", ()):
+            if not self.notifications or token not in peer.posts:
+                continue
+            if op == "notifications.open":
+                if (req["package"] != self.app["package"] or not req["activity"]
+                        or req["display"] not in [d["id"] for d in self.displays()]):
+                    return error("Invalid destination", "refused")
+            elif peer.posts[token]:
+                return error("Ongoing notification", "refused")
+            if not peer.posts[token]:
+                del peer.posts[token]
+                peer.reply(dict(event="removed", id=token))
+            return {}
+        return error("Expired notification", "stale")
 
     def tree(self, peer):
         if self.locked:
@@ -270,6 +310,8 @@ class Android:
                 del files[name]
         elif op in ("notifications.status", "notifications.request"):
             return dict(allowed=self.notifications)
+        elif op in ("notifications.open", "notifications.dismiss"):
+            return self.notification_action(op, req)
         elif op == "clipboard.set":
             self.copy(req["text"], sensitive=True)
         elif op == "clipboard.get":
