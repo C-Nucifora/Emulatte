@@ -1,0 +1,78 @@
+"""Decide whether a work branch needs a workflow's macOS job."""
+
+import os
+import subprocess
+import sys
+
+
+CI_EXCLUDED_DIRS = (
+    "Android/", "Docs/", "ThirdParty/", "Tools/Engine/",
+    "Tests/Android/", "Tests/Acceptance/", "Tests/Compatibility/", "Tests/GuestService/",
+)
+
+# Debug launchers read these notices from the checkout, including the README.
+LAUNCHER_NOTICES = {
+    "ThirdParty/AvoPackages/LICENSE",
+    "ThirdParty/AvoPackages/NOTICE",
+    "ThirdParty/AvoPackages/README.md",
+}
+
+RENDERER = (
+    "Tools/Engine/renderer-patches/**",
+    "Tools/Engine/renderer-source.sh",
+    "Tools/Engine/build-renderer.sh",
+    "Tools/Engine/renderer.sources",
+)
+
+# Keep the order of on.push.paths. The last matching rule wins.
+PATHS = {
+    "ui-smoke": (
+        "macOS/**", "Runtime/**", "Shared/**", "Package.swift", "Tools/build-macos.sh",
+        "Tests/UISmoke/**", "Tests/Acceptance/**", ".github/workflows/ui-smoke.yml",
+    ),
+    "engine": (
+        "Tools/Engine/**", *("!" + path for path in RENDERER),
+        "ThirdParty/**", ".github/workflows/engine.yml",
+    ),
+    "renderer": (*RENDERER, ".github/workflows/renderer.yml"),
+}
+OTHER_WORKFLOWS = {f".github/workflows/{name}.yml" for name in PATHS}
+
+
+def depends_on(workflow, path):
+    if workflow == "ci":
+        return path in LAUNCHER_NOTICES or not (
+            path.startswith(CI_EXCLUDED_DIRS)
+            or path in OTHER_WORKFLOWS
+            or path.lower().endswith((".md", ".markdown"))
+        )
+
+    for rule in reversed(PATHS[workflow]):
+        pattern = rule.removeprefix("!")
+        if pattern.endswith("/**"):
+            matches = path.startswith(pattern[:-2])
+        else:
+            matches = path == pattern
+        if matches:
+            return not rule.startswith("!")
+    return False
+
+
+def needs_macos(workflow, event, ref):
+    if event != "push" or ref == "refs/heads/main" or not ref.startswith("refs/heads/"):
+        return True
+    if workflow != "ci" and workflow not in PATHS:
+        raise ValueError(f"Unknown workflow: {workflow}")
+
+    # Let git failures fail the gate. Only a successful gate can skip macOS.
+    base = subprocess.check_output(["git", "merge-base", "origin/main", "HEAD"]).strip()
+    # Report both sides of renames. A move out of a watched folder matters too.
+    files = subprocess.check_output([
+        "git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--",
+    ])
+    return any(depends_on(workflow, os.fsdecode(path)) for path in files.split(b"\0") if path)
+
+
+if __name__ == "__main__":
+    run = needs_macos(sys.argv[1], os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"])
+    print("macos=true" if run else "macos=false")
