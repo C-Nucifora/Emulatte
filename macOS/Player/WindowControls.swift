@@ -67,6 +67,11 @@ final class WindowControls {
     session.setEnabled(defaults.object(forKey: Self.enabledKey) as? Bool ?? true)
     let events = ControlsEvents(session: session, view: input)
     events.isAllowed = { [weak input] in input?.isInputEnabled == true }
+    // While an Android text editor has input, the keyboard types. See `KeyOrder`.
+    events.typing = { [weak input] in
+      KeyOrder.Typing(
+        isTypingText: input?.isTypingText == true, isComposing: input?.isComposingText == true)
+    }
     input.reservePointerContact = { [weak session] in session?.reservePointerContact() ?? true }
     input.releasePointerContact = { [weak session] in session?.releasePointerContact() }
     input.onGamepadReport = { [weak self] in self?.controller($0) ?? false }

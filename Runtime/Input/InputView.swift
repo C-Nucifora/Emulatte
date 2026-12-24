@@ -125,6 +125,11 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// controls, should let them pass while this holds.
   public var isTypingText: Bool { typing.hasEditor || typing.isComposing }
 
+  /// The Mac's input method has text open. Every key is then its own: Space picks a
+  /// candidate and Esc cancels. Game controls need this apart from `isTypingText`, because
+  /// without a composition Esc first frees a pointer that mouse-look holds.
+  public var isComposingText: Bool { typing.isComposing }
+
   /// Types a password with the keyboard layout alone. See `LayoutKeys`.
   var passwordKeys = LayoutKeys()
   /// The layout that types passwords, or nil for the one in use. Tests set it.

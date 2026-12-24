@@ -45,7 +45,8 @@ let package = Package(
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
     .testTarget(
       name: "AccessibilityTests", dependencies: ["AccessibilityBridge", "PlayerCore"]),
-    .testTarget(name: "GameControlsTests", dependencies: ["GameControls", "PlayerInput"]),
+    .testTarget(
+      name: "GameControlsTests", dependencies: ["GameControls", "PlayerInput", "EngineClient"]),
     .testTarget(
       name: "FrameDisplayTests",
       dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),

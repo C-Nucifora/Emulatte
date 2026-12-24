@@ -1,0 +1,79 @@
+/// Who is offered a key first in a window that can both play and type.
+///
+/// 1. The game controls, when the mapping is on and the profile binds the key.
+/// 2. The Mac's text input, when an Android text editor has input on the window.
+/// 3. The engine's keyboard, as a raw key.
+///
+/// The keyboard belongs to typing while an Android text editor has input. The
+/// controls then get no new key press, so a person can write in a game's chat
+/// box without switching the mapping off, and the Mac's input method gets
+/// every key of a composition. Keys play again as soon as the editor loses
+/// input. A few events still reach the controls while it has input, so that
+/// nothing stays held and nothing is typed by accident:
+///
+/// - every key release;
+/// - a repeat of a key whose press the controls used before the editor took input;
+/// - a press with Command, which the controls never use but which lifts what they hold;
+/// - Esc while mouse-look holds the pointer and no composition is open, which frees it.
+///
+/// This type only decides whether the controls see a key. A key they do not
+/// use goes on to `InputView`, which alone decides between text and a raw key
+/// and keeps those two in order. The controls send touches and never a key.
+///
+/// The mouse, the trackpad and a controller are not part of this. They keep
+/// driving the controls while the person types.
+public struct KeyOrder: Equatable, Sendable {
+  /// What the window's text input is doing.
+  public enum Typing: Equatable, Sendable {
+    /// No Android text editor has input on the window. Keys can play.
+    case off
+    /// An Android text editor has input.
+    case editing
+    /// The Mac's input method also has text open, and every key is its own.
+    case composing
+
+    /// From what the window's `InputView` reports: `isTypingText` and `isComposingText`.
+    /// Nothing else decides, so a field without an input context, as a password field
+    /// is, counts like any other.
+    public init(isTypingText: Bool, isComposing: Bool) {
+      self = !isTypingText ? .off : isComposing ? .composing : .editing
+    }
+  }
+
+  public static let escapeKey: UInt16 = 53
+
+  /// Keys whose press the controls used, until their release.
+  public private(set) var usedKeys: Set<UInt16> = []
+
+  public init() {}
+
+  /// Whether the controls see the event before typing does.
+  public func offersToControls(
+    _ event: ControlsKeyEvent, typing: Typing, isPointerCaptured: Bool
+  ) -> Bool {
+    if !event.isDown || typing == .off { return true }
+    if event.hasCommand || usedKeys.contains(event.code) { return true }
+    // In a composition Esc cancels the open text, so it stays with the input method.
+    return typing == .editing && event.code == Self.escapeKey && isPointerCaptured
+  }
+
+  /// Offers the event to the session if the rule allows it. True means the
+  /// controls used it, and the window must not type it or send it as a key.
+  @MainActor
+  public mutating func route(
+    _ event: ControlsKeyEvent, to session: ControlsSession, typing: Typing
+  ) -> Bool {
+    guard offersToControls(event, typing: typing, isPointerCaptured: session.isPointerCaptured)
+    else { return false }
+    let used = session.handle(event)
+    if !event.isDown {
+      usedKeys.remove(event.code)
+    } else if used {
+      usedKeys.insert(event.code)
+    }
+    return used
+  }
+
+  /// The window lost the keyboard and the session let go of everything.
+  public mutating func reset() { usedKeys = [] }
+}

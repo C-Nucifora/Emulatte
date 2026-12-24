@@ -1492,6 +1492,25 @@
       #expect(!view.isTypingText)
     }
 
+    /// Game controls tell a composition from plain typing by this.
+    @Test func theViewSaysWhetherACompositionIsOpen() {
+      focusEditor()
+      #expect(!view.isComposingText)
+      view.setMarkedText(
+        "ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
+      #expect(view.isComposingText && view.isTypingText)
+      view.insertText("你", replacementRange: noRange)
+      #expect(!view.isComposingText && view.isTypingText)
+      // A composition never outlives its editor, so the keyboard goes back to the game whole.
+      view.setMarkedText(
+        "hao", selectedRange: NSRange(location: 3, length: 0), replacementRange: noRange)
+      view.textInputEditorLost()
+      #expect(!view.isComposingText && !view.isTypingText && !view.hasMarkedText())
+      // A password is typed by the layout alone, so nothing is ever composed there.
+      focusEditor(bank)
+      #expect(!view.isComposingText && view.isTypingText)
+    }
+
     @Test func commandsWithoutAKeyPressReachAndroidThroughTheSession() {
       focusEditor(search)
       view.doCommand(by: #selector(NSResponder.insertNewline(_:)))

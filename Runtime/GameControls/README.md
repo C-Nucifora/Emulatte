@@ -33,6 +33,33 @@ at a time access to the folder while it chooses and updates the file.
 
 The backtick key does nothing special while the profile has no controls, so it can still be typed. Command shortcuts always go to the Mac.
 
+## Key order
+
+A key press is offered in this order.
+
+1. The game controls, when the mapping is on and the profile binds the key.
+2. Typing, when an Android text editor has input on the window.
+3. The engine's keyboard, as a raw key.
+
+While `InputView.isTypingText` is true, the keyboard belongs to typing and step 1 is skipped. A person can write in a game's chat box without switching the mapping off. The bound keys, the backtick key and modifier keys all type then. While the Mac's input method has text open, it gets every key, so Space still picks a Pinyin candidate when the profile binds Space. A password field counts like any other field. It has no input context and the keyboard layout types into it, but the rule reads only `isTypingText`.
+
+Getting back to playing needs no switch. Keys play again as soon as the editor loses input, for example when the message is sent, when Back closes the field or after a click elsewhere in the game.
+
+A few events still reach the controls while the window types.
+
+| Event | Why |
+| --- | --- |
+| Any key release | A finger that a key put down must lift |
+| A repeat of a key the controls used before the editor took input | The held key must not be typed |
+| A press with Command | The controls never use it, and it lifts what they hold |
+| Esc while mouse-look holds the pointer and `InputView.isComposingText` is false | It frees the pointer. The next Esc goes to the editor |
+
+The mouse, the trackpad and a controller are not part of this rule. They keep driving the controls while the person types.
+
+The guest names an editor only when it takes text. An editor of input type `TYPE_NULL`, which games and terminals use for raw keys, does not count, and neither do the lock screen and Settings password fields, which get raw keys. A game that keeps a text field focused all the time therefore gets no mapped keys until the field loses input.
+
+`KeyOrder` in this library holds the rule, and `ControlsEvents` asks it for every key. It only decides whether the controls see a key. A key they do not use goes on to `InputView.keyDown`, and from there through `KeyGate` in `Runtime/Input`, which is the one place that puts keys and text in order. The controls send touches and never a key or a text operation, so nothing of theirs goes around the gate. Typing still needs a click in the window first, as without controls.
+
 ## How a window uses it
 
 `DisplayWindow` owns one `WindowControls`. It calls `start(package:title:)` when it opens an app, `displaySizeChanged()` after each change of `InputView.sourceSize`, `focusLost()` when the view releases its input and `close()` when the window closes. The Android System window never calls `start`, so it has no controls.

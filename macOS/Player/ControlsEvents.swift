@@ -32,6 +32,10 @@ final class ControlsEvents: NSObject {
   /// Asked before each press. False while the window must not send input, such
   /// as while Android is paused.
   var isAllowed: () -> Bool = { true }
+  /// Asked for each key. While the window types text, the keyboard belongs to
+  /// typing. See `KeyOrder`.
+  var typing: () -> KeyOrder.Typing = { .off }
+  private var order = KeyOrder()
 
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
@@ -84,6 +88,7 @@ final class ControlsEvents: NSObject {
     NotificationCenter.default.removeObserver(self)
     trackingMenus = []
     watchedKeys = []
+    order.reset()
     session.close()
     session.onChange = nil
     link?.invalidate()
@@ -106,6 +111,7 @@ final class ControlsEvents: NSObject {
 
   private func releaseAll() {
     watchedKeys = []
+    order.reset()
     session.focusLost()
   }
 
@@ -195,10 +201,10 @@ final class ControlsEvents: NSObject {
   private func key(
     _ code: UInt16, isDown: Bool, isRepeat: Bool = false, flags: NSEvent.ModifierFlags
   ) -> Bool {
-    let used = session.handle(
-      ControlsKeyEvent(
-        code: code, isDown: isDown, isRepeat: isRepeat, hasCommand: flags.contains(.command),
-        time: now))
+    let event = ControlsKeyEvent(
+      code: code, isDown: isDown, isRepeat: isRepeat, hasCommand: flags.contains(.command),
+      time: now)
+    let used = order.route(event, to: session, typing: typing())
     if !isDown {
       watchedKeys.remove(code)
     } else if used && !isRepeat && CGEventSource.keyState(.combinedSessionState, key: code) {
