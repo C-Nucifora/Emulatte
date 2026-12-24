@@ -17,7 +17,8 @@
   private func source(_ url: String = "https://app.test/App.apk") -> AppSource {
     AppSource(
       url: URL(string: url)!, fileName: "App.apk",
-      certificateSHA256: SHA256.hash(data: publisher).map { String(format: "%02x", $0) }.joined())
+      certificateSHA256: SHA256.hash(data: publisher).map { String(format: "%02x", $0) }.joined(),
+      minimumVersionCode: 7)
   }
 
   // MARK: A synthetic signing block
@@ -252,6 +253,28 @@
         }
         let left = try names(in: folder)
         #expect(left.isEmpty)
+      }
+    }
+
+    @Test func refusesAnOutdatedRelease() async throws {
+      #expect(AppSource.fdroid.minimumVersionCode == 2_000_053)
+      func apk(_ version: Int?) throws -> Data {
+        try inserting(
+          signingBlock([scheme(v3, [publisher])]),
+          into: makeAPK("org.example.app", version: version))
+      }
+      try await withTemporaryFolder { folder in
+        for version in [nil, 0, 6] {
+          let old = try apk(version)
+          await #expect(throws: failure(.outdated)) {
+            _ = try await serving(old).fetch(source(), into: folder) { _ in }
+          }
+        }
+        let left = try names(in: folder)
+        #expect(left.isEmpty)
+        for version in [7, 8] {
+          _ = try await serving(apk(version)).fetch(source(), into: folder) { _ in }
+        }
       }
     }
 

@@ -7,13 +7,22 @@ public struct AppSource: Sendable {
   public let fileName: String
   /// SHA-256 of the publisher's APK signing certificate, in lowercase hex.
   public let certificateSHA256: String
+  /// An older release is refused, even with the publisher's signature.
+  public let minimumVersionCode: Int64
+
+  /// F-Droid 2.0.3, read from the manifest of https://f-droid.org/F-Droid.apk on
+  /// 24 December 2026. https://f-droid.org/api/v1/packages/org.fdroid.fdroid lists
+  /// the same code as the suggested version. Raise it by hand, and never above
+  /// the version that the first address serves, or every download is refused.
+  static let fdroidMinimumVersionCode: Int64 = 2_000_053
 
   /// The official F-Droid client. The fingerprint is the "APK signing certificate
   /// fingerprint" listed for the F-Droid client app at
   /// https://f-droid.org/docs/Release_Channels_and_Signing_Keys/
   public static let fdroid = AppSource(
     url: URL(string: "https://f-droid.org/F-Droid.apk")!, fileName: "F-Droid.apk",
-    certificateSHA256: "43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab")
+    certificateSHA256: "43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab",
+    minimumVersionCode: fdroidMinimumVersionCode)
 }
 
 public enum AppSourceError: LocalizedError, Equatable, Sendable {

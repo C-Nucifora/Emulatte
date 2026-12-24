@@ -30,8 +30,9 @@ public struct AppSourceDownloader: Sendable {
     self.transport = transport
   }
 
-  /// Downloads `source` into `folder` and checks who signed it. The file gets its
-  /// real name only if it passes, so a returned file has always been checked.
+  /// Downloads `source` into `folder` and checks who signed it and how old it is.
+  /// The file gets its real name only if it passes, so a returned file has always
+  /// been checked.
   public func fetch(
     _ source: AppSource, into folder: URL,
     progress: @escaping @Sendable (AppSourceProgress) -> Void
@@ -44,7 +45,10 @@ public struct AppSourceDownloader: Sendable {
       try await transport.download(source.url, to: partial, progress: progress)
       try Task.checkCancellation()
       try AppSourceSignature.check(partial, certificateSHA256: source.certificateSHA256)
-      try Self.requireAPK(partial)
+      let version = try Self.versionOfAPK(partial)
+      guard version >= source.minimumVersionCode else {
+        throw AppSourceError.checkFailed(.outdated)
+      }
       try Task.checkCancellation()
       guard rename(partial.path, destination.path) == 0 else {
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -61,10 +65,11 @@ extension AppSourceDownloader {
   /// The installer opens a file without a manifest as a bundle and installs the
   /// APKs inside it. Android then never sees the outer file, so the certificate
   /// checked there would say nothing about what gets installed.
-  private static func requireAPK(_ file: URL) throws {
+  private static func versionOfAPK(_ file: URL) throws -> Int64 {
     guard let package = try? PackageArchive(url: file), package.summary.format == .apk else {
       throw AppSourceError.checkFailed(.notAnAPK)
     }
+    return package.summary.versionCode
   }
 }
 
