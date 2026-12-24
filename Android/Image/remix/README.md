@@ -82,6 +82,7 @@ The table lists changes from CI build 17174557. Product variables come from [aos
 | `CF_VENDOR_NO_UWB=true` | Remove vendor `com.android.hardware.uwb`, `ro.vendor.uwb.dev`, the UWB feature XML and `cuttlefish_overlay_uwb_gsi`. Remove product `cuttlefish_overlay_uwb` |
 | `CF_VENDOR_NO_THREADNETWORK=true` | Remove vendor `com.android.hardware.threadnetwork` and system_ext `ThreadNetworkDemoApp` with its privileged grants |
 | `PRODUCT_VENDOR_PROPERTIES` | Set `ro.boot.vendor.apex.com.android.hardware.nfc=none` on vendor |
+| `PRODUCT_COPY_FILES`, [camera sharing](../README.md#camera-sharing) | Install `vendor/etc/external_camera_config.xml` for the virtio-media provider selected by `--cameras` |
 | `PRODUCT_COPY_FILES`, [input/input.mk](../input/input.mk) | Install `system_ext/etc/permissions/emulatte-absent-hardware.xml`, `vendor/etc/init/init.emulatte.rc` and `vendor/etc/input-port-associations.xml` |
 | `PRODUCT_PACKAGE_OVERLAYS`, [framework resources](../overlay/frameworks/base/core/res/res/values/config.xml) | Set `config_localDisplaysMirrorContent=false` via the static system_ext `EmulatteDisplays` APK |
 | `PRODUCT_PACKAGES`, [EmulatteFrameworkOverlay](../overlay/EmulatteFrameworkOverlay/res/values/config.xml) | Install on system_ext with priority 1, `config_disableLockscreenByDefault=true`, `config_multiuserMaximumUsers=1` and `config_enableMultiUserUI=false` |

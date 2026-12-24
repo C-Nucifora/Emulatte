@@ -43,6 +43,10 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     vendor/emulatte/Image/init/init.emulatte.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.emulatte.rc
 
+# Only the virtio-media provider selected by --cameras reads this file.
+PRODUCT_COPY_FILES += \
+    vendor/emulatte/Image/camera/external_camera_config.xml:$(TARGET_COPY_OUT_VENDOR)/etc/external_camera_config.xml
+
 # The player does not run nested protected VMs. Its disk has no pvmfw partition.
 PRODUCT_BUILD_PVMFW_IMAGE := false
 

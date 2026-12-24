@@ -172,6 +172,20 @@ class RepackParity(unittest.TestCase):
         self.assertCountEqual([(f["source"], f["destination"]) for f in self.data["files"]], expected)
         self.assertCountEqual(self.data["remove_files"], [p for _, paths in OMITTED.values() for p in paths])
 
+    def test_external_camera_config(self):
+        destination = "vendor/etc/external_camera_config.xml"
+        source = IMAGE / "camera/external_camera_config.xml"
+        self.assertIn(f"vendor/emulatte/Image/camera/{source.name}:{destination}",
+                      self.product["PRODUCT_COPY_FILES"].split())
+        self.assertIn({"source": source, "destination": destination}, self.data["files"])
+
+        root = ET.parse(source).getroot()
+        self.assertEqual(root.tag, "ExternalCamera")
+        self.assertEqual([node.text for node in root.findall("Provider/ignore/id")], ["0"])
+        limit, = root.findall("Device/FpsList/Limit")
+        self.assertEqual(limit.attrib, {"width": "1920", "height": "1080", "fpsBound": "30.0"})
+        self.assertEqual(root.find("Device/Orientation").get("degree"), "270")
+
     def test_packages_and_policy(self):
         app, = self.data["apps"]
         self.assertEqual(app, {
