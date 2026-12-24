@@ -42,7 +42,14 @@ final class A11yWatch {
     static void stream(Context context, Displays displays, JSONObject request,
             FileInputStream in, OutputStream out) throws RequestException {
         A11yBridge bridge = A11yBridge.require();
-        int display = displays.require(RequestHandler.requireInteger(request, "display"));
+        long id = RequestHandler.requireInteger(request, "display");
+        int display;
+        try {
+            display = displays.require(id);
+        } catch (RequestException e) {
+            // The Mac tries again after this code. Without one it would stop for good.
+            throw new RequestException(e.getMessage(), "unavailable");
+        }
         A11yWatch watch = new A11yWatch(context, bridge, display, out);
         bridge.watches.add(watch);
         try {

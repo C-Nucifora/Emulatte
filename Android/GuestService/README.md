@@ -610,7 +610,7 @@ While any accessibility service is on, every app builds accessibility trees, and
 
 A second session gets `code` `busy`. One that arrives while the last is closing waits for it. If Android does not connect the service within 10 seconds, the reply has `code` `unavailable`.
 
-**`a11y.watch`** streams one display, by the `id` from `displays`. Without a session it fails with `code` `disabled`.
+**`a11y.watch`** streams one display, by the `id` from `displays`. Without a session it fails with `code` `disabled`. If Android does not have that display now, `code` is `unavailable`, and the Mac tries again.
 
 | `event` | Other fields |
 | --- | --- |
