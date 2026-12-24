@@ -321,11 +321,22 @@ class SourcePatch(unittest.TestCase):
                 self.assertEqual("player_patches remove microg" in result.stderr, not works)
 
     def test_default_routes_never_mention_it(self):
-        routes = [IMAGE / "aosp_player_cf_arm64.mk", *IMAGE.glob("*.patch"),
-                  *(p for p in (IMAGE / "remix").iterdir() if p.is_file())]
-        for path in routes:
-            with self.subTest(path=path.name):
-                self.assertNotRegex(path.read_bytes(), rb"(?i)microg|signature.?spoof")
+        words = r"(?i)microg|gmscore|com\.google\.android\.gms|com\.android\.vending|signature.?spoof"
+        files = [p for p in IMAGE.parent.rglob("*")
+                 if p.is_file() and MICROG not in p.parents and "__pycache__" not in p.parts]
+        for path in (IMAGE / "aosp_player_cf_arm64.mk", IMAGE / "remix/remix.py", IMAGE / "remix/payload.json"):
+            self.assertIn(path, files)
+        for path in files:
+            if path != IMAGE / "README.md":  # The build guide documents the variant.
+                with self.subTest(path=path.relative_to(IMAGE.parent)):
+                    self.assertNotRegex(path.read_bytes(), words.encode())
+        # Check what the default repack would install after it reads the product makefiles.
+        manifest = repack.payload.load(repack.remix.HERE / "payload.json")
+        for entry in manifest["apps"] + manifest["overlays"] + manifest["files"]:
+            self.assertNotIn(MICROG, entry.get("source", entry.get("resources")).parents)
+        rest = str({key: value for key, value in manifest.items() if key != "files"})
+        self.assertNotRegex(rest.replace(str(IMAGE.parents[1]), "")  # The checkout can have any name.
+                            + "".join(entry["destination"] for entry in manifest["files"]), words)
 
 
 @unittest.skipUnless(shutil.which("javac") and shutil.which("java") and shutil.which("curl"),
