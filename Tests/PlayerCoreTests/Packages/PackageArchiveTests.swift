@@ -73,7 +73,7 @@
       }
     }
 
-    @Test func xapkInstallsDeclaredAPKsAndExpansions() throws {
+    @Test func xapkListsDeclaredAPKsAndBlocksExpansionTransfer() throws {
       let destination = "Android/obb/\(playerPackage)/main.7.\(playerPackage).obb"
       try withFiles([("player.xapk", try xapk(expansionPath: destination))]) { urls in
         let summary = try PackageArchive(url: urls[0]).summary
@@ -82,18 +82,20 @@
         #expect(
           summary.obbFiles == [OBBFile(entryPath: "main.obb", destination: destination, size: 5)])
         #expect(summary.obbBytes == 5)
+        #expect(!summary.isInstallable)
       }
     }
 
     // MARK: Split selection
 
-    @Test func batchGroupsLooseSplitsWithTheirBase() throws {
+    @Test(arguments: ["player.apk", "player.apkm"])
+    func batchGroupsLooseSplitsWithTheirBase(name: String) throws {
       let arm64 = try makeAPK(split: "config.arm64_v8a", abis: ["arm64-v8a"])
       let base = try makeAPK()
       // Some configuration splits have no version code of their own.
       let x86 = try makeAPK(split: "config.x86", version: nil, abis: ["x86"])
       let files = [
-        ("arm64.apk", arm64), ("player.apk", base), ("x86.apk", x86),
+        ("arm64.apk", arm64), (name, base), ("x86.apk", x86),
         ("other.apk", try makeAPK("com.example.other")),
       ]
       try withFiles(files) { urls in
@@ -113,9 +115,10 @@
       }
     }
 
-    @Test func batchRejectsSplitsWithoutAMatchingBase() throws {
+    @Test(arguments: ["base.apk", "base.apkm"])
+    func batchRejectsSplitsWithoutAMatchingBase(name: String) throws {
       let files = [
-        ("base.apk", try makeAPK(version: 7)),
+        (name, try makeAPK(version: 7)),
         ("split.apk", try makeAPK(split: "config.arm64_v8a", version: 8, abis: ["arm64-v8a"])),
       ]
       try withFiles(files) { urls in
@@ -125,6 +128,100 @@
 
         let orphan = try #require(PackageArchive.inspectBatch([urls[1]]).first)
         #expect(throws: PackageError.noBaseAPK) { try orphan.result.get() }
+      }
+    }
+
+    @Test(arguments: ["config.arm64_v8a", "config.fr"])
+    func selectedSplitsWithoutAVersionUseZero(split: String) throws {
+      let files = [
+        ("base.apk", try makeAPK()), ("zero.apk", try makeAPK(version: 0)),
+        ("split.apk", try makeAPK(split: split, version: nil)),
+      ]
+      try withFiles(files) { urls in
+        let mismatch = PackageArchive.inspectBatch([urls[0], urls[2]])
+        #expect(mismatch.count == 1)
+        let result = try #require(mismatch.first).result
+        expectMalformed { try result.get() }
+        let zero = PackageArchive.inspectBatch([urls[1], urls[2]])
+        let summary = try #require(zero.first).result.get().summary
+        #expect(summary.parts.map(\.splitName) == [nil, split])
+        #expect(summary.isInstallable)
+      }
+    }
+
+    @Test func onlyMatchingLooseExpansionsBlockInstallation() throws {
+      let main = "main.7.\(playerPackage).obb"
+      let patch = "patch.7.\(playerPackage).obb"
+      let files = [
+        ("base.apk", try makeAPK()), (main, Data(count: 3)), (patch, Data(count: 5)),
+        ("main.8.\(playerPackage).obb", Data(count: 11)),
+      ]
+      try withFiles(files) { urls in
+        try withFiles([(main, Data(count: 13))]) { other in
+          let results = PackageArchive.inspectBatch(urls + other)
+          #expect(results.map(\.url) == [urls[0], urls[3], other[0]])
+          let summary = try #require(results.first).result.get().summary
+          #expect(summary.obbFiles.map(\.entryPath) == [main, patch])
+          #expect(summary.obbBytes == 8)
+          #expect(!summary.isInstallable)
+          let unrelated = PackageArchive.inspectBatch([urls[0], urls[3], other[0]])
+          #expect(try #require(unrelated.first).result.get().summary.isInstallable)
+        }
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func inPlaceEditsAbortBeforeTheLastChunk(duringTransfer: Bool) throws {
+      let apk = try makeAPK(files: [ZipFile("assets/data", Data(count: ZipArchive.chunkSize))])
+      try withFiles([("base.apk", apk)]) { urls in
+        let url = urls[0]
+        let archive = try PackageArchive(url: url)
+        let part = try #require(archive.summary.parts.first)
+        func rewrite() throws {
+          var edited = apk
+          edited[ZipArchive.chunkSize] ^= 1
+          try edited.write(to: url)
+          try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: url.path)
+        }
+        if !duringTransfer { try rewrite() }
+        var sent = 0
+        #expect(throws: PackageError.self) {
+          try archive.stream(part) { chunk in
+            sent += chunk.count
+            if duringTransfer { try rewrite() }
+          }
+        }
+        #expect(sent == (duringTransfer ? ZipArchive.chunkSize : 0))
+        #expect(sent < part.size)
+      }
+    }
+
+    @Test func replacingThePathKeepsTheInspectedFileOpen() throws {
+      let apk = try makeAPK()
+      try withFiles([("base.apk", apk)]) { urls in
+        let archive = try PackageArchive(url: urls[0])
+        let part = try #require(archive.summary.parts.first)
+        try makeAPK(version: 8).write(to: urls[0], options: .atomic)
+        #expect(try bytes(of: part, in: archive) == apk)
+      }
+    }
+
+    @Test func aBadOuterChecksumWithholdsTheLastAPKChunk() throws {
+      let asset = Data("unchanged asset".utf8)
+      let apk = try makeAPK(files: [ZipFile("assets/data", Data(count: ZipArchive.chunkSize) + asset)])
+      var bundle = try zip([ZipFile("base.apk", apk)])
+      let range = try #require(bundle.range(of: asset))
+      bundle[range.lowerBound] ^= 1
+      try withFiles([("bundle.apks", bundle)]) { urls in
+        let archive = try PackageArchive(url: urls[0])
+        let part = try #require(archive.summary.parts.first)
+        var sent = 0
+        #expect(throws: PackageError.checksumMismatch("base.apk")) {
+          try archive.stream(part) { sent += $0.count }
+        }
+        #expect(sent == ZipArchive.chunkSize)
+        #expect(sent < part.size)
       }
     }
 

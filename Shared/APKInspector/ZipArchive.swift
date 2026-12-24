@@ -15,6 +15,7 @@ protocol ZipSource: Sendable {
 final class FileSource: ZipSource {
   let size: UInt64
   private let descriptor: Int32
+  private let modified: (Int, Int)
 
   convenience init(url: URL) throws {
     guard url.isFileURL, !url.path.utf8.contains(0) else { throw PackageError.unknownFormat }
@@ -39,9 +40,19 @@ final class FileSource: ZipSource {
       throw PackageError.unknownFormat
     }
     size = UInt64(info.st_size)
+    modified = (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
   }
 
   deinit { close(descriptor) }
+
+  func checkUnchanged() throws {
+    var info = stat()
+    guard fstat(descriptor, &info) == 0 else {
+      throw PackageError.io(String(cString: strerror(errno)))
+    }
+    guard info.st_size == size, (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec) == modified
+    else { throw PackageError.io("The file changed after inspection. Open it again.") }
+  }
 
   func read(at offset: UInt64, count: Int) throws -> [UInt8] {
     guard count >= 0, offset <= size, UInt64(count) <= size - offset else {

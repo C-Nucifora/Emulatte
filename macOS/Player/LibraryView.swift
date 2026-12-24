@@ -38,7 +38,11 @@ struct LibraryView: View {
       Group {
         switch model.page ?? .apps {
         case .apps: applications
-        case .packages: InstallerView(model: model, session: session)
+        case .packages:
+          InstallerView(model: model, session: session) {
+            search = ""
+            model.page = .apps
+          }
         case .sharing:
           SharingView(model: model, session: session, notifications: model.notifications)
         case .runtime: RuntimeView(model: model, session: session)
@@ -50,6 +54,12 @@ struct LibraryView: View {
         if model.page == .apps, session.ready {
           Button(action: model.refresh) { Label("Refresh", systemImage: "arrow.clockwise") }
             .help("Refresh applications")
+        }
+        if let id = model.installing, model.page != .packages || model.selectedPackage != id {
+          Button("Show Installation") {
+            model.selectedPackage = id
+            model.page = .packages
+          }
         }
         Button(action: model.choosePackages) {
           Label("Open Package", systemImage: "plus")

@@ -69,7 +69,7 @@ public enum CompatibilityIssue: Sendable, Equatable, Codable {
     case .requiresNewerAndroid(let minSdk, let available):
       "This app needs Android API \(minSdk). The guest provides API \(available)."
     case .unsupportedAssetPacks(let names):
-      "The app has asset packs that cannot be installed from this file: \(names.joined(separator: ", ")). Only install-time packs without device-specific versions are supported."
+      "The app has asset packs that cannot be installed from this file: \(names.joined(separator: ", ")). Choose a build with compatible install-time packs."
     }
   }
 }
@@ -86,7 +86,7 @@ public struct PackageSummary: Sendable {
   public let icon: PackageIcon?
   /// APKs that will be installed, base first.
   public let parts: [APKPart]
-  /// ABI splits omitted from the install set.
+  /// Split IDs omitted from the selected variant and its asset packs.
   public let skippedSplits: [String]
   public let obbFiles: [OBBFile]
   public let nativeABIs: [String]
@@ -94,7 +94,7 @@ public struct PackageSummary: Sendable {
 
   public let installBytes: UInt64
   public let obbBytes: UInt64
-  public var isInstallable: Bool { !compatibility.contains { $0.isBlocking } }
+  public var isInstallable: Bool { obbFiles.isEmpty && !compatibility.contains { $0.isBlocking } }
 
   /// Recheck the guest's API level without losing issues found during inspection.
   public func compatibility(forSDK sdk: Int) -> [CompatibilityIssue] {
@@ -136,6 +136,11 @@ public final class PackageArchive: Sendable {
     try self.init(url: url, input: Input(url), guestSDK: guestSDK, languages: languages)
   }
 
+  convenience init(url: URL, guestSDK: Int, languages: [String], target: BundleTarget) throws {
+    try self.init(
+      url: url, input: Input(url), guestSDK: guestSDK, languages: languages, target: target)
+  }
+
   private enum Input {
     case apk(ParsedAPK)
     case bundle(ZipArchive)
@@ -156,8 +161,8 @@ public final class PackageArchive: Sendable {
   }
 
   private init(
-    url: URL, input: Input, splits: [ParsedAPK] = [], guestSDK: Int,
-    languages: [String] = Locale.preferredLanguages
+    url: URL, input: Input, splits: [ParsedAPK] = [], obb: [OBBFile] = [], guestSDK: Int,
+    languages: [String] = Locale.preferredLanguages, target: BundleTarget = BundleTarget()
   ) throws {
     self.url = url
     switch input {
@@ -165,11 +170,12 @@ public final class PackageArchive: Sendable {
       guard base.part.splitName == nil else { throw PackageError.noBaseAPK }
       let selection = try Self.select(base: base, splits: splits)
       summary = try Self.summarize(
-        format: .apk, base: base, selection: selection, obb: [], guestSDK: guestSDK,
+        format: .apk, base: base, selection: selection, obb: obb, guestSDK: guestSDK,
         languages: languages)
       sources = Dictionary(uniqueKeysWithValues: selection.apks.map { ($0.part, $0.archive) })
     case .bundle(let outer):
-      summary = try Self.inspectBundle(outer, url: url, guestSDK: guestSDK, languages: languages)
+      summary = try Self.inspectBundle(
+        outer, url: url, guestSDK: guestSDK, languages: languages, target: target)
       sources = Dictionary(uniqueKeysWithValues: summary.parts.map { ($0, outer) })
     }
   }
@@ -182,10 +188,16 @@ public final class PackageArchive: Sendable {
   {
     var packages: [String: [(index: Int, apk: ParsedAPK)]] = [:]
     var results: [Int: (url: URL, result: Result<PackageArchive, Error>)] = [:]
+    var expansions: [URL: [Int]] = [:]
     for (index, url) in urls.enumerated() {
       do {
+        if url.pathExtension.lowercased() == "obb" {
+          expansions[url.deletingLastPathComponent(), default: []].append(index)
+          results[index] = (url, .failure(PackageError.noBaseAPK))
+          continue
+        }
         let input = try Input(url)
-        if case .apk(let apk) = input, url.pathExtension.lowercased() == "apk" {
+        if case .apk(let apk) = input {
           packages[apk.packageName, default: []].append((index, apk))
         } else {
           results[index] = (
@@ -195,6 +207,22 @@ public final class PackageArchive: Sendable {
       } catch {
         results[index] = (url, .failure(error))
       }
+    }
+
+    func loose(_ base: ParsedAPK, at url: URL, splits: [ParsedAPK] = []) throws -> PackageArchive {
+      let suffix = "\(base.versionCode ?? 0).\(base.packageName).obb"
+      var obb: [OBBFile] = []
+      for index in expansions[url.deletingLastPathComponent()] ?? [] {
+        let name = urls[index].lastPathComponent
+        guard name == "main.\(suffix)" || name == "patch.\(suffix)" else { continue }
+        obb.append(
+          OBBFile(
+            entryPath: name, destination: "Android/obb/\(base.packageName)/\(name)",
+            size: try FileSource(url: urls[index]).size))
+        results[index] = nil
+      }
+      return try PackageArchive(
+        url: url, input: .apk(base), splits: splits, obb: obb, guestSDK: guestSDK)
     }
 
     for files in packages.values {
@@ -215,9 +243,7 @@ public final class PackageArchive: Sendable {
         if splits.isEmpty && !hasOrphan {
           for file in group {
             let url = urls[file.index]
-            let result = Result {
-              try PackageArchive(url: url, input: .apk(file.apk), guestSDK: guestSDK)
-            }
+            let result = Result { try loose(file.apk, at: url) }
             results[file.index] = (url, result)
           }
           continue
@@ -238,9 +264,7 @@ public final class PackageArchive: Sendable {
           continue
         }
         let url = urls[base.index]
-        let result = Result {
-          try PackageArchive(url: url, input: .apk(base.apk), splits: splits, guestSDK: guestSDK)
-        }
+        let result = Result { try loose(base.apk, at: url, splits: splits) }
         results[first.index] = (url, result)
       }
     }
@@ -249,13 +273,26 @@ public final class PackageArchive: Sendable {
 
   /// Pass a part from summary.parts. Discard partial output if streaming throws.
   public func stream(_ part: APKPart, _ body: (Data) throws -> Void) throws {
-    guard let source = sources[part] else { throw PackageError.unselectedPart }
-    if let path = part.entryPath {
-      guard let entry = source.entry(path) else { throw PackageError.missingEntry(path) }
-      try source.stream(entry, body)
-    } else {
-      try source.copy(from: 0, count: part.size, body)
+    guard let archive = sources[part] else { throw PackageError.unselectedPart }
+    let file = archive.source as? FileSource
+    try file?.checkUnchanged()
+    // Android can commit as soon as it has the last byte. Finish validation first.
+    var remaining = part.size
+    var last: Data?
+    func emit(_ chunk: Data) throws {
+      guard chunk.count <= remaining else { throw PackageError.malformed("APK size changed.") }
+      remaining -= UInt64(chunk.count)
+      if remaining == 0 { last = chunk } else { try body(chunk) }
     }
+    if let path = part.entryPath {
+      guard let entry = archive.entry(path) else { throw PackageError.missingEntry(path) }
+      try archive.stream(entry, emit)
+    } else {
+      try archive.copy(from: 0, count: part.size, emit)
+    }
+    guard let last else { throw PackageError.malformed("An APK ended early.") }
+    try file?.checkUnchanged()
+    try body(last)
   }
 
   private struct ParsedAPK {
@@ -381,7 +418,7 @@ public final class PackageArchive: Sendable {
   }
 
   private static func inspectBundle(
-    _ outer: ZipArchive, url: URL, guestSDK: Int, languages: [String]
+    _ outer: ZipArchive, url: URL, guestSDK: Int, languages: [String], target: BundleTarget
   ) throws
     -> PackageSummary
   {
@@ -406,6 +443,7 @@ public final class PackageArchive: Sendable {
     var candidates = outer.entries.filter { $0.path.lowercased().hasSuffix(".apk") }
     guard !candidates.isEmpty else { throw PackageError.unknownFormat }
     var packs: [AssetPack] = []
+    var skipped: [String] = []
     if let declared = xapk?.splitAPKs, !declared.isEmpty {
       candidates = try declared.map { item in
         guard item.file.lowercased().hasSuffix(".apk"), let entry = outer.entry(item.file) else {
@@ -414,7 +452,8 @@ public final class PackageArchive: Sendable {
         return entry
       }
     } else {
-      packs = try assetPacks(in: outer)
+      let table = try outer.entry("toc.pb").map { try ProtoMessage([UInt8](outer.data(of: $0))) }
+      packs = try assetPacks(in: outer, table: table)
       candidates.removeAll { $0.path.hasPrefix(assetSlicePrefix) }
       if candidates.contains(where: { $0.path.hasPrefix("splits/") || $0.path == "base.apk" }) {
         // Bundletool can also include independent standalone and instant alternatives.
@@ -428,6 +467,10 @@ public final class PackageArchive: Sendable {
           throw PackageError.malformed(
             "Multiple APK variants are unsupported. Choose one split set.")
         }
+      }
+      if let table, candidates.allSatisfy({ $0.path.hasPrefix("splits/") }) {
+        try BundleTarget.selectVariant(
+          table, candidates: &candidates, sdk: guestSDK, languages: languages, skipped: &skipped)
       }
       // Standalone and universal APKs can already contain the install-time packs.
       guard packs.isEmpty || candidates.allSatisfy({ $0.path.hasPrefix("splits/") }) else {
@@ -456,15 +499,18 @@ public final class PackageArchive: Sendable {
     var unsupportedPacks: [String] = []
     let codeSplits = splits.count
     for pack in packs {
-      if let apk = try pack.installable(from: outer, base: base) {
-        splits.append(apk)
+      if let parts = try pack.installable(from: outer, base: base, target: target) {
+        splits.append(contentsOf: parts)
+        let selected = Set(parts.compactMap(\.part.splitName))
+        skipped += try pack.splitIDs.filter { !selected.contains($0) }
       } else {
         unsupportedPacks.append(pack.name)
+        skipped += try pack.splitIDs
       }
     }
     splits.sort { ($0.part.splitName ?? "") < ($1.part.splitName ?? "") }
     let selection = try select(
-      base: base, splits: splits, assetPacks: splits.count - codeSplits,
+      base: base, splits: splits, assetPacks: splits.count - codeSplits, skipped: skipped.sorted(),
       issues: unsupportedPacks.isEmpty
         ? [] : [.unsupportedAssetPacks(names: unsupportedPacks.sorted())])
     let obb =
@@ -483,12 +529,43 @@ public final class PackageArchive: Sendable {
     /// Delivered with the app on every device, without country or device conditions.
     let isInstallTime: Bool
     let slices: [ZipEntry]
+    let descriptions: [ProtoMessage]
 
-    /// The pack's only APK, or nil when installing it would leave out data or need a choice.
-    func installable(from outer: ZipArchive, base: ParsedAPK) throws -> ParsedAPK? {
-      guard isInstallTime, slices.count == 1 else { return nil }
-      let apk = try ParsedAPK(archive: outer.nestedArchive(slices[0]), entry: slices[0])
-      if apk.manifest.attribute("configForSplit")?.stringValue == name { return nil }
+    var splitIDs: [String] {
+      get throws { try descriptions.compactMap { try $0.messages(7).first?.string(1) } }
+    }
+
+    func installable(from outer: ZipArchive, base: ParsedAPK, target: BundleTarget) throws
+      -> [ParsedAPK]?
+    {
+      guard isInstallTime, !slices.isEmpty else { return nil }
+      var indices = [0]
+      if slices.count > 1 {
+        let masters = try descriptions.indices.filter {
+          try descriptions[$0].messages(7).first?.varint(2) == 1
+        }
+        guard masters.count == 1, let config = try target.assetConfiguration(descriptions)
+        else { return nil }
+        indices = [masters[0], config]
+      }
+      var parts: [ParsedAPK] = []
+      for index in indices {
+        let entry = slices[index]
+        let apk = try ParsedAPK(archive: outer.nestedArchive(entry), entry: entry)
+        let config = apk.manifest.attribute("configForSplit")
+        if slices.count == 1, config?.stringValue == name { return nil }
+        let splitID = try descriptions[index].messages(7).first?.string(1)
+        let matchesPack = parts.isEmpty
+          ? apk.part.splitName == name && config == nil
+          : config?.stringValue == name && apk.part.splitName != nil && apk.part.splitName == splitID
+        guard matchesPack, apk.packageName == base.packageName, apk.versionCode != nil,
+          apk.versionCode == base.versionCode, apk.abis.isEmpty,
+          apk.archive.entry("classes.dex") == nil
+        else { throw PackageError.malformed("Asset pack \(name) does not match the base APK.") }
+        parts.append(apk)
+      }
+      guard parts.count == 1 else { return parts }
+      let apk = parts[0]
       // Bundletool adds this key to a pack's main APK after moving texture or device-specific
       // files into other slices. BinaryXML drops elements this deep, so search the raw strings.
       let manifest = try apk.archive.data(at: "AndroidManifest.xml")
@@ -496,14 +573,7 @@ public final class PackageArchive: Sendable {
         "com.android.vending.splits.required".data(using: $0)
       }
       if markers.contains(where: { manifest.range(of: $0) != nil }) { return nil }
-      guard apk.part.splitName == name, apk.manifest.attribute("configForSplit") == nil,
-        apk.packageName == base.packageName, apk.versionCode != nil,
-        apk.versionCode == base.versionCode, apk.abis.isEmpty,
-        apk.archive.entry("classes.dex") == nil
-      else {
-        throw PackageError.malformed("Asset pack \(name) does not match the base APK.")
-      }
-      return apk
+      return parts
     }
   }
 
@@ -513,11 +583,11 @@ public final class PackageArchive: Sendable {
   /// BuildApksResult.asset_slice_set = 3, AssetSliceSet.asset_module_metadata = 1 and
   /// apk_description = 2, AssetModuleMetadata.name = 1, delivery_type = 4 (INSTALL_TIME = 1) and
   /// targeting = 6, ApkDescription.path = 2.
-  private static func assetPacks(in outer: ZipArchive) throws -> [AssetPack] {
+  private static func assetPacks(in outer: ZipArchive, table: ProtoMessage?) throws -> [AssetPack] {
     let stored = Set(outer.entries.map(\.path).filter {
       $0.hasPrefix(assetSlicePrefix) && !$0.hasSuffix("/")
     })
-    guard let toc = outer.entry("toc.pb") else {
+    guard let table else {
       guard stored.isEmpty else { throw PackageError.missingEntry("toc.pb") }
       return []
     }
@@ -525,12 +595,13 @@ public final class PackageArchive: Sendable {
     var packs: [AssetPack] = []
     var names = Set<String>()
     var listed = Set<String>()
-    for set in try ProtoMessage([UInt8](outer.data(of: toc))).messages(3) {
+    for set in try table.messages(3) {
       let modules = try set.messages(1)
       guard modules.count == 1, let name = try modules[0].string(1), !name.isEmpty,
         names.insert(name).inserted
       else { throw invalid }
-      let slices = try set.messages(2).map { description in
+      let descriptions = try set.messages(2)
+      let slices = try descriptions.map { description in
         guard let path = try description.string(2), path.hasPrefix(assetSlicePrefix),
           listed.insert(path).inserted
         else { throw invalid }
@@ -538,65 +609,13 @@ public final class PackageArchive: Sendable {
         return entry
       }
       let isInstallTime = modules[0].varint(4) == 1 && !modules[0].hasContent(6)
-      packs.append(AssetPack(name: name, isInstallTime: isInstallTime, slices: slices))
+      packs.append(AssetPack(
+        name: name, isInstallTime: isInstallTime, slices: slices, descriptions: descriptions))
     }
     guard stored.isSubset(of: listed) else {
       throw PackageError.malformed("The bundle has asset packs that toc.pb does not list.")
     }
     return packs
-  }
-
-  /// The few protocol buffer features needed to read toc.pb.
-  private struct ProtoMessage {
-    private var varints: [UInt64: UInt64] = [:]
-    private var values: [UInt64: [[UInt8]]] = [:]
-
-    init(_ bytes: [UInt8]) throws {
-      var cursor = ByteCursor(bytes)
-      while cursor.remaining > 0 {
-        let key = try Self.readVarint(&cursor)
-        guard key >> 3 != 0 else { throw PackageError.malformed("Invalid field in toc.pb.") }
-        switch key & 7 {
-        case 0: varints[key >> 3] = try Self.readVarint(&cursor)
-        case 1: try cursor.skip(8)
-        case 2:
-          guard let count = Int(exactly: try Self.readVarint(&cursor)) else {
-            throw PackageError.malformed("Invalid length in toc.pb.")
-          }
-          values[key >> 3, default: []].append(Array(try cursor.slice(count)))
-        case 5: try cursor.skip(4)
-        default: throw PackageError.malformed("Invalid field in toc.pb.")
-        }
-      }
-    }
-
-    func varint(_ field: UInt64) -> UInt64? { varints[field] }
-
-    func hasContent(_ field: UInt64) -> Bool {
-      values[field, default: []].contains { !$0.isEmpty }
-    }
-
-    func messages(_ field: UInt64) throws -> [ProtoMessage] {
-      try values[field, default: []].map { try ProtoMessage($0) }
-    }
-
-    func string(_ field: UInt64) throws -> String? {
-      guard let bytes = values[field]?.last else { return nil }
-      guard let string = String(bytes: bytes, encoding: .utf8) else {
-        throw PackageError.malformed("Invalid text in toc.pb.")
-      }
-      return string
-    }
-
-    private static func readVarint(_ cursor: inout ByteCursor) throws -> UInt64 {
-      var value: UInt64 = 0
-      for shift in stride(from: UInt64(0), to: 64, by: 7) {
-        let byte = try cursor.u8()
-        value |= UInt64(byte & 0x7F) << shift
-        if byte & 0x80 == 0 { return value }
-      }
-      throw PackageError.malformed("Invalid number in toc.pb.")
-    }
   }
 
   private struct Selection {
@@ -607,7 +626,7 @@ public final class PackageArchive: Sendable {
   }
 
   private static func select(
-    base: ParsedAPK, splits: [ParsedAPK], assetPacks: Int = 0,
+    base: ParsedAPK, splits: [ParsedAPK], assetPacks: Int = 0, skipped omitted: [String] = [],
     issues known: [CompatibilityIssue] = []
   ) throws -> Selection {
     let manifest = base.manifest
@@ -616,7 +635,7 @@ public final class PackageArchive: Sendable {
     else { throw PackageError.malformed("A split APK is missing its split name.") }
 
     var selected = [base]
-    var skipped: [String] = []
+    var skipped = omitted
     var names = Set<String>()
     var features = Set<String>()
     var requiredFeatures = Set<String>()
@@ -654,6 +673,10 @@ public final class PackageArchive: Sendable {
         }
         features.insert(split)
         byModule[split, default: []].formUnion(apk.abis)
+      }
+      if apk.versionCode == nil, let version = base.versionCode, version != 0 {
+        throw PackageError.malformed(
+          "Android reads the missing version code of \(split) as 0. The base APK declares \(version).")
       }
       selected.append(apk)
     }

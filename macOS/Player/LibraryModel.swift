@@ -31,6 +31,8 @@ struct PackageItem: Identifiable {
 
 @MainActor
 final class LibraryModel: ObservableObject {
+  enum RefreshState { case idle, refreshing, failed }
+
   let session = RuntimeManager()
   let notifications = NotificationRelay()
   let transfers = FileTransfers()
@@ -38,6 +40,7 @@ final class LibraryModel: ObservableObject {
   @Published var page: LibraryPage? = .apps
   @Published var packages: [PackageItem] = []
   @Published var selectedPackage: UUID?
+  @Published private(set) var refreshState: RefreshState = .idle
   @Published private(set) var installing: UUID?
   @Published private(set) var opening: Set<String> = []
   @Published private(set) var icons: [String: Data] = [:]
@@ -75,6 +78,7 @@ final class LibraryModel: ObservableObject {
       self?.installTask?.cancel()
       self?.refreshTask?.cancel()
       self?.refreshTask = nil
+      self?.refreshState = .idle
       if let self {
         for task in self.launchTasks.values { task.cancel() }
       }
@@ -95,7 +99,7 @@ final class LibraryModel: ObservableObject {
 
   func choosePackages() {
     let panel = NSOpenPanel()
-    panel.allowedContentTypes = ["apk", "apks", "apkm", "xapk"].compactMap {
+    panel.allowedContentTypes = ["apk", "apks", "apkm", "xapk", "obb"].compactMap {
       UTType(filenameExtension: $0)
     }
     panel.allowsMultipleSelection = true
@@ -217,10 +221,12 @@ final class LibraryModel: ObservableObject {
 
   func refresh() {
     refreshTask?.cancel()
+    refreshState = .refreshing
     refreshTask = Task {
       defer {
         if !Task.isCancelled {
           refreshTask = nil
+          if refreshState == .refreshing { refreshState = .idle }
           session.pauseIfIdle()
         }
       }
@@ -232,7 +238,10 @@ final class LibraryModel: ObservableObject {
       } catch is CancellationError {
         return
       } catch {
-        if !Task.isCancelled { self.error = error.localizedDescription }
+        if !Task.isCancelled {
+          refreshState = .failed
+          self.error = error.localizedDescription
+        }
       }
     }
   }

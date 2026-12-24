@@ -6,6 +6,7 @@ import SwiftUI
 struct InstallerView: View {
   @ObservedObject var model: LibraryModel
   @ObservedObject var session: RuntimeManager
+  let showApplications: () -> Void
 
   var body: some View {
     if model.packages.isEmpty {
@@ -109,7 +110,15 @@ struct InstallerView: View {
         if item.installed {
           Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
           Spacer()
-          Button("Show Applications") { model.page = .apps }
+          if model.refreshState == .refreshing {
+            ProgressView("Refreshing applications…").controlSize(.small)
+          } else if model.refreshState == .failed {
+            Button("Refresh Applications", action: model.refresh).disabled(!session.ready)
+          } else if session.library.contains(where: { $0.package == summary.packageName }) {
+            Button("Show Applications", action: showApplications)
+          } else {
+            Text("No launcher listed for this package.").foregroundStyle(.secondary)
+          }
         } else if model.installing == item.id {
           ProgressView().controlSize(.small)
           VStack(alignment: .leading, spacing: 2) {

@@ -7,6 +7,42 @@
 
   @Suite("Guest installation", .timeLimit(.minutes(1)))
   struct InstallProtocolTests {
+    @Test func canCancelAPendingInstallAfterInspectingAnotherPackage() async throws {
+      let base = try makeAPK()
+      let (received, signal) = AsyncStream.makeStream(of: Void.self)
+      try await withTemporaryFolder { folder in
+        let first = folder.appending(path: "first.apk")
+        let second = folder.appending(path: "second.apk")
+        try base.write(to: first)
+        try makeAPK("com.example.other").write(to: second)
+        let archive = try PackageArchive(url: first)
+        try await withGuest(
+          script: { guest in
+            defer { signal.finish() }
+            let parts: [[String: Any]] = [["name": "base.apk", "size": base.count]]
+            try guest.expectRequest([
+              "v": 1, "op": "install", "package": playerPackage, "parts": parts,
+            ])
+            _ = try guest.read(base.count)
+            signal.yield()
+            try guest.waitForClose()
+          },
+          test: { client in
+            let install = Task {
+              defer { signal.finish() }
+              try await client.install(archive)
+            }
+            defer { install.cancel() }
+            var requests = received.makeAsyncIterator()
+            _ = await requests.next()
+            let other = try PackageArchive(url: second)
+            #expect(other.summary.packageName != archive.summary.packageName)
+            install.cancel()
+            await expectError(CancellationError()) { try await install.value }
+          })
+      }
+    }
+
     @Test func sendsOnlyTheSelectedAPKsInInstallOrder() async throws {
       let base = try makeAPK()
       let arm64 = try makeAPK(split: "config.arm64_v8a", abis: ["arm64-v8a"])
