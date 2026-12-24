@@ -2,6 +2,8 @@
 
 The player adds a [guest service](../GuestService/README.md), display settings and touch routing to AOSP's ARM64 Cuttlefish phone. Two source patches change the development defaults and let the hardware composer resize attached displays. Both patches apply to the pinned sources. The complete Android image has yet to be built or booted.
 
+To make a release image without an AOSP build, [re-sign Google's CI build](release/README.md) with private keys. That path has named gaps and has not booted yet.
+
 For guest development, [repack a stock CI image](remix/README.md) in about two minutes with cached inputs. It keeps userdebug, automatic adb and public test keys. Never distribute it.
 
 ## Source revisions
