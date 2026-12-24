@@ -210,6 +210,12 @@ class VerifyTests(ScriptCase):
         write(self.app / "Contents/Helpers/avo-vmm", bytes.fromhex("cffaedfe") + str(self.home).encode() + b"/src")
         self.fails("avo-vmm: contains a path into this user")
 
+    def test_a_missing_usage_text_fails(self):
+        for key in ("NSMicrophoneUsageDescription", "NSLocalNetworkUsageDescription"):
+            with self.subTest(key):
+                self.info(**{key: None})
+                self.fails("Info.plist has no " + key)
+
 
 if __name__ == "__main__":
     unittest.main()

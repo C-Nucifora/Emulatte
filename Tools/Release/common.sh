@@ -36,8 +36,12 @@ signing_kind() {
     fi
 }
 
+# Prints a value, or nothing and fails. plutil can report a missing key on
+# standard output, which would pass for a value.
 plist_value() {
-    plutil -extract "$2" raw -o - "$1" 2>/dev/null
+    local value
+    value=$(plutil -extract "$2" raw -o - "$1" 2>/dev/null) || return 1
+    printf '%s\n' "$value"
 }
 
 # Replace an earlier output only if it is one of our app bundles.
