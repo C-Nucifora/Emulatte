@@ -1,0 +1,21 @@
+# The engine's avb.rs, built off the Mac. setup.sh copies the patched source
+# beside these files in a work folder. Nothing here builds inside the repository.
+[package]
+name = "avb-port"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "avb-check"
+path = "src/main.rs"
+
+# As the engine ships: no overflow checks. Panics unwind here, so the rig can
+# report one and go on. The engine itself ends with exit status 101.
+[profile.release]
+debug = 1
+
+[workspace]
