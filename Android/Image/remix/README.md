@@ -40,17 +40,18 @@ On the 12.9 GB Ubuntu builder a run with cached downloads and a cached composer 
 
 ## Identify a booted image
 
-The repacker prints three read-only properties and writes them to `system_ext/etc/build.prop`. Read them on the Mac with adb connected to the guest.
+The repacker prints four read-only properties and writes them to `system_ext/etc/build.prop`. Read them on the Mac with adb connected to the guest.
 
 ```sh
 adb shell getprop ro.emulatte.revision
 adb shell getprop ro.emulatte.payload_sha256
 adb shell getprop ro.emulatte.stock_build
+adb shell getprop ro.emulatte.features
 ```
 
 The revision is the full Git commit. A `-dirty` suffix means the checkout had staged, unstaged or untracked changes. The hash covers the bytes of [payload.json](payload.json). Use the commit to recover the referenced makefiles, resources and guest code. A dirty build cannot be reconstructed from the stamp alone. The stock build is the Android CI number, such as `17174557`. An APK update leaves the image stamp alone.
 
-Send `{"v":1,"op":"image.info"}` to read the [image metadata](../../GuestService/README.md#image-identity). The reply's `image` object includes `revision`, `payloadSHA256` and `stockBuild`. Missing stamps are empty strings. The source build still records the checkout in `out/dist/player-revision.txt` when you follow the [build instructions](../README.md#build-and-record-the-inputs).
+Send `{"v":1,"op":"image.info"}` to read the [image metadata](../../GuestService/README.md#image-identity). The reply's `image` object includes `revision`, `payloadSHA256` `stockBuild` and `features`. Missing build strings are empty. A missing feature list gives an empty array. The source build still records the checkout in `out/dist/player-revision.txt` when you follow the [build instructions](../README.md#build-and-record-the-inputs).
 
 ## Update the guest service
 

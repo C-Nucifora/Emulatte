@@ -19,17 +19,18 @@ class ImageStamp(unittest.TestCase):
         for status, suffix in (("", ""), (" M Android/Image/input/input.mk", "-dirty"),
                                ("?? untracked", "-dirty")):
             with self.subTest(status=status), contextlib.redirect_stdout(io.StringIO()):
-                data = {"properties": {}}
+                data = {"properties": {}, "files": []}
                 with patch("subprocess.check_output", side_effect=["", "a" * 40, status]):
                     remix.stamp(data, "123", path)
                 self.assertEqual(data["properties"], {"system_ext": {
                     "ro.emulatte.revision": "a" * 40 + suffix,
                     "ro.emulatte.payload_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                     "ro.emulatte.stock_build": "123",
+                    "ro.emulatte.features": "",
                 }})
 
     def test_reject_shadowed_stamp(self):
-        data = {"properties": {"product": {"ro.emulatte.revision": "other"}}}
+        data = {"properties": {"product": {"ro.emulatte.features": "other"}}, "files": []}
         with patch("subprocess.check_output", side_effect=["", "a" * 40, ""]):
             with self.assertRaisesRegex(ValueError, "reserved"):
                 remix.stamp(data, "123", TOOL / "payload.json")

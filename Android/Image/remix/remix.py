@@ -137,6 +137,21 @@ def prepare(cache, inputs, target):
     os.environ["PATH"] = os.pathsep.join([*tools, os.environ["PATH"]])
 
 
+def image_features(files):
+    installed = {entry["destination"]: entry["source"] for entry in files}
+    words = []
+    if "vendor/etc/external_camera_config.xml" in installed:
+        words.append("external-camera")
+    if ("product/etc/display_settings.xml" in installed and
+            "system_ext/etc/sysconfig/emulatte-keyboard.xml" in installed):
+        words.append("keyboard")
+    init = installed.get("vendor/etc/init/init.emulatte.rc")
+    if init and re.search(r"^\s*exec_background .* -- /system/bin/modprobe -d "
+                          r"/system/lib/modules virtio_balloon\.ko\s*$", init.read_text(), re.M):
+        words.append("virtio-balloon")
+    return " ".join(words)
+
+
 def stamp(manifest, build, path):
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
@@ -149,7 +164,8 @@ def stamp(manifest, build, path):
     props = manifest["properties"].setdefault("system_ext", {})
     for key, value in (("ro.emulatte.revision", revision),
                        ("ro.emulatte.payload_sha256", sha256(path)),
-                       ("ro.emulatte.stock_build", build)):
+                       ("ro.emulatte.stock_build", build),
+                       ("ro.emulatte.features", image_features(manifest["files"]))):
         if any(key in section for section in manifest["properties"].values()):
             raise ValueError(f"reserved image property: {key}")
         props[key] = value

@@ -15,6 +15,7 @@ GUEST = ANDROID / "GuestService"
 sys.path.insert(0, str(TOOL))
 import payload
 import policy
+import remix
 
 # Source build only. These select the product, device and build graph. Stock
 # stays a userdebug phone with its real fingerprints.
@@ -60,7 +61,7 @@ STOCK_AUDIO = ["audio_policy_configuration.xml", "bluetooth_with_le_audio_policy
 STOCK_PACKAGES = ["android.hardware.audio.parameter_parser.example_service", "com.android.hardware.audio"]
 
 
-def product_settings():
+def product_settings(init=None):
     # Let Make expand the real includes, assignments and partition names
     # independently of the Python repacker. Record calls into absent AOSP.
     script = """
@@ -81,7 +82,14 @@ all: ; @:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "vendor/emulatte").mkdir(parents=True)
-        (root / "vendor/emulatte/Image").symlink_to(IMAGE, target_is_directory=True)
+        image = root / "vendor/emulatte/Image"
+        image.mkdir()
+        for path in IMAGE.iterdir():
+            if path.name == "init" and init is not None:
+                (image / "init").mkdir()
+                (image / "init/init.emulatte.rc").symlink_to(init)
+            else:
+                (image / path.name).symlink_to(path)
         base = root / "device/google/cuttlefish/vsoc_arm64_only/BoardConfig.mk"
         base.parent.mkdir(parents=True)
         base.touch()
@@ -122,6 +130,7 @@ class RepackParity(unittest.TestCase):
         settings = self.product.copy()
         for key in ("PRODUCT_COPY_FILES", "LOCAL_AUDIO_PRODUCT_COPY_FILES", "PRODUCT_PACKAGES",
                     "PRODUCT_PACKAGE_OVERLAYS", "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS", "BOARD_VENDOR_SEPOLICY_DIRS",
+                    "TARGET_SYSTEM_EXT_PROP",
                     "PRODUCT_PRODUCT_PROPERTIES", "PRODUCT_VENDOR_PROPERTIES", "PRODUCT_SYSTEM_EXT_PROPERTIES"):
             settings.pop(key)
         self.assertEqual(settings, {
@@ -184,6 +193,26 @@ class RepackParity(unittest.TestCase):
         self.assertEqual(self.data["properties"], expected)
         # A null removes every assignment, including an optional stock default.
         self.assertEqual(payload.properties("a?=1\na=2\nb=3\n", {"a": None}), "b=3\n")
+
+    def test_image_features(self):
+        def product_line(settings):
+            path = settings["TARGET_SYSTEM_EXT_PROP"].removeprefix("vendor/emulatte/")
+            return (ANDROID / path).read_text().strip()
+
+        key = "ro.emulatte.features"
+        self.assertEqual(product_line(self.product),
+                         f"{key}={remix.image_features(self.data['files'])}")
+        load = ("exec_background u:r:modprobe:s0 root root -- /system/bin/modprobe "
+                "-d /system/lib/modules virtio_balloon.ko")
+        with tempfile.TemporaryDirectory() as tmp:
+            init = Path(tmp) / "init.emulatte.rc"
+            files = [dict(entry, source=init) if entry["destination"] == "vendor/etc/init/init.emulatte.rc"
+                     else entry for entry in self.data["files"]]
+            for command, suffix in (("# " + load, ""), (load, " virtio-balloon")):
+                init.write_text(f"on early-init\n    {command}\n")
+                expected = "external-camera keyboard" + suffix
+                self.assertEqual(product_line(product_settings(init)), f"{key}={expected}")
+                self.assertEqual(remix.image_features(files), expected)
 
     def test_files_and_init(self):
         copies = (self.product["PRODUCT_COPY_FILES"] + " " +
