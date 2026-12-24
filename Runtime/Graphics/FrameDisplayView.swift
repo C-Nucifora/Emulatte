@@ -188,6 +188,13 @@ public final class FrameDisplayView: NSView {
     if case .surfaces(let pool) = presenter?.source, pool.publish(frame) { render() }
   }
 
+  /// The newest frame as a still picture in the display's own pixels, or nil
+  /// while there is none. The game controls editor draws over it.
+  public func snapshot() -> NSImage? {
+    guard let image = presenter?.source.snapshot() else { return nil }
+    return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+  }
+
   public func blank() {
     guard let commandQueue, let source = presenter?.source else { return show(nil) }
     let through: UInt64

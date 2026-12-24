@@ -33,15 +33,15 @@ public final class InputView: NSView, NSMenuItemValidation {
     }
   }
 
-  /// A bound key holds one finger down. The first binding for each key wins.
-  /// An empty list leaves the whole keyboard available for typing.
-  public var touchBindings: [TouchBinding] = [] {
-    didSet {
-      guard oldValue != touchBindings else { return }
-      liftKeyTouches()
-      bindingsByKey = Dictionary(
-        touchBindings.lazy.map { ($0.keyCode, $0) }, uniquingKeysWith: { first, _ in first })
-    }
+  /// Asked before the pointer's finger goes down. The game controls answer false
+  /// while they hold all ten contacts.
+  public var reservePointerContact: () -> Bool = { true }
+  /// Called after the pointer's finger lifts.
+  public var releasePointerContact: () -> Void = {}
+  /// Gets each controller report first. True keeps it from Android, which then
+  /// sees a controller at rest.
+  public var onGamepadReport: ((GamepadReport) -> Bool)? {
+    didSet { gamepad.redirect = onGamepadReport }
   }
 
   public var onKeyboardFocusNeeded: (() -> Void)?
@@ -171,9 +171,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   private var modifiersDown: Set<UInt16> = []
   private var isCapsLockOn = false
 
-  private var bindingsByKey: [UInt16: TouchBinding] = [:]
-  private var keyTouches: [KeyTouch] = []
-  private var releaseCheck: Task<Void, Never>?
+  /// The fingers the game controls hold down. They use contact IDs 2 to 11.
+  private var gameContacts: [TouchContact] = []
   private var pointerTouch: TouchContact?
   private var isMouseDown: Bool { pointerTouch != nil && !isScrolling }
   private var isScrolling = false
@@ -358,10 +357,6 @@ public final class InputView: NSView, NSMenuItemValidation {
     guard canType() else { return }
     syncModifiers(with: event)
     guard !event.modifierFlags.contains(.command) else { return super.keyDown(with: event) }
-    if let binding = bindingsByKey[event.keyCode] {
-      if isFocusedForTyping && !event.isARepeat && !videoRect.isEmpty { pressTouch(binding) }
-      return
-    }
     if typeText(with: event) { return }
     guard let code = KeyMap.code(for: event.keyCode) else { return super.keyDown(with: event) }
     // A repeat of a press that the text system took, in an editor that has since lost input.
@@ -429,7 +424,6 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func keyUp(with event: NSEvent) {
     typing.textKeys.remove(event.keyCode)
-    liftKeyTouches { $0.keyCode == event.keyCode }
     guard let code = KeyMap.code(for: event.keyCode), keysDown.remove(code) != nil else { return }
     send(code, isDown: false)
   }
@@ -466,16 +460,9 @@ public final class InputView: NSView, NSMenuItemValidation {
         keysDown.remove(code)
         send(code, isDown: false)
       }
-      liftKeyTouches { touch in
-        guard let code = KeyMap.code(for: touch.keyCode) else { return false }
-        return KeyMap.functionRemaps.contains(code)
-      }
     }
     // The key up of a key still held now would never arrive.
-    if event.modifierFlags.contains(.command) {
-      releaseKeys()
-      liftKeyTouches()
-    }
+    if event.modifierFlags.contains(.command) { releaseKeys() }
     setModifiers(KeyMap.modifiers(in: event.modifierFlags))
     setCapsLock(event.modifierFlags.contains(.capsLock))
   }
@@ -511,62 +498,24 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   // MARK: - Touches
 
-  private struct KeyTouch {
-    let keyCode: UInt16
-    let contact: TouchContact
-    let canCheckRelease: Bool
-  }
-
-  /// The engine tracks ten contacts per display. A new press never displaces
-  /// an existing finger, even when the last slot belongs to the pointer.
+  /// The engine tracks ten contacts per display. The pointer never displaces a
+  /// finger of the game controls.
   private var canStartTouch: Bool {
-    keyTouches.count + (pointerTouch == nil ? 0 : 1) < 10
+    gameContacts.count + (pointerTouch == nil ? 0 : 1) < 10
   }
 
+  /// The engine replaces the whole set each time, so every command carries the
+  /// game controls' fingers and the pointer's.
   private func postTouches() {
-    var contacts = keyTouches.map(\.contact)
+    var contacts = gameContacts
     if let pointerTouch { contacts.append(pointerTouch) }
     control.post(.touch(display: display, contacts: contacts))
   }
 
-  private func pressTouch(_ binding: TouchBinding) {
-    let key = binding.keyCode
-    // A fresh press after a missed key up must start a new gesture.
-    liftKeyTouches { $0.keyCode == key }
-    guard canStartTouch else { return }
-    // ID 1 belongs to the mouse or scroll finger.
-    let contact = TouchContact(id: UInt32(key) + 2, x: binding.x, y: binding.y)
-    let isDown = CGEventSource.keyState(.combinedSessionState, key: key)
-    keyTouches.append(KeyTouch(keyCode: key, contact: contact, canCheckRelease: isDown))
-    postTouches()
-
-    // AppKit can consume a key up during event tracking. Check only keys
-    // reported down at the original press, so synthetic presses still work.
-    guard isDown, releaseCheck == nil else { return }
-    releaseCheck = Task { [weak self] in
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(100))
-        guard !Task.isCancelled, let self else { return }
-        guard self.isFocusedForTyping else {
-          self.releaseInput()
-          return
-        }
-        self.liftKeyTouches { touch in
-          touch.canCheckRelease
-            && !CGEventSource.keyState(.combinedSessionState, key: touch.keyCode)
-        }
-      }
-    }
-  }
-
-  private func liftKeyTouches(where shouldLift: (KeyTouch) -> Bool = { _ in true }) {
-    let count = keyTouches.count
-    keyTouches.removeAll(where: shouldLift)
-    guard keyTouches.count != count else { return }
-    if !keyTouches.contains(where: \.canCheckRelease) {
-      releaseCheck?.cancel()
-      releaseCheck = nil
-    }
+  /// Replaces the fingers of the game controls. Their owner lifts them when the
+  /// window loses input or the display changes size.
+  public func setGameContacts(_ contacts: [TouchContact]) {
+    gameContacts = contacts
     postTouches()
   }
 
@@ -574,11 +523,9 @@ public final class InputView: NSView, NSMenuItemValidation {
     let hadPointer = pointerTouch != nil
     pointerTouch = nil
     resetScroll()
-    if !keyTouches.isEmpty {
-      liftKeyTouches()
-    } else if hadPointer {
-      postTouches()
-    }
+    guard hadPointer else { return }
+    releasePointerContact()
+    postTouches()
   }
 
   // MARK: - Mouse
@@ -619,6 +566,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// Puts the finger at a point in view coordinates, or moves it there.
   private func touch(_ point: CGPoint) {
     guard let contact = mapping.contact(id: 1, at: point) else { return }
+    guard pointerTouch != nil || reservePointerContact() else { return }
     pointerTouch = contact
     postTouches()
   }
@@ -634,6 +582,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     resetScroll()
     guard pointerTouch != nil else { return }
     pointerTouch = nil
+    releasePointerContact()
     postTouches()
   }
 

@@ -33,14 +33,14 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var currentDisplay: GuestDisplayState?
   private var pendingDensity: Int?
   private var clipboardTask: Task<Void, Never>?
-  private var editor: TouchEditor?
-  private var bindings: [TouchBinding] = []
+  /// Game controls: the profile, its session and the editor. See WindowControls.swift.
+  private let controls: WindowControls
   private var metricsTask: Task<Void, Never>?
-  private(set) var usesGameControls = false
+  var usesGameControls: Bool { controls.isOn }
   var canEditGameControls: Bool {
-    launched && !closing && !paused && editor == nil && input.sourceSize != .zero
+    launched && !closing && !paused && input.sourceSize != .zero
   }
-  var canToggleGameControls: Bool { canEditGameControls && !bindings.isEmpty }
+  var canToggleGameControls: Bool { canEditGameControls && controls.hasControls }
   var showsMetrics: Bool { metricsTask != nil }
   private var needsKeyboardFocus = false
   private var waitingForPort = false
@@ -53,7 +53,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var onClose: (() -> Void)?
   var onUnlockNeeded: (() -> Void)?
   var canReopen: Bool {
-    lease != nil && launched && !closing && !paused && editor == nil && !showingError
+    lease != nil && launched && !closing && !paused && !showingError
       && launchTask == nil && window.attachedSheet == nil
   }
 
@@ -75,6 +75,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
     frames = FrameDisplayView(frame: box)
+    controls = WindowControls(input: input, frames: frames)
     window = WindowHost(
       contentRect: box, styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false)
@@ -89,17 +90,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window.delegate = self
     window.tabbingMode = .disallowed
     window.center()
-    if lease != nil {
-      // Each launcher has its own bundle identifier and defaults domain.
-      if let data = UserDefaults.standard.data(forKey: "touchBindings"),
-        let stored = try? JSONDecoder().decode([TouchBinding].self, from: data)
-      {
-        bindings = stored
-        usesGameControls =
-          !bindings.isEmpty && UserDefaults.standard.bool(forKey: "usesGameControls")
-        if usesGameControls { input.touchBindings = bindings }
-      }
-    }
+    controls.onError = { [weak self] in self?.showError($0, title: "Cannot load game controls") }
     frames.frame = input.bounds
     frames.autoresizingMask = [.width, .height]
     input.isInputEnabled = false
@@ -113,6 +104,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
     input.onFocusLost = { [weak self] in
       self?.clipboardTask?.cancel()
+      self?.controls.focusLost()
       if self?.needsKeyboardFocus == true {
         self?.needsKeyboardFocus = false
         self?.updateMessage()
@@ -177,48 +169,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       // so it keeps its last picture. The layout may change while nobody
       // watches, so touches wait for the one that comes with the next frame.
       input.releaseInput()
-      input.sourceSize = .zero
-      editor?.sourceSize = .zero
+      setSourceSize(.zero)
       frames.releaseLayoutKeepingPicture()
     }
   }
 
-  private func focusContent() {
-    if let editor { window.makeFirstResponder(editor) } else { window.makeFirstResponder(input) }
-  }
+  private func focusContent() { window.makeFirstResponder(input) }
 
-  func editGameControls() {
-    guard canEditGameControls, let content = window.contentView else { return }
-    let overlay = TouchEditor(frame: input.frame, sourceSize: input.sourceSize, bindings: bindings)
-    {
-      [weak self] result in
-      guard let self, !self.closing else { return }
-      if let result, let data = try? JSONEncoder().encode(result) {
-        self.bindings = result
-        UserDefaults.standard.set(data, forKey: "touchBindings")
-        self.setGameControls(!result.isEmpty)
-      }
-      self.editor?.removeFromSuperview()
-      self.editor = nil
-      self.updateMessage()
-      self.focusContent()
-    }
-    overlay.autoresizingMask = [.width, .height]
-    editor = overlay
-    updateMessage()
-    content.addSubview(overlay)
-    focusContent()
-  }
-
-  func toggleGameControls() {
-    if canToggleGameControls { setGameControls(!usesGameControls) }
-  }
-
-  private func setGameControls(_ enabled: Bool) {
-    usesGameControls = enabled
-    UserDefaults.standard.set(enabled, forKey: "usesGameControls")
-    input.touchBindings = enabled ? bindings : []
-  }
+  func editGameControls() { if canEditGameControls { controls.edit() } }
+  func toggleGameControls() { if canToggleGameControls { controls.toggle() } }
+  /// False when the user cancels, to keep unsaved game controls.
+  func confirmQuit() -> Bool { controls.confirmClose() }
 
   func toggleMetrics() {
     if showsMetrics {
@@ -253,6 +214,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     ClipboardSyncMonitor.shared.attachLauncher()
     window.prepare(for: app.id)
     show()
+    controls.start(package: app.package, title: window.title)
     window.resizeState.stopSettling()
     let initial = mode()
     _ = window.resizeState.request(initial)
@@ -447,7 +409,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func updateMessage() {
     guard !closing else { return }
     let active = !paused && !streamFailing && hasFrame && (index == 0 || launched)
-    input.isInputEnabled = active && editor == nil
+    input.isInputEnabled = active
     if paused {
       message.stringValue = "Android is paused"
     } else if waitingForUnlock {
@@ -513,22 +475,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         return
       }
       // Do not send touches using a mode the user has not seen yet.
-      input.sourceSize = .zero
-      editor?.sourceSize = .zero
+      setSourceSize(.zero)
       frames.onFirstFrame = { [weak self] in
-        guard let self, !self.closing else { return }
-        self.input.sourceSize = CGSize(width: info.width, height: info.height)
-        self.window.guestPixels = self.input.sourceSize
-        self.editor?.sourceSize = self.input.sourceSize
-        self.hasFrame = true
-        self.updateMessage()
+        self?.showedFirstFrame(width: info.width, height: info.height)
       }
     case .frame(let display, _) where display == index:
       if window.occlusionState.contains(.visible) { frames.signalNewFrame() }
     case .framesOff(let display) where display == index:
       input.releaseInput()
-      input.sourceSize = .zero
-      editor?.sourceSize = .zero
+      setSourceSize(.zero)
       frames.releaseLayout()
       window.guestPixels = .zero
       hasFrame = false
@@ -537,6 +492,21 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     case .resumed: setPaused(false)
     default: break
     }
+  }
+
+  /// The size in pixels of the picture the user sees, or zero while there is none.
+  private func setSourceSize(_ size: CGSize) {
+    input.sourceSize = size
+    controls.displaySizeChanged()
+  }
+
+  /// A layout's first frame is on screen, so input may use its size.
+  private func showedFirstFrame(width: Int, height: Int) {
+    guard !closing else { return }
+    setSourceSize(CGSize(width: width, height: height))
+    window.guestPixels = input.sourceSize
+    hasFrame = true
+    updateMessage()
   }
 
   private func mode() -> DisplayMode {
@@ -559,7 +529,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       }
       input.frame = window.displayRect
     }
-    editor?.frame = input.frame
     window.rememberFrame()
     updateDensity()
     guard launched, !window.inLiveResize, let next = window.resizeState.request(mode()) else {
@@ -620,6 +589,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func windowDidFailToEnterFullScreen(_ window: NSWindow) { finishTransition(.windowed) }
   func windowDidFailToExitFullScreen(_ window: NSWindow) { finishTransition(.fullScreen) }
   func windowDidBecomeKey(_ notification: Notification) { focusContent() }
+  /// The close button asks about unsaved game controls. `close()` does not.
+  func windowShouldClose(_ sender: NSWindow) -> Bool { controls.confirmClose() }
 
   func close() {
     guard !closing else { return }
@@ -667,8 +638,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     closing = true
     drops.cancel()
     stopMetrics()
-    editor?.removeFromSuperview()
-    editor = nil
+    controls.close()
     launchTask?.cancel()
     displayTask?.cancel()
     densityTask?.cancel()

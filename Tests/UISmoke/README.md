@@ -35,6 +35,9 @@ boots and the simulator checks no image signatures.
   ports. Core Graphics reports one on-screen layer-zero window per launcher.
   Each title matches its app label. The frame width matches the guest width
   in backing pixels. The height allows 20 to 40 points for the title bar.
+* Each launcher's Game menu has Edit Game Controls… and Enable Game Controls.
+  Neither app has a controls profile, and the run ends without a `Controls`
+  folder in Application Support.
 * Making Plum 96 points wider and 80 points shorter sends exactly one new
   display mode. Its size change matches the window at the screen scale.
   The manager's Pause Android and Resume Android actions reach the simulator.
@@ -69,7 +72,7 @@ Download the `ui-smoke` artifact for the simulator trace, player log and,
 when capture works, images of Lime and Plum and the resized Plum window.
 Missing screen recording permission does not fail the test. The helper can
 read a redacted window title through Accessibility. The menu actions, window
-placement, resize and close buttons require Accessibility. The hosted runner
+placement, menu titles, resize and close buttons require Accessibility. The hosted runner
 already grants it. The driver never sends mouse or keyboard events.
 
 The hosted Mac's display never reports when Metal showed a drawable. The player

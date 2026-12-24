@@ -274,6 +274,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     guard !terminating else { return .terminateLater }
     pending?.cancel()
     guard let controller else { return .terminateNow }
+    if !controller.confirmQuit() { return .terminateCancel }
     terminating = true
     controller.close()
     return .terminateLater

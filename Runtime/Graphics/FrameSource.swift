@@ -29,6 +29,8 @@ package final class SurfaceFrames: @unchecked Sendable {
     /// The newest frame that Metal reported on screen.
     var shown: UInt64 = 0
     var pending: EngineSurfaceFrame?
+    /// The slot of the last frame handed to Metal.
+    var drawn: Int?
     var lastSequence: [UInt64] = [0, 0, 0]
     var reading = Set<Int>()
     var blanked = false
@@ -121,6 +123,15 @@ package final class SurfaceFrames: @unchecked Sendable {
 
   var hasFrame: Bool { state.withLock { $0.pending != nil } }
 
+  /// The slot that holds the newest picture this pool has seen, for a snapshot.
+  var newestSlot: Int? {
+    state.withLock { $0.retired ? nil : ($0.pending?.slot ?? $0.drawn) }
+  }
+
+  func surface(in slot: Int) -> IOSurfaceRef? {
+    textures.indices.contains(slot) ? textures[slot].iosurface : nil
+  }
+
   /// An unread lease can go straight back. A duplicate must never release
   /// a slot that a pending command still reads.
   @discardableResult
@@ -197,6 +208,7 @@ package final class SurfaceFrames: @unchecked Sendable {
         guard let frame = state.pending else { return nil }
         state.pending = nil
         state.reading.insert(frame.slot)
+        state.drawn = frame.slot
         return frame
       })
     else { return nil }

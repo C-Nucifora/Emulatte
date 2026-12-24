@@ -1,0 +1,196 @@
+import AppKit
+import EngineClient
+import FrameDisplay
+import GameControls
+import PlayerCore
+import PlayerInput
+
+/// The game controls of one app window.
+///
+/// It loads the profile of the window's Android package, gives the window's
+/// events to a `ControlsSession` and passes the session's fingers on to the
+/// `InputView`. The window calls in at a few points and never touches the
+/// session itself.
+///
+/// Nothing happens before `start`. The event monitor runs only while the
+/// profile has controls, so a window without a profile handles input as it
+/// would without this type.
+@MainActor
+final class WindowControls {
+  /// Whether the mapping is switched on. Each launcher has its own defaults.
+  private static let enabledKey = "usesGameControls"
+  /// The layout the earlier editor saved: a JSON array of keys and positions.
+  private static let earlierLayoutKey = "touchBindings"
+
+  private let input: InputView
+  private let frames: FrameDisplayView
+  private let defaults = UserDefaults.standard
+  /// One file per Android package, in Application Support.
+  private let store = ProfileStore(
+    folder: PlayerPaths.support.appending(path: "Controls", directoryHint: .isDirectory))
+  private var session: ControlsSession?
+  private var events: ControlsEvents?
+  private var editor: ControlsEditorWindow?
+  private var contacts: [Int: TouchContact] = [:]
+  private var package = ""
+  private var title = ""
+  /// Gets a problem with the saved profile. The app still opens.
+  var onError: ((any Error) -> Void)?
+
+  init(input: InputView, frames: FrameDisplayView) {
+    self.input = input
+    self.frames = frames
+  }
+
+  var hasControls: Bool { session?.profile.controls.isEmpty == false }
+  /// Whether the mapping is switched on and has something to map.
+  var isOn: Bool { session?.isEnabled == true && hasControls }
+
+  /// Loads the package's profile. Call once the window knows which app it shows.
+  func start(package: String, title: String) {
+    guard session == nil else { return }
+    self.package = package
+    self.title = title
+    var profile = ControlProfile(name: title)
+    do {
+      try adoptEarlierLayout()
+      if let saved = try store.profile(for: package) { profile = saved.profile }
+    } catch {
+      // Saving in the editor replaces a damaged file.
+      onError?(error)
+    }
+    guard
+      let session = try? ControlsSession(
+        profile: profile, width: input.sourceSize.width, height: input.sourceSize.height,
+        sink: self, toggleKey: ControlsEvents.toggleKey)
+    else { return }
+    session.setEnabled(defaults.object(forKey: Self.enabledKey) as? Bool ?? true)
+    let events = ControlsEvents(session: session, view: input)
+    events.isAllowed = { [weak input] in input?.isInputEnabled == true }
+    input.reservePointerContact = { [weak session] in session?.reservePointerContact() ?? true }
+    input.releasePointerContact = { [weak session] in session?.releasePointerContact() }
+    input.onGamepadReport = { [weak self] in self?.controller($0) ?? false }
+    self.session = session
+    self.events = events
+    watchEvents()
+  }
+
+  /// Turns the earlier editor's layout into a profile, unless the package has
+  /// one. The old defaults entry stays where it is.
+  private func adoptEarlierLayout() throws {
+    guard try store.userProfile(for: package) == nil,
+      let data = defaults.data(forKey: Self.earlierLayoutKey)
+    else { return }
+    let earlier = try ControlProfile(name: title, legacyData: data)
+    if !earlier.controls.isEmpty { try store.save(earlier, for: package) }
+  }
+
+  /// The monitor sees every event of the window, so it runs only while there
+  /// is something to map.
+  private func watchEvents() {
+    if hasControls { events?.start() } else { events?.stop() }
+  }
+
+  private func remember() {
+    guard let session, hasControls,
+      (defaults.object(forKey: Self.enabledKey) as? Bool) != session.isEnabled
+    else { return }
+    defaults.set(session.isEnabled, forKey: Self.enabledKey)
+  }
+
+  func toggle() {
+    guard hasControls else { return }
+    session?.toggleEnabled()
+    remember()
+  }
+
+  /// Call after every change of the input view's source size, zero included.
+  func displaySizeChanged() {
+    session?.setDisplaySize(width: input.sourceSize.width, height: input.sourceSize.height)
+  }
+
+  /// Lifts every finger and frees the pointer. The backtick key may have
+  /// switched the mapping since the last call, so this also saves that.
+  func focusLost() {
+    session?.focusLost()
+    remember()
+  }
+
+  /// Opens the editor over a still of the app, or brings it forward.
+  func edit() {
+    if let editor { return editor.show() }
+    guard let session else { return }
+    session.focusLost()
+    let editor = ControlsEditorWindow(
+      package: package, title: title, store: store, preview: frames.snapshot(),
+      displaySize: input.sourceSize
+    ) { [weak self] profile in self?.saved(profile) }
+    editor.onClose = { [weak self] in self?.editor = nil }
+    self.editor = editor
+    editor.show()
+  }
+
+  private func saved(_ profile: ControlProfile) {
+    guard let session else { return }
+    // The editor validated it before saving.
+    try? session.load(profile)
+    // As with the earlier editor, saving controls switches them on.
+    if hasControls { session.setEnabled(true) }
+    watchEvents()
+    remember()
+  }
+
+  /// False when the user cancels, to keep unsaved controls.
+  func confirmClose() -> Bool { editor?.confirmClose() ?? true }
+
+  /// The window is closing. Releases everything and closes the editor unasked.
+  func close() {
+    remember()
+    events?.stop()
+    events = nil
+    editor?.close()
+    input.onGamepadReport = nil
+  }
+
+  private func controller(_ report: GamepadReport) -> Bool {
+    guard let session, let events, session.usesController else { return false }
+    _ = events.controller(ControllerState(report))
+    return true
+  }
+}
+
+extension WindowControls: ControlsSink {
+  func touchDown(contact id: Int, x: Double, y: Double) {
+    contacts[id] = TouchContact(id: UInt32(id), x: x, y: y)
+  }
+
+  func touchMove(contact id: Int, x: Double, y: Double) {
+    touchDown(contact: id, x: x, y: y)
+  }
+
+  func touchUp(contact id: Int, x: Double, y: Double) { contacts[id] = nil }
+
+  func touchesDidChange() {
+    input.setGameContacts(contacts.keys.sorted().compactMap { contacts[$0] })
+  }
+}
+
+extension ControllerState {
+  /// The engine's report in the game controls' terms. The D-pad arrives as two axes.
+  fileprivate init(_ report: GamepadReport) {
+    let names: [(GamepadReport.Buttons, ControllerButton)] = [
+      (.a, .a), (.b, .b), (.x, .x), (.y, .y), (.leftShoulder, .leftShoulder),
+      (.rightShoulder, .rightShoulder), (.leftStick, .leftStick), (.rightStick, .rightStick),
+      (.start, .start), (.select, .select), (.mode, .mode),
+    ]
+    self.init(
+      buttons: Set(names.filter { report.buttons.contains($0.0) }.map(\.1)),
+      leftX: Double(report.leftX), leftY: Double(report.leftY),
+      rightX: Double(report.rightX), rightY: Double(report.rightY),
+      leftTrigger: Double(report.leftTrigger), rightTrigger: Double(report.rightTrigger))
+    if report.hatX < 0 { buttons.insert(.dpadLeft) }
+    if report.hatX > 0 { buttons.insert(.dpadRight) }
+    if report.hatY < 0 { buttons.insert(.dpadUp) }
+    if report.hatY > 0 { buttons.insert(.dpadDown) }
+  }
+}

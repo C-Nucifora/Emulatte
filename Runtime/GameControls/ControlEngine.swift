@@ -22,9 +22,8 @@ import Foundation
 //   share one command. `touch` replaces every contact on the display, so each
 //   command also carries the pointer finger when it is down.
 //   The engine uses contact ids 2 to 11 and leaves 1 for the pointer finger.
-//   This replaces `InputView.touchBindings`, whose ids would collide. Before
-//   putting the pointer down, check that `contactCount` is below 10, then send
-//   `.reserveContacts(1)`, and `.reserveContacts(0)` after lifting it.
+//   Before putting the pointer down, check that `contactCount` is below 10,
+//   then send `.reserveContacts(1)`, and `.reserveContacts(0)` after lifting it.
 //   When `consumed` is false, treat the event as today: type the key, or move
 //   the pointer finger. While `isMouseLookCaptured`, drop unused clicks.
 //
@@ -44,15 +43,6 @@ import Foundation
 //   disconnect. While `profile.usesController` is true, do not also forward
 //   that controller to the guest.
 //   Focus: `.focusLost` wherever `InputView.releaseInput()` runs.
-//
-// Editor changes
-//   `TouchEditor` edits `[TouchBinding]`. It needs to edit a `ControlProfile`:
-//   convert stored layouts with `ControlProfile(name:legacyData:)`, pick a
-//   kind when placing a marker, capture mouse and controller inputs as well as
-//   keys, and draw and resize the joystick circle, the mouse-look rectangle,
-//   the swipe arrow and the pinch circle. Rates, sensitivity, inversion, dead
-//   zone, travel time and macro steps need fields. Validate with `validate()`,
-//   and import and export with `load(from:)` and `fileData()`.
 
 public struct EngineResponse: Equatable, Sendable {
   /// Contact changes, in the order to send them.

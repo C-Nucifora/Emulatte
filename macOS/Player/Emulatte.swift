@@ -294,11 +294,12 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       keyEquivalent: ""
     )
     .target = NSApp.delegate
-    game.addItem(
+    let mapping = game.addItem(
       withTitle: "Enable Game Controls", action: #selector(LauncherDelegate.toggleGameControls(_:)),
-      keyEquivalent: ""
-    )
-    .target = NSApp.delegate
+      keyEquivalent: "")
+    mapping.target = NSApp.delegate
+    // No key equivalent: the controls take the key before the menu sees it.
+    mapping.toolTip = "The key above Tab also switches the game controls off and on."
     game.addItem(.separator())
     game.addItem(
       withTitle: "Show Frame Rate", action: #selector(LauncherDelegate.toggleMetrics(_:)),

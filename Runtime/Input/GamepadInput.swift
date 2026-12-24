@@ -10,6 +10,9 @@ public final class GamepadInput {
   private let control: EngineControl
   private var session: GamepadSession?
   private var stopped = false
+  /// Gets each report before the guest does. When it answers true the guest
+  /// sees a controller at rest instead. Set by the game controls.
+  public var redirect: ((GamepadReport) -> Bool)?
 
   public init(control: EngineControl) {
     self.control = control
@@ -25,7 +28,9 @@ public final class GamepadInput {
     guard !stopped else { return }
     if let session, session === Self.current { return }
     Self.current?.stop()
-    let session = GamepadSession(control: control)
+    let session = GamepadSession(control: control) { [weak self] in
+      self?.redirect?($0) ?? false
+    }
     self.session = session
     Self.current = session
   }
@@ -45,12 +50,14 @@ public final class GamepadInput {
 @MainActor
 private final class GamepadSession {
   private let control: EngineControl
+  private let redirect: (GamepadReport) -> Bool
   private var observers: [NSObjectProtocol] = []
   private var gamepad: GCExtendedGamepad?
   private var last: GamepadReport?
 
-  init(control: EngineControl) {
+  init(control: EngineControl, redirect: @escaping (GamepadReport) -> Bool) {
     self.control = control
+    self.redirect = redirect
     let changes: [Notification.Name] = [
       .GCControllerDidConnect, .GCControllerDidDisconnect, .GCControllerDidBecomeCurrent,
     ]
@@ -103,6 +110,8 @@ private final class GamepadSession {
   }
 
   private func send(_ report: GamepadReport) {
+    // The game controls hear of every change. The guest only hears of those that reach it.
+    let report = redirect(report) ? GamepadReport() : report
     guard report != last else { return }
     last = report
     control.post(.gamepad(report))

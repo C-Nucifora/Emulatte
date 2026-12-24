@@ -270,6 +270,12 @@ def exercise(driver, output, home, stack):
         check(width == guest["width"] and 20 <= title_height <= 40, (row, guest))
         capture(row["window"], output / f"{label}.png")
 
+    # Each app has the game controls items. No profile exists, so nothing is saved for them.
+    controls = {"Edit Game Controls\u2026", "Enable Game Controls"}
+    for label in bundles:
+        wait(f"{label} game menu",
+             lambda: controls <= set(json.loads(tool("bar", running[label].pid, "Game"))))
+
     port = launches["Plum"]["port"]
     check([row["corner"] for row in rows] == list(places.values()), rows)
     subscription = f"subscribe {port}"
@@ -413,6 +419,7 @@ def exercise(driver, output, home, stack):
     history = events()
     check(not session.exists() and {"request": "shutdown"} in history and history[-1].get("stopped"),
           "Managed shutdown did not finish")
+    check(not (session.parent / "Controls").exists(), "An app without game controls saved a profile")
 
 
 def main():

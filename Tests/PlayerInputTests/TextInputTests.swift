@@ -1635,6 +1635,32 @@
     }
   }
 
+  @Suite("The view's touches")
+  @MainActor
+  struct InputViewTouchTests {
+    private let engine: StandInEngine
+    private let view: InputView
+
+    init() throws {
+      engine = try StandInEngine()
+      view = InputView(
+        frame: NSRect(x: 0, y: 0, width: 100, height: 200), display: 3,
+        control: try EngineControl(socketPath: engine.path))
+    }
+
+    /// The engine replaces a display's whole set of contacts with each command.
+    @Test func theFingersOfTheGameControlsGoOutAsOneSet() async throws {
+      let stick = TouchContact(id: 2, x: 0.5, y: 0.25)
+      let button = TouchContact(id: 3, x: 1, y: 0)
+      view.setGameContacts([stick, button])
+      view.setGameContacts([button])
+      view.setGameContacts([])
+      #expect(
+        try await engine.lines(3)
+          == ["touch 3 2:16384:8192 3:32767:0", "touch 3 3:32767:0", "touch 3"])
+    }
+  }
+
   /// Whether the Mac's current input source is a keyboard layout and not an input method.
   @Sendable private func usesKeyboardLayout() async -> Bool {
     await MainActor.run {
