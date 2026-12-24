@@ -112,7 +112,9 @@ Opting in grants Emulatte Guest Service broad notification access. It filters al
 | [mpv-android](https://github.com/mpv-android/mpv-android/releases) (`is.xyz.mpv`) | Play the transferred clip. Seek, resize, pause and resume. Record dropped frames, audio output and any loss of sync. |
 | [Luanti](https://www.luanti.org/downloads/) (`net.minetest.minetest`) | Select the base APK and matching splits together. Check **Selected APKs** for the base and arm64 split and **Skipped splits** for other ABIs. Install once and launch. A standalone APK leaves this check unmeasured. |
 
-In SuperTuxKart, choose **Game > Edit Game Controls…**. Click a touch control, press a key and click **Save**. Click inside the game and hold the key. The touch should last until you release the key or switch windows. Check that the mapping survives relaunch. Uncheck **Game > Enable Game Controls** to restore normal keys.
+In SuperTuxKart, choose **Game > Edit Game Controls…**. The editor opens in its own window over a still picture of the game. Choose **Add > Tap**, drag the new marker onto a touch control, click **Add Key**, press a key and click **Save**. Click inside the game and hold the key. The touch should last until you release the key or switch windows. Check that the mapping survives relaunch. Uncheck **Game > Enable Game Controls**, or press the key above Tab, to restore normal keys.
+
+With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
 
 ## Check a local instance after restart
 
