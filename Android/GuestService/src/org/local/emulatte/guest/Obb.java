@@ -1,13 +1,17 @@
 package org.local.emulatte.guest;
 
+import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Environment;
+import android.os.Process;
+import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.JsonWriter;
+import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -20,7 +24,42 @@ import java.nio.file.Path;
 
 /** Only the primary shared volume for the foreground user. */
 final class Obb {
+    private static final String TAG = "EmulatteGuestService";
+
     private Obb() {}
+
+    /**
+     * Restarts the service once if Android started it before the image allowed it as an install
+     * source. ProcessList gives the group to a process with the installer's storage view, and
+     * ActivityManager starts a persistent app again when it exits.
+     */
+    static void awaitAccess(Context context) {
+        try {
+            boolean held = ObbRestart.inGroup(
+                    Files.readString(Path.of("/proc/self/status")), Process.EXT_OBB_RW_GID);
+            String boot = Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim();
+            Path record = context.getNoBackupFilesDir().toPath().resolve("obb-restart");
+            if (ObbRestart.due(held, record, boot, () -> installSource(context),
+                    SystemClock::elapsedRealtime, SystemClock::sleep)) {
+                Log.i(TAG, "restarting for expansion file access");
+                Process.killProcess(Process.myPid());
+            }
+        } catch (IOException | RuntimeException e) {
+            // The service still works without expansion files.
+            Log.w(TAG, "could not check expansion file access", e);
+        }
+    }
+
+    private static ObbRestart.Grant installSource(Context context) {
+        int mode = context.getSystemService(AppOpsManager.class).unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_REQUEST_INSTALL_PACKAGES, Process.myUid(),
+                context.getPackageName());
+        return switch (mode) {
+            case AppOpsManager.MODE_ALLOWED -> ObbRestart.Grant.ALLOWED;
+            case AppOpsManager.MODE_DEFAULT -> ObbRestart.Grant.UNSET;
+            default -> ObbRestart.Grant.DENIED;
+        };
+    }
 
     private record Folder(Path path, ObbFiles.Owner owner) {
         void verify(Context context) throws RequestException {
@@ -67,7 +106,7 @@ final class Obb {
         // Retry if a previous transfer stopped between mkdir and fixup.
         expansion.verify(context);
         try {
-            if (Os.lstat(folder.getPath()).st_uid == android.os.Process.myUid()) {
+            if (Os.lstat(folder.getPath()).st_uid == Process.myUid()) {
                 context.getSystemService(StorageManager.class).fixupAppDir(folder);
             }
             if (Os.lstat(folder.getPath()).st_uid != expansion.owner().uid()) {
@@ -97,8 +136,13 @@ final class Obb {
         File[] roots = Environment.buildExternalStorageAndroidObbDirs();
         // A one-session install grant does not give this process the installer mount.
         if (roots.length == 0 || !roots[0].canWrite()) {
+            if (installSource(context) == ObbRestart.Grant.ALLOWED) {
+                throw new RequestException(
+                        "Restart Android for expansion file access.", "unavailable");
+            }
             throw new RequestException("Allow Emulatte Guest Service to install unknown apps "
-                    + "in Android Settings, then restart Android for expansion file access.");
+                    + "in Android Settings, then restart Android for expansion file access.",
+                    "refused");
         }
         Path directory = roots[0].toPath().resolve(packageName);
         if (Files.isSymbolicLink(directory)) {
