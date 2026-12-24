@@ -47,8 +47,16 @@ public struct DiagnosticsBundle: Sendable {
   }
 
   /// Always zip a fresh private folder. Updating a previous zip would retain old opt-ins.
-  public func save(to destination: URL) async throws {
+  /// A save panel asks before replacing a file, so only other callers pass false.
+  public func save(to destination: URL, replacing: Bool = true) async throws {
     let files = FileManager.default
+    // Unlike fileExists, this also sees a link that leads nowhere.
+    func refuseExisting() throws {
+      guard (try? files.attributesOfItem(atPath: destination.path)) != nil else { return }
+      throw PlayerError(
+        "\(destination.lastPathComponent) already exists. Choose another name, or add --replace to replace it.")
+    }
+    if !replacing { try refuseExisting() }
     let root = files.temporaryDirectory.appending(path: UUID().uuidString)
     try files.createDirectory(
       at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -66,7 +74,13 @@ public struct DiagnosticsBundle: Sendable {
     try zip.run()
     zip.waitUntilExit()
     guard zip.terminationStatus == 0 else { throw PlayerError("Could not create the diagnostics zip.") }
-    try Data(contentsOf: archive, options: .mappedIfSafe).write(to: destination, options: .atomic)
+    if replacing {
+      try Data(contentsOf: archive, options: .mappedIfSafe).write(to: destination, options: .atomic)
+    } else {
+      // Collecting takes a moment, so look again. A move never replaces a file.
+      try refuseExisting()
+      try files.moveItem(at: archive, to: destination)
+    }
   }
 
   private struct Manifest: Encodable {

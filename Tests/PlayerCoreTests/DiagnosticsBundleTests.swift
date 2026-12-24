@@ -180,6 +180,31 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  @Test func keepsAnExistingFileUnlessToldToReplaceIt() async throws {
+    try await withTemporaryFolder { root in
+      let files = FileManager.default
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.support = root
+      let output = root.appending(path: "output.zip")
+      try await bundle.save(to: output, replacing: false)
+      try extract(output, to: root.appending(path: "first"))
+
+      try Data("mine".utf8).write(to: output)
+      let error = await #expect(throws: PlayerError.self) {
+        try await bundle.save(to: output, replacing: false)
+      }
+      #expect(error?.localizedDescription.contains("output.zip already exists") == true)
+      #expect(try Data(contentsOf: output) == Data("mine".utf8))
+
+      let link = root.appending(path: "link.zip")
+      try files.createSymbolicLink(at: link, withDestinationURL: root.appending(path: "nowhere"))
+      await #expect(throws: PlayerError.self) { try await bundle.save(to: link, replacing: false) }
+
+      try await bundle.save(to: output)
+      try extract(output, to: root.appending(path: "second"))
+    }
+  }
+
   @Test func missingLogsAndCrashOptIn() async throws {
     try await withTemporaryFolder { root in
       let report = """

@@ -8,8 +8,9 @@ enum Diagnostics {
   static func run(_ arguments: [String]) async throws {
     let usage = """
       Use --inspect <package> ..., --probe <runtime directory> or
-      --diagnostics <output.zip> [--include-apps] [--include-crashes].
+      --diagnostics <output.zip> [--include-apps] [--include-crashes] [--replace].
       --include-apps also keeps log lines that name apps, websites or files.
+      --replace replaces an existing file.
       """
     guard let command = arguments.first, arguments.count >= 2 else { throw PlayerError(usage) }
     switch command {
@@ -17,11 +18,11 @@ enum Diagnostics {
       let output = URL(fileURLWithPath: arguments[1])
       let flags = Set(arguments.dropFirst(2))
       guard output.pathExtension.lowercased() == "zip", !arguments[1].hasPrefix("--"),
-        flags.isSubset(of: ["--include-apps", "--include-crashes"])
+        flags.isSubset(of: ["--include-apps", "--include-crashes", "--replace"])
       else { throw PlayerError(usage) }
       let bundle = await snapshot(
         includeApps: flags.contains("--include-apps"), includeCrashes: flags.contains("--include-crashes"))
-      try await bundle.save(to: output)
+      try await bundle.save(to: output, replacing: flags.contains("--replace"))
     case "--inspect":
       let urls = arguments.dropFirst().map { URL(fileURLWithPath: $0) }
       for (url, result) in PackageArchive.inspectBatch(urls, guestSDK: PackageArchive.guestSDK) {
