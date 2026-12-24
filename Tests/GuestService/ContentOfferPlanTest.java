@@ -23,6 +23,17 @@ final class ContentOfferPlanTest {
             equal("locked", denialCode(SharingState.check(yes, yes, no)));
             equal("locked", denialCode(SharingState.check(yes, no, yes)));
         });
+        test("target: only the current app on the requested display can receive a drop", () -> {
+            String app = "com.example.notes";
+            check(ContentOfferPlan.matchesDisplay(app, 2, app, 2, 0, true, true));
+            check(!ContentOfferPlan.matchesDisplay(app, 2, "com.example.other", 2, 0, true, true));
+            check(!ContentOfferPlan.matchesDisplay(app, 2, null, 2, 0, true, true));
+            check(!ContentOfferPlan.matchesDisplay(app, 2, app, 3, 0, true, true));
+            check(!ContentOfferPlan.matchesDisplay(app, 2, app, 2, 10, true, true));
+            check(!ContentOfferPlan.matchesDisplay(app, 2, app, 2, 0, false, true));
+            check(!ContentOfferPlan.matchesDisplay(app, 2, app, 2, 0, true, false));
+        });
+
         test("package: valid Android package names pass and malformed ones fail", () -> {
             equal("com.example.notes", ContentOfferPlan.validatePackageName("com.example.notes"));
             equal("a.b_1.c2", ContentOfferPlan.validatePackageName("a.b_1.c2"));

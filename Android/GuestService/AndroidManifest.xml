@@ -16,6 +16,9 @@
     <!-- Platform signature permission for clipboard.get and background clipboard.watch. -->
     <uses-permission android:name="android.permission.READ_CLIPBOARD_IN_BACKGROUND" />
 
+    <!-- Verify the visible task on the drop display before sending content. -->
+    <uses-permission android:name="android.permission.REAL_GET_TASKS" />
+
     <!-- Let the service turn Wi-Fi on and join the VM's access point. Android also accepts the
          platform signature for the join, so the service does not ask for NETWORK_SETTINGS. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

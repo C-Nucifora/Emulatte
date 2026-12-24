@@ -25,6 +25,7 @@ NAME = "{http://schemas.android.com/apk/res/android}name"
 PRIVILEGED = {
     "android.permission.START_ACTIVITIES_FROM_BACKGROUND": True,
     "android.permission.REBOOT": True,
+    "android.permission.REAL_GET_TASKS": True,
     "android.permission.MANAGE_TIME_AND_ZONE_DETECTION": True,
     "android.permission.WRITE_SECURE_SETTINGS": True,
     "android.permission.MODIFY_DAY_NIGHT_MODE": True,

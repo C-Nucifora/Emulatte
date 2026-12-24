@@ -1,6 +1,8 @@
 package org.local.emulatte.guest;
 
+import android.app.ActivityManager;
 import android.app.ActivityOptions;
+import android.app.ActivityTaskManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -63,6 +65,7 @@ final class ContentOffer {
         GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
         int displayId = mDisplays.require(display);
         requireInstalled(packageName);
+        requireTarget(packageName, displayId);
 
         List<Uri> uris = null;
         List<ContentOfferPlan.Candidate> candidates;
@@ -86,9 +89,9 @@ final class ContentOffer {
         }
 
         ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
-        // The display may have disconnected or Android may have locked during the lookups.
+        // The app or the lock state may have changed during the provider lookups.
         mDisplays.require(displayId);
-        GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
+        requireTarget(packageName, displayId);
         try {
             mContext.startActivity(intent, options.toBundle());
         } catch (ActivityNotFoundException e) {
@@ -122,6 +125,23 @@ final class ContentOffer {
         } catch (PackageManager.NameNotFoundException e) {
             throw new RequestException(packageName + " is not installed");
         }
+    }
+
+    private void requireTarget(String packageName, int displayId) throws RequestException {
+        // RunningTasks puts this display's focused visible task first. Omit intent extras.
+        List<ActivityManager.RunningTaskInfo> tasks = ActivityTaskManager.getInstance()
+                .getTasks(1, false, false, displayId);
+        GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
+        if (!tasks.isEmpty()) {
+            ActivityManager.RunningTaskInfo task = tasks.get(0);
+            String top = task.topActivity == null ? null : task.topActivity.getPackageName();
+            if (ContentOfferPlan.matchesDisplay(packageName, displayId, top, task.displayId,
+                    task.userId, task.isFocused, task.isVisible && task.isVisibleRequested
+                            && !task.isTopActivityNoDisplay)) {
+                return;
+            }
+        }
+        throw new RequestException("The app is no longer active on the drop display.");
     }
 
     private List<ImportedFile> resolveDownloads(List<String> fileNames) throws RequestException {

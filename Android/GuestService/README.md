@@ -53,6 +53,7 @@ File export and folder access use Android's file picker.
 | --- | --- |
 | `START_ACTIVITIES_FROM_BACKGROUND` | Open apps, pickers, prompts and settings. Listed in the privapp allowlist. |
 | `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
+| `REAL_GET_TASKS` | Check the active app on the drop display for `content.offer`. Listed in the privapp allowlist. |
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
 | `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager. Listed in the privapp allowlist. |
 | `MODIFY_DAY_NIGHT_MODE` | Set light or dark for `host.state`. Listed in the privapp allowlist. |
@@ -96,7 +97,7 @@ There is no client authentication or encryption in the protocol. Any process tha
 
 While a `clipboard.watch` connection is open, the guest sends newly copied plain-text clips to the Mac without a per-transfer user action. That happens only while user 0 is in the foreground and unlocked with no keyguard showing, and only for a single non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked `EXTRA_IS_SENSITIVE`, and at most 1,048,576 UTF-8 bytes. Nothing copied before the watch started or while Android was locked is sent, and clips written by `clipboard.set` carry `EXTRA_IS_SENSITIVE` so they are never echoed back.
 
-`content.offer` grants read access only to the offered, published, non-trashed files in `Downloads` owned by `org.local.emulatte.guest`. The service uses `<queries>` intent filters to resolve share and view targets and holds no permission to inspect other apps' running tasks.
+`content.offer` grants read access only to the offered, published, non-trashed files in `Downloads` owned by `org.local.emulatte.guest`. The service queries the first task on the drop display without intent extras. It never sends task details to the Mac.
 
 ### Lock state
 
@@ -266,7 +267,7 @@ The app that supplies the file can stall any call into it. The guest makes those
 
 The operation requires the same unlocked user-0 state as `file.import`, checked on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` is true, the error reply includes `"code":"locked"`.
 
-The guest cannot check which app is active on the display. If the user switches apps during a drop, Android can bring the requested package back to the front and deliver the content to it. The guest never redirects the drop to the newly visible app.
+The package must be the top activity of user 0's focused, visible task on that display. The guest checks before looking up files and again before launch. A mismatch fails the offer and leaves any imported files in Downloads. Android can still switch tasks between the final check and the launch. The guest never redirects an offer to the new app.
 
 For `files`, the guest looks up each name in `MediaStore.Downloads` under `Downloads/`, restricted to published (`IS_PENDING = 0`), non-trashed (`IS_TRASHED = 0`) rows owned by `org.local.emulatte.guest`. It reads each row's MIME type, falls back to the file extension when unknown, and normalizes malformed or wildcard values to `application/octet-stream`.
 

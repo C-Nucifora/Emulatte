@@ -38,6 +38,12 @@ final class ContentOfferPlan {
 
     private ContentOfferPlan() {}
 
+    static boolean matchesDisplay(String requestedPackage, int requestedDisplay,
+            String topPackage, int display, int user, boolean focused, boolean visible) {
+        return user == 0 && display == requestedDisplay && focused && visible
+                && requestedPackage.equals(topPackage);
+    }
+
     static String validatePackageName(String packageName) throws RequestException {
         if (packageName == null || packageName.isEmpty()
                 || packageName.length() > MAX_PACKAGE_NAME_LENGTH
