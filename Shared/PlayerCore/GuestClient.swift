@@ -30,12 +30,43 @@ public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
   public let package: String
   public let activity: String
   public let label: String
+  /// Android's `ApplicationInfo.category`, or -1 if the app declares none.
+  public let category: Int
+  /// Empty if the package has no version name.
+  public let versionName: String
+  /// Zero if an older guest did not send one.
+  public let versionCode: Int64
   public var id: String { package + "/" + activity }
-  public init(package: String, activity: String, label: String) {
+
+  public init(
+    package: String, activity: String, label: String, category: Int = -1,
+    versionName: String = "", versionCode: Int64 = 0
+  ) {
     self.package = package
     self.activity = activity
     self.label = label
+    self.category = category
+    self.versionName = versionName
+    self.versionCode = versionCode
   }
+
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      package: try values.decode(String.self, forKey: .package),
+      activity: try values.decode(String.self, forKey: .activity),
+      label: try values.decode(String.self, forKey: .label),
+      category: try values.decodeIfPresent(Int.self, forKey: .category) ?? -1,
+      versionName: try values.decodeIfPresent(String.self, forKey: .versionName) ?? "",
+      versionCode: try values.decodeIfPresent(Int64.self, forKey: .versionCode) ?? 0)
+  }
+}
+
+public struct GuestIcon: Sendable {
+  public let png: Data
+  /// True for an opaque square that fills to its edges and needs a shape cut
+  /// from it. False for older guests, which mask the icon themselves.
+  public let adaptive: Bool
 }
 
 public struct GuestDisplay: Decodable, Sendable {
@@ -96,6 +127,14 @@ public struct GuestClient: Sendable {
     return png
   }
 
+  /// Asks for a square of `size` pixels, from 48 to 1024. Older guests ignore
+  /// the size and send 192.
+  public func icon(package: String, size: Int) async throws -> GuestIcon {
+    let reply = try await call(Request(op: "icon", package: package, size: size))
+    guard let png = reply.png else { throw GuestError.invalidReply }
+    return GuestIcon(png: png, adaptive: reply.adaptive ?? false)
+  }
+
   public func install(_ archive: PackageArchive, guestSDK: Int = PackageArchive.guestSDK)
     async throws
   {
@@ -125,6 +164,7 @@ public struct GuestClient: Sendable {
     let v = 1
     let op: String
     var package: String?
+    var size: Int?
     var activity: String?
     var display: Int?
     var parts: [Part]?
@@ -140,6 +180,7 @@ public struct GuestClient: Sendable {
     let apps: [GuestApp]?
     let displays: [GuestDisplay]?
     let png: Data?
+    let adaptive: Bool?
     let text: String?
   }
 

@@ -43,19 +43,25 @@ final class LibraryModel: ObservableObject {
   @Published private(set) var refreshState: RefreshState = .idle
   @Published private(set) var installing: UUID?
   @Published private(set) var opening: Set<String> = []
-  @Published private(set) var icons: [String: Data] = [:]
+  @Published var icons: [String: CGImage] = [:]
   @Published var error: String?
   var bringForward: (() -> Void)?
   private var systemDisplay: DisplayWindow?
   private var installTask: Task<Void, Never>?
   private var refreshTask: Task<Void, Never>?
   private var launchTasks: [String: Task<Void, Never>] = [:]
+  // LibraryLaunchers.swift looks after these.
+  var syncTask: Task<Void, Never>?
+  var iconTasks: [String: Task<LauncherIconCache.Rendered?, Never>] = [:]
+  var repaired: [URL: pid_t] = [:]
+  let iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
   init() {
     session.canPauseWhenIdle = { [weak self] in
       guard let self else { return false }
       return self.systemDisplay == nil && self.installing == nil && self.refreshTask == nil
         && self.opening.isEmpty && !self.transfers.busy && !self.sharedFolder.active
+        && self.syncTask == nil
     }
     session.onShowSystem = { [weak self] in
       self?.openSystem()
@@ -66,7 +72,9 @@ final class LibraryModel: ObservableObject {
       self?.notifications.setPaused(paused)
     }
     session.onReady = { [weak self] record in
-      guard let self, self.session.ownsEngine else { return }
+      guard let self else { return }
+      self.syncLaunchers()
+      guard self.session.ownsEngine else { return }
       self.notifications.connect(record, instance: self.session.instance)
     }
     session.onStop = { [weak self] in
@@ -83,6 +91,9 @@ final class LibraryModel: ObservableObject {
         for task in self.launchTasks.values { task.cancel() }
       }
       self?.launchTasks.removeAll()
+      self?.syncTask?.cancel()
+      self?.syncTask = nil
+      self?.iconTasks.removeAll()
       self?.opening.removeAll()
       self?.icons.removeAll()
       if let self {
@@ -90,6 +101,10 @@ final class LibraryModel: ObservableObject {
       }
     }
     session.onShowLibrary = { [weak self] in self?.configure() }
+    session.onRejectedLauncher = { [weak self] process, launcher in
+      self?.replace(process, launcher: launcher)
+    }
+    Self.repairLaunchers()
   }
 
   func configure() {
@@ -165,6 +180,8 @@ final class LibraryModel: ObservableObject {
     controller.onClose = { [weak self, weak controller] in
       guard let self, self.systemDisplay === controller else { return }
       self.systemDisplay = nil
+      // This is where people uninstall apps, so look for changes.
+      if self.session.ready, self.installing == nil { self.refresh(reportsFailure: false) }
       self.session.pauseIfIdle()
     }
     systemDisplay = controller
@@ -207,7 +224,6 @@ final class LibraryModel: ObservableObject {
         if let index = packages.firstIndex(where: { $0.id == item.id }) {
           packages[index].installed = true
         }
-        icons[archive.summary.packageName] = nil
         refresh()
       } catch is CancellationError {
         return
@@ -219,7 +235,9 @@ final class LibraryModel: ObservableObject {
 
   func cancelInstall() { installTask?.cancel() }
 
-  func refresh() {
+  func refresh() { refresh(reportsFailure: true) }
+
+  private func refresh(reportsFailure: Bool) {
     refreshTask?.cancel()
     refreshState = .refreshing
     refreshTask = Task {
@@ -234,30 +252,21 @@ final class LibraryModel: ObservableObject {
         try Task.checkCancellation()
         try await session.refresh()
         try Task.checkCancellation()
-        icons.removeAll()
+        iconTasks.removeAll()
+        syncLaunchers()
       } catch is CancellationError {
         return
       } catch {
         if !Task.isCancelled {
           refreshState = .failed
-          self.error = error.localizedDescription
+          if reportsFailure { self.error = error.localizedDescription }
         }
       }
     }
   }
 
-  func loadIcon(_ package: String) async {
-    guard icons[package] == nil, let record = session.record, session.ready else { return }
-    if let png = try? await record.guest.icon(package: package),
-      !Task.isCancelled, record.id == session.record?.id
-    {
-      icons[package] = png
-    }
-  }
-
   func launch(_ app: GuestApp) {
-    guard let record = session.record, session.ready, let program = Bundle.main.executableURL,
-      opening.insert(app.id).inserted
+    guard let record = session.record, session.ready, opening.insert(app.id).inserted
     else { return }
     launchTasks[app.id] = Task {
       defer {
@@ -268,14 +277,9 @@ final class LibraryModel: ObservableObject {
         }
       }
       do {
-        await loadIcon(app.package)
+        let icon = await icon(for: app)
         guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
-        let icon = icons[app.package]
-        let url = try await Task.detached(priority: .userInitiated) {
-          try AppLauncher.make(
-            in: PlayerPaths.launchers, executable: program, package: app.package,
-            activity: app.activity, label: app.label, iconPNG: icon)
-        }.value
+        let url = try await makeLauncher(app, icns: icon?.icns)
         guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
         let launch = NSWorkspace.OpenConfiguration()
         // A launch already submitted to Launch Services cannot be cancelled

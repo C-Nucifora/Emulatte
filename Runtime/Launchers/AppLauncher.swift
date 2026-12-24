@@ -1,50 +1,137 @@
+import CoreServices
 import Darwin
 import Foundation
 
-/// Generates the macOS app bundle that stands for one Android activity.
+/// Generates, checks and removes the macOS app bundles that stand for Android
+/// activities.
 ///
 /// ```swift
-/// let app = try AppLauncher.make(
-///   in: launchers, executable: program, package: "com.example.notes",
-///   activity: ".MainActivity", label: "Notes", iconPNG: nil)
+/// let app = LauncherApp(package: "com.example.notes", activity: ".Main", label: "Notes")
+/// let launcher = try AppLauncher.make(in: folder, executable: program, app: app, icns: nil)
+/// if launcher.changed { AppLauncher.announce(launcher.url) }
 /// ```
 ///
 /// Each package and activity pair gets its own folder in `directory`, holding
-/// one `<label>.app`. The bundle is signed ad hoc, which is for development on
-/// this Mac only. Nothing is registered or launched.
-public struct AppLauncher {
-  /// Creates or updates the launcher and returns the URL of its `.app`.
+/// one `.app`. Two apps with the same label therefore never meet. The bundle is
+/// signed ad hoc, which is for development on this Mac only.
+///
+/// These calls block while they read, write and sign. Keep them off the main
+/// thread and off Swift's cooperative pool, which signature checks can starve.
+/// Calls for the same activity take turns.
+public enum AppLauncher {
+  public struct Launcher: Sendable {
+    public let url: URL
+    /// False if the bundle on disk was already exactly right.
+    public let changed: Bool
+  }
+
+  /// The program every launcher holds, which for now is all of Emulatte. Point
+  /// this at a separate launcher program once the app has one.
+  public static var program: URL {
+    get throws {
+      guard let program = Bundle.main.executableURL else {
+        throw AppLauncherError.invalidExecutable(Bundle.main.bundleURL)
+      }
+      return program
+    }
+  }
+
+  /// Makes sure the launcher on disk is what this copy of Emulatte would write,
+  /// and returns it. Anything that differs, down to one byte, is rebuilt first.
   ///
-  /// The bundle's `Info.plist` carries `PlayerPackage`, `PlayerActivity` and
-  /// `PlayerLabel`. An activity written as `.Name` or `Name` is stored with the
-  /// package in front. A bundle whose inputs have not changed and whose
-  /// signature still verifies is left as it is. Each launcher carries the
-  /// manager's licence and attribution files, even when it has no icon.
-  ///
-  /// Blocks while it hashes, writes and runs `codesign`, so call it off the
-  /// main thread. Calls for the same activity take turns.
+  /// The bundle keeps the path it was first given, even if the label changes.
   ///
   /// - Parameters:
-  ///   - executable: The manager's self-contained Mach-O program.
-  ///   - label: Untrusted text. It is cleaned before it names anything.
+  ///   - executable: The manager's self-contained arm64 program.
+  ///   - icns: The finished icon from `LauncherIconCache`, or nil if Android
+  ///     could not supply one. The launcher then keeps any icon it has.
   /// - Throws: If the manager's notices are unavailable, the destination is
   ///   unsafe, or the launcher cannot be built and signed.
   public static func make(
-    in directory: URL,
-    executable: URL,
-    package: String,
-    activity: String,
-    label: String,
-    iconPNG: Data?
-  ) throws -> URL {
-    let identity = try LauncherIdentity(package: package, activity: activity)
+    in directory: URL, executable: URL, app: LauncherApp, icns: Data?
+  ) throws -> Launcher {
     let bundle = try LauncherBundle(
-      identity: identity, executable: executable, label: label, iconPNG: iconPNG)
-
-    let folder = try LockedFolder(
-      directory.standardizedFileURL.appending(path: identity.key, directoryHint: .isDirectory))
+      app: app, program: LauncherProgram(contentsOf: executable), icns: icns)
+    guard let folder = try LockedFolder(for: bundle.identity, in: directory, create: true)
+    else { throw AppLauncherError.unsafeDirectory(directory) }
     defer { folder.unlock() }
     return try folder.publish(bundle)
+  }
+
+  /// Rebuilds a launcher from its own name, version and icon. This is for when
+  /// Android is not running to supply them, such as after an Emulatte update.
+  /// Returns nil if the bundle does not say which app it is for.
+  public static func repair(
+    _ launcher: URL, in directory: URL, executable: URL
+  ) throws -> Launcher? {
+    let program = try LauncherProgram(contentsOf: executable)
+    guard let bundle = try LauncherBundle(reading: launcher, program: program),
+      isPlaced(launcher, in: directory, as: bundle.identity),
+      let folder = try LockedFolder(for: bundle.identity, in: directory, create: false)
+    else { return nil }
+    defer { folder.unlock() }
+    return try folder.publish(bundle)
+  }
+
+  /// Repairs every launcher in `directory` and returns the ones that changed.
+  /// Run this when the app starts. After an update the old launchers still hold
+  /// the old program, which may not understand the new app.
+  public static func repairAll(in directory: URL, executable: URL) -> [URL] {
+    let files = FileManager.default
+    func names(in folder: URL) -> [String] {
+      (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
+    }
+    var changed: [URL] = []
+    for folder in names(in: directory).map({ directory.appending(path: $0) }) {
+      for name in names(in: folder) where name.hasSuffix(".app") && !name.hasPrefix(".") {
+        let launcher = try? repair(
+          folder.appending(path: name), in: directory, executable: executable)
+        if let launcher, launcher.changed { changed.append(launcher.url) }
+      }
+    }
+    return changed
+  }
+
+  /// Deletes the launcher of an uninstalled app. Leaves anything Emulatte did
+  /// not make where it is.
+  public static func remove(package: String, activity: String, in directory: URL) throws {
+    let identity = try LauncherIdentity(package: package, activity: activity)
+    guard let folder = try LockedFolder(for: identity, in: directory, create: false)
+    else { return }
+    defer { folder.unlock() }
+    try folder.removeLauncher(of: identity)
+  }
+
+  /// Whether `process` is running the launcher at `url`, and that launcher is
+  /// one this copy of Emulatte would write. Its name and icon come from the
+  /// bundle itself, because Android may not be running to compare them with.
+  public static func isRunning(
+    _ process: pid_t, launcher url: URL, in directory: URL, executable: URL
+  ) -> Bool {
+    guard let program = try? LauncherProgram(contentsOf: executable),
+      let bundle = try? LauncherBundle(reading: url, program: program),
+      isPlaced(url, in: directory, as: bundle.identity),
+      let hash = try? bundle.verify(url)
+    else { return false }
+    return CodeSignature.isRunning(process, hash: hash)
+  }
+
+  /// Tells macOS about a launcher that `make` created or changed.
+  ///
+  /// Launch Services keeps the old name until it is forced to look again.
+  /// Spotlight only looks again if the bundle's own modification date moves,
+  /// which replacing `Contents` does not do.
+  public static func announce(_ launcher: URL) {
+    LSRegisterURL(launcher as CFURL, true)
+    utimes(launcher.path, nil)
+  }
+
+  private static func isPlaced(
+    _ url: URL, in directory: URL, as identity: LauncherIdentity
+  ) -> Bool {
+    let folder = directory.appending(path: identity.key).resolvingSymlinksInPath()
+    return url.pathExtension == "app"
+      && url.deletingLastPathComponent().resolvingSymlinksInPath().path == folder.path
   }
 }
 
@@ -120,27 +207,42 @@ private struct LockedFolder {
   private let url: URL
   private let descriptor: Int32
 
-  init(_ url: URL) throws {
-    let parent = url.deletingLastPathComponent()
-    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-    guard try FileStatus(parent)?.kind == S_IFDIR else {
-      throw AppLauncherError.unsafeDirectory(parent)
+  /// Returns nil if there is no folder and `create` is false.
+  init?(for identity: LauncherIdentity, in directory: URL, create: Bool) throws {
+    let parent = directory.standardizedFileURL
+    let url = parent.appending(path: identity.key, directoryHint: .isDirectory)
+    if create {
+      try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
     }
-    if mkdir(url.path, 0o755) != 0, errno != EEXIST {
-      throw AppLauncherError.system("mkdir", errno)
-    }
-    let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    guard descriptor >= 0 else { throw AppLauncherError.unsafeDirectory(url) }
-
-    var status = stat()
-    guard fstat(descriptor, &status) == 0, status.st_uid == getuid(),
-      flock(descriptor, LOCK_EX) == 0
-    else {
+    while true {
+      guard let kind = try FileStatus(parent)?.kind else { return nil }
+      guard kind == S_IFDIR else { throw AppLauncherError.unsafeDirectory(parent) }
+      if create, mkdir(url.path, 0o755) != 0, errno != EEXIST {
+        throw AppLauncherError.system("mkdir", errno)
+      }
+      let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      guard descriptor >= 0 else {
+        if errno == ENOENT {
+          if create { continue }
+          return nil
+        }
+        throw AppLauncherError.unsafeDirectory(url)
+      }
+      var status = stat()
+      guard fstat(descriptor, &status) == 0, status.st_uid == getuid(),
+        flock(descriptor, LOCK_EX) == 0
+      else {
+        close(descriptor)
+        throw AppLauncherError.unsafeDirectory(url)
+      }
+      // The previous holder may have removed the folder while this one waited.
+      if try FileStatus(url)?.inode == status.st_ino {
+        self.url = url
+        self.descriptor = descriptor
+        return
+      }
       close(descriptor)
-      throw AppLauncherError.unsafeDirectory(url)
     }
-    self.url = url
-    self.descriptor = descriptor
   }
 
   func unlock() {
@@ -148,60 +250,78 @@ private struct LockedFolder {
   }
 
   /// Builds beside the destination, then moves the result into place in one
-  /// step, so a failed build leaves the earlier bundle's contents as they were.
-  func publish(_ bundle: LauncherBundle) throws -> URL {
+  /// step, so a failed build leaves the earlier launcher as it was.
+  func publish(_ bundle: LauncherBundle) throws -> AppLauncher.Launcher {
+    var bundle = bundle
     let files = FileManager.default
-    let destination = url.appending(path: bundle.fileName, directoryHint: .isDirectory)
-    let names = try files.contentsOfDirectory(atPath: url.path)
-    // A killed process may leave the old app here after a swap. A staging
-    // name alone is not enough to justify removing the folder's contents.
+    let names = try files.contentsOfDirectory(atPath: url.path).sorted()
+    // A killed process may have left its work here.
     for name in names where Self.isStaging(name) {
-      let stale = url.appending(path: name)
-      guard try FileStatus(stale)?.kind == S_IFDIR else { continue }
-      let entries = try files.contentsOfDirectory(atPath: stale.path)
-      if let app = entries.first {
-        guard entries.count == 1, app.hasSuffix(".app"),
-          try bundle.owns(stale.appending(path: app))
-        else { continue }
-      }
-      try files.removeItem(at: stale)
+      try files.removeItem(at: url.appending(path: name))
     }
-
-    let destinationExists = try FileStatus(destination) != nil
-    if destinationExists, try !bundle.owns(destination) {
+    let owned = try names.filter { name in
+      try name.hasSuffix(".app") && !name.hasPrefix(".")
+        && LauncherBundle.owns(
+          url.appending(path: name), identity: bundle.identity)
+    }
+    let previous = owned.first(where: { $0 == bundle.fileName }) ?? owned.first
+    let name = previous ?? bundle.fileName
+    let destination = url.appending(path: name, directoryHint: .isDirectory)
+    if previous == nil, try FileStatus(destination) != nil {
       throw AppLauncherError.occupied(destination)
     }
-    // Looks at the names on disk, which differ after a new label or a rename.
-    let previous: String?
-    if destinationExists && names.contains(bundle.fileName) {
-      previous = bundle.fileName
-    } else {
-      previous = try names.first { name in
-        guard name.hasSuffix(".app"), !name.hasPrefix(".") else { return false }
-        return try bundle.owns(url.appending(path: name, directoryHint: .isDirectory))
+    if previous != nil {
+      try bundle.keepIcon(of: destination)
+      if (try? bundle.verify(destination)) != nil {
+        return AppLauncher.Launcher(url: destination, changed: false)
       }
-    }
-    if let previous {
-      if previous != bundle.fileName,
-        rename(url.appending(path: previous).path, destination.path) != 0
-      {
-        throw AppLauncherError.system("rename", errno)
-      }
-      if try bundle.isCurrent(destination) { return destination }
     }
 
     let staging = url.appending(
       path: Self.stagingPrefix + UUID().uuidString, directoryHint: .isDirectory)
     try files.createDirectory(at: staging, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: staging) }
-    let built = staging.appending(path: bundle.fileName, directoryHint: .isDirectory)
+    let built = staging.appending(path: name, directoryHint: .isDirectory)
     try bundle.write(to: built)
 
-    // A swap leaves the old bundle in `staging`, to be removed with it.
-    let flags = previous == nil ? RENAME_EXCL : RENAME_SWAP
-    guard renamex_np(built.path, destination.path, UInt32(flags)) == 0 else {
+    guard previous != nil else {
+      try Self.move(built, to: destination, flags: RENAME_EXCL)
+      return AppLauncher.Launcher(url: destination, changed: true)
+    }
+    // A Dock pin holds a bookmark to the bundle's folder. Swapping what is
+    // inside keeps that folder, so the bookmark still resolves.
+    let contents = "Contents"
+    try? Self.move(
+      built.appending(path: contents), to: destination.appending(path: contents),
+      flags: RENAME_SWAP)
+    if (try? bundle.verify(destination)) == nil {
+      // Something other than `Contents` is wrong, so replace the whole bundle.
+      let whole = staging.appending(path: "Whole/\(name)", directoryHint: .isDirectory)
+      try files.createDirectory(
+        at: whole.deletingLastPathComponent(), withIntermediateDirectories: false)
+      try bundle.write(to: whole)
+      try Self.move(whole, to: destination, flags: RENAME_SWAP)
+    }
+    return AppLauncher.Launcher(url: destination, changed: true)
+  }
+
+  func removeLauncher(of identity: LauncherIdentity) throws {
+    let files = FileManager.default
+    for name in try files.contentsOfDirectory(atPath: url.path) {
+      let item = url.appending(path: name)
+      if try Self.isStaging(name) || name == ".DS_Store"
+        || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity))
+      {
+        try files.removeItem(at: item)
+      }
+    }
+    // Fails if something else is in the folder, which is then not ours to delete.
+    rmdir(url.path)
+  }
+
+  private static func move(_ source: URL, to destination: URL, flags: Int32) throws {
+    guard renamex_np(source.path, destination.path, UInt32(flags)) == 0 else {
       throw AppLauncherError.system("rename", errno)
     }
-    return destination
   }
 }

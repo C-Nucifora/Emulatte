@@ -1,4 +1,5 @@
 import AppKit
+import AppLaunchers
 import AVFoundation
 import EngineClient
 import Foundation
@@ -106,6 +107,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   var canPauseWhenIdle: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
   var onPause: ((Bool) -> Void)?
+  var onRejectedLauncher: ((NSRunningApplication, URL) -> Void)?
 
   private var plan: RuntimePlan?
   private var preparing: Task<RuntimePlan, Error>?
@@ -184,22 +186,33 @@ final class RuntimeManager: NSObject, ObservableObject {
       object: nil)
   }
 
-  private func isLauncher(_ app: NSRunningApplication) -> Bool {
+  /// Where a launcher would be, for a process that says it is one. The name
+  /// and place are easy to copy, so this alone earns no trust.
+  private func claimedLauncher(_ app: NSRunningApplication) -> URL? {
     guard app.bundleIdentifier?.hasPrefix(PlayerPaths.identifier + ".launcher.") == true,
-      let folder = app.bundleURL?.deletingLastPathComponent().deletingLastPathComponent()
+      let bundle = app.bundleURL,
+      bundle.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path
+        == PlayerPaths.launchers.standardizedFileURL.path
+    else { return nil }
+    return bundle
+  }
+
+  /// Checks the running code against this program, once for each process.
+  private func isLauncher(_ app: NSRunningApplication) -> Bool {
+    if launchers[app.processIdentifier] == app { return true }
+    guard let bundle = claimedLauncher(app), let program = try? AppLauncher.program
     else { return false }
-    return folder.standardizedFileURL.path == PlayerPaths.launchers.standardizedFileURL.path
+    return AppLauncher.isRunning(
+      app.processIdentifier, launcher: bundle, in: PlayerPaths.launchers, executable: program)
   }
 
   @objc private func launcherExited(_ note: Notification) {
     guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
     else { return }
     let pid = app.processIdentifier
-    if let launcher = launchers[pid] {
-      guard launcher == app else { return }
-    } else if !isLauncher(app) {
-      return
-    }
+    // A launcher asks for a session before it opens a display. One that never
+    // passed the check has nothing to give back.
+    guard launchers[pid] == app else { return }
     let session = launcherSessions[pid]
     launchers[pid] = nil
     if systemRequestedBy == pid { systemRequestedBy = nil }
@@ -249,8 +262,12 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   @objc private func wake(_ note: Notification) {
     guard let request = WakeRequest(note),
-      let source = NSRunningApplication(processIdentifier: request.pid), isLauncher(source)
+      let source = NSRunningApplication(processIdentifier: request.pid)
     else { return }
+    guard isLauncher(source) else {
+      if let bundle = claimedLauncher(source) { onRejectedLauncher?(source, bundle) }
+      return
+    }
     if let previous = launchers[request.pid], previous != source {
       // The old process exited and its termination notice is still queued.
       waiting[request.pid] = nil

@@ -1,70 +1,21 @@
-import CoreGraphics
+import Darwin
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
+import MachO
+import Security
 
-/// Converts a PNG into the icon format a bundle uses.
-enum LauncherIcon {
-  static func icns(fromPNG data: Data) throws(AppLauncherError) -> Data {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      CGImageSourceGetType(source) as String? == UTType.png.identifier,
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-      let space = CGColorSpace(name: CGColorSpace.sRGB)
-    else { throw .invalidIcon }
-
-    let variants = [16, 32, 128, 256, 512].flatMap { [(points: $0, scale: 1), ($0, 2)] }
-    let output = NSMutableData()
-    guard
-      let destination = CGImageDestinationCreateWithData(
-        output, UTType.icns.identifier as CFString, variants.count, nil)
-    else { throw .invalidIcon }
-
-    for (points, scale) in variants {
-      let side = points * scale
-      guard
-        let context = CGContext(
-          data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
-          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-      else { throw .invalidIcon }
-      // Fits the image in the square without stretching it.
-      let ratio = Double(side) / Double(max(image.width, image.height))
-      let width = Double(image.width) * ratio
-      let height = Double(image.height) * ratio
-      context.interpolationQuality = .high
-      context.draw(
-        image,
-        in: CGRect(
-          x: (Double(side) - width) / 2, y: (Double(side) - height) / 2,
-          width: width, height: height))
-      guard let scaled = context.makeImage() else { throw .invalidIcon }
-      let properties = [
-        kCGImagePropertyDPIWidth: 72 * scale, kCGImagePropertyDPIHeight: 72 * scale,
-      ]
-      CGImageDestinationAddImage(destination, scaled, properties as CFDictionary)
-    }
-    guard CGImageDestinationFinalize(destination) else { throw .invalidIcon }
-    return output as Data
-  }
-}
-
-/// Runs the system's `codesign` directly, without a shell.
+/// Signs bundles and reads signatures back.
 enum CodeSignature {
+  /// Ad hoc, with the hardened runtime. Without the runtime, anyone who starts
+  /// the genuine program with DYLD_INSERT_LIBRARIES gets their code inside it.
+  private static let flags: UInt32 = 0x2 | 0x10000
+
   static func signAdHoc(_ bundle: URL) throws {
-    let signed = try run(["--force", "--sign", "-", "--timestamp=none", bundle.path])
-    guard signed.succeeded else { throw AppLauncherError.signingFailed(signed.message) }
-    let verified = try verify(bundle)
-    guard verified.succeeded else { throw AppLauncherError.signingFailed(verified.message) }
-  }
-
-  static func verify(_ bundle: URL) throws -> (succeeded: Bool, message: String) {
-    try run(["--verify", "--deep", "--strict", bundle.path])
-  }
-
-  private static func run(_ arguments: [String]) throws -> (succeeded: Bool, message: String) {
     let process = Process()
     let errors = Pipe()
     process.executableURL = URL(filePath: "/usr/bin/codesign")
-    process.arguments = arguments
+    process.arguments = [
+      "--force", "--sign", "-", "--options", "runtime", "--timestamp=none", bundle.path,
+    ]
     // Keeps variables such as CODESIGN_ALLOCATE from changing what runs.
     process.environment = [:]
     process.standardInput = FileHandle.nullDevice
@@ -72,12 +23,108 @@ enum CodeSignature {
     process.standardError = errors
     try process.run()
     // Drained before waiting, so a long message cannot stall the child.
-    let data = try errors.fileHandleForReading.readToEnd() ?? Data()
+    let message = try errors.fileHandleForReading.readToEnd() ?? Data()
     process.waitUntilExit()
-    return (
-      process.terminationReason == .exit && process.terminationStatus == 0,
-      String(decoding: data, as: UTF8.self)
-    )
+    guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+      throw AppLauncherError.signingFailed(String(decoding: message, as: UTF8.self))
+    }
+  }
+
+  /// The hash that names the bundle's code, plist and resources, or nil unless
+  /// the bundle is intact and signed the way `signAdHoc` signs it. An ad hoc
+  /// signature says nothing about who made it, so compare the contents too.
+  static func hash(of bundle: URL, identifier: String) -> Data? {
+    var created: SecStaticCode?
+    guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &created) == errSecSuccess,
+      let code = created
+    else { return nil }
+    let strict = SecCSFlags(
+      rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
+    var copied: CFDictionary?
+    guard SecStaticCodeCheckValidity(code, strict, nil) == errSecSuccess,
+      SecCodeCopySigningInformation(
+        code, SecCSFlags(rawValue: kSecCSSigningInformation), &copied) == errSecSuccess,
+      let info = copied as? [CFString: Any],
+      info[kSecCodeInfoIdentifier] as? String == identifier,
+      info[kSecCodeInfoFlags] as? UInt32 == flags,
+      // An entitlement could switch the hardened runtime's protections off again.
+      info[kSecCodeInfoEntitlementsDict] == nil, info[kSecCodeInfoEntitlements] == nil
+    else { return nil }
+    return info[kSecCodeInfoUnique] as? Data
+  }
+
+  /// Whether the kernel started `process` from the code with this hash. Putting
+  /// a genuine file back after the launch does not change the answer.
+  static func isRunning(_ process: pid_t, hash: Data) -> Bool {
+    let attributes = [kSecGuestAttributePid: process] as CFDictionary
+    let text = "cdhash H\"\(hash.hex)\""
+    var running: SecCode?
+    var requirement: SecRequirement?
+    guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &running) == errSecSuccess,
+      let running,
+      SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess
+    else { return false }
+    return SecCodeCheckValidity(running, [], requirement) == errSecSuccess
+  }
+}
+
+/// A thin arm64 Mach-O file, split into its program and its signature.
+///
+/// Signing changes the signature and the two sizes that make room for it.
+/// `code` is everything else, so it is equal for two files that run the same
+/// instructions, whoever signed them.
+struct LauncherProgram {
+  let data: Data
+  let code: Data
+
+  /// Returns nil if the file is anything other than a signed arm64 program.
+  init?(_ data: Data) {
+    // A slice of a larger Data keeps its indices, so start again from zero.
+    let data = Data(data)
+    func value<T: FixedWidthInteger>(_ type: T.Type, at offset: Int) -> T? {
+      guard offset >= 0, offset <= data.count - MemoryLayout<T>.size else { return nil }
+      return data.withUnsafeBytes {
+        T(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: T.self))
+      }
+    }
+    guard value(UInt32.self, at: 0) == MH_MAGIC_64,
+      value(cpu_type_t.self, at: 4) == CPU_TYPE_ARM64,
+      let count = value(UInt32.self, at: 16)
+    else { return nil }
+
+    var code = data
+    var signature: Range<Int>?
+    var command = MemoryLayout<mach_header_64>.size
+    for _ in 0..<count {
+      guard let kind = value(UInt32.self, at: command),
+        let size = value(UInt32.self, at: command + 4), size >= 8,
+        command + Int(size) <= data.count
+      else { return nil }
+      if kind == LC_SEGMENT_64, size >= 72,
+        data[(command + 8)..<(command + 24)].prefix(while: { $0 != 0 }) == Data("__LINKEDIT".utf8)
+      {
+        // vmsize, then filesize after the eight bytes of fileoff.
+        code.resetBytes(in: (command + 32)..<(command + 40))
+        code.resetBytes(in: (command + 48)..<(command + 56))
+      } else if kind == LC_CODE_SIGNATURE {
+        guard signature == nil, size >= 16, let start = value(UInt32.self, at: command + 8),
+          let length = value(UInt32.self, at: command + 12),
+          Int(start) + Int(length) == data.count
+        else { return nil }
+        signature = Int(start)..<data.count
+        code.resetBytes(in: (command + 12)..<(command + 16))
+      }
+      command += Int(size)
+    }
+    guard let signature, signature.lowerBound >= command else { return nil }
+    self.data = data
+    self.code = code.prefix(signature.lowerBound)
+  }
+}
+
+extension Sequence<UInt8> {
+  var hex: String {
+    map { byte in (byte < 16 ? "0" : "") + String(byte, radix: 16) }.joined()
   }
 }
 
@@ -85,13 +132,12 @@ enum CodeSignature {
 public enum AppLauncherError: LocalizedError, Equatable {
   case invalidPackage(String)
   case invalidActivity(String)
-  /// Not a regular Mach-O file. A symbolic link is refused too.
+  /// Not a regular, signed arm64 Mach-O file. A symbolic link is refused too.
   case invalidExecutable(URL)
   case invalidIcon
   /// A link, not a folder, or owned by another user.
   case unsafeDirectory(URL)
-  /// Something this generator did not make is where the bundle belongs, or an
-  /// earlier bundle has had files added to it. It is left untouched.
+  /// Another app is where the bundle belongs. It is left untouched.
   case occupied(URL)
   case signingFailed(String)
   case system(String, Int32)
@@ -103,7 +149,7 @@ public enum AppLauncherError: LocalizedError, Equatable {
     case .invalidExecutable(let url): "\(url.path) is not a launcher program."
     case .invalidIcon: "The app icon is not a usable PNG image."
     case .unsafeDirectory(let url): "\(url.path) is not a folder that can safely hold launchers."
-    case .occupied(let url): "\(url.path) holds files that are not part of this launcher."
+    case .occupied(let url): "Another app is already at \(url.path). Move it, then try again."
     case .signingFailed(let message): "The launcher could not be signed. \(message)"
     case .system(let call, let code): "\(call) failed: \(String(cString: strerror(code)))"
     }

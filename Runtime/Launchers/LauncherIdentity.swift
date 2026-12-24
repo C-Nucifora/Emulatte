@@ -45,6 +45,35 @@ struct LauncherIdentity {
   }
 }
 
+/// One Android activity to make a launcher for, as the guest describes it.
+public struct LauncherApp: Hashable, Sendable {
+  public let package: String
+  public let activity: String
+  public let label: String
+  public let category: Int
+  public let versionName: String
+  public let versionCode: Int64
+
+  /// Every string is untrusted. The launcher cleans what it shows and refuses
+  /// a package or activity that Android itself would not accept.
+  public init(
+    package: String, activity: String, label: String, category: Int = -1,
+    versionName: String = "", versionCode: Int64 = 0
+  ) {
+    self.package = package
+    self.activity = activity
+    self.label = label
+    self.category = category
+    self.versionName = versionName
+    self.versionCode = versionCode
+  }
+
+  /// The version to show people. Android lets an app leave its name out.
+  public var displayVersion: String {
+    LauncherName.line(versionName, maximumBytes: 64) ?? String(max(versionCode, 1))
+  }
+}
+
 /// Turns an untrusted label into text that is safe to show and to use as a name.
 enum LauncherName {
   private static let fallback = "Android App"
@@ -53,8 +82,13 @@ enum LauncherName {
 
   /// One line without control, direction-override or private-use characters.
   static func display(_ label: String) -> String {
+    line(label, maximumBytes: maximumBytes) ?? fallback
+  }
+
+  /// Returns nil if the text has nothing to see in it.
+  static func line(_ text: String, maximumBytes: Int) -> String? {
     var scalars = String.UnicodeScalarView()
-    for scalar in label.unicodeScalars {
+    for scalar in text.unicodeScalars {
       switch scalar.properties.generalCategory {
       case .control, .lineSeparator, .paragraphSeparator, .spaceSeparator:
         scalars.append(" ")
@@ -75,7 +109,7 @@ enum LauncherName {
       name.append(character)
     }
     name = name.trimmingCharacters(in: .whitespaces)
-    return isVisible(name) ? name : fallback
+    return isVisible(name) ? name : nil
   }
 
   /// The bundle's file name for a display name: no separators, never hidden.

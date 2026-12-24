@@ -1,4 +1,5 @@
 import AppKit
+import AppLaunchers
 import PlayerCore
 import SwiftUI
 
@@ -7,6 +8,7 @@ struct LibraryView: View {
   @ObservedObject var session: RuntimeManager
   @State private var dropping = false
   @State private var search = ""
+  @AppStorage("groupLibraryByCategory") private var grouped = true
 
   var body: some View {
     NavigationSplitView {
@@ -54,6 +56,10 @@ struct LibraryView: View {
         if model.page == .apps, session.ready {
           Button(action: model.refresh) { Label("Refresh", systemImage: "arrow.clockwise") }
             .help("Refresh applications")
+          Toggle(isOn: $grouped) {
+            Label("Group by Category", systemImage: "square.grid.3x1.below.line.grid.1x2")
+          }
+          .help("Group by category")
         }
         if let id = model.installing, model.page != .packages || model.selectedPackage != id {
           Button("Show Installation") {
@@ -185,42 +191,89 @@ struct LibraryView: View {
     session.library.filter {
       search.isEmpty || $0.label.localizedCaseInsensitiveContains(search)
         || $0.package.localizedCaseInsensitiveContains(search)
+        || AndroidCategory(android: $0.category).title.localizedCaseInsensitiveContains(search)
+    }
+    .sorted {
+      switch $0.label.localizedStandardCompare($1.label) {
+      case .orderedAscending: true
+      case .orderedDescending: false
+      case .orderedSame: $0.id < $1.id
+      }
     }
   }
 
+  /// Labels that more than one app uses. Those apps show their package too.
+  private var sharedLabels: Set<String> {
+    let counts = Dictionary(session.library.map { ($0.label, 1) }, uniquingKeysWith: +)
+    return Set(counts.filter { $0.value > 1 }.keys)
+  }
+
   private var appGrid: some View {
-    ScrollView {
+    let results = results
+    let shared = sharedLabels
+    let groups = grouped ? AndroidCategory.group(results, by: \.category) : []
+    return ScrollView {
       LazyVGrid(
-        columns: [GridItem(.adaptive(minimum: 112, maximum: 152), spacing: 16)], spacing: 22
+        columns: [GridItem(.adaptive(minimum: 112, maximum: 152), spacing: 16)],
+        alignment: .leading, spacing: 18
       ) {
-        ForEach(results) { app in
-          Button {
-            model.launch(app)
-          } label: {
-            VStack(spacing: 9) {
-              ZStack {
-                if let data = model.icons[app.package], let image = NSImage(data: data) {
-                  Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-                } else {
-                  Image(systemName: "app.dashed").resizable().foregroundStyle(.secondary)
-                }
-                if model.opening.contains(app.id) { ProgressView() }
-              }
-              .frame(width: 68, height: 68)
-              Text(app.label).lineLimit(2).multilineTextAlignment(.center)
+        // One heading over everything would only say "Other" on most images.
+        if groups.count > 1 {
+          ForEach(groups, id: \.category) { group in
+            Section {
+              ForEach(group.items) { tile($0, showsPackage: shared.contains($0.label)) }
+            } header: {
+              Text(group.category.title).font(.headline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
             }
-            .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
-          .help(app.id)
-          .disabled(model.opening.contains(app.id))
-          .task(id: app.package) { await model.loadIcon(app.package) }
+        } else {
+          ForEach(results) { tile($0, showsPackage: shared.contains($0.label)) }
         }
       }
       .padding(24)
     }
     .overlay { if results.isEmpty { ContentUnavailableView.search(text: search) } }
     .searchable(text: $search, prompt: "Search apps")
+  }
+
+  private func tile(_ app: GuestApp, showsPackage: Bool) -> some View {
+    Button {
+      model.launch(app)
+    } label: {
+      VStack(spacing: 4) {
+        ZStack {
+          if let icon = model.icons[app.package] {
+            Image(decorative: icon, scale: 2)
+          } else {
+            Image(systemName: "app.dashed").resizable().foregroundStyle(.secondary).padding(8)
+          }
+          if model.opening.contains(app.id) { ProgressView() }
+        }
+        .frame(width: CGFloat(LibraryModel.iconPoints), height: CGFloat(LibraryModel.iconPoints))
+        Text(app.label).lineLimit(2).multilineTextAlignment(.center)
+        if showsPackage {
+          Text(app.package).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle)
+        }
+      }
+      .frame(maxWidth: .infinity)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(details(app))
+    .disabled(model.opening.contains(app.id))
+    .task(id: app) { _ = await model.icon(for: app) }
+  }
+
+  private func details(_ app: GuestApp) -> String {
+    let category = AndroidCategory(android: app.category)
+    return [
+      app.versionName.isEmpty ? app.label : "\(app.label) \(app.versionName)",
+      category == .other ? nil : category.title,
+      app.package,
+    ].compactMap(\.self).joined(separator: "\n")
   }
 }
 

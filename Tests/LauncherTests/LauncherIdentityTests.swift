@@ -62,68 +62,24 @@
       #expect(LauncherName.file(name) == prefix + ".app")
     }
 
-    // Unbundled launchers can load the checkout's notices in SwiftPM debug builds.
-    #if DEBUG && SWIFT_PACKAGE
-      @Test func changingTheLabelUpdatesThePlistInTheSameFolder() throws {
-        try withLauncher { root, original in
-          let before = try metadata(of: original)
-          let identifier = try #require(before["CFBundleIdentifier"] as? String)
-          let renamed = try makeLauncher(in: root, label: "Work/Notes\n& Ideas")
-          #expect(renamed.deletingLastPathComponent() == original.deletingLastPathComponent())
-          #expect(renamed.lastPathComponent == "Work-Notes & Ideas.app")
-          #expect(!FileManager.default.fileExists(atPath: original.path))
-
-          let info = try metadata(of: renamed)
-          #expect(info["CFBundleIdentifier"] as? String == identifier)
-          #expect(info["PlayerPackage"] as? String == "com.example.notes")
-          #expect(info["PlayerActivity"] as? String == "com.example.notes.MainActivity")
-          #expect(info["PlayerLabel"] as? String == "Work/Notes & Ideas")
-          #expect(info["CFBundleDisplayName"] as? String == "Work/Notes & Ideas")
-        }
+    @Test func cleaningTextTwiceChangesNothing() {
+      // The manager rebuilds a launcher from its own plist, so the second pass
+      // has to agree with the first.
+      for label in ["../Work:\n\u{202E}Notes", "  e\u{301}  ", String(repeating: "👩‍💻", count: 40)] {
+        let once = LauncherName.display(label)
+        #expect(LauncherName.display(once) == once)
       }
+    }
 
-      @Test func malformedLauncherMetadataPreventsReplacement() throws {
-        try withLauncher { root, app in
-          var info = try metadata(of: app)
-          info["PlayerActivity"] = 42
-          let damaged = try PropertyListSerialization.data(
-            fromPropertyList: info, format: .xml, options: 0)
-          let plist = app.appending(path: "Contents/Info.plist")
-          try damaged.write(to: plist)
-
-          #expect(throws: AppLauncherError.occupied(app)) {
-            try makeLauncher(in: root, label: "Notes")
-          }
-          #expect(try Data(contentsOf: plist) == damaged)
-        }
-      }
-    #endif
+    @Test(arguments: [
+      ("8.4.1-beta (build 9)", 12, "8.4.1-beta (build 9)"),
+      ("", 12, "12"), ("\u{202E}\n", 12, "12"), ("", 0, "1"),
+    ])
+    func versionsAlwaysHaveSomethingToShow(name: String, code: Int64, expected: String) {
+      let app = LauncherApp(
+        package: "com.example.notes", activity: ".Main", label: "Notes", versionName: name,
+        versionCode: code)
+      #expect(app.displayVersion == expected)
+    }
   }
-
-  #if DEBUG && SWIFT_PACKAGE
-    private func withLauncher(_ test: (URL, URL) throws -> Void) throws {
-      let files = FileManager.default
-      let root = files.temporaryDirectory.appending(
-        path: "Emulatte-\(UUID().uuidString)", directoryHint: .isDirectory)
-      try files.createDirectory(
-        at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-      defer {
-        do { try files.removeItem(at: root) } catch { Issue.record(error) }
-      }
-      try test(root, makeLauncher(in: root, label: "Notes"))
-    }
-
-    private func makeLauncher(in root: URL, label: String) throws -> URL {
-      // The generator only copies and signs this small Mach-O. It never runs it.
-      try AppLauncher.make(
-        in: root, executable: URL(filePath: "/usr/bin/true"), package: "com.example.notes",
-        activity: ".MainActivity", label: label, iconPNG: nil)
-    }
-
-    private func metadata(of app: URL) throws -> [String: Any] {
-      let data = try Data(contentsOf: app.appending(path: "Contents/Info.plist"))
-      let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
-      return try #require(plist as? [String: Any])
-    }
-  #endif
 #endif

@@ -1,0 +1,172 @@
+import AppKit
+import AppLaunchers
+import PlayerCore
+
+/// Keeps the launchers and icons in step with the apps Android lists.
+extension LibraryModel {
+  /// The size of an icon in the library, including the margin around its shape.
+  static let iconPoints = 84
+  private static let ledgerKey = "launcherApps"
+  private static let attached = "attached"
+
+  /// An Emulatte update leaves the old program in every launcher, including
+  /// ones pinned to the Dock, so look at them all when the app starts.
+  static func repairLaunchers() {
+    DispatchQueue.global(qos: .utility).async {
+      guard let program = try? AppLauncher.program else { return }
+      AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program)
+        .forEach(AppLauncher.announce)
+    }
+  }
+
+  /// A finished task keeps its icon until the next refresh asks Android again.
+  func icon(for app: GuestApp) async -> LauncherIconCache.Rendered? {
+    let package = app.package
+    if let task = iconTasks[package] { return await task.value }
+    guard let record = session.record, session.ready else { return nil }
+    let task = Task { () -> LauncherIconCache.Rendered? in
+      guard
+        let icon = try? await record.guest.icon(
+          package: package, size: AndroidIcon.requestedPixels),
+        let rendered = try? await iconCache.render(
+          AndroidIcon(png: icon.png, adaptive: icon.adaptive), package: package,
+          version: app.versionCode),
+        record.id == session.record?.id
+      else { return nil }
+      icons[package] = rendered.preview
+      return rendered
+    }
+    iconTasks[package] = task
+    let rendered = await task.value
+    if rendered == nil, iconTasks[package] == task { iconTasks[package] = nil }
+    return rendered
+  }
+
+  /// Launcher work waits for locks, `codesign` and Security's own threads. On
+  /// Swift's fixed pool of threads, enough of it at once would never finish.
+  nonisolated private static func offPool<Value: Sendable>(
+    _ work: @escaping @Sendable () throws -> Value
+  ) async throws -> Value {
+    try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(with: Result { try work() })
+      }
+    }
+  }
+
+  /// Checks or rebuilds the launcher, and returns the bundle that passed.
+  func makeLauncher(_ app: GuestApp, icns: Data?) async throws -> URL {
+    try await Self.offPool {
+      let launcher = try AppLauncher.make(
+        in: PlayerPaths.launchers, executable: AppLauncher.program,
+        app: LauncherApp(
+          package: app.package, activity: app.activity, label: app.label,
+          category: app.category, versionName: app.versionName, versionCode: app.versionCode),
+        icns: icns)
+      if launcher.changed { AppLauncher.announce(launcher.url) }
+      return launcher.url
+    }
+  }
+
+  /// Gives every listed app a launcher, so Spotlight can find apps that have
+  /// never been opened here, and removes the launchers of uninstalled apps.
+  func syncLaunchers() {
+    guard let record = session.record, session.ready else { return }
+    syncTask?.cancel()
+    let apps = session.library
+    let instance = session.instance?.path
+    syncTask = Task {
+      defer {
+        if !Task.isCancelled {
+          syncTask = nil
+          session.pauseIfIdle()
+        }
+      }
+      for app in apps {
+        let icon = await icon(for: app)
+        guard !Task.isCancelled, record.id == session.record?.id else { return }
+        // If this fails, opening the app tries again and reports the reason.
+        _ = try? await makeLauncher(app, icns: icon?.icns)
+        guard !Task.isCancelled else { return }
+      }
+      let packages = Set(apps.map(\.package))
+      icons = icons.filter { packages.contains($0.key) }
+      await iconCache.keep(packages)
+      guard !Task.isCancelled else { return }
+      await removeUninstalled(Set(apps.map(\.id)), instance: instance, record: record)
+    }
+  }
+
+  private func removeUninstalled(
+    _ listed: Set<String>, instance: String?, record: SessionRecord
+  ) async {
+    let defaults = UserDefaults.standard
+    var ledger =
+      defaults.data(forKey: Self.ledgerKey).flatMap {
+        try? JSONDecoder().decode(LauncherLedger.self, from: $0)
+      } ?? LauncherLedger()
+    func save() { defaults.set(try? JSONEncoder().encode(ledger), forKey: Self.ledgerKey) }
+
+    guard let instance else {
+      ledger.replace(listed, instance: Self.attached)
+      save()
+      return
+    }
+    ledger.retire(into: instance) {
+      $0 != Self.attached && !FileManager.default.fileExists(atPath: $0)
+    }
+    let missing = ledger.update(listed, instance: instance)
+    save()
+    guard !missing.isEmpty else { return }
+    // An app that is being updated is back in the list well within this time.
+    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+    guard installing == nil, let latest = try? await record.guest.list().apps,
+      !Task.isCancelled, record.id == session.record?.id
+    else { return }
+    let removed = missing.subtracting(latest.map(\.id))
+    try? await Self.offPool {
+      for id in removed {
+        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { continue }
+        try? AppLauncher.remove(
+          package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+      }
+    }
+    ledger.forget(removed, instance: instance)
+    save()
+  }
+
+  /// A launcher whose code is not this copy of Emulatte's never gets a session.
+  /// It may only be out of date, so rebuild it and open the new one, but only
+  /// once. If that one fails as well, opening it again would never end.
+  func replace(_ process: NSRunningApplication, launcher: URL) {
+    let pid = process.processIdentifier
+    // A launcher repeats its request until someone answers.
+    guard repaired[launcher] != pid else { return }
+    let isFirst = repaired.updateValue(pid, forKey: launcher) == nil
+    Task {
+      do {
+        process.terminate()
+        for attempt in 0..<60 where !process.isTerminated {
+          if attempt == 30 { process.forceTerminate() }
+          try await Task.sleep(for: .milliseconds(100))
+        }
+        let fresh = try await Self.offPool {
+          let fresh = try AppLauncher.repair(
+            launcher, in: PlayerPaths.launchers, executable: AppLauncher.program)
+          if let fresh, fresh.changed { AppLauncher.announce(fresh.url) }
+          return fresh
+        }
+        guard isFirst, process.isTerminated, let fresh else {
+          throw PlayerError(
+            "Emulatte refused a launcher that does not match its own. Open the app from here.")
+        }
+        _ = try await NSWorkspace.shared.openApplication(
+          at: fresh.url, configuration: NSWorkspace.OpenConfiguration())
+      } catch {
+        self.error = error.localizedDescription
+        bringForward?()
+      }
+    }
+  }
+}

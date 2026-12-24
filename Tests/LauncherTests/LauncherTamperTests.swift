@@ -1,0 +1,165 @@
+#if os(macOS) && DEBUG && SWIFT_PACKAGE
+  import Foundation
+  import Testing
+
+  @testable import AppLaunchers
+
+  extension LauncherFiles {
+    @Suite("Tampered launchers")
+    struct LauncherTamperTests {
+      enum Change: CaseIterable {
+        case executable, icon, environment, library, entitlement, softRuntime, notice, finderFile
+      }
+
+      @Test func aReplacedAndSignedExecutableIsRejectedAndRebuilt() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          let genuine = try code(of: app)
+          try apply(.executable, to: app)
+          try #expect(code(of: app) != genuine)
+
+          let rebuilt = try make(in: root)
+          #expect(rebuilt.changed)
+          #expect(rebuilt.url.path == app.path)
+          try #expect(code(of: app) == genuine)
+          try #expect(!make(in: root).changed)
+        }
+      }
+
+      @Test(arguments: Change.allCases)
+      func everyChangeIsNoticedAndUndone(change: Change) throws {
+        try withFolder { root in
+          let icns = Data("icon".utf8)
+          let app = try make(in: root, icns: icns).url
+          try #expect(!make(in: root, icns: icns).changed)
+          try apply(change, to: app)
+          try #expect(make(in: root, icns: icns).changed)
+          try #expect(!make(in: root, icns: icns).changed)
+        }
+      }
+
+      @Test func aDamagedPlistIsRebuilt() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          try Data("junk".utf8).write(to: app.appending(path: "Contents/Info.plist"))
+          try #expect(make(in: root).changed)
+          try #expect(propertyList(app)["PlayerPackage"] as? String == "com.example.notes")
+        }
+      }
+
+      @Test func onlyTheGenuineRunningProcessIsRecognized() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          // This process is real, but it is not a launcher.
+          try #expect(!accepts(getpid(), app, root))
+          // Tamper before anything runs. macOS refuses changes inside a bundle
+          // for a moment after its program first starts.
+          try apply(.executable, to: app)
+          try withProcess(app) { impostor in
+            try #expect(!accepts(impostor, app, root))
+            // Putting the genuine files back must not launder the running process.
+            try #expect(make(in: root).changed)
+            try #expect(!accepts(impostor, app, root))
+          }
+          try withProcess(app) { try #expect(accepts($0, app, root)) }
+        }
+      }
+
+      @Test func aGenuineLauncherInTheWrongFolderIsNotRecognized() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          let folder = root.appending(path: String(repeating: "0", count: 32))
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+          let copy = folder.appending(path: app.lastPathComponent)
+          try FileManager.default.copyItem(at: app, to: copy)
+          try withProcess(copy) { try #expect(!accepts($0, copy, root)) }
+          try #expect(
+            AppLauncher.repair(copy, in: root, executable: TestProgram.genuine.get()) == nil)
+        }
+      }
+
+      @Test func repairReplacesTheProgramWithoutAndroid() throws {
+        try withFolder { root in
+          let icns = Data("icon".utf8)
+          let app = try make(in: root, icns: icns).url
+          let genuine = try code(of: app)
+          try apply(.executable, to: app)
+          let program = try TestProgram.genuine.get()
+          let other = try make(in: root, notes(package: "com.example.other")).url
+          let repaired = AppLauncher.repairAll(in: root, executable: program)
+          #expect(repaired.map(\.path) == [app.path])
+          #expect(FileManager.default.fileExists(atPath: other.path))
+          try #expect(code(of: app) == genuine)
+          try #expect(!make(in: root, icns: icns).changed)
+        }
+      }
+
+      @Test func anythingButASignedArm64ProgramIsRefused() throws {
+        // This one is universal, a script is no program, and a cut file is damaged.
+        let program = try Data(contentsOf: TestProgram.genuine.get())
+        #expect(LauncherProgram(program) != nil)
+        #expect(LauncherProgram(try Data(contentsOf: URL(filePath: "/usr/bin/true"))) == nil)
+        #expect(LauncherProgram(Data("#!/bin/sh\n".utf8)) == nil)
+        for count in [0, 3, 31, 40, 200, program.count - 1] {
+          #expect(LauncherProgram(program.prefix(count)) == nil)
+        }
+      }
+
+      private func apply(_ change: Change, to app: URL) throws {
+        let files = FileManager.default
+        let binary = app.appending(path: "Contents/MacOS/PlayerLauncher")
+        let resources = app.appending(path: "Contents/Resources")
+        switch change {
+        case .executable:
+          try files.removeItem(at: binary)
+          try files.copyItem(at: TestProgram.impostor.get(), to: binary)
+          try resign(app)
+        case .icon:
+          try Data("other".utf8).write(to: resources.appending(path: "AppIcon.icns"))
+          try resign(app)
+        case .environment:
+          var info = try propertyList(app)
+          info["LSEnvironment"] = ["DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib"]
+          try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appending(path: "Contents/Info.plist"))
+          try resign(app)
+        case .library:
+          try files.copyItem(
+            at: TestProgram.impostor.get(), to: resources.appending(path: "a.dylib"))
+          try resign(app)
+        case .entitlement:
+          let entitlements = app.deletingLastPathComponent().appending(path: "e.plist")
+          try PropertyListSerialization.data(
+            fromPropertyList: ["com.apple.security.get-task-allow": true], format: .xml, options: 0
+          ).write(to: entitlements)
+          try resign(app, options: ["--options", "runtime", "--entitlements", entitlements.path])
+        case .softRuntime:
+          try resign(app, options: [])
+        case .notice:
+          try Data("none".utf8).write(to: resources.appending(path: "LICENSE"))
+          try resign(app)
+        case .finderFile:
+          // Outside `Contents`, so swapping `Contents` alone cannot fix it.
+          try Data().write(to: app.appending(path: ".DS_Store"))
+        }
+      }
+
+      private func accepts(_ process: pid_t, _ app: URL, _ root: URL) throws -> Bool {
+        AppLauncher.isRunning(
+          process, launcher: app, in: root, executable: try TestProgram.genuine.get())
+      }
+
+      /// Starts the stand-in program directly, without Launch Services.
+      private func withProcess(_ app: URL, _ test: (pid_t) throws -> Void) throws {
+        let process = Process()
+        process.executableURL = app.appending(path: "Contents/MacOS/PlayerLauncher")
+        try process.run()
+        defer {
+          process.terminate()
+          process.waitUntilExit()
+        }
+        try test(process.processIdentifier)
+      }
+    }
+  }
+#endif
