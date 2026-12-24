@@ -12,6 +12,7 @@ on:
       - 'Package.swift'
       - 'Tools/build-macos.sh'
       - 'Tests/UISmoke/**'
+      - 'Tests/Acceptance/**'
       - '.github/workflows/ui-smoke.yml'
   pull_request:
     paths:
@@ -21,6 +22,7 @@ on:
       - 'Package.swift'
       - 'Tools/build-macos.sh'
       - 'Tests/UISmoke/**'
+      - 'Tests/Acceptance/**'
       - '.github/workflows/ui-smoke.yml'
 
 permissions:
