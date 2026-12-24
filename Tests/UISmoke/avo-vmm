@@ -9,11 +9,47 @@ import socketserver
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
+import sim
 from sim import Simulator
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
 socketserver.ThreadingUnixStreamServer.daemon_threads = True
+
+
+class Watching(Exception):
+    """The request became a stream, so there is no single reply to send."""
+
+
+class WindowService(sim.Service):
+    """Adds the display watch that a real guest keeps open for each window."""
+
+    def handle(self):
+        try:
+            super().handle()
+        except (Watching, ConnectionError):
+            pass
+
+    def read(self):
+        request = super().read()
+        if request["op"] == "displays.watch":
+            self.watch(self.server.sim)
+        return request
+
+    def watch(self, engine):
+        with engine.lock:
+            engine.log(request="displays.watch")
+            engine.watchers.add(self)
+            self.send(engine.displays_event())
+        try:
+            self.rfile.read(1)  # Returns when the window closes the connection.
+        finally:
+            with engine.lock:
+                engine.watchers.discard(self)
+        raise Watching
+
+
+sim.Service = WindowService
 
 
 class WindowSimulator(Simulator):
@@ -24,6 +60,27 @@ class WindowSimulator(Simulator):
         print(json.dumps(event), file=self.trace, flush=True)
 
     dropped = False
+
+    def __init__(self, runtime):
+        super().__init__(runtime)
+        self.watchers = set()
+        self.densities = {}
+
+    def describe(self, screen):
+        # A current guest reports both. The player then watches for changes.
+        return dict(screen.describe(), rotation=0,
+                    density=self.densities.get(screen.display, 320))
+
+    def displays_event(self):
+        displays = [self.describe(screen) for screen in self.screens.values()]
+        return json.dumps(dict(v=1, ok=True, event="displays", displays=displays)).encode()
+
+    def displays_changed(self):
+        for watcher in list(self.watchers):
+            try:
+                watcher.send(self.displays_event())
+            except OSError:
+                self.watchers.discard(watcher)
 
     def subscribe(self, stream, command):
         self.log(command=command)
@@ -54,12 +111,20 @@ class WindowSimulator(Simulator):
         if line.startswith("touch ") and len(line.split()) == 2:
             return
         super().command(line)
+        if line.startswith("display "):
+            self.displays_changed()
 
     def request(self, op, req):
         self.log(request=op)
         if op == "list":
             self.log(apps=self.apps)
             return dict(sdk=37, apps=self.apps)
+        if op == "displays":
+            return dict(displays=[self.describe(s) for s in self.screens.values()])
+        if op == "display.density":
+            self.densities[req["display"]] = req["density"]
+            self.displays_changed()
+            return {}
         if op == "shutdown":
             self.stop.set()
             self.changed.set()
@@ -87,14 +152,14 @@ def main():
     parser.add_argument("--runtime", required=True, type=Path)
     args, _ = parser.parse_known_args()
     with open(os.environ["SMOKE_TRACE"], "x") as trace:
-        sim = WindowSimulator(args.runtime)
-        sim.trace = trace
-        sim.log(pid=os.getpid(), runtime=str(args.runtime))
-        with sim:
-            while not sim.stop.wait(0.5):
+        engine = WindowSimulator(args.runtime)
+        engine.trace = trace
+        engine.log(pid=os.getpid(), runtime=str(args.runtime))
+        with engine:
+            while not engine.stop.wait(0.5):
                 if os.getppid() == 1:
                     raise SystemExit("Manager exited before shutdown")
-        sim.log(stopped=True)
+        engine.log(stopped=True)
 
 
 if __name__ == "__main__":

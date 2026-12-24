@@ -189,6 +189,44 @@ case "items":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let items = readStatusMenu(pid_t(args[2])!)
   print(String(decoding: try JSONEncoder().encode(items), as: UTF8.self))
+case "open":
+  // The library opens apps this way. Launch Services gives the new process its
+  // own environment, so the temporary home has to be passed along.
+  let settings = NSWorkspace.OpenConfiguration()
+  settings.arguments = Array(args.dropFirst(3))
+  settings.environment = ProcessInfo.processInfo.environment.filter {
+    ["HOME", "CFFIXED_USER_HOME"].contains($0.key)
+  }
+  NSWorkspace.shared.openApplication(at: URL(filePath: args[2]), configuration: settings) {
+    app, error in
+    guard let app else { fail("Launch Services could not open the app: \(error!)") }
+    print(app.processIdentifier)
+    exit(0)
+  }
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 20))
+  fail("Launch Services did not answer in 20 seconds")
+case "press":
+  let pid = pid_t(args[2])!
+  let deadline = Date(timeIntervalSinceNow: 10)
+  repeat {
+    for window in appWindows(pid) {
+      if let button = children(window).first(where: { title($0) == args[3] }),
+        AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+      {
+        exit(0)
+      }
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+  } while Date() < deadline
+  fail("No button \(args[3])")
+case "texts":
+  func texts(_ element: AXUIElement) -> [String] {
+    let own = attribute(element, kAXRoleAttribute) as? String == kAXStaticTextRole
+      ? [attribute(element, kAXValueAttribute) as? String ?? ""] : []
+    return own + children(element).flatMap(texts)
+  }
+  let found = appWindows(pid_t(args[2])!).flatMap(texts)
+  print(String(decoding: try JSONEncoder().encode(found), as: UTF8.self))
 case "quit":
   guard NSRunningApplication(processIdentifier: pid_t(args[2])!)?.terminate() == true else {
     fail("Could not request a normal quit for \(args[2])")

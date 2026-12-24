@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,8 @@ import time
 
 HERE = Path(__file__).resolve().parent
 PROGRAM = HERE.parents[1] / "build/Emulatte.app/Contents/MacOS/Emulatte"
+# Seconds a launcher has to exit once its window has closed or the manager has quit.
+LAUNCHER_EXIT = 5
 REPORTS = Path("Library/Logs/DiagnosticReports")
 IMAGES = ("boot", "init_boot", "vendor_boot", "super", "userdata", "vbmeta", "vbmeta_system",
           "vbmeta_system_dlkm", "vbmeta_vendor_dlkm")
@@ -39,6 +42,34 @@ def capture(window, path):
         print(f"Window capture unavailable: {error}")
 
 
+class Opened:
+    """A process that Launch Services started, with the parts of Popen used here."""
+
+    returncode = None
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        if self.returncode is None:
+            try:
+                os.kill(self.pid, 0)
+            except ProcessLookupError:
+                self.returncode = 0  # Its real parent is launchd, which keeps the status.
+        return self.returncode
+
+    def wait(self, timeout):
+        deadline = time.monotonic() + timeout
+        while self.poll() is None:
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired(f"pid {self.pid}", timeout)
+            time.sleep(0.05)
+        return self.returncode
+
+    def kill(self):
+        os.kill(self.pid, signal.SIGKILL)
+
+
 def configuration(home):
     images = home / "images"
     images.mkdir()
@@ -63,24 +94,37 @@ def exercise(driver, output, home, stack):
         return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
                                        timeout=30).strip()
 
-    def start(name, *args):
-        process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
+    def start(name, *args, bundle=None):
+        if bundle:
+            process = Opened(int(tool("open", bundle, *args)))
+        else:
+            process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
 
         def cleanup():
             if process.poll() is None:
                 process.kill()
-                process.wait()
+                process.wait(timeout=5)
 
         stack.callback(cleanup)
         running[name] = process
         print(f"Started {name} pid {process.pid}")
         return process.pid
 
-    def quit(name):
+    def gone(name, timeout):
         process = running.pop(name)
-        tool("quit" if name == "manager" else "close", process.pid)
-        check(process.wait(timeout=20) == 0, f"{name} exited with {process.returncode}")
-        print(f"{name} exited normally")
+        begun = time.monotonic()
+        try:
+            check(process.wait(timeout=timeout) == 0, f"{name} exited with {process.returncode}")
+        except subprocess.TimeoutExpired:
+            # Where the process is stuck says more than the fact that it is.
+            subprocess.run(["sudo", "-n", "/usr/bin/sample", str(process.pid), "2", "-file",
+                            output / f"{name}.log"], timeout=60)
+            raise RuntimeError(f"{name} is still running after {timeout} seconds")
+        print(f"{name} exited normally after {time.monotonic() - begun:.1f} s")
+
+    def quit(name):
+        tool("quit" if name == "manager" else "close", running[name].pid)
+        gone(name, 20 if name == "manager" else LAUNCHER_EXIT)
 
     def events():
         if not trace.exists():
@@ -119,14 +163,17 @@ def exercise(driver, output, home, stack):
         title, = (title for title in titles if title != system)
         tool("close", manager, title)
 
-    def open_app(label):
+    def open_app(label, launch_services=False):
         package = library[label]["package"]
         activity = library[label]["activity"]
         bundle = Path(tool("make", PROGRAM, package, activity, label))
         key = hashlib.sha256(f"{package}\0{activity}".encode()).hexdigest()[:32]
         check(bundle.parent.samefile(home / "Applications/Emulatte" / key),
               f"Unexpected path {bundle}")
-        start(label, bundle / "Contents/MacOS/PlayerLauncher", "--session", record["id"])
+        if launch_services:
+            start(label, "--session", record["id"], bundle=bundle)
+        else:
+            start(label, bundle / "Contents/MacOS/PlayerLauncher", "--session", record["id"])
         return "org.local.emulatte.launcher.h" + key
 
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
@@ -149,7 +196,7 @@ def exercise(driver, output, home, stack):
     exits.control([watch], 0)
     bundles = {}
     for label, x in (("Lime", 40), ("Plum", 490)):
-        bundles[label] = open_app(label)
+        bundles[label] = open_app(label, launch_services=label == "Plum")
         wait(f"{label} opened", lambda: any(e.get("launched") == label for e in events()))
         # Both windows start centred. Separate them so Metal can present both rings.
         tool("place", running[label].pid, x)
@@ -202,6 +249,8 @@ def exercise(driver, output, home, stack):
     tool("menu", manager, "Resume Android")
     wait("Menu resume", lambda: "resume" in commands())
     capture(resized["window"], output / "resized.png")
+    for label in ("Lime", "Plum"):
+        print(f"Text in {label}", tool("texts", running[label].pid))
     quit("Plum")
     changes = [line for line in commands() if line.startswith(f"display {port} ")]
     check(changes[1:] == [final, f"display {port} off"], changes)
@@ -248,7 +297,16 @@ def exercise(driver, output, home, stack):
     tool("close", manager, system)
     wait("Android System closed", lambda: state() == ([], False))
     wait("Closing Android System paused Android", lambda: commands().count("pause") == 5)
-    quit("manager")
+    # Quitting with windows open must take every launcher along.
+    opened = sum("launched" in e for e in events())
+    for label in ("Lime", "Plum"):
+        open_app(label, launch_services=label == "Plum")
+    wait("Both apps opened again", lambda: sum("launched" in e for e in events()) == opened + 2)
+    tool("quit", manager)
+    tool("press", manager, "Quit Emulatte")
+    gone("manager", 20)
+    for label in ("Lime", "Plum"):
+        gone(label, LAUNCHER_EXIT)
     status, = exits.control(None, 1, 5)
     check(status.data == 0, f"Engine exit status {status.data}")
     history = events()
