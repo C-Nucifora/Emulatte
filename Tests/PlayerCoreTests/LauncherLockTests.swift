@@ -13,7 +13,7 @@
         #expect(first != nil)
         #expect(LauncherLock(support: support) == nil)
         first = nil
-        #expect(LauncherLock(support: support) != nil)
+        _ = try afterRelease { try #require(LauncherLock(support: support)) }
       }
     }
 
@@ -27,7 +27,9 @@
         try #require(flock(manager, LOCK_EX | LOCK_NB) == 0)
         #expect(SessionLock.isTaken(support: support))
         close(manager)
-        #expect(!SessionLock.isTaken(support: support))
+        try afterRelease {
+          if SessionLock.isTaken(support: support) { throw PlayerError("Still locked.") }
+        }
       }
     }
   }

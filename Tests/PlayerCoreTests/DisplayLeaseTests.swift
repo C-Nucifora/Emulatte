@@ -32,7 +32,7 @@
 
         leases.remove(at: 6).markDisconnected()
         try withExtendedLifetime(leases) {
-          let replacement = try locks.lease()
+          let replacement = try afterRelease { try locks.lease() }
           #expect(replacement.index == 7)
         }
       }
@@ -85,6 +85,21 @@
         #expect(SessionRecord.current(at: url)?.id == current.id)
         current.withdraw(at: url)
         #expect(!FileManager.default.fileExists(atPath: url.path))
+      }
+    }
+  }
+
+  /// Takes a lock that was just released, trying for two seconds. A parallel test
+  /// can start a program at that moment. The new process holds a copy of the lock
+  /// until its program runs.
+  func afterRelease<Lock>(_ attempt: () throws -> Lock) throws -> Lock {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while true {
+      do {
+        return try attempt()
+      } catch {
+        guard ContinuousClock.now < deadline else { throw error }
+        usleep(10_000)
       }
     }
   }
