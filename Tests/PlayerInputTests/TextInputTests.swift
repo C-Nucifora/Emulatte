@@ -920,6 +920,31 @@
       #expect(channel.calls.suffix(2) == [.compose("x", 1..<1, 0), .finish])
     }
 
+    @Test func aPasswordFieldKeepsInputMethodsAway() {
+      let password = TextInputEditor(
+        package: "com.example.bank", inputType: 0x81, imeOptions: 6, customAction: nil,
+        isPassword: true)
+      let range = NSRange(location: 0, length: 99)
+      focusEditor(password)
+      #expect(
+        view.inputContext?.allowedInputSourceLocales == [NSAllRomanInputSourcesLocaleIdentifier])
+      // The Mac's layout still types, and nothing typed is handed back.
+      view.insertText("ü", replacementRange: noRange)
+      #expect(channel.calls == [.commit("ü", 0)])
+      #expect(view.attributedSubstring(forProposedRange: range, actualRange: nil) == nil)
+
+      // The next field takes every input source again.
+      focusEditor()
+      #expect(view.inputContext?.allowedInputSourceLocales == nil)
+      view.insertText("a", replacementRange: noRange)
+      #expect(view.attributedSubstring(forProposedRange: range, actualRange: nil)?.string == "a")
+
+      focusEditor(password)
+      view.textInputEditorLost()
+      focusEditor()
+      #expect(view.inputContext?.allowedInputSourceLocales == nil)
+    }
+
     @Test func commandsWithoutAKeyPressReachAndroidThroughTheSession() {
       focusEditor(search)
       view.doCommand(by: #selector(NSResponder.insertNewline(_:)))

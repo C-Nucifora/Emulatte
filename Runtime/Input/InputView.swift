@@ -635,6 +635,10 @@ extension InputView {
     // lacks its display settings, the guest reports every editor on the system display.
     // Moving from one field to the next in the same window keeps the focus.
     keptEditor = isFocusedForTyping || (keptEditor && typing.hasEditor)
+    // An input method shows what it converts in its candidate window, and may learn it or
+    // send it elsewhere. A password gets Latin keyboard layouts only, as before text input.
+    textContext?.allowedInputSourceLocales =
+      isPassword ? [NSAllRomanInputSourcesLocaleIdentifier] : nil
     typing.editorChanged(
       TextInputEditor(
         package: package, inputType: inputType, imeOptions: imeOptions, customAction: action,
@@ -645,6 +649,7 @@ extension InputView {
   public func textInputEditorLost() {
     keptEditor = false
     typing.editorLost()
+    textContext?.allowedInputSourceLocales = nil
   }
 
   /// `caret` is in pixels of the display, with y running down. Pass nil if the editor cannot say.
@@ -693,7 +698,9 @@ extension InputView: @preconcurrency NSTextInputClient {
   public func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?)
     -> NSAttributedString?
   {
-    guard let found = typing.composer.substring(in: range) else { return nil }
+    // What was typed into a password field is not handed back to the text system.
+    guard typing.editor?.isPassword != true, let found = typing.composer.substring(in: range)
+    else { return nil }
     actualRange?.pointee = found.range
     return NSAttributedString(string: found.text)
   }
