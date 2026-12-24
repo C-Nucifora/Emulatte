@@ -164,7 +164,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw PlayerError("The engine accepts 64 to 8192 pixels per side and 24 to 240 Hz.")
     }
     return Files(
-      engine: engine, boot: try bootMode(engine: engine, bundled: bundled),
+      engine: engine, boot: try bootMode(engine: engine, bundled: bundled, signing: signing),
       renderer: renderer, layers: layers)
   }
 

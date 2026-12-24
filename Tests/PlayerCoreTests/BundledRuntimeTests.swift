@@ -40,21 +40,46 @@
       }
     }
 
-    @Test func aMissingKeyAllowsOnlyTheDeveloperEngine() throws {
+    @Test func aMissingKeyNeverSwitchesToTheDeveloperEngine() throws {
       try withFakeApp { fake in
         try files.removeItem(at: fake.key)
+        try makeFile(fake.app.appending(path: "Contents/Helpers/avo-vmm-dev"), mode: 0o755)
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        #expect(RuntimeConfiguration().engine(with: bundled) == bundled.engine)
         let error = #expect(throws: PlayerError.self) { try fake.validate() }
         #expect(error?.message.contains("public key") == true)
-        let developer = fake.app.appending(path: "Contents/Helpers/avo-vmm-dev")
-        try makeFile(developer, mode: 0o755)
-        let checked = try #require(try fake.validate())
-        #expect(checked.engine.path == developer.path)
-        #expect(checked.boot.state == .developer)
-        #expect(throws: PlayerError.self) {
-          try fake.validate(FakeSignatures(team: "TEAM123456", refused: "avo-vmm-dev"))
-        }
         try makeFile(fake.key, "")
         #expect(throws: PlayerError.self) { try fake.validate() }
+      }
+    }
+
+    @Test func aDeveloperIDBuildKeepsItsImageChecksAndItsKey() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        let signing = FakeSignatures(team: "TEAM123456")
+        var settings = RuntimeConfiguration()
+        settings.images = fake.images
+        // Signed by the same team, so only the engine's kind is wrong.
+        settings.executable = fake.root.appending(path: "own/avo-vmm-dev")
+        try makeFile(settings.executable!, mode: 0o755)
+        var error = #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: bundled, signing: signing)
+        }
+        #expect(error?.message.contains("avo-vmm-dev") == true)
+        try settings.validate(bundled: bundled, signing: FakeSignatures())
+
+        settings.executable = nil
+        settings.avbKey = fake.root.appending(path: "own.avbpubkey")
+        try makeFile(settings.avbKey!, "own")
+        error = #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: bundled, signing: signing)
+        }
+        #expect(error?.message.contains("Use Built-in") == true)
+        try settings.validate(bundled: bundled, signing: FakeSignatures())
+
+        // Without a key of its own, the app has to be told one.
+        try files.removeItem(at: fake.key)
+        try settings.validate(bundled: bundled, signing: signing)
       }
     }
 

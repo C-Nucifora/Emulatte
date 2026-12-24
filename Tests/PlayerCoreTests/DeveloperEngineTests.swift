@@ -32,8 +32,10 @@
         let developer = try makeExecutable(named: "avo-vmm-dev", in: folder)
         #expect(settings.engine(with: nil) == standard)
         settings.avbKey = nil
-        #expect(settings.engine(with: nil) == developer)
-        #expect(settings.isDeveloperEngine)
+        // A developer engine that appears beside the chosen one changes nothing.
+        #expect(settings.engine(with: nil) == standard)
+        #expect(!settings.isDeveloperEngine)
+        #expect(throws: PlayerError.self) { try settings.validate() }
         settings.executable = developer
         try settings.validate()
         #expect(settings.isDeveloperEngine)

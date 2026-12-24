@@ -4,21 +4,27 @@ import EngineClient
 import Foundation
 
 extension RuntimeConfiguration {
-  /// An explicit developer engine stays in development mode even in a release app.
-  public func engine(with bundled: BundledRuntime?) -> URL? {
-    guard let engine = executable ?? bundled?.engine else { return nil }
-    guard engine.lastPathComponent == Self.standardEngineName,
-      avbKey == nil, bundled?.avbKey == nil
-    else { return engine }
-    let sibling = engine.deletingLastPathComponent().appending(path: Self.developerEngineName)
-    for candidate in [sibling, bundled?.developerEngine].compactMap({ $0 }) {
-      if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
-    }
-    return engine
-  }
+  /// The chosen engine runs, or none. Another file beside it never takes its place.
+  public func engine(with bundled: BundledRuntime?) -> URL? { executable ?? bundled?.defaultEngine }
 
-  func bootMode(engine: URL, bundled: BundledRuntime?) throws -> BootMode {
-    if engine.lastPathComponent == Self.developerEngineName { return .developer }
+  /// Any program of this Mac user can edit the saved settings. A Developer ID build
+  /// has the user's camera and microphone access, so they can't turn off its image
+  /// checks or replace the key it carries.
+  func bootMode(engine: URL, bundled: BundledRuntime?, signing: any SignatureChecking) throws
+    -> BootMode
+  {
+    let release = try signing.appTeam() != nil
+    if engine.lastPathComponent == Self.developerEngineName {
+      guard !release else {
+        throw PlayerError(
+          "This copy of Emulatte only starts verified images, and avo-vmm-dev doesn't check them. Use the built-in engine. For a development image, run a development build of Emulatte.")
+      }
+      return .developer
+    }
+    if release, avbKey != nil, bundled?.avbKey != nil {
+      throw PlayerError(
+        "This copy of Emulatte only accepts images signed for its built-in key. Click Use Built-in beside Android public key in Runtime. To use your own key, run a development build of Emulatte.")
+    }
     guard let key = avbKey ?? bundled?.avbKey else {
       throw PlayerError(
         "The release engine needs an Android public key. Choose one in Runtime, or choose avo-vmm-dev for a development image.")

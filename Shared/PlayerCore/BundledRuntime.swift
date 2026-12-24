@@ -18,11 +18,17 @@ public struct BundledRuntime: Equatable, Sendable {
   public var developerEngine: URL {
     app.appending(path: "Contents/Helpers/\(RuntimeConfiguration.developerEngineName)")
   }
+  /// Only a development bundle without a release engine starts the developer one.
+  /// A missing key never does that.
+  var defaultEngine: URL { Self.isMissing(engine) ? developerEngine : engine }
   public var avbKey: URL? {
     let key = app.appending(path: "Contents/Resources/Emulatte.avbpubkey")
+    // An unreadable key still counts, so the start checks it and says so.
+    return Self.isMissing(key) ? nil : key
+  }
+  private static func isMissing(_ file: URL) -> Bool {
     var info = stat()
-    // Only a missing key allows a development fallback. Check unreadable files at start.
-    return lstat(key.path, &info) != 0 && errno == ENOENT ? nil : key
+    return lstat(file.path, &info) != 0 && errno == ENOENT
   }
   public var renderer: URL {
     app.appending(path: "Contents/Resources/Renderer", directoryHint: .isDirectory)
@@ -72,6 +78,11 @@ public protocol SignatureChecking: Sendable {
 }
 
 extension SignatureChecking {
+  /// False if the app can't check its own signature.
+  public var isDevelopmentBuild: Bool {
+    do { return try appTeam() == nil } catch { return false }
+  }
+
   /// What the Runtime page says about the team check.
   public var teamStatus: String {
     do {

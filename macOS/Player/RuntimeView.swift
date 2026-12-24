@@ -8,6 +8,7 @@ struct RuntimeView: View {
   @State private var availableGiB: Int?
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
+  private static let acceptsOwnKey = SystemSignatures().isDevelopmentBuild
 
   private var installingImages: Bool { session.imageSetup?.installing == true }
 
@@ -93,7 +94,7 @@ struct RuntimeView: View {
           engineRow
           if let key = bundled?.avbKey {
             builtIn("Android public key", value: $session.settings.avbKey, folder: false,
-                    version: nil, detail: key.path)
+                    version: nil, detail: key.path, canOverride: Self.acceptsOwnKey)
           } else {
             path("Android public key", value: $session.settings.avbKey, folder: false)
           }
@@ -312,7 +313,7 @@ struct RuntimeView: View {
   /// A row for a part the app carries. Choosing a file or folder overrides it.
   private func builtIn(
     _ title: String, value: Binding<URL?>, folder: Bool, version: String?, detail: String? = nil,
-    software: Binding<Bool>? = nil
+    canOverride: Bool = true, software: Binding<Bool>? = nil
   ) -> some View {
     let chosen = value.wrappedValue
     let usesSoftware = chosen == nil && software?.wrappedValue == true
@@ -330,7 +331,9 @@ struct RuntimeView: View {
         } else if let software {
           Button("Use Software") { software.wrappedValue = true }
         }
-        Button("Override…") { choose(title, value: value, folder: folder) }
+        if canOverride {
+          Button("Override…") { choose(title, value: value, folder: folder) }
+        }
       }
     }
   }
