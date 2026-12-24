@@ -88,6 +88,10 @@ package struct WindowPlacement: Codable, Equatable {
     self.interfaceSize = interfaceSize
   }
 
+  /// The width of title bar that must stay on the screen. The three window buttons
+  /// take up about 70 points, which leaves some bar beside them to drag.
+  static let reachableTitleWidth: CGFloat = 100
+
   package func restoredFrame(
     screens: [WindowScreen], main: WindowScreen, titleHeight: CGFloat
   ) -> CGRect? {
@@ -98,8 +102,9 @@ package struct WindowPlacement: Codable, Equatable {
     let visible = (match ?? main).visible
     guard visible.width > 0, visible.height > titleHeight else { return nil }
     // A user can leave the bottom offscreen or straddle two displays.
+    let reachable = min(frame.maxX, visible.maxX) - max(frame.minX, visible.minX)
     if match == screen, frame.maxY <= visible.maxY, frame.maxY - titleHeight >= visible.minY,
-      frame.minX < visible.maxX, frame.maxX > visible.minX
+      reachable >= min(frame.width, Self.reachableTitleWidth)
     {
       return frame
     }

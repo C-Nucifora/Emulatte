@@ -81,6 +81,20 @@ struct WindowPlacementTests {
     #expect(invalid.restoredFrame(screens: [main], main: main, titleHeight: 30) == nil)
   }
 
+  @Test func sliverOfTitleBarOnEitherSideIsMovedBack() {
+    for (x, restored) in [(995, 650), (901, 650), (900, 900), (-250, -250), (-251, 0)] {
+      let frame = CGRect(x: x, y: 100, width: 350, height: 330)
+      let saved = WindowPlacement(frame: frame, screen: main, lockedAspect: nil)
+      #expect(
+        saved.restoredFrame(screens: [main], main: main, titleHeight: 30)
+          == CGRect(x: restored, y: 100, width: 350, height: 330))
+    }
+    // A window narrower than the strip only has to be on the screen in full.
+    let narrow = WindowPlacement(
+      frame: CGRect(x: 940, y: 100, width: 60, height: 330), screen: main, lockedAspect: nil)
+    #expect(narrow.restoredFrame(screens: [main], main: main, titleHeight: 30)?.minX == 940)
+  }
+
   @Test func keepsAnIntentionalOverhangWhenTitleBarIsReachable() {
     let frame = CGRect(x: 20, y: -22, width: 315, height: 184)
     let saved = WindowPlacement(frame: frame, screen: main, lockedAspect: nil)

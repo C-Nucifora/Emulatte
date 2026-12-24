@@ -492,6 +492,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   /// Android's mode when the drag ends so activities need only one relayout.
   private func resize() {
     guard !closing else { return }
+    window.updateLiveResize()
     input.frame = window.displayRect
     if currentDisplay != nil, launched, !paused, !window.inLiveResize, window.screen != nil,
       window.rotation.takeTurn(mode: mode(), resize: window.resizeState)
@@ -519,8 +520,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   }
 
   func windowDidMove(_ notification: Notification) { window.rememberFrame() }
-  func windowWillStartLiveResize(_ notification: Notification) { window.resizeState.live = true }
   func windowDidResize(_ notification: Notification) {
+    window.updateLiveResize()
     if !window.inLiveResize {
       let step = window.resizeState.beginStep()
       Task { [weak self] in
@@ -530,10 +531,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
     resize()
   }
-  func windowDidEndLiveResize(_ notification: Notification) {
-    window.resizeState.live = false
-    resize()
-  }
+  func windowDidEndLiveResize(_ notification: Notification) { resize() }
+  // Also covers a drag that the Mac's sleep interrupted.
+  func windowDidChangeOcclusionState(_ notification: Notification) { resize() }
   func windowDidChangeBackingProperties(_ notification: Notification) { resize() }
   func windowDidChangeScreen(_ notification: Notification) { resize() }
 

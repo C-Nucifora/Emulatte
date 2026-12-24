@@ -65,6 +65,10 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     rememberFrame()
   }
 
+  /// AppKit may never report the end of a drag that sleep interrupts, so ask it for
+  /// the current state instead of tracking the notifications.
+  func updateLiveResize() { resizeState.live = inLiveResize }
+
   func rememberFrame() {
     guard preferenceKey != nil, let screen, resizeState.canSaveFrame,
       !styleMask.contains(.fullScreen), !inLiveResize, !isMiniaturized
@@ -154,8 +158,8 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   }
 
   func standardFrame(in visible: CGRect) -> CGRect {
-    let aspect = guestPixels == .zero ? contentRect(forFrameRect: frame).size : guestPixels
-    return WindowGeometry.fit(aspect, in: visible, titleHeight: titleHeight)
+    let shown = guestPixels == .zero ? contentRect(forFrameRect: frame).size : guestPixels
+    return WindowGeometry.fit(lockedAspect ?? shown, in: visible, titleHeight: titleHeight)
   }
 
   @objc func fitToScreen(_ sender: Any?) {
@@ -163,8 +167,13 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     setFrame(standardFrame(in: screen.visibleFrame), display: true)
   }
 
+  /// Android matches an app's display to its window, so an app is always at its
+  /// actual size. Only Android System keeps a size of its own.
+  private var hasFixedDisplay: Bool { preferenceKey == nil }
+
   @objc func actualSize(_ sender: Any?) {
-    guard resizeState.canSaveFrame, let screen, guestPixels != .zero else { return }
+    guard hasFixedDisplay, resizeState.canSaveFrame, let screen, guestPixels != .zero
+    else { return }
     let target = WindowGeometry.actualSize(
       guestPixels, scale: backingScaleFactor, frame: frame, visible: screen.visibleFrame,
       titleHeight: titleHeight)
@@ -172,6 +181,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   }
 
   override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    updateLiveResize()
     switch item.action {
     case #selector(chooseInterfaceSize(_:)):
       guard let menuItem = item as? NSMenuItem else { return false }
@@ -180,7 +190,9 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     case #selector(toggleAspectLock(_:)):
       (item as? NSMenuItem)?.state = lockedAspect == nil ? .off : .on
       return resizeState.canSaveFrame
-    case #selector(actualSize(_:)), #selector(fitToScreen(_:)):
+    case #selector(actualSize(_:)):
+      return hasFixedDisplay && resizeState.canSaveFrame && guestPixels != .zero
+    case #selector(fitToScreen(_:)):
       return resizeState.canSaveFrame && guestPixels != .zero
     default:
       return super.validateUserInterfaceItem(item)
