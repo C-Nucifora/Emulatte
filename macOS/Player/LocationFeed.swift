@@ -92,7 +92,9 @@ final class LocationFeed: ObservableObject {
           Task { @MainActor in self?.machine.sendFailed() }
         }
       case .setAndroidLocation(let enabled):
-        setAndroidLocation(enabled)
+        switchAndroidLocation([enabled])
+      case .resetAndroidLocation:
+        switchAndroidLocation([false, true])
       case .requestPermission:
         locationSource().requestPermission()
       case .startUpdates:
@@ -113,21 +115,17 @@ final class LocationFeed: ObservableObject {
   }
 
   /// Only the newest request matters, and they must reach Android in order.
-  private func setAndroidLocation(_ enabled: Bool) {
+  private func switchAndroidLocation(_ steps: [Bool]) {
     guard let guest else { return }
     let previous = androidTask
     previous?.cancel()
     androidTask = Task { [weak self] in
       await previous?.value
-      guard !Task.isCancelled else { return }
-      let answer: AndroidLocationSetting
-      do {
-        answer = try await guest.setLocationEnabled(enabled) == .applied ? .applied : .unsupported
-      } catch {
-        answer = .failed
+      await LocationSwitcher.run(steps) {
+        try await guest.setLocationEnabled($0)
+      } answered: { enabled, answer in
+        self?.machine.androidAnswered(enabled: enabled, answer)
       }
-      guard let self, !Task.isCancelled else { return }
-      self.machine.androidAnswered(enabled: enabled, answer)
     }
   }
 }

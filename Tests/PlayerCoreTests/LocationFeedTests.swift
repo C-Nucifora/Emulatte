@@ -116,6 +116,75 @@ struct LocationFeedTests {
     #expect(machine.authorizationChanged(.authorized) == [])
   }
 
+  @Test func leavingTheMacForAPlaceMakesAndroidForgetIt() {
+    var machine = running(LocationChoice(mode: .mac))
+    _ = machine.macFix(here, at: .now)
+    let choice = LocationChoice(mode: .fixed, place: library)
+    let reset: [LocationEffect] = [.send(.location(library.fix)), .resetAndroidLocation]
+    #expect(
+      machine.choose(choice, authorization: unread())
+        == [.stopUpdates, .remember(choice)] + reset)
+    // A pause cancels the request, so the next resume has to repeat it.
+    _ = machine.suspend()
+    #expect(machine.resume(authorization: unread()) == reset)
+    machine.androidAnswered(enabled: false, .applied)
+    machine.androidAnswered(enabled: true, .applied)
+    #expect(machine.statusText == "Android apps see Library.")
+    #expect(
+      machine.choose(choice, authorization: unread())
+        == [.remember(choice), .send(.location(library.fix)), .setAndroidLocation(true)])
+  }
+
+  @Test func aMacChoiceThatNeverSentAPositionLeavesNothingToForget() {
+    var machine = running(LocationChoice(mode: .mac))
+    let choice = LocationChoice(mode: .fixed, place: library)
+    #expect(
+      machine.choose(choice, authorization: unread())
+        == [
+          .stopUpdates, .remember(choice), .send(.location(library.fix)),
+          .setAndroidLocation(true),
+        ])
+  }
+
+  @Test func saysWhatAndroidMayStillHold() {
+    var machine = running(LocationChoice(mode: .mac))
+    _ = machine.macFix(here, at: .now)
+    _ = machine.choose(LocationChoice(), authorization: unread())
+    machine.androidAnswered(enabled: false, .failed)
+    #expect(machine.statusText.contains("this Mac's last shared position"))
+    machine.androidAnswered(enabled: false, .unsupported)
+    #expect(machine.statusText.contains("this Mac's last shared position"))
+    #expect(!machine.statusText.contains("Mountain View"))
+    _ = machine.choose(
+      LocationChoice(mode: .fixed, place: library), authorization: unread())
+    machine.androidAnswered(enabled: true, .unsupported)
+    #expect(machine.statusText.contains("this Mac's last shared position"))
+    // A new Android has never been told where the Mac is.
+    _ = machine.detach()
+    _ = machine.attach(LocationChoice(), authorization: unread())
+    machine.androidAnswered(enabled: false, .unsupported)
+    #expect(machine.statusText.contains("Mountain View"))
+  }
+
+  @Test @MainActor func switchesAndroidInOrderAndStopsAtTheFirstRefusal() async {
+    struct Lost: Error {}
+    var answers: [String] = []
+    await LocationSwitcher.run([false, true]) { _ in .applied } answered: {
+      answers.append("\($0) \($1)")
+    }
+    #expect(answers == ["false applied", "true applied"])
+    answers = []
+    await LocationSwitcher.run([false, true]) { _ in .unsupported } answered: {
+      answers.append("\($0) \($1)")
+    }
+    #expect(answers == ["false unsupported", "true unsupported"])
+    answers = []
+    await LocationSwitcher.run([false]) { _ in throw Lost() } answered: {
+      answers.append("\($0) \($1)")
+    }
+    #expect(answers == ["false failed"])
+  }
+
   @Test func pausingStopsTheMacAndResumingRestartsIt() {
     var machine = running(LocationChoice(mode: .mac))
     #expect(machine.suspend() == [.stopUpdates, .send(.locationOff)])

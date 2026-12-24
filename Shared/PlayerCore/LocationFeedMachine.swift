@@ -11,6 +11,9 @@ public enum LocationEffect: Equatable, Sendable {
   case send(EngineCommand)
   /// Turns Android's own location setting on or off.
   case setAndroidLocation(Bool)
+  /// Turns it off and on again. Android forgets each app's last known position
+  /// only when the setting goes off.
+  case resetAndroidLocation
   case requestPermission
   case startUpdates
   case stopUpdates
@@ -48,6 +51,9 @@ public struct LocationFeedMachine: Sendable {
   private var session = Session.detached
   private var isUpdating = false
   private var throttle = LocationThrottle()
+  /// Android has been sent the Mac's position and has not cleared it since. It
+  /// gives apps the last position it read until a newer one replaces it.
+  private var mayHoldMac = false
 
   public init() {}
 
@@ -117,6 +123,8 @@ public struct LocationFeedMachine: Sendable {
     var effects = halt()
     if session == .active, choice.mode == .mac { effects.append(.send(.locationOff)) }
     session = .detached
+    // Android keeps no position over a restart.
+    mayHoldMac = false
     choice = LocationChoice()
     status = .unavailable
     android = .unknown
@@ -129,9 +137,7 @@ public struct LocationFeedMachine: Sendable {
   {
     guard isUpdating else { return [] }
     switch throttle.offer(fix, at: now) {
-    case .send:
-      status = .sharingMac
-      return [.send(.location(fix))]
+    case .send: return share(fix)
     case .wait(let delay): return [.flush(after: delay)]
     case .held: return []
     }
@@ -139,7 +145,12 @@ public struct LocationFeedMachine: Sendable {
 
   public mutating func flush(at now: ContinuousClock.Instant) -> [LocationEffect] {
     guard isUpdating, let fix = throttle.flush(at: now) else { return [] }
+    return share(fix)
+  }
+
+  private mutating func share(_ fix: LocationFix) -> [LocationEffect] {
     status = .sharingMac
+    mayHoldMac = true
     return [.send(.location(fix))]
   }
 
@@ -148,7 +159,9 @@ public struct LocationFeedMachine: Sendable {
   }
 
   public mutating func androidAnswered(enabled: Bool, _ answer: AndroidLocationSetting) {
-    if session == .active, enabled == sharesAPosition { android = answer }
+    guard session == .active else { return }
+    if !enabled, answer == .applied { mayHoldMac = false }
+    if enabled == sharesAPosition { android = answer }
   }
 
   public var statusText: String {
@@ -171,9 +184,18 @@ public struct LocationFeedMachine: Sendable {
     switch (sharesAPosition, android) {
     case (false, .applied):
       return text + " Android's location setting is off."
-    case (false, .unsupported), (false, .failed):
+    case (false, .unsupported):
+      return text + " This Android image cannot turn its location setting off."
+        + (mayHoldMac
+          ? " Apps can still read this Mac's last shared position until they ask for a new one or Android restarts."
+          : " Apps may see a rough placeholder in Mountain View.")
+    case (false, .failed):
+      return text + " Android has not turned its location setting off."
+        + (mayHoldMac ? " Apps can still read this Mac's last shared position." : "")
+    case (true, .unsupported) where choice.mode == .fixed && mayHoldMac,
+      (true, .failed) where choice.mode == .fixed && mayHoldMac:
       return text
-        + " This Android image could not turn its location setting off, so apps may see a rough placeholder in Mountain View."
+        + " Android could not clear this Mac's last shared position. Apps can still read it until they ask for a new one."
     case (true, .failed):
       return text + " Check that location is on in Android Settings."
     default:
@@ -201,7 +223,10 @@ public struct LocationFeedMachine: Sendable {
         return stopped + remembered + withdraw()
       }
       status = .fixed
-      return stopped + remembered + [.send(.location(place.fix)), .setAndroidLocation(true)]
+      return stopped + remembered + [
+        .send(.location(place.fix)),
+        mayHoldMac ? .resetAndroidLocation : .setAndroidLocation(true),
+      ]
     case .mac:
       switch authorization() {
       case .authorized:

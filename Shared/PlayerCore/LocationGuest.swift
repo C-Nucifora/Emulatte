@@ -54,3 +54,31 @@ private struct LocationReply: Decodable, Sendable {
   let ok: Bool
   let error: String?
 }
+
+/// Works through changes to Android's location setting, in order.
+@MainActor
+public enum LocationSwitcher {
+  /// Reports each step. The first one that does not apply ends the run and is
+  /// reported for the last step too, because that is the setting the user chose.
+  public static func run(
+    _ steps: [Bool],
+    request: @Sendable (Bool) async throws -> GuestLocationSwitch,
+    answered: (Bool, AndroidLocationSetting) -> Void
+  ) async {
+    for enabled in steps {
+      guard !Task.isCancelled else { return }
+      let answer: AndroidLocationSetting
+      do {
+        answer = try await request(enabled) == .applied ? .applied : .unsupported
+      } catch {
+        answer = .failed
+      }
+      guard !Task.isCancelled else { return }
+      answered(enabled, answer)
+      guard answer == .applied else {
+        if let last = steps.last, last != enabled { answered(last, answer) }
+        return
+      }
+    }
+  }
+}
