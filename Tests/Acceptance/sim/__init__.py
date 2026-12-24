@@ -80,22 +80,24 @@ class Control(socketserver.StreamRequestHandler):
         try:
             for line in self.rfile:
                 with sim.lock:
-                    if line == b"subscribe\n":
-                        self.wfile.write(b"ok\n")
-                        sim.subscribers.add(self.wfile)
-                        for screen in sim.screens.values():
-                            self.wfile.write((screen.layout + "\n").encode())
-                    else:
-                        try:
-                            sim.command(line.decode().strip())
-                            self.wfile.write(b"ok\n")
-                        except Unavailable:
-                            self.wfile.write(b"error simulator lacks shared memory\n")
-                        except (ValueError, KeyError, OSError) as error:
-                            self.wfile.write(f"error {error}\n".encode())
+                    try:
+                        command = line.decode().strip()
+                        if command.split()[:1] == ["subscribe"]:
+                            if not sim.subscribe(self.wfile, command):
+                                return
+                        else:
+                            body = sim.command(command)
+                            self.wfile.write(f"ok {body}\n".encode() if body else b"ok\n")
+                    except Unavailable:
+                        self.wfile.write(b"error simulator lacks shared memory\n")
+                    except (ValueError, KeyError, OSError) as error:
+                        self.wfile.write(f"error {error}\n".encode())
+        except ConnectionError:
+            # A window can close its subscription with frames still in flight.
+            return
         finally:
             with sim.lock:
-                sim.subscribers.discard(self.wfile)
+                sim.unsubscribe(self.wfile)
 
 
 class Service(socketserver.StreamRequestHandler):
@@ -165,7 +167,7 @@ class Simulator:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.changed = threading.Event()
-        self.subscribers = set()
+        self.subscribers = {}
         self.screens = {}
         self.generation = 0
         self.paused = None
@@ -200,12 +202,31 @@ class Simulator:
         for screen in self.screens.values():
             screen.close()
 
+    def subscribe(self, stream, command):
+        args = command.split()[1:]
+        displays = None if not args else set() if args == ["none"] else set(map(int, args))
+        if displays and any(port not in range(16) for port in displays):
+            raise ValueError("No such display")
+        stream.write(b"ok\n")
+        self.subscribers[stream] = displays
+        for screen in self.screens.values():
+            if displays is None or screen.port in displays:
+                stream.write((screen.layout + "\n").encode())
+        return True
+
+    def unsubscribe(self, stream):
+        self.subscribers.pop(stream, None)
+
     def event(self, line):
-        for subscriber in list(self.subscribers):
+        words = line.split()
+        port = int(words[1]) if words[0] in ("frame", "frames", "frames-off") else None
+        for subscriber, displays in list(self.subscribers.items()):
+            if port is not None and displays is not None and port not in displays:
+                continue
             try:
                 subscriber.write((line + "\n").encode())
             except OSError:
-                self.subscribers.discard(subscriber)
+                self.unsubscribe(subscriber)
 
     def publish(self):
         while not self.stop.is_set():

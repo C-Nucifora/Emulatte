@@ -17,13 +17,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private let drops: DropView
   private let input: InputView
   private let frames: FrameDisplayView
-  private let control: EngineControl
-  private let events: EngineEvents
+  let control: EngineControl
+  let controlPath: String
   private let index: Int
   private let runtime: URL
+  private let managed: Bool
   private let refreshRate: Int?
   private var lease: DisplayLease?
-  private var eventTask: Task<Void, Never>?
+  private var watching = false
+  private var visible = false
   private var launchTask: Task<Void, Never>?
   private var displayTask: Task<Void, Never>?
   private var densityTask: Task<Void, Never>?
@@ -56,14 +58,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   }
 
   /// A nil lease shows the existing primary display. Never unplug or resize it.
-  init(runtime: URL, title: String, lease: DisplayLease? = nil, refreshRate: Int? = nil) throws {
+  init(
+    runtime: URL, managed: Bool, title: String, lease: DisplayLease? = nil, refreshRate: Int? = nil
+  ) throws {
+    self.managed = managed
     self.runtime = runtime
     self.refreshRate = refreshRate
     self.lease = lease
     index = lease?.index ?? 0
     let path = runtime.appending(path: "control.sock").path
     control = try EngineControl(socketPath: path)
-    events = try EngineEvents(socketPath: path)
+    controlPath = path
     let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 800)
     let height = min(760, available.height * 0.8)
     let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
@@ -143,13 +148,30 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       window.makeKeyAndOrderFront(nil)
       focusContent()
     }
-    if eventTask == nil {
+    if !watching {
+      watching = true
       control.post(.touch(display: index, contacts: []))
-      eventTask = Task { [weak self, events] in
-        do {
-          for try await event in events { try self?.handle(event) }
-        } catch { self?.present(error) }
+      for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(visibilityChanged(_:)), name: name, object: NSApp)
       }
+      WindowEvents.shared.show(self)
+    }
+    visibilityChanged()
+  }
+
+  var visibleDisplay: Int? {
+    !closing && !NSApp.isHidden && window.isVisible && !window.isMiniaturized
+      && window.occlusionState.contains(.visible) ? index : nil
+  }
+
+  @objc private func visibilityChanged(_ notification: Notification? = nil) {
+    guard watching, !closing else { return }
+    let wasVisible = visible
+    visible = visibleDisplay != nil
+    if WindowEvents.shared.update(self), wasVisible && !visible {
+      // Drop the old ring before AppKit can redraw it on restore.
+      try? handle(.framesOff(display: index))
     }
   }
 
@@ -457,10 +479,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     alert.beginSheetModal(for: window)
   }
 
-  private func handle(_ event: EngineEvent) throws {
+  func handle(_ event: EngineEvent) throws {
     guard !closing else { return }
     switch event {
     case .layout(let info) where info.display == index:
+      if managed { ManagedFrameNames.record(info, in: runtime) }
       let layout = FrameLayout(
         generation: info.generation, width: info.width, height: info.height,
         bytesPerRow: info.bytesPerRow, pixelFormat: info.pixelFormat == .rgba ? .rgba : .bgra)
@@ -546,7 +569,12 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   }
   func windowDidEndLiveResize(_ notification: Notification) { resize() }
   // Also covers a drag that the Mac's sleep interrupted.
-  func windowDidChangeOcclusionState(_ notification: Notification) { resize() }
+  func windowDidChangeOcclusionState(_ notification: Notification) {
+    visibilityChanged()
+    resize()
+  }
+  func windowDidMiniaturize(_ notification: Notification) { visibilityChanged() }
+  func windowDidDeminiaturize(_ notification: Notification) { visibilityChanged() }
   func windowDidChangeBackingProperties(_ notification: Notification) { resize() }
   func windowDidChangeScreen(_ notification: Notification) { resize() }
 
@@ -597,7 +625,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 
-  private func present(_ error: Error) {
+  func present(_ error: Error) {
     guard !closing, !(error is CancellationError) else { return }
     if case EngineError.disconnected = error {
       Task { await connectionLost() }
@@ -628,8 +656,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     clipboardTask?.cancel()
     input.isInputEnabled = false
     input.textInput = nil  // Text input: ends the guest session.
-    eventTask?.cancel()
-    events.close()
+    WindowEvents.shared.close(self)
     frames.releaseLayout()
     Task { [self] in
       // Closing a dead control connection releases pending calls. Leave the

@@ -191,7 +191,8 @@ final class LibraryModel: ObservableObject {
       systemDisplay.show()
       return
     }
-    let controller = try DisplayWindow(runtime: runtime, title: "Android System")
+    let controller = try DisplayWindow(
+      runtime: runtime, managed: session.ownsEngine, title: "Android System")
     controller.onClose = { [weak self, weak controller] in
       guard let self, self.systemDisplay === controller else { return }
       self.systemDisplay = nil

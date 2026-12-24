@@ -1,9 +1,12 @@
 import AppKit
 import Darwin
+import EngineClient
 import SwiftUI
 
 struct EngineMetricsView: View {
   let pid: pid_t
+  let session: RuntimeManager
+  @State private var stats: EngineStats?
   @State private var expanded = false
   @State private var windowVisible = false
   @State private var inView = true
@@ -27,6 +30,7 @@ struct EngineMetricsView: View {
               Text("\(sample.footprintMiB, format: .number.precision(.fractionLength(1))) MiB")
             }
             Text("100% CPU equals one Mac core.").font(.caption).foregroundStyle(.secondary)
+            if let stats { EngineCounters(stats: stats) }
           } else {
             Text("Measuring…").foregroundStyle(.secondary)
           }
@@ -37,6 +41,21 @@ struct EngineMetricsView: View {
         .task(id: activePID) {
           guard let activePID else { return }
           await measure(activePID)
+        }
+        .task(id: activePID) {
+          stats = nil
+          guard let activePID else { return }
+          while !Task.isCancelled, self.activePID == activePID {
+            do {
+              let next = try await session.engineStats()
+              try Task.checkCancellation()
+              stats = next
+              try await Task.sleep(for: .seconds(1))
+            } catch {
+              if !Task.isCancelled { stats = nil }
+              return
+            }
+          }
         }
       }
     }
@@ -61,6 +80,44 @@ struct EngineMetricsView: View {
         return
       }
       try? await Task.sleep(for: .seconds(1))
+    }
+  }
+}
+
+private struct EngineCounters: View {
+  let stats: EngineStats
+
+  var body: some View {
+    Divider()
+    Text("Since engine start").font(.headline)
+    ForEach(stats.displays.keys.sorted(), id: \.self) { index in
+      if let display = stats.displays[index] {
+        LabeledContent("Display \(index)") {
+          Text("\(display.published) published, \(display.read) GPU reads, \(display.skipped) skipped, \(display.unchanged) unchanged")
+            .multilineTextAlignment(.trailing)
+        }
+      }
+    }
+    LabeledContent("Disk flushes") {
+      Text("\(stats.flushes) in \(stats.flushMicroseconds) µs, \(stats.syncs) partitions synced")
+    }
+    LabeledContent("Open flows now") { Text("\(stats.tcp) TCP, \(stats.udp) UDP") }
+    DisclosureGroup("Virtual CPU exits") {
+      ForEach(stats.exits.keys.sorted(), id: \.self) { index in
+        if let exits = stats.exits[index] {
+          Text("CPU \(index)").font(.headline)
+          counts(exits)
+        }
+      }
+    }
+    if !stats.mmio.isEmpty {
+      DisclosureGroup("Memory-mapped I/O") { counts(stats.mmio) }
+    }
+  }
+
+  private func counts(_ values: [String: UInt64]) -> some View {
+    ForEach(values.keys.sorted(), id: \.self) { key in
+      LabeledContent(key, value: values[key, default: 0].formatted())
     }
   }
 }

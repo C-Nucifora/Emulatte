@@ -24,11 +24,14 @@ func children(_ element: AXUIElement) -> [AXUIElement] {
   attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
 }
 
-func selectStatusItem(_ pid: pid_t, title: String) {
+func statusItem(_ pid: pid_t) -> AXUIElement? {
   let app = AXUIElementCreateApplication(pid)
-  guard let bar = attribute(app, kAXExtrasMenuBarAttribute),
-    let item = children(bar as! AXUIElement).first
-  else { fail("Emulatte has no status item") }
+  guard let bar = attribute(app, kAXExtrasMenuBarAttribute) else { return nil }
+  return children(bar as! AXUIElement).first
+}
+
+func selectStatusItem(_ pid: pid_t, title: String) {
+  guard let item = statusItem(pid) else { fail("Emulatte has no status item") }
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
   let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
@@ -93,6 +96,11 @@ case "place":
   let result = AXUIElementSetAttributeValue(
     window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &point)!)
   guard result == .success else { fail("Moving window failed with \(result.rawValue)") }
+case "minimize", "restore":
+  let window = appWindow(pid_t(args[2])!)
+  let result = AXUIElementSetAttributeValue(
+    window, kAXMinimizedAttribute as CFString, NSNumber(value: args[1] == "minimize"))
+  guard result == .success else { fail("Changing minimization failed with \(result.rawValue)") }
 case "close":
   let window = appWindow(pid_t(args[2])!)
   guard let button = attribute(window, kAXCloseButtonAttribute),
@@ -109,6 +117,9 @@ case "resize":
   let result = AXUIElementSetAttributeValue(
     window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
   guard result == .success else { fail("Setting window size failed with \(result.rawValue)") }
+case "status":
+  guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
+  if statusItem(pid_t(args[2])!) != nil { print("ready") }
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])

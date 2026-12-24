@@ -146,7 +146,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     try validate()
     try PlayerPaths.privateDirectory(PlayerPaths.support)
     if mode == .attach, let activeRuntime {
-      return RuntimePlan(runtime: activeRuntime, selection: nil, process: nil, camera: nil)
+      return RuntimePlan(runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil)
     }
     guard let images, let executable else { throw PlayerError("The engine is not configured.") }
     let selected = try instanceStore.resolve(
@@ -194,7 +194,9 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let camera { arguments += ["--cameras", camera.rawValue] }
     process.arguments = arguments
     process.standardInput = FileHandle.nullDevice
-    return RuntimePlan(runtime: runtime, selection: selected, process: process, camera: camera)
+    return RuntimePlan(
+      runtime: runtime, selection: selected, process: process, camera: camera,
+      identity: EngineIdentity.read(from: executable))
   }
 }
 
@@ -204,6 +206,7 @@ public struct RuntimePlan: Sendable {
   public var instance: URL? { selection.map(instanceStore.directory(for:)) }
   public let process: Process?
   public let camera: EngineCamera?
+  public let identity: EngineIdentity?
   public var controlPath: String { runtime.appending(path: "control.sock").path }
 
   public func cleanUp() {

@@ -41,11 +41,19 @@ public final class EngineControl: Sendable {
   /// Throws `EngineError`, or `CancellationError` if the task is cancelled.
   /// Cancelling stops the wait but does not recall a command already sent.
   public func perform(_ command: EngineCommand) async throws {
+    _ = try await reply(to: command.encoded())
+  }
+
+  func reply(to line: String) async throws -> String {
     let wait = ReplyWait()
-    try await withTaskCancellationHandler {
+    return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         guard wait.start(continuation) else { return }
-        post(command) { wait.finish($0.mapError { $0 }) }
+        do {
+          try replies.expect(line, { wait.finish($0.mapError { $0 }) }) { socket.send(line) }
+        } catch {
+          wait.finish(.failure(error))
+        }
       }
     } onCancel: {
       wait.finish(.failure(CancellationError()))
@@ -58,7 +66,9 @@ public final class EngineControl: Sendable {
   public func post(_ command: EngineCommand, completion: Completion? = nil) {
     do throws(EngineError) {
       let line = try command.encoded()
-      try replies.expect(line, completion) { socket.send(line) }
+      try replies.expect(line, { result in completion?(result.map { _ in () }) }) {
+        socket.send(line)
+      }
     } catch {
       completion?(.failure(error))
     }
@@ -78,9 +88,11 @@ public final class EngineControl: Sendable {
 }
 
 /// Matches answers to commands. The engine answers in order, one line each.
-private final class ReplyQueue: Sendable {
+final class ReplyQueue: Sendable {
+  typealias Completion = @Sendable (Result<String, EngineError>) -> Void
+
   private struct State {
-    var waiting: [(command: String, completion: EngineControl.Completion?)] = []
+    var waiting: [(command: String, completion: Completion)] = []
     var end: EngineError?
   }
 
@@ -88,7 +100,7 @@ private final class ReplyQueue: Sendable {
 
   /// Registers a command and sends it in one step, so both stay in order.
   func expect(
-    _ command: String, _ completion: EngineControl.Completion?, send: () -> Void
+    _ command: String, _ completion: @escaping Completion, send: () -> Void
   ) throws(EngineError) {
     try state.withLock { state throws(EngineError) in
       if let end = state.end { throw end }
@@ -99,14 +111,15 @@ private final class ReplyQueue: Sendable {
 
   func receive(_ line: String) throws(EngineError) {
     let isError = line.hasPrefix("error ")
+    let isSuccess = line == "ok" || line.hasPrefix("ok ")
     let next = state.withLock { state in
-      (line == "ok" || isError) && !state.waiting.isEmpty ? state.waiting.removeFirst() : nil
+      (isSuccess || isError) && !state.waiting.isEmpty ? state.waiting.removeFirst() : nil
     }
     guard let next else { throw .protocolViolation(line: line) }
-    next.completion?(
+    next.completion(
       isError
         ? .failure(.rejected(command: next.command, reason: String(line.dropFirst("error ".count))))
-        : .success(()))
+        : .success(String(line.dropFirst("ok ".count))))
   }
 
   func end(_ reason: EngineError) {
@@ -115,7 +128,7 @@ private final class ReplyQueue: Sendable {
       defer { state.waiting = [] }
       return state.waiting
     }
-    for entry in waiting { entry.completion?(.failure(reason)) }
+    for entry in waiting { entry.completion(.failure(reason)) }
   }
 }
 
@@ -124,14 +137,14 @@ private final class ReplyQueue: Sendable {
 private final class ReplyWait: Sendable {
   private enum State {
     case idle
-    case waiting(CheckedContinuation<Void, any Error>)
+    case waiting(CheckedContinuation<String, any Error>)
     case finished
   }
 
   private let state = Mutex(State.idle)
 
   /// False if the task was cancelled before it began to wait.
-  func start(_ continuation: CheckedContinuation<Void, any Error>) -> Bool {
+  func start(_ continuation: CheckedContinuation<String, any Error>) -> Bool {
     let started = state.withLock { state in
       guard case .idle = state else { return false }
       state = .waiting(continuation)
@@ -141,7 +154,7 @@ private final class ReplyWait: Sendable {
     return started
   }
 
-  func finish(_ result: Result<Void, any Error>) {
+  func finish(_ result: Result<String, any Error>) {
     let previous = state.withLock { state in
       defer { state = .finished }
       return state

@@ -8,7 +8,7 @@ import Synchronization
 /// }
 /// ```
 ///
-/// The engine first repeats every current layout, so a late subscriber misses
+/// The engine first repeats each requested layout, so a late subscriber misses
 /// nothing. If the reader falls behind, a new frame replaces the unread one of
 /// the same display. Every other event is kept. That includes surface frames,
 /// because each one lends the reader a slot that only the reader can give back.
@@ -25,14 +25,15 @@ public final class EngineEvents: AsyncSequence, Sendable {
 
   /// Connects and subscribes. Throws at once if the engine is not listening
   /// yet; see `EngineError.cannotConnect`.
-  public init(socketPath: String) throws(EngineError) {
-    let mailbox = EventMailbox()
+  public init(socketPath: String, frames: FrameSubscription = .all) throws(EngineError) {
+    let command = try frames.encoded()
+    let mailbox = EventMailbox(command: command)
     self.mailbox = mailbox
     socket = try LineSocket(
       path: socketPath,
       onLine: { line throws(EngineError) in try mailbox.receive(line) },
       onEnd: { mailbox.end($0) })
-    socket.send(EventMailbox.subscribe)
+    socket.send(command)
   }
 
   deinit {
@@ -72,7 +73,11 @@ public final class EngineEvents: AsyncSequence, Sendable {
 final class EventMailbox: Sendable {
   typealias Reader = CheckedContinuation<Result<EngineEvent?, EngineError>, Never>
 
-  static let subscribe = "subscribe"
+  private let command: String
+
+  init(command: String) {
+    self.command = command
+  }
 
   private struct State {
     var isSubscribed = false
@@ -91,7 +96,7 @@ final class EventMailbox: Sendable {
     if !isFirst { return add(try EngineEvent(line: line)) }
     if line == "ok" { return }
     if line.hasPrefix("error ") {
-      throw .rejected(command: Self.subscribe, reason: String(line.dropFirst("error ".count)))
+      throw .rejected(command: command, reason: String(line.dropFirst("error ".count)))
     }
     throw .protocolViolation(line: line)
   }

@@ -92,6 +92,7 @@ public struct DiagnosticsBundle: Sendable {
 
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    async let counters = engineStats()
     let control = await runtimeState()
     if control == nil {
       manifest.omitted.append("Control socket unavailable or no events within \(Self.requestTimeout).")
@@ -114,6 +115,11 @@ public struct DiagnosticsBundle: Sendable {
     try write("host.json", encoder.encode(hostInfo()))
     try write("runtime.json", encoder.encode(configuration()))
     try write("engine.json", encoder.encode(engine))
+    if let stats = await counters {
+      try write("stats.json", encoder.encode(stats))
+    } else {
+      manifest.omitted.append("Engine counters unavailable.")
+    }
 
     if let images = imageIdentity() {
       try write("images.json", encoder.encode(images))
@@ -321,10 +327,15 @@ extension DiagnosticsBundle {
       }
     }
     guard settings.mode == .managed else { return engine }
-    if let binary = settings.executable {
-      let developer = binary.lastPathComponent == "avo-vmm-dev" || engine.variant == "developer"
+    if let instance, let data = Self.read(instance.appending(path: "EngineVersion.txt"))?.data,
+      let identity = EngineIdentity(line: String(decoding: data, as: UTF8.self))
+    {
+      engine.variant = identity.variant
+      engine.versionLine = identity.line
+    } else if let binary = settings.executable {
+      let developer = engine.variant == "developer"
       let notices = developer ? "licenses-dev" : "licenses"
-      // The pinned engine has no --version. Never execute a configured path to inspect it.
+      // Older engines left only a build notice.
       let notice = binary.deletingLastPathComponent().appending(path: "\(notices)/avo/README.md")
       if let data = Self.read(notice)?.data,
         let pin = String(decoding: data, as: UTF8.self).firstMatch(of: /nizwar\/avo at ([a-f0-9]{40})/)
@@ -410,6 +421,16 @@ extension DiagnosticsBundle {
     var last: Value?
     for await value in stream { last = value }
     return last
+  }
+
+  private func engineStats() async -> EngineStats? {
+    guard let runtime else { return nil }
+    return await sample { output in
+      guard let control = try? EngineControl(socketPath: runtime.appending(path: "control.sock").path)
+      else { return }
+      defer { control.close() }
+      if let stats = try? await control.stats() { output.yield(stats) }
+    }
   }
 
   private func runtimeState() async -> Control? {

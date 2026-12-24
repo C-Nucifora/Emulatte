@@ -116,11 +116,13 @@ def exercise(driver, output, home, stack):
 
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
                     "-pauseAfterLastApp", "YES")
-    wait("Manager registered", lambda: inspect("manager"))
+    wait("Manager status item", lambda: inspect("manager") and tool("status", manager))
     tool("menu", manager, "Start Android")
     wait("Session published", session.exists)
     record = json.loads(session.read_text())
     check(record["manager"] == manager, "Wrong session owner")
+    version, = session.parent.glob("Instances/*/EngineVersion.txt")
+    check(version.read_text() == "avo-vmm 0.1.0 developer", "Missing engine identity")
     apps = next(event["apps"] for event in events() if "apps" in event)
     library = {app["label"]: app for app in apps}
     check(set(library) == {"Lime", "Plum"}, library)
@@ -138,6 +140,12 @@ def exercise(driver, output, home, stack):
         tool("place", running[label].pid, x)
     launches = {e["launched"]: e for e in events() if "launched" in e}
     check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
+    for launch in launches.values():
+        command = f"subscribe {launch['port']}"
+        wait(command, lambda: command in commands())
+    dropped = next(e["dropped"] for e in events() if "dropped" in e)
+    wait("Reconnected frame stream", lambda: commands().count(dropped) >= 2)
+    check("subscribe none" in commands() and "subscribe" not in commands(), commands())
     time.sleep(2)  # Give the compositor time to present both windows before capture.
     rows = inspect(*bundles)
     print("On screen", rows)
@@ -152,6 +160,18 @@ def exercise(driver, output, home, stack):
         capture(row["window"], output / f"{label}.png")
 
     port = launches["Plum"]["port"]
+    subscription = f"subscribe {port}"
+    starts = commands().count(subscription)
+
+    def releases():
+        return sum(event.get("unsubscribed") == [port] for event in events())
+
+    before = releases()
+    tool("minimize", running["Plum"].pid)
+    wait("Minimized window released its stream", lambda: releases() > before)
+    tool("restore", running["Plum"].pid)
+    wait("Restored window subscribed again", lambda: commands().count(subscription) > starts)
+
     delta = (96, -80)
     tool("resize", running["Plum"].pid, *delta)
     dx, dy = (int(change * rows[1]["scale"]) for change in delta)

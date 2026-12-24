@@ -102,7 +102,7 @@ extension EngineCommand {
   }
 
   /// The engine answers `ok` to a display it does not have, so catch that here.
-  private static func check(display index: Int) throws(EngineError) {
+  static func check(display index: Int) throws(EngineError) {
     guard displays.contains(index) else {
       throw .invalidCommand("display \(index) is not in 0 to \(displays.upperBound - 1)")
     }

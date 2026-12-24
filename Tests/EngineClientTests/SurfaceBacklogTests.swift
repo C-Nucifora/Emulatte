@@ -12,7 +12,7 @@ struct SurfaceBacklogTests {
       EngineSurfaceFrame(id: id, sequence: UInt64($0), slot: $0 % 3)
     }
     // Nothing reads while these arrive.
-    let mailbox = EventMailbox()
+    let mailbox = EventMailbox(command: "subscribe")
     try mailbox.receive("ok")
     try mailbox.receive(offer.line)
     for frame in frames {

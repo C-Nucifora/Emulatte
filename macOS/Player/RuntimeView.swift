@@ -34,6 +34,9 @@ struct RuntimeView: View {
           Button("Show in Finder", action: session.showInstanceInFinder)
             .help("Show the folder that holds this Android instance")
         }
+        if let identity = session.engineIdentity {
+          LabeledContent("Engine version", value: identity.line)
+        }
         if session.hasControl {
           Button("Show Android System", action: model.openSystem)
           if session.ownsEngine, let runtime = session.runtime {
@@ -53,7 +56,7 @@ struct RuntimeView: View {
         }
       }
       if let pid = session.enginePID {
-        EngineMetricsView(pid: pid)
+        EngineMetricsView(pid: pid, session: session)
       }
       MatchMacSection(matcher: session.hostState)
       Section {
@@ -63,7 +66,7 @@ struct RuntimeView: View {
         }.pickerStyle(.segmented)
         if session.settings.mode == .managed {
           path("Engine", value: $session.settings.executable, folder: false)
-          if session.settings.isDeveloperEngine {
+          if session.engineIdentity.map({ $0.variant == "developer" }) ?? session.settings.isDeveloperEngine {
             VStack(alignment: .leading, spacing: 4) {
               Label("Developer engine", systemImage: "exclamationmark.triangle.fill")
                 .font(.callout.weight(.semibold))

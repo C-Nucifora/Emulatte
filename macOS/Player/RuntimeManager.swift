@@ -149,6 +149,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     return instance ?? damagedInstance ?? settings.selection?.folder
   }
   var ownsEngine: Bool { plan?.process != nil }
+  var engineIdentity: EngineIdentity? { plan?.identity }
+  func engineStats() async throws -> EngineStats? { try await control?.stats() }
   var enginePID: pid_t? {
     guard let process = plan?.process, process.isRunning else { return nil }
     return process.processIdentifier
@@ -401,6 +403,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           Task { @MainActor in self?.engineExited(token: token, status: status) }
         }
         try process.run()
+        plan.recordEngineVersion()
       }
       connection = Task { [weak self] in
         do {
@@ -472,11 +475,18 @@ final class RuntimeManager: NSObject, ObservableObject {
         try await Task.sleep(for: .milliseconds(150))
       }
     }
+    guard let control else { throw EngineError.disconnected }
+    let features = try await control.features()
+    try Task.checkCancellation()
+    // An attached guest can reboot without dropping its socket. Watch its
+    // primary generation even when the system window is closed.
+    let frames = FrameSubscription.requesting(ownsEngine ? [] : [0], features: features)
+    if ownsEngine, frames != .all { try ManagedFrameNames.prepare(in: plan.runtime) }
     hasControl = true
     if let selection = plan.selection {
       camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: plan.camera)
     }
-    let initial = try EngineEvents(socketPath: plan.controlPath)
+    let initial = try EngineEvents(socketPath: plan.controlPath, frames: frames)
     subscription = Task { [weak self] in
       var events = initial
       do {
@@ -487,15 +497,21 @@ final class RuntimeManager: NSObject, ObservableObject {
               self.receive(event)
             }
             return
-          } catch EngineError.disconnected where plan.process != nil {
+          } catch EngineError.disconnected {
             guard self?.identifier == token else { return }
             self?.camera.subscriptionLost()
-            // An engine may drop a subscription while remaining alive. A
-            // replacement subscription replays the current frame layouts.
-            guard let process = plan.process, process.isRunning else { return }
-            try await Task.sleep(for: .milliseconds(150))
-            guard process.isRunning, self?.identifier == token else { return }
-            events = try EngineEvents(socketPath: plan.controlPath)
+            // Reconnect only while the original engine still answers.
+            while true {
+              try await Task.sleep(for: .milliseconds(150))
+              guard plan.process?.isRunning != false, self?.identifier == token else { return }
+              _ = try await control.features()
+              do {
+                events = try EngineEvents(socketPath: plan.controlPath, frames: frames)
+                // A replay of the same primary layout is not a guest reboot.
+                self?.attachedPrimaryGeneration = nil
+                break
+              } catch EngineError.cannotConnect { continue }
+            }
           }
         }
       } catch {
@@ -535,7 +551,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         syncClock()
         hostState.connect(session.guest)
         restoreMicrophoneIfRemembered()
-        if ownsEngine, let control {
+        if ownsEngine {
           location.attach(control: control, guest: session.guest, instance: instance)
         }
         onReady?(session)
@@ -897,6 +913,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     clearDiskWarning()
     if let process = plan?.process, !process.isRunning {
       for name in frameNames { _ = shm_unlink(name) }
+      if let runtime { ManagedFrameNames.remove(in: runtime, pid: process.processIdentifier) }
     }
     frameNames.removeAll()
     systemRequestedBy = nil

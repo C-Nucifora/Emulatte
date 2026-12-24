@@ -73,7 +73,8 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         let lease = try DisplayLease(session: record.id, occupiedPorts: ports)
         let display = try DisplayWindow(
-          runtime: record.runtime, title: app.label, lease: lease, refreshRate: record.refreshRate)
+          runtime: record.runtime, managed: record.refreshRate != nil, title: app.label,
+          lease: lease, refreshRate: record.refreshRate)
         display.onClose = { [weak self] in self?.finished() }
         display.onUnlockNeeded = { [weak self] in self?.openSystem(nil) }
         controller = display
