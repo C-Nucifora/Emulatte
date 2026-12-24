@@ -241,6 +241,50 @@ class RepackParity(unittest.TestCase):
                          r"(?m)^on early-init\n\s+exec_background u:r:modprobe:s0 root root -- "
                          r"/system/bin/modprobe -d /system/lib/modules virtio_balloon\.ko$")
 
+    def test_obb_access_applies_on_any_boot_only_in_default_mode(self):
+        manifest = ET.parse(GUEST / "AndroidManifest.xml").getroot()
+        name = "{http://schemas.android.com/apk/res/android}name"
+        self.assertEqual(manifest.get("package"), "org.local.emulatte.guest")
+        self.assertIn("android.permission.REQUEST_INSTALL_PACKAGES",
+                      [p.get(name) for p in manifest.findall("uses-permission")])
+        script = IMAGE / "init/obb-access.sh"
+        destination = "system_ext/etc/emulatte/obb-access.sh"
+        self.assertIn(f"vendor/emulatte/Image/init/{script.name}:{destination}",
+                      self.product["PRODUCT_COPY_FILES"].split())
+        self.assertIn({"source": script, "destination": destination}, self.data["files"])
+        self.assertIn("on property:sys.user.0.ce_available=true\n"
+                      f"    exec_background u:r:shell:s0 shell shell -- /system/bin/sh /{destination}\n",
+                      (IMAGE / "init/init.emulatte.rc").read_text())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = Path(tmp) / "cmd"
+            cmd.write_text("""#!/bin/sh
+case "$*" in
+    "settings --user 0 get global boot_count") echo "$BOOT" ;;
+    "appops get --user 0 org.local.emulatte.guest REQUEST_INSTALL_PACKAGES") echo "$MODE" ;;
+    *) echo "$*" ;;
+esac
+""")
+            cmd.chmod(0o700)
+            initial = "No operations.\nDefault mode: default"
+            grant = "appops set --user 0 org.local.emulatte.guest REQUEST_INSTALL_PACKAGES allow\n"
+            cases = [
+                ("1", initial, grant),
+                ("2", initial, grant),  # First boot stopped before user 0 unlocked.
+                ("3", "REQUEST_INSTALL_PACKAGES: default", grant),
+                ("3", "REQUEST_INSTALL_PACKAGES: default; time=+2h ago", grant),
+                ("1", "REQUEST_INSTALL_PACKAGES: deny", ""),
+                ("2", "REQUEST_INSTALL_PACKAGES: deny; rejectTime=+3m ago", ""),
+                ("2", "Uid mode: REQUEST_INSTALL_PACKAGES: ignore\nREQUEST_INSTALL_PACKAGES: default", ""),
+                ("2", "REQUEST_INSTALL_PACKAGES: allow", ""),
+                ("2", "", ""),
+            ]
+            for boot, mode, expected in cases:
+                with self.subTest(boot=boot, mode=mode):
+                    result = subprocess.check_output(["/bin/sh", script], text=True,
+                                                     env={"PATH": tmp, "BOOT": boot, "MODE": mode})
+                    self.assertEqual(result, expected)
+
     def test_window_removal_and_input_share_each_app_port(self):
         destination = "product/etc/display_settings.xml"
         source = IMAGE / "keyboard/display_settings.xml"
