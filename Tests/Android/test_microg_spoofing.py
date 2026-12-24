@@ -1,4 +1,4 @@
-"""Check the microG signer change without a device. One test fetches a single AOSP file."""
+"""Check the microG signer change without a device. Some tests fetch AOSP files or smali."""
 
 import base64
 import contextlib
@@ -104,6 +104,85 @@ public class Table {
     }
 }""",
 }
+
+
+# Builds small stand-ins for services.jar, one per folder, with the same library the tool uses.
+FIXTURE = r"""
+import com.android.tools.smali.dexlib2.*;
+import com.android.tools.smali.dexlib2.iface.*;
+import com.android.tools.smali.dexlib2.immutable.*;
+import com.android.tools.smali.dexlib2.immutable.instruction.*;
+import com.android.tools.smali.dexlib2.immutable.reference.*;
+import com.android.tools.smali.dexlib2.writer.io.FileDataStore;
+import com.android.tools.smali.dexlib2.writer.pool.DexPool;
+import java.io.File;
+import java.util.*;
+
+class Fixture {
+    static final String P = "Lcom/android/server/pm/parsing/", OBJECT = "Ljava/lang/Object;";
+    static final String PKG = "Lcom/android/server/pm/pkg/AndroidPackage;";
+    static final String DETAILS = "Landroid/content/pm/SigningDetails;";
+
+    static Method method(String type, String name, Opcode op, int calls) {
+        var body = new ArrayList<ImmutableInstruction>();
+        var target = new ImmutableMethodReference(PKG, "getSigningDetails", List.of(), DETAILS);
+        for (int i = 0; i < calls; i++) {
+            body.add(new ImmutableInstruction35c(op, 1, 1, 0, 0, 0, 0, target));
+            body.add(new ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        }
+        body.add(new ImmutableInstruction10x(Opcode.RETURN_VOID));
+        return new ImmutableMethod(type, name, List.of(new ImmutableMethodParameter(PKG, null, null)), "V",
+                AccessFlags.STATIC.getValue(), null, null, new ImmutableMethodImplementation(2, body, null, null));
+    }
+
+    static ClassDef type(String name, Method... methods) {
+        return new ImmutableClassDef(P + name + ";", AccessFlags.PUBLIC.getValue(), OBJECT, null, null,
+                null, null, List.of(methods));
+    }
+
+    static void write(File folder, ClassDef... types) throws Exception {
+        folder.mkdirs();
+        var pool = new DexPool(Opcodes.forDexVersion(39));
+        for (var type : types) pool.internClass(type);
+        pool.writeTo(new FileDataStore(new File(folder, "classes.dex")));
+    }
+
+    static ClassDef utils(String method, Opcode op, int calls) {
+        return type("PackageInfoUtils", method(P + "PackageInfoUtils;", method, op, calls),
+                method(P + "PackageInfoUtils;", "generate", op, 0));
+    }
+
+    public static void main(String[] args) throws Exception {
+        var root = new File(args[0]);
+        var call = Opcode.INVOKE_INTERFACE;
+        var good = utils("generateWithComponents", call, 1);
+        write(new File(root, "helper"), type("MicrogSigning"));
+        write(new File(root, "two_helpers"), type("MicrogSigning"), type("Extra"));
+        write(new File(root, "good"), good, type("Other"));
+        write(new File(root, "no_class"), type("Other"));
+        write(new File(root, "no_call"), utils("generateWithComponents", call, 0));
+        write(new File(root, "two_calls"), utils("generateWithComponents", call, 2));
+        write(new File(root, "other_method"), utils("renamed", call, 1));
+        write(new File(root, "other_opcode"), utils("generateWithComponents", Opcode.INVOKE_VIRTUAL, 1));
+        write(new File(root, "already_patched"), good, type("MicrogSigning"));
+    }
+}
+
+class Dump {
+    public static void main(String[] args) throws Exception {
+        for (var type : DexFileFactory.loadDexFile(args[0], null).getClasses()) {
+            System.out.println(type.getType());
+            for (var method : type.getMethods()) {
+                for (var instruction : method.getImplementation().getInstructions()) {
+                    System.out.println(method.getName() + " " + instruction.getOpcode().name
+                            + (instruction instanceof com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction r
+                                    ? " " + r.getReference() : ""));
+                }
+            }
+        }
+    }
+}
+"""
 
 
 def constant(name):
@@ -247,6 +326,79 @@ class SourcePatch(unittest.TestCase):
         for path in routes:
             with self.subTest(path=path.name):
                 self.assertNotRegex(path.read_bytes(), rb"(?i)microg|signature.?spoof")
+
+
+@unittest.skipUnless(shutil.which("javac") and shutil.which("java") and shutil.which("curl"),
+                     "requires a JDK and curl")
+class ClassEdit(unittest.TestCase):
+    """Run the real tool on small jars. It must stop on any jar it does not recognise."""
+
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.work = Path(directory.name).resolve()
+        cls.smali = cls.work / "baksmali.jar"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                repack.remix.fetch(cls.smali, *repack.pins()["microg/baksmali.jar"])
+        except subprocess.CalledProcessError as error:
+            raise unittest.SkipTest(f"cannot fetch smali: {error}")
+        source = cls.work / "Fixture.java"
+        source.write_text(FIXTURE)
+        cls.classpath = f"{cls.smali}{os.pathsep}{cls.work / 'classes'}"
+        subprocess.run(["javac", "-cp", cls.smali, "-d", cls.work / "classes", source,
+                        MICROG / "RedirectSigning.java"], check=True)
+        subprocess.run(["java", "-cp", cls.classpath, "Fixture", cls.work], check=True)
+        for name in ("good", "no_class", "no_call", "two_calls", "other_method", "other_opcode",
+                     "already_patched"):
+            with ZipFile(cls.work / f"{name}.jar", "w") as z:
+                z.write(cls.work / name / "classes.dex", "classes.dex")
+        with ZipFile(cls.work / "two_classes.jar", "w") as z:
+            for entry in ("classes.dex", "classes2.dex"):
+                z.write(cls.work / "good/classes.dex", entry)
+
+    def edit(self, jar, helper="helper"):
+        output = self.work / "output.dex"
+        output.unlink(missing_ok=True)
+        result = subprocess.run(["java", "-cp", self.classpath, "RedirectSigning", self.work / f"{jar}.jar",
+                                 self.work / helper / "classes.dex", output], text=True, capture_output=True)
+        return result, output
+
+    def test_swaps_the_one_call_and_nothing_else(self):
+        result, output = self.edit("good")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        def dump(path):
+            return subprocess.check_output(["java", "-cp", self.classpath, "Dump", path], text=True).splitlines()
+
+        package = "Lcom/android/server/pm/pkg/AndroidPackage;"
+        details = "Landroid/content/pm/SigningDetails;"
+        old = f"generateWithComponents invoke-interface {package}->getSigningDetails(){details}"
+        new = (f"generateWithComponents invoke-static Lcom/android/server/pm/parsing/MicrogSigning;"
+               f"->getReportedSigningDetails({package}){details}")
+        stock = dump(self.work / "good/classes.dex")
+        self.assertEqual(stock.count(old), 1)
+        stock.remove("Lcom/android/server/pm/parsing/Other;")
+        self.assertCountEqual(dump(output), [new if line == old else line for line in stock]
+                              + ["Lcom/android/server/pm/parsing/MicrogSigning;"])
+
+    def test_stops_on_a_jar_it_does_not_recognise(self):
+        for jar, helper, message in (
+            ("no_class", "helper", "expected one stock"),
+            ("two_classes", "helper", "expected one stock"),
+            ("already_patched", "helper", "expected one stock"),
+            ("no_call", "helper", "expected one signer lookup, found 0"),
+            ("two_calls", "helper", "expected one signer lookup, found 2"),
+            ("other_method", "helper", "unexpected signer lookup"),
+            ("other_opcode", "helper", "unexpected signer lookup"),
+            ("good", "two_helpers", "expected only"),
+        ):
+            with self.subTest(jar=jar, helper=helper):
+                result, output = self.edit(jar, helper)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(output.exists())
 
 
 def profile(keys):
