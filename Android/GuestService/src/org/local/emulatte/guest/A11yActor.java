@@ -58,9 +58,10 @@ final class A11yActor {
         return switch (name) {
             case A11yActions.INCREMENT -> adjust(node, true);
             case A11yActions.DECREMENT -> adjust(node, false);
-            // Android returns false for a view that already has focus.
-            case "focus" -> node.isFocused()
-                    || node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            // Android returns false for a view that already has focus. Ask even so. Each window
+            // remembers its focused view, and only a request moves the keyboard to this window.
+            case "focus" -> node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    || node.isFocused();
             case A11yActions.A11Y_FOCUS -> show(node);
             case "setText" -> {
                 if (!(request.opt("text") instanceof String text)) {
