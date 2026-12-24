@@ -1,0 +1,134 @@
+package org.local.emulatte.guest;
+
+import android.content.Context;
+import android.os.Bundle;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Map;
+
+/** Performs one action on a node from a watch's last snapshot. */
+final class A11yActor {
+    private A11yActor() {}
+
+    static void act(Context context, JSONObject request) throws RequestException {
+        long display = RequestHandler.requireInteger(request, "display");
+        long id = RequestHandler.requireInteger(request, "node");
+        Object action = request.opt("action");
+        A11yBridge bridge = A11yBridge.require();
+        if (!GuestApplication.sharingAllowed(context)) {
+            throw new RequestException("Unlock Android first.", "locked");
+        }
+        AccessibilityNodeInfo shown = bridge.find(display, id);
+        boolean done;
+        try {
+            // Windows have no actions. A copy leaves the snapshot's own node as it was sent.
+            AccessibilityNodeInfo node = shown == null ? null : new AccessibilityNodeInfo(shown);
+            if (node != null && !node.refresh()) {
+                throw A11yBridge.stale();
+            }
+            done = node != null && perform(node, action, request);
+        } catch (RuntimeException e) {
+            // An exception from Android can contain text from an app.
+            throw refused();
+        }
+        if (!done) {
+            throw refused();
+        }
+    }
+
+    private static boolean perform(AccessibilityNodeInfo node, Object action, JSONObject request)
+            throws RequestException {
+        if (action instanceof JSONObject custom) {
+            long id = RequestHandler.requireInteger(custom, "id");
+            for (AccessibilityAction offered : node.getActionList()) {
+                if (offered.getId() == id
+                        && A11yActions.isCustom(offered.getId(), offered.getLabel())) {
+                    return node.performAction(offered.getId());
+                }
+            }
+            return false;
+        }
+        if (!(action instanceof String name)) {
+            throw new RequestException("action must be a name or an object with an id");
+        }
+        return switch (name) {
+            case A11yActions.INCREMENT -> adjust(node, true);
+            case A11yActions.DECREMENT -> adjust(node, false);
+            // Android returns false for a view that already has focus.
+            case "focus" -> node.isFocused()
+                    || node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            case A11yActions.A11Y_FOCUS -> show(node);
+            case "setText" -> {
+                if (!(request.opt("text") instanceof String text)) {
+                    throw new RequestException("text must be a string");
+                }
+                Bundle arguments = new Bundle();
+                arguments.putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                yield node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
+            }
+            case "setSelection" -> {
+                if (!(request.opt("selection") instanceof JSONArray selection)
+                        || selection.length() != 2
+                        || !(selection.opt(0) instanceof Integer start)
+                        || !(selection.opt(1) instanceof Integer end)) {
+                    throw new RequestException("selection must be two integers");
+                }
+                Bundle arguments = new Bundle();
+                arguments.putInt(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start);
+                arguments.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end);
+                yield node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments);
+            }
+            default -> {
+                for (Map.Entry<Integer, String> known : A11yReader.ACTIONS.entrySet()) {
+                    if (known.getValue().equals(name) && !name.equals(A11yActions.SET_PROGRESS)) {
+                        yield node.performAction(known.getKey());
+                    }
+                }
+                throw new RequestException("unknown action");
+            }
+        };
+    }
+
+    /**
+     * A view takes accessibility focus only while touch exploration is on, and that would change
+     * how clicks from the Mac work. So this also scrolls the view into sight, which is what the
+     * Mac needs. Android's answer to that says whether it scrolled, not whether the view shows.
+     */
+    private static boolean show(AccessibilityNodeInfo node) {
+        return node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                || node.performAction(AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId())
+                || (node.refresh() && node.isVisibleToUser());
+    }
+
+    private static boolean adjust(AccessibilityNodeInfo node, boolean up) {
+        AccessibilityAction scroll = up
+                ? AccessibilityAction.ACTION_SCROLL_FORWARD
+                : AccessibilityAction.ACTION_SCROLL_BACKWARD;
+        if (node.getActionList().contains(scroll)) {
+            return node.performAction(scroll.getId());
+        }
+        AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
+        if (range == null
+                || !node.getActionList().contains(AccessibilityAction.ACTION_SET_PROGRESS)) {
+            return false;
+        }
+        float value = A11yActions.step(range.getMin(), range.getMax(), range.getCurrent(),
+                range.getType() == AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, up);
+        if (!Float.isFinite(value)) {
+            return false;
+        }
+        Bundle arguments = new Bundle();
+        arguments.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value);
+        return node.performAction(AccessibilityAction.ACTION_SET_PROGRESS.getId(), arguments);
+    }
+
+    private static RequestException refused() {
+        return new RequestException("Android refused the action.", "refused");
+    }
+}

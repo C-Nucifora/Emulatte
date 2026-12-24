@@ -1,0 +1,190 @@
+package org.local.emulatte.guest;
+
+import java.util.List;
+
+/** Host-JVM tests for when a watch reads, what it announces and the settings it edits. */
+final class A11yStreamTest {
+    private static final String APP = "org.local.emulatte.guest";
+    private static final String BRIDGE = APP + ".A11yBridge";
+    private static final String OTHER = "com.example/.Reader";
+
+    private static int sRun;
+    private static int sFailed;
+
+    public static void main(String[] args) {
+        test("schedule: the first read is immediate and happens once", () -> {
+            A11ySchedule schedule = new A11ySchedule(1_000);
+            equal(A11ySchedule.Work.READ, schedule.take(1_000));
+            schedule.finished(1_010);
+            equal(A11ySchedule.Work.NONE, schedule.take(9_999));
+        });
+        test("schedule: a burst becomes one read, 100 ms after the last one ended", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            // These arrive while the first read is still running.
+            schedule.changed(10);
+            schedule.changed(20);
+            schedule.finished(50);
+            schedule.changed(60);
+            equal(A11ySchedule.Work.NONE, schedule.take(149));
+            equal(A11ySchedule.Work.READ, schedule.take(150));
+            schedule.finished(150);
+            equal(A11ySchedule.Work.NONE, schedule.take(250));
+        });
+        test("schedule: a change after a quiet time does not wait", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.finished(0);
+            schedule.changed(5_000);
+            equal(5_000L, schedule.next());
+            equal(A11ySchedule.Work.READ, schedule.take(5_000));
+        });
+        test("schedule: constant changes never exceed the rate", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            int reads = 0;
+            for (int now = 0; now < 10_000; now++) {
+                schedule.changed(now);
+                if (schedule.take(now) != A11ySchedule.Work.NONE) {
+                    reads++;
+                    schedule.finished(now);
+                }
+            }
+            equal(100, reads);
+        });
+        test("schedule: one full read follows once the screen settles", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.finished(0);
+            schedule.changed(200);
+            schedule.take(200);
+            schedule.finished(210);
+            schedule.changed(400);
+            schedule.take(400);
+            schedule.finished(410);
+            equal(A11ySchedule.Work.NONE, schedule.take(899));
+            equal(A11ySchedule.Work.REREAD, schedule.take(900));
+            schedule.finished(910);
+            equal(A11ySchedule.Work.NONE, schedule.take(9_999));
+        });
+        test("schedule: a request after an unlock is not a change", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.finished(0);
+            schedule.request(1_000);
+            equal(A11ySchedule.Work.READ, schedule.take(1_000));
+            schedule.finished(1_000);
+            equal(A11ySchedule.Work.NONE, schedule.take(9_999));
+        });
+
+        test("announce: changed text, with the priority of its region", () -> {
+            A11yAnnouncements announcements = new A11yAnnouncements();
+            A11yIds ids = new A11yIds();
+            equal(List.of(), announcements.update(tree(ids, live(1, "one", 1))));
+            equal(List.of(), announcements.update(tree(ids, live(1, "one", 1))));
+            equal(List.of(new A11yAnnouncements.Announcement("two", false)),
+                    announcements.update(tree(ids, live(1, "two", 1))));
+            equal(List.of(new A11yAnnouncements.Announcement("three", true)),
+                    announcements.update(tree(ids, live(1, "three", 2))));
+            equal(List.of(), announcements.update(tree(ids, live(1, "", 2))));
+        });
+        test("announce: a new message in a known window, but not after a reset", () -> {
+            A11yAnnouncements announcements = new A11yAnnouncements();
+            A11yIds ids = new A11yIds();
+            announcements.update(tree(ids, A11yTreeTest.text(9, "page")));
+            equal(1, announcements.update(tree(ids, live(1, "Saved", 1))).size());
+            announcements.reset();
+            equal(List.of(), announcements.update(tree(ids, live(1, "Again", 1))));
+        });
+        test("announce: a region reads its children, except passwords and other regions", () -> {
+            A11yAnnouncements announcements = new A11yAnnouncements();
+            A11yIds ids = new A11yIds();
+            announcements.update(tree(ids));
+            A11yNode region = live(1, null, 1);
+            A11yNode secret = A11yTreeTest.text(3, "hunt");
+            secret.password = true;
+            region.children.addAll(List.of(A11yTreeTest.text(2, "a"), secret,
+                    A11yTreeTest.text(4, "b"), live(5, "c", 2)));
+            equal(List.of(new A11yAnnouncements.Announcement("a b", false),
+                    new A11yAnnouncements.Announcement("c", true)),
+                    announcements.update(tree(ids, region)));
+        });
+        test("announce: a password region says nothing", () -> {
+            A11yAnnouncements announcements = new A11yAnnouncements();
+            A11yIds ids = new A11yIds();
+            announcements.update(tree(ids));
+            A11yNode secret = live(1, "hunt", 2);
+            secret.password = true;
+            equal(List.of(), announcements.update(tree(ids, secret)));
+        });
+        test("announce: the event is escaped and complete", () -> {
+            equal("{\"v\":1,\"ok\":true,\"event\":\"announce\",\"text\":\"a\\\"b\","
+                    + "\"priority\":\"high\"}",
+                    A11yJson.announce(new A11yAnnouncements.Announcement("a\"b", true)));
+        });
+
+        test("settings: other services keep their entries and order", () -> {
+            String list = A11yServiceList.add(OTHER + ":com.b/com.b.C", APP, BRIDGE);
+            equal(OTHER + ":com.b/com.b.C:" + APP + "/" + BRIDGE, list);
+            equal(list, A11yServiceList.add(list, APP, BRIDGE));
+            equal(OTHER + ":com.b/com.b.C", A11yServiceList.remove(list, APP, BRIDGE));
+        });
+        test("settings: an empty list is null, before and after", () -> {
+            for (String empty : new String[] {null, "", ":"}) {
+                String list = A11yServiceList.add(empty, APP, BRIDGE);
+                equal(APP + "/" + BRIDGE, list);
+                equal(null, A11yServiceList.remove(list, APP, BRIDGE));
+                check(!A11yServiceList.contains(empty, APP, BRIDGE));
+            }
+        });
+        test("settings: the short form counts, a similar name does not", () -> {
+            String shortForm = APP + "/.A11yBridge";
+            check(A11yServiceList.contains(OTHER + ":" + shortForm, APP, BRIDGE));
+            equal(OTHER, A11yServiceList.remove(shortForm + ":" + OTHER, APP, BRIDGE));
+            check(!A11yServiceList.contains(shortForm + "2", APP, BRIDGE));
+            check(!A11yServiceList.contains("com.example/.A11yBridge", APP, BRIDGE));
+        });
+
+        System.out.println((sRun - sFailed) + "/" + sRun + " passed");
+        if (sFailed > 0) {
+            System.exit(1);
+        }
+    }
+
+    private static A11yNode live(long id, String text, int live) {
+        A11yNode node = A11yTreeTest.text(id, text);
+        node.live = live;
+        return node;
+    }
+
+    private static A11yTree.Snapshot tree(A11yIds ids, A11yNode... views) {
+        return A11yTree.build(List.of(A11yTreeTest.window(views)), ids, false);
+    }
+
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    private static void test(String name, Body body) {
+        sRun++;
+        try {
+            body.run();
+            System.out.println("ok   " + name);
+        } catch (Throwable t) {
+            sFailed++;
+            System.out.println("FAIL " + name + ": " + t);
+        }
+    }
+
+    private static void check(boolean condition) {
+        if (!condition) {
+            throw new AssertionError("line "
+                    + new Throwable().getStackTrace()[1].getLineNumber());
+        }
+    }
+
+    private static void equal(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) {
+            throw new AssertionError("expected " + expected + ", got " + actual);
+        }
+    }
+}

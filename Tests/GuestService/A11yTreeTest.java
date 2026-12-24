@@ -1,0 +1,508 @@
+package org.local.emulatte.guest;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+/** Host-JVM tests for the accessibility tree. Run them with run.sh, which needs only a JDK. */
+final class A11yTreeTest {
+    private static final String BULLETS = "••••";
+
+    private static int sRun;
+    private static int sFailed;
+
+    public static void main(String[] args) {
+        test("role: Android classes", () -> {
+            String[][] table = {
+                {"android.widget.Button", "button"}, {"android.widget.ImageButton", "button"},
+                {"android.widget.CheckBox", "checkbox"}, {"android.widget.Switch", "switch"},
+                {"android.widget.ToggleButton", "switch"}, {"android.widget.RadioButton", "radio"},
+                {"android.widget.ImageView", "image"}, {"android.widget.SeekBar", "slider"},
+                {"android.widget.ProgressBar", "progress"}, {"android.widget.Spinner", "popup"},
+                {"android.widget.TabWidget", "tabs"}, {"android.app.ActionBar$Tab", "tab"},
+                {"android.widget.ListView", "list"}, {"android.widget.GridView", "grid"},
+                {"androidx.recyclerview.widget.RecyclerView", "list"},
+                {"android.widget.ScrollView", "scroll"}, {"android.app.AlertDialog", "dialog"},
+                {"android.widget.PopupMenu", "menu"}, {"android.view.MenuItem", "menuItem"},
+                {"android.widget.Toolbar", "toolbar"}, {"android.webkit.WebView", "web"},
+                {"android.widget.EditText", "textField"}, {"com.example.Custom", "unknown"},
+            };
+            for (String[] row : table) {
+                equal(row[1], role(n -> n.className = row[0]));
+            }
+        });
+        test("role: web roles win over the class", () -> {
+            String[][] table = {
+                {"rootWebArea", "web"}, {"link", "link"}, {"heading", "heading"},
+                {"checkBox", "checkbox"}, {"popUpButton", "popup"}, {"tabList", "tabs"},
+                {"gridCell", "cell"}, {"table", "grid"}, {"progressIndicator", "progress"},
+                {"image", "image"}, {"staticText", "text"}, {"genericContainer", "text"},
+            };
+            for (String[] row : table) {
+                equal(row[1], role(n -> {
+                    n.className = "android.view.View";
+                    n.webRole = row[0];
+                    n.text = "x";
+                }));
+            }
+        });
+        test("role: properties decide when the class says nothing", () -> {
+            equal("text", role(n -> n.text = "x"));
+            equal("heading", role(n -> { n.text = "x"; n.heading = true; }));
+            equal("link", role(n -> { n.text = "x"; n.link = true; }));
+            equal("checkbox", role(n -> n.checkable = true));
+            equal("scroll", role(n -> n.scrollable = true));
+            equal("list", role(n -> n.collection = true));
+            equal("grid", role(n -> { n.collection = true; n.rows = 2; n.columns = 3; }));
+            equal("cell", role(n -> n.item = true));
+            equal("progress", role(n -> n.range = new A11yNode.Range(0, 1, 0)));
+            equal("slider", role(n -> {
+                n.range = new A11yNode.Range(0, 1, 0);
+                n.actions.add(A11yActions.SET_PROGRESS);
+            }));
+            equal("switch", role(n -> { n.checkable = true; n.roleDescription = "Switch"; }));
+            equal("tab", role(n -> n.roleDescription = "Tab"));
+            equal("button", role(n -> {
+                n.className = "android.widget.ImageView";
+                n.clickable = true;
+            }));
+        });
+        test("role: a specific control keeps its role as a heading or an item", () -> {
+            equal("button", role(n -> {
+                n.className = "android.widget.Button";
+                n.text = "x";
+                n.heading = true;
+                n.item = true;
+            }));
+        });
+        test("role: text fields come from the editable flag, not the class alone", () -> {
+            equal("textField", role(n -> n.editable = true));
+            equal("textArea", role(n -> { n.editable = true; n.multiLine = true; }));
+            A11yNode container = view(1);
+            container.className = "android.widget.EditText";
+            container.children.add(view(2));
+            equal("group", A11yRole.of(container));
+        });
+        test("role: a list of tabs is a tab bar", () -> {
+            A11yNode bar = view(1);
+            bar.collection = true;
+            bar.children.addAll(List.of(tab(2), tab(3)));
+            equal("tabs", only(bar).role);
+        });
+
+        test("prune: wrappers fold and their children move up in order", () -> {
+            A11yNode outer = view(1);
+            A11yNode inner = view(2);
+            // Android offers accessibility focus on every view, so it does not count.
+            inner.actions.add(A11yActions.A11Y_FOCUS);
+            inner.selected = true;
+            inner.children.addAll(List.of(text(3, "a"), text(4, "b")));
+            outer.children.addAll(List.of(inner, text(5, "c")));
+            A11yTree.Snapshot tree = build(outer);
+            equal(List.of("a", "b", "c"),
+                    tree.roots().get(0).children.stream().map(child -> child.value).toList());
+        });
+        test("prune: a layout stays if it says or does something", () -> {
+            List<Consumer<A11yNode>> reasons = List.of(
+                    n -> n.description = "x", n -> n.title = "x", n -> n.state = "x",
+                    n -> n.tooltip = "x", n -> n.focusable = true, n -> n.live = 1,
+                    n -> n.expanded = 0, n -> n.item = true, n -> n.actions.add("click"),
+                    n -> n.customActions.add(new A11yNode.CustomAction(0x7f000001, "x")));
+            for (Consumer<A11yNode> reason : reasons) {
+                A11yNode layout = view(1);
+                layout.children.add(text(2, "a"));
+                reason.accept(layout);
+                equal(1, build(layout).roots().get(0).children.get(0).children.size());
+            }
+        });
+        test("prune: off-screen subtrees go, but an empty container keeps its children", () -> {
+            A11yNode page = view(1);
+            page.visible = false;
+            page.children.add(text(2, "hidden"));
+            A11yNode empty = view(3);
+            empty.visible = false;
+            empty.right = empty.bottom = 0;
+            empty.children.add(text(4, "shown"));
+            A11yTree.Snapshot tree = build(page, empty);
+            equal(2, tree.nodes().size());
+            equal("shown", tree.nodes().get(1).value);
+        });
+        test("bounds: a container without an area takes that of its children", () -> {
+            A11yNode group = view(1);
+            group.description = "x";
+            group.right = group.bottom = 0;
+            group.children.addAll(List.of(at(text(2, "a"), 5, 6, 20, 30),
+                    at(text(3, "b"), 10, 2, 40, 9), at(text(4, "c"), 0, 0, 0, 0)));
+            A11yTree.Item item = only(group);
+            equal(List.of(5, 2, 40, 30), List.of(item.left, item.top, item.right, item.bottom));
+        });
+
+        test("order: a hint moves only the view that has it", () -> {
+            A11yNode[] n = {text(1, "a"), text(2, "b"), text(3, "c"), text(4, "d")};
+            n[3].before = n[0].key;
+            equal(List.of("d", "a", "b", "c"), values(n));
+            n[3].before = null;
+            n[0].after = n[2].key;
+            equal(List.of("b", "c", "a", "d"), values(n));
+        });
+        test("order: a chain of hints is followed, across branches too", () -> {
+            // The first pass of moves gets this one wrong.
+            A11yNode[] n = {text(1, "a"), text(2, "b"), text(3, "c")};
+            n[1].before = n[2].key;
+            n[2].before = n[0].key;
+            equal(List.of("b", "c", "a"), values(n));
+
+            A11yNode left = view(1);
+            left.description = "left";
+            left.children.add(text(2, "a"));
+            A11yNode right = view(3);
+            right.description = "right";
+            right.children.add(text(4, "b"));
+            right.children.get(0).before = left.children.get(0).key;
+            equal("right", build(left, right).roots().get(0).children.get(0).label);
+        });
+        test("order: contradictory and unknown hints lose nothing", () -> {
+            A11yNode[] n = {text(1, "a"), text(2, "b")};
+            n[0].after = n[1].key;
+            n[1].after = n[0].key;
+            n[0].before = new A11yNode.Key(1, 99);
+            equal(2, values(n).size());
+        });
+
+        test("ids: a view keeps its number and numbers are not reused", () -> {
+            A11yIds ids = new A11yIds();
+            A11yTree.Snapshot first = A11yTree.build(
+                    List.of(window(text(7, "a"), text(8, "b"))), ids, false);
+            A11yTree.Snapshot second = A11yTree.build(
+                    List.of(window(text(9, "c"), text(8, "changed"))), ids, false);
+            equal(List.of(1, 2, 3), idsOf(first));
+            equal(List.of(1, 4, 3), idsOf(second));
+            A11yTree.Snapshot third = A11yTree.build(
+                    List.of(window(text(7, "a"))), ids, false);
+            equal(List.of(1, 2), idsOf(third));
+        });
+        test("ids: the same view number in another window is another view", () -> {
+            A11yIds ids = new A11yIds();
+            check(ids.of(new A11yNode.Key(1, 5)) != ids.of(new A11yNode.Key(2, 5)));
+        });
+        test("ids: past the limit only views on some display are kept", () -> {
+            A11yIds ids = new A11yIds(3);
+            A11yNode.Key[] keys = new A11yNode.Key[5];
+            for (int i = 0; i < keys.length; i++) {
+                keys[i] = new A11yNode.Key(1, i);
+            }
+            ids.of(keys[0]);
+            ids.shown(0, List.of(keys[0]));
+            ids.of(keys[1]);
+            ids.shown(4, List.of(keys[1]));
+            ids.of(keys[2]);
+            ids.of(keys[3]);
+            ids.shown(4, List.of(keys[1], keys[3]));
+            equal(List.of(1, 2, 4), List.of(ids.of(keys[0]), ids.of(keys[1]), ids.of(keys[3])));
+            equal(5, ids.of(keys[2]));
+        });
+
+        test("limit: nodes, depth, strings and total text are cut and reported", () -> {
+            A11yNode[] many = new A11yNode[A11yTree.MAX_NODES];
+            for (int i = 0; i < many.length; i++) {
+                many[i] = text(i, "x");
+            }
+            check(build(many).truncated());
+            equal(A11yTree.MAX_NODES, build(many).nodes().size());
+            many = java.util.Arrays.copyOf(many, many.length - 1);
+            check(!build(many).truncated());
+
+            A11yNode top = text(1, "x");
+            A11yNode last = top;
+            for (int i = 2; i < A11yTree.MAX_DEPTH; i++) {
+                A11yNode next = text(i, "x");
+                last.children.add(next);
+                last = next;
+            }
+            equal(A11yTree.MAX_DEPTH, build(top).nodes().size());
+            check(!build(top).truncated());
+            last.children.add(text(99, "x"));
+            equal(A11yTree.MAX_DEPTH, build(top).nodes().size());
+            check(build(top).truncated());
+
+            A11yNode[] wordy = new A11yNode[300];
+            for (int i = 0; i < wordy.length; i++) {
+                wordy[i] = text(i, "x".repeat(A11yTree.MAX_STRING_BYTES));
+            }
+            check(build(wordy).truncated());
+            equal(1 + A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES,
+                    build(wordy).nodes().size());
+        });
+        test("limit: a long string ends on a whole character", () -> {
+            // Four bytes each, after one byte that puts the limit inside a character.
+            String value = "a" + "😀".repeat(1024);
+            A11yTree.Snapshot tree = build(text(1, value));
+            equal(1 + 2 * 1023, tree.nodes().get(1).value.length());
+            check(tree.truncated());
+            check(!build(text(1, "😀".repeat(1024))).truncated());
+        });
+
+        test("password: only bullets leave, however the field is marked", () -> {
+            List<Consumer<A11yNode>> marks = List.of(n -> n.password = true,
+                    n -> n.inputType = 0x81, n -> n.inputType = 0x91, n -> n.inputType = 0xe1,
+                    n -> n.inputType = 0x12,
+                    // Flags such as "no suggestions" sit above the variation.
+                    n -> n.inputType = 0x80091);
+            for (Consumer<A11yNode> mark : marks) {
+                A11yNode field = text(1, "hunt");
+                field.editable = true;
+                field.multiLine = true;
+                mark.accept(field);
+                // Apps can repeat the text in other places, or in a virtual child.
+                field.description = field.state = field.tooltip = field.hint = "hunt";
+                field.live = 2;
+                field.children.add(text(2, "hunt"));
+                A11yTree.Snapshot tree = build(field);
+                String body = A11yJson.body(tree);
+                check(!body.contains("hunt"));
+                check(body.contains("\"role\":\"textField\""));
+                check(body.contains("\"value\":\"" + BULLETS + "\""));
+                check(body.contains("\"password\":true"));
+            }
+        });
+        test("password: a revealed password in a plain role is hidden too", () -> {
+            A11yNode button = view(1);
+            button.className = "android.widget.Button";
+            button.text = "hunt";
+            button.password = true;
+            check(!A11yJson.body(build(button)).contains("hunt"));
+        });
+        test("password: an empty field still shows its hint", () -> {
+            A11yNode field = text(1, "Password");
+            field.editable = field.password = field.showingHint = true;
+            field.hint = "Password";
+            A11yTree.Item item = only(field);
+            equal("Password", item.hint);
+            equal(null, item.value);
+        });
+        test("field: other input types are not passwords", () -> {
+            for (int type : new int[] {0, 0x1, 0x21, 0x2, 0x3, 0x20001}) {
+                A11yNode field = text(1, "plain");
+                field.editable = true;
+                field.inputType = type;
+                equal("plain", only(field).value);
+            }
+        });
+
+        test("text: controls use it as a label and text nodes as a value", () -> {
+            A11yNode button = text(1, "Send");
+            button.className = "android.widget.Button";
+            equal("Send", only(button).label);
+            equal(null, only(button).value);
+            button.description = "Send message";
+            equal("Send message", only(button).label);
+            A11yNode label = text(2, "Total");
+            label.description = "Total price";
+            equal("Total price", only(label).label);
+            equal("Total", only(label).value);
+        });
+        test("selection: sorted, and inside the value that is sent", () -> {
+            A11yNode field = text(1, "abc");
+            field.editable = true;
+            field.selectionStart = 9;
+            field.selectionEnd = 1;
+            equal("1,3", only(field).selection[0] + "," + only(field).selection[1]);
+            field.selectionStart = -1;
+            check(only(field).selection == null);
+        });
+        test("focus: the innermost view in the focused window", () -> {
+            A11yNode web = view(1);
+            web.className = "android.webkit.WebView";
+            web.focused = true;
+            A11yNode input = text(2, "x");
+            input.editable = input.focused = true;
+            web.children.add(input);
+            A11yNode back = window(web);
+            A11yNode front = new A11yNode(new A11yNode.Key(2, A11yNode.WINDOW), null);
+            A11yNode other = text(3, "y");
+            other.focused = true;
+            front.children.add(other);
+            equal(null, A11yTree.build(List.of(front, back), new A11yIds(), false).focus());
+            back.focused = true;
+            A11yTree.Snapshot tree = A11yTree.build(List.of(front, back), new A11yIds(), false);
+            equal("x", tree.nodes().get(tree.focus() - 1).value);
+        });
+
+        test("actions: sliders step, whichever actions the app offers", () -> {
+            A11yNode slider = view(1);
+            slider.className = "android.widget.SeekBar";
+            slider.range = new A11yNode.Range(0, 100, 0);
+            slider.actions.addAll(
+                    List.of(A11yActions.SCROLL_FORWARD, A11yActions.SET_PROGRESS));
+            equal(List.of("increment"), only(slider).actions);
+            slider.actions.remove(A11yActions.SCROLL_FORWARD);
+            equal(List.of("increment", "decrement"), only(slider).actions);
+            slider.className = "android.widget.ScrollView";
+            slider.actions.add(A11yActions.SCROLL_FORWARD);
+            equal(List.of("scrollForward"), only(slider).actions);
+        });
+        test("actions: a step is a twentieth, at least one whole unit, inside the range", () -> {
+            equal(5f, A11yActions.step(0, 100, 0, true, true));
+            equal(1f, A11yActions.step(0, 5, 0, true, true));
+            equal(0.45f, A11yActions.step(0, 1, 0.5f, false, false));
+            equal(100f, A11yActions.step(0, 100, 98, true, true));
+            equal(0f, A11yActions.step(0, 100, 2, true, false));
+        });
+        test("actions: only labelled actions from apps are custom", () -> {
+            check(A11yActions.isCustom(0x7f0a0001, "Archive"));
+            check(A11yActions.isCustom(0x10000000, "Share"));
+            check(!A11yActions.isCustom(0x7f0a0001, " "));
+            check(!A11yActions.isCustom(0x7f0a0001, null));
+            check(!A11yActions.isCustom(0x10, "Open"));
+            check(!A11yActions.isCustom(0x01020036, "Show"));
+        });
+
+        test("json: a plain node has only the four required fields", () -> {
+            A11yNode node = view(1);
+            node.className = "android.widget.Button";
+            equal("\"roots\":[1],\"focus\":null,\"truncated\":false,\"nodes\":["
+                    + "{\"id\":1,\"role\":\"window\",\"bounds\":[0,0,100,200],\"children\":[2]},"
+                    + "{\"id\":2,\"role\":\"button\",\"bounds\":[0,0,100,200],\"children\":[]}]",
+                    A11yJson.body(build(node)));
+        });
+        test("json: every optional field", () -> {
+            A11yNode node = text(1, "ab");
+            node.editable = node.focused = node.selected = node.checkable = node.item = true;
+            node.enabled = false;
+            node.description = "d";
+            node.hint = "h";
+            node.state = "s";
+            node.tooltip = "t";
+            node.checked = 2;
+            node.expanded = 0;
+            node.range = new A11yNode.Range(0, 1.5f, -1);
+            node.row = 0;
+            node.column = 1;
+            node.rowSpan = 1;
+            node.selectionStart = 1;
+            node.selectionEnd = 2;
+            node.live = 1;
+            node.actions.add("click");
+            node.customActions.add(new A11yNode.CustomAction(0x7f000001, "Pin"));
+            String body = A11yJson.body(build(node));
+            String expected = "{\"id\":2,\"role\":\"textField\",\"bounds\":[0,0,100,200],"
+                    + "\"children\":[],\"label\":\"d\",\"value\":\"ab\",\"hint\":\"h\","
+                    + "\"state\":\"s\",\"help\":\"t\",\"enabled\":false,\"focused\":true,"
+                    + "\"selected\":true,\"checked\":2,\"expanded\":false,"
+                    + "\"range\":{\"min\":0.0,\"max\":1.5,\"current\":-1.0},"
+                    + "\"row\":0,\"column\":1,\"rowSpan\":1,\"selection\":[1,2],"
+                    + "\"live\":\"polite\","
+                    + "\"actions\":[\"click\",{\"id\":2130706433,\"label\":\"Pin\"}]}";
+            check(body.endsWith(expected + "]"));
+        });
+        test("json: a grid has counts, and unknown counts are left out", () -> {
+            A11yNode grid = view(1);
+            grid.collection = true;
+            grid.rows = 2;
+            grid.columns = 3;
+            check(A11yJson.body(build(grid)).contains("\"rows\":2,\"columns\":3"));
+            grid.rows = -1;
+            check(!A11yJson.body(build(grid)).contains("rows"));
+        });
+        test("json: a range with an open end is left out", () -> {
+            A11yNode node = view(1);
+            node.className = "android.widget.SeekBar";
+            node.range = new A11yNode.Range(0, Float.POSITIVE_INFINITY, 1);
+            check(!A11yJson.body(build(node)).contains("range"));
+        });
+        test("json: text is escaped and the frame is complete", () -> {
+            String body = A11yJson.body(build(text(1, "a\"\\\n\u0001é")));
+            check(body.contains("\"value\":\"a\\\"\\\\\\u000a\\u0001é\""));
+            check(A11yJson.snapshot(7, body).startsWith(
+                    "{\"v\":1,\"ok\":true,\"event\":\"snapshot\",\"seq\":7,\"roots\":[1],"));
+            equal("{\"v\":1,\"ok\":true,\"event\":\"ready\"}", A11yJson.event("ready"));
+        });
+
+        System.out.println((sRun - sFailed) + "/" + sRun + " passed");
+        if (sFailed > 0) {
+            System.exit(1);
+        }
+    }
+
+    static A11yNode view(long id) {
+        return at(new A11yNode(new A11yNode.Key(1, id), null), 0, 0, 100, 200);
+    }
+
+    static A11yNode text(long id, String text) {
+        A11yNode node = view(id);
+        node.text = text;
+        return node;
+    }
+
+    static A11yNode window(A11yNode... views) {
+        A11yNode window = view(A11yNode.WINDOW);
+        window.children.addAll(List.of(views));
+        return window;
+    }
+
+    static A11yTree.Snapshot build(A11yNode... views) {
+        return A11yTree.build(List.of(window(views)), new A11yIds(), false);
+    }
+
+    private static A11yNode tab(long id) {
+        A11yNode node = text(id, "x");
+        node.className = "android.app.ActionBar$Tab";
+        return node;
+    }
+
+    private static A11yNode at(A11yNode node, int left, int top, int right, int bottom) {
+        node.left = left;
+        node.top = top;
+        node.right = right;
+        node.bottom = bottom;
+        return node;
+    }
+
+    private static String role(Consumer<A11yNode> setup) {
+        A11yNode node = view(1);
+        setup.accept(node);
+        return A11yRole.of(node);
+    }
+
+    private static A11yTree.Item only(A11yNode view) {
+        return build(view).roots().get(0).children.get(0);
+    }
+
+    private static List<String> values(A11yNode... views) {
+        return build(views).roots().get(0).children.stream().map(child -> child.value).toList();
+    }
+
+    private static List<Integer> idsOf(A11yTree.Snapshot tree) {
+        List<Integer> ids = new ArrayList<>();
+        tree.nodes().forEach(item -> ids.add(item.id));
+        return ids;
+    }
+
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    private static void test(String name, Body body) {
+        sRun++;
+        try {
+            body.run();
+            System.out.println("ok   " + name);
+        } catch (Throwable t) {
+            sFailed++;
+            System.out.println("FAIL " + name + ": " + t);
+        }
+    }
+
+    private static void check(boolean condition) {
+        if (!condition) {
+            throw new AssertionError("line "
+                    + new Throwable().getStackTrace()[1].getLineNumber());
+        }
+    }
+
+    private static void equal(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual)) {
+            throw new AssertionError("expected " + expected + ", got " + actual);
+        }
+    }
+}

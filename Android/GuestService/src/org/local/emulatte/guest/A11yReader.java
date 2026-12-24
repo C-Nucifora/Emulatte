@@ -1,0 +1,240 @@
+package org.local.emulatte.guest;
+
+import android.graphics.Rect;
+import android.text.Spanned;
+import android.text.style.ClickableSpan;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Copies the windows and views of one display into {@link A11yNode} objects. */
+final class A11yReader {
+    /**
+     * Most views read for one snapshot. Wrappers count here, so this is well above the limit on
+     * nodes sent. It bounds the calls into an app that never runs out of virtual views.
+     */
+    private static final int MAX_READ = 6_000;
+    /** The later steps recurse to this depth. */
+    private static final int MAX_READ_DEPTH = 100;
+
+    /** Fetches children ahead of time. Without it each view is a separate call to the app. */
+    private static final int PREFETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID;
+
+    /** Android's action IDs and their protocol names. */
+    static final Map<Integer, String> ACTIONS = Map.ofEntries(
+            Map.entry(AccessibilityAction.ACTION_CLICK.getId(), "click"),
+            Map.entry(AccessibilityAction.ACTION_LONG_CLICK.getId(), "longClick"),
+            Map.entry(AccessibilityAction.ACTION_FOCUS.getId(), "focus"),
+            Map.entry(AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS.getId(),
+                    A11yActions.A11Y_FOCUS),
+            Map.entry(AccessibilityAction.ACTION_SCROLL_FORWARD.getId(),
+                    A11yActions.SCROLL_FORWARD),
+            Map.entry(AccessibilityAction.ACTION_SCROLL_BACKWARD.getId(),
+                    A11yActions.SCROLL_BACKWARD),
+            Map.entry(AccessibilityAction.ACTION_SCROLL_UP.getId(), "scrollUp"),
+            Map.entry(AccessibilityAction.ACTION_SCROLL_DOWN.getId(), "scrollDown"),
+            Map.entry(AccessibilityAction.ACTION_SCROLL_LEFT.getId(), "scrollLeft"),
+            Map.entry(AccessibilityAction.ACTION_SCROLL_RIGHT.getId(), "scrollRight"),
+            Map.entry(AccessibilityAction.ACTION_SET_TEXT.getId(), "setText"),
+            Map.entry(AccessibilityAction.ACTION_SET_SELECTION.getId(), "setSelection"),
+            Map.entry(AccessibilityAction.ACTION_EXPAND.getId(), "expand"),
+            Map.entry(AccessibilityAction.ACTION_COLLAPSE.getId(), "collapse"),
+            Map.entry(AccessibilityAction.ACTION_DISMISS.getId(), "dismiss"),
+            Map.entry(AccessibilityAction.ACTION_SET_PROGRESS.getId(), A11yActions.SET_PROGRESS));
+
+    private record Pending(A11yNode parent, AccessibilityNodeInfo info, int depth) {}
+
+    private final A11yBridge mBridge;
+    private final Set<A11yNode.Key> mSeen = new HashSet<>();
+    private boolean mCut;
+
+    A11yReader(A11yBridge bridge) {
+        mBridge = bridge;
+    }
+
+    A11yTree.Snapshot read(int display) {
+        List<A11yNode> windows = new ArrayList<>();
+        // Android lists windows front to back.
+        List<AccessibilityWindowInfo> infos = mBridge.getWindowsOnAllDisplays().get(display);
+        for (AccessibilityWindowInfo info : infos == null
+                ? List.<AccessibilityWindowInfo>of() : infos) {
+            A11yNode window = new A11yNode(
+                    new A11yNode.Key(info.getId(), A11yNode.WINDOW), null);
+            window.title = string(info.getTitle());
+            window.focused = info.isFocused();
+            Rect bounds = new Rect();
+            info.getBoundsInScreen(bounds);
+            place(window, bounds);
+            windows.add(window);
+            readViews(window, info.getRoot(PREFETCH));
+        }
+        for (A11yNode window : windows) {
+            hint(window);
+        }
+        return A11yTree.build(windows, mBridge.ids, mCut);
+    }
+
+    private void readViews(A11yNode window, AccessibilityNodeInfo root) {
+        Deque<Pending> pending = new ArrayDeque<>();
+        if (root != null) {
+            pending.push(new Pending(window, root, 1));
+        }
+        while (!pending.isEmpty()) {
+            Pending next = pending.pop();
+            AccessibilityNodeInfo info = next.info();
+            // An app can build a tree that contains itself.
+            if (!mSeen.add(key(info))) {
+                continue;
+            }
+            if (mSeen.size() > MAX_READ || next.depth() > MAX_READ_DEPTH) {
+                mCut = true;
+                continue;
+            }
+            A11yNode node = copy(info);
+            next.parent().children.add(node);
+            if (node.hidesChildren()) {
+                continue;
+            }
+            int count = Math.min(info.getChildCount(), MAX_READ - mSeen.size());
+            mCut |= count < info.getChildCount();
+            for (int i = count - 1; i >= 0; i--) {
+                AccessibilityNodeInfo child = info.getChild(i, PREFETCH);
+                if (child != null) {
+                    pending.push(new Pending(node, child, next.depth() + 1));
+                }
+            }
+        }
+    }
+
+    /** Reads traversal hints last. By then the views they name are in Android's cache. */
+    private static void hint(A11yNode node) {
+        if (node.handle instanceof AccessibilityNodeInfo info) {
+            AccessibilityNodeInfo before = info.getTraversalBefore();
+            AccessibilityNodeInfo after = info.getTraversalAfter();
+            node.before = before == null ? null : key(before);
+            node.after = after == null ? null : key(after);
+        }
+        for (A11yNode child : node.children) {
+            hint(child);
+        }
+    }
+
+    private static A11yNode.Key key(AccessibilityNodeInfo info) {
+        // The plain window ID of an embedded view names its host, so two views could share it.
+        return new A11yNode.Key(info.getRealWindowId(), info.getSourceNodeId());
+    }
+
+    private static A11yNode copy(AccessibilityNodeInfo info) {
+        A11yNode node = new A11yNode(key(info), info);
+        node.className = plain(info.getClassName());
+        node.webRole = plain(info.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole"));
+        node.roleDescription = plain(
+                info.getExtras().getCharSequence("AccessibilityNodeInfo.roleDescription"));
+
+        CharSequence text = info.getText();
+        node.text = string(text);
+        node.link = isLink(text);
+        node.description = string(info.getContentDescription());
+        node.title = string(info.getPaneTitle());
+        node.hint = string(info.getHintText());
+        node.state = string(info.getStateDescription());
+        node.tooltip = string(info.getTooltipText());
+
+        node.visible = info.isVisibleToUser();
+        node.enabled = info.isEnabled();
+        node.focusable = info.isFocusable() || info.isScreenReaderFocusable();
+        node.focused = info.isFocused();
+        node.selected = info.isSelected();
+        node.editable = info.isEditable();
+        node.multiLine = info.isMultiLine();
+        node.password = info.isPassword();
+        node.inputType = info.getInputType();
+        node.showingHint = info.isShowingHintText();
+        node.heading = info.isHeading();
+        node.scrollable = info.isScrollable();
+        node.clickable = info.isClickable();
+        node.checkable = info.isCheckable();
+        node.checked = info.getChecked();
+        node.live = info.getLiveRegion();
+        node.selectionStart = info.getTextSelectionStart();
+        node.selectionEnd = info.getTextSelectionEnd();
+
+        for (AccessibilityAction action : info.getActionList()) {
+            String name = ACTIONS.get(action.getId());
+            if (name != null) {
+                node.actions.add(name);
+            } else if (A11yActions.isCustom(action.getId(), action.getLabel())) {
+                node.customActions.add(new A11yNode.CustomAction(
+                        action.getId(), action.getLabel().toString()));
+            }
+        }
+        node.expanded = switch (info.getExpandedState()) {
+            case AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED -> 0;
+            case AccessibilityNodeInfo.EXPANDED_STATE_PARTIAL,
+                    AccessibilityNodeInfo.EXPANDED_STATE_FULL -> 1;
+            // Older apps show their state through the action that they offer.
+            default -> node.actions.contains("expand") ? 0
+                    : node.actions.contains("collapse") ? 1 : A11yNode.UNKNOWN;
+        };
+
+        AccessibilityNodeInfo.RangeInfo range = info.getRangeInfo();
+        if (range != null
+                && range.getType() != AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INDETERMINATE) {
+            node.range = new A11yNode.Range(range.getMin(), range.getMax(), range.getCurrent());
+        }
+        AccessibilityNodeInfo.CollectionInfo collection = info.getCollectionInfo();
+        if (collection != null) {
+            node.collection = true;
+            node.rows = collection.getRowCount();
+            node.columns = collection.getColumnCount();
+        }
+        AccessibilityNodeInfo.CollectionItemInfo item = info.getCollectionItemInfo();
+        if (item != null) {
+            node.item = true;
+            node.row = item.getRowIndex();
+            node.column = item.getColumnIndex();
+            node.rowSpan = item.getRowSpan();
+            node.columnSpan = item.getColumnSpan();
+        }
+        Rect bounds = new Rect();
+        info.getBoundsInScreen(bounds);
+        place(node, bounds);
+        return node;
+    }
+
+    private static void place(A11yNode node, Rect bounds) {
+        node.left = bounds.left;
+        node.top = bounds.top;
+        node.right = bounds.right;
+        node.bottom = bounds.bottom;
+    }
+
+    /** True if one link covers all the text. A paragraph that contains links stays text. */
+    private static boolean isLink(CharSequence text) {
+        if (text instanceof Spanned spanned && spanned.length() > 0) {
+            for (ClickableSpan span : spanned.getSpans(0, spanned.length(), ClickableSpan.class)) {
+                if (spanned.getSpanStart(span) == 0
+                        && spanned.getSpanEnd(span) == spanned.length()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String string(CharSequence value) {
+        return value == null ? null : value.toString();
+    }
+
+    private static String plain(CharSequence value) {
+        return value == null ? "" : value.toString();
+    }
+}

@@ -118,6 +118,23 @@ class GuestPackageTests(unittest.TestCase):
         self.assertEqual(self.attribute(listener, "permission"),
                          "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")
 
+    def test_accessibility_bridge_can_bind(self):
+        action = "android.accessibilityservice.AccessibilityService"
+        bridge, = [s for s in self.application.findall("service")
+                   if action in {a.get(NAME) for a in s.findall("intent-filter/action")}]
+        # Android skips a service that other apps could bind, and logs only a warning.
+        self.assertEqual(self.attribute(bridge, "permission"),
+                         "android.permission.BIND_ACCESSIBILITY_SERVICE")
+        meta, = bridge.findall("meta-data")
+        self.assertEqual(meta.get(NAME), "android.accessibilityservice")
+        config = ET.parse(GUEST / "res" / (self.attribute(meta, "resource")[1:] + ".xml")).getroot()
+        self.assertEqual(self.attribute(config, "accessibilityEventTypes"), "typeAllMask")
+        self.assertEqual(self.attribute(config, "canRetrieveWindowContent"), "true")
+        self.assertEqual(self.attribute(config, "isAccessibilityTool"), "true")
+        # Touch exploration would turn every click from the Mac into an exploring touch.
+        self.assertEqual(self.attribute(config, "accessibilityFlags"),
+                         "flagRetrieveInteractiveWindows")
+
 
 class AudioPolicyTests(unittest.TestCase):
     def test_no_stub_outputs(self):

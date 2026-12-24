@@ -1,0 +1,130 @@
+package org.local.emulatte.guest;
+
+import android.content.Context;
+import android.hardware.display.DisplayManager;
+import android.os.SystemClock;
+import android.system.ErrnoException;
+
+import org.json.JSONObject;
+
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Streams one display's accessibility tree. The connection thread reads and sends it. */
+final class A11yWatch {
+    /** How often an idle watch checks the connection, the lock state and the display. */
+    private static final long IDLE_MS = 1_000;
+
+    final int display;
+    final A11ySchedule schedule = new A11ySchedule(SystemClock.elapsedRealtime());
+
+    private final Context mContext;
+    private final A11yBridge mBridge;
+    private final OutputStream mOut;
+    private final A11yAnnouncements mAnnouncements = new A11yAnnouncements();
+    private String mSent;
+    private long mSeq;
+
+    private A11yWatch(Context context, A11yBridge bridge, int display, OutputStream out) {
+        mContext = context;
+        mBridge = bridge;
+        this.display = display;
+        mOut = out;
+    }
+
+    static void stream(Context context, Displays displays, JSONObject request,
+            FileInputStream in, OutputStream out) throws RequestException {
+        A11yBridge bridge = A11yBridge.require();
+        int display = displays.require(RequestHandler.requireInteger(request, "display"));
+        A11yWatch watch = new A11yWatch(context, bridge, display, out);
+        bridge.watches.add(watch);
+        try {
+            watch.run(in);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | ErrnoException ignored) {
+            // A closed socket can have a partial frame. Never append an error reply.
+        } finally {
+            bridge.watches.remove(watch);
+        }
+    }
+
+    private void run(FileInputStream in) throws IOException, ErrnoException, InterruptedException {
+        Wire.writeReply(mOut, A11yJson.event("ready"));
+        try {
+            boolean locked = false;
+            DisplayManager displays = mContext.getSystemService(DisplayManager.class);
+            while (isCurrent() && displays.getDisplay(display) != null) {
+                if (A11ySession.closed(in, 0)) {
+                    return;
+                }
+                if (!GuestApplication.sharingAllowed(mContext)) {
+                    if (!locked) {
+                        locked = true;
+                        forget();
+                        Wire.writeReply(mOut, A11yJson.event("locked"));
+                    }
+                    schedule.pause(IDLE_MS);
+                    continue;
+                }
+                if (locked) {
+                    locked = false;
+                    schedule.request(SystemClock.elapsedRealtime());
+                }
+                A11ySchedule.Work work = schedule.take(SystemClock.elapsedRealtime());
+                if (work == A11ySchedule.Work.NONE) {
+                    schedule.await(SystemClock.elapsedRealtime(), IDLE_MS);
+                    continue;
+                }
+                if (work == A11ySchedule.Work.REREAD) {
+                    mBridge.clearCache();
+                }
+                send(new A11yReader(mBridge).read(display));
+                schedule.finished(SystemClock.elapsedRealtime());
+            }
+        } catch (RuntimeException ignored) {
+            // Fail closed. An exception from Android can contain text from an app.
+        }
+        Wire.writeReply(mOut, A11yJson.event("disconnected"));
+    }
+
+    private boolean isCurrent() {
+        return A11yBridge.current() == mBridge;
+    }
+
+    private void forget() {
+        mSent = null;
+        mAnnouncements.reset();
+        mBridge.nodes.remove(display);
+    }
+
+    private void send(A11yTree.Snapshot snapshot) throws IOException {
+        String body = A11yJson.body(snapshot);
+        // Android may have locked, or the session may have ended, while this was being read.
+        if (!isCurrent() || !GuestApplication.sharingAllowed(mContext)) {
+            schedule.request(SystemClock.elapsedRealtime());
+            return;
+        }
+        Map<Integer, A11yNode> nodes = new HashMap<>();
+        List<A11yNode.Key> keys = new ArrayList<>();
+        for (A11yTree.Item item : snapshot.nodes()) {
+            nodes.put(item.id, item.node);
+            keys.add(item.node.key);
+        }
+        // The Mac can act on an element as soon as it reads the snapshot.
+        mBridge.nodes.put(display, nodes);
+        mBridge.ids.shown(display, keys);
+        if (!body.equals(mSent)) {
+            Wire.writeReply(mOut, A11yJson.snapshot(++mSeq, body));
+            mSent = body;
+        }
+        for (A11yAnnouncements.Announcement announcement : mAnnouncements.update(snapshot)) {
+            Wire.writeReply(mOut, A11yJson.announce(announcement));
+        }
+    }
+}

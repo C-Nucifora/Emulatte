@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests the parts of the guest service that need no Android classes: wire format, argument checks,
-# notification, follow and app management rules, folder limits and file export.
+# notification, follow and app management rules, folder limits, file export and the
+# accessibility tree.
 # Needs JDK 17 or newer on PATH.
 set -eu
 
@@ -18,6 +19,10 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/SharingState.java" \
     "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" "$source/ObbFiles.java" \
     "$source/TextInputTracker.java" "$source/TextInputRules.java" \
+    "$source/A11yActions.java" "$source/A11yAnnouncements.java" "$source/A11yIds.java" \
+    "$source/A11yJson.java" "$source/A11yNode.java" "$source/A11yOrder.java" \
+    "$source/A11yRole.java" "$source/A11ySchedule.java" "$source/A11yServiceList.java" \
+    "$source/A11yTree.java" "$tests/A11yTreeTest.java" "$tests/A11yStreamTest.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
     "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \
     "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java" \
@@ -34,3 +39,5 @@ java -cp "$work" org.local.emulatte.guest.HostStateRulesTest
 java -cp "$work" org.local.emulatte.guest.ManageRulesTest
 java -cp "$work" org.local.emulatte.guest.ObbFilesTest "$work"
 java -cp "$work" org.local.emulatte.guest.TextInputTest
+java -cp "$work" org.local.emulatte.guest.A11yTreeTest
+java -cp "$work" org.local.emulatte.guest.A11yStreamTest

@@ -111,6 +111,15 @@ final class RequestHandler {
                 TextInputSession.attach(request, in, out);
                 return true;
             }
+            case "a11y.session" -> {
+                A11ySession.open(mContext, in, out);
+                return true;
+            }
+            case "a11y.watch" -> {
+                A11yWatch.stream(mContext, mDisplays, request, in, out);
+                return true;
+            }
+            case "a11y.action" -> A11yActor.act(mContext, request);
             // Return as soon as Android accepts the request. The Mac observes VMM exit.
             case "shutdown" -> mPower.shutdown(false);
             default -> throw new RequestException("unknown operation");

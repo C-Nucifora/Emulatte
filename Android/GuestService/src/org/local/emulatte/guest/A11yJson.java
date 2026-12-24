@@ -1,0 +1,167 @@
+package org.local.emulatte.guest;
+
+import java.util.List;
+
+/**
+ * Encodes snapshots and announcements. Writes text itself because {@code org.json} is not on the
+ * host, where the tests run.
+ */
+final class A11yJson {
+    private final StringBuilder mOut = new StringBuilder();
+
+    private A11yJson() {}
+
+    /** The parts of a snapshot that say whether it differs from the one before. */
+    static String body(A11yTree.Snapshot snapshot) {
+        A11yJson json = new A11yJson();
+        json.ids("\"roots\":", snapshot.roots());
+        json.mOut.append(",\"focus\":").append(snapshot.focus())
+                .append(",\"truncated\":").append(snapshot.truncated()).append(",\"nodes\":[");
+        for (A11yTree.Item item : snapshot.nodes()) {
+            json.separate();
+            json.node(item);
+        }
+        return json.mOut.append(']').toString();
+    }
+
+    static String snapshot(long seq, String body) {
+        return "{\"v\":1,\"ok\":true,\"event\":\"snapshot\",\"seq\":" + seq + "," + body + "}";
+    }
+
+    static String announce(A11yAnnouncements.Announcement announcement) {
+        A11yJson json = new A11yJson();
+        json.mOut.append("{\"v\":1,\"ok\":true,\"event\":\"announce\"");
+        json.string("text", announcement.text());
+        json.string("priority", announcement.assertive() ? "high" : "low");
+        return json.mOut.append('}').toString();
+    }
+
+    static String event(String name) {
+        return "{\"v\":1,\"ok\":true,\"event\":\"" + name + "\"}";
+    }
+
+    private void node(A11yTree.Item item) {
+        A11yNode node = item.node;
+        mOut.append("{\"id\":").append(item.id);
+        string("role", item.role);
+        mOut.append(",\"bounds\":[").append(item.left).append(',').append(item.top).append(',')
+                .append(item.right).append(',').append(item.bottom).append(']');
+        ids(",\"children\":", item.children);
+        string("label", item.label);
+        string("value", item.value);
+        string("hint", item.hint);
+        string("state", item.state);
+        string("help", item.help);
+        if (!node.enabled) {
+            mOut.append(",\"enabled\":false");
+        }
+        flag("focused", node.focused);
+        flag("selected", node.selected);
+        flag("password", node.isSecret());
+        if (node.checkable) {
+            mOut.append(",\"checked\":").append(node.checked);
+        }
+        if (node.expanded != A11yNode.UNKNOWN) {
+            mOut.append(",\"expanded\":").append(node.expanded != 0);
+        }
+        if (node.range != null) {
+            range(node.range);
+        }
+        if (item.role.equals("list") || item.role.equals("grid") || item.role.equals("tabs")) {
+            count("rows", node.rows);
+            count("columns", node.columns);
+        }
+        if (node.item) {
+            count("row", node.row);
+            count("column", node.column);
+            count("rowSpan", node.rowSpan);
+            count("columnSpan", node.columnSpan);
+        }
+        if (item.selection != null) {
+            mOut.append(",\"selection\":[").append(item.selection[0]).append(',')
+                    .append(item.selection[1]).append(']');
+        }
+        if (node.live != 0) {
+            string("live", node.live == 2 ? "assertive" : "polite");
+        }
+        if (!item.actions.isEmpty() || !item.customActions.isEmpty()) {
+            actions(item);
+        }
+        mOut.append('}');
+    }
+
+    private void actions(A11yTree.Item item) {
+        mOut.append(",\"actions\":[");
+        for (String action : item.actions) {
+            separate();
+            quote(action);
+        }
+        for (A11yNode.CustomAction action : item.customActions) {
+            separate();
+            mOut.append("{\"id\":").append(action.id());
+            string("label", action.label());
+            mOut.append('}');
+        }
+        mOut.append(']');
+    }
+
+    private void range(A11yNode.Range range) {
+        // JSON has no infinity, which Android uses for a range with an open end.
+        if (Float.isFinite(range.min()) && Float.isFinite(range.max())
+                && Float.isFinite(range.current())) {
+            mOut.append(",\"range\":{\"min\":").append(range.min())
+                    .append(",\"max\":").append(range.max())
+                    .append(",\"current\":").append(range.current()).append('}');
+        }
+    }
+
+    private void ids(String name, List<A11yTree.Item> items) {
+        mOut.append(name).append('[');
+        for (A11yTree.Item item : items) {
+            separate();
+            mOut.append(item.id);
+        }
+        mOut.append(']');
+    }
+
+    private void flag(String name, boolean value) {
+        if (value) {
+            mOut.append(",\"").append(name).append("\":true");
+        }
+    }
+
+    /** Android uses -1 for a count or place it does not know. */
+    private void count(String name, int value) {
+        if (value >= 0) {
+            mOut.append(",\"").append(name).append("\":").append(value);
+        }
+    }
+
+    private void string(String name, String value) {
+        if (value != null) {
+            mOut.append(",\"").append(name).append("\":");
+            quote(value);
+        }
+    }
+
+    private void quote(String value) {
+        mOut.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '"' || c == '\\') {
+                mOut.append('\\').append(c);
+            } else if (c < 0x20) {
+                mOut.append(String.format("\\u%04x", (int) c));
+            } else {
+                mOut.append(c);
+            }
+        }
+        mOut.append('"');
+    }
+
+    private void separate() {
+        if (mOut.charAt(mOut.length() - 1) != '[') {
+            mOut.append(',');
+        }
+    }
+}

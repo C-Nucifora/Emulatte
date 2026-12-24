@@ -1,0 +1,119 @@
+package org.local.emulatte.guest;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/** One window or view as Android reported it, before pruning. Has no Android types. */
+final class A11yNode {
+    /** The {@code view} part of a window's key. No view has this ID. */
+    static final long WINDOW = Long.MIN_VALUE;
+
+    static final int UNKNOWN = -1;
+
+    /** Android's own identity for a view, or for a virtual view inside one. */
+    record Key(int window, long view) {}
+
+    record Range(float min, float max, float current) {}
+
+    record CustomAction(int id, String label) {}
+
+    final Key key;
+    /** Whatever the reader needs to act on this node later. Never inspected or sent. */
+    final Object handle;
+    final List<A11yNode> children = new ArrayList<>();
+
+    String className = "";
+    /** Chromium's role name on WebView nodes, for example {@code rootWebArea}. */
+    String webRole = "";
+    String roleDescription = "";
+
+    String text;
+    String description;
+    /** A window title or a pane title. */
+    String title;
+    String hint;
+    String state;
+    String tooltip;
+
+    boolean visible = true;
+    boolean enabled = true;
+    boolean focusable;
+    boolean focused;
+    boolean selected;
+    boolean editable;
+    boolean multiLine;
+    boolean password;
+    boolean showingHint;
+    boolean link;
+    boolean heading;
+    boolean scrollable;
+    boolean clickable;
+    boolean checkable;
+    /** 0, 1 or 2 for mixed. Means nothing unless {@link #checkable} is set. */
+    int checked;
+    /** 0, 1 or {@link #UNKNOWN}. */
+    int expanded = UNKNOWN;
+    /** 0 for none, 1 for polite, 2 for assertive. Same values as Android. */
+    int live;
+    int inputType;
+    int selectionStart = UNKNOWN;
+    int selectionEnd = UNKNOWN;
+    /** Null when there is no range or Android calls it indeterminate. */
+    Range range;
+
+    boolean collection;
+    int rows = UNKNOWN;
+    int columns = UNKNOWN;
+    boolean item;
+    int row = UNKNOWN;
+    int column = UNKNOWN;
+    int rowSpan = UNKNOWN;
+    int columnSpan = UNKNOWN;
+
+    int left;
+    int top;
+    int right;
+    int bottom;
+
+    /** Names from {@link A11yActions}, including the ones that are not sent. */
+    final Set<String> actions = new LinkedHashSet<>();
+    final List<CustomAction> customActions = new ArrayList<>();
+
+    /** This node comes directly before {@code before}, or directly after {@code after}. */
+    Key before;
+    Key after;
+
+    A11yNode(Key key, Object handle) {
+        this.key = key;
+        this.handle = handle;
+    }
+
+    boolean isWindow() {
+        return key.view() == WINDOW;
+    }
+
+    boolean hasBounds() {
+        return right > left && bottom > top;
+    }
+
+    /**
+     * An invisible node with real bounds is off screen, and so is everything in it. One with no
+     * area can be a container that does not clip, so its children still count.
+     */
+    boolean hidesChildren() {
+        return !visible && hasBounds();
+    }
+
+    /**
+     * Android clears its own password flag when an app reveals the password, so the input type
+     * counts too. The values are those of {@code android.text.InputType}.
+     */
+    boolean isSecret() {
+        return password || switch (inputType & 0xfff) {
+            case 0x81, 0x91, 0xe1, 0x12 -> true; // Text, visible, web and number passwords.
+            default -> false;
+        };
+    }
+}

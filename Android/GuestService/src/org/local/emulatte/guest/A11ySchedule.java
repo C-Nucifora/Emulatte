@@ -1,0 +1,83 @@
+package org.local.emulatte.guest;
+
+/**
+ * Decides when one watch reads the screen again. Times are in milliseconds from any steady clock.
+ * Has no Android types.
+ */
+final class A11ySchedule {
+    /** The least time from the end of one snapshot to the start of the next. */
+    static final long INTERVAL_MS = 100;
+    /**
+     * Android sends no event when an animation moves a view, so the bounds it cached can be wrong.
+     * Once events have stopped for this long, the watch reads everything again without the cache.
+     */
+    static final long SETTLE_MS = 500;
+
+    enum Work { NONE, READ, REREAD }
+
+    private static final long NEVER = Long.MAX_VALUE;
+
+    private long mDue;
+    private long mSettled = NEVER;
+    private long mEarliest;
+
+    A11ySchedule(long now) {
+        mDue = now;
+        mEarliest = now;
+    }
+
+    synchronized void changed(long now) {
+        long before = next();
+        mDue = Math.min(mDue, now);
+        mSettled = now + SETTLE_MS;
+        // Apps can send hundreds of events a second. Wake the watch only if it has to start sooner.
+        if (next() < before) {
+            notifyAll();
+        }
+    }
+
+    /** Asks for a snapshot without counting it as a change on the screen. */
+    synchronized void request(long now) {
+        mDue = Math.min(mDue, now);
+        notifyAll();
+    }
+
+    /** Returns the work to start now, if any. The caller reports back with {@link #finished}. */
+    synchronized Work take(long now) {
+        if (now < next()) {
+            return Work.NONE;
+        }
+        mDue = NEVER;
+        if (now >= mSettled) {
+            mSettled = NEVER;
+            return Work.REREAD;
+        }
+        return Work.READ;
+    }
+
+    synchronized void finished(long now) {
+        mEarliest = now + INTERVAL_MS;
+    }
+
+    /** Waits until there is work, something changes or the idle time is over. */
+    synchronized void await(long now, long idleMillis) throws InterruptedException {
+        long delay = Math.min(idleMillis, next() - now);
+        if (delay > 0) {
+            wait(delay);
+        }
+    }
+
+    /** Waits for a change or the idle time, whether or not there is work. */
+    synchronized void pause(long idleMillis) throws InterruptedException {
+        wait(idleMillis);
+    }
+
+    synchronized void wake() {
+        notifyAll();
+    }
+
+    /** When the next work is due. Never sooner than the interval allows. */
+    synchronized long next() {
+        return Math.max(mEarliest, Math.min(mDue, mSettled));
+    }
+}

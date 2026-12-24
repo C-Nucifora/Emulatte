@@ -1,0 +1,243 @@
+package org.local.emulatte.guest;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Turns what Android reported for one display into the tree the Mac gets. Prunes, applies the
+ * limits and hides passwords. Has no Android types.
+ */
+final class A11yTree {
+    static final int MAX_NODES = 1_500;
+    static final int MAX_DEPTH = 32;
+    static final int MAX_STRING_BYTES = 4 << 10;
+    /**
+     * All text in one snapshot. The Mac accepts frames up to 16 MiB. JSON can turn one byte into
+     * six, so without this 1,500 nodes with long text could exceed that.
+     */
+    static final int MAX_TEXT_BYTES = 1 << 20;
+
+    /** What one custom action costs besides its label. */
+    private static final int CUSTOM_ACTION_BYTES = 40;
+
+    /** One node as sent. */
+    static final class Item {
+        final int id;
+        final A11yNode node;
+        final List<Item> children = new ArrayList<>();
+        String role;
+        String label;
+        String value;
+        String hint;
+        String state;
+        String help;
+        int left;
+        int top;
+        int right;
+        int bottom;
+        /** Null unless this is a text field with a known selection. */
+        int[] selection;
+        List<String> actions;
+        List<A11yNode.CustomAction> customActions;
+
+        Item(int id, A11yNode node) {
+            this.id = id;
+            this.node = node;
+        }
+    }
+
+    /** {@code nodes} is in pre-order. {@code focus} is null if nothing here has input focus. */
+    record Snapshot(List<Item> roots, List<Item> nodes, Integer focus, boolean truncated) {}
+
+    private final A11yIds mIds;
+    private final List<Item> mItems = new ArrayList<>();
+    private int mTextBytes;
+    private boolean mTruncated;
+
+    private A11yTree(A11yIds ids, boolean truncated) {
+        mIds = ids;
+        mTruncated = truncated;
+    }
+
+    /** {@code cut} says that the reader already left something out. */
+    static Snapshot build(List<A11yNode> windows, A11yIds ids, boolean cut) {
+        A11yOrder.apply(windows);
+        A11yTree tree = new A11yTree(ids, cut);
+        List<Item> roots = new ArrayList<>();
+        for (A11yNode window : windows) {
+            tree.add(window, roots, 1);
+        }
+        return new Snapshot(roots, tree.mItems, focus(roots), tree.mTruncated);
+    }
+
+    private void add(A11yNode node, List<Item> siblings, int depth) {
+        if (node.hidesChildren()) {
+            return;
+        }
+        String role = A11yRole.of(node);
+        if (!node.visible || isWrapper(node, role)) {
+            for (A11yNode child : node.children) {
+                add(child, siblings, depth);
+            }
+            return;
+        }
+        if (mItems.size() == MAX_NODES || depth > MAX_DEPTH || mTextBytes >= MAX_TEXT_BYTES) {
+            mTruncated = true;
+            return;
+        }
+        Item item = new Item(mIds.of(node.key), node);
+        item.role = role;
+        mItems.add(item);
+        siblings.add(item);
+        describe(item);
+        // A password field must not show its text through a virtual child.
+        if (!node.isSecret()) {
+            for (A11yNode child : node.children) {
+                add(child, item.children, depth + 1);
+            }
+        }
+        if (role.equals("list") && !item.children.isEmpty()
+                && item.children.stream().allMatch(child -> child.role.equals("tab"))) {
+            item.role = "tabs";
+        }
+        if (!node.hasBounds()) {
+            enclose(item);
+        }
+    }
+
+    /** True for a layout that says nothing about itself. Its children move up to its parent. */
+    private static boolean isWrapper(A11yNode node, String role) {
+        boolean plain = switch (role) {
+            case "group", "unknown", "image", "text" -> true;
+            default -> false;
+        };
+        return plain && !node.focusable && !node.checkable && !node.item && node.range == null
+                && node.live == 0 && node.expanded == A11yNode.UNKNOWN
+                && node.customActions.isEmpty()
+                // Android offers this one on every view.
+                && node.actions.stream().allMatch(A11yActions.A11Y_FOCUS::equals)
+                && isBlank(node.text) && isBlank(node.description) && isBlank(node.title)
+                && isBlank(node.hint) && isBlank(node.state) && isBlank(node.tooltip);
+    }
+
+    private void describe(Item item) {
+        A11yNode node = item.node;
+        // Android puts the hint in the text of an empty field.
+        String raw = node.showingHint ? null : node.text;
+        String text = node.isSecret() && raw != null ? "\u2022".repeat(raw.length()) : raw;
+        text = text == null || text.isEmpty() ? null : cut(text);
+
+        item.label = other(node, node.description);
+        if (A11yRole.isText(item.role)) {
+            item.value = text;
+        } else if (item.label == null && !isBlank(text)) {
+            item.label = text;
+        }
+        if (item.label == null) {
+            item.label = other(node, node.title);
+        }
+        item.hint = other(node, isBlank(node.hint) && node.showingHint ? node.text : node.hint);
+        item.state = other(node, node.state);
+        item.help = other(node, node.tooltip);
+
+        item.left = node.left;
+        item.top = node.top;
+        item.right = node.right;
+        item.bottom = node.bottom;
+
+        if (A11yRole.isField(item.role) && node.selectionStart >= 0 && node.selectionEnd >= 0) {
+            // Stay inside the value sent, which can be shorter than the field's text.
+            int length = item.value == null ? 0 : item.value.length();
+            int start = Math.min(length, Math.min(node.selectionStart, node.selectionEnd));
+            int end = Math.min(length, Math.max(node.selectionStart, node.selectionEnd));
+            item.selection = new int[] {start, end};
+        }
+
+        item.actions = A11yActions.names(node, item.role);
+        item.customActions = new ArrayList<>();
+        for (A11yNode.CustomAction action : node.customActions) {
+            if (mTextBytes >= MAX_TEXT_BYTES) {
+                mTruncated = true;
+                break;
+            }
+            mTextBytes += CUSTOM_ACTION_BYTES;
+            item.customActions.add(new A11yNode.CustomAction(action.id(), cut(action.label())));
+        }
+    }
+
+    /** Any string besides the text. An app can copy a password into one of these. */
+    private String other(A11yNode node, String value) {
+        if (isBlank(value) || (node.isSecret() && !node.showingHint && value.equals(node.text))) {
+            return null;
+        }
+        return cut(value);
+    }
+
+    private String cut(String value) {
+        String kept = prefix(value);
+        mTruncated |= kept.length() < value.length();
+        mTextBytes += kept.getBytes(StandardCharsets.UTF_8).length;
+        return kept;
+    }
+
+    /** Shortens a string to the UTF-8 limit without splitting a character. */
+    static String prefix(String value) {
+        int bytes = 0;
+        int end = 0;
+        while (end < value.length()) {
+            int c = value.codePointAt(end);
+            bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+            if (bytes > MAX_STRING_BYTES) {
+                break;
+            }
+            end += Character.charCount(c);
+        }
+        return value.substring(0, end);
+    }
+
+    /** Some containers report no area. Use the area of what they contain. */
+    private static void enclose(Item item) {
+        boolean first = true;
+        for (Item child : item.children) {
+            if (child.right <= child.left || child.bottom <= child.top) {
+                continue;
+            }
+            item.left = first ? child.left : Math.min(item.left, child.left);
+            item.top = first ? child.top : Math.min(item.top, child.top);
+            item.right = first ? child.right : Math.max(item.right, child.right);
+            item.bottom = first ? child.bottom : Math.max(item.bottom, child.bottom);
+            first = false;
+        }
+    }
+
+    /**
+     * Each window remembers a focused view, so only the focused window counts. A WebView and the
+     * element inside it both report focus. The inner one comes later.
+     */
+    private static Integer focus(List<Item> roots) {
+        Integer focus = null;
+        for (Item root : roots) {
+            if (root.node.focused) {
+                for (Item child : root.children) {
+                    Integer found = innerFocus(child);
+                    focus = found != null ? found : focus;
+                }
+            }
+        }
+        return focus;
+    }
+
+    private static Integer innerFocus(Item item) {
+        Integer focus = item.node.focused ? item.id : null;
+        for (Item child : item.children) {
+            Integer found = innerFocus(child);
+            focus = found != null ? found : focus;
+        }
+        return focus;
+    }
+
+    static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+}

@@ -1,0 +1,141 @@
+package org.local.emulatte.guest;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.Intent;
+import android.os.SystemClock;
+import android.view.Display;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
+
+/**
+ * Android's side of the VoiceOver bridge. {@link A11ySession} turns it on for the life of one
+ * connection. Events only say that something changed. Their content is never read or logged.
+ */
+public final class A11yBridge extends AccessibilityService {
+    /** Events that say nothing about the content or place of a view. */
+    private static final int IGNORED_EVENTS = AccessibilityEvent.TYPE_VIEW_HOVER_ENTER
+            | AccessibilityEvent.TYPE_VIEW_HOVER_EXIT
+            | AccessibilityEvent.TYPE_TOUCH_EXPLORATION_GESTURE_START
+            | AccessibilityEvent.TYPE_TOUCH_EXPLORATION_GESTURE_END
+            | AccessibilityEvent.TYPE_GESTURE_DETECTION_START
+            | AccessibilityEvent.TYPE_GESTURE_DETECTION_END
+            | AccessibilityEvent.TYPE_TOUCH_INTERACTION_START
+            | AccessibilityEvent.TYPE_TOUCH_INTERACTION_END
+            | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED;
+
+    private static final Object LOCK = new Object();
+    /** The connected service, or null. Guarded by {@link #LOCK}. */
+    private static A11yBridge sBridge;
+
+    final A11yIds ids = new A11yIds();
+    final Set<A11yWatch> watches = new CopyOnWriteArraySet<>();
+    /** By display, the nodes of the last snapshot sent, by ID. */
+    final Map<Integer, Map<Integer, A11yNode>> nodes = new ConcurrentHashMap<>();
+
+    /** Returns null if there is no session, even if Android has yet to disconnect the service. */
+    static A11yBridge current() {
+        synchronized (LOCK) {
+            return A11ySession.isOpen() ? sBridge : null;
+        }
+    }
+
+    static A11yBridge require() throws RequestException {
+        A11yBridge bridge = current();
+        if (bridge == null) {
+            throw new RequestException("Android's accessibility bridge is off.", "disabled");
+        }
+        return bridge;
+    }
+
+    /** Waits until the service is connected, or gone. Returns false if the time runs out. */
+    static boolean await(boolean connected, long timeoutMillis) throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
+        synchronized (LOCK) {
+            while ((sBridge != null) != connected) {
+                long left = deadline - SystemClock.elapsedRealtime();
+                if (left <= 0) {
+                    return false;
+                }
+                LOCK.wait(left);
+            }
+            return true;
+        }
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        // Someone can turn the service on in Android's settings, and Android can connect it after a
+        // session has given up. It must not stay on without a session.
+        if (!A11ySession.isOpen()) {
+            disableSelf();
+            return;
+        }
+        synchronized (LOCK) {
+            sBridge = this;
+            LOCK.notifyAll();
+        }
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        disconnect();
+        return false;
+    }
+
+    @Override
+    public void onDestroy() {
+        disconnect();
+        super.onDestroy();
+    }
+
+    private void disconnect() {
+        synchronized (LOCK) {
+            if (sBridge == this) {
+                sBridge = null;
+                LOCK.notifyAll();
+            }
+        }
+        nodes.clear();
+        for (A11yWatch watch : watches) {
+            watch.schedule.wake();
+        }
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if ((event.getEventType() & IGNORED_EVENTS) != 0) {
+            return;
+        }
+        int display = event.getDisplayId();
+        long now = SystemClock.elapsedRealtime();
+        for (A11yWatch watch : watches) {
+            if (display == watch.display || display == Display.INVALID_DISPLAY) {
+                watch.schedule.changed(now);
+            }
+        }
+    }
+
+    @Override
+    public void onInterrupt() {}
+
+    /** Returns the node behind an ID the Mac has seen on this display. Null for a window. */
+    AccessibilityNodeInfo find(long display, long id) throws RequestException {
+        A11yNode node = null;
+        if (display == (int) display && id == (int) id) {
+            node = nodes.getOrDefault((int) display, Map.of()).get((int) id);
+        }
+        if (node == null) {
+            throw stale();
+        }
+        return (AccessibilityNodeInfo) node.handle;
+    }
+
+    static RequestException stale() {
+        return new RequestException("Android no longer shows that element.", "stale");
+    }
+}

@@ -1,0 +1,55 @@
+package org.local.emulatte.guest;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/** The protocol's action names and how sliders use them. Has no Android types. */
+final class A11yActions {
+    static final String A11Y_FOCUS = "a11yFocus";
+    static final String INCREMENT = "increment";
+    static final String DECREMENT = "decrement";
+    static final String SCROLL_FORWARD = "scrollForward";
+    static final String SCROLL_BACKWARD = "scrollBackward";
+    /** Internal. The Mac sees increment and decrement instead. */
+    static final String SET_PROGRESS = "setProgress";
+
+    private A11yActions() {}
+
+    /** The names to send, in a fixed order for equal input. */
+    static List<String> names(A11yNode node, String role) {
+        Set<String> found = node.actions;
+        List<String> names = new ArrayList<>();
+        boolean slider = role.equals("slider");
+        for (String name : found) {
+            switch (name) {
+                case SET_PROGRESS -> { }
+                case SCROLL_FORWARD -> names.add(slider ? INCREMENT : name);
+                case SCROLL_BACKWARD -> names.add(slider ? DECREMENT : name);
+                default -> names.add(name);
+            }
+        }
+        // Compose sliders offer setProgress alone. Views also offer the scroll pair, and leave out
+        // the direction that has reached its end.
+        if (slider && node.range != null && found.contains(SET_PROGRESS)
+                && !found.contains(SCROLL_FORWARD) && !found.contains(SCROLL_BACKWARD)) {
+            names.add(INCREMENT);
+            names.add(DECREMENT);
+        }
+        return names;
+    }
+
+    /** One twentieth of the range, which is the step Android's own SeekBar takes. */
+    static float step(float min, float max, float current, boolean whole, boolean up) {
+        float step = (max - min) / 20;
+        if (whole) {
+            step = Math.max(1, Math.round(step));
+        }
+        return Math.min(max, Math.max(min, current + (up ? step : -step)));
+    }
+
+    /** Android's standard actions have IDs below 0x02000000. All others are custom. */
+    static boolean isCustom(int id, CharSequence label) {
+        return (id >>> 24) > 1 && label != null && !label.toString().isBlank();
+    }
+}

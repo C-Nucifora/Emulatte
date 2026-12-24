@@ -2,13 +2,13 @@
 
 `EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
 
-It lists and launches apps, reports displays and icons, installs and uninstalls apps, reports an app's details, force-stops apps, opens their pages and some general pages in Android's settings, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock, matches some Android settings to the Mac, switches its location setting and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
+It lists and launches apps, reports displays and icons, installs and uninstalls apps, reports an app's details, force-stops apps, opens their pages and some general pages in Android's settings, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, passes Android's accessibility tree to VoiceOver, sets Android's clock, matches some Android settings to the Mac, switches its location setting and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
 
 ## Status
 
-The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes, `clock.set`, the display changes, `uninstall`, the `app.` operations, `settings.open` and `location.set` came later. They have been compiled on x86-64 Linux only and have not run on an Android device.
+The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes, `clock.set`, the display changes, `uninstall`, the `app.` operations, `settings.open` and `location.set` came later. They have been compiled on x86-64 Linux only and have not run on an Android device. The same is true of the accessibility operations.
 
-The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)`, `ActivityManager.forceStopPackage()`, `LocationManager.setLocationEnabledForUser()` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
+The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)`, `AccessibilityNodeInfo.getSourceNodeId()`, `ActivityManager.forceStopPackage()`, `LocationManager.setLocationEnabledForUser()` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
 
 The service policy compiled on x86-64 Linux with Android 17's `checkpolicy` and `secilc`. `checkseapp` accepted the app-to-domain mapping. This standalone check used [platform policy](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/), [AOSP SELinux tools](https://android.googlesource.com/platform/external/selinux/+/f43d51bda8d1d2e81b20af3d7cf0feb768d57d9f/), the player rules and `cp4a` release flags. The full device policy, permission grants, JNI loading and end-to-end behaviour still need a product build.
 
@@ -47,6 +47,7 @@ File export and folder access use Android's file picker.
 | `ExportPickerActivity` | not exported | Temporary, translucent activity that runs one export's file picker and holds its read grant. |
 | `UninstallPromptActivity` | not exported | Temporary, translucent activity that holds one uninstall confirmation, so closing the connection can remove it. |
 | `MacFolderProvider` | exported, requires `MANAGE_DOCUMENTS`, grants URI permissions | Shows the shared Mac folder through the Storage Access Framework. |
+| `A11yBridge` | not exported, requires `BIND_ACCESSIBILITY_SERVICE` | Accessibility service. Off except while `a11y.session` is open. |
 | `PublicNotifications` | not exported, requires `BIND_NOTIFICATION_LISTENER_SERVICE` | Notification listener, bound by Android after the user grants access. |
 | `TextInputService` | not exported, requires `BIND_INPUT_METHOD` | Emulatte Keyboard, the input method. It shows no keyboard and types what the Mac sends. Needs no permission of its own. |
 
@@ -56,7 +57,7 @@ File export and folder access use Android's file picker.
 | `FORCE_STOP_PACKAGES` | Force-stop an app for `app.stop`, with no prompt. Listed in the privapp allowlist. |
 | `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
-| `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager, and switch Android's location setting for `location.set`. The permission covers every secure setting, and the service uses it only for these two. Listed in the privapp allowlist. |
+| `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager, switch Android's location setting for `location.set`, and switch the service's own accessibility service on and off. The permission covers every secure setting. The service uses it only for these three, and the last changes only the two settings named under [Accessibility](#accessibility). Listed in the privapp allowlist. |
 | `MODIFY_DAY_NIGHT_MODE` | Set light or dark for `host.state`. Listed in the privapp allowlist. |
 | `CHANGE_CONFIGURATION` | Set system languages and font scale for `host.state`. Listed in the privapp allowlist. |
 | `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
@@ -72,7 +73,7 @@ File export and folder access use Android's file picker.
 - If the vsock listener fails, the service tries to open it again after 5 seconds.
 - It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
 - The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
-- A process restart drops open connections, including the folder share, display, clipboard and notification watches, and pickers. On startup the service abandons leftover install sessions.
+- A process restart drops open connections, including the folder share, display, clipboard and notification watches, accessibility streams, and pickers. On startup the service abandons leftover install sessions and turns off an accessibility service that the last run left on.
 
 ## Networking
 
@@ -105,8 +106,8 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
+| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.session`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
+| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
 The guest checks `ITrustManager.isDeviceLocked()` and `IWindowManager.isKeyguardLocked()` directly. The public wrappers report an unlocked device on some Binder failures. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
 
@@ -156,6 +157,9 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.watch` | none | event stream |
 | `folder.attach` | `root` | reverse RPC stream |
 | `text.attach` | `port` | event stream, with operations from the Mac |
+| `a11y.session` | none | event stream |
+| `a11y.watch` | `display` | event stream |
+| `a11y.action` | `display`, `node`, `action`, with `text` for `setText` and `selection` for `setSelection` | none |
 | `clock.set` | `millis`, optional `timezone` | none |
 | `host.state` | optional `appearance`, `languages`, `hour24`, `fontScale`, `resume` | `following` |
 | `location.set` | `enabled` | none |
@@ -590,6 +594,119 @@ None of this has run on Android. Use a development build, a Mac layout other tha
 12. **Recovery.** Run `adb shell am force-stop org.local.emulatte.guest`. Typing continues as raw keys and returns to the input method once the service is back. Pause and resume the VM and type again.
 13. **Policy.** `adb logcat | grep 'avc: denied'` shows nothing for `player_guest_app` during these checks.
 
+### Accessibility
+
+These three operations let the Mac present Android's accessibility tree to VoiceOver and Switch Control. The names, roles and codes below are the contract with the Mac app.
+
+While any accessibility service is on, every app builds accessibility trees, and some banking and game apps refuse to run. So the service is on only while the Mac holds `a11y.session` open. The Mac opens it when VoiceOver or Switch Control starts and closes it when they stop.
+
+**`a11y.session`** adds `A11yBridge` to `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, sets `ACCESSIBILITY_ENABLED` to 1 if it was 0, waits for Android to connect the service and sends `ready`. When the connection closes, it takes its own entry out again. It sets `ACCESSIBILITY_ENABLED` back to 0 only if it had been 0 and no other service is listed. Other entries stay as they are. If someone turns the service off in Android's settings, the stream sends `disconnected` and ends. If someone turns it on there without a session, it turns itself off.
+
+A second session gets `code` `busy`. One that arrives while the last is closing waits for it. If Android does not connect the service within 10 seconds, the reply has `code` `unavailable`.
+
+**`a11y.watch`** streams one display, by the `id` from `displays`. Without a session it fails with `code` `disabled`.
+
+| `event` | Other fields |
+| --- | --- |
+| `ready` | none |
+| `snapshot` | `seq`, `roots`, `focus`, `truncated`, `nodes` |
+| `announce` | `text`, and `priority` of `low` or `high` |
+| `locked` | none. No content follows until Android unlocks. The next event is then a snapshot. |
+| `disconnected` | none. The watch is over. |
+
+A snapshot is the whole tree of the display, in pre-order. `roots` has the window nodes, front to back. `focus` is the innermost view with input focus in the focused window, or null. The guest sends one on connection and after a change, and skips it if nothing the Mac would see is different.
+
+Only `id`, `role`, `bounds` and `children` are always there. Flags are left out when false, except `enabled`, which is left out when true.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Integer from 1. One Android view keeps its number for the whole session, on every watch. Numbers are not reused. |
+| `role` | `window`, `group`, `button`, `checkbox`, `switch`, `radio`, `text`, `heading`, `textField`, `textArea`, `image`, `link`, `slider`, `progress`, `popup`, `tab`, `tabs`, `list`, `grid`, `cell`, `scroll`, `dialog`, `menu`, `menuItem`, `toolbar`, `web` or `unknown` |
+| `bounds` | `[left, top, right, bottom]` in the display's current orientation. `width` and `height` in `displays` do not rotate. |
+| `children` | IDs in traversal order |
+| `label` | The content description, else the text of anything but a text role, else the window or pane title |
+| `value` | The text of a `text`, `heading`, `textField` or `textArea` |
+| `hint`, `state`, `help` | Hint, state description and tooltip |
+| `enabled`, `focused`, `selected`, `password`, `expanded` | Booleans. `expanded` is absent if the node does not expand. |
+| `checked` | 0, 1 or 2 for mixed. Absent if not checkable. |
+| `range` | `min`, `max` and `current`. Absent if Android reports an open or indeterminate range. |
+| `rows`, `columns` | On lists, grids and tab bars, if known |
+| `row`, `column`, `rowSpan`, `columnSpan` | On items, if known |
+| `selection` | `[start, end]` in UTF-16 units, on text fields. Sorted, and never past the end of `value`. |
+| `live` | `polite` or `assertive` |
+| `actions` | Names for `a11y.action`, and custom actions as `{id, label}` |
+
+The guest drops invisible views. It folds away layouts with no text, description, action, focus or other meaning, and moves their children up. The role tables follow Chromium's [Android mapping](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/services/accessibility/android/accessibility_node_info_data_wrapper.cc) for ChromeOS. Compose reports switches and tabs only through a localised description, so the guest recognises those two in English and otherwise falls back to `checkbox` or the node's other properties.
+
+An announcement comes from comparing snapshots. The guest sends one when the text of a live region changes, or when a new region appears in a window that was already there. It does not pass on `View.announceForAccessibility()` calls. Those can come from anywhere, including a keyboard that speaks the keys of a password.
+
+**`a11y.action`** acts on a node from the last snapshot of a display. `action` is a name from `actions`, or `{"id": n}` for a custom one.
+
+| `code` | Meaning |
+| --- | --- |
+| `stale` | The last snapshot has no such node, or the view is gone. |
+| `refused` | Android returned false. A window has no actions, so it always gives this. |
+| `disabled` | No session is open. |
+| `locked` | Android is locked, or sharing is not allowed. |
+
+`increment` and `decrement` use the view's own step if it has one, or a twentieth of the range. `focus` succeeds if the view already has focus. `a11yFocus` scrolls the view into sight. Android's own [accessibility focus](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#15919) works only with touch exploration on. The service does not ask for that, because it would change what a click from the Mac does.
+
+#### Passwords and logs
+
+The guest sends one bullet for each UTF-16 unit of a password and never the text. It treats a field as a password if Android marks it as one, or if its input type is a password type. The second rule covers a revealed password, because [TextView](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/widget/TextView.java#14272) clears its own flag then. It also covers `textVisiblePassword`, which some apps use to turn off suggestions in ordinary fields. Those fields show bullets too.
+
+Children of a password field are not sent, and a description, hint, state or tooltip that repeats the password is dropped. The guest cannot recognise a password that an app shows in an ordinary label.
+
+The code logs no text, description or value from any app. It logs the class name of a failure in the settings code and nothing else.
+
+#### Limits
+
+| Limit | Value | Reason and effect |
+| --- | --- | --- |
+| Nodes in a snapshot | 1,500 | Keeps snapshots small. The rest are left out. |
+| Depth in a snapshot | 32 | Same. A window is depth 1. Folded layouts do not count. |
+| One string | 4 KiB of UTF-8 | Cut at a whole character. |
+| All text in a snapshot | 1 MiB of UTF-8 | Keeps the escaped frame under the Mac's 16 MiB. Later nodes are left out. Each custom action counts 40 bytes besides its label. |
+| Views read for a snapshot | 6,000 | Ends the reading of an app that never runs out of virtual views. |
+| Depth read | 100 | The later steps recurse to this depth. |
+| Snapshot interval | 100 ms | Counted from the end of one to the start of the next. |
+| Settling time | 500 ms | Android sends no event when an animation moves a view. Once events stop for this long, the guest reads the screen again without Android's cache. |
+| Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
+| Service connection | 10 seconds | Then `unavailable`. |
+| Service disconnection | 5 seconds | The longest wait before another session may start. |
+| Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. |
+
+`truncated` is true if any of the first six cut something. Do not write a cut `value` back with `setText`. That would lose the rest.
+
+#### Android 17 sources
+
+- [SettingsProvider.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java#1994) checks `WRITE_SECURE_SETTINGS` for a secure setting. The [platform manifest](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/AndroidManifest.xml#5988) gives that permission the `signature` and `privileged` levels, so it is in the allowlist.
+- [AccessibilitySecurityPolicy.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilitySecurityPolicy.java#638) skips a service that does not require `BIND_ACCESSIBILITY_SERVICE`.
+- [AccessibilityManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilityManagerService.java#4499) also writes `ACCESSIBILITY_ENABLED` itself after a service connects or goes away.
+- [AccessibilityUserState.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilityUserState.java#441) forgets that a service crashed once it is off, so a later session can connect it again.
+- [AccessibilityCache.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/accessibility/AccessibilityCache.java#212) drops cached nodes only on events that the service receives. That is why it asks for every event type.
+
+The SELinux policy needs no new rule. [service.te](https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r2/public/service.te#68) makes `accessibility_service` an `app_api_service`, which `player_guest_app` can already find. [app.te](https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r2/private/app.te#432) lets apps answer each other over Binder.
+
+#### Device checklist
+
+None of this has run on Android. A device run must confirm that:
+
+1. `a11y.session` sends `ready`, and both settings are back to their old values after it closes. Try it with no other service on, and with one on.
+2. Killing the service process during a session leaves the setting clean after the restart, and the next session connects.
+3. A second session gets `busy`, and closing and reopening at once gets `ready`.
+4. Turning the service on in Android's settings without a session does not last.
+5. Each Mac window gets the tree of its own display, with the right `bounds` after a rotation and a density change.
+6. IDs stay the same while a list scrolls, a dialog opens and closes, and the app goes to the back and returns.
+7. View, Compose and WebView screens have sensible roles, order and names. Tabs, switches and sliders in Compose need a close look.
+8. `focus` is right on a secondary display, including inside a WebView.
+9. A password shows as bullets while typing, with "show password" on, and in a WebView. Search the stream for the text.
+10. Locking during steady updates sends `locked` and then nothing until the unlock.
+11. Every action works on a real control, and `a11yFocus` scrolls an element into sight.
+12. Clicks and drags from the Mac behave the same with the session open and closed.
+13. An app with constant changes, such as a video player, stays responsive while a watch is open. Measure the time to read a large screen.
+14. `logcat` has no app text from the service, and no SELinux denial for `player_guest_app`.
+
 ### Clock
 
 `clock.set` sets Android's wall clock, and its time zone if the request has one.
@@ -699,7 +816,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. The OBB file tests cover names, replacement, free space, cleanup and removal on the host filesystem. They need no Android device or VM. Check the installer mount, ownership, game access, lock changes and image properties on a running guest.
+It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They also cover the roles, pruning, order, IDs, limits, passwords, timing and encoding of accessibility snapshots. The OBB file tests cover names, replacement, free space, cleanup and removal on the host filesystem. They need no Android device or VM. Check the installer mount, ownership, game access, lock changes and image properties on a running guest.
 
 ## Checking a running VM
 

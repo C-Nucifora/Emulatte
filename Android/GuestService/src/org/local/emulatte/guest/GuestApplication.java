@@ -16,6 +16,7 @@ public final class GuestApplication extends Application {
         if (!getSystemService(UserManager.class).isSystemUser()) {
             return;
         }
+        A11ySession.recover(this);
         new Thread(new VsockServer(new RequestHandler(this)), "vsock-listener").start();
         new Thread(new VirtualWifi(this), "virtual-wifi").start();
     }

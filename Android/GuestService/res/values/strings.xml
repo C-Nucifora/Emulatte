@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_bridge_description">Lets VoiceOver and Switch Control on your Mac read and control Android apps. Emulatte turns this on while one of them is running and off again afterwards.</string>
+</resources>
