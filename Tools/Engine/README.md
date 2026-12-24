@@ -12,7 +12,7 @@ Use Xcode Command Line Tools, Python 3.9 or later and a current stable Rust tool
 Tools/Engine/build-avo-vmm.sh
 ```
 
-The script downloads Avo at commit `8758854f168bcc1f13e9988e3177d2f03407994a`, checks the archive's SHA-256, and extracts `engine/hvf`, two Vulkan layer files, `frag_outputs.c` and `frag_outputs.h`, and the upstream licence and notice. It applies [avo-vmm-user.patch](avo-vmm-user.patch) and builds with `cargo --locked`. No Avo host app or `avo_kit` submodule is part of the build.
+The script downloads Avo at commit `8758854f168bcc1f13e9988e3177d2f03407994a`, checks the archive's SHA-256, and extracts `engine/hvf`, two Vulkan layer files, `frag_outputs.c` and `frag_outputs.h`, and the upstream licence and notice. It applies every patch in [patches](patches) and builds with `cargo --locked`. No Avo host app or `avo_kit` submodule is part of the build.
 
 [collect-avo-licenses.py](collect-avo-licenses.py) uses the selected Cargo dependency tree and the installed Rust toolchain to populate `build/Engine/licenses`. Review its `INDEX.txt` for the exact sources. The Rust report can include notices from files outside this architecture.
 
@@ -21,6 +21,18 @@ To use a saved copy of the Avo archive and a full Cargo cache, run
 ```sh
 CARGO_NET_OFFLINE=true Tools/Engine/build-avo-vmm.sh /path/to/avo.tar.gz
 ```
+
+### Build the developer engine
+
+Use the developer engine to bring up a `userdebug` image. It keeps the serial console and the debug ramdisk overrides that the normal engine removes.
+
+```sh
+Tools/Engine/build-avo-vmm.sh --dev
+```
+
+This applies the patches up to the first `harden` patch and writes `build/Engine/avo-vmm-dev` and `build/Engine/licenses-dev`. It leaves `avo-vmm` and `licenses` alone. Put `--dev` first when you combine it with an archive path or `--offline`.
+
+The app only accepts an engine file named `avo-vmm`. To choose the developer engine there, copy it into a folder of its own under that name. Don't use it with your own apps or data.
 
 ### Build without crates.io
 
@@ -45,6 +57,46 @@ Tools/Engine/build-avo-vmm.sh --offline /path/to/avo.tar.gz "$crates"
 - Cargo index entries for those five and for wasi, windows-link and windows-sys. macOS builds don't compile the last three.
 
 The script checks each archive's SHA-256 and applies [avo-vmm-offline.patch](avo-vmm-offline.patch). That patch points Cargo at the six local sources, removes their registry checksums and drops smoltcp's unused `defmt?/alloc` feature entry. The hashes pin what GitHub served. They don't show that the sources match the crates.io packages. Cargo prints lint warnings from `managed` in this mode.
+
+## Change the engine source
+
+The patches in [patches](patches) are the source of our changes. Edit them through a Git tree, not by hand.
+
+```sh
+Tools/Engine/engine-source.sh checkout /path/to/engine-tree
+cd /path/to/engine-tree/engine/hvf
+```
+
+`checkout` makes a throwaway repository outside this one. Its first commit is Avo at the pin, tagged `upstream`, and each patch is one commit after that. The tag `series` marks the last patch. Everyone who checks out the same patches gets the same commit hashes. Add a path to a saved Avo archive to skip the download.
+
+Edit the Rust and commit it. To change an existing patch, make a fixup commit and fold it in.
+
+```sh
+git commit -a --fixup <commit>
+git rebase --autosquash upstream
+```
+
+Run the tests with a short `TMPDIR`, because five of them open Unix sockets. To test the developer engine, first check out the last commit before the `harden` commits.
+
+```sh
+mkdir -p /tmp/avo
+AVO_VMM_MUTE=1 TMPDIR=/tmp/avo cargo test --locked
+```
+
+Then go back to the `engine` branch and write the patches from the project root.
+
+```sh
+Tools/Engine/engine-source.sh export /path/to/engine-tree
+```
+
+`export` replaces the files in `patches`. With no edits it writes the same bytes. Review the result with `git diff` and commit it here.
+
+- Keep one concern per commit. The first line becomes the file name.
+- Start the first line with `harden` if the developer engine must not have the change, and keep those commits last. `export` refuses any other order.
+- `export` also refuses uncommitted files, merge commits and a tree made from another Avo pin.
+- If someone else changed the patches after your checkout, `export` stops so it can't undo their work. Make a new tree and run `git -C old-tree diff series HEAD | git -C new-tree apply`, then commit there.
+
+When patch files conflict in a merge, take one side and redo the other change in a new tree. To move to a newer Avo commit, update the pin in [avo-source.sh](avo-source.sh) and check out a tree. If a patch no longer applies, `checkout` leaves the tree for you to resolve with `git am --continue`.
 
 ## Build the renderer
 
@@ -83,7 +135,7 @@ Build the app with `Tools/build-macos.sh`. Open **Android Runtime**, keep the co
 
 | App setting | Choose |
 | --- | --- |
-| Engine | `build/Engine/avo-vmm` |
+| Engine | `build/Engine/avo-vmm`, or a renamed copy of `avo-vmm-dev` |
 | GPU renderer | The `build/Renderer` folder, or nothing for software rendering |
 | Android images | Your own image folder |
 
@@ -105,13 +157,25 @@ Run [the image verifier](../../Android/Image/verify-images.md) before choosing t
 
 ## Changes to engine behaviour
 
-[avo-vmm-user.patch](avo-vmm-user.patch) makes these changes.
+Both engines have these changes.
 
 - When the parent process exits or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. The engine allows 30 seconds after parent exit or 10 seconds after `SIGTERM` and exits with status 1 if Android stays up. A normal Stop waits for the guest unless the user confirms a forced stop.
-- The boot configuration requests enforcing SELinux and turns the serial console off. The engine still reports an unlocked orange boot state.
-- The engine leaves `force_debuggable` and `adb_debug.prop` out of the ramdisk and rejects `--properties`. The image carries its own EGL and shader cache settings.
+- `--data-size-gib` creates a sparse data disk. The engine checks the writable disks as one set and rejects malformed sparse images.
+- A display change that arrives while the guest acknowledges an earlier one is signalled again.
 
-The shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
+The `harden` patches make these changes. The developer engine doesn't have them.
+
+| | `avo-vmm` | `avo-vmm-dev` |
+| --- | --- | --- |
+| SELinux in the boot configuration | Enforcing | Permissive |
+| Serial console | Off | On, through `console.sock` and `console.log` |
+| Shutdown after parent exit or `SIGTERM` | Guest service | Guest service and `su 0 reboot -p` on the console |
+| `--properties` | Rejected | Added to the ramdisk as `adb_debug.prop` with `force_debuggable` |
+| EGL and shader cache settings with a GPU renderer | From the image | Added to the ramdisk the same way |
+
+Both engines report an unlocked orange boot state and write the kernel log to `kernel.log`.
+
+The vsock shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
 
 ### Instance storage
 
@@ -143,11 +207,13 @@ These signatures are for local use. They are not a release or distribution clear
 
 ## Repeatability
 
-Two clean `--offline` engine builds produced byte-identical output, and so did two clean renderer builds. Each pair used the same toolchain. Other toolchains, other Macs and the default crates.io engine build were not compared. The scripts pin sources but not Rust, Xcode, CMake or Ninja.
+Two clean `--offline` engine builds produced byte-identical output. So did two clean crates.io engine builds and two clean renderer builds. Each pair used the same toolchain. An `--offline` engine differs from a crates.io engine. Other toolchains and other Macs were not compared. The scripts pin sources but not Rust, Xcode, CMake or Ninja.
 
 To keep local paths out of the binaries, the engine script remaps the Cargo home and temporary directory. It skips this if you set `RUSTC_WRAPPER`. The renderer script remaps its work directory for gfxstream only and sets no remap flags for the loader or MoltenVK.
 
 ## Test status
+
+The engine's own tests pass for both engines, with 196 passed and 2 ignored each. The ignored tests need the Mac's audio output and a Bluetooth controller. The developer engine has not booted Android yet.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Android userspace, SurfaceFlinger and games still need testing.
 

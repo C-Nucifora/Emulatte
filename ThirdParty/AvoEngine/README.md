@@ -23,13 +23,16 @@ engine.
 
 ## Local changes
 
-Emulatte's `Tools/Engine/avo-vmm-user.patch` requests shutdown through
-the guest service, sets SELinux to enforcing, disables the serial console
-and removes debug ramdisk overrides. It also creates sparse data disks and
-checks the writable disk set on restart. It preserves display changes that
-arrive while the guest acknowledges an earlier change. It changes `android.rs`,
-`cuttlefish.rs`, `main.rs`, `sparse.rs`, `virtio/gpu.rs` and `virtio/gpu/guest.rs` under
-`engine/hvf/vmm/src`.
+Emulatte applies the patches in `Tools/Engine/patches` in order. They request
+shutdown through the guest service, create sparse data disks, check the
+writable disk set on restart and reject malformed sparse images. They preserve
+display changes that arrive while the guest acknowledges an earlier change.
+The last patches, named `harden`, set SELinux to enforcing, disable the serial
+console and remove debug ramdisk overrides. `avo-vmm` has every patch.
+`avo-vmm-dev` leaves out the `harden` patches.
+
+The patches change `android.rs`, `cuttlefish.rs`, `main.rs`, `sparse.rs`,
+`virtio/gpu.rs` and `virtio/gpu/guest.rs` under `engine/hvf/vmm/src`.
 
 Only the `--offline` build applies `Tools/Engine/avo-vmm-offline.patch`.
 It points the workspace and lockfile at six pinned GitHub sources and removes
