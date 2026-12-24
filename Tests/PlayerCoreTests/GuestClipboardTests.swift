@@ -1,0 +1,170 @@
+#if os(macOS)
+  import Foundation
+  import Synchronization
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("Clipboard sync", .timeLimit(.minutes(1)))
+  struct GuestClipboardTests {
+    @Test func receivesNewClipsInOrderAndDoesNotSendThemBack() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.watch"])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"changed","seq":1,"text":"Café"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"changed","seq":2,"text":"Café"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"disconnected"}"#)
+          try guest.waitForClose()
+        },
+        test: { client in
+          let events = Mutex<[GuestClipboardEvent]>([])
+          let session = GuestClipboardSession(guest: client)
+          try await session.watch { event in events.withLock { $0.append(event) } }
+          let received = events.withLock { $0 }
+          #expect(received == [
+            .ready, .changed(seq: 1, text: "Café"), .changed(seq: 2, text: "Café"), .disconnected,
+          ])
+          var changes = GuestClipboardChanges()
+          for case .changed(let seq, _) in received {
+            let ownWrite = 25 + seq
+            changes.reset(to: ownWrite)
+            let echoed = changes.shouldRead(ownWrite, isKey: true)
+            #expect(!echoed)
+          }
+          // Copying the same string again is a new change.
+          let newCopy = changes.shouldRead(28, isKey: true)
+          let sameCount = changes.shouldRead(28, isKey: true)
+          #expect(newCopy)
+          #expect(!sameCount)
+        })
+    }
+
+    @Test func macWriteUsesSensitiveSetAndWaitsForANewAndroidClip() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.watch"])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          // Android skips the sensitive clipboard.set without consuming seq 1.
+          try guest.reply(#"{"v":1,"ok":true,"event":"changed","seq":1,"text":"Android"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"disconnected"}"#)
+        },
+        test: { client in
+          let session = GuestClipboardSession(guest: client)
+          let delivered = Mutex<[String]>([])
+          try await withGuest(
+            script: { guest in
+              try guest.expectRequest(["v": 1, "op": "clipboard.set", "text": "Mac"])
+              try guest.reply(#"{"v":1,"ok":true}"#)
+            },
+            test: { writer in
+              try await session.watch { event in
+                if case .ready = event {
+                  do { try await writer.setClipboardText("Mac") } catch { Issue.record(error) }
+                }
+                if case .changed(_, let text) = event { delivered.withLock { $0.append(text) } }
+              }
+            })
+          #expect(delivered.withLock { $0 } == ["Android"])
+        })
+    }
+
+    @Test func neverReplaysTextCopiedBeforeFocus() {
+      var changes = GuestClipboardChanges()
+      let samples = [(4, true), (5, true), (6, false), (7, true), (8, true)]
+      let forwarded = samples.compactMap { count, isKey in
+        changes.shouldRead(count, isKey: isKey) ? count : nil
+      }
+      #expect(forwarded == [5, 8])
+    }
+
+    @Test func filtersPrivateClipsFilesAndLargeUTF8() {
+      let text = "public.utf8-plain-text"
+      #expect(GuestClipboardChanges.allowsText(types: [text]))
+      #expect(!GuestClipboardChanges.allowsText(types: ["public.rtf"]))
+      for type in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
+        "public.file-url"]
+      {
+        #expect(!GuestClipboardChanges.allowsText(types: [text, type]))
+      }
+      let limit = String(repeating: "é", count: 1 << 19)
+      #expect(!GuestClipboardChanges.fits(""))
+      #expect(GuestClipboardChanges.fits(limit))
+      #expect(!GuestClipboardChanges.fits(limit + "!"))
+    }
+
+    @Test func encodedRequestLimitIncludesEscapes() async {
+      let client = GuestClient(runtime: URL(fileURLWithPath: "/nonexistent"))
+      let text = String(repeating: "\n", count: 1 << 19)
+      #expect(GuestClipboardChanges.fits(text))
+      await expectError(PlayerError("The request exceeds the guest's 1 MiB limit.")) {
+        try await client.setClipboardText(text)
+      }
+    }
+
+    @Test func rejectsSequenceGaps() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.watch"])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"changed","seq":2,"text":"gap"}"#)
+        },
+        test: { client in
+          await expectError(GuestError.invalidReply) {
+            try await GuestClipboardSession(guest: client).watch { event in
+              #expect(event == .ready)
+            }
+          }
+        })
+    }
+
+    @Test func busyIsTemporary() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.watch"])
+          try guest.reply(#"{"v":1,"ok":false,"code":"busy","error":"already watching"}"#)
+        },
+        test: { client in
+          let session = GuestClipboardSession(guest: client)
+          await expectError(SharingError.busy) { try await session.watch { _ in } }
+          #expect(await session.isSupported)
+        })
+    }
+
+    @Test func unknownOperationDisablesWatchUntilReconnect() async throws {
+      var saved: GuestClipboardSession?
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.watch"])
+          try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
+        },
+        test: { client in
+          let session = GuestClipboardSession(guest: client)
+          saved = session
+          try await session.watch { _ in Issue.record("Unexpected event") }
+          #expect(await session.isSupported == false)
+        })
+      try await saved?.watch { _ in Issue.record("Unexpected retry") }
+    }
+
+    @Test func cancellationReleasesTheOnlyWatch() async throws {
+      let (events, ready) = AsyncStream.makeStream(of: Void.self)
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.watch"])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.waitForClose()
+        },
+        test: { client in
+          let task = Task {
+            defer { ready.finish() }
+            try await GuestClipboardSession(guest: client).watch { _ in ready.yield() }
+          }
+          var iterator = events.makeAsyncIterator()
+          _ = await iterator.next()
+          task.cancel()
+          await expectError(CancellationError()) { try await task.value }
+        })
+    }
+  }
+#endif

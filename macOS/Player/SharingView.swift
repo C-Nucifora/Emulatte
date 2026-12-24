@@ -9,13 +9,7 @@ struct SharingView: View {
     Form {
       FileTransferSection(transfers: model.transfers, model: model, session: session)
       SharedFolderSection(folder: model.sharedFolder, session: session)
-      Section {
-        LabeledContent("Clipboard", value: "Manual")
-      } footer: {
-        Text(
-          "Click inside an Android window and use its Edit menu to copy text between clipboards. The player never watches your clipboard."
-        )
-      }
+      ClipboardSection(sync: session.clipboard, session: session)
       CameraSection(session: session, camera: session.camera)
       Section {
         Toggle(
@@ -88,5 +82,32 @@ struct SharingView: View {
     if session.settings.mode == .attach { return "Available with the local engine only." }
     if session.phase == .paused { return "Resume Android to receive notifications." }
     return notifications.status
+  }
+}
+
+private struct ClipboardSection: View {
+  @ObservedObject var sync: ClipboardSync
+  @ObservedObject var session: RuntimeManager
+
+  var body: some View {
+    Section {
+      Toggle("Sync plain text", isOn: Binding(get: { sync.enabled }, set: sync.setEnabled))
+        .toggleStyle(.switch)
+        .disabled(!sync.supported || (!session.ready && !sync.enabled))
+    } header: {
+      Text("Clipboard")
+    } footer: {
+      if !sync.supported {
+        Text("This Android image supports manual copying only.")
+      } else {
+        Text(
+          "While Android is unlocked, new Android text replaces your Mac clipboard. Mac text goes to Android only when an Emulatte window is active. Private clips stay on their device."
+        )
+        if session.settings.mode == .attach {
+          Text("Turn this on again each time you connect to a running engine.")
+        }
+      }
+      Text("To copy once, use the Edit menu in an Android window.")
+    }
   }
 }

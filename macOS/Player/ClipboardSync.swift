@@ -1,0 +1,170 @@
+import AppKit
+import PlayerCore
+
+@MainActor
+final class ClipboardSync: NSObject, ObservableObject {
+  private static let instancesKey = "clipboardSyncInstances"
+  // The guest checks for a closed watch once a second. Give it a chance
+  // to release the single slot before reconnecting after a pause or restart.
+  private static let retryInterval: Duration = .seconds(2)
+
+  @Published private(set) var enabled = false
+  @Published private(set) var supported = true
+  private var record: SessionRecord?
+  private var session: GuestClipboardSession?
+  private var instance: String?
+  private var paused = false
+  private var watching = false
+  private var watch: Task<Void, Never>?
+  private var send: Task<Void, Never>?
+  private var changes = GuestClipboardChanges()
+  private var isLauncher: ((NSRunningApplication) -> Bool)?
+
+  override init() {
+    super.init()
+    let center = DistributedNotificationCenter.default()
+    center.addObserver(
+      self, selector: #selector(answer(_:)), name: ClipboardSyncMonitor.query, object: nil)
+    center.addObserver(
+      self, selector: #selector(changed(_:)), name: ClipboardSyncMonitor.changed, object: nil)
+  }
+
+  func connect(
+    _ record: SessionRecord, instance: URL?,
+    isLauncher: @escaping (NSRunningApplication) -> Bool
+  ) {
+    disconnect()
+    self.record = record
+    self.isLauncher = isLauncher
+    session = GuestClipboardSession(guest: record.guest)
+    self.instance = instance.flatMap { UUID(uuidString: $0.lastPathComponent)?.uuidString }
+    enabled = self.instance.map { remembered.contains($0) } ?? false
+    start()
+  }
+
+  func disconnect() {
+    stop()
+    session = nil
+    record = nil
+    instance = nil
+    isLauncher = nil
+    enabled = false
+    supported = true
+    paused = false
+  }
+
+  private var remembered: Set<String> {
+    get { Set(UserDefaults.standard.stringArray(forKey: Self.instancesKey) ?? []) }
+    set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.instancesKey) }
+  }
+
+  func setEnabled(_ value: Bool) {
+    guard record != nil, supported, enabled != value else { return }
+    enabled = value
+    if let instance {
+      if value { remembered.insert(instance) } else { remembered.remove(instance) }
+    }
+    if value { start() } else { stop() }
+  }
+
+  func setPaused(_ value: Bool) {
+    guard paused != value else { return }
+    paused = value
+    if value { stop() } else { start() }
+  }
+
+  private func stop() {
+    watch?.cancel()
+    watch = nil
+    stopMonitoring()
+  }
+
+  private func start() {
+    guard enabled, !paused, supported, watch == nil, let session else { return }
+    watch = Task { [weak self] in
+      while !Task.isCancelled {
+        do {
+          try await session.watch { [weak self] event in await self?.receive(event) }
+        } catch {
+          // Retry a busy slot or a lost stream. Never log clipboard data.
+        }
+        let available = await session.isSupported
+        guard let self, !Task.isCancelled else { return }
+        stopMonitoring()
+        if !available {
+          supported = false
+          enabled = false
+          return
+        }
+        do { try await Task.sleep(for: Self.retryInterval) } catch { return }
+      }
+    }
+  }
+
+  private func receive(_ event: GuestClipboardEvent) {
+    guard !Task.isCancelled, let record else { return }
+    switch event {
+    case .ready:
+      changes.reset(to: NSPasteboard.general.changeCount)
+      watching = true
+      ClipboardSyncMonitor.shared.observe { [weak self] count in
+        self?.forward(count, from: getpid())
+      }
+      ClipboardSyncMonitor.announce(session: record.id, enabled: true)
+    case .changed(_, let text):
+      let board = NSPasteboard.general
+      board.prepareForNewContents(with: .currentHostOnly)
+      if board.setString(text, forType: .string) { changes.reset(to: board.changeCount) }
+    case .disconnected:
+      stopMonitoring()
+    }
+  }
+
+  private func stopMonitoring() {
+    send?.cancel()
+    send = nil
+    guard watching, let record else { return }
+    watching = false
+    ClipboardSyncMonitor.shared.observe(nil)
+    ClipboardSyncMonitor.announce(session: record.id, enabled: false)
+  }
+
+  @objc private func answer(_ note: Notification) {
+    guard watching, let record, note.object as? String == record.id.uuidString else { return }
+    ClipboardSyncMonitor.announce(session: record.id, enabled: true)
+  }
+
+  @objc private func changed(_ note: Notification) {
+    guard let record, note.object as? String == record.id.uuidString,
+      let pid = note.userInfo?["pid"] as? pid_t, pid != getpid(),
+      let count = note.userInfo?["count"] as? Int
+    else { return }
+    forward(count, from: pid)
+  }
+
+  private func isFrontmost(_ pid: pid_t) -> Bool {
+    if pid == getpid() { return NSApp.isActive && NSApp.keyWindow != nil }
+    guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid else {
+      return false
+    }
+    return isLauncher?(app) == true
+  }
+
+  private func forward(_ count: Int, from pid: pid_t) {
+    guard watching, let record, isFrontmost(pid) else { return }
+    let board = NSPasteboard.general
+    guard board.changeCount == count, changes.shouldRead(count, isKey: true),
+      let items = board.pasteboardItems, items.count == 1,
+      let item = items.first, GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue)),
+      let text = item.string(forType: .string), GuestClipboardChanges.fits(text),
+      board.changeCount == count, isFrontmost(pid)
+    else { return }
+    send?.cancel()
+    send = Task {
+      guard !Task.isCancelled, isFrontmost(pid), board.changeCount == count else { return }
+      // setClipboardText checks the encoded frame, including JSON escapes.
+      // Android marks the new clip sensitive, so the watch won't echo it.
+      try? await record.guest.setClipboardText(text)
+    }
+  }
+}

@@ -1,0 +1,78 @@
+import Foundation
+
+/// Both clipboard.watch and content.offer can be absent on older guests.
+enum SharingError: Error {
+  case unknownOperation
+  case busy
+}
+
+extension GuestClient {
+  func withSharingRequest<Request: Encodable & Sendable>(
+    _ request: Request, body: @Sendable (GuestSocket) async throws -> Void
+  ) async throws {
+    let socket = try GuestSocket()
+    try await withTaskCancellationHandler {
+      defer { socket.cancel() }
+      try await sharingIO {
+        let data = try JSONEncoder().encode(request)
+        guard data.count <= 1 << 20 else {
+          throw PlayerError("The request exceeds the guest's 1 MiB limit.")
+        }
+        try socket.connect(path: socketPath)
+        var size = UInt32(data.count).bigEndian
+        try socket.write(withUnsafeBytes(of: &size) { Data($0) })
+        try socket.write(data)
+      }
+      try await body(socket)
+    } onCancel: {
+      socket.cancel()
+    }
+  }
+}
+
+struct SharingReply: Decodable, Sendable {
+  let v: Int
+  let ok: Bool
+  let code: String?
+  let error: String?
+  let event: String?
+  let seq: Int?
+  let text: String?
+
+  static func read(_ socket: GuestSocket) async throws -> Self {
+    try await sharingIO {
+      let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
+      guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
+      let body = try socket.read(count)
+      guard !body.contains(0), String(validating: body, as: UTF8.self) != nil,
+        let reply = try? JSONDecoder().decode(Self.self, from: body), reply.v == 1
+      else { throw GuestError.invalidReply }
+      guard reply.ok else {
+        switch reply.code {
+        case "busy": throw SharingError.busy
+        case "locked": throw GuestError.locked
+        case "unsupported": throw GuestOfferError.unsupported
+        default:
+          if reply.error?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == "unknown operation"
+          {
+            throw SharingError.unknownOperation
+          }
+          throw GuestError.rejected(reply.error ?? "Android declined the request.")
+        }
+      }
+      return reply
+    }
+  }
+}
+
+private func sharingIO<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+  try Task.checkCancellation()
+  let result = await withCheckedContinuation { continuation in
+    DispatchQueue.global(qos: .userInitiated).async {
+      continuation.resume(returning: Result { try work() })
+    }
+  }
+  try Task.checkCancellation()
+  return try result.get()
+}

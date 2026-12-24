@@ -131,6 +131,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var identifier = UUID()
   private var latestRefresh = UUID()
   private var started = ContinuousClock.now
+  let clipboard = ClipboardSync()
   private var clockSession: GuestClockSession?
   private var clockSyncTask: Task<Void, Never>?
   private var clockRetryTask: Task<Void, Never>?
@@ -524,6 +525,11 @@ final class RuntimeManager: NSObject, ObservableObject {
         bootTime = started.duration(to: .now)
         phase = .running
         camera.setRunning(true)
+        clipboard.connect(session, instance: instance) { [weak self] app in
+          guard let self else { return false }
+          let pid = app.processIdentifier
+          return self.launcherSessions[pid] == session.id && self.launchers[pid] == app
+        }
         clockSession = GuestClockSession(guest: session.guest)
         needsClockSyncBeforeLaunch = false
         syncClock()
@@ -640,6 +646,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard phase != next else { return }
     phase = next
     camera.setRunning(!paused)
+    clipboard.setPaused(paused)
     if paused {
       cancelClockSync()
       hostState.pause()
@@ -664,6 +671,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     pauseTarget = !resuming
     if !resuming {
       camera.setRunning(false)
+      clipboard.setPaused(true)
       cancelClockSync()
       hostState.pause()
       turnOffMicrophoneForPause()
@@ -692,6 +700,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       }
     case .failure(let failure):
       pauseTarget = nil
+      clipboard.setPaused(phase == .paused)
       onPause?(phase == .paused)
       if phase != .paused {
         hostState.resume()
@@ -825,6 +834,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     camera.disconnect()
     connection?.cancel()
     cancelClockSync()
+    clipboard.disconnect()
     clockSession = nil
     hostState.disconnect()
     needsClockSyncBeforeLaunch = false

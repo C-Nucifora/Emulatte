@@ -14,6 +14,7 @@ extension DisplayMode {
 @MainActor
 final class DisplayWindow: NSObject, NSWindowDelegate {
   private let window: WindowHost
+  private let drops: DropView
   private let input: InputView
   private let frames: FrameDisplayView
   private let control: EngineControl
@@ -66,6 +67,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 800)
     let height = min(760, available.height * 0.8)
     let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
+    drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
     frames = FrameDisplayView(frame: box)
     window = WindowHost(
@@ -76,10 +78,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window.isReleasedWhenClosed = false
     window.collectionBehavior = [.managed, .fullScreenPrimary, .fullScreenAllowsTiling]
     window.backgroundColor = .black
-    let content = NSView(frame: box)
-    window.contentView = content
+    window.contentView = drops
     input.autoresizingMask = [.width, .height]
-    content.addSubview(input)
+    drops.addSubview(input)
     window.delegate = self
     window.tabbingMode = .disallowed
     window.center()
@@ -213,6 +214,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func open(_ app: GuestApp, guest: GuestClient) {
     guard lease != nil, !requestedDisplay else { return }
+    ClipboardSyncMonitor.shared.attachLauncher()
     window.prepare(for: app.id)
     show()
     window.resizeState.stopSettling()
@@ -277,6 +279,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             self?.waitingForUnlock = false
             self?.launched = true
             if display.supportsChanges { self?.watchDisplays(guest) }
+            self?.drops.attach(guest: guest, package: app.package, display: display.id) {
+              [weak self] in self?.canReopen == true
+            }
             self?.updateMessage()
             self?.resize()
             return
@@ -389,6 +394,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func setPaused(_ value: Bool) {
     paused = value
+    if value { drops.cancel() }
     updateMessage()
     if !value, currentDisplay != nil { resize() }
   }
@@ -428,6 +434,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
           [weak self] in
           self?.input.isFocusedForTyping == true && SessionRecord.current()?.id == record.id
         }
+        if case .mac = destination { ClipboardSyncMonitor.shared.skipCurrentChange() }
       } catch is CancellationError {
         return
       } catch {
@@ -604,6 +611,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     window.rememberFrame()
     closing = true
+    drops.cancel()
     stopMetrics()
     editor?.removeFromSuperview()
     editor = nil
