@@ -108,8 +108,13 @@ case "minimize", "restore":
     window, kAXMinimizedAttribute as CFString, NSNumber(value: args[1] == "minimize"))
   guard result == .success else { fail("Changing minimization failed with \(result.rawValue)") }
 case "state":
-  let titles = appWindows(pid_t(args[2])!).map(title)
-  print(String(decoding: try JSONEncoder().encode(titles), as: UTF8.self))
+  let pid = pid_t(args[2])!
+  let state: [String: Any] = [
+    "titles": appWindows(pid).map(title),
+    // A regular app has a Dock icon and a menu bar. An accessory has neither.
+    "regular": NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular,
+  ]
+  print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
 case "close":
   let window = appWindow(pid_t(args[2])!, title: args.count > 3 ? args[3] : nil)
   guard let button = attribute(window, kAXCloseButtonAttribute),

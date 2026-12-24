@@ -49,7 +49,8 @@ final class LibraryModel: ObservableObject {
   @Published var error: String?
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
-  private var systemDisplay: DisplayWindow?
+  var systemWindowChanged: (() -> Void)?
+  private var systemDisplay: DisplayWindow? { didSet { systemWindowChanged?() } }
   private var installTask: Task<Void, Never>?
   private var refreshTask: Task<Void, Never>?
   private var launchTasks: [String: Task<Void, Never>] = [:]

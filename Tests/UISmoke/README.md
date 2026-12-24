@@ -40,6 +40,8 @@ frame rings for the app displays. No VM boots.
 * With Keep Android ready on and the library open, Android stays awake for
   13 seconds after the last app closes. The grace period is ten seconds.
   Closing the library then pauses it.
+* The manager is a regular app with a Dock icon while Android System is open,
+  alone or after the library has closed. With both closed it is not.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 

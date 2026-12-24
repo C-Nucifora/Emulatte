@@ -41,10 +41,12 @@ enum Emulatte {
 final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
   let model = LibraryModel()
   private var library: NSWindow?
+  private var libraryIsOpen = false
   private var status: MenuBar?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     model.bringForward = { [weak self] in self?.showLibrary() }
+    model.systemWindowChanged = { [weak self] in self?.updateActivation() }
     model.session.hasLibraryWindow = { [weak self] in self?.library?.isVisible == true }
     installMenus(name: "Emulatte", library: self)
     status = MenuBar(library: self)
@@ -61,8 +63,17 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+  /// Only a regular app has a menu bar, a Dock icon and a place in Cmd-Tab.
+  /// The library and Android System both need them.
+  private func updateActivation() {
+    let isRegular = libraryIsOpen || model.session.hasSystemWindow?() == true
+    let policy = isRegular ? NSApplication.ActivationPolicy.regular : .accessory
+    if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+  }
+
   func windowWillClose(_ notification: Notification) {
-    NSApp.setActivationPolicy(.accessory)
+    libraryIsOpen = false
+    updateActivation()
     // The window still counts as visible until this returns.
     Task { model.session.pauseIfIdle() }
   }
@@ -82,7 +93,8 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   }
 
   @objc func showLibrary() {
-    NSApp.setActivationPolicy(.regular)
+    libraryIsOpen = true
+    updateActivation()
     if library == nil {
       let root = LibraryView(model: model, session: model.session)
       let window = NSWindow(contentViewController: NSHostingController(rootView: root))
