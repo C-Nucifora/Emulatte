@@ -35,19 +35,25 @@ final class TextTyping {
   var postKey: (KeyGate.Key) -> Void = { _ in }
   /// Tells the Mac's input method to drop the text it has open.
   var discardMarkedText: () -> Void = {}
-  /// An editor took input where there was none, or the last one lost it.
+  /// The text input system started or stopped typing here. See `usesTextSystem`.
   var editorPresenceChanged: () -> Void = {}
+  /// Any change of editor, including its loss.
+  var editorDidChange: () -> Void = {}
   /// The caret, or the document it belongs to, changed.
   var caretChanged: () -> Void = {}
 
   /// Text goes through the input method only while this holds. Otherwise every key is a key.
   var hasEditor: Bool { editor != nil && channel != nil }
+  /// macOS's text input system types here. It does not for a password: an input method,
+  /// dictation or the emoji picker would see or supply what is typed. See `LayoutKeys`.
+  var usesTextSystem: Bool { hasEditor && editor?.isPassword == false }
   var isComposing: Bool { composer.hasMarkedText }
 
   // MARK: - From the guest
 
   func editorChanged(_ new: TextInputEditor, restarted: Bool) {
     let had = hasEditor
+    let usedTextSystem = usesTextSystem
     dropMarkedText()
     if restarted, had {
       // The app changed its own text. It keeps what was being composed as ordinary text.
@@ -57,19 +63,22 @@ final class TextTyping {
       caret = nil
     }
     editor = new
-    if hasEditor != had { editorPresenceChanged() }
+    if usesTextSystem != usedTextSystem { editorPresenceChanged() }
     caretChanged()
+    editorDidChange()
   }
 
   func editorLost() {
     guard editor != nil else { return }
+    let usedTextSystem = usesTextSystem
     dropMarkedText()
     composer = TextComposer()
     editor = nil
     caret = nil
     releaseKeys()
     gate.forgetKeys()
-    editorPresenceChanged()
+    if usedTextSystem { editorPresenceChanged() }
+    editorDidChange()
   }
 
   func caretMoved(to caret: TextCaret?) {
@@ -100,7 +109,8 @@ final class TextTyping {
   // MARK: - From the text system
 
   func insert(_ text: String, replacing range: NSRange) {
-    guard let editor, channel != nil, !isDiscarding else { return }
+    // Only the keyboard types into a password field. See `type`.
+    guard let editor, channel != nil, !isDiscarding, !editor.isPassword else { return }
     if press != nil, !text.isEmpty,
       text.unicodeScalars.allSatisfy({ (0xF700...0xF8FF).contains($0.value) })
     {
@@ -122,7 +132,7 @@ final class TextTyping {
   }
 
   func mark(_ text: String, selection: NSRange, replacing range: NSRange) {
-    guard hasEditor, !isDiscarding else { return }
+    guard usesTextSystem, !isDiscarding else { return }
     let text = Self.pieces(of: text).first ?? ""
     send(composer.mark(text, selection: selection, replacing: range))
   }
@@ -138,6 +148,8 @@ final class TextTyping {
       press?.wantsKey = true
       return
     }
+    // A command without a key press comes from dictation, which has no place in a password.
+    if editor.isPassword, press == nil { return }
     switch TextKeyRouter.command(selector, modifiers: press?.modifiers, editor: editor) {
     case .key:
       press?.wantsKey = true
@@ -150,6 +162,13 @@ final class TextTyping {
     case .ignore:
       break
     }
+  }
+
+  /// Types text that came straight from the keyboard layout, for a password field. None of
+  /// it is kept here, so nothing can ask for it back.
+  func type(_ text: String) {
+    guard hasEditor, !text.isEmpty else { return }
+    emit(Self.pieces(of: text).map { .commit($0, replacing: 0) })
   }
 
   // MARK: - Keys and clicks

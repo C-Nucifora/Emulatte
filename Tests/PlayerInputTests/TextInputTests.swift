@@ -16,6 +16,10 @@
   private let notes = TextInputEditor(
     package: "com.example.notes", inputType: 0x20001, imeOptions: 0x4000_0000, customAction: nil,
     isPassword: false)
+  /// A password field whose Return key says Done.
+  private let bank = TextInputEditor(
+    package: "com.example.bank", inputType: 0x81, imeOptions: 6, customAction: nil,
+    isPassword: true)
   /// A single-line field whose Return key searches.
   private let search = TextInputEditor(
     package: "com.example.browser", inputType: 0x1, imeOptions: 0x3, customAction: nil,
@@ -953,16 +957,57 @@
             AndroidText.maxText..<AndroidText.maxText, 0))
     }
 
-    @Test func aPasswordFieldTypesTheSameWayAndReadsNothing() {
-      let password = TextInputEditor(
-        package: "com.example.bank", inputType: 0x81, imeOptions: 6, customAction: nil,
-        isPassword: true)
-      typing.editorChanged(password, restarted: false)
-      typing.mark("¨", selection: NSRange(location: 1, length: 0), replacing: noRange)
-      typing.insert("ü", replacing: noRange)
-      #expect(channel.calls == [.compose("¨", 1..<1, 0), .commit("ü", 0)])
-      // The document holds only what the Mac typed here.
-      #expect(typing.composer.substring(in: NSRange(location: 0, length: 99))?.text == "ü")
+    @Test func onlyTheKeyboardTypesIntoAPasswordField() {
+      typing.editorChanged(bank, restarted: false)
+      #expect(typing.hasEditor)
+      #expect(!typing.usesTextSystem)
+      // What the keyboard layout typed goes straight to Android.
+      typing.type("pä")
+      #expect(channel.calls == [.commit("pä", 0)])
+      // Nothing of it is kept, so nothing can ask for it back or replace it.
+      #expect(typing.composer.substring(in: NSRange(location: 0, length: 99))?.text == "")
+      #expect(typing.composer.selectedRange.location == 0)
+
+      // An input method, the emoji picker and dictation have no way in.
+      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.insert("你", replacing: noRange)
+      typing.insert("\n", replacing: noRange)
+      typing.command(#selector(NSResponder.deleteBackward(_:)))
+      #expect(channel.calls == [.commit("pä", 0)])
+      #expect(!typing.isComposing)
+
+      // Return pressed on the keyboard still does what the editor says.
+      typing.press = TextTyping.Press(modifiers: [])
+      typing.command(#selector(NSResponder.insertNewline(_:)))
+      #expect(channel.calls.last == .action(6))
+    }
+
+    @Test func theTextSystemComesAndGoesWithThePasswordField() {
+      let changes = Recorder<Bool>()
+      typing.editorPresenceChanged = { [typing] in changes.values.append(typing.usesTextSystem) }
+      typing.editorChanged(notes, restarted: false)
+      typing.editorChanged(search, restarted: false)
+      typing.editorChanged(bank, restarted: false)
+      typing.editorChanged(bank, restarted: true)
+      typing.editorLost()
+      typing.editorChanged(bank, restarted: false)
+      typing.editorChanged(notes, restarted: false)
+      typing.editorLost()
+      #expect(changes.values == [true, false, true, false])
+    }
+
+    @Test func aPasswordDropsTextThatAnInputMethodHadOpen() {
+      typing.editorChanged(notes, restarted: false)
+      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.editorChanged(bank, restarted: false)
+      #expect(discards.values.count == 1)
+      #expect(!typing.isComposing)
+    }
+
+    @Test func longPasswordTextStillFitsTheGuestsLimit() {
+      typing.editorChanged(bank, restarted: false)
+      typing.type(String(repeating: "x", count: AndroidText.maxText + 1))
+      #expect(channel.calls.count == 2)
     }
   }
 
@@ -1005,6 +1050,186 @@
       let corner = CGRect(x: 26, y: 36, width: 0, height: 18)
       #expect(TextCaret.fallback(in: video, near: nil) == corner)
       #expect(TextCaret.fallback(in: video, near: CGPoint(x: 500, y: 500)) == corner)
+    }
+  }
+
+  @Suite("Typing with the keyboard layout alone")
+  @MainActor
+  struct LayoutKeysTests {
+    /// Swift Testing cannot call a mutating method inside `#expect`.
+    private final class Typist {
+      private var keys = LayoutKeys()
+      let layout: LayoutKeys.Layout?
+
+      init(_ layout: LayoutKeys.Layout?) { self.layout = layout }
+
+      func type(_ key: Int, _ modifiers: NSEvent.ModifierFlags = []) -> LayoutKeys.Typed {
+        keys.type(keyCode: UInt16(key), modifiers: modifiers, layout: layout)
+      }
+      func reset() { keys.reset() }
+    }
+
+    /// A layout that macOS ships. It need not be switched on.
+    private func typist(_ name: String) throws -> Typist {
+      let layout: LayoutKeys.Layout = try #require(
+        LayoutKeys.Layout.named("com.apple.keylayout." + name))
+      return Typist(layout)
+    }
+
+    @Test func lettersDigitsAndShift() throws {
+      let us = try typist("US")
+      #expect(us.type(kVK_ANSI_A) == .text("a"))
+      #expect(us.type(kVK_ANSI_A, .shift) == .text("A"))
+      #expect(us.type(kVK_ANSI_A, .capsLock) == .text("A"))
+      #expect(us.type(kVK_ANSI_1, .shift) == .text("!"))
+      #expect(us.type(kVK_Space) == .text(" "))
+      #expect(us.type(kVK_ANSI_S, .option) == .text("ß"))
+    }
+
+    @Test func keysThatTypeNothing() throws {
+      let us = try typist("US")
+      for key in [
+        kVK_Return, kVK_ANSI_KeypadEnter, kVK_Tab, kVK_Escape, kVK_Delete, kVK_ForwardDelete,
+        kVK_LeftArrow, kVK_UpArrow, kVK_Home, kVK_PageDown, kVK_F5,
+      ] {
+        #expect(us.type(key) == .none, "key code \(key)")
+      }
+      // Without a layout nothing types, and the press stays a key.
+      #expect(Typist(nil).type(kVK_ANSI_A) == .none)
+    }
+
+    @Test func deadKeysTypeWithTheNextPress() throws {
+      let us = try typist("US")
+      #expect(us.type(kVK_ANSI_E, .option) == .pending)
+      #expect(us.type(kVK_ANSI_E) == .text("é"))
+      #expect(us.type(kVK_ANSI_E) == .text("e"))
+      // The accent alone, by pressing Space after it.
+      #expect(us.type(kVK_ANSI_N, .option) == .pending)
+      #expect(us.type(kVK_Space) == .text("˜"))
+      // Forgetting the dead key leaves the plain letter.
+      #expect(us.type(kVK_ANSI_U, .option) == .pending)
+      us.reset()
+      #expect(us.type(kVK_ANSI_U) == .text("u"))
+    }
+
+    /// A password with German, Cyrillic or Greek letters has to stay typeable.
+    @Test func otherLayoutsTypeTheirOwnLetters() throws {
+      let german = try typist("German")
+      #expect(german.type(kVK_ANSI_Y) == .text("z"))
+      #expect(german.type(kVK_ANSI_Semicolon) == .text("ö"))
+      #expect(german.type(kVK_ANSI_Semicolon, .shift) == .text("Ö"))
+      let russian = try typist("Russian")
+      #expect(russian.type(kVK_ANSI_F) == .text("а"))
+      #expect(russian.type(kVK_ANSI_F, .shift) == .text("А"))
+      let greek = try typist("Greek")
+      #expect(greek.type(kVK_ANSI_A) == .text("α"))
+    }
+  }
+
+  @Suite("Secure event input for passwords")
+  struct SecureInputTests {
+    /// Counts the system calls a `SecureInput` would make.
+    private final class System {
+      var enabled = 0
+      var disabled = 0
+      var refuses = false
+      /// How often macOS has it on for this process. It must end at 0.
+      var count: Int { enabled - disabled }
+
+      func make() -> SecureInput {
+        SecureInput(
+          enable: { [self] in
+            if refuses { return false }
+            enabled += 1
+            return true
+          }, disable: { [self] in disabled += 1 })
+      }
+    }
+
+    private let typingAPassword = SecureInput.Facts(
+      isPasswordEditor: true, isInputEnabled: true, isFirstResponder: true, isKeyWindow: true,
+      isAppActive: true)
+
+    @Test func everyFactIsNeeded() {
+      #expect(typingAPassword.wantsSecureInput)
+      #expect(!SecureInput.Facts().wantsSecureInput)
+      var facts = typingAPassword
+      facts.isPasswordEditor = false
+      #expect(!facts.wantsSecureInput)
+      facts = typingAPassword
+      facts.isInputEnabled = false
+      #expect(!facts.wantsSecureInput)
+      facts = typingAPassword
+      facts.isFirstResponder = false
+      #expect(!facts.wantsSecureInput)
+      facts = typingAPassword
+      facts.isKeyWindow = false
+      #expect(!facts.wantsSecureInput)
+      facts = typingAPassword
+      facts.isAppActive = false
+      #expect(!facts.wantsSecureInput)
+    }
+
+    @Test func itIsTakenOnceHoweverOftenItIsAskedFor() {
+      let system = System()
+      let secure = system.make()
+      for _ in 0..<5 { secure.update(typingAPassword) }
+      #expect(system.count == 1)
+      #expect(secure.isOn)
+      for _ in 0..<5 { secure.update(SecureInput.Facts()) }
+      #expect(system.count == 0)
+      #expect(system.disabled == 1)
+      #expect(!secure.isOn)
+    }
+
+    /// Whatever order the facts change in, macOS's count never passes 1 and ends at 0.
+    @Test func everySequenceOfChangesStaysBalanced() {
+      let system = System()
+      let secure = system.make()
+      var facts = SecureInput.Facts()
+      var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+      for _ in 0..<5_000 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        switch (state >> 33) % 5 {
+        case 0: facts.isPasswordEditor.toggle()
+        case 1: facts.isInputEnabled.toggle()
+        case 2: facts.isFirstResponder.toggle()
+        case 3: facts.isKeyWindow.toggle()
+        default: facts.isAppActive.toggle()
+        }
+        secure.update(facts)
+        #expect(system.count == (facts.wantsSecureInput ? 1 : 0))
+        #expect(secure.isOn == facts.wantsSecureInput)
+      }
+      secure.set(false)
+      #expect(system.count == 0)
+    }
+
+    @Test func aViewThatGoesAwayGivesItBack() {
+      let system = System()
+      var secure: SecureInput? = system.make()
+      secure?.update(typingAPassword)
+      #expect(system.count == 1)
+      secure = nil
+      #expect(system.count == 0)
+      // One that never had it gives nothing back.
+      secure = system.make()
+      secure = nil
+      #expect(system.disabled == 1)
+    }
+
+    @Test func aRefusalIsNotGivenBack() {
+      let system = System()
+      system.refuses = true
+      let secure = system.make()
+      secure.update(typingAPassword)
+      #expect(!secure.isOn)
+      secure.update(SecureInput.Facts())
+      #expect(system.disabled == 0)
+      // It is asked for again the next time it is wanted.
+      system.refuses = false
+      secure.update(typingAPassword)
+      #expect(system.count == 1)
     }
   }
 
@@ -1082,29 +1307,173 @@
       #expect(channel.calls.suffix(2) == [.compose("x", 1..<1, 0), .finish])
     }
 
-    @Test func aPasswordFieldKeepsInputMethodsAway() {
-      let password = TextInputEditor(
-        package: "com.example.bank", inputType: 0x81, imeOptions: 6, customAction: nil,
-        isPassword: true)
+    @Test func aPasswordFieldIsNoTextViewForMacOS() {
       let range = NSRange(location: 0, length: 99)
-      focusEditor(password)
-      #expect(
-        view.inputContext?.allowedInputSourceLocales == [NSAllRomanInputSourcesLocaleIdentifier])
-      // The Mac's layout still types, and nothing typed is handed back.
+      focusEditor(bank)
+      // No input method, no dictation and no emoji picker gets a client to work with.
+      #expect(view.inputContext == nil)
       view.insertText("ü", replacementRange: noRange)
-      #expect(channel.calls == [.commit("ü", 0)])
+      view.setMarkedText(
+        "ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
+      #expect(channel.calls.isEmpty)
       #expect(view.attributedSubstring(forProposedRange: range, actualRange: nil) == nil)
 
-      // The next field takes every input source again.
+      // The next field is a text view again.
       focusEditor()
-      #expect(view.inputContext?.allowedInputSourceLocales == nil)
+      #expect(view.inputContext != nil)
       view.insertText("a", replacementRange: noRange)
       #expect(view.attributedSubstring(forProposedRange: range, actualRange: nil)?.string == "a")
+    }
 
-      focusEditor(password)
-      view.textInputEditorLost()
+    @Test func aPasswordIsTypedByTheKeyboardLayoutAlone() throws {
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
+      focusEditor(bank)
+      // The key code decides, whatever characters the event claims.
+      #expect(view.typeText(with: try press(kVK_ANSI_H, "x")))
+      #expect(view.typeText(with: try press(kVK_ANSI_I, "x", .shift)))
+      #expect(view.typeText(with: try press(kVK_ANSI_2, "x")))
+      // Option-E is a dead key. It types with the press after it.
+      #expect(view.typeText(with: try press(kVK_ANSI_E, "x", .option)))
+      #expect(channel.calls == [.commit("h", 0), .commit("I", 0), .commit("2", 0)])
+      #expect(view.typeText(with: try press(kVK_ANSI_E, "x")))
+      #expect(channel.calls.last == .commit("é", 0))
+
+      // Keys that type nothing stay keys. Shortcuts never get here.
+      let navigation: NSEvent.ModifierFlags = [.function, .numericPad]
+      #expect(!view.typeText(with: try press(kVK_LeftArrow, "\u{F702}", navigation)))
+      #expect(!view.typeText(with: try press(kVK_Delete, "\u{7F}")))
+      #expect(!view.typeText(with: try press(kVK_Tab, "\t")))
+      #expect(!view.typeText(with: try press(kVK_ANSI_V, "\u{16}", .control)))
+      #expect(channel.calls.count == 4)
+      // Return does what the editor says, and with Shift it is the app's business.
+      #expect(view.typeText(with: try press(kVK_Return, "\r")))
+      #expect(channel.calls.last == .action(6))
+      #expect(!view.typeText(with: try press(kVK_Return, "\r", .shift)))
+    }
+
+    @Test func aDeadKeyDoesNotOutliveThePasswordField() throws {
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
+      focusEditor(bank)
+      #expect(view.typeText(with: try press(kVK_ANSI_E, "x", .option)))
+      focusEditor(bank)
+      #expect(view.typeText(with: try press(kVK_ANSI_E, "x")))
+      #expect(channel.calls == [.commit("e", 0)])
+      #expect(view.typeText(with: try press(kVK_ANSI_E, "x", .option)))
+      view.releaseInput()
+      #expect(view.typeText(with: try press(kVK_ANSI_A, "x")))
+      #expect(channel.calls.last == .commit("a", 0))
+    }
+
+    /// Puts the view where a password can be typed, with a stand-in for macOS's calls.
+    private func watchSecureInput() -> Recorder<Bool> {
+      let calls = Recorder<Bool>()
+      view.secureInput = SecureInput(
+        enable: {
+          calls.values.append(true)
+          return true
+        }, disable: { calls.values.append(false) })
+      view.hasKeyboardFocus = { (isKeyWindow: true, isAppActive: true) }
+      #expect(view.becomeFirstResponder())
+      return calls
+    }
+
+    /// How often macOS has secure event input on for the view.
+    private func held(_ calls: Recorder<Bool>) -> Int {
+      calls.values.reduce(0) { $0 + ($1 ? 1 : -1) }
+    }
+
+    @Test func secureInputIsOnOnlyWhileAPasswordFieldHasInput() {
+      let calls = watchSecureInput()
+      #expect(calls.values.isEmpty)
       focusEditor()
-      #expect(view.inputContext?.allowedInputSourceLocales == nil)
+      #expect(calls.values.isEmpty)
+      focusEditor(bank)
+      #expect(calls.values == [true])
+      // The same field starting over, and its caret moving, change nothing.
+      view.textInputEditorChanged(
+        package: bank.package, inputType: bank.inputType, imeOptions: bank.imeOptions,
+        action: nil, isPassword: true, restarted: true)
+      view.textInputCaretMoved(to: nil, displaySize: .zero)
+      #expect(calls.values == [true])
+      focusEditor()
+      #expect(calls.values == [true, false])
+      focusEditor(bank)
+      view.textInputEditorLost()
+      #expect(held(calls) == 0)
+      #expect(calls.values.count == 4)
+    }
+
+    @Test func everyWayOutOfAPasswordFieldGivesSecureInputBack() {
+      let calls = watchSecureInput()
+      let exits: [(String, @MainActor (InputView) -> Void)] = [
+        ("another editor", {
+          $0.textInputEditorChanged(
+            package: notes.package, inputType: notes.inputType, imeOptions: notes.imeOptions,
+            action: nil, isPassword: false, restarted: false)
+        }),
+        ("no editor", { $0.textInputEditorLost() }),
+        ("the session ends", { $0.textInput = nil }),
+        ("a pause", { $0.isInputEnabled = false }),
+        ("losing first responder", { _ = $0.resignFirstResponder() }),
+        ("released input", { $0.hasKeyboardFocus = { (false, true) }; $0.releaseInput() }),
+        ("leaving the window", { $0.viewWillMove(toWindow: nil) }),
+      ]
+      for (name, leave) in exits {
+        view.textInput = channel
+        view.isInputEnabled = true
+        view.hasKeyboardFocus = { (isKeyWindow: true, isAppActive: true) }
+        #expect(view.becomeFirstResponder())
+        focusEditor(bank)
+        #expect(held(calls) == 1, "before \(name)")
+        leave(view)
+        #expect(held(calls) == 0, "after \(name)")
+      }
+    }
+
+    @Test func secureInputFollowsTheWindowAndTheApp() {
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 100, height: 200), styleMask: [.borderless],
+        backing: .buffered, defer: true)
+      window.contentView?.addSubview(view)
+      let calls = watchSecureInput()
+      focusEditor(bank)
+      #expect(held(calls) == 1)
+
+      let center = NotificationCenter.default
+      view.hasKeyboardFocus = { (isKeyWindow: true, isAppActive: false) }
+      center.post(name: NSApplication.didResignActiveNotification, object: nil)
+      #expect(held(calls) == 0)
+      view.hasKeyboardFocus = { (isKeyWindow: true, isAppActive: true) }
+      center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+      #expect(held(calls) == 1)
+
+      view.hasKeyboardFocus = { (isKeyWindow: false, isAppActive: true) }
+      center.post(name: NSWindow.didResignKeyNotification, object: window)
+      #expect(held(calls) == 0)
+      // The field still has input, so a window that is key again turns it back on.
+      view.hasKeyboardFocus = { (isKeyWindow: true, isAppActive: true) }
+      center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+      #expect(held(calls) == 1)
+
+      view.removeFromSuperview()
+      #expect(held(calls) == 0)
+      center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+      #expect(held(calls) == 0)
+    }
+
+    @Test func aWindowThatIsNotKeyNeverTurnsSecureInputOn() {
+      // Nothing stands in for the window here. The view has none.
+      let calls = Recorder<Bool>()
+      view.secureInput = SecureInput(
+        enable: {
+          calls.values.append(true)
+          return true
+        }, disable: { calls.values.append(false) })
+      #expect(view.becomeFirstResponder())
+      focusEditor(bank)
+      #expect(calls.values.isEmpty)
     }
 
     @Test func commandsWithoutAKeyPressReachAndroidThroughTheSession() {

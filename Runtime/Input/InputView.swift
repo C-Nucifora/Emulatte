@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import EngineClient
 
 @MainActor
@@ -26,7 +27,10 @@ public protocol InputAccessibility: AnyObject {
 public final class InputView: NSView, NSMenuItemValidation {
   /// A paused guest buffers input, including key presses. Do not enqueue it.
   public var isInputEnabled = true {
-    didSet { if oldValue && !isInputEnabled { releaseInput() } }
+    didSet {
+      if oldValue && !isInputEnabled { releaseInput() }
+      updateSecureInput()
+    }
   }
 
   /// A bound key holds one finger down. The first binding for each key wins.
@@ -115,6 +119,16 @@ public final class InputView: NSView, NSMenuItemValidation {
     set { typing.channel = newValue }
   }
   let typing = TextTyping()
+
+  /// Types a password with the keyboard layout alone. See `LayoutKeys`.
+  var passwordKeys = LayoutKeys()
+  /// The layout that types passwords, or nil for the one in use. Tests set it.
+  var passwordLayout: LayoutKeys.Layout?
+  /// Keeps other Mac processes from watching the keys of a password. See `SecureInput`.
+  var secureInput = SecureInput()
+  /// Whether this view's window is key in the active app. Tests replace it.
+  var hasKeyboardFocus: (() -> (isKeyWindow: Bool, isAppActive: Bool))?
+  private var isResponder = false
   /// Where panels go when the Android editor cannot say where its caret is.
   private var lastClick: CGPoint?
 
@@ -175,6 +189,27 @@ public final class InputView: NSView, NSMenuItemValidation {
       // typing here started or stopped.
       if let self, self.window?.firstResponder === self { NSApp.updateWindows() }
     }
+    typing.editorDidChange = { [weak self] in
+      self?.passwordKeys.reset()
+      self?.updateSecureInput()
+    }
+  }
+
+  /// Secure event input is on exactly while a password can be typed here. Every way out of
+  /// that state ends here: another editor or none, a lost session, a pause, the view or the
+  /// window losing the keyboard, the app going to the background, the window closing.
+  private func updateSecureInput() {
+    let focus =
+      hasKeyboardFocus?()
+      ?? (
+        isKeyWindow: window?.isKeyWindow == true,
+        isAppActive: window != nil && NSApp?.isActive == true
+      )
+    secureInput.update(
+      SecureInput.Facts(
+        isPasswordEditor: typing.hasEditor && typing.editor?.isPassword == true,
+        isInputEnabled: isInputEnabled, isFirstResponder: isResponder,
+        isKeyWindow: focus.isKeyWindow, isAppActive: focus.isAppActive))
   }
 
   @available(*, unavailable)
@@ -191,7 +226,9 @@ public final class InputView: NSView, NSMenuItemValidation {
     gamepad.setActive(false)
     typing.interrupt()
     typing.textKeys = []
+    passwordKeys.reset()
     releaseHeldInput()
+    updateSecureInput()
     onFocusLost?()
   }
 
@@ -257,13 +294,25 @@ public final class InputView: NSView, NSMenuItemValidation {
     super.hitTest(point) == nil ? nil : self
   }
 
+  public override func becomeFirstResponder() -> Bool {
+    isResponder = super.becomeFirstResponder()
+    updateSecureInput()
+    return isResponder
+  }
+
   public override func resignFirstResponder() -> Bool {
     releaseInput()
-    return super.resignFirstResponder()
+    guard super.resignFirstResponder() else { return false }
+    isResponder = false
+    updateSecureInput()
+    return true
   }
 
   public override func viewWillMove(toWindow newWindow: NSWindow?) {
     releaseInput()
+    // A view on its way to another window, or to none, is not first responder there.
+    isResponder = false
+    updateSecureInput()
     super.viewWillMove(toWindow: newWindow)
   }
 
@@ -271,8 +320,21 @@ public final class InputView: NSView, NSMenuItemValidation {
     super.viewDidMoveToWindow()
     let center = NotificationCenter.default
     center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+    center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+    center.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+    center.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: nil)
     center.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
+    updateSecureInput()
     guard let window else { return }
+    center.addObserver(
+      self, selector: #selector(keyboardFocusChanged(_:)),
+      name: NSWindow.didBecomeKeyNotification, object: window)
+    center.addObserver(
+      self, selector: #selector(keyboardFocusChanged(_:)),
+      name: NSApplication.didResignActiveNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(keyboardFocusChanged(_:)),
+      name: NSApplication.didBecomeActiveNotification, object: nil)
     center.addObserver(
       self, selector: #selector(menuOpened(_:)),
       name: NSMenu.didBeginTrackingNotification, object: nil)
@@ -283,6 +345,7 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   @objc private func menuOpened(_ note: Notification) { releaseHeldInput() }
   @objc private func windowResignedKey(_ note: Notification) { releaseInput() }
+  @objc private func keyboardFocusChanged(_ note: Notification) { updateSecureInput() }
 
   // MARK: - Keyboard
 
@@ -322,6 +385,7 @@ public final class InputView: NSView, NSMenuItemValidation {
       isHeldAsKey: KeyMap.code(for: event.keyCode).map(keysDown.contains) ?? false,
       isHeldAsText: typing.textKeys.contains(event.keyCode))
     guard TextKeyRouter.route(press, state) == .text else { return false }
+    if typing.editor?.isPassword == true { return typePassword(with: event) }
     typing.press = TextTyping.Press(modifiers: event.modifierFlags)
     // Calls insertText, setMarkedText or doCommand below. It calls none of them when the
     // input method keeps the key for itself, and then Android must not see the key either.
@@ -329,6 +393,31 @@ public final class InputView: NSView, NSMenuItemValidation {
     let wantsKey = typing.press?.wantsKey ?? false
     typing.press = nil
     if wantsKey { return false }
+    typing.textKeys.insert(event.keyCode)
+    return true
+  }
+
+  /// Types a key press into an Android password field. The Mac's keyboard layout decides
+  /// what it types, and nothing else on the Mac takes part: no input method, no dictation
+  /// and no picker. Returns false for a press that types nothing, which is then a raw key.
+  private func typePassword(with event: NSEvent) -> Bool {
+    let typed = passwordKeys.type(
+      keyCode: event.keyCode, modifiers: event.modifierFlags,
+      layout: passwordLayout ?? .current)
+    switch typed {
+    case .text(let text):
+      typing.type(text)
+    case .pending:
+      break
+    case .none:
+      // Return does what the editor says, as it does through the text system.
+      guard [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) else { return false }
+      typing.press = TextTyping.Press(modifiers: event.modifierFlags)
+      typing.command(#selector(NSResponder.insertNewline(_:)))
+      let wantsKey = typing.press?.wantsKey ?? false
+      typing.press = nil
+      if wantsKey { return false }
+    }
     typing.textKeys.insert(event.keyCode)
     return true
   }
@@ -628,8 +717,9 @@ extension InputView {
 
   /// Without an Android editor this is nil, as it is for a Mac view that takes no text. macOS
   /// then keeps its input methods, emoji picker and dictation away, and games get plain keys.
+  /// It is nil for a password field too, so that none of them sees or supplies a password.
   public override var inputContext: NSTextInputContext? {
-    typing.hasEditor ? super.inputContext : nil
+    typing.usesTextSystem ? super.inputContext : nil
   }
 
   // The methods below have the names and types of PlayerCore's TextInputSessionDelegate.
@@ -639,10 +729,6 @@ extension InputView {
     package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
     restarted: Bool
   ) {
-    // An input method shows what it converts in its candidate window, and may learn it or
-    // send it elsewhere. A password gets Latin keyboard layouts only, as before text input.
-    textContext?.allowedInputSourceLocales =
-      isPassword ? [NSAllRomanInputSourcesLocaleIdentifier] : nil
     typing.editorChanged(
       TextInputEditor(
         package: package, inputType: inputType, imeOptions: imeOptions, customAction: action,
@@ -652,7 +738,6 @@ extension InputView {
   /// No editor on this display has Android's input now, or the guest is not connected.
   public func textInputEditorLost() {
     typing.editorLost()
-    textContext?.allowedInputSourceLocales = nil
   }
 
   /// `caret` is in pixels of the display, with y running down. Pass nil if the editor cannot say.
