@@ -49,13 +49,25 @@ final class DisplayWatch implements DisplayManager.DisplayListener {
                     loop.quit();
                     return 0;
                 });
+        Handler handler = new Handler(loop);
         try {
-            manager.registerDisplayListener(watch, new Handler(loop));
+            // A Binder callback can already be iterating the listeners when this watch
+            // quits. Ignore a failed post instead of throwing on the shared callback thread.
+            manager.registerDisplayListener(handler::post,
+                    DisplayManager.EVENT_TYPE_DISPLAY_ADDED
+                            | DisplayManager.EVENT_TYPE_DISPLAY_CHANGED
+                            | DisplayManager.EVENT_TYPE_DISPLAY_REMOVED,
+                    watch);
             watch.send();
             Looper.loop();
         } finally {
-            manager.unregisterDisplayListener(watch);
-            loop.quit();
+            try {
+                manager.unregisterDisplayListener(watch);
+            } catch (RuntimeException ignored) {
+                // A failed Binder update during cleanup cannot start a new reply.
+            } finally {
+                loop.quit();
+            }
         }
     }
 
@@ -69,7 +81,7 @@ final class DisplayWatch implements DisplayManager.DisplayListener {
                 Wire.writeReply(mOut, snapshot);
                 mPrevious = snapshot;
             }
-        } catch (IOException | JSONException e) {
+        } catch (IOException | JSONException | RuntimeException e) {
             // A partial frame cannot be followed by an error reply.
             Looper.myLooper().quit();
         }
