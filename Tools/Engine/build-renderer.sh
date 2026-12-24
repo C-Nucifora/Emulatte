@@ -110,7 +110,8 @@ for item in gfxstream/LICENSE \
     gfxstream/third_party/{drm,glm,opengl,renderdoc,vulkan}/LICENSE \
     gfxstream/third_party/{android,astc-encoder,fuchsia,qnx,stb,vulkan_docs,x11,xcb}/LICENSE \
     loader/LICENSE.txt loader/LICENSES headers/LICENSE.md headers/LICENSES \
-    mvk/LICENSE mvk/External/cereal/LICENSE mvk/External/SPIRV-Cross/LICENSE \
+    mvk/LICENSE mvk/External/cereal/LICENSE \
+    mvk/External/cereal/include/cereal/external/rapidxml/license.txt mvk/External/SPIRV-Cross/LICENSE \
     mvk/External/SPIRV-Cross/LICENSES mvk/External/SPIRV-Tools/LICENSE \
     mvk/External/SPIRV-Tools/external/spirv-headers/LICENSE \
     mvk/External/Vulkan-Headers/LICENSE.md mvk/External/Vulkan-Headers/LICENSES \
@@ -140,6 +141,7 @@ unified="$spirv/external/spirv-headers/include/spirv/unified1"
 for source in loader/loader/loader_json.c \
     gfxstream/third_party/drm/include/drm/drm_fourcc.h \
     gfxstream/third_party/renderdoc/include/renderdoc_app.h \
+    gfxstream/third_party/vulkan/include/vulkan/vk_enum_string_helper.h \
     "$opengl"/{GL/GLcorearb,GLES2/gl2,GLES2/gl2ext,GLES3/gl3,GLES3/gl31,GLES3/gl32,KHR/khrplatform}.h \
     "$cross"/{GLSL.std.450.h,spirv.hpp} \
     "$unified"/{GLSL.std.450.h,NonSemanticClspvReflection.h,OpenCL.std.h,spirv.hpp11} \
@@ -160,6 +162,36 @@ for source in headers/include/vk_video/*.h headers/include/vulkan/{vk_icd,vk_lay
     printf '\n'
 done >> "$out/licenses/source-notices.txt"
 
+# Some borrowed code is credited in a block comment below the file header.
+source_comment() {
+    printf '%s\n' "$1"
+    awk -v want="$2" '
+        /^[ \t]*\/\*/ { block = 1; text = "" }
+        block { text = text $0 "\n"; if (index($0, want)) found = 1 }
+        block && /\*\// { block = 0; if (found) { print text; complete = 1; exit } }
+        END { if (!complete) exit 1 }
+    ' "$1" || { echo "Missing source comment in $1" >&2; exit 1; }
+}
+cereal=mvk/External/cereal/include/cereal
+shader=gfxstream/host/vulkan/emulated_textures/shaders/astc_to_bc3.comp
+{
+    source_comment "$cereal/details/static_object.hpp" 'Boost Software'
+    source_comment "$cereal/details/polymorphic_impl_fwd.hpp" 'Boost Software'
+    source_comment mvk/MoltenVK/MoltenVK/Utility/MVKCodec.mm 'derived from Wine'
+    grep -q 'libANGLE.*EtcToBc.comp' "$shader" || { echo "Missing ANGLE credit in $shader" >&2; exit 1; }
+    printf '%s\n' "$shader"
+    sed -n '1,/EtcToBc.comp/p' "$shader"
+} >> "$out/licenses/source-notices.txt"
+
+# The top-level Apache texts are templates that name no copyright holders.
+for tree in gfxstream/{common,host} loader/loader mvk/{Common,MoltenVK,MoltenVKShaderConverter} \
+    "$cross" "$spirv/source"; do
+    printf '%s/\n' "$tree"
+    grep -rhE --include='*.[chm]*' --include='*.def' 'Copyright (\([Cc]\) )?[0-9]{4}' "$tree" |
+        LC_ALL=C tr -d '\r' | LC_ALL=C sed 's/^.*Copyright/Copyright/' | LC_ALL=C sort -u
+    printf '\n'
+done > "$out/licenses/copyright-holders.txt"
+
 cat > "$out/licenses/INDEX.txt" <<'INDEX'
 Emulatte renderer licences
 
@@ -173,6 +205,12 @@ of linear-tiled ASTC LDR formats on macOS. avo/NOTICE covers the wider Avo
 project, including the app and engine that this renderer excludes.
 
 loader/cJSON-LICENSE and source-notices.txt retain notices from the pinned files.
+source-notices.txt also quotes comments crediting Boost, Wine and ANGLE for code in
+cereal, MoltenVK and a gfxstream shader. The Wine and ANGLE comments name no licence.
+The Boost text is in mvk/External/cereal/include/cereal/external/rapidxml/license.txt.
+MoltenVK does not include rapidxml itself.
+copyright-holders.txt lists the copyright lines in each source tree. Some come from
+files that the macOS build does not compile.
 The SPIRV-Tools build/ headers come from MoltenVK's Templates/spirv-tools/build.zip.
 The OpenGL ES headers give no first-publication dates for the SGI licence.
 These notices do not establish clearance for redistribution.
