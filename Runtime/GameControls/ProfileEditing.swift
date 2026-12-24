@@ -5,7 +5,7 @@ import Foundation
 
 /// The kinds of control, without their settings.
 public enum ControlType: String, CaseIterable, Sendable {
-  case tap, toggle, turbo, joystick, mouseLook, fire, swipe, pinchRotate, macro
+  case tap, toggle, turbo, joystick, mouseLook, fire, swipe, pinchRotate, macro, tilt, shake
 }
 
 /// The ranges `ControlProfile.validate()` accepts. `ProfileEditingTests` holds
@@ -32,6 +32,7 @@ public enum ControlLimits {
 public enum BindingRole: String, Hashable, Sendable {
   case main
   case up, down, left, right
+  case forward, back, mouseTilt
   case zoomIn, zoomOut, rotateClockwise, rotateCounterclockwise
 }
 
@@ -63,6 +64,8 @@ extension Control {
     case .swipe: .swipe
     case .pinchRotate: .pinchRotate
     case .macro: .macro
+    case .tilt: .tilt
+    case .shake: .shake
     }
   }
 
@@ -95,6 +98,10 @@ extension Control {
       (label, kind) = ("Swipe", .swipe(body))
     case .pinchRotate:
       (label, kind) = ("Zoom", .pinchRotate(PinchRotateControl(center: spot, radius: 0.2)))
+    case .tilt:
+      (label, kind) = ("Tilt", .tilt(TiltControl()))
+    case .shake:
+      (label, kind) = ("Shake", .shake(ShakeControl(bindings: [])))
     case .macro:
       let body = MacroControl(bindings: [], steps: [.tap(at: spot, duration: 0.05)])
       (label, kind) = ("Macro", .macro(body))
@@ -107,6 +114,8 @@ extension Control {
   public var bindingRoles: [BindingRole] {
     switch kind {
     case .tap, .toggle, .turbo, .mouseLook, .fire, .swipe, .macro: [.main]
+    case .tilt: [.left, .right, .forward, .back, .mouseTilt]
+    case .shake: [.main]
     case .joystick: [.up, .down, .left, .right]
     case .pinchRotate: [.zoomIn, .zoomOut, .rotateClockwise, .rotateCounterclockwise]
     }
@@ -115,8 +124,8 @@ extension Control {
   /// Whether a role's bindings are held, which rules out the scroll wheel.
   public var needsHeldBindings: Bool {
     switch kind {
-    case .joystick, .pinchRotate: true
-    case .tap, .toggle, .turbo, .mouseLook, .fire, .swipe, .macro: false
+    case .joystick, .pinchRotate, .tilt: true
+    case .tap, .toggle, .turbo, .mouseLook, .fire, .swipe, .macro, .shake: false
     }
   }
 
@@ -127,6 +136,12 @@ extension Control {
     case (.turbo(let body), .main): body.bindings
     case (.swipe(let body), .main): body.bindings
     case (.macro(let body), .main): body.bindings
+    case (.shake(let body), .main): body.bindings
+    case (.tilt(let body), .left): body.left
+    case (.tilt(let body), .right): body.right
+    case (.tilt(let body), .forward): body.forward
+    case (.tilt(let body), .back): body.back
+    case (.tilt(let body), .mouseTilt): body.mouse
     case (.mouseLook(let body), .main): body.toggle
     case (.joystick(let body), .up): body.up
     case (.joystick(let body), .down): body.down
@@ -155,6 +170,19 @@ extension Control {
     case (.swipe(var body), .main):
       body.bindings = bindings
       kind = .swipe(body)
+    case (.shake(var body), .main):
+      body.bindings = bindings
+      kind = .shake(body)
+    case (.tilt(var body), _):
+      switch role {
+      case .left: body.left = bindings
+      case .right: body.right = bindings
+      case .forward: body.forward = bindings
+      case .back: body.back = bindings
+      case .mouseTilt: body.mouse = bindings
+      default: return
+      }
+      kind = .tilt(body)
     case (.macro(var body), .main):
       body.bindings = bindings
       kind = .macro(body)
@@ -218,6 +246,7 @@ extension Control {
     case .pinchRotate(let body):
       let edge = ControlPoint(x: body.center.x + body.radius / aspect, y: body.center.y)
       return [(.body, body.center), (.radius, edge)]
+    case .tilt, .shake: return []
     case .macro(let body):
       return body.steps.enumerated().flatMap { index, step -> [(ControlHandle, ControlPoint)] in
         switch step {
@@ -337,6 +366,7 @@ extension Control {
     case .pinchRotate(var body):
       body.center = moved(body.center)
       kind = .pinchRotate(body)
+    case .tilt, .shake: break
     case .macro(var body):
       body.steps = body.steps.map { step in
         switch step {

@@ -69,7 +69,7 @@ extension ControlEngine {
       case .joystick(let body): updateJoystick(index, body)
       case .mouseLook(let body): updateStickLook(index, body)
       case .pinchRotate(let body): updatePinch(index, body)
-      case .tap, .toggle, .fire, .swipe, .macro: break
+      case .tap, .toggle, .fire, .swipe, .macro, .tilt, .shake: break
       }
       updatePlayback(index)
     }

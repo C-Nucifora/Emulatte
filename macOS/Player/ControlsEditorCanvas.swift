@@ -98,7 +98,7 @@ struct ControlsEditorCanvas: View {
           arrow(from: place(from, in: size), to: place(to, in: size), tint: tint)
         }
       }
-    case .tap, .toggle, .turbo, .fire:
+    case .tap, .toggle, .turbo, .fire, .tilt, .shake:
       EmptyView()
     }
   }

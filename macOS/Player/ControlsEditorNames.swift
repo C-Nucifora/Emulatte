@@ -15,6 +15,8 @@ enum ControlsEditorNames {
     case .swipe: "Swipe"
     case .pinchRotate: "Pinch and rotate"
     case .macro: "Macro"
+    case .tilt: "Tilt"
+    case .shake: "Shake"
     }
   }
 
@@ -25,6 +27,9 @@ enum ControlsEditorNames {
     case .down: "Down"
     case .left: "Left"
     case .right: "Right"
+    case .forward: "Forward"
+    case .back: "Back"
+    case .mouseTilt: "Hold to steer with the mouse"
     case .zoomIn: "Zoom in"
     case .zoomOut: "Zoom out"
     case .rotateClockwise: "Rotate clockwise"

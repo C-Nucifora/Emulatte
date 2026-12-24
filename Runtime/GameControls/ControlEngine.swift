@@ -59,6 +59,8 @@ public struct EngineResponse: Equatable, Sendable {
   public var updates: [ContactUpdate]
   /// Whether a control used the input.
   public var consumed: Bool
+  /// A new sensor sample, if one is due.
+  public var motion: MotionReading?
 }
 
 /// Turns Mac input into touches for one display.
@@ -82,6 +84,9 @@ public struct ControlEngine: Sendable {
   var height = 0.0
   var now = 0.0
   var states: [ControlState] = []
+  var motion = DeviceMotion()
+  var mouseTiltIndex: Int?
+  var mouseTilt = Vector.zero
   /// Which control each held input is driving.
   var claims: [InputBinding: Claim] = [:]
   var controller = ControllerState()
@@ -100,7 +105,7 @@ public struct ControlEngine: Sendable {
 
   /// Whether anything changes with time alone.
   public var needsTicks: Bool {
-    states.contains { $0.playback != nil || $0.nextFlip != nil || $0.isMoving }
+    motion.needsTicks || states.contains { $0.playback != nil || $0.nextFlip != nil || $0.isMoving }
   }
 
   /// Lifts everything and replaces the profile. An invalid profile changes
@@ -132,7 +137,7 @@ public struct ControlEngine: Sendable {
     if time.isFinite { now = max(now, time) }
     advance()
     let consumed = apply(input)
-    return EngineResponse(updates: output, consumed: consumed)
+    return EngineResponse(updates: output, consumed: consumed, motion: motion.sample(at: now))
   }
 
   private mutating func apply(_ input: GameInput) -> Bool {
@@ -141,7 +146,11 @@ public struct ControlEngine: Sendable {
     case .keyUp(let code): return release(.key(code))
     case .mouseDown(let button): return press(.mouse(button))
     case .mouseUp(let button): return release(.mouse(button))
-    case .pointerDelta(let dx, let dy): return look(dx: dx, dy: dy)
+    case .pointerDelta(let dx, let dy):
+      return steer(dx: dx, dy: dy) || look(dx: dx, dy: dy)
+    case .shake:
+      motion.shake(ShakeControl(bindings: []), at: now)
+      return true
     case .scroll(let dx, let dy):
       let vertical = scroll(\.y, by: dy, positive: .up, negative: .down)
       let horizontal = scroll(\.x, by: dx, positive: .left, negative: .right)
@@ -154,6 +163,11 @@ public struct ControlEngine: Sendable {
       update(controller: state)
       return profile.usesController
     case .setMouseCapture(let isOn):
+      if !isOn, mouseTiltIndex != nil {
+        endMouseTilt()
+        setCapture(false)
+        return true
+      }
       guard mouseLookIndex != nil else { return false }
       setCapture(isOn)
       return true
@@ -176,6 +190,8 @@ public struct ControlEngine: Sendable {
     pulledTriggers = []
     isMouseLookCaptured = false
     claims = [:]
+    motion.reset()
+    mouseTiltIndex = nil
     states = Array(repeating: ControlState(), count: profile.controls.count)
     scrollTravel = .zero
     isMagnifying = false
@@ -246,6 +262,12 @@ public struct ControlEngine: Sendable {
       return match([(.main, body.bindings)])
     case .turbo(let body): return match([(.main, body.bindings)])
     case .swipe(let body): return match([(.main, body.bindings)])
+    case .tilt(let body):
+      return match([
+        (.left, body.left), (.right, body.right), (.up, body.forward), (.down, body.back),
+        (.main, body.mouse),
+      ])
+    case .shake(let body): return match([(.main, body.bindings)])
     case .macro(let body): return match([(.main, body.bindings)])
     case .mouseLook(let body): return match([(.main, body.toggle)])
     case .joystick(let body):
@@ -272,6 +294,14 @@ public struct ControlEngine: Sendable {
     switch profile.controls[index].kind {
     case .tap(let body), .fire(let body):
       if states[index].finger == nil { states[index].finger = down(at: pixels(body.at)) }
+    case .tilt(let body):
+      if claim.role == .main {
+        if !wasHeld { beginMouseTilt(index) }
+      } else {
+        updateTilt(index, body)
+      }
+    case .shake(let body):
+      if !wasHeld { motion.shake(body, at: now) }
     case .toggle(let body):
       if !wasHeld { flip(index, at: body.at) }
     case .turbo(let body):
@@ -305,7 +335,13 @@ public struct ControlEngine: Sendable {
       }
     case .joystick(let body): updateJoystick(index, body)
     case .pinchRotate(let body): updatePinch(index, body)
-    case .toggle, .mouseLook, .swipe, .macro: break
+    case .tilt(let body):
+      if claim.role == .main {
+        if !isStillHeld { endMouseTilt() }
+      } else {
+        updateTilt(index, body)
+      }
+    case .toggle, .mouseLook, .swipe, .macro, .shake: break
     }
     return true
   }
@@ -330,7 +366,8 @@ public struct ControlEngine: Sendable {
     case .swipe(let body): play(steps(for: body), on: index)
     case .macro(let body): play(body.steps, on: index)
     case .mouseLook: setCapture(!isMouseLookCaptured)
-    case .joystick, .pinchRotate: break
+    case .shake(let body): motion.shake(body, at: now)
+    case .joystick, .pinchRotate, .tilt: break
     }
   }
 

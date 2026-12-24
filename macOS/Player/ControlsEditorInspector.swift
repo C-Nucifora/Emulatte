@@ -67,6 +67,10 @@ struct ControlsEditorInspector: View {
       swipe(control, body)
     case .pinchRotate(let body):
       pinch(control, body)
+    case .tilt(let body):
+      tilt(control, body)
+    case .shake(let body):
+      shake(control, body)
     case .macro(let body):
       ControlsEditorMacro(model: model, control: control, macro: body)
     }
@@ -192,7 +196,7 @@ struct ControlsEditorInspector: View {
     }
   }
 
-  private func number(
+  func number(
     _ control: Control, _ title: String, _ value: Double, _ range: ClosedRange<Double>,
     kind: @escaping (Double) -> ControlKind
   ) -> some View {

@@ -65,13 +65,13 @@ struct ProfileFileTests {
       ])
   }
 
-  @Test(arguments: [0, 2, 99])
+  @Test(arguments: [0, 3, 99])
   func refusesOtherVersionsBeforeReadingTheRest(version: Int) {
     #expect(throws: ProfileError.unsupportedVersion(version)) {
       try load("{\"version\": \(version), \"controls\": \"something newer\"}")
     }
     let message = ProfileError.unsupportedVersion(version).errorDescription
-    #expect(message == "This profile is version \(version). This app reads version 1.")
+    #expect(message == "This profile is version \(version). This app reads versions 1 to 2.")
   }
 
   @Test(

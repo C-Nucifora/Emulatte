@@ -121,6 +121,8 @@ public enum GameInput: Equatable, Sendable {
   case reserveContacts(Int)
   /// Releases everything and ends mouse-look capture.
   case focusLost
+  /// One shake from the Game menu, without a profile binding.
+  case shake
   /// Nothing happened, but time passed.
   case tick
 }

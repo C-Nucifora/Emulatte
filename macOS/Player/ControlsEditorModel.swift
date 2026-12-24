@@ -83,7 +83,10 @@ final class ControlsEditorModel {
 
   func endMerge() { history.endMerge() }
 
-  func canAdd(_ type: ControlType) -> Bool { type != .mouseLook || !draft.hasMouseLook }
+  func canAdd(_ type: ControlType) -> Bool {
+    if type == .tilt { return !draft.controls.contains { $0.type == .tilt } }
+    return type != .mouseLook || !draft.hasMouseLook
+  }
 
   func add(_ type: ControlType) {
     guard canAdd(type) else { return }

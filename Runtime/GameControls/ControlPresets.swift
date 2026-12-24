@@ -10,7 +10,7 @@ public enum ControlPresets {
   /// Profiles shipped for particular packages. There are none.
   public static let bundled: [String: ControlProfile] = [:]
 
-  public static let all = [movementAndLook, twoButtons, arrowSwipes]
+  public static let all = [movementAndLook, twoButtons, arrowSwipes, tiltSteering]
 
   /// Mac virtual key codes.
   private enum Key {
@@ -63,6 +63,19 @@ public enum ControlPresets {
           kind: .tap(
             ButtonControl(
               at: ControlPoint(x: 0.8, y: 0.8), bindings: [.key(Key.d), .key(Key.right)]))),
+      ]))
+
+  public static let tiltSteering = Preset(
+    id: "tilt-steering", title: "Tilt with A, D and the arrow keys",
+    profile: ControlProfile(
+      name: "Tilt with A, D and the arrow keys",
+      controls: [
+        Control(
+          id: "steer", label: "Steer",
+          kind: .tilt(
+            TiltControl(
+              left: [.key(Key.a), .key(Key.left)], right: [.key(Key.d), .key(Key.right)],
+              forward: [.key(Key.up)], back: [.key(Key.down)])))
       ]))
 
   public static let arrowSwipes = Preset(

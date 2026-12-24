@@ -239,6 +239,8 @@ public enum ControlKind: Equatable, Sendable {
   case swipe(SwipeControl)
   case pinchRotate(PinchRotateControl)
   case macro(MacroControl)
+  case tilt(TiltControl)
+  case shake(ShakeControl)
 }
 
 public struct Control: Equatable, Sendable, Identifiable {
@@ -258,7 +260,7 @@ public struct Control: Equatable, Sendable, Identifiable {
 extension Control: Codable {
   private enum CodingKeys: String, CodingKey { case id, label, type }
   private enum KindName: String, Codable {
-    case tap, toggle, turbo, joystick, mouseLook, fire, swipe, pinchRotate, macro
+    case tap, toggle, turbo, joystick, mouseLook, fire, swipe, pinchRotate, macro, tilt, shake
   }
 
   public init(from decoder: any Decoder) throws {
@@ -274,6 +276,8 @@ extension Control: Codable {
     case .fire: kind = .fire(try ButtonControl(from: decoder))
     case .swipe: kind = .swipe(try SwipeControl(from: decoder))
     case .pinchRotate: kind = .pinchRotate(try PinchRotateControl(from: decoder))
+    case .tilt: kind = .tilt(try TiltControl(from: decoder))
+    case .shake: kind = .shake(try ShakeControl(from: decoder))
     case .macro: kind = .macro(try MacroControl(from: decoder))
     }
   }
@@ -295,6 +299,8 @@ extension Control: Codable {
     case .fire(let body): try write(.fire, body)
     case .swipe(let body): try write(.swipe, body)
     case .pinchRotate(let body): try write(.pinchRotate, body)
+    case .tilt(let body): try write(.tilt, body)
+    case .shake(let body): try write(.shake, body)
     case .macro(let body): try write(.macro, body)
     }
   }
@@ -304,7 +310,7 @@ extension Control: Codable {
 ///
 /// Each input drives the first control in the list that binds it.
 public struct ControlProfile: Codable, Equatable, Sendable {
-  public static let currentVersion = 1
+  public static let currentVersion = 2
 
   public var version: Int
   public var name: String
@@ -345,6 +351,8 @@ extension Control {
     case .pinchRotate(let body):
       body.zoomIn + body.zoomOut + body.rotateClockwise + body.rotateCounterclockwise
     case .macro(let body): body.bindings
+    case .shake(let body): body.bindings
+    case .tilt(let body): body.left + body.right + body.forward + body.back + body.mouse
     }
   }
 }

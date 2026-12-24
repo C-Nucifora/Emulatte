@@ -156,11 +156,11 @@ struct ProfileStoreTests {
   @Test func leavesANewerFileAlone() throws {
     defer { remove() }
     let store = makeStore(bundled: [package: profile("Shipped")])
-    let newer = "{\"version\": 2}"
+    let newer = "{\"version\": 3}"
     try write(newer, as: "org.example.game.json")
     // It is an error, not a reason to fall back to the bundled profile.
-    #expect(throws: ProfileError.unsupportedVersion(2)) { try store.profile(for: package) }
-    #expect(throws: ProfileError.unsupportedVersion(2)) {
+    #expect(throws: ProfileError.unsupportedVersion(3)) { try store.profile(for: package) }
+    #expect(throws: ProfileError.unsupportedVersion(3)) {
       try store.save(profile("Mine"), for: package)
     }
     let kept = try Data(contentsOf: folder.appending(path: "org.example.game.json"))

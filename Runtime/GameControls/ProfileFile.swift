@@ -13,7 +13,7 @@ public enum ProfileError: Error, Equatable, LocalizedError {
     case .unreadable(let reason):
       "This is not a readable game controls profile: \(reason)."
     case .unsupportedVersion(let version):
-      "This profile is version \(version). This app reads version \(ControlProfile.currentVersion)."
+      "This profile is version \(version). This app reads versions 1 to \(ControlProfile.currentVersion)."
     case .invalid(let reason):
       "This profile has a bad value: \(reason)."
     }
@@ -24,12 +24,16 @@ extension ControlProfile {
   /// Reads and validates a profile file.
   public static func load(from data: Data) throws(ProfileError) -> ControlProfile {
     struct Header: Decodable { let version: Int }
-    let profile: ControlProfile
+    var profile: ControlProfile
     do {
       // The version comes first: a newer file may not decode as this one.
       let version = try JSONDecoder().decode(Header.self, from: data).version
-      guard version == currentVersion else { throw ProfileError.unsupportedVersion(version) }
+      guard version == 1 || version == currentVersion else {
+        throw ProfileError.unsupportedVersion(version)
+      }
       profile = try JSONDecoder().decode(ControlProfile.self, from: data)
+      // Version 2 adds control kinds. All version 1 fields have the same meaning.
+      profile.version = currentVersion
     } catch let error as ProfileError {
       throw error
     } catch {
@@ -76,6 +80,7 @@ extension ControlProfile {
     guard version == Self.currentVersion else { throw .unsupportedVersion(version) }
     var ids: Set<String> = []
     var hasMouseLook = false
+    var hasTilt = false
     for control in controls {
       guard !control.id.isEmpty else { throw .invalid("a control has an empty id") }
       guard ids.insert(control.id).inserted else {
@@ -84,6 +89,10 @@ extension ControlProfile {
       if case .mouseLook = control.kind {
         guard !hasMouseLook else { throw .invalid("only one mouse-look control is allowed") }
         hasMouseLook = true
+      }
+      if case .tilt = control.kind {
+        guard !hasTilt else { throw .invalid("only one tilt control is allowed") }
+        hasTilt = true
       }
       try Checker(id: control.id).check(control)
     }
@@ -129,6 +138,13 @@ private struct Checker {
       try value(body.rotationSpeed, "rotationSpeed", 1...720)
       try holdable(
         body.zoomIn + body.zoomOut + body.rotateClockwise + body.rotateCounterclockwise)
+    case .tilt(let body):
+      try value(body.maxAngle, "maxAngle", ControlLimits.tiltAngle)
+      try value(body.responseTime, "responseTime", ControlLimits.tiltResponse)
+      try holdable(control.allBindings)
+    case .shake(let body):
+      try value(body.strength, "strength", ControlLimits.shakeStrength)
+      try value(body.duration, "duration", ControlLimits.shakeDuration)
     case .macro(let body):
       guard !body.steps.isEmpty else { throw .invalid("\(id) has no steps") }
       for step in body.steps {
