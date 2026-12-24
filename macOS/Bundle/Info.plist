@@ -23,6 +23,10 @@
 	<string>0.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>0</string>
+	<key>EmulatteImageManifestURL</key>
+	<string/>
+	<key>EmulatteImagePublicKeys</key>
+	<array/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>

@@ -23,7 +23,7 @@ let package = Package(
     .target(name: "AppLaunchers", path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
-      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient"],
+      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "ImageStore"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
@@ -38,7 +38,7 @@ let package = Package(
     .target(name: "GameControls", path: "Runtime/GameControls", exclude: ["README.md"]),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
-    .testTarget(name: "ImageStoreTests", dependencies: ["ImageStore"]),
+    .testTarget(name: "ImageStoreTests", dependencies: ["ImageStore", "PlayerCore"]),
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
     .testTarget(name: "LifecycleTests", dependencies: ["Lifecycle"]),
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
