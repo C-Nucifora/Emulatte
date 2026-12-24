@@ -66,6 +66,9 @@ final class A11yReader {
         List<AccessibilityWindowInfo> infos = mBridge.getWindowsOnAllDisplays().get(display);
         for (AccessibilityWindowInfo info : infos == null
                 ? List.<AccessibilityWindowInfo>of() : infos) {
+            if (isKeyboard(info)) {
+                continue;
+            }
             A11yNode window = new A11yNode(
                     new A11yNode.Key(info.getId(), A11yNode.WINDOW), null);
             window.title = string(info.getTitle());
@@ -80,6 +83,19 @@ final class A11yReader {
             hint(window);
         }
         return A11yTree.build(windows, mBridge.ids, mCut);
+    }
+
+    /**
+     * An on-screen keyboard shows what is typed, passwords too, in key previews and suggestions.
+     * Android gives its popups an ordinary type, so their parents count.
+     */
+    private static boolean isKeyboard(AccessibilityWindowInfo info) {
+        for (AccessibilityWindowInfo at = info; at != null; at = at.getParent()) {
+            if (at.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void readViews(A11yNode window, AccessibilityNodeInfo root) {

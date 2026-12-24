@@ -663,6 +663,8 @@ The guest sends one bullet for each UTF-16 unit of a password and never the text
 
 Compose and web pages leave neither sign when they reveal a password. [Compose](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/text/CoreTextField.kt) drops its password flag and sends no input type. So a view that was a password field once stays one until the session ends. The guest cannot tell if the password was already revealed when the session began, or if the app makes a new view for the revealed text.
 
+The guest leaves out the windows of an on-screen keyboard and their popups, because key previews and suggestions show what is typed. Emulatte Keyboard has no window. If someone picks another keyboard in Android, VoiceOver cannot reach its keys, and the Mac's keyboard still types.
+
 Children of a password field are not sent, and a description, hint, state or tooltip that repeats the password is dropped. The guest cannot recognise a password that an app shows in an ordinary label.
 
 The code logs no text, description or value from any app. It logs the class name of a failure in the settings code and nothing else.
