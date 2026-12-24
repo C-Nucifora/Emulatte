@@ -27,7 +27,7 @@ extension LibraryModel {
     }
   }
 
-  /// A finished task keeps its icon until the next refresh asks Android again.
+  /// A finished task keeps its icon until the app changes.
   func icon(for app: GuestApp) async -> LauncherIconCache.Rendered? {
     let package = app.package
     if let task = iconTasks[package] { return await task.value }
@@ -67,10 +67,7 @@ extension LibraryModel {
     try await Self.offPool {
       let launcher = try AppLauncher.make(
         in: PlayerPaths.launchers, executable: AppLauncher.program,
-        app: LauncherApp(
-          package: app.package, activity: app.activity, label: app.label,
-          category: app.category, versionName: app.versionName, versionCode: app.versionCode),
-        icns: icns)
+        app: LauncherApp(app), icns: icns)
       if launcher.changed { AppLauncher.announce(launcher.url) }
       return launcher.url
     }
@@ -78,10 +75,12 @@ extension LibraryModel {
 
   /// Gives every listed app a launcher, so Spotlight can find apps that have
   /// never been opened here, and removes the launchers of uninstalled apps.
+  /// The first list of a session checks them all, and later ones only changes.
   func syncLaunchers() {
     guard let record = session.record, session.ready else { return }
     syncTask?.cancel()
     let apps = session.library
+    let changed = Set(settled.changed(in: apps.map(LauncherApp.init)))
     let instance = session.instance?.path
     syncTask = Task {
       defer {
@@ -90,12 +89,13 @@ extension LibraryModel {
           session.pauseIfIdle()
         }
       }
-      for app in apps {
+      for app in apps where changed.contains(LauncherApp(app)) {
         let icon = await icon(for: app)
         guard !Task.isCancelled, record.id == session.record?.id else { return }
         // If this fails, opening the app tries again and reports the reason.
-        _ = try? await makeLauncher(app, icns: icon?.icns)
+        let launcher = try? await makeLauncher(app, icns: icon?.icns)
         guard !Task.isCancelled else { return }
+        if icon != nil, launcher != nil { settled.settle(LauncherApp(app)) }
       }
       let packages = Set(apps.map(\.package))
       icons = icons.filter { packages.contains($0.key) }
@@ -175,5 +175,13 @@ extension LibraryModel {
         bringForward?()
       }
     }
+  }
+}
+
+extension LauncherApp {
+  init(_ app: GuestApp) {
+    self.init(
+      package: app.package, activity: app.activity, label: app.label, category: app.category,
+      versionName: app.versionName, versionCode: app.versionCode)
   }
 }
