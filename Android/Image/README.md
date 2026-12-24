@@ -200,7 +200,7 @@ Soong chooses build parallelism. Keep both patches with the recorded revisions. 
 
 ## Optional microG image
 
-The [second product](microg/aosp_player_cf_arm64_microg.mk) inherits the player and installs microG Services (GmsCore) and microG Companion as privileged apps on `system_ext`. The default build needs neither the APKs nor the variant's two patches. [The Cuttlefish patch](microg/cuttlefish-microg.patch) extends the player's adb and provisioning settings to the new product name. [The framework patch](microg/frameworks-base-microg.patch) reports Google's certificate for microG's two packages. Never build the default product from a tree that has the framework patch, because the patch does not check the product name.
+The [second product](microg/aosp_player_cf_arm64_microg.mk) inherits the player and installs microG Services (GmsCore) and microG Companion as privileged apps on `system_ext`. The default build needs neither the APKs nor the variant's two patches. [The Cuttlefish patch](microg/cuttlefish-microg.patch) extends the player's adb and provisioning settings to the new product name. [The framework patch](microg/frameworks-base-microg.patch) reports Google's certificate for microG's two packages. Both patches go on together. The Cuttlefish patch stops the build of every other Cuttlefish product, so the default image cannot come from the same tree. The framework change also does nothing unless the image sets `ro.emulatte.microg`, which only the variant does.
 
 [Signature spoofing for microG](microg/README.md) covers what that change does, how to try it on a repacked stock image and what to check on a device. Try these after boot too.
 
@@ -236,7 +236,7 @@ sed 's/^PRODUCT = "aosp_player_cf_arm64"$/PRODUCT = "aosp_player_cf_arm64_microg
 
 Check both APKs in `SYSTEM_EXT/priv-app` against the downloaded files after release signing. Both have compressed dex. Soong copies them intact and skips its compression check. Android skips native library extraction for bundled apps, so the fetch step also extracts GmsCore's ARM64 libraries. Check that `EmulatteGmsCore/lib/arm64` resolves to `/system_ext/lib/EmulatteGmsCore` on the guest.
 
-To undo the patches, run `player_patches remove microg` before `player_patches remove`. Run `m installclean` before building the default product again. Keep the variant's output and writable VM state separate from the default image. This variant has yet to be built or booted.
+To undo the patches, run `player_patches remove microg` before `player_patches remove`. If the first command fails, the framework patch may still be there. Check `git -C frameworks/base status --short` before you build the default product. Run `m installclean` before building the default product again. Keep the variant's output and writable VM state separate from the default image. This variant has yet to be built or booted.
 
 ## Check the output before boot
 

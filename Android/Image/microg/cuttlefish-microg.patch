@@ -13,38 +13,43 @@ index d4b6667..536e74e 100644
  PRODUCT_COPY_FILES += \
      device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml \
 diff --git a/shared/device.mk b/shared/device.mk
-index 69fec53..f556ed4 100644
+index 69fec53..7af067d 100644
 --- a/shared/device.mk
 +++ b/shared/device.mk
-@@ -47,5 +47,5 @@ TARGET_USERDATAIMAGE_PARTITION_SIZE ?= 8589934592
+@@ -47,5 +47,10 @@ TARGET_USERDATAIMAGE_PARTITION_SIZE ?= 8589934592
  TARGET_VULKAN_SUPPORT ?= true
 
 -ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++# This checkout also has the microG framework patch, which ends up in any product built from it.
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64_microg)
++$(error Build only aosp_player_cf_arm64_microg here, or run "player_patches remove microg" first)
++endif
++
 +ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
  ifneq ($(RELEASE_ADBD_OPEN_VSOCK_PORT),)
  PRODUCT_SYSTEM_PROPERTIES += service.adb.listen_addrs=vsock:8382,vsock:5555
-@@ -76,5 +76,5 @@ PRODUCT_PRODUCT_PROPERTIES += \
+@@ -76,5 +81,5 @@ PRODUCT_PRODUCT_PROPERTIES += \
      persist.sys.fuse.passthrough.enable=true
 
 -ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
 +ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
  PRODUCT_PRODUCT_PROPERTIES += \
      persist.adb.tcp.port=5555 \
-@@ -83,5 +83,5 @@ endif
+@@ -83,5 +88,5 @@ endif
 
  # RKPD
 -ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
 +ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
  PRODUCT_VENDOR_PROPERTIES += \
      remote_provisioning.hostname=preprod-remoteprovisioning.googleapis.com \
-@@ -92,5 +92,5 @@ endif
+@@ -92,5 +97,5 @@ endif
  # spawn adbd by default without authorization for "adb logcat"
  ifeq ($(TARGET_BUILD_VARIANT),user)
 -ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
 +ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
  PRODUCT_PRODUCT_PROPERTIES += \
      ro.adb.secure=0
-@@ -632,5 +632,5 @@ endif
+@@ -632,5 +637,5 @@ endif
 
  # Enable adb debugging
 -ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)

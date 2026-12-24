@@ -24,6 +24,7 @@ sys.path.insert(0, str(MICROG))
 import repack
 
 BASE = "008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
+CUTTLEFISH = "2258630a0f683a875b0d84c387e9c4cddd69c406"
 TARGET = "services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java"
 GOOGLE = "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
 JAVA = repack.added_file(repack.PATCH.read_text(), repack.HELPER)
@@ -187,17 +188,20 @@ class SourcePatch(unittest.TestCase):
                          ["+        final SigningDetails signingDetails = "
                           "MicrogSigning.getReportedSigningDetails(pkg);"])
 
-    def test_applies_to_the_pinned_android_file(self):
-        self.assertIn(f"`{BASE}`", (IMAGE / "README.md").read_text())
-        url = f"https://android.googlesource.com/platform/frameworks/base/+/{BASE}/{TARGET}?format=TEXT"
+    def pinned(self, project, commit, name):
+        self.assertIn(f"`{commit}`", (IMAGE / "README.md").read_text())
+        url = f"https://android.googlesource.com/{project}/+/{commit}/{name}?format=TEXT"
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
-                data = base64.b64decode(response.read())
+                return base64.b64decode(response.read())
         except (urllib.error.URLError, TimeoutError) as error:
             # A missing file means the pin is wrong. Only an unavailable server skips.
             if isinstance(error, urllib.error.HTTPError) and error.code != 429 and error.code < 500:
                 raise
             self.skipTest(f"cannot fetch the AOSP file: {error}")
+
+    def test_applies_to_the_pinned_android_file(self):
+        data = self.pinned("platform/frameworks/base", BASE, TARGET)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp, TARGET)
             path.parent.mkdir(parents=True)
@@ -209,6 +213,33 @@ class SourcePatch(unittest.TestCase):
                 subprocess.run(["git", "apply", flag, repack.PATCH], cwd=temp, check=True)
                 self.assertEqual(Path(temp, repack.HELPER).exists(), flag == "--index")
             self.assertEqual(path.read_bytes(), data)
+
+    def test_cuttlefish_patches_apply_in_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            paths = [Path(temp, name) for name in ("shared/device.mk", "shared/bluetooth/device_vendor.mk")]
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(self.pinned("device/google/cuttlefish", CUTTLEFISH,
+                                             path.relative_to(temp).as_posix()))
+            for name in ("cuttlefish.patch", "microg/cuttlefish-microg.patch"):
+                subprocess.run(["git", "apply", IMAGE / name], cwd=temp, check=True)
+            self.assertIn("$(error Build only aosp_player_cf_arm64_microg here", paths[0].read_text())
+            for path in paths:  # Every exception for the player covers the variant too.
+                self.assertNotIn("ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)", path.read_text())
+
+    @unittest.skipUnless(shutil.which("make"), "requires make")
+    def test_patched_tree_builds_no_other_product(self):
+        added = [line[1:] for line in (MICROG / "cuttlefish-microg.patch").read_text().splitlines()
+                 if line.startswith("+") and not line.startswith("+++")]
+        start = added.index("ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64_microg)")
+        guard = "\n".join([*added[start:added.index("endif", start) + 1], "all: ; @:", ""])
+        for product, works in (("aosp_player_cf_arm64_microg", True), ("aosp_player_cf_arm64", False),
+                               ("aosp_cf_arm64_only_phone", False), ("", False)):
+            with self.subTest(product=product):
+                result = subprocess.run(["make", "-s", "-f", "-", f"TARGET_PRODUCT={product}"],
+                                        input=guard, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, works, result.stderr)
+                self.assertEqual("player_patches remove microg" in result.stderr, not works)
 
     def test_default_routes_never_mention_it(self):
         routes = [IMAGE / "aosp_player_cf_arm64.mk", *IMAGE.glob("*.patch"),
