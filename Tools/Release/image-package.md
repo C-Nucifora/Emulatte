@@ -71,14 +71,31 @@ Embed the public key in the app. Accept a list, so a new key can be shipped in a
 1. Fetch `manifest.json` and `manifest.json.sig` over HTTPS from the address built into the app. Stop reading at 16 MiB and 1 KiB.
 2. Check the signature before parsing. If it fails, fetch both once more, since a release may have replaced one of them, then give up.
 3. Check every rule on this page before using a field. Take file names only from your own list. A chunk's path is made from 64 hex digits and nothing else. `compressedSize` is at most `size + size / 64 + 4096`.
-4. Refuse if `minimumAppVersion` is newer than the app, and say that an app update is needed. Refuse a `sequence` lower than the installed one unless the user asks for the older image. An old package keeps its valid signature, so nothing else stops a server from offering it again. `verify --installed-sequence` makes the same check.
+4. Refuse if `minimumAppVersion` is newer than the app, and say that an app update is needed. Compare `sequence` with the installed one, as [below](#old-packages).
 5. If an instance already has this `identity`, there is nothing to download.
 6. Check free space for the chunks and the unpacked images.
-7. For each distinct chunk, skip it if a finished file has the right size and hash. Otherwise download to a `.part` file, continuing with a `Range` request if the server answers 206 and starting over if not. Check the size and hash of the whole file, not only the new part, then rename it. A dropped connection costs at most one chunk. If the `.part` file is already `compressedSize` bytes long, check it without another request. If it is longer or the hash is wrong, delete it and start that chunk over.
+7. For each distinct chunk, skip it if a finished file has the right size and hash. Otherwise download to a `.part` file, continuing with a `Range` request if the server answers 206 and starting over if not. Check the size and hash of the whole file, not only the new part, then rename it. A dropped connection costs at most one chunk. If the `.part` file is already `compressedSize` bytes long, check it without another request. If it is longer or the hash is wrong, delete it and download the whole chunk once more. If the fresh copy fails too, stop with an error that names the chunk.
 8. Write each image into a new folder, putting chunk `i` at `i × chunkSize`. Seek past zero chunks so they take no space. Set the final length, flush the file with `F_FULLFSYNC`, then read it back and check its `sha256`.
 9. Flush the folder and rename it into place only when all nine match, then make it the app's image folder. Save its `sequence` for step 4, also when step 5 found nothing to download. Delete the chunks.
 
-Apple's Compression framework reads the chunks with `COMPRESSION_LZMA`. Give `compression_decode_buffer` room for `size + 1` bytes and require it to return `size`, because it stops silently when the output is full. On a mismatch delete the chunk and fetch it again.
+Apple's Compression framework reads the chunks with `COMPRESSION_LZMA`. Give `compression_decode_buffer` room for `size + 1` bytes and require it to return `size`, because it stops silently when the output is full. A chunk with the right hash that doesn't unpack gets the same single fresh download, then an error.
+
+## Old packages
+
+An old package keeps its valid signature. A server, or anyone who controls it, can offer one again. The `sequence` in the app's record of the installed images is what stops a rollback.
+
+| `sequence` in the package | `identity` | Do |
+| --- | --- | --- |
+| Higher than installed | any | Install it. |
+| Same as installed | same | Nothing. It is the installed package. |
+| Same as installed | different | Refuse. Two releases can't share a number, so one of them is wrong. |
+| Lower than installed | any | Refuse, unless the user asks for the older image. |
+
+`verify --installed-sequence` refuses a lower number. It doesn't compare identities.
+
+**What this doesn't stop.** A server can go on offering the installed version and hide a newer one. A Mac with no images yet has no record, so it accepts any validly signed package. The format has no expiry date, because a date nobody renews would stop downloads for everyone.
+
+To add one later, put an optional `expires` field in the manifest, with a UTC time such as `2027-06-30T00:00:00Z`. It is covered by the signature. Readers written before then ignore it and keep working, so `format` stays `1`. Newer readers refuse a package whose time has passed. Re-sign the current manifest with a later time before it runs out. The chunks don't change. If old readers must obey the date too, raise `format` instead, which stops them from reading the package at all.
 
 ## Hosting
 
@@ -93,4 +110,5 @@ Chunk files never change under a given name, so they can be cached for good. Upl
 | Manifest | 16 MiB | Read into memory before the signature is checked. |
 | Signature | 1 KiB | The same. |
 | Image | 1 TiB each | Rejects nonsense sizes. |
+| Fresh downloads of a bad chunk | 1 | A second failure means the server's copy is bad, so trying again won't help. Resuming after a dropped connection doesn't count. |
 | Decoder memory | 128 MiB, in this tool only | Enough for the xz preset used here. Apple's decoder has no such setting. |
