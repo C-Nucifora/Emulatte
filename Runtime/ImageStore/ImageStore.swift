@@ -55,8 +55,14 @@ public struct ImageStore: Sendable {
   {
     let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
     let installed = try storage.installed()
-    if let installed, manifest.release.sequence < installed.sequence, !allowDowngrade {
-      throw ImageStoreError.downgrade
+    if let installed {
+      let release = manifest.release
+      if release.sequence < installed.sequence, !allowDowngrade {
+        throw ImageStoreError.downgrade
+      }
+      if release.sequence == installed.sequence, release.identity != installed.identity {
+        throw ImageStoreError.sequenceConflict(release.sequence)
+      }
     }
     return (manifest, installed)
   }

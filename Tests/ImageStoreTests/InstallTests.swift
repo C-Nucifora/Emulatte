@@ -69,6 +69,24 @@ struct InstallTests {
     #expect(try reopened.installed() == first)
   }
 
+  @Test func sameSequenceCannotDescribeDifferentImages() async throws {
+    let fixture = try Fixture()
+    let original = fixture.store(try fixture.make())
+    _ = try await original.install(from: base)
+    let changed = try fixture.renumber(fixture.make(2), to: 1)
+    let store = fixture.store(changed)
+    for allowDowngrade in [false, true] {
+      await #expect(throws: ImageStoreError.sequenceConflict(1)) {
+        try await store.release(at: base, allowDowngrade: allowDowngrade)
+      }
+      await #expect(throws: ImageStoreError.sequenceConflict(1)) {
+        try await store.install(from: base, allowDowngrade: allowDowngrade)
+      }
+    }
+    #expect(await changed.requests.chunks.isEmpty)
+    try fixture.check(store, sequence: 1)
+  }
+
   @Test func badSignatureAndEditedManifest() async throws {
     let fixture = try Fixture()
     var server = try fixture.make()

@@ -30,6 +30,8 @@ version and installed sequence without fetching chunks. Installation repeats
 the checks under the folder lock. Both calls refuse a lower sequence unless
 the caller passes `allowDowngrade: true`. The display version has no effect
 on this decision. The sequence runs from 1 to 2^53.
+For the same sequence, the image identity must match the installed set.
+Even an explicit downgrade cannot replace a sequence with different images.
 
 Compare the identity with the active instance to skip an import. Call
 `install` to record a newer sequence even when the image files are unchanged.
