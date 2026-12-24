@@ -37,6 +37,9 @@ frame rings for the app displays. No VM boots.
   display ports disconnect and keeps the session. Reopening Lime resumes
   that session. Quitting the manager shuts down the guest and removes the
   session file.
+* With Keep Android ready on and the library open, Android stays awake for
+  13 seconds after the last app closes. The grace period is ten seconds.
+  Closing the library then pauses it.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 

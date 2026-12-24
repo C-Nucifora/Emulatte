@@ -5,7 +5,7 @@ import Testing
 struct AndroidLifecycleTests {
   private var state = AndroidLifecycle.State(
     phase: .stopped, local: true, configured: true, keepReady: false, pauseAfterLastApp: false,
-    hasApps: false, hasSystemWindow: false, busy: false)
+    hasApps: false, hasSystemWindow: false, hasLibraryWindow: false, busy: false)
   private var policy = AndroidLifecycle()
 
   @Test mutating func warmStartWaitsForGuestAndHonoursStop() {
@@ -71,7 +71,9 @@ struct AndroidLifecycleTests {
   @Test mutating func rechecksWindowsWorkAndPreferences() {
     state.phase = .running
     state.keepReady = true
-    for flag in [\AndroidLifecycle.State.hasApps, \.hasSystemWindow, \.busy] {
+    for flag in [
+      \AndroidLifecycle.State.hasApps, \.hasSystemWindow, \.hasLibraryWindow, \.busy,
+    ] {
       #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
       state[keyPath: flag] = true
       #expect(policy.handle(.graceElapsed, in: state) == .none)
@@ -81,6 +83,40 @@ struct AndroidLifecycleTests {
     state.keepReady = false
     #expect(policy.handle(.activityChanged, in: state) == .cancelPause)
     #expect(policy.handle(.graceElapsed, in: state) == .none)
+  }
+
+  @Test mutating func anOpenLibraryKeepsAndroidRunning() {
+    state.phase = .running
+    state.keepReady = true
+    state.pauseAfterLastApp = true
+    state.hasLibraryWindow = true
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    #expect(policy.handle(.appClosed, in: state) == .none)
+    state.hasLibraryWindow = false
+    #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
+    // Opening it again during the grace period calls the pause off.
+    state.hasLibraryWindow = true
+    #expect(policy.handle(.activityChanged, in: state) == .cancelPause)
+  }
+
+  @Test mutating func aResumeByHandLastsUntilAnAppCloses() {
+    state.keepReady = true
+    state.phase = .paused
+    #expect(policy.handle(.resumedByUser, in: state) == .none)
+    state.phase = .running
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    state.hasApps = true
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    state.hasApps = false
+    #expect(policy.handle(.appClosed, in: state) == .schedulePause)
+    #expect(policy.handle(.graceElapsed, in: state) == .pause)
+  }
+
+  @Test mutating func turningKeepReadyOnEndsAResumeByHand() {
+    state.phase = .running
+    state.keepReady = true
+    _ = policy.handle(.resumedByUser, in: state)
+    #expect(policy.handle(.prepare, in: state) == .schedulePause)
   }
 
   @Test mutating func pressureOnlyOffersStopAndClickRechecksWindows() {

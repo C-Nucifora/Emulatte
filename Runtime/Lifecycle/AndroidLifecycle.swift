@@ -15,11 +15,12 @@ public struct AndroidLifecycle {
     public var pauseAfterLastApp: Bool
     public var hasApps: Bool
     public var hasSystemWindow: Bool
+    public var hasLibraryWindow: Bool
     public var busy: Bool
 
     public init(
       phase: Phase, local: Bool, configured: Bool, keepReady: Bool, pauseAfterLastApp: Bool,
-      hasApps: Bool, hasSystemWindow: Bool, busy: Bool
+      hasApps: Bool, hasSystemWindow: Bool, hasLibraryWindow: Bool, busy: Bool
     ) {
       self.phase = phase
       self.local = local
@@ -28,6 +29,7 @@ public struct AndroidLifecycle {
       self.pauseAfterLastApp = pauseAfterLastApp
       self.hasApps = hasApps
       self.hasSystemWindow = hasSystemWindow
+      self.hasLibraryWindow = hasLibraryWindow
       self.busy = busy
     }
 
@@ -42,6 +44,8 @@ public struct AndroidLifecycle {
 
   public enum Event: Equatable {
     case prepare, openApp, appClosed, activityChanged, graceElapsed
+    /// The user resumed Android with a button, not by opening a window.
+    case resumedByUser
     case freeMemory(underPressure: Bool)
   }
 
@@ -51,12 +55,16 @@ public struct AndroidLifecycle {
 
   private var closedApp = false
   private var scheduled = false
+  /// Keeping Android ready must not undo the user's own resume. Closing an app
+  /// ends the exception.
+  private var resumedByUser = false
 
   public init() {}
 
   public mutating func handle(_ event: Event, in state: State) -> Action {
     switch event {
     case .prepare:
+      resumedByUser = false
       if state.keepReady && state.local && state.configured && state.phase == .stopped {
         return .start
       }
@@ -70,6 +78,9 @@ public struct AndroidLifecycle {
       }
     case .appClosed:
       closedApp = state.pauseAfterLastApp
+      resumedByUser = false
+    case .resumedByUser:
+      resumedByUser = true
     case .activityChanged: break
     case .graceElapsed:
       guard scheduled else { return .none }
@@ -79,8 +90,9 @@ public struct AndroidLifecycle {
     }
 
     if !state.pauseAfterLastApp { closedApp = false }
-    guard state.local, state.phase == .running, state.keepReady || closedApp,
-      !state.hasApps, !state.hasSystemWindow, !state.busy
+    guard state.local, state.phase == .running,
+      (state.keepReady && !resumedByUser) || closedApp,
+      !state.hasApps, !state.hasSystemWindow, !state.hasLibraryWindow, !state.busy
     else {
       guard scheduled else { return .none }
       scheduled = false

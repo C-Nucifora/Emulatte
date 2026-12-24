@@ -104,6 +104,9 @@ def exercise(driver, output, home, stack):
     def inspect(*names):
         return json.loads(tool("inspect", *(running[name].pid for name in names)))
 
+    def titles():
+        return json.loads(tool("state", manager))
+
     def open_app(label):
         package = library[label]["package"]
         activity = library[label]["activity"]
@@ -204,6 +207,20 @@ def exercise(driver, output, home, stack):
     wait("Lime relaunched", lambda: sum(e.get("launched") == "Lime" for e in events()) == 2)
     quit("Lime")
     wait("Second idle pause", lambda: commands().count("pause") == 3)
+    # With the library open, Android must outlast the ten second grace period.
+    tool("menu", manager, "Keep Android ready")
+    tool("menu", manager, "Open Library")
+    library_title, = wait("Library opened", lambda: titles())
+    tool("menu", manager, "Resume Android")
+    wait("Resumed from the menu", lambda: commands().count("resume") == 3)
+    open_app("Lime")
+    wait("Lime opened over the library",
+         lambda: sum(e.get("launched") == "Lime" for e in events()) == 3)
+    quit("Lime")
+    time.sleep(13)
+    check(commands().count("pause") == 3, "Android paused under an open library")
+    tool("close", manager, library_title)
+    wait("Closing the library paused Android", lambda: commands().count("pause") == 4)
     quit("manager")
     status, = exits.control(None, 1, 5)
     check(status.data == 0, f"Engine exit status {status.data}")

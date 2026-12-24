@@ -45,6 +45,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     model.bringForward = { [weak self] in self?.showLibrary() }
+    model.session.hasLibraryWindow = { [weak self] in self?.library?.isVisible == true }
     installMenus(name: "Emulatte", library: self)
     status = MenuBar(library: self)
     let session = model.session
@@ -62,7 +63,14 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func windowWillClose(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
+    // The window still counts as visible until this returns.
+    Task { model.session.pauseIfIdle() }
   }
+
+  func windowDidMiniaturize(_ notification: Notification) { model.session.pauseIfIdle() }
+  func windowDidDeminiaturize(_ notification: Notification) { model.session.pauseIfIdle() }
+  func applicationDidHide(_ notification: Notification) { model.session.pauseIfIdle() }
+  func applicationDidUnhide(_ notification: Notification) { model.session.pauseIfIdle() }
 
   func application(_ application: NSApplication, open urls: [URL]) {
     model.inspect(urls)
@@ -92,6 +100,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
     library?.makeKeyAndOrderFront(nil)
     NSApp.activate()
+    model.session.pauseIfIdle()
   }
 
   @objc func openPackages() {

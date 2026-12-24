@@ -12,11 +12,17 @@ func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
   return result
 }
 
-func appWindow(_ pid: pid_t) -> AXUIElement {
-  let app = AXUIElementCreateApplication(pid)
-  guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
-    windows.count == 1
-  else { fail("Expected one accessible window for \(pid)") }
+func appWindows(_ pid: pid_t) -> [AXUIElement] {
+  attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+}
+
+func title(_ window: AXUIElement) -> String {
+  attribute(window, kAXTitleAttribute) as? String ?? ""
+}
+
+func appWindow(_ pid: pid_t, title wanted: String? = nil) -> AXUIElement {
+  let windows = appWindows(pid).filter { wanted == nil || title($0) == wanted }
+  guard windows.count == 1 else { fail("Expected one accessible window for \(pid)") }
   return windows[0]
 }
 
@@ -101,8 +107,11 @@ case "minimize", "restore":
   let result = AXUIElementSetAttributeValue(
     window, kAXMinimizedAttribute as CFString, NSNumber(value: args[1] == "minimize"))
   guard result == .success else { fail("Changing minimization failed with \(result.rawValue)") }
+case "state":
+  let titles = appWindows(pid_t(args[2])!).map(title)
+  print(String(decoding: try JSONEncoder().encode(titles), as: UTF8.self))
 case "close":
-  let window = appWindow(pid_t(args[2])!)
+  let window = appWindow(pid_t(args[2])!, title: args.count > 3 ? args[3] : nil)
   guard let button = attribute(window, kAXCloseButtonAttribute),
     AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
   else { fail("Could not press the window close button") }

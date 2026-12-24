@@ -103,6 +103,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   var onShowLibrary: (() -> Void)?
   var onShowSystem: (() -> Void)?
   var hasSystemWindow: (() -> Bool)?
+  var hasLibraryWindow: (() -> Bool)?
   var canPauseWhenIdle: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
   var onPause: ((Bool) -> Void)?
@@ -291,7 +292,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     return AndroidLifecycle.State(
       phase: phase, local: settings.mode == .managed, configured: settings.isConfigured,
       keepReady: background.keepReady, pauseAfterLastApp: pauseAfterLastApp, hasApps: hasApps,
-      hasSystemWindow: hasSystemWindow?() == true,
+      hasSystemWindow: hasSystemWindow?() == true, hasLibraryWindow: hasLibraryWindow?() == true,
       busy: pauseRequested || canPauseWhenIdle?() != true)
   }
 
@@ -725,6 +726,14 @@ final class RuntimeManager: NSObject, ObservableObject {
       location.resume()
     }
     if !paused || !pauseRequested { onPause?(paused) }
+  }
+
+  /// For the Pause and Resume buttons. Android then stays awake after a resume
+  /// until an app has been closed.
+  func togglePauseByHand() {
+    let resuming = phase == .paused
+    togglePause()
+    if resuming { background.handle(.resumedByUser, session: self) }
   }
 
   func togglePause() {

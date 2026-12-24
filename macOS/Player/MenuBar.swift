@@ -113,11 +113,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
   }
 
   @objc private func pause() {
-    if session.phase == .running { session.togglePause() }
+    if session.phase == .running { session.togglePauseByHand() }
   }
 
   @objc private func resume() {
-    if session.phase == .paused { session.togglePause() }
+    if session.phase == .paused { session.togglePauseByHand() }
   }
 
   @objc private func freeMemory() {

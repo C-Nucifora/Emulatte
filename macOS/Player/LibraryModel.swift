@@ -183,7 +183,7 @@ final class LibraryModel: ObservableObject {
 
   func start() {
     if session.phase == .paused {
-      session.togglePause()
+      session.togglePauseByHand()
     } else if session.settings.isConfigured {
       session.start()
     } else {
