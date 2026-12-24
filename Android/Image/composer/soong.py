@@ -228,8 +228,13 @@ class Build:
         self.crates = {}
 
     def run(self, *command, env=None, stdout=None):
-        """Run in the tree. PWD makes clang record an empty compilation directory, as Soong's $relPwd."""
-        environment = {**os.environ, "PWD": "/proc/self/cwd", "PYTHONDONTWRITEBYTECODE": "1"}
+        """Run in the tree. PWD makes clang record an empty compilation directory, as Soong's $relPwd.
+
+        The caller's environment stays out. CPATH, CCC_OVERRIDE_OPTIONS or LD_PRELOAD would change
+        a patched build after the control build passed without them.
+        """
+        environment = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
+        environment |= {"PWD": "/proc/self/cwd", "PYTHONDONTWRITEBYTECODE": "1"}
         result = subprocess.run([str(c) for c in command], cwd=self.root, env={**environment, **(env or {})},
                                 stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if result.returncode:

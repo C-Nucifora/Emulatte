@@ -318,6 +318,18 @@ class Flags(Scratch):
             ("bionic/libc/a.c", "a.c"), ("bionic/libc/b.cpp", "b.cpp"),
             ("out/gen/genrule/gen/src/g.c", "gen/g.c")])
 
+    def test_commands_do_not_inherit_the_callers_environment(self):
+        build = soong.Build(self.work)
+        with patch.dict(os.environ, CPATH="/tmp/planted", CCC_OVERRIDE_OPTIONS="+-fno-stack-protector",
+                        PYTHONHASHSEED="0", HOME="/home/demo"):
+            seen = dict(line.split("=", 1) for line in
+                        build.run("env", env={"PYTHONPATH": "pinned"}).stdout.splitlines())
+        self.assertEqual({k: seen[k] for k in ("HOME", "PWD", "PYTHONPATH", "PATH")},
+                         {"HOME": "/home/demo", "PWD": "/proc/self/cwd", "PYTHONPATH": "pinned",
+                          "PATH": os.environ["PATH"]})
+        self.assertLessEqual(set(seen), {"HOME", "PATH", "TMPDIR", "PWD", "PYTHONPATH",
+                                         "PYTHONDONTWRITEBYTECODE"})
+
     def test_static_libraries_are_ordered_by_dependency(self):
         dependencies = {"mesa_util": ["blake3", "mesa_util_c11"],
                         "vulkan_util": ["blake3", "mesa_util", "mesa_util_c11"]}
