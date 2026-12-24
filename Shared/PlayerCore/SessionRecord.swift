@@ -40,15 +40,67 @@ public struct SessionRecord: Codable, Sendable {
     self.refreshRate = refreshRate
   }
 
-  public func publish() throws {
-    try JSONEncoder().encode(self).write(to: PlayerPaths.session, options: .atomic)
+  public func publish() throws { try publish(at: PlayerPaths.session) }
+
+  /// Data's atomic write would leave the file readable by other accounts.
+  func publish(at url: URL) throws {
+    let data = try JSONEncoder().encode(self)
+    let folder = url.deletingLastPathComponent()
+    try PlayerPaths.privateDirectory(folder)
+    let partial = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)").path
+    let fd = open(partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw PlayerError("Could not save the Android session.") }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    do {
+      try file.write(contentsOf: data)
+      guard rename(partial, url.path) == 0 else {
+        throw PlayerError("Could not save the Android session.")
+      }
+    } catch {
+      unlink(partial)
+      throw error
+    }
   }
 
-  public static func current() -> SessionRecord? { current(at: PlayerPaths.session) }
+  public static func current() -> SessionRecord? { trusted(at: PlayerPaths.session) }
 
+  /// Launchers send input and file requests to the sockets this record names, so nobody else may
+  /// be able to write the record or put a socket in that folder.
+  static func trusted(at url: URL) -> SessionRecord? {
+    guard isPrivate(url.deletingLastPathComponent(), type: S_IFDIR) else { return nil }
+    let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { return nil }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var info = stat()
+    guard fstat(fd, &info) == 0, isPrivate(info, type: S_IFREG),
+      let data = try? file.readToEnd(), let record = decode(data),
+      isPrivate(record.runtime, type: S_IFDIR)
+    else { return nil }
+    // Same rule as RuntimeConfiguration.validate. The folder's mode protects the sockets.
+    for name in ["control.sock", "vsock.sock"] {
+      guard lstat(record.runtime.appending(path: name).path, &info) == 0,
+        info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid()
+      else { return nil }
+    }
+    return record
+  }
+
+  private static func isPrivate(_ url: URL, type: mode_t) -> Bool {
+    var info = stat()
+    return lstat(url.path, &info) == 0 && isPrivate(info, type: type)
+  }
+
+  private static func isPrivate(_ info: stat, type: mode_t) -> Bool {
+    info.st_mode & S_IFMT == type && info.st_uid == getuid() && info.st_mode & 0o077 == 0
+  }
+
+  /// Enough for the manager to recognise its own record. Use `trusted` before connecting.
   static func current(at url: URL) -> SessionRecord? {
-    guard let data = try? Data(contentsOf: url),
-      let record = try? JSONDecoder().decode(Self.self, from: data),
+    (try? Data(contentsOf: url)).flatMap(decode)
+  }
+
+  private static func decode(_ data: Data) -> SessionRecord? {
+    guard let record = try? JSONDecoder().decode(Self.self, from: data),
       record.manager > 1, kill(record.manager, 0) == 0, record.runtime.isFileURL
     else { return nil }
     return record
