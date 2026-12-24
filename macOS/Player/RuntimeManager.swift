@@ -70,6 +70,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if settings.images != oldValue.images || settings.mode != oldValue.mode {
         damagedInstance = nil
       }
+      selectHostState()
     }
   }
   @Published var pauseAfterLastApp = UserDefaults.standard.bool(forKey: RuntimeManager.pauseKey) {
@@ -180,6 +181,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         return initial
       }()
     super.init()
+    selectHostState()
     DistributedNotificationCenter.default().addObserver(
       self, selector: #selector(wake(_:)), name: Self.requestWake, object: nil)
     DistributedNotificationCenter.default().addObserver(
@@ -204,6 +206,10 @@ final class RuntimeManager: NSObject, ObservableObject {
       self, selector: #selector(becameActive),
       name: NSApplication.didBecomeActiveNotification,
       object: nil)
+  }
+
+  private func selectHostState() {
+    hostState.select(settings.mode == .managed ? settings.selection?.id : nil)
   }
 
   /// Where a launcher would be, for a process that says it is one. The name

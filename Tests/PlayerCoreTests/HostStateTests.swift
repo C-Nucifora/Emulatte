@@ -118,7 +118,7 @@
     }
 
     @Test func guestReportTurnsHeldItemsOff() {
-      var following = HostStateFollowing()
+      var following = HostStateFollowing(off: [])
       following.received(.applied(following: [.appearance, .hour24]), resumed: [])
       #expect(following.held == [.languages, .fontScale])
       #expect(following.isOn(.appearance))
@@ -128,7 +128,7 @@
     }
 
     @Test func turningAnItemOnAsksToResumeUntilAnswered() {
-      var following = HostStateFollowing()
+      var following = HostStateFollowing(off: [])
       following.received(.applied(following: []), resumed: [])
       following.set(.languages, on: true)
       #expect(following.isOn(.languages))
@@ -141,7 +141,7 @@
     }
 
     @Test func anOlderReplyDoesNotUndoANewerSwitch() {
-      var following = HostStateFollowing()
+      var following = HostStateFollowing(off: [])
       // Switched on while a request without the resume was on its way.
       following.set(.appearance, on: true)
       following.received(.applied(following: []), resumed: [])
@@ -156,7 +156,7 @@
     }
 
     @Test func switchedOffItemsAreNeitherSentNorResumed() {
-      var following = HostStateFollowing()
+      var following = HostStateFollowing(off: [])
       following.set(.languages, on: true)
       following.set(.languages, on: false)
       following.set(.hour24, on: false)
@@ -165,6 +165,34 @@
       let state = GuestHostState(
         appearance: .dark, languages: ["en-AU"], hour24: true, fontScale: 1.0)
       #expect(following.outgoing(state) == GuestHostState(appearance: .dark, fontScale: 1.0))
+    }
+
+    @Test func languagesAndTheTimeFormatAreOptIn() {
+      let following = HostStateFollowing()
+      #expect(following.isOn(.appearance))
+      #expect(following.isOn(.fontScale))
+      #expect(!following.isOn(.languages))
+      #expect(!following.isOn(.hour24))
+      let state = GuestHostState(
+        appearance: .dark, languages: ["en-AU"], hour24: true, fontScale: 1.0)
+      #expect(following.outgoing(state) == GuestHostState(appearance: .dark, fontScale: 1.0))
+    }
+
+    @Test func eachInstanceKeepsItsOwnSwitches() throws {
+      let suite = "host-state-\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let store = HostStateStore(defaults: defaults)
+      let (one, two) = (UUID(), UUID())
+      var first = store[one]
+      first.set(.languages, on: true)
+      first.set(.appearance, on: false)
+      store[one] = first
+      let reopened = HostStateStore(defaults: defaults)
+      #expect(reopened[one].isOn(.languages))
+      #expect(!reopened[one].isOn(.appearance))
+      #expect(reopened[one].pendingResume == [.languages])
+      #expect(reopened[two] == HostStateFollowing())
     }
 
     @Test func languageTagsTakeTheMacsRegionWithoutChangingLanguage() {

@@ -102,12 +102,16 @@ public enum GuestHostStateSync: Equatable, Sendable {
 /// The Mac's side of the follow rule: which items are switched off here, which
 /// ones Android holds for the user, and which to take back.
 public struct HostStateFollowing: Equatable, Sendable {
+  /// Off until the user turns them on. Every Android app can read these, and
+  /// they say something about who and where the user is.
+  public static let optIn: Set<GuestHostState.Item> = [.languages, .hour24]
+
   public private(set) var off: Set<GuestHostState.Item>
   public private(set) var pendingResume: Set<GuestHostState.Item>
   public private(set) var held: Set<GuestHostState.Item> = []
 
   public init(
-    off: Set<GuestHostState.Item> = [], pendingResume: Set<GuestHostState.Item> = []
+    off: Set<GuestHostState.Item> = optIn, pendingResume: Set<GuestHostState.Item> = []
   ) {
     self.off = off
     self.pendingResume = pendingResume
@@ -159,6 +163,43 @@ public struct HostStateFollowing: Equatable, Sendable {
   /// What Android holds is unknown until it answers again.
   public mutating func disconnected() {
     held = []
+  }
+}
+
+/// Remembers the switches of each Android instance.
+public struct HostStateStore {
+  static let key = "hostStateSwitches"
+  private let defaults: UserDefaults
+
+  private struct Saved: Codable {
+    let off: [String]
+    let resume: [String]
+  }
+
+  public init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+  }
+
+  public subscript(instance: UUID) -> HostStateFollowing {
+    get {
+      guard let saved = all[instance.uuidString] else { return HostStateFollowing() }
+      return HostStateFollowing(
+        off: Set(saved.off.compactMap(GuestHostState.Item.init(rawValue:))),
+        pendingResume: Set(saved.resume.compactMap(GuestHostState.Item.init(rawValue:))))
+    }
+    nonmutating set {
+      var instances = all
+      instances[instance.uuidString] = Saved(
+        off: newValue.off.map(\.rawValue).sorted(),
+        resume: newValue.pendingResume.map(\.rawValue).sorted())
+      if let data = try? JSONEncoder().encode(instances) { defaults.set(data, forKey: Self.key) }
+    }
+  }
+
+  private var all: [String: Saved] {
+    defaults.data(forKey: Self.key).flatMap {
+      try? JSONDecoder().decode([String: Saved].self, from: $0)
+    } ?? [:]
   }
 }
 

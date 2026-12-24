@@ -6,16 +6,17 @@ import SwiftUI
 /// when a session starts and whenever one of them changes.
 @MainActor
 final class HostStateMatcher: NSObject, ObservableObject {
-  private static let offKey = "hostStateOff"
-  private static let resumeKey = "hostStateResume"
   private static let textSizeKey = "hostStateTextSize"
 
-  @Published private(set) var following: HostStateFollowing {
+  @Published private(set) var following = HostStateFollowing() {
     didSet {
-      Self.save(following.off, key: Self.offKey)
-      Self.save(following.pendingResume, key: Self.resumeKey)
+      if let instance { store[instance] = following }
     }
   }
+  /// The instance these switches belong to, running or not. An engine that
+  /// Emulatte did not start has none, so its switches last for one session.
+  @Published private(set) var instance: UUID?
+  @Published private(set) var isConnected = false
   @Published var textSize: HostTextSize {
     didSet {
       UserDefaults.standard.set(textSize.rawValue, forKey: Self.textSizeKey)
@@ -25,6 +26,7 @@ final class HostStateMatcher: NSObject, ObservableObject {
   @Published private(set) var isSupported = true
   @Published private(set) var failure: String?
 
+  private let store = HostStateStore()
   private var session: GuestHostStateSession?
   private var appearanceObservation: NSKeyValueObservation?
   private var task: Task<Void, Never>?
@@ -33,8 +35,6 @@ final class HostStateMatcher: NSObject, ObservableObject {
   private var paused = false
 
   override init() {
-    following = HostStateFollowing(
-      off: Self.load(key: Self.offKey), pendingResume: Self.load(key: Self.resumeKey))
     textSize =
       UserDefaults.standard.string(forKey: Self.textSizeKey).flatMap(HostTextSize.init(rawValue:))
       ?? .standard
@@ -44,17 +44,19 @@ final class HostStateMatcher: NSObject, ObservableObject {
       name: NSLocale.currentLocaleDidChangeNotification, object: nil)
   }
 
-  private static func load(key: String) -> Set<GuestHostState.Item> {
-    let names = UserDefaults.standard.stringArray(forKey: key) ?? []
-    return Set(names.compactMap(GuestHostState.Item.init(rawValue:)))
-  }
-
-  private static func save(_ items: Set<GuestHostState.Item>, key: String) {
-    UserDefaults.standard.set(items.map(\.rawValue).sorted(), forKey: key)
+  /// Shows the switches of the instance that runs now or would start next.
+  func select(_ next: UUID?) {
+    guard next != instance else { return }
+    // Loading must not write to either instance.
+    instance = nil
+    following = next.map { store[$0] } ?? HostStateFollowing()
+    instance = next
   }
 
   func connect(_ guest: GuestClient) {
     disconnect()
+    if instance == nil { following = HostStateFollowing() }
+    isConnected = true
     session = GuestHostStateSession(guest: guest)
     appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
       // The new value is in place by the time the main actor runs this.
@@ -67,6 +69,7 @@ final class HostStateMatcher: NSObject, ObservableObject {
     pause()
     paused = false
     session = nil
+    isConnected = false
     appearanceObservation = nil
     following.disconnected()
     isSupported = true
@@ -161,21 +164,30 @@ final class HostStateMatcher: NSObject, ObservableObject {
 struct MatchMacSection: View {
   @ObservedObject var matcher: HostStateMatcher
 
+  private var canEdit: Bool { matcher.instance != nil || matcher.isConnected }
+
   var body: some View {
     Section {
-      toggle("Appearance", .appearance)
-      toggle("Language and region", .languages)
-      toggle("12 or 24-hour time", .hour24)
-      toggle("Text size", .fontScale)
+      Group {
+        toggle("Appearance", .appearance)
+        toggle("Text size", .fontScale)
+        toggle("Language and region", .languages)
+        toggle("12 or 24-hour time", .hour24)
+      }
+      .disabled(!canEdit)
       Picker("Android text size", selection: $matcher.textSize) {
         ForEach(HostTextSize.allCases) { size in
           Text(size.label).tag(size)
         }
       }
-      .disabled(!matcher.following.isOn(.fontScale))
+      .disabled(!canEdit || !matcher.following.isOn(.fontScale))
     } header: {
       Text("Match this Mac")
     } footer: {
+      if !canEdit { Text("Start Android once to choose what it matches.") }
+      Text(
+        "Language and region, and the time format, are off until you turn them on. Every Android app can read them. Each Android instance has its own switches."
+      )
       Text(
         "If you change one of these in Android’s settings, the Mac leaves it alone. Turn its switch on again to match the Mac. Changing the language restarts open Android apps."
       )
