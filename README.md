@@ -29,7 +29,7 @@ build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 
 Each new instance starts from a private snapshot. Choose its data disk capacity at setup. The suggested 64 GiB disk grows as Android writes to it. Reopening the same image set keeps its existing disk.
 
-The player reserves one display for Android System and supports up to 15 app displays. Click inside the destination window after Cmd-Tab to direct typing there. Game controls map keys to touch points. Clipboard transfers are manual. You can share one folder for the session and opt in to mirroring public notification text.
+The player reserves one display for Android System and supports up to 15 app displays. Click inside the destination window after Cmd-Tab to direct typing there. Game controls map keys to touch points. Copying text between clipboards is manual unless you turn on plain text sync. You can also share one folder for the session, a location or the microphone, and opt in to mirroring public notification text.
 
 ## Run the tests
 

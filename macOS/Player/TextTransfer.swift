@@ -2,8 +2,8 @@ import AppKit
 import PlayerCore
 import PlayerInput
 
-/// Only invoked by an explicit Edit menu action. The normal copy and paste
-/// shortcuts stay inside Android. There is no clipboard listener.
+/// Copies once, from an Edit menu action. The normal copy and paste shortcuts
+/// stay inside Android. `ClipboardSync` handles the optional automatic sync.
 @MainActor
 enum TextTransfer {
   static func copy(
