@@ -307,7 +307,8 @@ Both engines have these changes.
 - Android apps can't reach servers on the Mac's `127.0.0.1`. See [Access to the Mac's own servers](#access-to-the-macs-own-servers).
 - A guest flush syncs only the partitions written since the last one. Before, it synced all seven writable partitions. Each sync is still an `F_FULLFSYNC` that finishes before the guest gets its answer.
 - The engine skips the frames of a display that nobody watches. When a subscriber comes, it publishes the current picture at once.
-- It publishes a frame only if its pixels changed. Android presents every display when any of them draws, so an idle window would otherwise get as many frames as the busiest one. The engine still reads each of them back to compare.
+- It publishes a ring frame only if its pixels changed. Android presents every display when any of them draws, so an idle window would otherwise get as many frames as the busiest one. The engine still reads each of them back to compare.
+- With a GPU renderer, a window can get its frames in IOSurfaces instead of the shared memory ring. See [Frames in IOSurfaces](#frames-in-iosurfaces).
 - Turning the microphone on opens it for a recording that is already running.
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
 - `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New disk files get mode 0600.
@@ -344,6 +345,7 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | `--data-size-gib N` | The image's `userdata.img` | Creates a blank data disk of `N` GiB on first use |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
+| `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `--version` | | Prints the version and the variant, then exits |
 | `--features` | | Prints what the engine supports, then exits. See [Ask what the engine supports](#ask-what-the-engine-supports) |
 
@@ -356,6 +358,7 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | `subscribe` | Frames from every display, as before |
 | `stats` | Answers `ok` and one line of counters |
 | `features` | Answers `ok` and what the engine supports, as words on one line |
+| `surface-enable`, `surface-accept`, `surface-release`, `surface-refresh`, `surface-fallback` | The window's side of [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `motion <ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>` | Sets the accelerometer in m/s², the gyroscope in rad/s and the magnetometer in µT |
 | `motion off` | Returns to a phone standing upright and still, the default |
 
@@ -373,6 +376,8 @@ The engine reads back every display while a plain `subscribe` is open. The app u
 | `display1.read` | Frames read back from the GPU. Always 0 with software rendering |
 | `display1.skipped` | Frames nobody watched |
 | `display1.unchanged` | Frames with the same pixels as the one before, which it did not publish |
+| `display1.surfaces` | Frames put in IOSurfaces |
+| `display1.held` | Times a frame waited because the window still had all three surfaces |
 | `disk.flushes`, `disk.flush_us` | Flushes the guest asked for and their total time in microseconds |
 | `disk.syncs` | Partitions those flushes synced |
 | `net.tcp`, `net.udp` | Network flows open now |
@@ -388,7 +393,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | Word | What you can rely on |
 | --- | --- |
 | `camera-facing` | Cameras from `--cameras` tell Android which way they look. Without it, don't pass `--cameras` to an Android 17 image |
-| `changed-frames` | A `frame` event means new pixels. An idle display sends none, so silence is not a stall |
+| `changed-frames` | A `frame` event means new pixels. An idle display sends none, so silence is not a stall. This is about the ring. A `surface` event can repeat the picture |
 | `data-size` | `--data-size-gib` |
 | `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
 | `live-microphone` | `microphone on` reaches a recording that is already running |
@@ -398,8 +403,45 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `return-free-memory` | `--return-free-memory` |
 | `stats` | The `stats` command |
 | `subscribe-displays` | `subscribe` takes display numbers or `none` |
+| `surfaces` | The `surface-` commands. The engine refuses `surface-enable` with software rendering, or with a renderer that has no surface copies |
 
 Both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
+
+### Frames in IOSurfaces
+
+The engine is the producer of the protocol in [SurfaceProtocol.swift](../../Runtime/Engine/SurfaceProtocol.swift). Its code is `virtio/gpu/surfaces.rs`, which cites the numbered rules, and `virtio/gpu/surfaces/ffi.rs`, which holds every foreign call. It uses the renderer's [surface copies](#surface-copies).
+
+A window sends `surface-enable`. The engine makes three surfaces of the size its display shows and offers them. Only the process at the other end of that control connection can fetch them, and only while it holds the lock on `Displays/<window>.lock` in the support folder. The engine reads that folder's path from `--support-dir` and never from a client. An offer nobody fetches within 4 seconds is withdrawn.
+
+After `surface-accept`, each flush that used to cause a read back starts a GPU copy instead. The engine neither reads the display back nor writes its ring, and frees the ring's memory. Any other subscriber gets no `frame` events for that display meanwhile. `snapshot` still works.
+
+The ring starts again, with a new layout and the current picture, in these cases.
+
+| Case | What follows |
+| --- | --- |
+| `surface-fallback` | The window stays on the ring until it sends `surface-enable` again |
+| The display changes size, the guest resets, or the display is unplugged and comes back | A new offer, and the ring until the window accepts it |
+| The display shows something the renderer can't copy, such as a dumb buffer | The ring, and a new offer once it shows a picture again |
+| A copy fails | A new offer if that pool had worked before. Otherwise the ring until the window asks again |
+| The control connection closes | The ring, for whoever else watches |
+
+An offer always comes after the ring's newest `frames` event, because a window that hears of a layout drops an offer it has not taken yet.
+
+The engine can't tell whether a flush changed the picture without reading it back, so a window with surfaces gets every flush of its display. Android flushes every display whenever one of them draws.
+
+CPU time of the engine per frame at 2560 × 1440 and 144 Hz, on an M3 Pro that was busy with other work. It is the median of 9 runs of 288 frames, with no guest, and leaves out what the same guest commands cost when nobody watches. The ring's share includes the comparison with the last frame.
+
+| Displays drawing | Ring | IOSurfaces |
+| --- | --- | --- |
+| 1 | 1.78 ms | 0.54 ms |
+| 4 | 0.88 ms | 0.22 ms |
+
+This test needs a renderer and this Mac's GPU, so `cargo test` skips it. It drives the engine through its virtio queue and control socket and checks every pixel. Add `EMULATTE_SURFACE_PROBE` with the path of a built `SurfaceProbe` to include that as a consumer, an intruder and a consumer that is killed. `EMULATTE_SURFACE_TIMES=1` measures the table instead.
+
+```sh
+EMULATTE_RENDERER=/path/to/android-player/build/Renderer TMPDIR=/tmp/avo \
+    cargo test --locked -p avo-vmm -- --ignored --nocapture surfaces_with_a_renderer
+```
 
 ### Free memory
 
@@ -461,7 +503,7 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 227 passed and 2 ignored each. The ignored tests need the Mac's audio output and a Bluetooth controller. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0017 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
+The engine's own tests pass for both engines, with 246 passed and 3 ignored each. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0018 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 

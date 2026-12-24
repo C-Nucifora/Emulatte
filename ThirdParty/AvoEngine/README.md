@@ -34,21 +34,23 @@ somebody watches, open the microphone during a recording,
 keep the instance and runtime folders private and report which variant runs.
 New control commands return counters, list the engine's features and set the
 motion sensors. Cameras tell Android which way they look. With a flag, memory
-the guest has free goes back to the Mac.
+the guest has free goes back to the Mac. A window can get its frames in
+IOSurfaces that the renderer fills.
 
 The last patches, named `harden`, set SELinux to enforcing, disable the serial
 console, remove debug ramdisk overrides and name the variant. `avo-vmm` has
 every patch. `avo-vmm-dev` leaves out the `harden` patches.
 
-Under `engine/hvf/vmm/src` the patches add `features.rs`, `stats.rs` and
-`virtio/balloon.rs` and change these files.
+Under `engine/hvf/vmm/src` the patches add `features.rs`, `stats.rs`,
+`virtio/balloon.rs`, `virtio/gpu/surfaces.rs` and `virtio/gpu/surfaces/`, and
+change these files.
 
 - `android.rs`, `control.rs`, `cuttlefish.rs`, `disk.rs`, `frames.rs`,
   `machine.rs`, `main.rs`, `memory.rs`, `net.rs`, `pause.rs`, `sensors.rs` and
   `sparse.rs`
 - `virtio/block.rs`, `virtio/console.rs`, `virtio/gpu.rs`,
-  `virtio/gpu/guest.rs`, `virtio/gpu/render.rs`, `virtio/media.rs`,
-  `virtio/mod.rs` and `virtio/sound.rs`
+  `virtio/gpu/gfxstream.rs`, `virtio/gpu/guest.rs`, `virtio/gpu/render.rs`,
+  `virtio/media.rs`, `virtio/mod.rs` and `virtio/sound.rs`
 
 Under `engine/hvf/hvf/src` they change `lib.rs` and `memory.rs`.
 

@@ -1,0 +1,3937 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 22:19:53 +1000
+Subject: [PATCH] put window frames in iosurfaces
+
+---
+ engine/hvf/vmm/src/control.rs                 |  55 +-
+ engine/hvf/vmm/src/cuttlefish.rs              |   4 +-
+ engine/hvf/vmm/src/features.rs                |   5 +-
+ engine/hvf/vmm/src/frames.rs                  |  75 +-
+ engine/hvf/vmm/src/main.rs                    |  18 +-
+ engine/hvf/vmm/src/stats.rs                   |  19 +-
+ engine/hvf/vmm/src/virtio/gpu.rs              |  22 +
+ engine/hvf/vmm/src/virtio/gpu/gfxstream.rs    |   3 +
+ engine/hvf/vmm/src/virtio/gpu/render.rs       | 230 +++--
+ engine/hvf/vmm/src/virtio/gpu/surfaces.rs     | 733 +++++++++++++++
+ engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs | 564 ++++++++++++
+ .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   | 820 +++++++++++++++++
+ .../hvf/vmm/src/virtio/gpu/surfaces/tests.rs  | 863 ++++++++++++++++++
+ 13 files changed, 3322 insertions(+), 89 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+ create mode 100644 engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs
+ create mode 100644 engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+ create mode 100644 engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index fa7e6812b743cc9c1381a782c75b253280edb724..aab91c76ddee3e61bd9d375420b19cc84c4199d4 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -51,6 +51,15 @@
+ //!                                     every display, or of none. The other
+ //!                                     events always come. Displays without a
+ //!                                     subscriber are not read back (frames.rs)
++//! surface-enable 1 <index> <session>  offer this connection's process surfaces
++//!                                     for the display's frames, instead of
++//!                                     shared memory (virtio/gpu/surfaces.rs)
++//! surface-accept 1 <index> <generation> <pool>
++//! surface-release 1 <index> <generation> <pool> <sequence> <slot>
++//! surface-refresh 1 <index> <generation> <pool>
++//! surface-fallback 1 <index> <generation> <pool>
++//!                                    the window's side of that. Its surfaces
++//!                                     go when this connection closes
+ //! camera feed                        turn this connection into the cameras'
+ //!                                     frames (camera.rs)
+ //! ```
+@@ -69,6 +78,10 @@
+ //! when Android's writes start waiting for room on the Mac's disk, and when
+ //! none waits any more (virtio/block.rs).
+ //!
++//! The process that asked for surfaces also hears `surfaces 1 <index>
++//! <generation> <pool> <pid> <width> <height> <bytes per row>`, an offer, and
++//! `surface 1 <index> <generation> <pool> <sequence> <slot>`, a frame.
++//!
+ //! In GPU mode (virtio/gpu/render.rs) they also get `gpu active <device>`
+ //! (the renderer runs, on that GPU), `gpu context` (the guest created its
+ //! first rendering context this boot), `gpu first-frame <index>` (the boot's
+@@ -79,6 +92,7 @@
+ use crate::gnss::{Fix, Gnss};
+ use crate::sensors::{Motion, Sensors};
+ use crate::frames::FrameHandle;
++use crate::virtio::gpu::surfaces::{Connection, ffi::Peer};
+ use crate::virtio::gpu::{DisplayControl, MAX_SCANOUTS, edid};
+ use crate::virtio::input::{self, Event, GamepadReport, InputSender};
+ use std::collections::{HashMap, VecDeque};
+@@ -184,10 +198,15 @@ fn frame_scanout(line: &str) -> Option<&str> {
+     line.strip_prefix("frame ")?.split(' ').next()
+ }
+ 
+-/// The scanout of a line about frames or their layout.
++/// The scanout of a line about frames, their layout or their surfaces.
+ fn frames_scanout(line: &str) -> Option<usize> {
+     let mut words = line.split(' ');
+-    matches!(words.next()?, "frame" | "frames" | "frames-off").then(|| words.next()?.parse().ok())?
++    match words.next()? {
++        "frame" | "frames" | "frames-off" => words.next()?.parse().ok(),
++        // After the protocol's version.
++        "surface" | "surfaces" => words.nth(1)?.parse().ok(),
++        _ => None,
++    }
+ }
+ 
+ /// The displays `subscribe` names, a bit each.
+@@ -271,6 +290,8 @@ fn hung_up(stream: &UnixStream) -> bool {
+ struct Subscriber {
+     /// The displays whose frames it takes, a bit each.
+     displays: u32,
++    /// Whose it is.
++    peer: Option<Peer>,
+     outbox: Arc<(Mutex<Outbox>, Condvar)>,
+     /// Shut down when the subscriber is dropped, which ends a write that
+     /// is stuck.
+@@ -300,7 +321,7 @@ impl Subscriber {
+                 }
+             }
+         })?;
+-        Ok(Subscriber { displays, outbox, stream })
++        Ok(Subscriber { displays, peer: Peer::of(&stream), outbox, stream })
+     }
+ 
+     /// Whether it is still there and takes the frames of display `index`.
+@@ -365,6 +386,13 @@ impl Controls {
+         frames.set_events(Arc::new(move |event: String| {
+             fanout.lock().unwrap().retain(|s| s.send(event.clone()));
+         }));
++        if let Some(surfaces) = displays.surfaces() {
++            // Only the window's own process: the others have no use for them.
++            let windows = subscribers.clone();
++            surfaces.set_events(Box::new(move |peer, line| {
++                windows.lock().unwrap().retain(|s| s.peer.as_ref() != Some(peer) || s.send(line.clone()));
++            }));
++        }
+         let watchers = subscribers.clone();
+         frames.set_watched(Arc::new(move |index| watchers.lock().unwrap().iter().any(|s| s.watches(index))));
+         let pad = Mutex::new(PadState::default());
+@@ -374,14 +402,19 @@ impl Controls {
+     /// Turns a connection into an event stream with the frames of `displays`.
+     fn subscribe(&self, stream: UnixStream, displays: u32) {
+         let Ok(subscriber) = Subscriber::start(stream, displays) else { return };
+-        {
+-            // The layouts that already exist are queued and the subscriber
+-            // registered under one lock, so no event falls between the two.
++        let peer = subscriber.peer;
++        // The layouts that already exist are queued and the subscriber
++        // registered under one lock, so no event falls between the two.
++        let register = |offers: Vec<String>| {
+             let mut subscribers = self.subscribers.lock().unwrap();
+-            for layout in self.frames.current_layouts() {
+-                subscriber.send(layout);
++            for line in self.frames.current_layouts().into_iter().chain(offers) {
++                subscriber.send(line);
+             }
+             subscribers.push(subscriber);
++        };
++        match self.displays.surfaces() {
++            Some(surfaces) => surfaces.while_quiet(peer.as_ref(), register),
++            None => register(Vec::new()),
+         }
+         // Registered first: a flush from here on is published, and one before
+         // it that was skipped is seen now. After the lock, which a flush
+@@ -564,6 +597,8 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                 std::thread::spawn(move || {
+                     let Ok(mut writer) = stream.try_clone() else { return };
+                     let mut reader = BufReader::new(stream);
++                    // Its surfaces go with it, however this thread ends.
++                    let mut connection = Connection::new();
+                     let mut line = String::new();
+                     loop {
+                         line.clear();
+@@ -591,6 +626,10 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                         }
+                         let result = match subscription {
+                             Some(Err(e)) => Err(e),
++                            _ if words.first().is_some_and(|word| word.starts_with("surface-")) => match controls.displays.surfaces() {
++                                Some(surfaces) => surfaces.command(&mut connection, &writer, &words),
++                                None => Err("there is no renderer that makes surfaces".into()),
++                            },
+                             _ => controls.run(line),
+                         };
+                         let reply = match result {
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index a64d9fac7b6f6526ca55e07c7af78b4c9f11368d..cad076e8d4b48f6001d4c73133c874005c327c7f 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -85,6 +85,8 @@ pub struct Options {
+     pub microphone: bool,
+     /// Whether Android reaches the Mac's 127.0.0.1 at 10.0.2.2 (net.rs).
+     pub host_loopback: bool,
++    /// Emulatte's folder with the windows' leases (virtio/gpu/surfaces.rs).
++    pub support: PathBuf,
+     /// Memory Android has free goes back to the Mac (virtio/balloon.rs).
+     pub return_free_memory: bool,
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+@@ -907,7 +909,7 @@ pub fn run(options: Options) -> Result<(), String> {
+             // SAFETY: no thread has started yet (they all come after this).
+             unsafe { render::set_environment(dir) };
+             GPU_LOADED.store(true, std::sync::atomic::Ordering::SeqCst);
+-            match render::start(dir, options.display, *hwc, options.verbose) {
++            match render::start(dir, options.display, *hwc, options.verbose, &options.support) {
+                 Ok(host) => Some(host),
+                 Err(e) => {
+                     eprintln!("error: gpu: {e}");
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 25308246b68109f3537e177d14fa46eff9ead36b..d14af594aec7b1c13a0900c7b6651cba9ad57922 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 11] = [
++pub const FEATURES: [&str; 12] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -28,6 +28,9 @@ pub const FEATURES: [&str; 11] = [
+     "stats",
+     // `subscribe` takes the displays to watch, or `none` (control.rs).
+     "subscribe-displays",
++    // The `surface-…` commands (virtio/gpu/surfaces.rs). They are refused
++    // without a renderer that can copy into IOSurfaces.
++    "surfaces",
+ ];
+ 
+ pub fn line() -> String {
+diff --git a/engine/hvf/vmm/src/frames.rs b/engine/hvf/vmm/src/frames.rs
+index 2cbef657f27184affe1db496d81f467f8eee7162..029c4de519e71b2eb9610bb08a776529617f3ec4 100644
+--- a/engine/hvf/vmm/src/frames.rs
++++ b/engine/hvf/vmm/src/frames.rs
+@@ -233,6 +233,9 @@ pub struct SharedFrames {
+     generation: u32,
+     /// Scanouts whose newest flush was skipped.
+     skipped: [bool; MAX_SCANOUTS],
++    /// Scanouts whose frames go into IOSurfaces (gpu/surfaces.rs). They have
++    /// no layout here: announcing one ends the window's use of its surfaces.
++    taken: [bool; MAX_SCANOUTS],
+     /// None: every frame is wanted.
+     watched: Arc<Mutex<Option<Watched>>>,
+     events: Arc<Mutex<Option<EventSink>>>,
+@@ -291,6 +294,13 @@ impl FrameHandle {
+         self.snapshot_requests.lock().unwrap().push((scanout, path));
+     }
+ 
++    /// Forgets what a new subscriber would hear first.
++    #[cfg(test)]
++    pub fn forget(&self) {
++        self.layouts.lock().unwrap().fill(None);
++        self.sticky.lock().unwrap().clear();
++    }
++
+     /// Sends an event that is not about frames to the subscribers.
+     pub fn emit(&self, event: String) {
+         if let Some(sink) = self.events.lock().unwrap().as_ref() {
+@@ -314,6 +324,7 @@ impl SharedFrames {
+             failed: vec![None; MAX_SCANOUTS],
+             generation: 0,
+             skipped: [false; MAX_SCANOUTS],
++            taken: [false; MAX_SCANOUTS],
+             watched: Arc::new(Mutex::new(None)),
+             events: Arc::new(Mutex::new(None)),
+             layouts: Arc::new(Mutex::new(vec![None; MAX_SCANOUTS])),
+@@ -340,8 +351,12 @@ impl SharedFrames {
+ 
+     /// Makes sure `index` has a surface of this layout: a new generation
+     /// when it changed (announced with its first frame). False if the
+-    /// shared memory could not be made.
++    /// shared memory could not be made, or the scanout's frames go elsewhere:
++    /// a readback asked for before that comes too late.
+     fn ensure_surface(&mut self, index: usize, width: u32, height: u32, format: Format) -> bool {
++        if self.taken[index] {
++            return false;
++        }
+         let stale = match &self.surfaces[index] {
+             Some(s) => s.width != width || s.height != height || s.format != format,
+             None => true,
+@@ -401,7 +416,7 @@ impl FrameSink for SharedFrames {
+     fn wants_frame(&mut self, scanout: usize) -> bool {
+         let watched = self.watched.lock().unwrap().clone();
+         let wanted = watched.is_none_or(|watched| watched(scanout))
+-            || self.snapshot_requests.lock().unwrap().iter().any(|(index, _)| *index == scanout);
++            || self.wants_snapshot(scanout);
+         self.skipped[scanout] = !wanted;
+         if !wanted {
+             stats::count(&STATS.displays[scanout].skipped);
+@@ -417,11 +432,35 @@ impl FrameSink for SharedFrames {
+         self.skipped[scanout]
+     }
+ 
++    fn surfaces_took(&mut self, scanout: usize, taken: bool) {
++        if taken && self.taken[scanout] {
++            return;
++        }
++        self.taken[scanout] = taken;
++        self.surfaces[scanout] = None;
++        self.layouts.lock().unwrap()[scanout] = None;
++    }
++
++    fn layout(&self, scanout: usize) -> Option<u32> {
++        self.surfaces[scanout].as_ref().filter(|surface| surface.announced).map(|surface| surface.generation)
++    }
++
++    fn wants_snapshot(&self, scanout: usize) -> bool {
++        self.snapshot_requests.lock().unwrap().iter().any(|(index, _)| *index == scanout)
++    }
++
++    fn snapshot(&mut self, frame: Frame) {
++        for path in self.take_snapshots(frame.scanout) {
++            let _ = std::fs::write(&path, bmp(&frame));
++        }
++    }
++
+     fn scanout_removed(&mut self, scanout: usize) {
+         self.skipped[scanout] = false;
++        let taken = std::mem::take(&mut self.taken[scanout]);
+         // Dropping the surface unmaps it and deletes its file; readers keep
+         // their own mapping until they let go.
+-        if self.surfaces.get_mut(scanout).and_then(Option::take).is_some() {
++        if self.surfaces.get_mut(scanout).and_then(Option::take).is_some() || taken {
+             self.layouts.lock().unwrap()[scanout] = None;
+             self.emit(format!("frames-off {scanout}"));
+         }
+@@ -606,6 +645,36 @@ mod tests {
+         (frames, events, dir)
+     }
+ 
++    #[test]
++    fn a_scanout_with_surfaces_has_no_layout_until_it_comes_back() {
++        let (mut frames, events, dir) = collecting("taken");
++        let pixels = [9u8; 64];
++        let picture = || Frame { scanout: 1, width: 4, height: 4, stride: 16, format: Format::Bgra, pixels: &pixels };
++        let heard = || std::mem::take(&mut *events.lock().unwrap());
++        frames.frame(picture());
++        let first = heard()[0].clone();
++        assert_eq!(frames.handle().current_layouts(), [first.clone()]);
++        // A readback asked for before the window took its surfaces comes late.
++        let late = frames.reserve_frame(1, 4, 4, Format::Bgra).unwrap();
++        frames.surfaces_took(1, true);
++        assert!(!frames.finish_frame(late, true));
++        frames.frame(picture());
++        assert!(frames.reserve_frame(1, 4, 4, Format::Bgra).is_none());
++        assert!(!frames.fill_frame(1, 4, 4, Format::Bgra, &mut |_| true));
++        assert!(heard().is_empty() && frames.handle().current_layouts().is_empty(), "the window would drop its surfaces");
++        // Back: the same picture, as a new layout.
++        frames.surfaces_took(1, false);
++        frames.frame(picture());
++        let again = heard();
++        assert_eq!((again.len(), again[1].as_str()), (2, "frame 1 1"));
++        assert_ne!(again[0], first);
++        // Unplugged with surfaces: the window still hears of it.
++        frames.surfaces_took(1, true);
++        frames.scanout_removed(1);
++        assert_eq!(heard(), ["frames-off 1"]);
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[test]
+     fn filled_frames_are_published_in_place() {
+         let (mut frames, events, dir) = collecting("fill");
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 22073c713a4a34f7c14e05e8f5e990b8b97442c7..6dc9831795fe27b3158ddc75ee47ec0a83336e40 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -9,7 +9,7 @@
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+-//!                       [--allow-host-loopback] [--return-free-memory]
++//!                       [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -72,6 +72,11 @@
+ //! --allow-host-loopback lets Android apps reach servers that listen on the
+ //! Mac's 127.0.0.1, at 10.0.2.2. Without it the engine refuses them (net.rs).
+ //!
++//! --support-dir names Emulatte's own folder, ~/Library/Application
++//! Support/Emulatte unless given. A window gets its frames in IOSurfaces only
++//! while it holds the lock on Displays/<window>.lock there
++//! (virtio/gpu/surfaces.rs).
++//!
+ //! --return-free-memory gives memory Android has free back to the Mac, and
+ //! Android takes it again as it needs it (virtio/balloon.rs). The image has
+ //! to load the kernel's virtio_balloon module. Without it the engine keeps
+@@ -151,7 +156,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory]";
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -195,6 +200,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut exit_on_reboot = false;
+     let mut host_loopback = false;
+     let mut return_free_memory = false;
++    let mut support = None;
+     let mut refresh_rate = virtio::gpu::edid::DEFAULT_RATE;
+     let (mut gpu, mut gfxstream_dir, mut hwc) = (None, None, None);
+     let mut i = 0;
+@@ -247,6 +253,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                     return Err("--refresh-rate out of range".into());
+                 }
+             }
++            "--support-dir" => support = Some(PathBuf::from(value(i)?)),
+             "--verbose" => {
+                 verbose = true;
+                 i += 1;
+@@ -291,13 +298,15 @@ fn parse(args: &[String]) -> Result<Options, String> {
+             return Err(format!("--cpu-clusters has {} cores for --cpus {cpus}", clusters.cores()));
+         }
+     }
++    // As the app finds it. Without a home there are no leases either.
++    let support = support.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Library/Application Support/Emulatte"));
+     let instance = instance.unwrap_or_else(|| images.with_file_name("instance"));
+     let runtime = runtime.unwrap_or_else(|| instance.clone());
+     let disks = disks.unwrap_or_else(|| instance.clone());
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, exit_on_reboot, refresh_rate,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, support, exit_on_reboot, refresh_rate,
+     })
+ }
+ 
+@@ -420,6 +429,9 @@ mod tests {
+         // Nor the servers on the Mac's loopback.
+         assert!(!options.host_loopback);
+         assert!(parse(&args(&["--allow-host-loopback"])).unwrap().host_loopback);
++        // The app's own folder unless told otherwise.
++        assert!(options.support.ends_with("Library/Application Support/Emulatte") && options.support.is_absolute());
++        assert_eq!(parse(&args(&["--support-dir", "/s"])).unwrap().support, PathBuf::from("/s"));
+         // Android keeps its memory unless told otherwise.
+         assert!(!options.return_free_memory);
+         assert!(parse(&args(&["--return-free-memory"])).unwrap().return_free_memory);
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 67e16c376f486316536412a87a21ee241002dd85..8c2b856e62c08a2884615781ed6f82876b47ffbd 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -19,6 +19,9 @@
+ //! display<n>.published  frames put in shared memory
+ //! display<n>.read       frames read back from the GPU (none in 2D mode)
+ //! display<n>.skipped    frames nobody wanted
++//! display<n>.surfaces   frames put in IOSurfaces
++//! display<n>.held       times a frame waited because the window still had
++//!                       all three surfaces
+ //! display<n>.unchanged  frames with the same pixels as the one before, not
+ //!                       published
+ //! disk.flushes          flushes the guest asked for
+@@ -91,6 +94,8 @@ pub struct Display {
+     pub read: AtomicU64,
+     pub skipped: AtomicU64,
+     pub unchanged: AtomicU64,
++    pub surfaces: AtomicU64,
++    pub held: AtomicU64,
+ }
+ 
+ pub struct Stats {
+@@ -118,7 +123,7 @@ impl Stats {
+         Stats {
+             vcpus: Mutex::new(Vec::new()),
+             places: Mutex::new(BTreeMap::new()),
+-            displays: [const { Display { published: ZERO, read: ZERO, skipped: ZERO, unchanged: ZERO } }; MAX_SCANOUTS],
++            displays: [const { Display { published: ZERO, read: ZERO, skipped: ZERO, unchanged: ZERO, surfaces: ZERO, held: ZERO } }; MAX_SCANOUTS],
+             flushes: ZERO,
+             flush_us: ZERO,
+             syncs: ZERO,
+@@ -162,8 +167,15 @@ impl Stats {
+             }
+         }
+         for (index, display) in self.displays.iter().enumerate() {
+-            let counts = [("published", &display.published), ("read", &display.read), ("skipped", &display.skipped), ("unchanged", &display.unchanged)]
+-                .map(|(key, count)| (key, count.load(Relaxed)));
++            let counts = [
++                ("published", &display.published),
++                ("read", &display.read),
++                ("skipped", &display.skipped),
++                ("unchanged", &display.unchanged),
++                ("surfaces", &display.surfaces),
++                ("held", &display.held),
++            ]
++            .map(|(key, count)| (key, count.load(Relaxed)));
+             if counts.iter().any(|(_, count)| *count > 0) {
+                 for (key, count) in counts {
+                     put(format_args!("display{index}.{key}"), count);
+@@ -208,6 +220,7 @@ mod tests {
+             "cpu0.mmio=0 cpu0.hvc=0 cpu0.wfi=0 cpu0.vtimer=0 cpu0.sysreg=0 cpu0.canceled=0 cpu0.smc=0 cpu0.skipped=0 \
+              cpu1.mmio=0 cpu1.hvc=0 cpu1.wfi=2 cpu1.vtimer=0 cpu1.sysreg=0 cpu1.canceled=0 cpu1.smc=0 cpu1.skipped=0 \
+              mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 display3.unchanged=0 \
++             display3.surfaces=0 display3.held=0 \
+              disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1 \
+              memory.reports=0 memory.returned_mib=6"
+         );
+diff --git a/engine/hvf/vmm/src/virtio/gpu.rs b/engine/hvf/vmm/src/virtio/gpu.rs
+index d8321e6509e77f653fbe5a6e80923494afcbe82a..118dc93c0590699fedd05127be3d13b79bc2dd32 100644
+--- a/engine/hvf/vmm/src/virtio/gpu.rs
++++ b/engine/hvf/vmm/src/virtio/gpu.rs
+@@ -18,6 +18,7 @@ mod gfxstream;
+ pub mod guest;
+ pub mod hostmem;
+ pub mod render;
++pub mod surfaces;
+ 
+ use super::queue::{Chain, Queue};
+ use super::{Active, Interrupt, VirtioDevice};
+@@ -153,6 +154,19 @@ pub trait FrameSink: Send {
+     fn skipped_frame(&self, _scanout: usize) -> bool {
+         false
+     }
++    /// Frames of the scanout go into its window's surfaces from now on
++    /// (surfaces.rs), or here again, where they start with a new layout.
++    fn surfaces_took(&mut self, _scanout: usize, _taken: bool) {}
++    /// Which layout of the scanout subscribers know, if any.
++    fn layout(&self, _scanout: usize) -> Option<u32> {
++        None
++    }
++    /// Somebody waits for a picture of the next frame.
++    fn wants_snapshot(&self, _scanout: usize) -> bool {
++        false
++    }
++    /// A frame for the snapshots only.
++    fn snapshot(&mut self, _frame: Frame) {}
+     /// The scanout was unplugged: its frames are no longer needed.
+     fn scanout_removed(&mut self, _scanout: usize) {}
+     /// Hands `fill` a buffer for a `width`×`height` frame (rows of
+@@ -262,12 +276,20 @@ impl DisplayControl {
+             None => {
+                 scanout.enabled = false;
+                 state.sink.scanout_removed(index);
++                if let Some(surfaces) = self.surfaces() {
++                    surfaces.unplugged(index);
++                }
+             }
+         }
+         state.display_again |= state.events & EVENT_DISPLAY != 0;
+         state.signal_display();
+     }
+ 
++    /// Frames in IOSurfaces, with a renderer that can make them.
++    pub fn surfaces(&self) -> Option<&'static surfaces::Surfaces> {
++        self.renderer.as_ref()?.surfaces
++    }
++
+     /// Publishes what scanout `index` shows now if its newest frame was
+     /// skipped: somebody started to look at it.
+     pub fn refresh(&self, index: usize) {
+diff --git a/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs b/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs
+index 658a686199e9a232d365a2d5641f0fedd63d9ee5..8bcbf60253156b96e3395653f0739ce861e613ed 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs
+@@ -135,6 +135,8 @@ pub struct Library {
+     /// Avo's own renderer only (scripts/gfxstream-patches/0003): frames
+     /// read back on a thread of their own, the GPU writing into shared memory.
+     pub readback: Option<Readback>,
++    /// Emulatte's own renderer only: copies into IOSurfaces (surfaces.rs).
++    pub surfaces: Option<super::surfaces::ffi::Symbols>,
+ }
+ 
+ /// `stream_renderer_avo_read_color_buffer` and `…_forget_readback_memory`.
+@@ -256,6 +258,7 @@ impl Library {
+             resource_map: symbol!(backend, "resource_map"),
+             resource_unmap: symbol!(backend, "resource_unmap"),
+             readback: Readback::find(backend),
++            surfaces: super::surfaces::ffi::Symbols::find(backend),
+         })
+     }
+ 
+diff --git a/engine/hvf/vmm/src/virtio/gpu/render.rs b/engine/hvf/vmm/src/virtio/gpu/render.rs
+index fa3f93b54e849afd5542ea43b3c0858f5cf6cd2d..cb443cb8adf76247e77498ea311188b36ea25be5 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/render.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/render.rs
+@@ -19,12 +19,15 @@
+ //! thread goes on with the guest's commands; with another gfxstream,
+ //! `transfer_read_iov` reads it here. A frame nobody subscribed to is not
+ //! read back, except the boot's first (`gpu first-frame`). When a subscriber
+-//! comes, `Refresh` reads back what the scanout shows by then.
++//! comes, `Refresh` reads back what the scanout shows by then. A scanout whose
++//! window took surfaces is not read back at all: the GPU copies it
++//! (surfaces.rs).
+ 
+ use super::fence::{FenceQueue, Ring};
+ use super::gfxstream::{self, Box3, Callbacks, CreateBlob, Library, Readback, ResourceCreateArgs};
+ use super::hostmem::{self, HostVisible, Hvf, PAGE};
+-use super::{Format, Hwc, Rect, State, le32, le64, rect, MAX_SCANOUTS};
++use super::surfaces::{self, Path as FramePath, Shown, Surfaces};
++use super::{Format, Frame, Hwc, Rect, State, le32, le64, rect, MAX_SCANOUTS};
+ use super::{
+     CMD_GET_DISPLAY_INFO, CMD_GET_EDID, CMD_MOVE_CURSOR, CMD_RESOURCE_ATTACH_BACKING, CMD_RESOURCE_CREATE_2D, CMD_RESOURCE_DETACH_BACKING,
+     CMD_RESOURCE_FLUSH, CMD_RESOURCE_UNREF, CMD_SET_SCANOUT, CMD_TRANSFER_TO_HOST_2D, CMD_UPDATE_CURSOR, FLAG_FENCE, RESP_ERR_INVALID_PARAMETER,
+@@ -36,7 +39,7 @@ use crate::virtio::Active;
+ use crate::virtio::queue::Chain;
+ use std::collections::{HashMap, HashSet};
+ use std::ffi::{CStr, c_void};
+-use std::path::Path;
++use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+@@ -104,6 +107,8 @@ pub struct RenderHost {
+     tx: Sender<Msg>,
+     /// The GPU gfxstream renders on ("Apple M4 Pro").
+     pub device: String,
++    /// Frames in IOSurfaces, if gfxstream can make them.
++    pub surfaces: Option<&'static Surfaces>,
+ }
+ 
+ pub(super) enum Msg {
+@@ -111,6 +116,8 @@ pub(super) enum Msg {
+     Kick(usize),
+     /// Somebody started to look at this scanout.
+     Refresh(usize),
++    /// Something changed about this scanout's surfaces.
++    Surfaces(usize),
+     FenceDone { ring: Ring, id: u64 },
+     ShmBase(Option<u64>),
+     Reset(Sender<()>),
+@@ -173,17 +180,18 @@ impl RenderHost {
+ 
+ /// Loads gfxstream from the emulator directory and starts the render
+ /// thread; fails if that does not work within 20 s. The environment must
+-/// be set already (gfxstream::set_environment).
+-pub fn start(emulator: &Path, display: (u32, u32), hwc: Hwc, verbose: bool) -> Result<RenderHost, String> {
++/// be set already (gfxstream::set_environment). `support` is the folder with
++/// the windows' leases (surfaces.rs).
++pub fn start(emulator: &Path, display: (u32, u32), hwc: Hwc, verbose: bool, support: &Path) -> Result<RenderHost, String> {
+     let (tx, rx) = mpsc::channel();
+     let (ready, started) = mpsc::channel();
+     let fences = tx.clone();
+-    let dir = emulator.to_path_buf();
++    let (dir, support) = (emulator.to_path_buf(), support.to_path_buf());
+     std::thread::Builder::new()
+         .name(RENDER_THREAD.into())
+-        .spawn(move || match Renderer::new(&dir, display, fences, verbose) {
++        .spawn(move || match Renderer::new(&dir, display, fences, verbose, support) {
+             Ok((renderer, device)) => {
+-                let _ = ready.send(Ok(device));
++                let _ = ready.send(Ok((device, renderer.surfaces)));
+                 renderer.run(rx);
+             }
+             Err(e) => {
+@@ -191,7 +199,7 @@ pub fn start(emulator: &Path, display: (u32, u32), hwc: Hwc, verbose: bool) -> R
+             }
+         })
+         .map_err(|e| e.to_string())?;
+-    let device = match started.recv_timeout(INIT_LIMIT) {
++    let (device, surfaces) = match started.recv_timeout(INIT_LIMIT) {
+         Ok(result) => result?,
+         Err(_) => return Err(format!("gfxstream did not start within {} s", INIT_LIMIT.as_secs())),
+     };
+@@ -205,7 +213,7 @@ pub fn start(emulator: &Path, display: (u32, u32), hwc: Hwc, verbose: bool) -> R
+         gfxstream::RENDERER_FLAGS,
+         HOST_VISIBLE_SIZE >> 30
+     );
+-    Ok(RenderHost { tx, device })
++    Ok(RenderHost { tx, device, surfaces })
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -268,6 +276,19 @@ struct Renderer {
+     warned: HashSet<String>,
+     /// Reads frames back on its own thread (Avo's renderer).
+     reader: Option<FrameReader>,
++    /// Copies frames into IOSurfaces (Emulatte's renderer).
++    surfaces: Option<&'static Surfaces>,
++}
++
++/// Why a frame is looked at.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Why {
++    /// The guest flushed it.
++    Flush,
++    /// Somebody started to look at this scanout, whose flushes were skipped.
++    Watched(usize),
++    /// Something changed about this scanout's surfaces.
++    Surfaces(usize),
+ }
+ 
+ /// Reads frames back on a thread of its own (`Readback`, Avo's renderer):
+@@ -431,9 +452,21 @@ fn read_back(lib: &Library, id: u32, width: u32, height: u32, buffer: &mut [u8])
+     unsafe { (lib.transfer_read_iov)(id, 0, 0, width * 4, 0, &mut area, 0, &mut iov, 1) == 0 }
+ }
+ 
++/// `read_back` into `scratch`. Up to 1 GiB (can_scan_out): when that cannot
++/// be had, the frame is lost, not the process.
++fn read_whole(lib: &Library, id: u32, width: u32, height: u32, scratch: &mut Vec<u8>) -> bool {
++    let size = width as usize * height as usize * 4;
++    if scratch.try_reserve_exact(size.saturating_sub(scratch.len())).is_err() {
++        return false;
++    }
++    scratch.resize(size, 0);
++    read_back(lib, id, width, height, scratch)
++}
++
+ impl Renderer {
+-    fn new(dir: &Path, display: (u32, u32), tx: Sender<Msg>, verbose: bool) -> Result<(Renderer, String), String> {
++    fn new(dir: &Path, display: (u32, u32), tx: Sender<Msg>, verbose: bool, support: PathBuf) -> Result<(Renderer, String), String> {
+         let lib = Library::load(dir)?;
++        let looks = tx.clone();
+         let fence = move |fence: gfxstream::Fence| {
+             let ring = if fence.flags & gfxstream::FENCE_RING_IDX != 0 { Ring::Context(fence.ctx_id, fence.ring_idx) } else { Ring::Global };
+             let _ = tx.send(Msg::FenceDone { ring, id: fence.fence_id });
+@@ -459,6 +492,10 @@ impl Renderer {
+         if verbose || reader.is_some() {
+             eprintln!("[gpu] frames are read back {}", if reader.is_some() { "on their own thread" } else { "on the render thread" });
+         }
++        let surfaces = lib.surfaces.map(|symbols| {
++            let look = move |scanout| _ = looks.send(Msg::Surfaces(scanout));
++            Surfaces::start(support, Box::new(look), |done| Box::new(surfaces::ffi::Renderer::new(symbols, done)))
++        });
+         let renderer = Renderer {
+             lib,
+             capsets,
+@@ -475,6 +512,7 @@ impl Renderer {
+             stats: Stats::default(),
+             warned: HashSet::new(),
+             reader,
++            surfaces,
+         };
+         Ok((renderer, device))
+     }
+@@ -484,7 +522,8 @@ impl Renderer {
+             match rx.recv_timeout(Duration::from_secs(1)) {
+                 Ok(Msg::Activate(attach)) => self.attach = Some(*attach),
+                 Ok(Msg::Kick(queue)) => self.process(queue),
+-                Ok(Msg::Refresh(scanout)) => self.refresh(scanout),
++                Ok(Msg::Refresh(scanout)) => self.look(Why::Watched(scanout), scanout),
++                Ok(Msg::Surfaces(scanout)) => self.look(Why::Surfaces(scanout), scanout),
+                 Ok(Msg::FenceDone { ring, id }) => self.fence_done(ring, id),
+                 Ok(Msg::ShmBase(base)) => self.hostmem.rebase(base),
+                 Ok(Msg::Reset(ack)) => {
+@@ -704,7 +743,7 @@ impl Renderer {
+             }
+             CMD_SET_SCANOUT if self.owns(le32(request, 44)) => self.set_scanout(attach, request),
+             CMD_RESOURCE_FLUSH if self.owns(le32(request, 40)) => {
+-                self.flush(attach, le32(request, 40));
++                self.flush(attach, le32(request, 40), Why::Flush);
+                 header(RESP_OK_NODATA)
+             }
+             CMD_RESOURCE_ATTACH_BACKING if self.owns(le32(request, 24)) => self.attach_backing(attach, request),
+@@ -715,9 +754,13 @@ impl Renderer {
+                 }
+                 header(RESP_OK_NODATA)
+             }
++            CMD_RESOURCE_FLUSH => {
++                self.leave_surfaces(attach, le32(request, 40));
++                attach.state.lock().unwrap().command(&attach.active.memory, request)
++            }
+             // State checks its own ids.
+             CMD_RESOURCE_CREATE_2D if self.owns(le32(request, 24)) => header(RESP_ERR_INVALID_RESOURCE_ID),
+-            CMD_GET_DISPLAY_INFO | CMD_GET_EDID | CMD_RESOURCE_CREATE_2D | CMD_RESOURCE_UNREF | CMD_SET_SCANOUT | CMD_RESOURCE_FLUSH
++            CMD_GET_DISPLAY_INFO | CMD_GET_EDID | CMD_RESOURCE_CREATE_2D | CMD_RESOURCE_UNREF | CMD_SET_SCANOUT
+             | CMD_TRANSFER_TO_HOST_2D | CMD_RESOURCE_ATTACH_BACKING | CMD_RESOURCE_DETACH_BACKING | CMD_UPDATE_CURSOR
+             | CMD_MOVE_CURSOR => attach.state.lock().unwrap().command(&attach.active.memory, request),
+             _ => {
+@@ -945,35 +988,55 @@ impl Renderer {
+         unsafe { (self.lib.resource_unref)(id) };
+     }
+ 
+-    /// Reads back what `scanout` shows if its newest flush was skipped.
+-    fn refresh(&mut self, scanout: usize) {
++    /// Looks at what `scanout` shows again, without a flush.
++    fn look(&mut self, why: Why, scanout: usize) {
++        if let Some(surfaces) = self.surfaces {
++            surfaces.sweep();
++        }
+         let Some(attach) = self.attach.take() else { return };
+-        let id = {
++        let id = attach.state.lock().unwrap().scanouts[scanout].resource;
++        if self.owns(id) {
++            self.flush(&attach, id, why);
++        } else {
+             let mut state = attach.state.lock().unwrap();
+-            let id = state.scanouts[scanout].resource;
+-            if self.owns(id) {
+-                state.sink.skipped_frame(scanout).then_some(id)
++            // Without a resource the guest is between two of them.
++            let shown = if id == 0 { Shown::Nothing } else { Shown::Other };
++            let fresh = self.surfaces.is_some_and(|surfaces| surfaces.show(scanout, shown, false, true) == FramePath::FreshRing);
++            if fresh {
++                state.sink.surfaces_took(scanout, false);
++                state.show(scanout);
+             } else {
+                 state.refresh(scanout);
+-                None
+             }
+-        };
+-        if let Some(id) = id {
+-            self.flush(&attach, id);
+         }
+         self.attach = Some(attach);
+     }
+ 
+-    /// Reads resource `id` back into the frames of every scanout showing it.
++    /// Windows whose scanout shows the dumb buffer `id` get it from the ring.
++    fn leave_surfaces(&self, attach: &Attach, id: u32) {
++        let Some(surfaces) = self.surfaces else { return };
++        let mut state = attach.state.lock().unwrap();
++        for index in 0..MAX_SCANOUTS {
++            let scanout = state.scanouts[index];
++            if scanout.enabled && scanout.resource == id && surfaces.show(index, Shown::Other, true, true) == FramePath::FreshRing {
++                state.sink.surfaces_took(index, false);
++            }
++        }
++    }
++
++    /// Hands resource `id` to every scanout showing it, or to the one `why`
++    /// names: copied into its window's surfaces, or read back into the ring.
+     /// 3D flushes carry no fence, so frames are a mailbox: the newest wins.
+-    fn flush(&mut self, attach: &Attach, id: u32) {
+-        self.stats.flushes += 1;
++    fn flush(&mut self, attach: &Attach, id: u32, why: Why) {
++        self.stats.flushes += (why == Why::Flush) as u64;
+         let Some(args) = self.resources.get(&id).and_then(|r| r.args) else { return };
+         // set_scanout lets no other resource onto a scanout; checked here
+         // too, as the sizes below come from the guest.
+         if !can_scan_out(&args) {
+             return;
+         }
++        // B8G8R8A8, B8G8R8X8, R8G8B8A8 and R8G8B8X8.
++        let copyable = matches!(args.format, 1 | 2 | 67 | 134);
+         let Some(format) = Format::from_virtio(args.format) else {
+             let virgl = args.format;
+             self.warn_once(format!("format {virgl}"), || format!("scanout format {virgl} cannot be shown"));
+@@ -994,53 +1057,77 @@ impl Renderer {
+                 if !scanout.enabled || scanout.resource != id || !r.within(width, height) {
+                     continue;
+                 }
+-                if !state.sink.wants_frame(index) && self.first_frame.load(Ordering::Acquire) {
+-                    if let Some(reader) = reader {
+-                        reader.cancel(index);
+-                    }
+-                    continue;
+-                }
+-                let whole = (r.x, r.y, r.width, r.height) == (0, 0, width, height);
+-                if let Some(reader) = reader.filter(|_| whole) {
+-                    let read = Read { resource: id, width, height, format, state: attach.state.clone(), events: attach.events.clone() };
+-                    reader.request(index, read);
++                if matches!(why, Why::Watched(only) | Why::Surfaces(only) if only != index) {
+                     continue;
+                 }
+-                let started = Instant::now();
+-                let lib = &self.lib;
+-                let shown = if (r.x, r.y, r.width, r.height) == (0, 0, width, height) {
+-                    state.sink.fill_frame(index, width, height, format, &mut |buffer| read_back(lib, id, width, height, buffer))
+-                } else {
+-                    // gfxstream reads whole color buffers: the shown part
+-                    // comes from a copy.
+-                    let scratch = &mut self.scratch;
+-                    // Up to 1 GiB (can_scan_out): when that cannot be had,
+-                    // the frame is lost, not the process.
+-                    let size = width as usize * height as usize * 4;
+-                    let room = scratch.try_reserve_exact(size.saturating_sub(scratch.len())).is_ok();
+-                    if room {
+-                        scratch.resize(size, 0);
+-                    }
+-                    room && read_back(lib, id, width, height, scratch)
+-                        && state.sink.fill_frame(index, r.width, r.height, format, &mut |buffer| {
+-                            let row = r.width as usize * 4;
+-                            for y in 0..r.height as usize {
+-                                let from = ((r.y as usize + y) * width as usize + r.x as usize) * 4;
+-                                buffer[y * row..(y + 1) * row].copy_from_slice(&scratch[from..from + row]);
++                let skipped = state.sink.skipped_frame(index);
++                let wanted = state.sink.wants_frame(index);
++                let shown = if copyable { Shown::Picture { resource: id, x: r.x, y: r.y, width: r.width, height: r.height } } else { Shown::Other };
++                let path = self.surfaces.map_or(FramePath::Ring, |surfaces| surfaces.show(index, shown, why == Why::Flush, wanted));
++                // What the ring announces comes before an offer (surfaces.rs).
++                'ring: {
++                    match path {
++                        FramePath::Surfaces => {
++                            state.sink.surfaces_took(index, true);
++                            if let Some(reader) = reader {
++                                reader.cancel(index);
+                             }
+-                            true
+-                        })
+-                };
+-                let took = started.elapsed();
+-                self.stats.readbacks += 1;
+-                if shown {
+-                    stats::count(&STATS.displays[index].read);
++                            if state.sink.wants_snapshot(index) && read_whole(&self.lib, id, width, height, &mut self.scratch) {
++                                let start = (r.y as usize * width as usize + r.x as usize) * 4;
++                                let stride = width as usize * 4;
++                                state.sink.snapshot(Frame { scanout: index, width: r.width, height: r.height, stride, format, pixels: &self.scratch[start..] });
++                            }
++                            break 'ring;
++                        }
++                        FramePath::FreshRing => state.sink.surfaces_took(index, false),
++                        // Nothing new for the ring.
++                        FramePath::Ring if matches!(why, Why::Surfaces(_)) || matches!(why, Why::Watched(_)) && !skipped => break 'ring,
++                        FramePath::Ring => {}
++                    }
++                    if !wanted && self.first_frame.load(Ordering::Acquire) {
++                        if let Some(reader) = reader {
++                            reader.cancel(index);
++                        }
++                        break 'ring;
++                    }
++                    let whole = (r.x, r.y, r.width, r.height) == (0, 0, width, height);
++                    if let Some(reader) = reader.filter(|_| whole) {
++                        let read = Read { resource: id, width, height, format, state: attach.state.clone(), events: attach.events.clone() };
++                        reader.request(index, read);
++                        break 'ring;
++                    }
++                    let started = Instant::now();
++                    let lib = &self.lib;
++                    let shown = if (r.x, r.y, r.width, r.height) == (0, 0, width, height) {
++                        state.sink.fill_frame(index, width, height, format, &mut |buffer| read_back(lib, id, width, height, buffer))
++                    } else {
++                        // gfxstream reads whole color buffers: the shown part
++                        // comes from a copy.
++                        let scratch = &mut self.scratch;
++                        read_whole(lib, id, width, height, scratch)
++                            && state.sink.fill_frame(index, r.width, r.height, format, &mut |buffer| {
++                                let row = r.width as usize * 4;
++                                for y in 0..r.height as usize {
++                                    let from = ((r.y as usize + y) * width as usize + r.x as usize) * 4;
++                                    buffer[y * row..(y + 1) * row].copy_from_slice(&scratch[from..from + row]);
++                                }
++                                true
++                            })
++                    };
++                    let took = started.elapsed();
++                    self.stats.readbacks += 1;
++                    if shown {
++                        stats::count(&STATS.displays[index].read);
++                    }
++                    self.stats.readback_total += took;
++                    self.stats.readback_max = self.stats.readback_max.max(took);
++                    failed |= !shown;
++                    if shown && first.is_none() && !self.first_frame.load(Ordering::Acquire) {
++                        first = Some(index);
++                    }
+                 }
+-                self.stats.readback_total += took;
+-                self.stats.readback_max = self.stats.readback_max.max(took);
+-                failed |= !shown;
+-                if shown && first.is_none() && !self.first_frame.load(Ordering::Acquire) {
+-                    first = Some(index);
++                if let Some(surfaces) = self.surfaces {
++                    surfaces.offer(index, state.sink.layout(index));
+                 }
+             }
+         }
+@@ -1065,6 +1152,9 @@ impl Renderer {
+         for (id, resource) in std::mem::take(&mut self.resources) {
+             self.release(id, &resource);
+         }
++        if let Some(surfaces) = self.surfaces {
++            surfaces.guest_gone();
++        }
+         self.fences.clear();
+         self.epoch = self.epoch.wrapping_add(1);
+         if let Some(reader) = &self.reader {
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..402804264b55e17e2e26a5e1621afc687d11ac25
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+@@ -0,0 +1,733 @@
++//! Frames in IOSurfaces (GPU mode): the engine's side of Emulatte's surface
++//! protocol, version 1. A window asks on its control connection, the engine
++//! makes three surfaces of its scanout's size, hands them to the window's
++//! process over Mach, and from then on the GPU copies each flush into one of
++//! them. No pixel passes through the CPU, and the shared memory ring
++//! (frames.rs) rests until the window falls back to it.
++//!
++//! The numbers in comments ("rule 13") are the ones in Emulatte's
++//! Runtime/Engine/SurfaceProtocol.swift, which has the commands, the events
++//! and what each side owes the other.
++//!
++//! Who does what: the control connections' threads run the commands. The
++//! render thread alone says what a scanout shows and starts copies (`show`),
++//! so a copy never names a resource the guest let go of before. It also says
++//! when an offer may go out (`offer`), and a thread per offer makes the pool
++//! and waits for the window's process. The renderer's own thread reports
++//! finished copies (`finished`).
++//!
++//! The lock is never held while a pool is destroyed: that waits for reports,
++//! and a report takes the lock. Events go out with it held, so what a window
++//! hears is in the order it happened.
++
++pub mod ffi;
++
++use super::MAX_SCANOUTS;
++use crate::stats::{self, STATS};
++use ffi::{Copies, CopyRequest, Endpoint, Peer, Surface};
++use std::fmt;
++use std::io::Read;
++use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
++use std::os::unix::net::UnixStream;
++use std::path::PathBuf;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++use std::sync::{Condvar, Mutex, MutexGuard};
++use std::time::Duration;
++
++/// How long an offer waits for the window's process to fetch its surfaces:
++/// SurfaceBroker.h's PLAYER_BROKER_TIMEOUT_MS.
++const HANDOFF: Duration = Duration::from_millis(4000);
++
++/// A UUID in the one spelling the protocol knows, 36 uppercase characters
++/// (rule 1).
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub struct Uuid([u8; 36]);
++
++impl Uuid {
++    fn parse(text: &str) -> Option<Uuid> {
++        let bytes: [u8; 36] = text.as_bytes().try_into().ok()?;
++        let canonical = bytes.iter().enumerate().all(|(i, b)| match i {
++            8 | 13 | 18 | 23 => *b == b'-',
++            _ => matches!(b, b'0'..=b'9' | b'A'..=b'F'),
++        });
++        canonical.then_some(Uuid(bytes))
++    }
++
++    /// A new random one (version 4).
++    fn random() -> Uuid {
++        unsafe extern "C" {
++            fn arc4random_buf(buf: *mut u8, nbytes: usize);
++        }
++        let mut raw = [0u8; 16];
++        // SAFETY: fills the array, and cannot fail.
++        unsafe { arc4random_buf(raw.as_mut_ptr(), raw.len()) };
++        raw[6] = raw[6] & 0x0f | 0x40;
++        raw[8] = raw[8] & 0x3f | 0x80;
++        let hex: String = raw.iter().map(|b| format!("{b:02X}")).collect();
++        let text = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-");
++        Uuid::parse(&text).unwrap()
++    }
++}
++
++impl fmt::Display for Uuid {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        f.write_str(std::str::from_utf8(&self.0).unwrap())
++    }
++}
++
++/// What a scanout shows, as the render thread sees it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Shown {
++    /// Nothing now. The guest is about to say.
++    Nothing,
++    /// Something the renderer cannot copy, such as a dumb buffer.
++    Other,
++    /// The rectangle of a renderer's resource.
++    Picture { resource: u32, x: u32, y: u32, width: u32, height: u32 },
++}
++
++/// Where a scanout's frame goes.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Path {
++    /// To the shared memory ring.
++    Ring,
++    /// To the ring, which starts again with a new layout: the window stopped
++    /// getting surfaces.
++    FreshRing,
++    /// Into the window's surfaces, or nowhere while it holds all of them.
++    Surfaces,
++}
++
++/// A control connection, as far as surfaces go. Dropped when it closes.
++pub struct Connection {
++    id: u64,
++    /// Where it asked for surfaces.
++    asked: Option<&'static Surfaces>,
++}
++
++impl Connection {
++    pub fn new() -> Connection {
++        static NEXT: AtomicU64 = AtomicU64::new(1);
++        Connection { id: NEXT.fetch_add(1, Ordering::Relaxed), asked: None }
++    }
++}
++
++impl Drop for Connection {
++    fn drop(&mut self) {
++        if let Some(surfaces) = self.asked {
++            surfaces.closed(self.id);
++        }
++    }
++}
++
++/// A window's `surface-enable`, until it falls back or its connection closes.
++/// It gets an offer for each size its scanout has.
++#[derive(Clone)]
++struct Ask {
++    /// Tells it from the window's other ones.
++    serial: u64,
++    connection: u64,
++    session: Uuid,
++    peer: Peer,
++    /// A pool for it is being made.
++    preparing: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Slot {
++    Free,
++    /// The GPU writes this frame into it.
++    Copying(u64),
++    /// The window has this frame (rule 13).
++    Lent(u64),
++}
++
++struct Pool {
++    id: Uuid,
++    generation: u32,
++    ask: u64,
++    connection: u64,
++    peer: Peer,
++    size: (u32, u32),
++    line: String,
++    /// The renderer's pool. None once no frame will go into it any more: the
++    /// scanout has another size, the guest went, or a copy failed. Such a pool
++    /// still answers its window until rule 17 retires it.
++    copies: Option<u64>,
++    /// Whether the window's process got the surfaces. None: it may yet.
++    handed_over: Option<bool>,
++    accepted: bool,
++    sequence: u64,
++    published: bool,
++    slots: [Slot; 3],
++}
++
++impl Pool {
++    /// Frames of its scanout go into it.
++    fn live(&self) -> bool {
++        self.accepted && self.copies.is_some()
++    }
++}
++
++#[derive(Default)]
++struct Window {
++    asks: Vec<Ask>,
++    /// Oldest first, until rule 17 retires them.
++    pools: Vec<Pool>,
++    /// The size of the last picture.
++    size: Option<(u32, u32)>,
++    /// The window has not been sent the scanout's picture yet: a flush found
++    /// every slot taken, or it asked again.
++    owed: bool,
++    /// Frames go to the ring again, starting with a new layout (rule 19).
++    fresh_ring: bool,
++    /// The ring's layout when it was last looked at.
++    layout: Option<u32>,
++}
++
++#[derive(Default)]
++struct State {
++    windows: [Window; MAX_SCANOUTS],
++    /// The renderer cannot make surfaces at all.
++    unsupported: bool,
++    /// Pools of the renderer to destroy without the lock.
++    dead: Vec<u64>,
++}
++
++/// Sends a line about a scanout to the event streams of one process.
++pub type Events = Box<dyn Fn(&Peer, String) + Send + Sync>;
++
++pub struct Surfaces {
++    copies: Box<dyn Copies>,
++    /// Emulatte's support folder, whose `Displays` has the windows' leases.
++    support: PathBuf,
++    state: Mutex<State>,
++    /// An offer's hand-over is over.
++    handed_over: Condvar,
++    events: Mutex<Option<Events>>,
++    /// Makes the render thread `show` a scanout.
++    look: Box<dyn Fn(usize) + Send + Sync>,
++    generations: AtomicU32,
++}
++
++/// The first two words after a command's name: version and window.
++fn window(words: &[&str]) -> Result<usize, String> {
++    // Rule 7: a consumer of a later version would hear version 1, which it
++    // may know, but its commands could mean something else.
++    if words.get(1) != Some(&"1") {
++        return Err("surfaces need protocol version 1".into());
++    }
++    words.get(2).and_then(|w| w.parse().ok()).filter(|index| *index < MAX_SCANOUTS).ok_or("no such window".into())
++}
++
++impl Surfaces {
++    /// Lives as long as the process, like the renderer. `copies` gets the
++    /// callback for its reports.
++    pub fn start(support: PathBuf, look: Box<dyn Fn(usize) + Send + Sync>, copies: impl FnOnce(ffi::Done) -> Box<dyn Copies>) -> &'static Surfaces {
++        let this: &'static std::sync::OnceLock<&'static Surfaces> = Box::leak(Box::default());
++        let copies = copies(Box::new(move |pool, slot, sequence, status| {
++            if let Some(surfaces) = this.get() {
++                surfaces.finished(pool, slot, sequence, status);
++            }
++        }));
++        let surfaces: &'static Surfaces = Box::leak(Box::new(Surfaces {
++            copies,
++            support,
++            state: Mutex::default(),
++            handed_over: Condvar::new(),
++            events: Mutex::new(None),
++            look,
++            generations: AtomicU32::new(1),
++        }));
++        let _ = this.set(surfaces);
++        surfaces
++    }
++
++    pub fn set_events(&self, events: Events) {
++        *self.events.lock().unwrap() = Some(events);
++    }
++
++    fn tell(&self, peer: &Peer, line: String) {
++        if let Some(events) = self.events.lock().unwrap().as_ref() {
++            events(peer, line);
++        }
++    }
++
++    /// Unlocks, then destroys the pools that went.
++    fn bury(&self, mut state: MutexGuard<State>) {
++        let dead = std::mem::take(&mut state.dead);
++        drop(state);
++        for pool in dead {
++            self.copies.destroy(pool);
++        }
++    }
++
++    /// Runs a `surface-…` command of `connection`, whose other end is `stream`.
++    pub fn command(&'static self, connection: &mut Connection, stream: &UnixStream, words: &[&str]) -> Result<(), String> {
++        let index = window(words)?;
++        if words[0] == "surface-enable" {
++            let [_, _, _, session] = words else { return Err("surface-enable needs a version, a window and a session".into()) };
++            let session = Uuid::parse(session).ok_or("not a session")?;
++            // Rule 4: now, on the connection's own thread. The token stays
++            // right whatever becomes of the process and its pid.
++            let peer = Peer::of(stream).ok_or("who asks is not known")?;
++            return self.enable(connection, index, session, peer);
++        }
++        let generation = words.get(3).and_then(|w| w.parse::<u32>().ok()).ok_or("not a generation")?;
++        let id = words.get(4).and_then(|w| Uuid::parse(w)).ok_or("not a pool")?;
++        match (words[0], &words[5..]) {
++            ("surface-accept", []) => self.accept(connection.id, index, generation, id),
++            ("surface-release", [sequence, slot]) => {
++                let sequence = sequence.parse().map_err(|_| "not a sequence")?;
++                let slot = slot.parse().ok().filter(|slot| *slot < 3usize).ok_or("not a slot")?;
++                self.returned(connection.id, index, generation, id, sequence, slot)
++            }
++            ("surface-refresh", []) => self.refresh(connection.id, index, generation, id),
++            ("surface-fallback", []) => self.fallback(connection.id, index, generation, id),
++            _ => Err(format!("unknown command: {}", words.join(" "))),
++        }
++    }
++
++    fn enable(&'static self, connection: &mut Connection, index: usize, session: Uuid, peer: Peer) -> Result<(), String> {
++        static SERIAL: AtomicU64 = AtomicU64::new(1);
++        {
++            let mut state = self.state.lock().unwrap();
++            if state.unsupported {
++                return Err("this renderer makes no surfaces".into());
++            }
++            let State { windows, dead, .. } = &mut *state;
++            let window = &mut windows[index];
++            window.asks.retain(|ask| ask.connection != connection.id);
++            window.asks.push(Ask { serial: SERIAL.fetch_add(1, Ordering::Relaxed), connection: connection.id, session, peer, preparing: false });
++            // An offer it has not answered gives way to the next one.
++            window.stop(dead, |pool| pool.connection == connection.id && !pool.accepted);
++            self.bury(state);
++        }
++        connection.asked = Some(self);
++        (self.look)(index);
++        Ok(())
++    }
++
++    fn accept(&self, connection: u64, index: usize, generation: u32, id: Uuid) -> Result<(), String> {
++        let mut state = self.state.lock().unwrap();
++        // The window's process has the surfaces a moment before the thread
++        // that sent them can say so.
++        let at = loop {
++            let pools = &state.windows[index].pools;
++            let Some(at) = pools.iter().position(|pool| pool.id == id && pool.generation == generation && pool.connection == connection) else {
++                return Err("no such offer".into());
++            };
++            if pools[at].handed_over == Some(true) {
++                break at;
++            }
++            state = self.handed_over.wait(state).unwrap();
++        };
++        let State { windows, dead, .. } = &mut *state;
++        let window = &mut windows[index];
++        window.pools[at].accepted = true;
++        // Rule 17: the ones before it retire, with every slot they lent.
++        dead.extend(window.pools.drain(..at).filter_map(|pool| pool.copies));
++        // The window has one owner, who just proved to hold its lease.
++        window.asks.retain(|ask| ask.connection == connection);
++        // Its first picture is the one the scanout has: a still app may never
++        // draw another.
++        window.owed = true;
++        self.bury(state);
++        (self.look)(index);
++        Ok(())
++    }
++
++    fn returned(&self, connection: u64, index: usize, generation: u32, id: Uuid, sequence: u64, slot: usize) -> Result<(), String> {
++        let mut state = self.state.lock().unwrap();
++        let window = &mut state.windows[index];
++        // Rule 18.
++        let Some(pool) = window.find(connection, generation, id) else { return Ok(()) };
++        if pool.copies.is_none() {
++            return Ok(());
++        }
++        // Rule 13: only this names the end of a lease.
++        if pool.slots[slot] != Slot::Lent(sequence) {
++            return Err("that slot is not lent with that sequence".into());
++        }
++        pool.slots[slot] = Slot::Free;
++        // Rule 15: a flush waited for a slot.
++        let owed = window.owed;
++        drop(state);
++        if owed {
++            (self.look)(index);
++        }
++        Ok(())
++    }
++
++    fn refresh(&self, connection: u64, index: usize, generation: u32, id: Uuid) -> Result<(), String> {
++        let mut state = self.state.lock().unwrap();
++        let window = &mut state.windows[index];
++        // Rule 18. Rule 11 for a pool that is not accepted yet, which gets the
++        // picture then anyway.
++        if !window.find(connection, generation, id).is_some_and(|pool| pool.live()) {
++            return Ok(());
++        }
++        // Rule 16.
++        window.owed = true;
++        drop(state);
++        (self.look)(index);
++        Ok(())
++    }
++
++    fn fallback(&self, connection: u64, index: usize, generation: u32, id: Uuid) -> Result<(), String> {
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, .. } = &mut *state;
++        let window = &mut windows[index];
++        // Rule 18.
++        let Some(at) = window.pools.iter().position(|pool| pool.is(connection, generation, id)) else { return Ok(()) };
++        // Rule 17.
++        let pool = window.pools.remove(at);
++        dead.extend(pool.copies);
++        // Rule 19, for the current pool or the newest offer. The window is on
++        // the ring until it asks again.
++        let current = pool.copies.is_some();
++        if current {
++            window.asks.retain(|ask| ask.serial != pool.ask);
++        }
++        // An offer nobody proved the lease for says nothing about the window
++        // of whoever did, and one of an old size nothing about a newer pool.
++        let live = window.pools.iter().find(|other| other.live()).map(|other| other.connection);
++        if live.is_none() && !pool.accepted || current && (pool.handed_over == Some(true) || live.is_none_or(|live| live == connection)) {
++            window.stop(dead, |_| true);
++            window.fresh_ring = true;
++        }
++        self.bury(state);
++        (self.look)(index);
++        Ok(())
++    }
++
++    /// Rule 17: the connection that enabled them is gone, and its pools with it.
++    fn closed(&self, connection: u64) {
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, .. } = &mut *state;
++        let mut left = Vec::new();
++        for (index, window) in windows.iter_mut().enumerate() {
++            window.asks.retain(|ask| ask.connection != connection);
++            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut window.pools).into_iter().partition(|pool| pool.connection == connection);
++            window.pools = kept;
++            if gone.iter().any(Pool::live) {
++                window.fresh_ring = true;
++                left.push(index);
++            }
++            dead.extend(gone.into_iter().filter_map(|pool| pool.copies));
++        }
++        self.handed_over.notify_all();
++        self.bury(state);
++        for index in left {
++            (self.look)(index);
++        }
++    }
++
++    /// The offers `peer` has not answered, for an event stream it just opened.
++    /// `register` runs before another one can go out.
++    pub fn while_quiet(&self, peer: Option<&Peer>, register: impl FnOnce(Vec<String>)) {
++        let state = self.state.lock().unwrap();
++        let open = state.windows.iter().flat_map(|window| &window.pools).filter(|pool| Some(&pool.peer) == peer && !pool.accepted && pool.copies.is_some());
++        register(open.map(|pool| pool.line.clone()).collect());
++    }
++
++    /// Render thread: `index` shows `shown`, `flushed` just now or looked at
++    /// again. Starts the copy that follows, and says where the frame goes.
++    /// Nobody hears of a frame unless it is `watched`. `offer` comes next.
++    pub fn show(&self, index: usize, shown: Shown, flushed: bool, watched: bool) -> Path {
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, .. } = &mut *state;
++        let window = &mut windows[index];
++        match shown {
++            Shown::Nothing => {}
++            Shown::Other => {
++                window.size = None;
++                window.stop(dead, |_| true);
++            }
++            Shown::Picture { width, height, .. } => {
++                let size = (width, height);
++                window.size = Some(size);
++                // Rule 8: a pool has exactly one size.
++                window.stop(dead, |pool| pool.size != size);
++            }
++        }
++        let path = if window.pools.iter().any(Pool::live) {
++            window.owed |= flushed;
++            if let Shown::Picture { resource, x, y, .. } = shown
++                && window.owed
++                && watched
++            {
++                self.copy(index, window, dead, resource, x, y);
++            }
++            // The copy may have ended the pool.
++            if window.pools.iter().any(Pool::live) { Path::Surfaces } else { window.ring() }
++        } else {
++            window.ring()
++        };
++        self.bury(state);
++        path
++    }
++
++    /// Render thread, after the ring had its turn: `layout` is the one it has
++    /// announced. Makes the offers `index` lacks. A window that hears of a
++    /// layout after an offer drops the offer, so one that is still open is
++    /// made again.
++    pub fn offer(&'static self, index: usize, layout: Option<u32>) {
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, unsupported } = &mut *state;
++        let window = &mut windows[index];
++        if layout.is_some() && layout != window.layout {
++            window.stop(dead, |pool| !pool.accepted);
++        }
++        window.layout = layout;
++        let mut offers = Vec::new();
++        if window.size.is_some() && !*unsupported {
++            for ask in &mut window.asks {
++                let served = window.pools.iter().any(|pool| pool.ask == ask.serial && pool.copies.is_some());
++                if !ask.preparing && !served {
++                    ask.preparing = true;
++                    offers.push(ask.clone());
++                }
++            }
++        }
++        self.bury(state);
++        for ask in offers {
++            // Neither the render thread nor a control connection makes a pool
++            // or waits for the window (rule 6).
++            let serial = ask.serial;
++            let spawned = std::thread::Builder::new().name(format!("surfaces {index}")).spawn(move || self.make_offer(index, ask));
++            if let Err(e) = spawned {
++                self.give_up(index, serial, &format!("{e}"));
++            }
++        }
++    }
++
++    /// Copies the picture into a free slot of the live pool, if it has one.
++    fn copy(&self, index: usize, window: &mut Window, dead: &mut Vec<u64>, resource: u32, x: u32, y: u32) {
++        let Some(pool) = window.pools.iter_mut().rev().find(|pool| pool.live()) else { return };
++        // Rules 13 and 15: a lent slot is never written. Without a free one
++        // the frame waits, and a newer flush takes its place.
++        let Some(slot) = pool.slots.iter().position(|slot| *slot == Slot::Free) else {
++            stats::count(&STATS.displays[index].held);
++            return;
++        };
++        window.owed = false;
++        // Rule 14.
++        pool.sequence += 1;
++        let sequence = pool.sequence;
++        match self.copies.copy(CopyRequest { pool: pool.copies.unwrap(), slot, sequence, resource, x, y }) {
++            Ok(()) => pool.slots[slot] = Slot::Copying(sequence),
++            // The guest let go of the resource, and shows another soon.
++            Err(e) if e == -libc::ENOENT => {}
++            // Never, as long as the slots are right. The frame is lost.
++            Err(e) if e == -libc::EBUSY => eprintln!("[gpu] window {index}: the renderer still writes slot {slot}"),
++            Err(e) => {
++                eprintln!("[gpu] window {index}: no surface copy ({e}), frames go to shared memory");
++                // A new pool does not help with a format it cannot copy.
++                window.fail(dead, matches!(-e, libc::EIO | libc::ERANGE));
++            }
++        }
++    }
++
++    /// The renderer's thread: the GPU is done with a copy, or never will be.
++    fn finished(&self, copies: u64, slot: usize, sequence: u64, status: i32) {
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, .. } = &mut *state;
++        let found = windows.iter_mut().enumerate().find_map(|(index, window)| {
++            let at = window.pools.iter().position(|pool| pool.copies == Some(copies))?;
++            Some((index, window, at))
++        });
++        // None: the pool was retired meanwhile.
++        let Some((index, window, at)) = found else { return };
++        let pool = &mut window.pools[at];
++        if status == 0 {
++            // Rules 11 and 12: accepted before the copy began, and written now.
++            pool.slots[slot] = Slot::Lent(sequence);
++            pool.published = true;
++            stats::count(&STATS.displays[index].surfaces);
++            self.tell(&pool.peer, format!("surface 1 {index} {} {} {sequence} {slot}", pool.generation, pool.id));
++            return;
++        }
++        eprintln!("[gpu] window {index}: a surface copy failed ({status}), frames go to shared memory");
++        window.fail(dead, true);
++        drop(state);
++        // The render thread destroys the pool: this one may not.
++        (self.look)(index);
++    }
++
++    /// Every guest resource is gone (a reset, or the end of a boot). The next
++    /// guest's windows get new pools, with new ids (rule 2).
++    pub fn guest_gone(&self) {
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, .. } = &mut *state;
++        for window in windows {
++            window.size = None;
++            window.stop(dead, |_| true);
++        }
++        self.bury(state);
++    }
++
++    /// The scanout was unplugged. It may come back at any size.
++    pub fn unplugged(&self, index: usize) {
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, .. } = &mut *state;
++        windows[index].size = None;
++        windows[index].stop(dead, |_| true);
++        self.bury(state);
++    }
++
++    /// Destroys the pools whose copies failed: a report cannot.
++    pub fn sweep(&self) {
++        self.bury(self.state.lock().unwrap());
++    }
++
++    /// The window stays on the ring until it asks again.
++    fn give_up(&self, index: usize, serial: u64, why: &str) {
++        eprintln!("[gpu] window {index} gets no surfaces: {why}");
++        self.state.lock().unwrap().windows[index].asks.retain(|ask| ask.serial != serial);
++    }
++
++    /// Makes a pool for `ask`, offers it and waits for its window. Has a
++    /// thread of its own.
++    fn make_offer(&self, index: usize, ask: Ask) {
++        let Some(size) = self.state.lock().unwrap().windows[index].size else { return self.postpone(index, ask.serial) };
++        // Rules 8 to 10 are the renderer's: the surfaces' kind, the rows'
++        // order, and an alpha of 255.
++        let (copies, surfaces, stride) = match self.copies.create(size.0, size.1) {
++            Ok(made) => made,
++            Err(e) => {
++                self.state.lock().unwrap().unsupported |= e == -libc::ENOTSUP;
++                return self.give_up(index, ask.serial, &format!("the renderer makes no {}x{} pool ({e})", size.0, size.1));
++            }
++        };
++        let (id, generation) = (Uuid::random(), self.generations.fetch_add(1, Ordering::Relaxed)); // 2
++        // SAFETY: geteuid has no preconditions and cannot fail.
++        let user = unsafe { libc::geteuid() };
++        // Rule 5: there before anybody hears of it.
++        let Some(endpoint) = Endpoint::open(&format!("org.local.emulatte.frames.1.{user}.{}.{id}", ask.session)) else {
++            self.copies.destroy(copies);
++            return self.give_up(index, ask.serial, "their Mach service cannot be registered");
++        };
++        // Rule 3: this process, which also has the control socket.
++        let line = format!("surfaces 1 {index} {generation} {id} {} {} {} {stride}", std::process::id(), size.0, size.1);
++        {
++            let mut state = self.state.lock().unwrap();
++            let window = &mut state.windows[index];
++            let current = window.size == Some(size);
++            // Rule 7: only to a window that still wants it.
++            let asked = window.asks.iter_mut().find(|other| other.serial == ask.serial);
++            let wanted = asked.is_some_and(|ask| {
++                ask.preparing = false;
++                current
++            });
++            if !wanted {
++                state.dead.push(copies);
++                self.bury(state);
++                // At its new size, if it has one.
++                return (self.look)(index);
++            }
++            window.pools.push(Pool {
++                id,
++                generation,
++                ask: ask.serial,
++                connection: ask.connection,
++                peer: ask.peer,
++                size,
++                line: line.clone(),
++                copies: Some(copies),
++                handed_over: None,
++                accepted: false,
++                sequence: 0,
++                published: false,
++                slots: [Slot::Free; 3],
++            });
++            self.tell(&ask.peer, line);
++        }
++        let given = self.hand_over(endpoint, index, &ask, surfaces);
++        let mut state = self.state.lock().unwrap();
++        let State { windows, dead, .. } = &mut *state;
++        let window = &mut windows[index];
++        if given {
++            if let Some(pool) = window.pools.iter_mut().find(|pool| pool.id == id) {
++                pool.handed_over = Some(true);
++            }
++        } else if let Some(at) = window.pools.iter().position(|pool| pool.id == id) {
++            // The ring went on meanwhile, so there is nothing to announce.
++            dead.extend(window.pools.remove(at).copies);
++            window.asks.retain(|other| other.serial != ask.serial);
++            eprintln!("[gpu] window {index}: nobody with its lease fetched the surfaces");
++        }
++        self.handed_over.notify_all();
++        self.bury(state);
++    }
++
++    /// Nothing to make a pool for just now: the next flush asks again.
++    fn postpone(&self, index: usize, serial: u64) {
++        for ask in &mut self.state.lock().unwrap().windows[index].asks {
++            ask.preparing &= ask.serial != serial;
++        }
++    }
++
++    /// Rule 6: only to the process that asked, and only while it holds the
++    /// window's lease. The service ends here either way (rule 5).
++    fn hand_over(&self, endpoint: Endpoint, index: usize, ask: &Ask, surfaces: [Surface; 3]) -> bool {
++        endpoint.hand_over(&ask.peer, &surfaces, HANDOFF, || self.holds_lease(index, &ask.session, &ask.peer))
++    }
++
++    /// Whether somebody holds an exclusive lock on `Displays/<window>.lock`
++    /// and its record says it is `peer`, for `session`.
++    fn holds_lease(&self, index: usize, session: &Uuid, peer: &Peer) -> bool {
++        let path = self.support.join("Displays").join(format!("{index}.lock"));
++        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
++        let Ok(mut file) = std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path) else { return false };
++        // SAFETY: geteuid has no preconditions and cannot fail.
++        let user = unsafe { libc::geteuid() };
++        let private = file.metadata().is_ok_and(|m| m.is_file() && m.uid() == user && m.mode() & 0o077 == 0);
++        // Only another holder's exclusive lock stands in the way of a shared one.
++        if !private || !matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)) {
++            return false;
++        }
++        let mut record = Vec::new();
++        let _ = (&mut file).take(64).read_to_end(&mut record);
++        record == format!("{session}:{}", peer.pid()).as_bytes()
++    }
++}
++
++impl Pool {
++    fn is(&self, connection: u64, generation: u32, id: Uuid) -> bool {
++        self.id == id && self.generation == generation && self.connection == connection
++    }
++}
++
++impl Window {
++    fn find(&mut self, connection: u64, generation: u32, id: Uuid) -> Option<&mut Pool> {
++        self.pools.iter_mut().find(|pool| pool.is(connection, generation, id))
++    }
++
++    /// No more frames for the pools that `which` picks. The ring starts again
++    /// if one of them had the scanout's.
++    fn stop(&mut self, dead: &mut Vec<u64>, which: impl Fn(&Pool) -> bool) {
++        for pool in self.pools.iter_mut().filter(|pool| which(pool)) {
++            self.fresh_ring |= pool.live();
++            dead.extend(pool.copies.take());
++        }
++    }
++
++    /// A copy failed. A pool that worked until then is replaced. One that
++    /// never did, or could not, leaves the window on the ring.
++    fn fail(&mut self, dead: &mut Vec<u64>, replace: bool) {
++        for pool in self.pools.iter().filter(|pool| pool.live() && !(replace && pool.published)) {
++            self.asks.retain(|ask| ask.serial != pool.ask);
++        }
++        self.stop(dead, Pool::live);
++    }
++
++    fn ring(&mut self) -> Path {
++        if std::mem::take(&mut self.fresh_ring) { Path::FreshRing } else { Path::Ring }
++    }
++}
++
++#[cfg(test)]
++mod real;
++#[cfg(test)]
++mod tests;
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..88c17112718c5eae985ba35469818359faf56012
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs
+@@ -0,0 +1,564 @@
++//! Every foreign call behind surfaces.rs, wrapped so that the rest is safe
++//! code: who is at the other end of a control connection, the renderer's
++//! surface copies (`virtio-gpu-gfxstream-renderer-surfaces.h`), and the Mach
++//! endpoint that hands three IOSurfaces to one process. The endpoint is the
++//! producer's half of Emulatte's Runtime/FrameMemory/SurfaceBroker.c, and
++//! speaks the same messages.
++
++use std::ffi::{CString, c_char, c_int, c_void};
++use std::os::fd::AsRawFd;
++use std::os::unix::net::UnixStream;
++use std::ptr::NonNull;
++use std::time::{Duration, Instant};
++
++/// A process as the kernel names it (`audit_token_t`). A later process with
++/// the same pid has another one.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Peer([u32; 8]);
++
++impl Peer {
++    /// The process at the other end of `stream`, if it is this user's.
++    pub fn of(stream: &UnixStream) -> Option<Peer> {
++        const SOL_LOCAL: c_int = 0;
++        const LOCAL_PEERTOKEN: c_int = 6;
++        let mut token = [0u32; 8];
++        let mut len = size_of_val(&token) as libc::socklen_t;
++        // SAFETY: the kernel writes at most `len` bytes, the array's size.
++        let result = unsafe { libc::getsockopt(stream.as_raw_fd(), SOL_LOCAL, LOCAL_PEERTOKEN, token.as_mut_ptr().cast(), &mut len) };
++        // SAFETY: geteuid has no preconditions and cannot fail.
++        let user = unsafe { libc::geteuid() };
++        // Word 1 is the effective user, as audit_token_to_euid reads it.
++        (result == 0 && len as usize == size_of_val(&token) && token[1] == user).then_some(Peer(token))
++    }
++
++    pub fn pid(&self) -> u32 {
++        self.0[5]
++    }
++}
++
++#[link(name = "CoreFoundation", kind = "framework")]
++unsafe extern "C" {
++    fn CFRelease(object: *const c_void);
++}
++
++#[link(name = "IOSurface", kind = "framework")]
++unsafe extern "C" {
++    fn IOSurfaceCreateMachPort(surface: *const c_void) -> u32;
++}
++
++/// One reference to an IOSurface.
++pub struct Surface(NonNull<c_void>);
++
++// SAFETY: an IOSurfaceRef may be used and released on any thread.
++unsafe impl Send for Surface {}
++
++impl Surface {
++    /// # Safety
++    /// `surface` is an IOSurfaceRef with a reference that becomes this one's.
++    pub unsafe fn owned(surface: *mut c_void) -> Option<Surface> {
++        NonNull::new(surface).map(Surface)
++    }
++}
++
++impl Drop for Surface {
++    fn drop(&mut self) {
++        // SAFETY: gives back the one reference this value owns.
++        unsafe { CFRelease(self.0.as_ptr()) };
++    }
++}
++
++/// What makes pools and copies into them: the renderer, or a test's stand-in.
++/// Errors are the renderer's negative errno values.
++pub trait Copies: Send + Sync {
++    /// A pool of three surfaces: its id, the surfaces, and their bytes per row.
++    fn create(&self, width: u32, height: u32) -> Result<(u64, [Surface; 3], u32), i32>;
++    fn copy(&self, copy: CopyRequest) -> Result<(), i32>;
++    /// Waits until every copy into the pool has reported. Never from a report.
++    fn destroy(&self, pool: u64);
++}
++
++/// A copy of `resource`, from (`x`, `y`), into one slot of a pool.
++pub struct CopyRequest {
++    pub pool: u64,
++    pub slot: usize,
++    pub sequence: u64,
++    pub resource: u32,
++    pub x: u32,
++    pub y: u32,
++}
++
++/// Hears of each accepted copy once: its pool, slot, sequence and status.
++pub type Done = Box<dyn Fn(u64, usize, u64, i32) + Send + Sync>;
++
++/// `struct stream_renderer_surface_copy`.
++#[repr(C)]
++struct RawCopy {
++    pool: u64,
++    tag: u64,
++    done: extern "C" fn(*mut c_void, u64, u32, u64, c_int),
++    user_data: *mut c_void,
++    slot: u32,
++    resource: u32,
++    x: u32,
++    y: u32,
++    flags: u32,
++    reserved: u32,
++}
++const _: () = assert!(size_of::<RawCopy>() == 56);
++
++/// The renderer's `stream_renderer_surface_*`, which any thread may call.
++pub struct Renderer {
++    symbols: Symbols,
++    /// Leaked: the renderer keeps the pointer as long as it runs.
++    done: &'static Done,
++}
++
++#[derive(Clone, Copy)]
++pub struct Symbols {
++    create: unsafe extern "C" fn(u32, u32, *mut *mut c_void, *mut u32, *mut u64) -> c_int,
++    copy: unsafe extern "C" fn(*const RawCopy) -> c_int,
++    destroy: unsafe extern "C" fn(u64) -> c_int,
++}
++
++impl Symbols {
++    /// None in a renderer without them, or with another version of them.
++    pub fn find(backend: *mut c_void) -> Option<Symbols> {
++        let find = |name: &std::ffi::CStr| {
++            // SAFETY: `backend` came from dlopen and is never closed.
++            let symbol = unsafe { libc::dlsym(backend, name.as_ptr()) };
++            (!symbol.is_null()).then_some(symbol)
++        };
++        let version = find(c"stream_renderer_surface_version")?;
++        let (create, copy, destroy) = (
++            find(c"stream_renderer_surface_pool_create")?,
++            find(c"stream_renderer_surface_copy")?,
++            find(c"stream_renderer_surface_pool_destroy")?,
++        );
++        // SAFETY: the header's prototypes of version 1. The version function
++        // itself has the same one in every version, and the others are only
++        // called once it says 1.
++        unsafe {
++            let version = std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(version);
++            (version() == 1).then(|| Symbols {
++                create: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, u32, *mut *mut c_void, *mut u32, *mut u64) -> c_int>(create),
++                copy: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const RawCopy) -> c_int>(copy),
++                destroy: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64) -> c_int>(destroy),
++            })
++        }
++    }
++}
++
++impl Renderer {
++    pub fn new(symbols: Symbols, done: Done) -> Renderer {
++        Renderer { symbols, done: Box::leak(Box::new(done)) }
++    }
++}
++
++extern "C" fn report(user_data: *mut c_void, pool: u64, slot: u32, tag: u64, status: c_int) {
++    // SAFETY: `copy` below passed its leaked `Done`.
++    let done = unsafe { &*user_data.cast::<Done>() };
++    done(pool, slot as usize, tag, status);
++}
++
++impl Copies for Renderer {
++    fn create(&self, width: u32, height: u32) -> Result<(u64, [Surface; 3], u32), i32> {
++        let (mut surfaces, mut stride, mut pool) = ([std::ptr::null_mut(); 3], 0, 0);
++        // SAFETY: three entries as the header asks, and room for both results.
++        let result = unsafe { (self.symbols.create)(width, height, surfaces.as_mut_ptr(), &mut stride, &mut pool) };
++        if result != 0 {
++            return Err(result);
++        }
++        // SAFETY: on success the caller owns one reference to each.
++        let surfaces = surfaces.map(|surface| unsafe { Surface::owned(surface) });
++        match surfaces {
++            [Some(a), Some(b), Some(c)] => Ok((pool, [a, b, c], stride)),
++            _ => {
++                self.destroy(pool);
++                Err(-libc::EIO)
++            }
++        }
++    }
++
++    fn copy(&self, copy: CopyRequest) -> Result<(), i32> {
++        let raw = RawCopy {
++            pool: copy.pool,
++            tag: copy.sequence,
++            done: report,
++            user_data: (self.done as *const Done).cast_mut().cast(),
++            slot: copy.slot as u32,
++            resource: copy.resource,
++            x: copy.x,
++            y: copy.y,
++            flags: 0,
++            reserved: 0,
++        };
++        // SAFETY: the renderer reads `raw` during the call only, and calls
++        // `report` with a pointer that never goes away.
++        match unsafe { (self.symbols.copy)(&raw) } {
++            0 => Ok(()),
++            error => Err(error),
++        }
++    }
++
++    fn destroy(&self, pool: u64) {
++        // SAFETY: any id is fine, one that is gone does nothing.
++        unsafe { (self.symbols.destroy)(pool) };
++    }
++}
++
++const RECEIVE_RIGHT: u32 = 1;
++const MOVE_SEND: u32 = 17;
++const MOVE_SEND_ONCE: u32 = 18;
++const MAKE_SEND: u32 = 20;
++const SEND_MSG: i32 = 0x1;
++const RCV_MSG: i32 = 0x2;
++const SEND_TIMEOUT: i32 = 0x10;
++const RCV_TIMEOUT: i32 = 0x100;
++const RCV_INTERRUPT: i32 = 0x400;
++/// MACH_RCV_TRAILER_TYPE(FORMAT_0) | MACH_RCV_TRAILER_ELEMENTS(AUDIT).
++const RCV_AUDIT_TRAILER: i32 = 3 << 24;
++const RCV_TOO_LARGE: i32 = 0x1000_4004;
++const RCV_INTERRUPTED: i32 = 0x1000_4005;
++const RCV_HEADER_ERROR: i32 = 0x1000_400b;
++const RCV_BODY_ERROR: i32 = 0x1000_400c;
++const MSG_MASK: i32 = 0x3e00;
++const BITS_COMPLEX: u32 = 0x8000_0000;
++/// SurfaceBroker.c's message ids.
++const REQUEST: i32 = 0x41_5601;
++const REPLY: i32 = REQUEST + 1;
++const NAME_MAX: usize = 128;
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Header {
++    bits: u32,
++    size: u32,
++    remote: u32,
++    local: u32,
++    voucher: u32,
++    id: i32,
++}
++
++/// `mach_msg_port_descriptor_t`: the disposition and type share a word.
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct PortDescriptor {
++    name: u32,
++    pad: u32,
++    disposition_and_type: u32,
++}
++
++/// `PoolReply`: a header, the descriptor count and three ports.
++#[repr(C)]
++#[derive(Default)]
++struct PoolReply {
++    header: Header,
++    count: u32,
++    slots: [PortDescriptor; 3],
++}
++const _: () = assert!(size_of::<Header>() == 24 && size_of::<PoolReply>() == 64);
++
++/// Room for a reply and the largest trailer, in words (`Envelope`).
++const ENVELOPE: usize = (64 + 68) / 4;
++const HEADER_WORDS: usize = 6;
++
++unsafe extern "C" {
++    static mach_task_self_: u32;
++    static bootstrap_port: u32;
++    fn mach_port_allocate(task: u32, right: u32, name: *mut u32) -> i32;
++    fn mach_port_insert_right(task: u32, name: u32, port: u32, right: u32) -> i32;
++    fn mach_port_mod_refs(task: u32, name: u32, right: u32, delta: i32) -> i32;
++    fn mach_port_deallocate(task: u32, name: u32) -> i32;
++    fn bootstrap_register(bootstrap: u32, name: *const c_char, port: u32) -> i32;
++    fn mach_msg(header: *mut Header, options: i32, send_size: u32, receive_size: u32, receive_name: u32, timeout: u32, notify: u32) -> i32;
++    fn mach_msg_destroy(header: *mut Header);
++}
++
++fn milliseconds_left(deadline: Instant) -> u32 {
++    deadline.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128) as u32
++}
++
++enum Receipt {
++    /// From the peer and in shape. Its rights are in the envelope.
++    Valid,
++    /// Something else came. Its rights are gone.
++    Dropped,
++    /// The deadline passed, or the port cannot receive.
++    Nothing,
++}
++
++/// A Mach port one process can fetch surfaces from, once. Its name goes with it.
++pub struct Endpoint(u32);
++
++impl Endpoint {
++    /// Registers `name` with the user's bootstrap server.
++    pub fn open(name: &str) -> Option<Endpoint> {
++        let name = CString::new(name).ok().filter(|name| name.as_bytes().len() < NAME_MAX)?;
++        let mut port = 0;
++        // SAFETY: a new port of this task's own, whose send right the
++        // bootstrap server copies. `Endpoint` lets go of both rights.
++        unsafe {
++            if mach_port_allocate(mach_task_self_, RECEIVE_RIGHT, &mut port) != 0 {
++                return None;
++            }
++            if mach_port_insert_right(mach_task_self_, port, port, MAKE_SEND) != 0 {
++                mach_port_mod_refs(mach_task_self_, port, RECEIVE_RIGHT, -1);
++                return None;
++            }
++            let endpoint = Endpoint(port);
++            (bootstrap_register(bootstrap_port, name.as_ptr(), port) == 0).then_some(endpoint)
++        }
++    }
++
++    /// Hands `surfaces` to `peer` when it asks. Messages from anyone else and
++    /// malformed ones are dropped until `limit` is over. False at once when
++    /// the peer asks and `may_have` says no.
++    pub fn hand_over(&self, peer: &Peer, surfaces: &[Surface; 3], limit: Duration, may_have: impl FnOnce() -> bool) -> bool {
++        let deadline = Instant::now() + limit;
++        let mut envelope = [0u32; ENVELOPE];
++        let destination = loop {
++            match self.receive(&mut envelope, peer, deadline) {
++                Receipt::Nothing => return false,
++                Receipt::Dropped => {}
++                Receipt::Valid => {
++                    // The sender's reply port: a send-once right, or it is no request.
++                    if envelope[0] & 0x1f == MOVE_SEND_ONCE && envelope[2] != 0 && envelope[2] != u32::MAX {
++                        break envelope[2];
++                    }
++                    destroy(&mut envelope);
++                }
++            }
++            if Instant::now() >= deadline {
++                return false;
++            }
++        };
++        if !may_have() {
++            destroy(&mut envelope);
++            return false;
++        }
++        // Takes the reply right, and releases anything else that came along.
++        envelope[2] = 0;
++        destroy(&mut envelope);
++
++        let mut reply = PoolReply::default();
++        reply.header = Header { bits: BITS_COMPLEX | MOVE_SEND_ONCE, size: size_of::<PoolReply>() as u32, remote: destination, id: REPLY, ..Header::default() };
++        for (slot, surface) in reply.slots.iter_mut().zip(surfaces) {
++            // SAFETY: a live IOSurfaceRef. The new send right goes into the
++            // message, which moves it to the peer or is destroyed.
++            let right = unsafe { IOSurfaceCreateMachPort(surface.0.as_ptr()) };
++            if right == 0 || right == u32::MAX {
++                // SAFETY: the message owns the rights counted so far.
++                unsafe { mach_msg_destroy(&mut reply.header) };
++                return false;
++            }
++            *slot = PortDescriptor { name: right, pad: 0, disposition_and_type: MOVE_SEND << 16 };
++            reply.count += 1;
++        }
++        // SAFETY: a whole message of the size it says. A send-once right
++        // never waits for room, and a send that fails leaves its rights here.
++        unsafe {
++            let size = reply.header.size;
++            let sent = mach_msg(&mut reply.header, SEND_MSG | SEND_TIMEOUT, size, 0, 0, milliseconds_left(deadline), 0) == 0;
++            if !sent {
++                mach_msg_destroy(&mut reply.header);
++            }
++            sent
++        }
++    }
++
++    fn receive(&self, envelope: &mut [u32; ENVELOPE], peer: &Peer, deadline: Instant) -> Receipt {
++        let options = RCV_MSG | RCV_TIMEOUT | RCV_INTERRUPT | RCV_AUDIT_TRAILER;
++        let result = loop {
++            envelope.fill(0);
++            // SAFETY: the kernel writes at most the envelope's size, and
++            // destroys a message that is larger.
++            let result = unsafe { mach_msg(envelope.as_mut_ptr().cast(), options, 0, size_of_val(envelope) as u32, self.0, milliseconds_left(deadline), 0) };
++            if result != RCV_INTERRUPTED {
++                break result;
++            }
++        };
++        if result == RCV_TOO_LARGE {
++            return Receipt::Dropped;
++        }
++        let kind = result & !MSG_MASK;
++        if result != 0 && kind != RCV_HEADER_ERROR && kind != RCV_BODY_ERROR {
++            return Receipt::Nothing;
++        }
++        let (size, id) = (envelope[1] as usize, envelope[5] as i32);
++        // The kernel's trailer follows the message: its type and size, a
++        // sequence number, the sender's uid and gid, then its audit token.
++        let trailer = &envelope[HEADER_WORDS..];
++        let from_peer = trailer[0] == 0 && trailer[1] as usize >= 13 * 4 && trailer[5..13] == peer.0;
++        if result == 0 && id == REQUEST && size == HEADER_WORDS * 4 && from_peer {
++            return Receipt::Valid;
++        }
++        destroy(envelope);
++        Receipt::Dropped
++    }
++}
++
++/// Lets go of every right in a received message.
++fn destroy(envelope: &mut [u32; ENVELOPE]) {
++    // SAFETY: the envelope holds a message as the kernel delivered it, or
++    // one whose taken rights were cleared.
++    unsafe { mach_msg_destroy(envelope.as_mut_ptr().cast()) };
++}
++
++impl Drop for Endpoint {
++    fn drop(&mut self) {
++        // SAFETY: the two rights `open` made. The name goes with the port.
++        unsafe {
++            mach_port_deallocate(mach_task_self_, self.0);
++            mach_port_mod_refs(mach_task_self_, self.0, RECEIVE_RIGHT, -1);
++        }
++    }
++}
++
++/// The window's half, for tests: SurfaceBroker.c's `player_broker_receive`,
++/// and a look at the pixels.
++#[cfg(test)]
++pub mod consumer {
++    use super::*;
++
++    const COPY_SEND: u32 = 19;
++    const MAKE_SEND_ONCE: u32 = 21;
++
++    unsafe extern "C" {
++        fn bootstrap_look_up(bootstrap: u32, name: *const c_char, port: *mut u32) -> i32;
++        fn IOSurfaceLookupFromMachPort(port: u32) -> *mut c_void;
++        fn IOSurfaceCreate(properties: *const c_void) -> *mut c_void;
++        fn IOSurfaceLock(surface: *mut c_void, options: u32, seed: *mut u32) -> i32;
++        fn IOSurfaceUnlock(surface: *mut c_void, options: u32, seed: *mut u32) -> i32;
++        fn IOSurfaceGetBaseAddress(surface: *mut c_void) -> *mut u8;
++        fn IOSurfaceGetBytesPerRow(surface: *mut c_void) -> usize;
++        fn IOSurfaceGetWidth(surface: *mut c_void) -> usize;
++        fn IOSurfaceGetHeight(surface: *mut c_void) -> usize;
++        fn IOSurfaceGetPlaneCount(surface: *mut c_void) -> usize;
++        fn IOSurfaceGetPixelFormat(surface: *mut c_void) -> u32;
++        fn IOSurfaceGetID(surface: *mut c_void) -> u32;
++        static kIOSurfaceWidth: *const c_void;
++        static kIOSurfaceHeight: *const c_void;
++        static kIOSurfaceBytesPerElement: *const c_void;
++        static kIOSurfacePixelFormat: *const c_void;
++        static kCFTypeDictionaryKeyCallBacks: u8;
++        static kCFTypeDictionaryValueCallBacks: u8;
++        fn CFDictionaryCreateMutable(allocator: *const c_void, capacity: isize, keys: *const u8, values: *const u8) -> *mut c_void;
++        fn CFDictionarySetValue(dictionary: *mut c_void, key: *const c_void, value: *const c_void);
++        fn CFNumberCreate(allocator: *const c_void, kind: isize, value: *const i32) -> *mut c_void;
++    }
++
++    impl Peer {
++        /// A later process with the same pid.
++        pub fn successor(mut self) -> Peer {
++            self.0[7] = self.0[7].wrapping_add(1);
++            self
++        }
++    }
++
++    /// What a window checks about a surface.
++    #[derive(Debug, PartialEq, Eq)]
++    pub struct Kind {
++        pub width: usize,
++        pub height: usize,
++        pub stride: usize,
++        pub planes: usize,
++        pub format: [u8; 4],
++    }
++
++    impl Surface {
++        pub fn new(width: u32, height: u32) -> Surface {
++            // SAFETY: a dictionary of numbers, as IOSurfaceCreate takes it.
++            // Every object made here is released once it is in there.
++            unsafe {
++                let properties = CFDictionaryCreateMutable(std::ptr::null(), 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++                let format = u32::from_be_bytes(*b"BGRA") as i32;
++                for (key, value) in [(kIOSurfaceWidth, width as i32), (kIOSurfaceHeight, height as i32), (kIOSurfaceBytesPerElement, 4), (kIOSurfacePixelFormat, format)] {
++                    let number = CFNumberCreate(std::ptr::null(), 3, &value);
++                    CFDictionarySetValue(properties, key, number);
++                    CFRelease(number);
++                }
++                let surface = IOSurfaceCreate(properties);
++                CFRelease(properties);
++                Surface::owned(surface).expect("an IOSurface")
++            }
++        }
++
++        pub fn id(&self) -> u32 {
++            // SAFETY: a live surface, as below.
++            unsafe { IOSurfaceGetID(self.0.as_ptr()) }
++        }
++
++        pub fn kind(&self) -> Kind {
++            let surface = self.0.as_ptr();
++            // SAFETY: getters of a live surface.
++            unsafe {
++                Kind {
++                    width: IOSurfaceGetWidth(surface),
++                    height: IOSurfaceGetHeight(surface),
++                    stride: IOSurfaceGetBytesPerRow(surface),
++                    planes: IOSurfaceGetPlaneCount(surface),
++                    format: IOSurfaceGetPixelFormat(surface).to_be_bytes(),
++                }
++            }
++        }
++
++        /// Its rows without their padding, top row first.
++        pub fn pixels(&self) -> Vec<u8> {
++            let Kind { width, height, stride, .. } = self.kind();
++            // SAFETY: locked for reading, and each row lies in the surface.
++            unsafe {
++                assert_eq!(IOSurfaceLock(self.0.as_ptr(), 1, std::ptr::null_mut()), 0);
++                let base = IOSurfaceGetBaseAddress(self.0.as_ptr());
++                let rows = (0..height).flat_map(|row| std::slice::from_raw_parts(base.add(row * stride), width * 4).to_vec()).collect();
++                IOSurfaceUnlock(self.0.as_ptr(), 1, std::ptr::null_mut());
++                rows
++            }
++        }
++    }
++
++    /// Whether anybody offers `name`.
++    pub fn exists(name: &str) -> bool {
++        look_up(name).is_some_and(|port| {
++            // SAFETY: the right the lookup made.
++            unsafe { mach_port_deallocate(mach_task_self_, port) };
++            true
++        })
++    }
++
++    fn look_up(name: &str) -> Option<u32> {
++        let name = CString::new(name).unwrap();
++        let mut port = 0;
++        // SAFETY: a C string, and room for the port.
++        (unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port) } == 0).then_some(port)
++    }
++
++    /// Asks `name` for its surfaces, as a window does.
++    pub fn fetch(name: &str, limit: Duration) -> Option<[Surface; 3]> {
++        let port = look_up(name)?;
++        let mut envelope = [0u32; ENVELOPE];
++        // SAFETY: the request is a bare header with a reply right the kernel
++        // makes. The reply's ports are looked up and then let go of.
++        unsafe {
++            let mut inbox = 0;
++            assert_eq!(mach_port_allocate(mach_task_self_, RECEIVE_RIGHT, &mut inbox), 0);
++            let bits = COPY_SEND | MAKE_SEND_ONCE << 8;
++            let mut request = Header { bits, size: 24, remote: port, local: inbox, id: REQUEST, ..Header::default() };
++            let mut surfaces = None;
++            if mach_msg(&mut request, SEND_MSG | SEND_TIMEOUT, 24, 0, 0, limit.as_millis() as u32, 0) == 0 {
++                let size = size_of_val(&envelope) as u32;
++                let header = envelope.as_mut_ptr().cast::<Header>();
++                if mach_msg(header, RCV_MSG | RCV_TIMEOUT | RCV_AUDIT_TRAILER, 0, size, inbox, limit.as_millis() as u32, 0) == 0 {
++                    if envelope[5] as i32 == REPLY && envelope[6] == 3 {
++                        let ports = [envelope[7], envelope[10], envelope[13]];
++                        let [a, b, c] = ports.map(|port| Surface::owned(IOSurfaceLookupFromMachPort(port)));
++                        surfaces = a.zip(b).zip(c).map(|((a, b), c)| [a, b, c]);
++                    }
++                    destroy(&mut envelope);
++                }
++            }
++            mach_port_deallocate(mach_task_self_, port);
++            mach_port_mod_refs(mach_task_self_, inbox, RECEIVE_RIGHT, -1);
++            surfaces
++        }
++    }
++}
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e7bc2916f40f83c2777592e8afb59d7490f94ed
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+@@ -0,0 +1,820 @@
++//! The whole path with a real renderer and no guest: a driver's side of the
++//! virtio-gpu queue, the control socket, and windows that check every pixel.
++//!
++//! ```text
++//! EMULATTE_RENDERER=/path/to/build/Renderer cargo test -- --ignored --nocapture surfaces_with_a_renderer
++//! ```
++//!
++//! With EMULATTE_SURFACE_PROBE naming Emulatte's built SurfaceProbe, its
++//! consumer and its intruder take part as processes of their own.
++//! EMULATTE_SURFACE_TIMES=1 measures the CPU per frame of both paths instead.
++
++use super::ffi::consumer::{self, Kind};
++use super::*;
++use crate::control::{self, Controls};
++use crate::frames::SharedFrames;
++use crate::gnss::Gnss;
++use crate::memory::GuestMemory;
++use crate::sensors::Sensors;
++use crate::virtio::gpu::{render, Gpu, Hwc};
++use crate::virtio::input::{Description, Input};
++use crate::virtio::queue::Queue;
++use crate::virtio::{Interrupt, VirtioDevice};
++use std::fs::File;
++use std::io::{BufRead, BufReader, Write};
++use std::path::Path as FilePath;
++use std::process::{Command, Stdio};
++use std::sync::atomic::AtomicBool;
++use std::sync::Arc;
++use std::time::Instant;
++
++const RAM: u64 = 0x8000_0000;
++const LIMIT: Duration = Duration::from_secs(10);
++const RGBA: u32 = 67;
++const BGRA: u32 = 1;
++
++/// The guest's side of the control queue: one request at a time.
++struct Guest {
++    gpu: Gpu,
++    memory: Arc<GuestMemory>,
++    requests: u16,
++}
++
++impl Guest {
++    const BACKING: u64 = RAM + (1 << 20);
++
++    fn new(gpu: Gpu, ram: usize) -> Guest {
++        let memory = Arc::new(GuestMemory::new(hvf::GuestRegion::new(RAM, ram).unwrap()));
++        let mut guest = Guest {
++            gpu,
++            memory,
++            requests: 0,
++        };
++        guest.start();
++        guest
++    }
++
++    /// The driver starts the device, again after a reset.
++    fn start(&mut self) {
++        self.memory.write(RAM + 0x1_0000, &[0; 0x3000]);
++        self.requests = 0;
++        let mut queue = Queue::new(16);
++        queue.ready = true;
++        (queue.desc_table, queue.avail_ring, queue.used_ring) =
++            (RAM + 0x1_0000, RAM + 0x1_1000, RAM + 0x1_2000);
++        self.gpu
++            .activate(self.memory.clone(), vec![queue], Interrupt::new(|_| {}), 0);
++    }
++
++    fn run(&mut self, kind: u32, words: &[u32]) {
++        let mut request = vec![0u8; 24];
++        request[..4].copy_from_slice(&kind.to_le_bytes());
++        request.extend(words.iter().flat_map(|word| word.to_le_bytes()));
++        self.memory.write(RAM + 0x2_0000, &request);
++        for (i, (at, len, flags, next)) in [
++            (RAM + 0x2_0000, request.len() as u32, 1u16, 1u16),
++            (RAM + 0x3_0000, 256, 2, 0),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let descriptor = RAM + 0x1_0000 + i as u64 * 16;
++            self.memory.write(descriptor, &at.to_le_bytes());
++            self.memory.write_u32(descriptor + 8, len);
++            self.memory.write_u16(descriptor + 12, flags);
++            self.memory.write_u16(descriptor + 14, next);
++        }
++        self.memory
++            .write_u16(RAM + 0x1_1004 + (self.requests % 16) as u64 * 2, 0);
++        self.requests += 1;
++        self.memory.write_u16(RAM + 0x1_1002, self.requests);
++        self.gpu.notify(0);
++        let started = Instant::now();
++        while self.memory.read_u16(RAM + 0x1_2002) != Some(self.requests) {
++            assert!(started.elapsed() < LIMIT, "no answer to {kind:#x}");
++            std::thread::sleep(Duration::from_micros(20));
++        }
++        assert_eq!(
++            self.memory.read_u32(RAM + 0x3_0000),
++            Some(0x1100),
++            "{kind:#x} {words:?}"
++        );
++    }
++
++    /// RESOURCE_CREATE_3D and its backing. All share one piece of memory.
++    fn create(&mut self, id: u32, format: u32, width: u32, height: u32) {
++        self.run(
++            0x0204,
++            &[
++                id,
++                2,
++                format,
++                1 << 1 | 1 << 3,
++                width,
++                height,
++                1,
++                1,
++                0,
++                0,
++                0,
++                0,
++            ],
++        );
++        self.run(
++            0x0106,
++            &[id, 1, Self::BACKING as u32, 0, width * height * 4, 0],
++        );
++    }
++
++    /// Uploads the guest's bytes as TRANSFER_TO_HOST_3D does.
++    fn fill(&mut self, id: u32, width: u32, height: u32, bytes: &[u8]) {
++        self.memory.write(Self::BACKING, bytes);
++        self.run(
++            0x0205,
++            &[0, 0, 0, width, height, 1, 0, 0, id, 0, width * 4, 0],
++        );
++    }
++
++    fn scan_out(&mut self, scanout: u32, id: u32, rect: [u32; 4]) {
++        self.run(0x0103, &[rect[0], rect[1], rect[2], rect[3], scanout, id]);
++    }
++
++    fn flush(&mut self, id: u32, width: u32, height: u32) {
++        self.run(0x0104, &[0, 0, width, height, id, 0]);
++    }
++
++    fn unref(&mut self, id: u32) {
++        self.run(0x0102, &[id, 0]);
++    }
++}
++
++/// A picture whose every pixel differs from its neighbours, as the renderer's
++/// own test paints them, with an alpha that is not 255.
++fn guest_bytes(format: u32, width: u32, height: u32, seed: u32) -> Vec<u8> {
++    let pixel = |x: u32, y: u32| {
++        let (red, green, blue) = (
++            x * 7 + seed,
++            y * 13 + seed * 3,
++            (x ^ y) + (x >> 8) * 29 + (y >> 8) * 31 + seed * 5,
++        );
++        let [first, third] = if format == RGBA {
++            [red, blue]
++        } else {
++            [blue, red]
++        };
++        [
++            first as u8,
++            green as u8,
++            third as u8,
++            (x + y * 3 + seed) as u8,
++        ]
++    };
++    (0..height)
++        .flat_map(|y| (0..width).flat_map(move |x| pixel(x, y)))
++        .collect()
++}
++
++/// What a surface must hold of the part at (`x`, `y`): rules 9 and 10.
++fn expected(width: u32, height: u32, seed: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
++    let all = guest_bytes(BGRA, width, height, seed);
++    let rows = (y..y + h).flat_map(|row| {
++        &all[((row * width + x) * 4) as usize..((row * width + x + w) * 4) as usize]
++    });
++    let mut part: Vec<u8> = rows.copied().collect();
++    part.iter_mut()
++        .skip(3)
++        .step_by(4)
++        .for_each(|alpha| *alpha = 255);
++    part
++}
++
++struct Line {
++    reader: BufReader<UnixStream>,
++    writer: UnixStream,
++}
++
++impl Line {
++    fn connect(path: &FilePath) -> Line {
++        let writer = UnixStream::connect(path).unwrap();
++        writer.set_read_timeout(Some(LIMIT)).unwrap();
++        Line {
++            reader: BufReader::new(writer.try_clone().unwrap()),
++            writer,
++        }
++    }
++
++    fn read(&mut self) -> String {
++        let mut line = String::new();
++        self.reader.read_line(&mut line).expect("a line in time");
++        line.trim_end().into()
++    }
++
++    fn ask(&mut self, line: &str) -> String {
++        self.writer
++            .write_all(format!("{line}\n").as_bytes())
++            .unwrap();
++        self.read()
++    }
++
++    fn ok(&mut self, line: &str) {
++        assert_eq!(self.ask(line), "ok", "{line}");
++    }
++}
++
++/// A window as the app has it: a control connection, an event stream and a
++/// lease, in this process.
++struct Window {
++    index: u32,
++    session: String,
++    control: Line,
++    events: Line,
++    _lease: File,
++}
++
++struct Taken {
++    name: String,
++    surfaces: [Surface; 3],
++    size: (u32, u32),
++}
++
++impl Window {
++    fn open(desk: &Desk, index: u32) -> Window {
++        let session = Uuid::random().to_string();
++        let path = desk.dir.join(format!("Displays/{index}.lock"));
++        let mut lease = std::fs::OpenOptions::new()
++            .create(true)
++            .write(true)
++            .truncate(true)
++            .mode(0o600)
++            .open(path)
++            .unwrap();
++        lease.try_lock().expect("the lease");
++        write!(lease, "{session}:{}", std::process::id()).unwrap();
++        let mut events = Line::connect(&desk.socket);
++        events.ok(&format!("subscribe {index}"));
++        Window {
++            index,
++            session,
++            control: Line::connect(&desk.socket),
++            events,
++            _lease: lease,
++        }
++    }
++
++    fn enable(&mut self) {
++        self.control
++            .ok(&format!("surface-enable 1 {} {}", self.index, self.session));
++    }
++
++    /// The next event that starts with `word`, and those before it.
++    fn until(&mut self, word: &str) -> (String, Vec<String>) {
++        let mut before = Vec::new();
++        loop {
++            let line = self.events.read();
++            if line.split(' ').next() == Some(word) {
++                return (line, before);
++            }
++            before.push(line);
++        }
++    }
++
++    /// Fetches the next offer, and accepts it.
++    fn take(&mut self) -> Taken {
++        let (line, _) = self.until("surfaces");
++        let words: Vec<&str> = line.split(' ').collect();
++        let user = unsafe { libc::geteuid() };
++        let service = format!(
++            "org.local.emulatte.frames.1.{user}.{}.{}",
++            self.session, words[4]
++        );
++        let surfaces = consumer::fetch(&service, LIMIT).expect("three surfaces");
++        let size: (u32, u32) = (words[6].parse().unwrap(), words[7].parse().unwrap());
++        for surface in &surfaces {
++            let stride = words[8].parse().unwrap();
++            assert_eq!(
++                surface.kind(),
++                Kind {
++                    width: size.0 as usize,
++                    height: size.1 as usize,
++                    stride,
++                    planes: 0,
++                    format: *b"BGRA"
++                }
++            ); // 8
++        }
++        let name = words[1..5].join(" ");
++        self.control.ok(&format!("surface-accept {name}"));
++        Taken {
++            name,
++            surfaces,
++            size,
++        }
++    }
++
++    /// The next frame's sequence and slot. No ring line may come before it.
++    fn frame(&mut self, pool: &Taken) -> (u64, usize) {
++        let (line, before) = self.until("surface");
++        assert!(
++            before.iter().all(|line| !line.starts_with("frame")),
++            "{before:?}"
++        );
++        let rest = line
++            .strip_prefix(&format!("surface {} ", pool.name))
++            .unwrap_or_else(|| panic!("{line}"));
++        let (sequence, slot) = rest.split_once(' ').unwrap();
++        (sequence.parse().unwrap(), slot.parse().unwrap())
++    }
++
++    fn release(&mut self, pool: &Taken, (sequence, slot): (u64, usize)) {
++        self.control
++            .ok(&format!("surface-release {} {sequence} {slot}", pool.name));
++    }
++
++    /// The ring's next layout and frame.
++    fn ring(&mut self) -> (String, String) {
++        let (layout, _) = self.until("frames");
++        (layout, self.until("frame").0)
++    }
++}
++
++struct Desk {
++    dir: PathBuf,
++    socket: PathBuf,
++    controls: Arc<Controls>,
++    host: render::RenderHost,
++    /// Whether ring frames are wanted at all (the reference consumer knows
++    /// none before its offer).
++    ring: Arc<AtomicBool>,
++}
++
++impl Desk {
++    fn start(renderer: &FilePath, displays: &[(u32, u32)], ram: usize) -> (Desk, Guest) {
++        let dir = std::env::temp_dir().join(format!("sf{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(dir.join("Displays")).unwrap();
++        // SAFETY: the only test of this run, before the renderer's threads.
++        unsafe { render::set_environment(renderer) };
++        let host = render::start(renderer, displays[0], Hwc::Client, false, &dir).unwrap();
++        assert!(
++            host.surfaces.is_some(),
++            "build the renderer from this repository"
++        );
++        let frames = SharedFrames::new(&dir.join("frames"), false).unwrap();
++        let handle = frames.handle();
++        let gpu = Gpu::with_renderer(displays, Box::new(frames), host.clone(), handle.clone());
++        let input = || Input::new(Description::keyboard("Test Keyboard")).sender();
++        let controls = Controls::new(
++            vec![input()],
++            input(),
++            input(),
++            gpu.control(),
++            handle.clone(),
++            displays[0],
++            Gnss::new(),
++            Sensors::new(),
++            dir.clone(),
++        );
++        let ring = Arc::new(AtomicBool::new(true));
++        let socket = dir.join("control.sock");
++        control::serve(&socket, controls.clone()).unwrap();
++        (
++            Desk {
++                dir,
++                socket,
++                controls,
++                host,
++                ring,
++            },
++            Guest::new(gpu, ram),
++        )
++    }
++}
++
++fn wait(what: &str, done: impl Fn() -> bool) {
++    let started = Instant::now();
++    while !done() {
++        assert!(started.elapsed() < LIMIT, "{what}");
++        std::thread::sleep(Duration::from_millis(1));
++    }
++}
++
++fn counts(index: usize) -> [u64; 4] {
++    let display = &STATS.displays[index];
++    [
++        &display.published,
++        &display.read,
++        &display.surfaces,
++        &display.held,
++    ]
++    .map(|count| count.load(Ordering::SeqCst))
++}
++
++#[test]
++#[ignore = "needs a renderer (EMULATTE_RENDERER) and this Mac's GPU"]
++fn surfaces_with_a_renderer() {
++    let renderer = PathBuf::from(std::env::var_os("EMULATTE_RENDERER").expect("EMULATTE_RENDERER"));
++    if std::env::var_os("EMULATTE_SURFACE_TIMES").is_some() {
++        return measure(&renderer);
++    }
++    let (desk, mut guest) = Desk::start(&renderer, &[(90, 70); 4], 8 << 20);
++    pixels_and_leases(&desk, &mut guest);
++    resize_reset_and_snapshot(&desk, &mut guest);
++    if let Some(probe) = std::env::var_os("EMULATTE_SURFACE_PROBE") {
++        the_reference_consumer(&desk, &mut guest, FilePath::new(&probe));
++    }
++    println!("all passed");
++    // Without the renderer's static destructors, as the engine leaves.
++    let _ = std::fs::remove_dir_all(&desk.dir);
++    unsafe { libc::_exit(0) };
++}
++
++fn pixels_and_leases(desk: &Desk, guest: &mut Guest) {
++    // 90 pixels are 360 bytes, which IOSurface pads to 384.
++    let (w, h) = (90, 70);
++    for (id, format) in [(1, RGBA), (2, BGRA)] {
++        guest.create(id, format, w, h);
++        guest.fill(id, w, h, &guest_bytes(format, w, h, id));
++    }
++    let mut window = Window::open(desk, 1);
++    guest.scan_out(1, 1, [0, 0, w, h]);
++    guest.flush(1, w, h);
++    let (_, first) = window.ring();
++    assert_eq!(first, "frame 1 1");
++    window.enable();
++    // The offer comes without another flush. So does the first picture.
++    let pool = window.take();
++    let first = window.frame(&pool);
++    assert_eq!(first, (1, 0));
++    assert!(
++        pool.surfaces[first.1].pixels() == expected(w, h, 1, 0, 0, w, h),
++        "RGBA"
++    );
++    let before = counts(1);
++    guest.scan_out(1, 2, [0, 0, w, h]);
++    guest.flush(2, w, h);
++    let second = window.frame(&pool);
++    assert!(
++        pool.surfaces[second.1].pixels() == expected(w, h, 2, 0, 0, w, h),
++        "BGRA"
++    );
++    // Rule 13: the first one is still ours, and as it was.
++    assert!(pool.surfaces[first.1].pixels() == expected(w, h, 1, 0, 0, w, h));
++    guest.fill(2, w, h, &guest_bytes(BGRA, w, h, 3));
++    guest.flush(2, w, h);
++    let third = window.frame(&pool);
++    // Rule 15: no slot left. The newest of these flushes waits for one.
++    for seed in 4..8 {
++        guest.fill(2, w, h, &guest_bytes(BGRA, w, h, seed));
++        guest.flush(2, w, h);
++    }
++    let held = [first, second, third];
++    for ((_, slot), seed) in held.iter().zip([1, 2, 3]) {
++        assert!(
++            pool.surfaces[*slot].pixels() == expected(w, h, seed, 0, 0, w, h),
++            "slot {slot} was written while lent"
++        );
++    }
++    window.release(&pool, second);
++    let fourth = window.frame(&pool);
++    assert_eq!(fourth, (4, second.1));
++    assert!(
++        pool.surfaces[fourth.1].pixels() == expected(w, h, 7, 0, 0, w, h),
++        "the newest"
++    );
++    // The saving: nothing was read back or put in the ring.
++    let after = counts(1);
++    assert_eq!(
++        (
++            after[0] - before[0],
++            after[1] - before[1],
++            after[2] - before[2]
++        ),
++        (0, 0, 3)
++    );
++    assert!(after[3] > before[3]);
++    assert_eq!(
++        std::fs::read_dir(desk.dir.join("frames")).unwrap().count(),
++        0
++    );
++
++    // Another display draws on into its ring.
++    guest.scan_out(0, 1, [0, 0, w, h]);
++    let ring = counts(0);
++    guest.flush(1, w, h);
++    assert_eq!(counts(0)[1], ring[1] + 0, "nobody watches it");
++    let mut other = Window::open(desk, 0);
++    other.ring();
++    assert!(counts(0)[1] > ring[1]);
++    drop(other);
++
++    // Rule 16.
++    window.release(&pool, first);
++    window.control.ok(&format!("surface-refresh {}", pool.name));
++    let again = window.frame(&pool);
++    assert_eq!(again.0, 5);
++    assert!(pool.surfaces[again.1].pixels() == expected(w, h, 7, 0, 0, w, h));
++
++    // Rules 17 to 19.
++    let fallback = format!("surface-fallback {}", pool.name);
++    window.control.ok(&fallback);
++    let (_, frame) = window.ring();
++    assert_eq!(
++        frame, "frame 1 1",
++        "a new layout, with the picture, without a flush"
++    );
++    for line in [
++        &fallback,
++        &format!("surface-refresh {}", pool.name),
++        &format!("surface-release {} {} {}", pool.name, again.0, again.1),
++    ] {
++        window.control.ok(line);
++    }
++    guest.fill(2, w, h, &guest_bytes(BGRA, w, h, 9));
++    guest.flush(2, w, h);
++    assert_eq!(window.until("frame").0, "frame 1 2");
++
++    // A part of a larger buffer, as SET_SCANOUT gives it.
++    guest.create(3, RGBA, 200, 120);
++    guest.fill(3, 200, 120, &guest_bytes(RGBA, 200, 120, 11));
++    guest.scan_out(1, 3, [33, 17, w, h]);
++    window.enable();
++    let pool = window.take();
++    let frame = window.frame(&pool);
++    assert!(
++        pool.surfaces[frame.1].pixels() == expected(200, 120, 11, 33, 17, w, h),
++        "the part"
++    );
++    // A window that closes with a slot lent: the ring is there for others.
++    let (index, before) = (window.index, counts(1));
++    drop(window);
++    let mut next = Window::open(desk, index);
++    guest.flush(3, 200, 120);
++    next.ring();
++    wait("a ring frame", || counts(1)[0] > before[0]);
++    println!("pixels, leases, refresh, fallback and a closed window");
++}
++
++fn resize_reset_and_snapshot(desk: &Desk, guest: &mut Guest) {
++    let mut window = Window::open(desk, 2);
++    guest.scan_out(2, 1, [0, 0, 90, 70]);
++    window.enable();
++    guest.flush(1, 90, 70);
++    let old = window.take();
++    let lent = window.frame(&old);
++    // Another size: the ring until the new pool is taken, and no old frame.
++    guest.create(4, BGRA, 300, 40);
++    guest.fill(4, 300, 40, &guest_bytes(BGRA, 300, 40, 21));
++    guest.scan_out(2, 4, [0, 0, 300, 40]);
++    guest.flush(4, 300, 40);
++    let new = window.take();
++    assert_eq!(new.size, (300, 40));
++    let frame = window.frame(&new);
++    assert_eq!(frame.0, 1);
++    assert!(new.surfaces[frame.1].pixels() == expected(300, 40, 21, 0, 0, 300, 40));
++    window.release(&old, lent);
++    window.release(&new, frame);
++    // The guest frees the resource right after its flush.
++    guest.fill(4, 300, 40, &guest_bytes(BGRA, 300, 40, 22));
++    guest.flush(4, 300, 40);
++    guest.unref(4);
++    let frame = window.frame(&new);
++    assert!(new.surfaces[frame.1].pixels() == expected(300, 40, 22, 0, 0, 300, 40));
++    window.release(&new, frame);
++
++    // A snapshot comes from the renderer, and the window keeps its surfaces.
++    guest.create(5, BGRA, 300, 40);
++    guest.fill(5, 300, 40, &guest_bytes(BGRA, 300, 40, 23));
++    guest.scan_out(2, 5, [0, 0, 300, 40]);
++    window.control.ok("snapshot 2 shot.bmp");
++    guest.flush(5, 300, 40);
++    let shot = std::fs::read(desk.dir.join("shot.bmp")).unwrap();
++    assert!(shot[54..] == expected(300, 40, 23, 0, 0, 300, 40));
++    let frame = window.frame(&new);
++    window.release(&new, frame);
++
++    // Somebody else watching everything does not end it either.
++    let mut watcher = Line::connect(&desk.socket);
++    watcher.ok("subscribe");
++    guest.flush(5, 300, 40);
++    let frame = window.frame(&new);
++    window.release(&new, frame);
++
++    // A dumb buffer on the scanout, as a boot animation in software.
++    guest.run(0x0101, &[60, BGRA, 300, 40]);
++    guest.scan_out(2, 60, [0, 0, 300, 40]);
++    guest.run(0x0104, &[0, 0, 300, 40, 60, 0]);
++    window.ring();
++    guest.scan_out(2, 5, [0, 0, 300, 40]);
++    guest.flush(5, 300, 40);
++    let back = window.take();
++    window.frame(&back);
++
++    // The guest resets the device, and its next driver shows a frame.
++    guest.gpu.reset();
++    guest.start();
++    guest.create(5, RGBA, 300, 40);
++    guest.fill(5, 300, 40, &guest_bytes(RGBA, 300, 40, 31));
++    guest.scan_out(2, 5, [0, 0, 300, 40]);
++    guest.flush(5, 300, 40);
++    let after = window.take();
++    assert_ne!(after.name, back.name); // 2
++    let frame = window.frame(&after);
++    assert!(after.surfaces[frame.1].pixels() == expected(300, 40, 31, 0, 0, 300, 40));
++    println!("a resize, a freed resource, a snapshot, a dumb buffer and a reset");
++}
++
++/// Emulatte's own consumer, which draws with Metal and checks the first pixel
++/// of every frame against its sequence, in a process of its own.
++fn the_reference_consumer(desk: &Desk, guest: &mut Guest, probe: &FilePath) {
++    let (w, h) = (64, 64);
++    let watched = desk.ring.clone();
++    watched.store(false, Ordering::SeqCst);
++    // It takes the first event for its offer, so the ring rests until then.
++    desk.controls
++        .frames
++        .set_watched(Arc::new(move |_| watched.load(Ordering::SeqCst)));
++    desk.controls.frames.forget();
++    let picture = |sequence: u8| [0xb5, 0x2f, sequence, 13].repeat((w * h) as usize);
++    let session = Uuid::random().to_string();
++    let run = |mode: &str, words: &[&str]| {
++        Command::new(probe)
++            .current_dir(&desk.dir)
++            .arg(mode)
++            .args(words)
++            .stdout(Stdio::null())
++            .spawn()
++            .unwrap()
++    };
++    let mut consumer = run("check-consumer", &[&session, "3"]);
++    let surfaces = desk.host.surfaces.unwrap();
++    let state = || surfaces.state.lock().unwrap();
++    wait("the consumer asks", || !state().windows[3].asks.is_empty());
++    guest.create(6, BGRA, w, h);
++    guest.fill(6, w, h, &picture(1));
++    guest.scan_out(3, 6, [0, 0, w, h]);
++    // Another process of this user asks the service first, and gets nothing.
++    // Stopped, the consumer cannot be the one whose request is dropped.
++    unsafe { libc::kill(consumer.id() as i32, libc::SIGSTOP) };
++    guest.flush(6, w, h);
++    wait("the offer", || !state().windows[3].pools.is_empty());
++    let pool = state().windows[3].pools[0].id;
++    let user = unsafe { libc::geteuid() };
++    let service = format!("org.local.emulatte.frames.1.{user}.{session}.{pool}");
++    assert!(consumer::exists(&service));
++    let mut intruder = run("intruder", &[&service]);
++    std::thread::sleep(Duration::from_millis(300));
++    assert_eq!(
++        state().windows[3].pools[0].handed_over,
++        None,
++        "the intruder was answered"
++    );
++    unsafe { libc::kill(consumer.id() as i32, libc::SIGCONT) };
++    wait("the accept", || {
++        state().windows[3].pools.first().is_some_and(Pool::live)
++    });
++    assert!(
++        intruder.wait().unwrap().success(),
++        "the intruder has surfaces"
++    );
++    // The engine shows a window nobody watches nothing, so it is watched now.
++    // Its ring stays quiet while the surfaces have its frames.
++    desk.ring.store(true, Ordering::SeqCst);
++    desk.host.send(render::Msg::Surfaces(3));
++    let idle = |sequence: u64| {
++        state().windows[3]
++            .pools
++            .first()
++            .is_some_and(|pool| pool.sequence == sequence && pool.slots == [Slot::Free; 3])
++    };
++    wait("frame 1 back", || idle(1));
++    for sequence in 2..=20u8 {
++        guest.fill(6, w, h, &picture(sequence));
++        guest.flush(6, w, h);
++        wait("the frame back", || idle(sequence as u64));
++    }
++    // Any other event ends its frames. It then refreshes, falls back, maps
++    // the ring's header, and sends late commands for the pool.
++    guest.fill(6, w, h, &picture(21));
++    desk.controls.frames.emit("paused".into());
++    assert!(consumer.wait().unwrap().success(), "the reference consumer");
++    wait("its pools are gone", || {
++        state().windows[3].pools.is_empty() && state().windows[3].asks.is_empty()
++    });
++
++    // A consumer that is killed with its surfaces.
++    let session = Uuid::random().to_string();
++    desk.ring.store(false, Ordering::SeqCst);
++    desk.controls.frames.forget();
++    let mut consumer = run("consumer", &[&session, "3"]);
++    wait("the consumer asks", || !state().windows[3].asks.is_empty());
++    guest.fill(6, w, h, &picture(1));
++    guest.flush(6, w, h);
++    wait("the accept", || {
++        state().windows[3].pools.first().is_some_and(Pool::live)
++    });
++    unsafe { libc::kill(consumer.id() as i32, libc::SIGSTOP) };
++    desk.ring.store(true, Ordering::SeqCst);
++    guest.flush(6, w, h);
++    wait("a lent slot", || {
++        state().windows[3].pools[0]
++            .slots
++            .iter()
++            .any(|slot| matches!(slot, Slot::Lent(_)))
++    });
++    consumer.kill().unwrap();
++    consumer.wait().unwrap();
++    wait("rule 17", || state().windows[3].pools.is_empty());
++    println!("the reference consumer, an intruder, and a consumer that was killed");
++}
++
++fn cpu_seconds() -> f64 {
++    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
++    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
++    time.tv_sec as f64 + time.tv_nsec as f64 * 1e-9
++}
++
++/// The CPU this process takes per frame of one display, on all threads, less
++/// what the same commands take when nobody watches. The windows only answer.
++fn measure(renderer: &FilePath) {
++    let (w, h) = (2560, 1440);
++    const FRAMES: u32 = 288;
++    let (desk, mut guest) = Desk::start(renderer, &[(w, h); 4], 32 << 20);
++    for id in 1..=8 {
++        guest.create(id, RGBA, w, h);
++        guest.fill(id, w, h, &guest_bytes(RGBA, w, h, id));
++    }
++    // Two buffers per display, as SurfaceFlinger flips them.
++    let mut turn = 0;
++    let mut round = |guest: &mut Guest, displays: u32| {
++        turn += 1;
++        for display in 0..displays {
++            let id = 1 + display * 2 + turn % 2;
++            guest.scan_out(display, id, [0, 0, w, h]);
++            guest.flush(id, w, h);
++        }
++    };
++    round(&mut guest, 4);
++    let mut time = |guest: &mut Guest, displays: u32, wait_for: &mut dyn FnMut(&mut Guest)| {
++        let period = Duration::from_secs(1) / 144;
++        let (mut next, from, started, mut late) =
++            (Instant::now(), cpu_seconds(), Instant::now(), 0);
++        for _ in 0..FRAMES {
++            std::thread::sleep(next.saturating_duration_since(Instant::now()));
++            let begun = Instant::now();
++            round(guest, displays);
++            wait_for(guest);
++            late += (begun.elapsed() > period) as u32;
++            next = (next + period).max(Instant::now());
++        }
++        let frames = (FRAMES * displays) as f64;
++        (
++            (cpu_seconds() - from) * 1000.0 / frames,
++            started.elapsed().as_secs_f64() * 1000.0 / FRAMES as f64,
++            late,
++        )
++    };
++    for displays in [1u32, 4] {
++        for turn in 1..=3 {
++            let idle = time(&mut guest, displays, &mut |_| {});
++            let mut windows: Vec<Window> = (0..displays)
++                .map(|index| Window::open(&desk, index))
++                .collect();
++            for window in &mut windows {
++                window.ring();
++            }
++            let ring = time(&mut guest, displays, &mut |_| {
++                for window in &mut windows {
++                    window.until("frame");
++                }
++            });
++            let pools: Vec<Taken> = windows
++                .iter_mut()
++                .map(|window| {
++                    window.enable();
++                    let pool = window.take();
++                    let frame = window.frame(&pool);
++                    window.release(&pool, frame);
++                    pool
++                })
++                .collect();
++            let surfaces = time(&mut guest, displays, &mut |_| {
++                for (window, pool) in windows.iter_mut().zip(&pools) {
++                    let frame = window.frame(pool);
++                    window.release(pool, frame);
++                }
++            });
++            println!(
++                "{displays} display(s), run {turn}: CPU per frame: ring {:.3} ms, surfaces {:.3} ms (commands alone {:.3} ms). Wall per round: {:.2}, {:.2} ms. Late rounds of {FRAMES}: {}, {}",
++                ring.0 - idle.0,
++                surfaces.0 - idle.0,
++                idle.0,
++                ring.1,
++                surfaces.1,
++                ring.2,
++                surfaces.2
++            );
++        }
++    }
++    let _ = std::fs::remove_dir_all(&desk.dir);
++    unsafe { libc::_exit(0) };
++}
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f456de727438d2f038184cba01ba56935d50b855
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
+@@ -0,0 +1,863 @@
++//! The rules, against a stand-in for the renderer. The surfaces, the Mach
++//! hand-over and the lease files are real. The test says when a copy is done.
++
++use super::ffi::{consumer, Done};
++use super::*;
++use std::fs::File;
++use std::io::Write;
++use std::sync::Arc;
++use std::time::Instant;
++
++const SECOND: Duration = Duration::from_secs(1);
++
++#[derive(Default)]
++struct Log {
++    next: u64,
++    /// Every accepted copy: pool, slot, sequence and resource.
++    copies: Vec<(u64, usize, u64, u32)>,
++    destroyed: Vec<u64>,
++    /// What the next copy, or the next pool, answers instead.
++    refuse_copy: i32,
++    refuse_pool: i32,
++}
++
++struct Fake {
++    log: Arc<Mutex<Log>>,
++}
++
++thread_local! {
++    /// The renderer's own thread, inside a report.
++    static REPORTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Locks what a test that failed left behind too.
++fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
++    mutex.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++impl Copies for Fake {
++    fn create(&self, width: u32, height: u32) -> Result<(u64, [Surface; 3], u32), i32> {
++        let mut log = held(&self.log);
++        if log.refuse_pool != 0 {
++            return Err(log.refuse_pool);
++        }
++        log.next += 1;
++        let surfaces = [(); 3].map(|_| Surface::new(width, height));
++        let stride = surfaces[0].kind().stride as u32;
++        Ok((log.next, surfaces, stride))
++    }
++
++    fn copy(&self, copy: CopyRequest) -> Result<(), i32> {
++        let mut log = held(&self.log);
++        assert!(
++            !log.destroyed.contains(&copy.pool),
++            "a copy into a pool that is gone"
++        );
++        match std::mem::take(&mut log.refuse_copy) {
++            0 => {
++                log.copies
++                    .push((copy.pool, copy.slot, copy.sequence, copy.resource));
++                Ok(())
++            }
++            error => Err(error),
++        }
++    }
++
++    fn destroy(&self, pool: u64) {
++        assert!(!REPORTING.get(), "-EDEADLK: destroyed from a report");
++        let mut log = held(&self.log);
++        assert!(!log.destroyed.contains(&pool), "destroyed twice");
++        log.destroyed.push(pool);
++    }
++}
++
++/// An offer as its window reads it.
++#[derive(Clone)]
++struct Offer {
++    /// `1 <window> <generation> <pool>`, the words every command repeats.
++    name: String,
++    window: usize,
++    generation: u32,
++    pool: String,
++    size: (u32, u32),
++    stride: usize,
++}
++
++struct Desk {
++    surfaces: &'static Surfaces,
++    log: Arc<Mutex<Log>>,
++    done: Arc<Done>,
++    events: Arc<Mutex<Vec<String>>>,
++    /// What scanout 3 shows.
++    shown: Arc<Mutex<Shown>>,
++    /// Where `look` said its frame goes.
++    paths: Arc<Mutex<Vec<Path>>>,
++    support: PathBuf,
++    session: String,
++}
++
++/// A window's control connection, and the engine's end of it.
++struct Client {
++    connection: Connection,
++    engine: UnixStream,
++    _window: UnixStream,
++}
++
++impl Client {
++    fn new() -> Client {
++        let (engine, window) = UnixStream::pair().unwrap();
++        Client {
++            connection: Connection::new(),
++            engine,
++            _window: window,
++        }
++    }
++}
++
++const INDEX: usize = 3;
++
++fn picture(resource: u32, width: u32, height: u32) -> Shown {
++    Shown::Picture {
++        resource,
++        x: 0,
++        y: 0,
++        width,
++        height,
++    }
++}
++
++impl Desk {
++    fn new(name: &str) -> Desk {
++        let support =
++            std::env::temp_dir().join(format!("avo-surfaces-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&support);
++        std::fs::create_dir_all(support.join("Displays")).unwrap();
++        let log: Arc<Mutex<Log>> = Arc::default();
++        let shown = Arc::new(Mutex::new(Shown::Nothing));
++        let paths: Arc<Mutex<Vec<Path>>> = Arc::default();
++        let this: Arc<std::sync::OnceLock<&'static Surfaces>> = Arc::default();
++        let (look_shown, look_paths, look_this) = (shown.clone(), paths.clone(), this.clone());
++        // The render thread's part, on whatever thread asks. A report only
++        // posts to it.
++        let look = Box::new(move |index: usize| {
++            assert_eq!(index, INDEX);
++            let shown = *held(&look_shown);
++            let surfaces = *look_this.get().unwrap();
++            let show = move || {
++                let path = surfaces.show(index, shown, false, true);
++                surfaces.offer(index, None);
++                path
++            };
++            let path = if REPORTING.get() { std::thread::spawn(show).join().unwrap() } else { show() };
++            held(&look_paths).push(path);
++        });
++        let mut kept = None;
++        let surfaces = Surfaces::start(support.clone(), look, |done| {
++            let done = Arc::new(done);
++            kept = Some(done.clone());
++            Box::new(Fake { log: log.clone() })
++        });
++        this.set(surfaces).ok().unwrap();
++        let events: Arc<Mutex<Vec<String>>> = Arc::default();
++        let sink = events.clone();
++        surfaces.set_events(Box::new(move |_, line| sink.lock().unwrap().push(line)));
++        Desk {
++            surfaces,
++            log,
++            done: kept.unwrap(),
++            events,
++            shown,
++            paths,
++            support,
++            session: Uuid::random().to_string(),
++        }
++    }
++
++    /// Takes the lease as the app's DisplayLease does.
++    fn lease(&self, session: &str, pid: u32) -> File {
++        let path = self.support.join(format!("Displays/{INDEX}.lock"));
++        let mut file = std::fs::OpenOptions::new()
++            .create(true)
++            .write(true)
++            .truncate(true)
++            .mode(0o600)
++            .open(path)
++            .unwrap();
++        file.lock().unwrap();
++        write!(file, "{session}:{pid}").unwrap();
++        file
++    }
++
++    fn own_lease(&self) -> File {
++        self.lease(&self.session, std::process::id())
++    }
++
++    fn run(&self, client: &mut Client, line: &str) -> Result<(), String> {
++        self.surfaces.command(
++            &mut client.connection,
++            &client.engine,
++            &line.split(' ').collect::<Vec<_>>(),
++        )
++    }
++
++    fn enable(&self, client: &mut Client) {
++        self.run(
++            client,
++            &format!("surface-enable 1 {INDEX} {}", self.session),
++        )
++        .unwrap();
++    }
++
++    /// The next event, within a few seconds.
++    fn event(&self) -> String {
++        let started = Instant::now();
++        loop {
++            {
++                let mut events = self.events.lock().unwrap();
++                if !events.is_empty() {
++                    return events.remove(0);
++                }
++            }
++            assert!(started.elapsed() < 5 * SECOND, "no event");
++            std::thread::sleep(Duration::from_millis(1));
++        }
++    }
++
++    fn offer(&self) -> Offer {
++        let line = self.event();
++        let words: Vec<&str> = line.split(' ').collect();
++        assert_eq!(
++            (words.len(), words[0], words[1]),
++            (9, "surfaces", "1"),
++            "{line}"
++        );
++        // Rule 3.
++        assert_eq!(words[5].parse(), Ok(std::process::id()));
++        let number = |i: usize| words[i].parse::<u32>().unwrap();
++        Offer {
++            name: words[1..5].join(" "),
++            window: number(2) as usize,
++            generation: number(3),
++            pool: words[4].into(),
++            size: (number(6), number(7)),
++            stride: number(8) as usize,
++        }
++    }
++
++    fn service(&self, offer: &Offer) -> String {
++        let user = unsafe { libc::geteuid() };
++        format!(
++            "org.local.emulatte.frames.1.{user}.{}.{}",
++            self.session, offer.pool
++        )
++    }
++
++    /// Rule 5. The bootstrap server hears of a port's end a little later.
++    fn closes(&self, offer: &Offer) {
++        let started = Instant::now();
++        while consumer::exists(&self.service(offer)) {
++            assert!(started.elapsed() < SECOND, "the service is still there");
++        }
++    }
++
++    /// Fetches an offer and accepts it.
++    fn take(&self, client: &mut Client, offer: &Offer) -> [Surface; 3] {
++        let surfaces = consumer::fetch(&self.service(offer), 3 * SECOND).expect("three surfaces");
++        self.run(client, &format!("surface-accept {}", offer.name))
++            .unwrap();
++        surfaces
++    }
++
++    fn show(&self, shown: Shown) -> Path {
++        *self.shown.lock().unwrap() = shown;
++        let path = self.surfaces.show(INDEX, shown, true, true);
++        self.surfaces.offer(INDEX, None);
++        path
++    }
++
++    /// The GPU finishes the `n`th copy.
++    fn finish(&self, n: usize, status: i32) {
++        let (pool, slot, sequence, _) = self.log.lock().unwrap().copies[n];
++        REPORTING.set(true);
++        (self.done)(pool, slot, sequence, status);
++        REPORTING.set(false);
++    }
++
++    fn copies(&self) -> usize {
++        self.log.lock().unwrap().copies.len()
++    }
++
++    /// A window with its surfaces, and its first picture on the way.
++    fn window(&self, client: &mut Client) -> (File, Offer) {
++        let lease = self.own_lease();
++        self.enable(client);
++        assert_eq!(
++            self.show(picture(7, 64, 48)),
++            Path::Ring,
++            "until the window has them"
++        );
++        let offer = self.offer();
++        self.take(client, &offer);
++        (lease, offer)
++    }
++}
++
++impl Drop for Desk {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.support);
++    }
++}
++
++fn frame(offer: &Offer, sequence: u64, slot: usize) -> String {
++    format!("surface {} {sequence} {slot}", offer.name)
++}
++
++fn release(offer: &Offer, sequence: u64, slot: usize) -> String {
++    format!("surface-release {} {sequence} {slot}", offer.name)
++}
++
++#[test]
++fn a_window_gets_an_offer_and_its_first_picture() {
++    let (desk, mut client) = (Desk::new("first"), Client::new());
++    // Rule 7: nothing before the window asks.
++    assert_eq!(desk.show(picture(7, 64, 48)), Path::Ring);
++    assert_eq!(desk.log.lock().unwrap().next, 0);
++    let _lease = desk.own_lease();
++    desk.enable(&mut client);
++    let offer = desk.offer();
++    assert_eq!((offer.window, offer.size), (INDEX, (64, 48)));
++    // Rule 1: the one spelling of a UUID.
++    assert!(Uuid::parse(&offer.pool).is_some());
++    // Rule 5: there when the offer is, and closed after one hand-over.
++    assert!(consumer::exists(&desk.service(&offer)));
++    // Rule 11: neither a copy nor an event before the accept.
++    assert_eq!(desk.show(picture(8, 64, 48)), Path::Ring);
++    assert_eq!(
++        desk.run(&mut client, &format!("surface-refresh {}", offer.name)),
++        Ok(())
++    );
++    assert_eq!(desk.copies(), 0);
++    let surfaces = desk.take(&mut client, &offer);
++    desk.closes(&offer);
++    // Rule 8.
++    for surface in &surfaces {
++        assert_eq!(
++            surface.kind(),
++            consumer::Kind {
++                width: 64,
++                height: 48,
++                stride: offer.stride,
++                planes: 0,
++                format: *b"BGRA"
++            }
++        );
++    }
++    assert!(
++        surfaces[0].id() != surfaces[1].id()
++            && surfaces[1].id() != surfaces[2].id()
++            && surfaces[0].id() != surfaces[2].id()
++    );
++    // The picture that is there, without a new flush.
++    assert_eq!(desk.log.lock().unwrap().copies, [(1, 0, 1, 8)]);
++    assert_eq!(desk.paths.lock().unwrap().last(), Some(&Path::Surfaces));
++    // Rule 12: only once the GPU is done.
++    assert!(desk.events.lock().unwrap().is_empty());
++    desk.finish(0, 0);
++    assert_eq!(desk.event(), frame(&offer, 1, 0));
++}
++
++#[test]
++fn a_lent_slot_is_left_alone_until_it_comes_back() {
++    let (desk, mut client) = (Desk::new("leases"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.show(picture(8, 64, 48));
++    desk.show(picture(9, 64, 48));
++    for n in 0..3 {
++        desk.finish(n, 0);
++        assert_eq!(desk.event(), frame(&offer, n as u64 + 1, n));
++    }
++    // Rules 13 and 15: all three are lent, so the frame waits.
++    assert_eq!(desk.show(picture(10, 64, 48)), Path::Surfaces);
++    assert_eq!(desk.show(picture(11, 64, 48)), Path::Surfaces);
++    assert_eq!(desk.copies(), 3);
++    // Rule 13: only the same pool, sequence and slot give one back.
++    let other = Offer {
++        name: offer.name.replace(&offer.pool, &Uuid::random().to_string()),
++        ..offer.clone()
++    };
++    assert_eq!(desk.run(&mut client, &release(&other, 2, 1)), Ok(()));
++    for wrong in [
++        release(&offer, 3, 1),
++        release(&offer, 2, 0),
++        release(&offer, 4, 1),
++    ] {
++        assert!(desk.run(&mut client, &wrong).is_err(), "{wrong}");
++    }
++    assert_eq!(desk.copies(), 3);
++    desk.run(&mut client, &release(&offer, 2, 1)).unwrap();
++    // The newest flush, in the slot that came back, with the next sequence (14).
++    assert_eq!(desk.log.lock().unwrap().copies[3..], [(1, 1, 4, 11)]);
++    // A lease ends once.
++    assert!(desk.run(&mut client, &release(&offer, 2, 1)).is_err());
++    // Nothing is owed any more, so the next release starts nothing.
++    desk.run(&mut client, &release(&offer, 1, 0)).unwrap();
++    assert_eq!(desk.copies(), 4);
++}
++
++#[test]
++fn a_refresh_publishes_the_same_picture_again() {
++    let (desk, mut client) = (Desk::new("refresh"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.finish(0, 0);
++    assert_eq!(desk.event(), frame(&offer, 1, 0));
++    let refresh = format!("surface-refresh {}", offer.name);
++    // Rule 16: a free slot, a higher sequence, and no new flush.
++    desk.run(&mut client, &refresh).unwrap();
++    assert_eq!(desk.log.lock().unwrap().copies[1..], [(1, 1, 2, 7)]);
++    // It waits for a slot like any frame.
++    desk.run(&mut client, &refresh).unwrap();
++    desk.run(&mut client, &refresh).unwrap();
++    assert_eq!(desk.copies(), 3);
++    desk.run(&mut client, &release(&offer, 1, 0)).unwrap();
++    assert_eq!(desk.log.lock().unwrap().copies[3..], [(1, 0, 4, 7)]);
++}
++
++#[test]
++fn a_fallback_starts_the_ring_again() {
++    let (desk, mut client) = (Desk::new("fallback"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.finish(0, 0);
++    desk.event();
++    desk.paths.lock().unwrap().clear();
++    let fallback = format!("surface-fallback {}", offer.name);
++    desk.run(&mut client, &fallback).unwrap();
++    // Rule 19: at once, with a new layout, and once.
++    assert_eq!(*desk.paths.lock().unwrap(), [Path::FreshRing]);
++    assert_eq!(desk.show(picture(8, 64, 48)), Path::Ring);
++    assert_eq!(desk.log.lock().unwrap().destroyed, [1]);
++    // It stays there: no offer until the window asks again.
++    assert_eq!(desk.log.lock().unwrap().next, 1);
++
++    // Rule 18: late commands for it are fine, and mean nothing.
++    let late = [
++        release(&offer, 1, 0),
++        format!("surface-refresh {}", offer.name),
++        fallback.clone(),
++    ];
++    for line in late.iter().chain(&late) {
++        assert_eq!(desk.run(&mut client, line), Ok(()), "{line}");
++    }
++    desk.enable(&mut client);
++    let newer = desk.offer();
++    // Rule 2.
++    assert_ne!(newer.pool, offer.pool);
++    assert_ne!(newer.generation, offer.generation);
++    desk.take(&mut client, &newer);
++    let copies = desk.copies();
++    for line in &late {
++        desk.run(&mut client, line).unwrap();
++    }
++    assert_eq!(desk.copies(), copies);
++    assert_eq!(
++        desk.show(picture(9, 64, 48)),
++        Path::Surfaces,
++        "the newer pool goes on"
++    );
++}
++
++#[test]
++fn an_offer_can_be_turned_down() {
++    let (desk, mut client) = (Desk::new("down"), Client::new());
++    let _lease = desk.own_lease();
++    desk.enable(&mut client);
++    assert_eq!(desk.show(picture(7, 64, 48)), Path::Ring);
++    let offer = desk.offer();
++    desk.paths.lock().unwrap().clear();
++    desk.run(&mut client, &format!("surface-fallback {}", offer.name))
++        .unwrap();
++    // Rule 19 has the ring announce itself here too.
++    assert_eq!(*desk.paths.lock().unwrap(), [Path::FreshRing]);
++    assert!(desk
++        .run(&mut client, &format!("surface-accept {}", offer.name))
++        .is_err());
++    assert_eq!(desk.show(picture(8, 64, 48)), Path::Ring);
++    assert_eq!((desk.copies(), desk.log.lock().unwrap().next), (0, 1));
++}
++
++#[test]
++fn another_size_gets_another_pool() {
++    let (desk, mut client) = (Desk::new("resize"), Client::new());
++    let (_lease, old) = desk.window(&mut client);
++    desk.finish(0, 0);
++    desk.event();
++    desk.show(picture(8, 64, 48));
++    // Rule 8: nothing of another size goes into it. The ring has the frames
++    // until the window took the new one.
++    assert_eq!(desk.show(picture(9, 80, 48)), Path::FreshRing);
++    assert_eq!(desk.show(picture(9, 80, 48)), Path::Ring);
++    let new = desk.offer();
++    assert_eq!(new.size, (80, 48));
++    assert_ne!(new.pool, old.pool);
++    // The copy that was on its way comes too late.
++    desk.finish(1, 0);
++    assert!(desk.events.lock().unwrap().is_empty());
++    // Until rule 17 retires it the old pool still answers.
++    for line in [
++        release(&old, 1, 0),
++        format!("surface-refresh {}", old.name),
++        format!("surface-accept {}", old.name),
++    ] {
++        assert_eq!(desk.run(&mut client, &line), Ok(()), "{line}");
++    }
++    assert_eq!(desk.copies(), 2);
++    desk.take(&mut client, &new);
++    assert_eq!(
++        desk.log.lock().unwrap().copies[2..],
++        [(2, 0, 1, 9)],
++        "sequences are the pool's own"
++    );
++    assert_eq!(desk.log.lock().unwrap().destroyed, [1]);
++    // Rule 17: retired now. Rule 18.
++    assert_eq!(
++        desk.run(&mut client, &format!("surface-fallback {}", old.name)),
++        Ok(())
++    );
++    assert!(desk
++        .run(&mut client, &format!("surface-accept {}", old.name))
++        .is_err());
++    assert_eq!(desk.show(picture(10, 80, 48)), Path::Surfaces);
++}
++
++#[test]
++fn asking_again_replaces_an_open_offer() {
++    let (desk, mut client) = (Desk::new("again"), Client::new());
++    let _lease = desk.own_lease();
++    desk.show(picture(7, 64, 48));
++    for n in 0..4 {
++        desk.enable(&mut client);
++        desk.offer();
++        let log = desk.log.lock().unwrap();
++        assert_eq!((log.next, log.destroyed.len()), (n + 1, n as usize), "one open offer at a time");
++    }
++}
++
++#[test]
++fn an_offer_follows_the_rings_layout() {
++    let (desk, mut client) = (Desk::new("order"), Client::new());
++    let _lease = desk.own_lease();
++    desk.enable(&mut client);
++    let shown = picture(7, 64, 48);
++    let flush = |layout| {
++        *desk.shown.lock().unwrap() = shown;
++        assert_eq!(desk.surfaces.show(INDEX, shown, true, true), Path::Ring);
++        std::thread::sleep(Duration::from_millis(20));
++        assert!(desk.events.lock().unwrap().is_empty(), "before the ring had its turn");
++        desk.surfaces.offer(INDEX, layout);
++    };
++    flush(Some(1));
++    let first = desk.offer();
++    // The same layout goes on. A new one makes the window forget the offer.
++    flush(Some(1));
++    flush(Some(2));
++    let second = desk.offer();
++    assert_ne!(second.pool, first.pool);
++    assert_eq!(desk.log.lock().unwrap().destroyed, [1]);
++    // The window may have taken the first one before it heard.
++    let surfaces = consumer::fetch(&desk.service(&first), 3 * SECOND);
++    assert!(surfaces.is_some());
++    assert_eq!(desk.run(&mut client, &format!("surface-accept {}", first.name)), Ok(()));
++    assert_eq!(desk.copies(), 0);
++    desk.take(&mut client, &second);
++    assert_eq!(desk.copies(), 1);
++}
++
++#[test]
++fn a_window_that_goes_takes_its_pools_along() {
++    let (desk, mut client) = (Desk::new("gone"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.finish(0, 0);
++    assert_eq!(desk.event(), frame(&offer, 1, 0));
++    desk.paths.lock().unwrap().clear();
++    // Rule 17, with one slot lent.
++    drop(client);
++    assert_eq!(desk.log.lock().unwrap().destroyed, [1]);
++    assert_eq!(
++        *desk.paths.lock().unwrap(),
++        [Path::FreshRing],
++        "whoever else looks gets the ring"
++    );
++    assert_eq!(desk.show(picture(8, 64, 48)), Path::Ring);
++    assert_eq!(desk.log.lock().unwrap().next, 1, "and nobody an offer");
++}
++
++#[test]
++fn only_the_window_with_the_lease_gets_the_surfaces() {
++    // Rule 6: the record names this session and process, and the lock is held.
++    let cases: [(&str, fn(&Desk) -> File); 4] = [
++        ("session", |desk| {
++            desk.lease(&Uuid::random().to_string(), std::process::id())
++        }),
++        ("pid", |desk| {
++            desk.lease(&desk.session, std::process::id() + 1)
++        }),
++        ("lock", |desk| {
++            let file = desk.own_lease();
++            file.unlock().unwrap();
++            file
++        }),
++        ("mode", |desk| {
++            let file = desk.own_lease();
++            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))
++                .unwrap();
++            file
++        }),
++    ];
++    for (name, lease) in cases {
++        let (desk, mut client) = (Desk::new(name), Client::new());
++        let _lease = lease(&desk);
++        desk.enable(&mut client);
++        assert_eq!(desk.show(picture(7, 64, 48)), Path::Ring);
++        let offer = desk.offer();
++        assert!(
++            consumer::fetch(&desk.service(&offer), 3 * SECOND).is_none(),
++            "{name}"
++        );
++        // Rule 5: over after one, although it failed.
++        desk.closes(&offer);
++        assert!(
++            desk.run(&mut client, &format!("surface-accept {}", offer.name))
++                .is_err(),
++            "{name}"
++        );
++        assert_eq!(desk.show(picture(8, 64, 48)), Path::Ring);
++        assert_eq!(
++            (desk.copies(), desk.log.lock().unwrap().next),
++            (0, 1),
++            "{name}: the window has to ask again"
++        );
++    }
++}
++
++#[test]
++fn somebody_elses_request_is_passed_over() {
++    let (engine, _window) = UnixStream::pair().unwrap();
++    let me = Peer::of(&engine).unwrap();
++    assert_eq!(me.pid(), std::process::id());
++    let surfaces = || [(); 3].map(|_| Surface::new(16, 16));
++    // Rule 4: a later process with this pid is another one.
++    let name = format!("org.local.emulatte.frames.test.{}", Uuid::random());
++    let endpoint = Endpoint::open(&name).unwrap();
++    let asker = std::thread::spawn(move || consumer::fetch(&name, 3 * SECOND).is_some());
++    let started = Instant::now();
++    assert!(!endpoint.hand_over(&me.successor(), &surfaces(), SECOND / 4, || true));
++    assert!(
++        started.elapsed() >= SECOND / 5,
++        "it waits on for the right one"
++    );
++    drop(endpoint);
++    assert!(!asker.join().unwrap());
++}
++
++#[test]
++fn a_second_connection_changes_nothing_until_it_proves_the_lease() {
++    let (desk, mut owner, mut other) = (Desk::new("second"), Client::new(), Client::new());
++    let (lease, first) = desk.window(&mut owner);
++    // The same process here, so the record is what tells them apart.
++    desk.enable(&mut other);
++    let second = desk.offer();
++    assert_eq!(
++        desk.show(picture(8, 64, 48)),
++        Path::Surfaces,
++        "the owner's go on"
++    );
++    // Neither connection can speak for the other's pool.
++    assert!(desk
++        .run(&mut other, &format!("surface-accept {}", first.name))
++        .is_err());
++    assert_eq!(
++        desk.run(&mut other, &format!("surface-fallback {}", first.name)),
++        Ok(())
++    );
++    desk.run(&mut other, &format!("surface-fallback {}", second.name))
++        .unwrap();
++    assert_eq!(desk.show(picture(9, 64, 48)), Path::Surfaces);
++    // The window opens again in another process: it takes over.
++    desk.enable(&mut other);
++    let third = desk.offer();
++    desk.take(&mut other, &third);
++    assert!(desk.log.lock().unwrap().destroyed.contains(&1), "rule 17");
++    assert_eq!(desk.show(picture(10, 64, 48)), Path::Surfaces);
++    let made = desk.log.lock().unwrap().next;
++    desk.show(picture(11, 64, 48));
++    std::thread::sleep(Duration::from_millis(50));
++    assert_eq!(
++        desk.log.lock().unwrap().next,
++        made,
++        "the first owner gets no new offer"
++    );
++    drop(lease);
++}
++
++#[test]
++fn a_failed_copy_is_never_published() {
++    let (desk, mut client) = (Desk::new("failed"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.finish(0, 0);
++    assert_eq!(desk.event(), frame(&offer, 1, 0));
++    desk.show(picture(8, 64, 48));
++    desk.paths.lock().unwrap().clear();
++    desk.finish(1, -libc::EIO);
++    // The ring at once, and a new pool, as this one worked before.
++    assert_eq!(desk.paths.lock().unwrap()[0], Path::FreshRing);
++    let second = desk.offer();
++    assert_ne!(second.pool, offer.pool);
++    desk.take(&mut client, &second);
++    // One whose first copy already fails is the last.
++    let last = desk.copies() - 1;
++    desk.finish(last, -libc::ETIMEDOUT);
++    assert_eq!(desk.show(picture(9, 64, 48)), Path::Ring);
++    std::thread::sleep(Duration::from_millis(50));
++    assert_eq!(desk.log.lock().unwrap().next, 2);
++    assert!(desk.events.lock().unwrap().is_empty());
++}
++
++#[test]
++fn what_the_renderer_refuses_goes_to_the_ring() {
++    let (desk, mut client) = (Desk::new("refused"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.finish(0, 0);
++    desk.event();
++    // The guest let go of the resource: the frame is lost, not the pool.
++    desk.log.lock().unwrap().refuse_copy = -libc::ENOENT;
++    assert_eq!(desk.show(picture(8, 64, 48)), Path::Surfaces);
++    assert_eq!(desk.show(picture(9, 64, 48)), Path::Surfaces);
++    assert_eq!(desk.log.lock().unwrap().copies.last(), Some(&(1, 1, 3, 9)));
++    // A format it cannot copy: no new pool would help.
++    desk.log.lock().unwrap().refuse_copy = -libc::ENOTSUP;
++    assert_eq!(desk.show(picture(10, 64, 48)), Path::FreshRing);
++    assert_eq!(desk.show(picture(11, 64, 48)), Path::Ring);
++    assert_eq!(desk.run(&mut client, &release(&offer, 1, 0)), Ok(()));
++    // No pools at all: the next window hears that at once.
++    desk.log.lock().unwrap().refuse_pool = -libc::ENOTSUP;
++    desk.enable(&mut client);
++    let started = Instant::now();
++    while desk
++        .run(
++            &mut client,
++            &format!("surface-enable 1 {INDEX} {}", desk.session),
++        )
++        .is_ok()
++    {
++        assert!(started.elapsed() < 5 * SECOND);
++        std::thread::sleep(Duration::from_millis(1));
++    }
++}
++
++#[test]
++fn a_new_guest_and_other_pictures_end_the_pool() {
++    let (desk, mut client) = (Desk::new("guest"), Client::new());
++    let (_lease, first) = desk.window(&mut client);
++    desk.surfaces.guest_gone();
++    assert_eq!(desk.log.lock().unwrap().destroyed, [1]);
++    // The next guest's first frame.
++    assert_eq!(desk.show(picture(1, 64, 48)), Path::FreshRing);
++    let second = desk.offer();
++    assert_ne!(second.pool, first.pool);
++    desk.take(&mut client, &second);
++    assert_eq!(desk.show(picture(2, 64, 48)), Path::Surfaces);
++    // Between two resources nothing changes.
++    assert_eq!(desk.show(Shown::Nothing), Path::Surfaces);
++    // A dumb buffer is the ring's, and announces itself there.
++    assert_eq!(desk.show(Shown::Other), Path::FreshRing);
++    assert_eq!(desk.show(picture(3, 64, 48)), Path::Ring);
++    let third = desk.offer();
++    desk.take(&mut client, &third);
++    // Unplugged, and back.
++    desk.surfaces.unplugged(INDEX);
++    assert_eq!(desk.show(picture(4, 64, 48)), Path::FreshRing);
++    assert_ne!(desk.offer().pool, third.pool);
++}
++
++#[test]
++fn an_unwatched_window_gets_its_frame_once_it_is_watched() {
++    let (desk, mut client) = (Desk::new("unwatched"), Client::new());
++    let _window = desk.window(&mut client);
++    let copies = desk.copies();
++    let shown = picture(8, 64, 48);
++    *desk.shown.lock().unwrap() = shown;
++    assert_eq!(
++        desk.surfaces.show(INDEX, shown, true, false),
++        Path::Surfaces
++    );
++    assert_eq!(desk.copies(), copies);
++    assert_eq!(
++        desk.surfaces.show(INDEX, shown, false, true),
++        Path::Surfaces
++    );
++    assert_eq!(desk.copies(), copies + 1);
++}
++
++#[test]
++fn an_event_stream_that_comes_late_hears_of_the_offer() {
++    let (desk, mut client) = (Desk::new("late"), Client::new());
++    let _lease = desk.own_lease();
++    desk.enable(&mut client);
++    desk.show(picture(7, 64, 48));
++    let offer = desk.offer();
++    let me = Peer::of(&client.engine).unwrap();
++    let open = |peer: Option<&Peer>| {
++        let mut lines = Vec::new();
++        desk.surfaces.while_quiet(peer, |offers| lines = offers);
++        lines
++    };
++    assert_eq!(open(Some(&me)).len(), 1);
++    assert!(open(Some(&me))[0].contains(&offer.pool));
++    // Rule 7: only the window's own.
++    assert!(open(Some(&me.successor())).is_empty() && open(None).is_empty());
++    desk.take(&mut client, &offer);
++    assert!(open(Some(&me)).is_empty(), "answered");
++}
++
++#[test]
++fn commands_have_one_spelling() {
++    let (desk, mut client) = (Desk::new("spelling"), Client::new());
++    let session = &desk.session;
++    let lower = session.to_lowercase();
++    let short = &session[..35];
++    for line in [
++        // Rule 7: a later version may mean something else.
++        format!("surface-enable 2 3 {session}"),
++        format!("surface-enable 3 {session}"),
++        format!("surface-enable 1 16 {session}"),
++        format!("surface-enable 1 -1 {session}"),
++        // Rule 1.
++        format!("surface-enable 1 3 {lower}"),
++        format!("surface-enable 1 3 {short}"),
++        format!("surface-enable 1 3 {{{session}}}"),
++        format!("surface-enable 1 3 {session} x"),
++        format!("surface-accept 1 3 1 {session}"),
++        format!("surface-release 1 3 1 {session} 1"),
++        format!("surface-release 1 3 1 {session} 1 3"),
++        format!("surface-release 1 3 1 {session} x 1"),
++        format!("surface-refresh 1 3 1 {lower}"),
++        format!("surface-fallback 1 3 {session}"),
++        format!("surface-other 1 3 1 {session}"),
++    ] {
++        assert!(desk.run(&mut client, &line).is_err(), "{line}");
++    }
++    desk.show(picture(7, 64, 48));
++    std::thread::sleep(Duration::from_millis(20));
++    assert_eq!(
++        desk.log.lock().unwrap().next,
++        0,
++        "none of them asked for surfaces"
++    );
++    let ids = [(); 64].map(|_| Uuid::random().to_string());
++    assert!(ids
++        .iter()
++        .all(|id| Uuid::parse(id).is_some() && id.as_bytes()[14] == b'4'));
++    assert_eq!(
++        ids.iter().collect::<std::collections::HashSet<_>>().len(),
++        64
++    );
++}

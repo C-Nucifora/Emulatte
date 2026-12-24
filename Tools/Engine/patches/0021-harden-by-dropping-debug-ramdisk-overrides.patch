@@ -48,10 +48,10 @@ index 51d3837d7e27df4265d2b136101b670c669a9e02..0fff8a2250301c4bfe9817092a2e2df6
  /// initrd: text, NUL padding to 4 bytes, size, checksum, "#BOOTCONFIG\n".
  pub fn append_bootconfig(initrd: &mut Vec<u8>, text: &str) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index eb8c194332268bbec839653595ce3413daa9eea1..02da2f7f91e8746ee4423d38eae1816e60250da5 100644
+index 3e9fd7bb7c36077d38feb275020b95307061be26..f73104e4e4d74e7fda03793f06bfe294d0c50886 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -956,13 +956,10 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+@@ -958,13 +958,10 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
      let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
      std::fs::write(options.instance.join("bootconfig.txt"), &bootconfig).map_err(|e| e.to_string())?;
      let mut initrd = images.ramdisk;
