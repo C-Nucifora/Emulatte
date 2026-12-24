@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import socket
 import socketserver
 import sys
 
@@ -90,7 +91,19 @@ class WindowSimulator(Simulator):
             self.dropped = True
             self.log(dropped=command)
             return False
-        return True
+        # The smoke test creates this file to make the engine misbehave.
+        return not (self.subscribers[stream] and self.refuses_frames)
+
+    @property
+    def refuses_frames(self):
+        return Path(self.trace.name + ".refuse").exists()
+
+    def drop_frames(self):
+        """Hang up on every window, as an engine does with a reader that it gives up on."""
+        with self.lock:
+            for stream, displays in list(self.subscribers.items()):
+                if displays:
+                    stream._sock.shutdown(socket.SHUT_RDWR)
 
     def unsubscribe(self, stream):
         if displays := self.subscribers.get(stream):
@@ -157,6 +170,8 @@ def main():
         engine.log(pid=os.getpid(), runtime=str(args.runtime))
         with engine:
             while not engine.stop.wait(0.5):
+                if engine.refuses_frames:
+                    engine.drop_frames()
                 if os.getppid() == 1:
                     raise SystemExit("Manager exited before shutdown")
         engine.log(stopped=True)

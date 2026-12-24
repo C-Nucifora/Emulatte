@@ -195,11 +195,15 @@ def exercise(driver, output, home, stack):
                           fflags=select.KQ_NOTE_EXIT | 0x04000000)
     exits.control([watch], 0)
     bundles = {}
-    for label, x in (("Lime", 40), ("Plum", 490)):
+    for label in ("Lime", "Plum"):
         bundles[label] = open_app(label, launch_services=label == "Plum")
         wait(f"{label} opened", lambda: any(e.get("launched") == label for e in events()))
-        # Both windows start centred. Separate them so Metal can present both rings.
-        tool("place", running[label].pid, x)
+    first, second = (row["corner"] for row in inspect(*bundles))
+    check(second == [first[0] + 28, first[1] + 28], f"No cascade from {first} to {second}")
+    # Separate them so Metal can present both rings.
+    places = {"Lime": [40, 70], "Plum": [490, 70]}
+    for label, place in places.items():
+        tool("place", running[label].pid, *place)
     launches = {e["launched"]: e for e in events() if "launched" in e}
     check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
     for launch in launches.values():
@@ -222,10 +226,11 @@ def exercise(driver, output, home, stack):
         capture(row["window"], output / f"{label}.png")
 
     port = launches["Plum"]["port"]
+    check([row["corner"] for row in rows] == list(places.values()), rows)
     subscription = f"subscribe {port}"
     starts = commands().count(subscription)
 
-    def releases():
+    def releases(port=port):
         return sum(event.get("unsubscribed") == [port] for event in events())
 
     before = releases()
@@ -251,6 +256,19 @@ def exercise(driver, output, home, stack):
     capture(resized["window"], output / "resized.png")
     for label in ("Lime", "Plum"):
         print(f"Text in {label}", tool("texts", running[label].pid))
+    # An engine that takes each connection and drops it again must not leave a window mute.
+    refuse = Path(f"{trace}.refuse")
+
+    def complains(label):
+        return any("trying again" in text for text in json.loads(tool("texts", running[label].pid)))
+
+    check(not complains("Plum"), "Plum reported a failure too early")
+    refuse.touch()
+    for label in ("Lime", "Plum"):
+        wait(f"{label} reported its lost stream", lambda: complains(label))
+    refuse.unlink()
+    for label in ("Lime", "Plum"):
+        wait(f"{label} recovered by itself", lambda: not complains(label))
     quit("Plum")
     changes = [line for line in commands() if line.startswith(f"display {port} ")]
     check(changes[1:] == [final, f"display {port} off"], changes)
@@ -302,6 +320,35 @@ def exercise(driver, output, home, stack):
     for label in ("Lime", "Plum"):
         open_app(label, launch_services=label == "Plum")
     wait("Both apps opened again", lambda: sum("launched" in e for e in events()) == opened + 2)
+    corners = {label: inspect(label)[0]["corner"] for label in places}
+    check(corners == places, f"Windows forgot their places: {corners}")
+
+    # Cover Lime with Android System, which is opaque and made larger than it.
+    def look(name):
+        path = output / f"{name}.png"
+        capture(lime["window"], path)
+        colour = json.loads(tool("colour", path)) if path.exists() else None
+        return json.loads(tool("texts", running["Lime"].pid)), colour
+
+    lime, = inspect("Lime")
+    port = [e for e in events() if e.get("launched") == "Lime"][-1]["port"]
+    time.sleep(2)
+    before, covered = look("uncovered"), releases(port)
+    tool("menu", manager, "Show Android System")
+    wait("Android System opened", lambda: state()[0] == [system])
+    tool("resize", manager, 80, 60)
+    tool("place", manager, 10, 40)
+    wait("Covered window released its stream", lambda: releases(port) > covered)
+    time.sleep(1)
+    during = look("covered")
+    print("Covered window", before, during)
+    check(during == before, "A covered window lost its picture")
+    starts = commands().count(f"subscribe {port}")
+    tool("close", manager, system)
+    wait("Uncovered window subscribed again",
+         lambda: commands().count(f"subscribe {port}") > starts)
+    time.sleep(1)
+    check(look("uncovered again") == before, "An uncovered window has no picture")
     tool("quit", manager)
     tool("press", manager, "Quit Emulatte")
     gone("manager", 20)

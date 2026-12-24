@@ -131,6 +131,7 @@ case "inspect":
     if let window = windows.first, let bounds = window["kCGWindowBounds"] as? [String: CGFloat] {
       let frame = NSRect(x: 0, y: 0, width: bounds["Width"]!, height: bounds["Height"]!)
       row["window"] = window["kCGWindowNumber"]
+      row["corner"] = [bounds["X"]!, bounds["Y"]!].map(Int.init)
       if let title = window["kCGWindowName"] as? String, !title.isEmpty {
         row["title"] = title
       } else {
@@ -146,7 +147,7 @@ case "inspect":
   print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
 case "place":
   let window = appWindow(pid_t(args[2])!)
-  var point = CGPoint(x: Int(args[3])!, y: 70)
+  var point = CGPoint(x: Int(args[3])!, y: args.count > 4 ? Int(args[4])! : 70)
   let result = AXUIElementSetAttributeValue(
     window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &point)!)
   guard result == .success else { fail("Moving window failed with \(result.rawValue)") }
@@ -219,6 +220,15 @@ case "press":
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
   fail("No button \(args[3])")
+case "colour":
+  // The middle of a captured window. Black means that it has no picture.
+  guard let image = NSImage(contentsOfFile: args[2]), let data = image.tiffRepresentation,
+    let bitmap = NSBitmapImageRep(data: data),
+    let colour = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 3)?
+      .usingColorSpace(.sRGB)
+  else { fail("Cannot read \(args[2])") }
+  let parts = [colour.redComponent, colour.greenComponent, colour.blueComponent]
+  print(String(decoding: try JSONEncoder().encode(parts.map { Int($0 * 255) }), as: UTF8.self))
 case "texts":
   func texts(_ element: AXUIElement) -> [String] {
     let own = attribute(element, kAXRoleAttribute) as? String == kAXStaticTextRole

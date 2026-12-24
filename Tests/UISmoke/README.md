@@ -9,8 +9,9 @@ and uses the session's Launch Services and distributed notifications.
 
 The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
 The Swift helper compiles the same launcher sources with the package's debug
-notice lookup so it can sign bundles from the checkout. Python starts each
-executable directly to control its environment and collect its exit status.
+notice lookup so it can sign bundles from the checkout. Python starts the
+manager and Lime directly to control their environment and collect their exit
+status. The driver opens Plum through Launch Services, as the library does.
 
 The manager and launchers share a temporary `HOME` and `CFFIXED_USER_HOME`.
 The driver supplies a managed configuration through the argument domain of
@@ -18,7 +19,8 @@ The driver supplies a managed configuration through the argument domain of
 The manager starts [avo-vmm](avo-vmm), an executable Python wrapper around
 the [acceptance simulator](../Acceptance/sim). It uses the manager's
 `--runtime` directory for both Unix sockets and publishes real shared memory
-frame rings for the app displays. No VM boots.
+frame rings for the app displays. It also keeps the display watch open for each
+window and accepts density changes, like a current guest. No VM boots.
 
 ## What a pass means
 
@@ -42,6 +44,15 @@ frame rings for the app displays. No VM boots.
   Closing the library then pauses it.
 * The manager is a regular app with a Dock icon while Android System is open,
   alone or after the library has closed. With both closed it is not.
+* A second window opens 28 points down and to the right of the first. After
+  both have moved and closed, each opens again where it was.
+* A window fully covered by Android System stops its frame stream and keeps its
+  picture and its text. Uncovered, it subscribes again.
+* While the simulator takes frame streams and drops them, both windows say so.
+  Once it stops, the message goes away by itself.
+* Each launcher exits within 5 seconds of its last window closing. Quitting the
+  manager with both windows open takes both launchers along within 5 seconds.
+  A launcher that stays is sampled, and the sample is in the artifact.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 
@@ -64,5 +75,5 @@ Metal's first presentation callback or enabled input.
 
 The test sets the window size once. It cannot prove drag coalescing, pixel
 correctness, Android boot or guest app behaviour. It bypasses the library
-grid and the Launch Services handoff. The windows, display leases, runtime
+grid. The windows, display leases, runtime
 manager and shutdown path all come from the built app.
