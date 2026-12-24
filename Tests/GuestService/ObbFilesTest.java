@@ -18,9 +18,12 @@ final class ObbFilesTest {
         Path target = ObbFiles.destination(directory, NAME);
         Arguments.packageName("org.example.game");
         for (String name : List.of("", ".", "..", "/game.obb", "../game.obb", "a/b.obb",
-                "a\\b.obb", "bad\0.obb", "main.apk", ".obb")) {
+                "a\\b.obb", "bad\0.obb", "main.apk", ".obb", "\ud800.obb", "a".repeat(252) + ".obb",
+                "é".repeat(126) + ".obb")) {
             expect(RequestException.class, () -> ObbFiles.destination(directory, name));
         }
+        ObbFiles.destination(directory, "a".repeat(251) + ".obb");
+        ObbFiles.destination(directory, "é".repeat(125) + "a.obb");
         for (String pkg : List.of(".", "..", "org.example/game", "org..example", "/org.game")) {
             expect(RequestException.class, () -> Arguments.packageName(pkg));
         }

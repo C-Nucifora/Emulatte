@@ -347,7 +347,7 @@ Send the frame followed immediately by exactly `size` raw bytes.
 {"v":1,"op":"obb.import","package":"org.example.game","name":"main.12.org.example.game.obb","size":5368709120}
 ```
 
-Use a single file name with a nonempty stem and the suffix `.obb`. Slash, backslash and NUL are invalid. The size is a non-negative signed 64-bit integer. There is no separate transfer limit. The guest checks usable space for the entire new file, even when replacing one. This check does not reserve space.
+Use a single file name with a nonempty stem and the suffix `.obb`. The whole name must fit in 255 UTF-8 bytes. Slash, backslash, NUL and unpaired surrogates are invalid. The size is a non-negative signed 64-bit integer. There is no separate transfer limit. The guest checks usable space for the entire new file, even when replacing one. This check does not reserve space.
 
 The guest streams to a temporary file in the same directory. It checks the lock before and after each read. After syncing the file it rechecks the package, connection and lock, then renames the file over the destination. A failed stream or rename removes the temporary file and preserves the old expansion. If the reply is lost after rename, use `obb.list` to check the result.
 

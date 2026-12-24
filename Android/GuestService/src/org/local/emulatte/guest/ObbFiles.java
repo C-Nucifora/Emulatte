@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -17,18 +18,23 @@ import java.util.UUID;
 
 /** File operations in one installed package's expansion directory. */
 final class ObbFiles {
+    private static final int NAME_MAX_BYTES = 255;
+
     record Entry(String name, long size) {}
 
     private ObbFiles() {}
 
     static boolean validName(String name) {
-        return name.length() > 4 && name.endsWith(".obb") && name.indexOf('/') < 0
-                && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
+        return name.length() > 4 && name.length() <= NAME_MAX_BYTES
+                && name.endsWith(".obb") && name.indexOf('/') < 0
+                && name.indexOf('\\') < 0 && name.indexOf('\0') < 0
+                && StandardCharsets.UTF_8.newEncoder().canEncode(name)
+                && name.getBytes(StandardCharsets.UTF_8).length <= NAME_MAX_BYTES;
     }
 
     static Path destination(Path directory, String name) throws RequestException {
         if (!validName(name)) {
-            throw new RequestException("name must be a single .obb file name");
+            throw new RequestException("name must be a single .obb file name of at most 255 UTF-8 bytes");
         }
         return directory.resolve(name);
     }
