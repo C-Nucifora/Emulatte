@@ -168,6 +168,19 @@ class Pins(Scratch):
         with self.assertRaisesRegex(ValueError, "unpinned entry"):
             inputs.fetch(root, pins)
 
+    def test_archive_modes_do_not_reach_the_cache(self):
+        commands = []
+
+        def unpack(command, **kwargs):
+            commands.append(command)
+            Path(command[-1], "file").write_text("")
+
+        with patch("inputs.download"), patch("subprocess.run", side_effect=unpack), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "git tree mismatch"):
+            inputs.fetch_tree(self.work, "external/demo", "0" * 40, inputs.HOST + "demo")
+        # Only root sees the difference, so check the command.
+        self.assertLessEqual({"--no-same-owner", "--no-same-permissions"}, set(commands[0]))
+
     def test_download_falls_back_from_a_refusing_proxy(self):
         calls = []
 

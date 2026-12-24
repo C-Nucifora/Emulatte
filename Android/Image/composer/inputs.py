@@ -125,7 +125,9 @@ def fetch_tree(root, name, expected, url):
             archive, unpacked = Path(tmp, "archive.tar.gz"), Path(tmp, "tree")
             download(url, archive)
             unpacked.mkdir()
-            subprocess.run(["tar", "-xzf", archive, "-C", unpacked], check=True)
+            # As root, tar would keep set-user-ID and world-writable modes. A tree ID ignores them.
+            subprocess.run(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", unpacked],
+                           check=True)
             actual = tree_id(unpacked)
             if actual and actual.hex() == expected:
                 path.parent.mkdir(parents=True, exist_ok=True)
