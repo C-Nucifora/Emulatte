@@ -1,0 +1,586 @@
+"""Check the standalone composer build offline. No Android downloads or toolchains needed."""
+
+import base64
+import contextlib
+import hashlib
+import io
+import os
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+ROOT = Path(__file__).resolve().parents[2]
+IMAGE = ROOT / "Android/Image"
+TOOL = IMAGE / "composer"
+sys.path.insert(0, str(TOOL))
+import apex
+import blueprint
+import build
+import elf
+import inputs
+import soong
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name).resolve()
+
+    def write(self, name, text):
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+
+class Pins(Scratch):
+    def test_pins_cover_the_documented_revisions(self):
+        pins = inputs.load()
+        readme = (IMAGE / "README.md").read_text()
+        for project, tree in (("device/generic/goldfish", "device/generic/goldfish"),
+                              ("platform/build/soong", "build/soong")):
+            commit = re.search(rf"`{project}` \| `([0-9a-f]{{40}})`", readme)[1]
+            self.assertIn(f"/{project}/+archive/{commit}.tar.gz", pins["trees"][tree][1])
+        self.assertIn("prebuilts/clang/host/linux-x86/clang-r596125", pins["trees"])
+        self.assertIn("prebuilts/rust-toolchain/linux-x86/1.96.0", pins["trees"])
+        self.assertEqual(set(pins["stock"]), {"apex", "service"})
+        # Tools come from the pinned prebuilts. The SDK's aidl generates other headers.
+        self.assertIn(f"{soong.TOOLS}/aidl", pins["files"])
+        for name in pins["trees"]:
+            self.assertFalse(name.startswith("device/") and name != build.GOLDFISH)
+
+    def test_no_keys_or_binaries_in_the_checkout(self):
+        tracked = {p.suffix for p in TOOL.iterdir() if p.is_file()}
+        self.assertLessEqual(tracked, {".py", ".ini", ".md"})
+
+    def test_malformed_pins(self):
+        text = (TOOL / "inputs.ini").read_text()
+        goldfish = re.search(r"^device/generic/goldfish = (\w+) (\S+)$", text, re.M)
+        for old, new in ((goldfish[1], goldfish[1][:-1]), ("https://", "http://"),
+                         ("android.googlesource.com", "example.org"), ("[files]", "[other]"),
+                         ("bin/aidl =", "bin/other ="), ("apex =", "image ="),
+                         (goldfish[0], goldfish[0] + f"\ndevice/generic/goldfish/hals = {goldfish[1]} {goldfish[2]}"),
+                         (goldfish[0], goldfish[0].replace("device/generic/goldfish", "device/../goldfish"))):
+            self.assertIn(old, text)
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                inputs.load(self.write("pins", text.replace(old, new)))
+
+    def test_tree_id_is_the_git_tree(self):
+        tree = self.work / "tree"
+        self.write("tree/a.txt", "text\n")
+        self.write("tree/dir/tool", "#!/bin/sh\n").chmod(0o755)
+        self.write("tree/dir-x/b", "sorts after dir/ but before dir0\n")
+        self.write("tree/dir0", "")
+        (tree / "empty").mkdir()
+        (tree / "link").symlink_to("dir/tool")
+        environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        for command in (["init", "-q"], ["add", "-A"]):
+            subprocess.run(["git", *command], cwd=tree, check=True, env=environment)
+        expected = subprocess.check_output(["git", "write-tree"], cwd=tree, text=True, env=environment).strip()
+        shutil.rmtree(tree / ".git")
+        self.assertEqual(inputs.tree_id(tree).hex(), expected)
+        self.assertIsNone(inputs.tree_id(tree / "empty"))
+
+    def archive(self, url, output):
+        with tarfile.open(output, "w:gz") as tar:
+            for name, data in (("src/main.c", b"int main;\n"), ("Android.bp", b"")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+
+    def test_tree_is_installed_only_when_its_hash_matches(self):
+        root = self.work / "cache"
+        blob = [hashlib.sha1(b"blob %d\0" % len(d) + d).digest() for d in (b"", b"int main;\n")]
+        src = b"100644 main.c\0" + blob[1]
+        src = hashlib.sha1(b"tree %d\0" % len(src) + src).digest()
+        body = b"100644 Android.bp\0" + blob[0] + b"40000 src\0" + src
+        expected = hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest()
+        with patch("inputs.download", side_effect=self.archive) as download, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "git tree mismatch"):
+                inputs.fetch_tree(root, "external/demo", "0" * 40, inputs.HOST + "demo")
+            self.assertFalse((root / "external/demo").exists())
+            inputs.fetch_tree(root, "external/demo", expected, inputs.HOST + "demo")
+            inputs.fetch_tree(root, "external/demo", expected, inputs.HOST + "demo")
+            self.assertEqual(download.call_count, 2)
+        self.assertEqual((root / "external/demo/src/main.c").read_bytes(), b"int main;\n")
+        self.assertEqual(list((root / ".tmp").iterdir()), [])
+
+    def test_bad_cached_input_is_never_replaced(self):
+        root = self.work / "cache"
+        self.write("cache/external/demo/file", "changed")
+        self.write("cache/bin/tool", "changed")
+        with patch("inputs.download") as download:
+            with self.assertRaisesRegex(ValueError, "git tree mismatch"):
+                inputs.fetch_tree(root, "external/demo", "0" * 40, inputs.HOST + "demo")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                inputs.fetch_file(root, "bin/tool", "0" * 64, inputs.HOST + "tool")
+        download.assert_not_called()
+        self.assertEqual((root / "external/demo/file").read_text(), "changed")
+
+    def test_fetch_checks_cached_inputs_and_clears_stale_downloads(self):
+        root = self.work / "cache"
+        self.write("cache/.tmp/killed/archive.tar.gz", "partial")
+        self.write("cache/bin/tool", "tool")
+        self.write("cache/external/demo/a.c", "")
+        blob = hashlib.sha1(b"blob 0\0").digest()
+        body = b"100644 a.c\0" + blob
+        pins = {"trees": {"external/demo": (hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest(), "")},
+                "files": {"bin/tool": (hashlib.sha256(b"tool").hexdigest(), "")}}
+        with patch("inputs.download") as download:
+            inputs.fetch(root, pins)
+            self.assertFalse((root / ".tmp").exists())
+            self.write("cache/external/demo/a.c", "edited")
+            with self.assertRaisesRegex(ValueError, "git tree mismatch"):
+                inputs.fetch(root, pins)
+        download.assert_not_called()
+
+    def test_download_falls_back_from_a_refusing_proxy(self):
+        calls = []
+
+        def curl(command, **kwargs):
+            calls.append(command)
+            direct = "--noproxy" in command
+            return subprocess.CompletedProcess(command, 0 if direct else 22, stderr="curl: (22) 403")
+
+        url, output = inputs.HOST + "demo", self.work / "file"
+        with patch("subprocess.run", side_effect=curl), contextlib.redirect_stdout(io.StringIO()) as notice:
+            with patch.dict(os.environ, HTTPS_PROXY="http://127.0.0.1:1"):
+                inputs.download(url, output)
+                inputs.download(url, output)
+            command = ["curl", "-fLsS", "--proto", "=https", "--retry", "3", "-o", str(output), url]
+            self.assertEqual(calls, [command, [*command, "--noproxy", "*"]] * 2)
+            # Without a proxy a failure is final and carries curl's message.
+            environment = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+            with patch.dict(os.environ, environment, clear=True):
+                with self.assertRaisesRegex(ValueError, f"cannot download {url}\ncurl: .22. 403"):
+                    inputs.download(url, output)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(notice.getvalue().count("Retrying without the proxy"), 1)
+
+    def test_file_is_decoded_checked_and_made_executable(self):
+        root = self.work / "cache"
+        digest = hashlib.sha256(b"tool").hexdigest()
+
+        def download(url, output):
+            Path(output).write_bytes(base64.b64encode(b"tool"))
+
+        with patch("inputs.download", side_effect=download), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                inputs.fetch_file(root, "prebuilts/bin/tool", "0" * 64, inputs.HOST + "tool")
+            self.assertFalse((root / "prebuilts/bin/tool").exists())
+            inputs.fetch_file(root, "prebuilts/bin/tool", digest, inputs.HOST + "tool")
+            inputs.fetch_file(root, "prebuilts/lib64/data", digest, inputs.HOST + "data")
+        self.assertTrue((root / "prebuilts/bin/tool").stat().st_mode & stat.S_IXUSR)
+        self.assertFalse((root / "prebuilts/lib64/data").stat().st_mode & stat.S_IXUSR)
+
+
+class Modules(Scratch):
+    def tree(self):
+        self.write("Android.bp", 'common = ["-DROOT"]\n')
+        self.write("lib/Android.bp", """
+            flags = common + ["-DLIB"]
+            cc_defaults {
+                name: "base",
+                cflags: ["-DDEFAULT"],
+                shared_libs: ["libdrm"],
+                target: { android: { shared_libs: ["libcutils", "liblog"] }, host: { cflags: ["-DHOST"] } },
+            }
+            cc_library_static {
+                name: "demo", // comment
+                defaults: ["base", "elsewhere"],
+                cflags: flags + select(os(), { "android": ["-DANDROID_OS"], default: ["-DOTHER"] }) +
+                    select(soong_config_variable("demo", "feature"), { "on": ["-DON"], default: [] }),
+                shared_libs: ["libui", "libcutils", "libdrm"],
+                arch: { arm64: { srcs: ["arm64.c"] }, x86: { srcs: ["x86.c"] } },
+                srcs: ["a.c"] + select(arch(), { "arm64": [":group"], default: [] }),
+                export_include_dirs: ["include"],
+                whole_static_libs: ["inner"],
+                product_variables: { platform_sdk_version: { asflags: ["-DSDK=%d"] } },
+            }
+            filegroup { name: "group", srcs: ["g.c"] }
+            cc_library_static { name: "inner", export_include_dirs: ["."], header_libs: ["absent_headers"],
+                                export_header_lib_headers: ["absent_headers"] }
+            cc_library { name: "libstub", llndk: { override_export_include_dirs: ["vndk"] },
+                         export_include_dirs: ["include"], export_system_include_dirs: ["sys"] }
+            ndk_library { name: "libstub", symbol_file: "x.map.txt" }
+        """)
+        return blueprint.Tree(self.work, absent={"elsewhere"})
+
+    def test_variables_select_defaults_and_variant_blocks(self):
+        module = self.tree().module("demo")
+        self.assertEqual(module["cflags"], ["-DDEFAULT", "-DROOT", "-DLIB", "-DANDROID_OS"])
+        self.assertEqual(module["srcs"], ["a.c", ":group", "arm64.c"])
+        self.assertEqual(module["asflags"], ["-DSDK=37"])
+        self.assertEqual((module["_type"], module["_dir"]), ("cc_library_static", "lib"))
+        # General properties of the defaults and the module come first, then both variant
+        # blocks. The stock DT_NEEDED order depends on it.
+        self.assertEqual(soong.last_unique(module["shared_libs"]), ["libui", "libdrm", "libcutils", "liblog"])
+
+    def test_exports_and_missing_modules(self):
+        tree = self.tree()
+        self.assertEqual(tree.exported("demo"), ["lib/include", "lib", ("missing", "absent_headers")])
+        self.assertEqual(tree.exported("libstub"), ["lib/vndk", ("system", "lib/sys")])
+        with self.assertRaises(KeyError):
+            blueprint.Tree(self.work).module("demo")
+        for text in ('m { a: $(x) }', 'm { a: select(unknown("x"), { default: [] }) }', "m { a: 1 "):
+            with self.subTest(text=text), self.assertRaises((ValueError, KeyError)):
+                parser = blueprint.Parser(text, {})
+                parser.file()
+
+
+class Flags(Scratch):
+    def build(self):
+        self.write("device/generic/demo/Android.bp", 'cc_binary { name: "device_generic_demo", srcs: ["a.c"] }')
+        self.write("external/demo/Android.bp", """cc_library_static {
+            name: "external_demo",
+            cflags: ["-DNAME=\\"a b\\"", "-Xclang -target-feature"],
+            lto: { never: true },
+        }""")
+        self.write("bionic/libc/Android.bp", """
+            cc_object { name: "bionic_libc", srcs: ["a.c", "b.cpp", ":gen"] }
+            genrule { name: "gen", out: ["src/g.c", "src/g.h"], cmd: "" }
+        """)
+        return soong.Build(self.work)
+
+    def test_flags_follow_the_module_type_and_path(self):
+        build = self.build()
+        binary = build.flags(build.bp.module("device_generic_demo"))
+        library = build.flags(build.bp.module("external_demo"))
+        crt = build.flags(build.bp.module("bionic_libc"))
+        self.assertIn("-fPIE", binary[".cpp"])
+        self.assertIn("-flto=thin", binary[".cpp"])
+        self.assertNotIn("-Werror", binary[".cpp"])
+        self.assertIn("-DANDROID_STRICT", binary[".c"])
+        self.assertIn("-Idevice/generic/demo", binary[".c"])
+        self.assertIn("-std=gnu++23", binary[".cpp"])
+        self.assertNotIn("-std=gnu++23", binary[".c"])
+        self.assertIn("-mbranch-protection=standard", binary[".c"])
+        self.assertNotIn("-mbranch-protection=standard", binary[".S"])
+        # Third-party code: -Werror, the extra warning set, no strict define, no LTO on request.
+        self.assertIn("-fPIC", library[".c"])
+        self.assertIn("-Werror", library[".c"])
+        self.assertIn("-fcommon", library[".c"])
+        self.assertNotIn("-DANDROID_STRICT", library[".c"])
+        self.assertNotIn("-flto=thin", library[".c"])
+        self.assertIn('-DNAME="a b"', library[".c"])
+        self.assertLess(library[".c"].index("-Xclang"), library[".c"].index("-target-feature"))
+        # crt objects are plain ELF. An LTO crtbegin changes the order of GOT entries.
+        self.assertIn("-fno-addrsig", crt[".c"])
+        self.assertFalse({"-flto=thin", "-fPIC", "-fPIE"} & set(crt[".c"]))
+        self.assertEqual(build.sources(build.bp.module("bionic_libc")), [
+            ("bionic/libc/a.c", "a.c"), ("bionic/libc/b.cpp", "b.cpp"),
+            ("out/gen/genrule/gen/src/g.c", "gen/g.c")])
+
+    def test_static_libraries_are_ordered_by_dependency(self):
+        dependencies = {"mesa_util": ["blake3", "mesa_util_c11"],
+                        "vulkan_util": ["blake3", "mesa_util", "mesa_util_c11"]}
+        declared = ["mesa_util", "mesa_util_c11", "vulkan_util", "libaidlcommonsupport", "libyuv_static",
+                    "libc++demangle"]
+        self.assertEqual(soong.order_static(declared, lambda name: dependencies.get(name, [])), [
+            "vulkan_util", "mesa_util", "mesa_util_c11", "libaidlcommonsupport", "libyuv_static",
+            "libc++demangle"])
+        self.assertEqual(soong.unique_flags(["-Ia", "-isystem", "b", "-Ia", "-isystem", "b", "-Ib"]),
+                         ["-Ia", "-isystem", "b", "-Ib"])
+        self.assertTrue(soong.third_party("external/mesa3d/src"))
+        self.assertFalse(soong.third_party("hardware/interfaces/common"))
+        self.assertFalse(soong.third_party("device/generic/goldfish"))
+
+    def test_rust_crates_carry_soong_metadata(self):
+        self.write("crates/Android.bp", """
+            rust_ffi_static { name: "libffi", crate_name: "ffi", crate_root: "lib.rs", rustlibs: ["liberrno"],
+                              proc_macros: ["libderive"], edition: "2021" }
+            rust_library { name: "liberrno", crate_name: "errno", aliases: ["libc:libc_errno"], rustlibs: ["liblibc"] }
+            rust_library { name: "liblibc", crate_name: "libc", features: ["std"], cfgs: ["freebsd12"] }
+            rust_proc_macro { name: "libderive", crate_name: "derive" }
+            rust_toolchain_library { name: "libstd", crate_name: "std", no_stdlibs: true,
+                                     toolchain_crate_root: "lib/rustlib/src/rust//library/std/src/lib.rs" }
+            cc_library_static { name: "outer", whole_static_libs: ["inner"] }
+            cc_library_static { name: "inner", static_libs: ["libffi"] }
+        """)
+        build = soong.Build(self.work)
+        commands = {}
+
+        def run(*command, env=None):
+            output = command[command.index("-o") + 1]
+            commands[Path(output).name] = (" ".join(map(str, command)), env)
+
+        with patch.object(build, "run", side_effect=run):
+            self.assertEqual(build.rust_crates("outer"), ["libffi"])
+            build.rust_staticlib(["libffi"], "service")
+        ffi, environment = commands["libffi.rlib"]
+        self.assertIn("-C metadata=libffi -C metadata=rlib-std --crate-type=rlib", ffi)
+        self.assertIn("--sysroot=/dev/null", ffi)
+        self.assertIn("--extern errno=out/rust/device/liberrno/liberrno.rlib", ffi)
+        self.assertIn("--extern std=out/rust/device/libstd/libstd.rlib", ffi)
+        self.assertIn("--extern derive=out/rust/host/libderive/libderive.so", ffi)
+        self.assertIn("--extern libc_errno=out/rust/device/liblibc/liblibc.rlib", commands["liberrno.rlib"][0])
+        self.assertIn('--cfg feature="std"', commands["liblibc.rlib"][0])
+        # The standard library is built from the toolchain's sources with one metadata value.
+        std, environment = commands["libstd.rlib"]
+        self.assertIn("prebuilts/rust-toolchain/linux-x86/1.96.0/lib/rustlib/src/rust/library/std/src/lib.rs", std)
+        self.assertIn("-C metadata=libstd --crate-type=rlib", std)
+        self.assertNotIn("--extern std=", std)
+        self.assertEqual(environment["STD_ENV_ARCH"], "aarch64")
+        macro = commands["libderive.so"][0]
+        self.assertNotIn("--target=", macro)
+        self.assertNotIn("--sysroot", macro)
+        self.assertIn("-C metadata=service", commands["librustlibs.a"][0])
+        self.assertEqual((self.work / "out/rust/librustlibs.rs").read_text(),
+                         "// @Soong generated Source\n#![no_std]\nextern crate ffi;")
+
+
+MAPPED = (".text", ".note.gnu.build-id", ".rodata")
+
+
+def elf_file(sections, entry=0):
+    """A minimal ELF64 with the given (name, bytes) sections and one program header."""
+    names = b"\0" + b"".join(name.encode() + b"\0" for name, _ in sections) + b".shstrtab\0"
+    body, headers, offset = b"", [struct.pack("<IIQQQQIIQQ", *[0] * 10)], 64 + 56
+    for name, data in [*sections, (".shstrtab", names)]:
+        mapped = name in MAPPED
+        headers.append(struct.pack("<IIQQQQIIQQ", names.index(name.encode() + b"\0"), 1, elf.ALLOC * mapped,
+                                   offset * mapped, offset, len(data), 0, 0, 1, 0))
+        body += data
+        offset += len(data)
+    header = struct.pack("<6s10xHHIQQQIHHHHHH", b"\x7fELF\x02\x01", 3, 183, 1, entry, 64, offset, 0, 64, 56, 1, 64,
+                         len(headers), len(headers) - 1)
+    return header + struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, 4096, 4096, 4096) + body + b"".join(headers)
+
+
+class Elf(Scratch):
+    def test_only_the_build_id_and_debug_symbols_may_differ(self):
+        def file(name, entry=0, **changes):
+            sections = {".text": b"code", ".note.gnu.build-id": b"id-a", ".rodata": b"data",
+                        ".comment": b"clang", ".gnu_debugdata": b"symbols", **changes}
+            path = self.work / name
+            path.write_bytes(elf_file(list(sections.items()), entry))
+            return path
+
+        stock = file("stock")
+        self.assertEqual(elf.differences(stock, file("same")), [])
+        self.assertEqual(elf.tolerated_differences(stock, file("same")), [])
+        # Longer debug symbols move only the section name table, which is not mapped either.
+        other = file("build", **{".note.gnu.build-id": b"id-b", ".gnu_debugdata": b"longer symbols"})
+        self.assertEqual(elf.differences(stock, other), [])
+        self.assertEqual(elf.tolerated_differences(stock, other), [".gnu_debugdata", ".note.gnu.build-id"])
+        self.assertEqual(elf.differences(stock, file("text", **{".text": b"CODE"})), [".text"])
+        self.assertEqual(elf.differences(stock, file("comment", **{".comment": b"other"})), [".comment"])
+        # A longer build ID moves the mapped sections behind it.
+        self.assertEqual(elf.differences(stock, file("moved", **{".note.gnu.build-id": b"longer"})),
+                         [".note.gnu.build-id", ".rodata"])
+        self.assertEqual(elf.differences(stock, file("entry", entry=64)), ["header"])
+        extra = self.work / "extra"
+        extra.write_bytes(elf_file([(".text", b"code"), (".note.gnu.build-id", b"id-a"), (".rodata", b"data"),
+                                    (".comment", b"clang")]))
+        self.assertEqual(elf.differences(stock, extra), [".gnu_debugdata", ".shstrtab", "header"])
+        with self.assertRaises(ValueError):
+            elf.layout(self.write("text", "not an ELF file"))
+
+    def test_imports_resolve_by_name_and_version(self):
+        listing = """
+Symbol table '.dynsym' contains 6 entries:
+   Num:    Value          Size Type    Bind   Vis       Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT   UND
+     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT   UND sync_wait@LIBSYNC
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT   UND AStatus_isOk@LIBBINDER_NDK
+     3: 0000000000000000     0 FUNC    WEAK   DEFAULT   UND __cxa_thread_atexit_impl@LIBC
+     4: 0000000000000000     0 FUNC    GLOBAL DEFAULT   UND drmModeFreeConnector
+     5: 0000000000069f40   132 FUNC    GLOBAL DEFAULT    15 main
+"""
+        imports, definitions = elf.symbols(listing)
+        self.assertEqual(imports, [
+            ("sync_wait", "LIBSYNC", "GLOBAL"), ("AStatus_isOk", "LIBBINDER_NDK", "GLOBAL"),
+            ("__cxa_thread_atexit_impl", "LIBC", "WEAK"), ("drmModeFreeConnector", "", "GLOBAL")])
+        self.assertEqual(definitions, {"main": {""}})
+        # The real libsync.so defines no versions at all. bionic then accepts any version.
+        libsync = ({"sync_wait": {""}}, False)
+        binder = ({"AStatus_isOk": {"LIBBINDER_NDK"}}, True)
+        libdrm = ({"drmModeFreeConnector": {""}}, False)
+        self.assertEqual(elf.unresolved(imports, [libsync, binder, libdrm]), [])
+        # A library with version definitions must define the version asked for.
+        old = ({"AStatus_isOk": {"LIBBINDER_NDK33"}}, True)
+        self.assertEqual(elf.unresolved(imports, [libsync, old]),
+                         ["AStatus_isOk@LIBBINDER_NDK", "drmModeFreeConnector"])
+
+
+TOOL_SCRIPT = """#!/usr/bin/env python3
+import shutil, sys, zipfile
+from pathlib import Path
+log = Path(__file__).resolve().parents[1] / "log"
+name, args = Path(sys.argv[0]).name, sys.argv[1:]
+with log.open("a") as f:
+    print(name, *args, file=f)
+if name == "deapexer":
+    with zipfile.ZipFile(args[-2]) as apex, apex.open("apex_payload.img") as image:
+        zipfile.ZipFile(image).extractall(args[-1])
+elif name == "apexer":
+    with zipfile.ZipFile(args[-1], "w") as image:
+        for path in sorted(Path(args[-2]).rglob("*")):
+            if path.is_file():
+                image.write(path, path.relative_to(args[-2]))
+        image.write(args[args.index("--manifest") + 1], "apex_manifest.pb")
+elif name == "java":
+    shutil.copyfile(args[-2], args[-1])
+"""
+
+
+class Apex(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.otatools = self.work / "ota"
+        for name in ("bin/deapexer", "bin/apexer", "bin/avbtool", "path/java"):
+            self.write(f"ota/{name}", TOOL_SCRIPT).chmod(0o755)
+        self.keys = self.work / "keys/com.android.hardware"
+        self.write("keys/com.android.hardware.avbpubkey", "public key")
+        payload = io.BytesIO()
+        with ZipFile(payload, "w") as image:
+            for name, data in ((apex.SERVICE, "stock"), ("lib64/libdrm.so", "library"), ("apex_manifest.pb", "m")):
+                image.writestr(name, data)
+        self.stock = self.work / apex.NAME
+        with ZipFile(self.stock, "w") as container:
+            for name, data, method in ((apex.PAYLOAD, payload.getvalue(), ZIP_STORED),
+                                       ("AndroidManifest.xml", b"<manifest/>" * 20, ZIP_DEFLATED),
+                                       ("apex_build_info.pb", b"info", ZIP_DEFLATED),
+                                       ("apex_manifest.pb", b"m", ZIP_DEFLATED),
+                                       ("apex_pubkey", b"public key", ZIP_DEFLATED)):
+                entry = ZipInfo(name, (2009, 1, 1, 0, 0, 0))
+                entry.compress_type = method
+                container.writestr(entry, data)
+        environment = patch.dict(os.environ, PATH=f"{self.otatools / 'path'}{os.pathsep}{os.environ['PATH']}")
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def repack(self, data):
+        binary = self.write("service", data)
+        output = self.work / "out.apex"
+        apex.repack(self.otatools, self.keys, self.stock, binary, output)
+        return output, (self.otatools / "log").read_text().splitlines()
+
+    def test_repack_replaces_only_the_service(self):
+        output, log = self.repack("patched")
+        self.assertEqual([line.split()[0] for line in log],
+                         ["deapexer", "apexer", "avbtool", "java", "deapexer"])
+        apexer, avbtool, java = log[1], log[2], log[3]
+        self.assertIn("--force --payload_only --apexer_tool_path", apexer)
+        self.assertRegex(apexer, r"--manifest \S+/apex_manifest.pb --build_info \S+/apex_build_info.pb "
+                                 rf"--key {self.keys}.pem ")
+        # The stock vbmeta names the key file. The override would name the APEX instead.
+        self.assertNotIn("--do_not_check_keyname", apexer)
+        self.assertIn("verify_image --image", avbtool)
+        self.assertRegex(java, rf"-jar {self.otatools}/framework/signapk.jar --disable-v1 --align-file-size "
+                               rf"{self.keys}.x509.pem {self.keys}.pk8 ")
+        with ZipFile(self.stock) as old, ZipFile(output) as new:
+            self.assertEqual([(e.filename, e.compress_type, e.date_time) for e in new.infolist()],
+                             [(e.filename, e.compress_type, e.date_time) for e in old.infolist()])
+            for name in old.namelist()[1:]:
+                self.assertEqual(new.read(name), old.read(name))
+            with ZipFile(new.open(apex.PAYLOAD)) as image:
+                self.assertEqual(image.read(apex.SERVICE), b"patched")
+                self.assertEqual(image.read("lib64/libdrm.so"), b"library")
+                self.assertEqual(image.namelist().count("apex_manifest.pb"), 1)
+        self.assertEqual(sorted(p.name for p in self.work.iterdir()), [apex.NAME, "keys", "ota", "out.apex", "service"])
+
+    def test_reject_another_key_or_a_changed_payload(self):
+        self.write("keys/com.android.hardware.avbpubkey", "another key")
+        with self.assertRaisesRegex(ValueError, "public key"):
+            self.repack("patched")
+        self.write("keys/com.android.hardware.avbpubkey", "public key")
+        # An apexer that drops a library must not go unnoticed.
+        script = TOOL_SCRIPT.replace("if path.is_file():", 'if path.is_file() and path.suffix != ".so":')
+        self.write("ota/bin/apexer", script)
+        with self.assertRaisesRegex(ValueError, "differs from stock in .*lib64/libdrm.so"):
+            self.repack("patched")
+        self.assertFalse((self.work / "out.apex").exists())
+
+
+class Cache(Scratch):
+    def test_arguments_and_keys(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            build.arguments([str(TOOL / "cache"), "--stock-apex", "a", "--otatools", "b"])
+        args = build.arguments([str(self.work), "--stock-apex", "a", "--otatools", "b"])
+        self.assertEqual(args.patches, [IMAGE / "goldfish-hwc3.patch"])
+        one, two = self.write("one.patch", "1"), self.write("two.patch", "2")
+        self.assertNotEqual(build.digest("base", one), build.digest("base", two))
+        self.assertNotEqual(build.digest("base", one, two), build.digest("base", two, one))
+        self.assertNotEqual(build.digest("ab", "c"), build.digest("a", "bc"))
+
+    def test_results_are_built_once_and_checked_on_reuse(self):
+        stock, change = self.write("stock.apex", "stock"), self.write("change.patch", "1")
+        pins = {"stock": {"apex": hashlib.sha256(b"stock").hexdigest()}}
+        cache, output, calls = self.work / "cache", self.work / "out.apex", []
+
+        def base(args, pins, aosp, path):
+            calls.append("base")
+            path.mkdir(parents=True)
+
+        def patched(args, pins, aosp, base, result):
+            calls.append("patched")
+            result.mkdir(parents=True)
+            (result / apex.NAME).write_bytes(b"apex " + args.patches[0].read_bytes())
+            (result / build.MODULE).write_bytes(b"service")
+            (result / "sha256").write_text("".join(
+                f"{inputs.sha256(result / name)}  {name}\n" for name in (apex.NAME, build.MODULE)))
+
+        argv = [str(cache), "--stock-apex", str(stock), "--otatools", str(self.work), "--patch", str(change),
+                "--apex", str(output)]
+        with patch("inputs.load", return_value=pins), patch("build.build_base", side_effect=base), \
+                patch("inputs.fetch", side_effect=lambda *args: calls.append("check")), \
+                patch("build.build_patched", side_effect=patched), contextlib.redirect_stdout(io.StringIO()):
+            build.main(argv)
+            self.assertEqual(calls, ["check", "base", "patched"])
+            self.assertEqual(output.read_bytes(), b"apex 1")
+            build.main(argv)
+            self.assertEqual(calls, ["check", "base", "patched"])
+            # Another patch compiles on the same base, after the inputs are checked again.
+            change.write_text("2")
+            build.main(argv)
+            self.assertEqual(calls, ["check", "base", "patched", "check", "patched"])
+            self.assertEqual(output.read_bytes(), b"apex 2")
+            self.assertEqual(len(list((cache / "base").iterdir())), 1)
+            for result in (cache / "patched").iterdir():
+                (result / apex.NAME).write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                build.main(argv)
+            self.assertEqual(output.read_bytes(), b"apex 2")
+            stock.write_text("another build")
+            with self.assertRaisesRegex(ValueError, "not the composer APEX"):
+                build.main(argv)
+        self.assertEqual(len(calls), 5)
+        self.assertTrue((cache / "lock").is_file())
+
+    def test_tree_links_inputs_and_patches_a_copy(self):
+        aosp = self.work / "aosp"
+        self.write("aosp/device/generic/goldfish/hals/hwc3/Display.cpp", "stock\n")
+        self.write("aosp/external/demo/a.c", "")
+        change = self.write("change.patch", "--- a/hals/hwc3/Display.cpp\n+++ b/hals/hwc3/Display.cpp\n"
+                                            "@@ -1 +1 @@\n-stock\n+patched\n")
+        pins = {"trees": {"device/generic/goldfish": (), "external/demo": ()}, "files": {"prebuilts/tool": ()}}
+        base = build.tree(self.work / "base", aosp, pins)
+        (base / "out/lib").mkdir()
+        patched = build.tree(self.work / "patched/tree", aosp, pins, [change], base)
+        self.assertEqual((base / "device/generic/goldfish/hals/hwc3/Display.cpp").read_text(), "stock\n")
+        self.assertEqual((patched / "device/generic/goldfish/hals/hwc3/Display.cpp").read_text(), "patched\n")
+        self.assertEqual((aosp / "device/generic/goldfish/hals/hwc3/Display.cpp").read_text(), "stock\n")
+        # Relative links keep a cache usable after it moves.
+        self.assertEqual(os.readlink(patched / "external"), "../../aosp/external")
+        self.assertEqual(os.readlink(patched / "out/lib"), "../../../base/out/lib")
+        self.assertTrue((patched / "out/lib").is_dir())
+        with self.assertRaisesRegex(ValueError, "change.patch does not apply"):
+            build.tree(self.work / "again", aosp, pins, [change, change])
+        with self.assertRaises(ValueError):
+            build.tree(self.work / "other", aosp, {"trees": {"device/google/other": ()}, "files": {}})
+
+
+if __name__ == "__main__":
+    unittest.main()
