@@ -6,9 +6,8 @@ import android.os.Environment;
 import android.os.storage.StorageManager;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.util.JsonWriter;
 
-import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -22,15 +21,13 @@ import java.nio.file.Path;
 final class Obb {
     private Obb() {}
 
-    static JSONArray list(Context context, JSONObject request)
-            throws RequestException, IOException, JSONException {
+    static void list(Context context, JSONObject request, JsonWriter json)
+            throws RequestException, IOException {
         Path directory = directory(context, request);
-        JSONArray files = new JSONArray();
-        for (ObbFiles.Entry file : ObbFiles.list(directory)) {
-            files.put(new JSONObject().put("name", file.name()).put("size", file.size()));
-        }
-        AppPackages.requireUnlocked(context);
-        return files;
+        json.name("files").beginArray();
+        ObbFiles.list(directory, (name, size) -> json.beginObject()
+                .name("name").value(name).name("size").value(size).endObject());
+        json.endArray();
     }
 
     static void remove(Context context, JSONObject request) throws RequestException, IOException {

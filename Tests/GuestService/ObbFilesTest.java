@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Exercises the same file operations as the service in an empty host directory. */
@@ -34,7 +35,7 @@ final class ObbFilesTest {
             try {
                 check(Files.readString(target).equals("old"));
                 check(directory.toFile().list().length == 2);
-                check(ObbFiles.list(directory).equals(List.of(new ObbFiles.Entry(NAME, 3))));
+                check(list(directory).equals(List.of(new Entry(NAME, 3))));
             } catch (IOException e) {
                 throw new AssertionError(e);
             }
@@ -66,7 +67,7 @@ final class ObbFilesTest {
 
         Path folder = Files.createDirectory(directory.resolve("folder.obb"));
         Path link = Files.createSymbolicLink(directory.resolve("link.obb"), target);
-        check(ObbFiles.list(directory).equals(List.of(new ObbFiles.Entry(NAME, 3))));
+        check(list(directory).equals(List.of(new Entry(NAME, 3))));
         expect(RequestException.class, () -> ObbFiles.remove(folder));
         expect(RequestException.class, () -> ObbFiles.remove(link));
         expect(IOException.class, () -> ObbFiles.receive(folder, bytes(), 3, ALLOW, ALLOW));
@@ -83,10 +84,10 @@ final class ObbFilesTest {
                 throw new AssertionError(e);
             }
         }));
-        check(ObbFiles.list(elsewhere).isEmpty());
+        check(list(elsewhere).isEmpty());
         checkPublished(moved.resolve(NAME));
         Files.writeString(elsewhere.resolve(NAME), "other");
-        expect(IOException.class, () -> ObbFiles.list(directory));
+        expect(IOException.class, () -> list(directory));
         expect(IOException.class, () -> ObbFiles.remove(target));
         expect(IOException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, ALLOW));
         check(Files.readString(elsewhere.resolve(NAME)).equals("other"));
@@ -102,14 +103,22 @@ final class ObbFilesTest {
             }
         }));
         checkPublished(target);
-        check(ObbFiles.list(directory.resolveSibling("missing")).isEmpty());
+        check(list(directory.resolveSibling("missing")).isEmpty());
         System.out.println("ok   OBB directory and temporary file replacements");
 
         ObbFiles.remove(target);
-        check(ObbFiles.list(directory).isEmpty());
+        check(list(directory).isEmpty());
         ObbFiles.receive(target, bytes(), 0, ALLOW, ALLOW);
         check(Files.size(target) == 0);
         System.out.println("ok   list and remove skip links and directories and rename failures clean up");
+    }
+
+    private record Entry(String name, long size) {}
+
+    private static List<Entry> list(Path directory) throws IOException {
+        List<Entry> entries = new ArrayList<>();
+        ObbFiles.list(directory, (name, size) -> entries.add(new Entry(name, size)));
+        return entries;
     }
 
     private static ByteArrayInputStream bytes() {

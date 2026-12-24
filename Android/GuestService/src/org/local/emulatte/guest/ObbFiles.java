@@ -14,8 +14,6 @@ import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -23,7 +21,10 @@ import java.util.UUID;
 final class ObbFiles {
     private static final int NAME_MAX_BYTES = 255;
 
-    record Entry(String name, long size) {}
+    @FunctionalInterface
+    interface EntryWriter {
+        void write(String name, long size) throws IOException;
+    }
 
     private ObbFiles() {}
 
@@ -63,8 +64,7 @@ final class ObbFiles {
                 .readAttributes();
     }
 
-    static List<Entry> list(Path directory) throws IOException {
-        List<Entry> files = new ArrayList<>();
+    static void list(Path directory, EntryWriter writer) throws IOException {
         try (SecureDirectoryStream<Path> dir = open(directory)) {
             for (Path child : dir) {
                 Path leaf = child.getFileName();
@@ -79,13 +79,12 @@ final class ObbFiles {
                     continue;
                 }
                 if (info.isRegularFile()) {
-                    files.add(new Entry(name, info.size()));
+                    writer.write(name, info.size());
                 }
             }
         } catch (NoSuchFileException gone) {
             // The app may not have an expansion directory yet.
         }
-        return files;
     }
 
     static void remove(Path target) throws IOException, RequestException {

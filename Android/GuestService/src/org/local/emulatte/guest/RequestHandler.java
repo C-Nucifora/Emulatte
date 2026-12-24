@@ -2,6 +2,7 @@ package org.local.emulatte.guest;
 
 import android.content.Context;
 import android.os.PowerManager;
+import android.util.JsonWriter;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -10,6 +11,8 @@ import org.json.JSONTokener;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 
 /** Reads one request and runs its operation. */
 final class RequestHandler {
@@ -69,8 +72,10 @@ final class RequestHandler {
             case "install" -> mInstaller.install(request, in);
             case "uninstall" -> Uninstaller.uninstall(
                     mContext, requireString(request, "package"), in.getFD());
-            case "app.info" -> AppDetails.info(
-                    mContext, mApps, requireString(request, "package"), reply);
+            case "app.info", "obb.list" -> {
+                sendDetails(op, request, out);
+                return true;
+            }
             case "app.stop" -> AppControl.stop(mContext, requireString(request, "package"));
             case "app.settings" -> mSettingsPages.openApp(
                     requireString(request, "package"), requireInteger(request, "display"));
@@ -79,7 +84,6 @@ final class RequestHandler {
             case "settings.open" -> mSettingsPages.openPage(
                     requireString(request, "page"), requireInteger(request, "display"));
             case "location.set" -> mLocation.set(request.opt("enabled"));
-            case "obb.list" -> reply.put("files", Obb.list(mContext, request));
             case "obb.import" -> Obb.receive(mContext, request, in);
             case "obb.remove" -> Obb.remove(mContext, request);
             case "clipboard.get" -> reply.put("text", mClipboard.read());
@@ -125,6 +129,26 @@ final class RequestHandler {
             default -> throw new RequestException("unknown operation");
         }
         return false;
+    }
+
+    private void sendDetails(String op, JSONObject request, OutputStream out)
+            throws RequestException, IOException {
+        Wire.ReplyBuffer frame = new Wire.ReplyBuffer();
+        try (JsonWriter json = new JsonWriter(new OutputStreamWriter(frame, StandardCharsets.UTF_8))) {
+            json.beginObject().name("v").value(VERSION).name("ok").value(true);
+            if (op.equals("app.info")) {
+                AppDetails.info(mContext, mApps, requireString(request, "package"), json);
+            } else {
+                Obb.list(mContext, request, json);
+            }
+            json.endObject();
+        } catch (Wire.ReplyTooLarge e) {
+            throw new RequestException("The reply exceeds the Mac's 16 MiB frame limit.");
+        }
+        if (op.equals("obb.list")) {
+            AppPackages.requireUnlocked(mContext);
+        }
+        frame.send(out);
     }
 
     private static JSONObject parse(String text) throws RequestException {

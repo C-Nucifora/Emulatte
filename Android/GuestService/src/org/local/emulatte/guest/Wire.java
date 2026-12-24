@@ -1,6 +1,8 @@
 package org.local.emulatte.guest;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -64,6 +66,37 @@ final class Wire {
                 throw new IOException("watch write timed out");
             }
             offset += writer.write(frame, offset, (int) remaining);
+        }
+    }
+
+    static final class ReplyTooLarge extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** Keep one frame of encoded bytes while enumerating app-controlled lists. */
+    static final class ReplyBuffer extends OutputStream {
+        private final ByteArrayOutputStream mBytes = new ByteArrayOutputStream();
+
+        @Override
+        public void write(int value) throws ReplyTooLarge {
+            if (mBytes.size() == GuestLimits.REPLY_BYTES) {
+                throw new ReplyTooLarge();
+            }
+            mBytes.write(value);
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws ReplyTooLarge {
+            if (length > GuestLimits.REPLY_BYTES - mBytes.size()) {
+                throw new ReplyTooLarge();
+            }
+            mBytes.write(bytes, offset, length);
+        }
+
+        void send(OutputStream out) throws IOException {
+            new DataOutputStream(out).writeInt(mBytes.size());
+            mBytes.writeTo(out);
+            out.flush();
         }
     }
 

@@ -5,6 +5,9 @@ package org.local.emulatte.guest;
  * GuestLimits.swift.
  */
 final class GuestLimits {
+    /** The largest ordinary JSON reply GuestClient can read. Excludes the four-byte header. */
+    static final int REPLY_BYTES = 16 << 20;
+
     /** Mac files open at once. An app opened from Finder may open 256 and needs half for itself. */
     static final int FOLDER_HANDLES = 128;
     /** Half of those, so one app cannot lock the others out. */

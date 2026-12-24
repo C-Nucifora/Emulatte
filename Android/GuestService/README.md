@@ -121,7 +121,7 @@ Both sides also limit what an app can use up. `GuestLimits.java` and `GuestLimit
 
 Open one connection per request. The guest starts a thread per connection, so a pending install or picker does not block other requests.
 
-A frame is a big-endian `uint32` byte length followed by that many bytes of UTF-8 JSON. Request frames are 1 to 1,048,576 bytes. The Mac accepts ordinary reply frames of 1 to 16,777,216 bytes. The guest does not cap its replies. Raw file bytes are not counted in a frame.
+A frame is a big-endian `uint32` byte length followed by that many bytes of UTF-8 JSON. Request frames are 1 to 1,048,576 bytes. The Mac accepts ordinary reply frames of 1 to 16,777,216 bytes. The guest checks this limit as it encodes `app.info` and `obb.list`. If the result is too large, it sends an error instead of a partial list. Raw file bytes are not counted in a frame.
 
 Requests are single JSON objects with integer `v` set to `1` and string `op`. Required strings must be non-empty and required integers must be JSON integers. The guest ignores unknown request fields. Replies carry `v` and boolean `ok`, plus `error` on failure.
 

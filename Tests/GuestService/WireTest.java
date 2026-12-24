@@ -61,6 +61,22 @@ final class WireTest {
             }
         });
 
+        test("bounded replies count encoded bytes and reject overflow before sending", () -> {
+            Wire.ReplyBuffer reply = new Wire.ReplyBuffer();
+            byte[] body = utf8("日本");
+            reply.write(body);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            reply.send(out);
+            check(Arrays.equals(frame(body), out.toByteArray()), "wrong frame");
+
+            Wire.ReplyBuffer full = new Wire.ReplyBuffer();
+            byte[] chunk = filled(MIB);
+            for (int i = 0; i < 16; i++) {
+                full.write(chunk);
+            }
+            fails(Wire.ReplyTooLarge.class, () -> full.write(0));
+            fails(Wire.ReplyTooLarge.class, () -> full.write(body));
+        });
         test("reply: length counts UTF-8 bytes and the frame is flushed", () -> {
             Sink out = new Sink();
             Wire.writeReply(out, "é😀");
