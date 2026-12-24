@@ -32,6 +32,12 @@ JAVA = repack.added_file(repack.PATCH.read_text(), repack.HELPER)
 STUBS = {
     "android/util/Slog.java": """package android.util;
 public class Slog { public static int e(String t, String m, Throwable x) { throw new AssertionError(x); } }""",
+    "android/os/Binder.java": """package android.os;
+public class Binder { public static int uid; public static int getCallingUid() { return uid; } }""",
+    "android/os/Process.java": """package android.os;
+public class Process { public static final int FIRST_APPLICATION_UID = 10000; }""",
+    "android/os/UserHandle.java": """package android.os;
+public class UserHandle { public static int getAppId(int uid) { return uid % 100000; } }""",
     "android/content/pm/Signature.java": """package android.content.pm;
 import java.io.ByteArrayInputStream;
 import java.security.cert.*;
@@ -52,9 +58,13 @@ public class Signature {
 import java.security.cert.CertificateException;
 public class SigningDetails {
     public @interface SignatureSchemeVersion { int SIGNING_BLOCK_V3 = 3; }
-    public final Signature[] signatures;
+    public final Signature[] signatures, past;
     public SigningDetails(Signature[] signatures, int version) throws CertificateException {
+        this(signatures, version, null);
+    }
+    public SigningDetails(Signature[] signatures, int version, Signature[] past) throws CertificateException {
         this.signatures = signatures;
+        this.past = past;
         for (Signature s : signatures) s.parse();
     }
 }""",
@@ -67,18 +77,22 @@ public interface AndroidPackage {
 import android.content.pm.*;
 import com.android.server.pm.pkg.AndroidPackage;
 public class Table {
+    static Signature[] signatures(String keys) {
+        return java.util.Arrays.stream(keys.split(",")).filter(k -> !k.isEmpty()).map(Signature::new)
+                .toArray(Signature[]::new);
+    }
     public static void main(String[] args) throws Exception {
         for (String row : args) {
-            String[] parts = row.split(" ");
-            Signature[] signers = new Signature[parts.length - 1];
-            for (int i = 0; i < signers.length; i++) signers[i] = new Signature(parts[i + 1]);
-            SigningDetails actual = new SigningDetails(signers, 3);
+            String[] parts = row.split(" ", -1);
+            android.os.Binder.uid = Integer.parseInt(parts[1]);
+            SigningDetails actual = new SigningDetails(signatures(parts[2]), 3,
+                    parts[3].isEmpty() ? null : signatures(parts[3]));
             SigningDetails reported = MicrogSigning.getReportedSigningDetails(new AndroidPackage() {
                 public String getPackageName() { return parts[0]; }
                 public SigningDetails getSigningDetails() { return actual; }
             });
             System.out.println(reported == actual ? "real" : reported.signatures.length == 1
-                    && reported.signatures[0].equals(new Signature(System.getProperty("google"))) ? "google" : "wrong");
+                    && reported.past == null && reported.signatures[0].equals(new Signature(System.getProperty("google"))) ? "google" : "wrong");
         }
     }
 }""",
@@ -108,21 +122,31 @@ class Certificates(unittest.TestCase):
                                     rf"{re.escape(Path(name).name)} \\\n +{digest}\n")
 
     @unittest.skipUnless(shutil.which("javac") and shutil.which("java"), "requires a JDK")
-    def test_only_microg_packages_with_only_the_microg_key_report_google(self):
+    def test_only_apps_see_google_for_exact_name_and_current_key(self):
         microg, google = constant("MICROG"), constant("GOOGLE")
         gms, vending = "com.google.android.gms", "com.android.vending"
-        table = [
-            (gms, [microg], "google"),
-            (vending, [microg], "google"),
-            (gms, [google], "real"),  # Any other key, including the genuine one, is left alone.
-            (vending, [google], "real"),
-            (gms, [microg, google], "real"),
-            (gms, [], "real"),
-            ("com.google.android.gsf", [microg], "real"),
-            ("com.google.android.gms.other", [microg], "real"),
-            ("COM.GOOGLE.ANDROID.GMS", [microg], "real"),
-            ("org.example.app", [microg], "real"),
-            ("org.example.app", [google], "real"),
+        app = 10123
+        table = [  # Package, caller, current signers, earlier signers, reported signer
+            (gms, app, [microg], [], "google"),
+            (vending, app, [microg], [], "google"),
+            (gms, 10000, [microg], [], "google"),
+            (gms, 1010123, [microg], [], "google"),  # The same app in user 10.
+            (gms, 1099001, [microg], [], "google"),  # An isolated process in user 10.
+            (gms, app, [google], [], "real"),  # Any other key, including the genuine one, is left alone.
+            (vending, app, [google], [], "real"),
+            (gms, app, [microg, google], [], "real"),
+            (gms, app, [], [], "real"),
+            # Only the current key counts. Rotating to microG's key takes microG's private key.
+            (gms, app, [google], [microg, google], "real"),
+            (gms, app, [microg], [google, microg], "google"),
+            ("com.google.android.gsf", app, [microg], [], "real"),
+            ("com.google.android.gms.other", app, [microg], [], "real"),
+            ("COM.GOOGLE.ANDROID.GMS", app, [microg], [], "real"),
+            ("org.example.app", app, [microg], [], "real"),
+            ("org.example.app", app, [google], [], "real"),
+            # Root, system, phone, keystore, shell and the last platform UID, then phone in user 10.
+            *((name, uid, [microg], [], "real") for name in (gms, vending)
+              for uid in (0, 1000, 1001, 1017, 2000, 9999, 1001001)),
         ]
         with tempfile.TemporaryDirectory() as temp:
             sources = {**STUBS, "com/android/server/pm/parsing/MicrogSigning.java": JAVA}
@@ -132,7 +156,8 @@ class Certificates(unittest.TestCase):
                 path.write_text(text)
             subprocess.run(["javac", "--release", "17", "-d", "classes",
                             *(f"src/{name}" for name in sources)], cwd=temp, check=True)
-            rows = [" ".join([name, *keys]) for name, keys, _ in table]
+            rows = [" ".join([name, str(uid), ",".join(keys), ",".join(past)])
+                    for name, uid, keys, past, _ in table]
             out = subprocess.check_output(["java", "-cp", "classes", f"-Dgoogle={google}",
                                            "com.android.server.pm.parsing.Table", *rows],
                                           cwd=temp, text=True)

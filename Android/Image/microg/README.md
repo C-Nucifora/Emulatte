@@ -6,10 +6,11 @@ No device has booted either form of this change yet. The [device checklist](#dev
 
 ## What the change does
 
-Android fills in the signer of a package in `PackageInfoUtils`. The change swaps one call there. It reports Google's certificate only if both of these are true.
+Android fills in the signer of a package in `PackageInfoUtils`. The change swaps one call there. It reports Google's certificate only if all of these are true.
 
 - The package name is `com.google.android.gms` or `com.android.vending`.
 - The package has one current signer, and its certificate is byte for byte microG's release certificate.
+- An app is asking. A caller with a UID below 10000 is part of the system and gets the real signer.
 
 Both the old `signatures` field and `signingInfo` then carry the Google certificate. An app still has to request each field with its usual flag.
 
@@ -23,11 +24,37 @@ Both the old `signatures` field and `signingInfo` then carry the Google certific
 - No other package can use it. There is no permission, setting or manifest entry to ask for it.
 - Installs, updates and signature permissions still use microG's real key. An update must carry microG's signature. microG gets no permission reserved for apps signed by Google or the platform.
 - `PackageManager.checkSignatures` and `hasSigningCertificate` still answer with microG's real key.
-- System code that reads the signer through `PackageInfo` sees Google's certificate too. That includes backup, Credential Manager and the application ID in key attestation. LineageOS behaves the same way.
+- System processes see microG's real key in `PackageInfo` too. LineageOS shows them Google's certificate. [The table below](#who-sees-which-key) lists the exceptions.
 - Play Integrity still fails.
 - The default image and its repacker contain none of this.
 
 LineageOS limits its version to debuggable builds. This product is a `user` build, so that limit would switch the change off. The patch leaves it out and applies to the microG product alone. LineageOS also lets a microG app installed by the user stay visible to every app. Here microG is a system app, which Android already allows.
+
+## Who sees which key
+
+Line numbers refer to `android-17.0.0_r2`. No path below has run on a device.
+
+| Decision | Key used | Source |
+| --- | --- | --- |
+| Signature and known signer permissions | microG | [PermissionPolicy.kt](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/permission/java/com/android/server/permission/access/permission/PermissionPolicy.kt#1472) |
+| Updates and shared user IDs | microG | [PackageManagerServiceUtils.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java#472) |
+| `checkSignatures`, `hasSigningCertificate` | microG | [ComputerEngine.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/pm/ComputerEngine.java#4388) |
+| Account authenticators and sync adapters | microG | [PackageManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/pm/PackageManagerService.java#7642) |
+| Roles | microG | [PackageUtils.java](https://android.googlesource.com/platform/packages/modules/Permission/+/refs/tags/android-17.0.0_r2/PermissionController/role-controller/java/com/android/role/controller/util/PackageUtils.java#127) |
+| Privileged permissions | None. The package name and partition decide. | [PermissionPolicy.kt](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/permission/java/com/android/server/permission/access/permission/PermissionPolicy.kt#1665) |
+| Application ID in key attestation | microG, because the system asks | [KeyAttestationApplicationIdProviderService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/security/KeyAttestationApplicationIdProviderService.java#49) |
+| Backup | microG, because the system asks. A restore skips the check for system apps. | [BackupUtils.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/backup/BackupUtils.java#40) |
+| Carrier privileges from a SIM | microG, because the phone process asks | [CarrierPrivilegesTracker.java](https://android.googlesource.com/platform/frameworks/opt/telephony/+/refs/tags/android-17.0.0_r2/src/java/com/android/internal/telephony/CarrierPrivilegesTracker.java#137) |
+| Allowlist for reading restricted messages | microG, because the phone process asks | [MessagingReadRestrictionAllowlistMonitor.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/MessagingReadRestrictionAllowlistMonitor.java#390) |
+
+Some system code still sees Google's certificate. System code that looks up a signer while it handles an app's call can still carry that app's UID.
+
+- [Credential Manager](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/credentials/java/com/android/server/credentials/CredentialManagerService.java#512) does this with the calling app. If microG asks for a credential, the provider app is told Google's certificate. The provider would read the same certificate itself.
+- [The allowlist for app functions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/appfunctions/java/com/android/server/appfunctions/allowlist/SystemAppFunctionAllowlistReader.java#331) does too. AOSP ships it empty. The caller also needs `EXECUTE_APP_FUNCTIONS`, which the pinned microG does not request.
+- `Settings.Secure.ANDROID_ID` for microG itself is derived from Google's certificate. Nothing is granted on it.
+- [App link verification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/StatementService/src/com/android/statementservice/domain/DomainVerifier.kt#141) and System UI share an app UID. A website that names Google's certificate can therefore verify a link for microG. The pinned microG asks for one domain, `app.goo.gl`, which no longer publishes a statement.
+
+An app can tell microG from Google's version. `checkSignatures`, `hasSigningCertificate`, `getPackageArchiveInfo` and the APK file itself all give the real key.
 
 ## In a source build
 

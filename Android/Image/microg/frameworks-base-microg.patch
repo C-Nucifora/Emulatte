@@ -4,10 +4,10 @@ Modified by Emulatte contributors, 2026. Only for aosp_player_cf_arm64_microg.
 
 diff --git a/services/core/java/com/android/server/pm/parsing/MicrogSigning.java b/services/core/java/com/android/server/pm/parsing/MicrogSigning.java
 new file mode 100644
-index 0000000..b230c93
+index 0000000..b12b9e7
 --- /dev/null
 +++ b/services/core/java/com/android/server/pm/parsing/MicrogSigning.java
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,126 @@
 +/*
 + * Copyright (C) 2024 The LineageOS Project
 + * Copyright (C) 2026 Emulatte contributors
@@ -29,6 +29,9 @@ index 0000000..b230c93
 +
 +import android.content.pm.Signature;
 +import android.content.pm.SigningDetails;
++import android.os.Binder;
++import android.os.Process;
++import android.os.UserHandle;
 +import android.util.Slog;
 +
 +import com.android.server.pm.pkg.AndroidPackage;
@@ -36,9 +39,9 @@ index 0000000..b230c93
 +import java.security.cert.CertificateException;
 +
 +/**
-+ * Reports Google's certificate for the two microG packages when microG's own release key signed
-+ * them. Every other package keeps its real signer. Only {@link PackageInfoUtils} calls this, so
-+ * installs, updates, permissions and shared user checks still see microG's key.
++ * Reports Google's certificate to apps for the two microG packages when microG's own release key
++ * signed them. Every other package keeps its real signer. Only {@link PackageInfoUtils} calls this,
++ * so installs, updates, permissions and shared user checks still see microG's key.
 + */
 +final class MicrogSigning {
 +    // SHA-256 9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165.
@@ -114,10 +117,19 @@ index 0000000..b230c93
 +        String name = pkg.getPackageName();
 +        if (GOOGLE_DETAILS != null
 +                && ("com.google.android.gms".equals(name) || "com.android.vending".equals(name))
-+                && Signature.areExactMatch(actual, new Signature[] {MICROG})) {
++                && Signature.areExactMatch(actual, new Signature[] {MICROG})
++                && isApp(Binder.getCallingUid())) {
 +            return GOOGLE_DETAILS;
 +        }
 +        return actual;
++    }
++
++    /**
++     * System components also read signers through PackageInfo. Carrier privileges, the allowlist for
++     * reading restricted messages and key attestation do. They must see microG's own key.
++     */
++    private static boolean isApp(int uid) {
++        return UserHandle.getAppId(uid) >= Process.FIRST_APPLICATION_UID;
 +    }
 +
 +    private MicrogSigning() {}
