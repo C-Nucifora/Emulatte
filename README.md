@@ -1,55 +1,124 @@
 # Emulatte
 
-Emulatte is an experimental player for Android apps on Apple silicon. It runs one ARM64 guest and gives each launched app a Mac window, a Dock icon and a place in Cmd-Tab.
+Emulatte runs Android 17 in a virtual machine on Apple silicon Macs. Each Android app opens in its own Mac window with its own Dock icon. The guest is the ARM64 Cuttlefish phone from the Android Open Source Project (AOSP), without Google apps or services.
 
-**Development status.** The Mac app builds and can inspect packages offline. A Linux guest drove two native Mac windows alongside its system display. The Android 17 image still needs a complete build and boot test. There is no ready-to-run Android distribution, Google Play access or verified game benchmark.
+## State of the project
 
-## Try the Mac app
+Emulatte is experimental and has had no release. There is nothing to download, no signing identity and no update feed. You build every part from source.
 
-Use an Apple silicon Mac with macOS 15 or later, full Xcode and Swift 6. From the checkout, run
+On 24 December 2026, on one M3 Pro Mac, we saw the following.
 
-```sh
-Tools/build-macos.sh
-open build/Emulatte.app
-```
+- A repack of a Google CI build of Android 17 booted under the engine.
+- The Mac app listed the installed apps with their icons and opened each in its own window with its own Dock icon.
+- A second start reached the app list in 5 to 6 seconds.
+- A Markdown editor, a Chromium-based browser and a 3D kart game ran. All are open source. The game ran at about 60 frames per second.
 
-Drop a trusted APK, APKS, APKM or XAPK into **Installer**. For loose splits, select the base and its matching APKs together. You can inspect the package ID, version, permissions, selected splits and compatibility warnings without starting a VM. Android checks signatures during installation. OBB transfer and 32-bit native code are unsupported.
+These do not work yet, or are built and have not been tried on a device.
 
-The same inspector prints JSON from the command line.
+- Resizing an app window
+- Reliable audio
+- Wi-Fi inside Android
+- Verified boot with release images
+- Downloading the Android image on first run
+- VoiceOver support
+
+The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
+
+## What you need
+
+To run the Mac side you need an Apple silicon Mac with macOS 15 or later.
+
+| To build | You need |
+| --- | --- |
+| Mac app | Full Xcode with Swift 6 |
+| Engine | Xcode Command Line Tools, Python 3.9 or later and a current stable Rust toolchain |
+| GPU renderer | Full Xcode, CMake and Ninja |
+| Development Android image | x86-64 Linux, about 40 GB free, Python 3.10 or later and the [tools the repacker lists](Android/Image/remix/README.md#build-on-linux) |
+
+## How the pieces fit
+
+The Mac app starts the engine with a folder of nine disk images, and Android boots from them. A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
+
+| Piece | Source | What it does |
+| --- | --- | --- |
+| Engine, `avo-vmm` | [Tools/Engine](Tools/Engine/README.md) | The virtual machine monitor. It is [Avo](https://github.com/nizwar/avo)'s engine at a pinned commit with our [patch series](Tools/Engine/patches). |
+| GPU renderer | [Tools/Engine](Tools/Engine/README.md#build-the-renderer) | gfxstream and MoltenVK draw Android's graphics with Metal. Without it Android renders in software. |
+| Android image | [Android/Image](Android/Image/README.md) | The AOSP product, our settings for it and a patched display composer. |
+| Guest service | [Android/GuestService](Android/GuestService/README.md) | A privileged Android system app. It lists, launches and installs apps and carries the sharing features. |
+| Mac app | [macOS](macOS), [Runtime](Runtime), [Shared](Shared) | The library, the app windows, input and the launchers in the Dock. |
+| Release tooling | [Tools/Release](Tools/Release/README.md) | Packaging, signing, notarising, the disk image and the Android image package. |
+
+There are three ways to make the Android image.
+
+| Way | State |
+| --- | --- |
+| [Repack a Google CI build](Android/Image/remix/README.md) | For development only. This is the one that has booted. The image starts adb and uses public test keys. |
+| [Re-sign a Google CI build with private keys](Android/Image/release/README.md) | Meant for releases. No image from it has booted. |
+| [Build from AOSP source](Android/Image/README.md) | The complete image has not been built or booted. AOSP asks for 400 GB of disk and at least 64 GB of RAM. |
+
+## Build and run from source
+
+Use a repacked image only for development. Keep it on an isolated network, put no personal data in it and never distribute it.
+
+1. On the Mac, from the checkout, build the developer engine, the renderer and the app. The repacked image is a `userdebug` build, and the [engine guide](Tools/Engine/README.md#build-the-developer-engine) says to use the developer engine for those.
+
+   ```sh
+   Tools/Engine/build-avo-vmm.sh --dev
+   Tools/Engine/build-renderer.sh
+   Tools/build-macos.sh
+   ```
+
+   Without `--dev` the first script builds `build/Engine/avo-vmm`, the release engine.
+
+2. On x86-64 Linux, from the checkout, repack the image. Choose a work directory outside the repository.
+
+   ```sh
+   work="$HOME/emulatte-dev"
+   Android/Image/remix/remix.py "$work"
+   ```
+
+   The first run downloads about 8.4 GB. The command prints the path of a new `images-17174557-*` folder. Copy the whole folder to the Mac.
+
+3. On the Mac, [check the image folder](Android/Image/verify-images.md). This reads metadata and does not prove that the image boots.
+
+   ```sh
+   Android/Image/verify-images.sh /path/to/images-folder
+   ```
+
+4. Open the app.
+
+   ```sh
+   open build/Emulatte.app
+   ```
+
+5. In **Android Runtime**, keep **Local engine**. Set **Engine** to `build/Engine/avo-vmm-dev`, **Android images** to the copied folder and **GPU renderer** to `build/Renderer`. Keep the suggested 64 GiB for **New data disk** and click **Start Android**.
+
+[First run](Docs/FirstRun.md) goes through unlocking, installing apps and sharing.
+
+The app can also inspect a package without starting a VM.
 
 ```sh
 build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 ```
 
-## Run a development guest
+## Read more
 
-1. [Build the engine and optional GPU renderer](Tools/Engine/README.md) on the Mac. They stay outside the app bundle.
-2. [Build the Android image](Android/Image/README.md) on x86-64 Linux. The product includes [Emulatte Guest Service](Android/GuestService/README.md). AOSP recommends 400 GB of free disk space and at least 64 GB of RAM.
-3. [Verify the images](Android/Image/verify-images.md), then follow the [first-run checks](Docs/FirstRun.md). Use disposable data until persistence, signing and shutdown have been tested on Android.
+| Topic | Document |
+| --- | --- |
+| Contributing and tests | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Reporting a vulnerability | [SECURITY.md](SECURITY.md) |
+| Licences and source obligations | [Docs/Licences.md](Docs/Licences.md) |
+| Display composer | [Android/Image/composer](Android/Image/composer/README.md) |
+| Touch and keyboard setup in the image | [input](Android/Image/input/README.md), [keyboard](Android/Image/keyboard/README.md) |
+| VoiceOver bridge | [Runtime/Accessibility](Runtime/Accessibility/README.md) |
+| Screenshots and recording | [Runtime/Capture](Runtime/Capture/README.md) |
+| Game controls | [Runtime/GameControls](Runtime/GameControls/README.md) |
+| Image downloads | [Runtime/ImageStore](Runtime/ImageStore/README.md), [package format](Tools/Release/image-package.md) |
+| App updates and launchers | [updates](Tools/Release/updates.md), [launchers](Tools/Release/launchers.md) |
+| Checks against a running guest | [Tests/Acceptance](Tests/Acceptance/README.md), [Tests/Compatibility](Tests/Compatibility/README.md) |
 
-Each new instance starts from a private snapshot. Choose its data disk capacity at setup. The suggested 64 GiB disk grows as Android writes to it. Reopening the same image set keeps its existing disk.
+## Licence
 
-The player reserves one display for Android System and supports up to 15 app displays. Click inside the destination window after Cmd-Tab to direct typing there. Game controls map keys to touch points. Copying text between clipboards is manual unless you turn on plain text sync. You can also share one folder for the session, a location or the microphone, and opt in to mirroring public notification text.
-
-## Run the tests
-
-On the Mac, run the Swift tests with warnings treated as errors.
-
-```sh
-swift test -Xswiftc -warnings-as-errors
-```
-
-On Linux or macOS, run the image verifier tests with Bash and Python 3.8 or later. On Linux the same command also checks the build host preflight script. The guest transfer tests require JDK 17 or later.
-
-```sh
-python3 -B -m unittest discover -s Tests/Android
-Tests/GuestService/run.sh
-```
-
-These tests use generated data. The [acceptance walkthrough](Docs/FirstRun.md) covers installation, launch, input, sharing and performance on a running Android guest.
-
-## Source and distribution
-
-Emulatte's original code uses the [Apache 2.0 licence](LICENSE). Read the [notices](NOTICE), [package inspector attribution](ThirdParty/AvoPackages/README.md) and [engine attribution](ThirdParty/AvoEngine/README.md) for reused components and changes. Builds use ad hoc signatures for local development. Distribution requires a separate review of signing, guest images, licences and source obligations.
+Emulatte's own code is under the [Apache License 2.0](LICENSE). Reused code keeps its own terms, listed in [NOTICE](NOTICE) and [Docs/Licences.md](Docs/Licences.md). The Android image contains GPL and LGPL software, including the Linux kernel. No binary build has been cleared for distribution.
 
 Android is a trademark of Google LLC.
