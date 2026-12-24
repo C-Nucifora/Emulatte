@@ -132,6 +132,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     message.alignment = .center
     message.maximumNumberOfLines = 0
     message.lineBreakMode = .byWordWrapping
+    // A long message must wrap. At its usual priority it widens the window, and
+    // Android then lays out again for the new size.
+    message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     message.translatesAutoresizingMaskIntoConstraints = false
     input.addSubview(message)
     NSLayoutConstraint.activate([
