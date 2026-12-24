@@ -1,0 +1,273 @@
+"""A local Emulatte peer for protocol tests. No VM or Android image required."""
+
+from contextlib import ExitStack
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import secrets
+import socketserver
+import struct
+import threading
+import time
+
+from frames import Unavailable, open_shm, shm_library
+
+
+class Screen:
+    """Publish one flat frame, then a pattern which changes on touch."""
+
+    def __init__(self, port, generation, width, height, hz):
+        self.port = port
+        self.display = 7 * port + generation
+        self.width, self.height = width, height
+        self.hz = hz
+        self.name = "/emu-" + secrets.token_hex(8)
+        self.sequence = 0
+        self.next_frame = 0
+        self.pattern = False
+        self.touched = False
+        self.slot = (width * height * 4 + 16383) & ~16383
+        length = 16384 + 3 * self.slot
+        fd = open_shm(self.name, os.O_RDWR | os.O_CREAT | os.O_EXCL)
+        try:
+            os.ftruncate(fd, length)
+            self.data = mmap.mmap(fd, length)
+        except BaseException:
+            shm_library().shm_unlink(self.name.encode())
+            raise
+        finally:
+            os.close(fd)
+        fmt = generation % 2
+        self.layout = (f"frames {port} {generation} {width} {height} "
+                       f"{4 * width} {fmt} shm:{self.name}")
+        struct.pack_into("<4s9I", self.data, 0, b"AVOF", 1, generation, width, height,
+                         4 * width, fmt, 3, 16384, self.slot)
+        self.background = b"\x10\x20\x30\0" * (width * height)
+
+    def close(self):
+        self.data.close()
+        shm_library().shm_unlink(self.name.encode())
+
+    def describe(self):
+        return dict(port=self.port, id=self.display, width=self.width, height=self.height,
+                    uniqueID=f"test:{self.port}")
+
+    def paint(self):
+        self.sequence += 1
+        index = self.sequence % 3
+        offset = 16384 + index * self.slot
+        self.data[offset:offset + len(self.background)] = self.background
+        if self.pattern:
+            self.data[offset:offset+4] = b"\x99\xaa\xbb\xff" if self.touched else b"\xff" * 4
+        struct.pack_into("<I", self.data, 40, index)
+        struct.pack_into("<Q", self.data, 48, self.sequence)
+        self.next_frame = time.monotonic() + 1 / self.hz
+        return f"frame {self.port} {self.sequence}"
+
+
+class Control(socketserver.StreamRequestHandler):
+    def handle(self):
+        sim = self.server.sim
+        try:
+            for line in self.rfile:
+                with sim.lock:
+                    if line == b"subscribe\n":
+                        self.wfile.write(b"ok\n")
+                        sim.subscribers.add(self.wfile)
+                        for screen in sim.screens.values():
+                            self.wfile.write((screen.layout + "\n").encode())
+                    else:
+                        try:
+                            sim.command(line.decode().strip())
+                            self.wfile.write(b"ok\n")
+                        except Unavailable:
+                            self.wfile.write(b"error simulator lacks shared memory\n")
+                        except (ValueError, KeyError, OSError) as error:
+                            self.wfile.write(f"error {error}\n".encode())
+        finally:
+            with sim.lock:
+                sim.subscribers.discard(self.wfile)
+
+
+class Service(socketserver.StreamRequestHandler):
+    def send(self, payload):
+        self.wfile.write(struct.pack(">I", len(payload)) + payload)
+
+    def read(self):
+        length, = struct.unpack(">I", self.rfile.read(4))
+        if not 0 < length <= 1 << 20:
+            raise ValueError("Bad guest frame length")
+        request = json.loads(self.rfile.read(length))
+        if request["v"] != 1:
+            raise ValueError("Expected protocol v1")
+        return request
+
+    def handle(self):
+        if self.rfile.readline() != b"CONNECT 5701\n":
+            return
+        self.wfile.write(b"OK 1024\n")
+        sim = self.server.sim
+        try:
+            req = self.read()
+            op = req["op"]
+            if op == "install":
+                for part in req["parts"]:
+                    if len(self.rfile.read(part["size"])) != part["size"]:
+                        raise ValueError("Short install")
+                reply = {}
+            elif op == "file.import":
+                data = self.rfile.read(req["size"])
+                if len(data) != req["size"]:
+                    raise ValueError("Short file")
+                sim.imported = (req["name"], data)
+                reply = dict(name=req["name"], size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            elif op == "file.export":
+                name, data = sim.imported
+                self.send(json.dumps(dict(v=1, ok=True, name=name)).encode())
+                if self.read()["op"] != "file.accept":
+                    return
+                for i in range(0, len(data), 65536):
+                    self.send(data[i:i+65536])
+                self.send(b"")
+                reply = {}
+            else:
+                with sim.lock:
+                    reply = sim.request(op, req)
+            result = {"v": 1, "ok": True, **reply}
+        except (ValueError, KeyError, struct.error) as error:
+            result = dict(v=1, ok=False, error=str(error))
+        self.send(json.dumps(result).encode())
+
+
+class Simulator:
+    app = dict(package="local.emulatte.lime", activity="local.emulatte.lime.DisplayActivity",
+               label="Lime")
+
+    def __init__(self, runtime):
+        self.runtime = Path(runtime)
+        self.stack = ExitStack()
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.changed = threading.Event()
+        self.subscribers = set()
+        self.screens = {}
+        self.generation = 0
+        self.paused = None
+        self.locked = False
+        self.commands = []
+        self.clipboard = None
+        self.launches = []
+
+    def __enter__(self):
+        with ExitStack() as stack:
+            for name, handler in (("control.sock", Control), ("vsock.sock", Service)):
+                path = self.runtime / name
+                server = socketserver.ThreadingUnixStreamServer(str(path), handler)
+                server.sim = self
+                stack.callback(path.unlink)
+                stack.callback(server.server_close)
+                thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+                thread.start()
+                stack.callback(server.shutdown)
+            painter = threading.Thread(target=self.publish, daemon=True)
+            painter.start()
+            stack.callback(painter.join)
+            stack.callback(self.changed.set)
+            stack.callback(self.stop.set)
+            self.stack = stack.pop_all()
+        return self
+
+    def __exit__(self, *exc):
+        self.stack.close()
+        for screen in self.screens.values():
+            screen.close()
+
+    def event(self, line):
+        for subscriber in list(self.subscribers):
+            try:
+                subscriber.write((line + "\n").encode())
+            except OSError:
+                self.subscribers.discard(subscriber)
+
+    def publish(self):
+        while not self.stop.is_set():
+            with self.lock:
+                if self.stop.is_set():
+                    return
+                self.changed.clear()
+                delay = None
+                if self.paused is None and self.screens:
+                    for screen in self.screens.values():
+                        if time.monotonic() >= screen.next_frame:
+                            self.event(screen.paint())
+                    delay = min(s.next_frame for s in self.screens.values()) - time.monotonic()
+            self.changed.wait(delay)
+
+    def command(self, line):
+        self.commands.append(line)
+        op, *args = line.split()
+        if op in ("pause", "resume", "display"):
+            self.changed.set()
+        if op == "pause":
+            self.paused = time.monotonic()
+            self.event("paused")
+        elif op == "resume":
+            duration = time.monotonic() - (self.paused or time.monotonic())
+            self.paused = None
+            self.event(f"resumed {max(0, int(duration * 1000))}")
+        elif op == "display":
+            port = int(args[0])
+            if port in self.screens:
+                self.screens.pop(port).close()
+            if args[1:] == ["off"]:
+                self.event(f"frames-off {port}")
+                return
+            self.generation += 1
+            screen = Screen(port, self.generation, *map(int, args[1:]))
+            self.screens[port] = screen
+            self.event(screen.layout)
+            self.event(screen.paint())
+        elif op == "touch":
+            screen = self.screens[int(args[0])]
+            if len(args) > 1:
+                screen.touched = not screen.touched
+                self.event(screen.paint())
+        elif op != "key" or len(args) != 2 or args[1] not in ("0", "1"):
+            raise ValueError("Bad command")
+
+    def request(self, op, req):
+        if op == "list":
+            return dict(sdk=37, apps=[self.app], fixture="acceptance")
+        if op == "displays":
+            return dict(displays=[s.describe() for s in self.screens.values()])
+        if op == "launch":
+            if self.locked:
+                return dict(ok=False, code="locked", error="Unlock Android System to launch apps.")
+            for screen in self.screens.values():
+                if (screen.display == req["display"] and req["package"] == self.app["package"]
+                        and req["activity"] == self.app["activity"]):
+                    self.launches.append(screen.display)
+                    screen.pattern = False
+                    self.event(screen.paint())
+                    screen.pattern = True
+                    return {}
+            raise ValueError("Unknown activity or display")
+        if op == "test.lock":
+            self.locked = req["locked"]
+            return dict(locked=self.locked)
+        if op == "status":
+            return dict(locked=self.locked)
+        if op == "paint":
+            for screen in self.screens.values():
+                self.event(screen.paint())
+            return {}
+        if op == "notifications.status":
+            return dict(allowed=False)
+        if op == "clipboard.set":
+            self.clipboard = req["text"]
+            return {}
+        if op == "clipboard.get" and self.clipboard:
+            raise ValueError("Sensitive items cannot be exported.")
+        raise ValueError("Unknown operation")

@@ -1,0 +1,220 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from emulatte_acceptance import CHECKS, parse_args, selected
+from frames import Unavailable
+from sim import Screen, Service, Simulator
+
+SCRIPT = Path(__file__).with_name("emulatte_acceptance.py")
+
+
+class AcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="emu-")
+        self.addCleanup(directory.cleanup)
+        self.runtime = Path(directory.name)
+        self.sim = Simulator(self.runtime)
+        self.sim.__enter__()
+        self.addCleanup(self.sim.__exit__)
+        self.output = self.runtime / "report"
+
+    def run_cli(self, *options, expected=0):
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--runtime", str(self.runtime),
+             "--output", str(self.output), "--seconds", "0.15", "--size", "96x80",
+             "--resize", "80x96", "--timeout", "1", "--startup-timeout", "1", *options],
+            text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertTrue((self.output / "report.md").is_file())
+        return json.loads((self.output / "report.json").read_text())
+
+    def need_ring(self):
+        try:
+            Screen(1, 1, 64, 64, 60).close()
+        except Unavailable as error:
+            self.skipTest(str(error))
+
+    def test_all_and_measurements(self):
+        self.need_ring()
+        report = self.run_cli("--all", "--png", "--port", "3", "--hz", "75", "--tap", "0", "1",
+                              "--activity", "local.emulatte.lime/local.emulatte.lime.DisplayActivity",
+                              "--text", "A")
+        cases = report["checks"]
+        self.assertEqual(set(cases), set(CHECKS) | {"cleanup"})
+        self.assertEqual({name for name, row in cases.items()
+                          if name != "usage" and row["status"] == "skip"}, {"install", "export"})
+        self.assertIsNone(self.sim.paused)
+        self.assertFalse(self.sim.locked)
+        self.assertEqual(self.sim.screens, {})
+        self.assertEqual(self.sim.launches, [22, 24])
+        self.assertIn("display 3 96 80 75", self.sim.commands)
+        self.assertIn("display 3 80 96 75", self.sim.commands)
+        index = self.sim.commands.index("touch 3 1:0:32767")
+        self.assertEqual(self.sim.commands[index+1:index+6],
+                         ["touch 3", "key 42 1", "key 30 1", "key 30 0", "key 42 0"])
+        metrics = report["measurements"]
+        if cases["usage"]["status"] == "pass":
+            self.assertEqual(metrics["pid"], os.getpid())
+            self.assertGreater(metrics["rss_kib"], 0)
+            self.assertGreaterEqual(metrics["cpu_percent"], 0)
+        for key in ("first_list_ms", "cold_first_frame_ms", "warm_first_frame_ms", "fps"):
+            self.assertGreater(metrics[key], 0)
+        self.assertAlmostEqual(metrics["fps"], metrics["frame_events"] / 0.15, places=3)
+        self.assertNotEqual((self.output / "picture.png").read_bytes(),
+                            (self.output / "tap.png").read_bytes())
+        name, data = self.sim.imported
+        self.assertEqual(report["import"], dict(name=name, size=len(data),
+                                                sha256=hashlib.sha256(data).hexdigest()))
+
+    def test_interactive_export_and_install(self):
+        apk = self.runtime / "test.apk"
+        apk.write_bytes(b"simulated payload")
+        report = self.run_cli("--interactive", "--apk", str(apk), "--install-package",
+                              "org.example.test", "export", "install")
+        self.assertEqual(list(report["checks"]), ["import", "export", "install"])
+        self.assertTrue(all(c["status"] == "pass" for c in report["checks"].values()))
+
+    def test_android_import_receipt_does_not_claim_verification(self):
+        original = Service.send
+
+        def name_only(peer, payload):
+            reply = json.loads(payload)
+            del reply["size"], reply["sha256"]
+            original(peer, json.dumps(reply).encode())
+
+        with patch.object(Service, "send", name_only):
+            report = self.run_cli("import")
+        self.assertIn("receipt only", report["checks"]["import"]["detail"])
+
+    def test_wrong_export_bytes_fail_the_hash_check(self):
+        original = Service.send
+
+        def corrupt(peer, payload):
+            if len(payload) == 65536:
+                payload = bytes([payload[0] ^ 1]) + payload[1:]
+            original(peer, payload)
+
+        with patch.object(Service, "send", corrupt):
+            report = self.run_cli("--interactive", "export", expected=1)
+        self.assertIn("sha256 mismatch", report["checks"]["export"]["detail"])
+
+    def test_retry_when_guest_is_still_starting(self):
+        original = Service.handle
+        connections = []
+
+        def starting(peer):
+            connections.append(peer.client_address)
+            if len(connections) == 1:
+                peer.rfile.readline()
+                peer.wfile.write(b"ERR unavailable\n")
+            else:
+                original(peer)
+
+        with patch.object(Service, "handle", starting):
+            report = self.run_cli("list")
+        self.assertEqual(len(connections), 2)
+        self.assertGreaterEqual(report["measurements"]["first_list_ms"], 500)
+
+    def test_missing_shared_memory_skips_dependent_checks(self):
+        with patch("sim.open_shm", side_effect=Unavailable()):
+            report = self.run_cli("frame")
+        self.assertEqual(report["checks"]["frame"]["status"], "skip")
+
+    def test_existing_fixture_lock_is_preserved(self):
+        self.need_ring()
+        self.sim.locked = True
+        self.run_cli("locked")
+        self.assertTrue(self.sim.locked)
+
+    def test_gated_checks_do_not_import_or_open_a_picker(self):
+        report = self.run_cli("install", "export")
+        self.assertEqual(list(report["checks"]), ["export", "install"])
+        self.assertTrue(all(c["status"] == "skip" for c in report["checks"].values()))
+
+    def test_guest_only_checks_need_no_control_socket(self):
+        report = self.run_cli("list", "displays", "clipboard", "notifications")
+        self.assertEqual(self.sim.commands, [])
+        self.assertTrue(self.sim.clipboard)
+        self.assertEqual(report["displays"], [])
+
+    def test_refuses_an_occupied_port(self):
+        self.need_ring()
+        self.sim.command("display 1 96 80 60")
+        report = self.run_cli("attach", expected=1)
+        self.assertIn("already in use", report["checks"]["attach"]["detail"])
+        self.assertEqual(self.sim.commands, ["display 1 96 80 60"])
+
+    def test_cleanup_and_independent_checks_after_launch_failure(self):
+        self.need_ring()
+        report = self.run_cli("--activity", "bad/package", "tap", "resize", expected=1)
+        cases = report["checks"]
+        self.assertEqual(cases["launch"]["status"], "fail")
+        self.assertEqual(cases["tap"]["status"], "skip")
+        self.assertEqual(cases["resize"]["status"], "pass")
+        self.assertEqual(cases["cleanup"]["status"], "pass")
+        self.assertFalse(self.sim.screens)
+
+    def test_unchanged_picture_fails_and_input_is_released(self):
+        self.need_ring()
+        original = self.sim.command
+
+        def ignore_touch(line):
+            if line.startswith("touch"):
+                self.sim.commands.append(line)
+            else:
+                original(line)
+
+        with patch.object(self.sim, "command", ignore_touch):
+            report = self.run_cli("--timeout", "0.25", "tap", expected=1)
+        self.assertEqual(report["checks"]["tap"]["status"], "fail")
+        self.assertIn("touch 1", self.sim.commands)
+        self.assertFalse(self.sim.screens)
+
+    def test_generic_denial_is_not_a_lock_result(self):
+        self.need_ring()
+        original = self.sim.request
+
+        def denied(op, req):
+            if op == "launch":
+                return dict(ok=False, error="Unlock Android")
+            return original(op, req)
+
+        with patch.object(self.sim, "request", denied):
+            report = self.run_cli("locked", expected=1)
+        self.assertEqual(report["checks"]["locked"]["status"], "fail")
+        self.assertFalse(self.sim.locked)
+
+    def test_clipboard_rejects_unrelated_errors(self):
+        original = self.sim.request
+
+        def denied(op, req):
+            if op == "clipboard.get":
+                return dict(ok=False, error="Guest unavailable")
+            return original(op, req)
+
+        with patch.object(self.sim, "request", denied):
+            report = self.run_cli("clipboard", expected=1)
+        self.assertEqual(report["checks"]["clipboard"]["status"], "fail")
+
+    def test_no_startup_retries_for_user_operations(self):
+        calls = []
+
+        def reject(op, req):
+            calls.append(op)
+            return dict(ok=False, error="Denied")
+
+        with patch.object(self.sim, "request", reject):
+            self.run_cli("clipboard", expected=1)
+        self.assertEqual(calls, ["clipboard.set"])
+
+    def test_check_selection(self):
+        args = parse_args(["--runtime", str(self.runtime), "type"])
+        self.assertEqual(selected(args), ["engine", "list", "displays", "attach", "launch",
+                                          "frame", "picture", "tap", "type"])
