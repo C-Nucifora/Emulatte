@@ -23,7 +23,7 @@ struct RuntimeView: View {
         needsImage || setup.manages(session.settings.images)
       {
         ImageSetupView(session: session, setup: setup) {
-          choose("Android image folder", value: $session.settings.images)
+          choose("Android image folder", value: $session.settings.images, folder: true)
         }
         if needsImage {
           numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
