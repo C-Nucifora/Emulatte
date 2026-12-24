@@ -120,13 +120,18 @@ final class A11ySession {
         synchronized (LOCK) {
             sState = State.CLOSING;
         }
+        boolean gone = false;
         try {
             disable(context, wasOff);
-            A11yBridge.await(false, DISCONNECT_TIMEOUT_MS);
+            gone = A11yBridge.await(false, DISCONNECT_TIMEOUT_MS);
         } catch (RuntimeException e) {
             // The next start of this process tries again.
-            Log.e(TAG, "accessibility bridge stayed on: " + e.getClass().getSimpleName());
+            Log.e(TAG, "accessibility setting not restored: " + e.getClass().getSimpleName());
         } finally {
+            if (!gone) {
+                // The write failed, or someone turned the service on by hand in the meantime.
+                A11yBridge.shutDown();
+            }
             synchronized (LOCK) {
                 sState = State.OFF;
                 LOCK.notifyAll();

@@ -606,7 +606,7 @@ These three operations let the Mac present Android's accessibility tree to Voice
 
 While any accessibility service is on, every app builds accessibility trees, and some banking and game apps refuse to run. So the service is on only while the Mac holds `a11y.session` open. The Mac opens it when VoiceOver or Switch Control starts and closes it when they stop.
 
-**`a11y.session`** adds `A11yBridge` to `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, sets `ACCESSIBILITY_ENABLED` to 1 if it was 0, waits for Android to connect the service and sends `ready`. When the connection closes, it takes its own entry out again. It sets `ACCESSIBILITY_ENABLED` back to 0 only if it had been 0 and no other service is listed. Other entries stay as they are. If someone turns the service off in Android's settings, the stream sends `disconnected` and ends. If someone turns it on there without a session, it turns itself off.
+**`a11y.session`** adds `A11yBridge` to `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, sets `ACCESSIBILITY_ENABLED` to 1 if it was 0, waits for Android to connect the service and sends `ready`. When the connection closes, it takes its own entry out again. It sets `ACCESSIBILITY_ENABLED` back to 0 only if it had been 0 and no other service is listed. Other entries stay as they are. If Android still has the service connected 5 seconds later, the service turns itself off. If someone turns the service off in Android's settings, the stream sends `disconnected` and ends. If someone turns it on there without a session, it turns itself off.
 
 A second session gets `code` `busy`. One that arrives while the last is closing waits for it. If Android does not connect the service within 10 seconds, the reply has `code` `unavailable`.
 

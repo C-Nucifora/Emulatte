@@ -3,6 +3,7 @@ package org.local.emulatte.guest;
 import android.accessibilityservice.AccessibilityService;
 import android.content.Intent;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 
@@ -27,6 +28,7 @@ public final class A11yBridge extends AccessibilityService {
             | AccessibilityEvent.TYPE_TOUCH_INTERACTION_END
             | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED;
 
+    private static final String TAG = "EmulatteGuestService";
     private static final Object LOCK = new Object();
     /** The connected service, or null. Guarded by {@link #LOCK}. */
     private static A11yBridge sBridge;
@@ -63,6 +65,21 @@ public final class A11yBridge extends AccessibilityService {
                 LOCK.wait(left);
             }
             return true;
+        }
+    }
+
+    /** Asks Android itself to turn the service off if it is still connected. Must not throw. */
+    static void shutDown() {
+        A11yBridge bridge;
+        synchronized (LOCK) {
+            bridge = sBridge;
+        }
+        try {
+            if (bridge != null) {
+                bridge.disableSelf();
+            }
+        } catch (RuntimeException e) {
+            Log.e(TAG, "accessibility bridge stayed on: " + e.getClass().getSimpleName());
         }
     }
 
