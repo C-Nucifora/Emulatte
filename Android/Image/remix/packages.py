@@ -21,7 +21,7 @@ def certificate(apk):
     return digests[0]
 
 
-def build_unsigned(entry):
+def build_unsigned(entry, *, jni=None):
     name = entry["name"]
     work = Path(name)
     work.mkdir()
@@ -60,12 +60,15 @@ def build_unsigned(entry):
         run("d8", "--min-api", "36", "--lib", "../android.jar", "--output", ".", "app.jar")
         files = sorted(p.name for p in work.glob("classes*.dex"))
         if name == GUEST:
-            lib = Path("lib/arm64-v8a") / LIBRARY
+            jni = (LIBRARY, JNI_SOURCE, [])
+        if jni:
+            library, native_source, libraries = jni
+            lib = Path("lib/arm64-v8a") / library
             (work / lib.parent).mkdir(parents=True)
             run("../android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang",
                 "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
-                "-Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384", f"-Wl,-soname,{LIBRARY}",
-                "-o", lib, source / JNI_SOURCE)
+                "-Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384", f"-Wl,-soname,{library}",
+                "-o", lib, source / native_source, *libraries)
             files.append(lib)
         # Match mkfs.erofs' fixed timestamp so rebuilds don't change signed bytes.
         for path in files:

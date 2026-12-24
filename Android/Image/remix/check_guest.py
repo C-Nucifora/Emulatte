@@ -1,8 +1,9 @@
-"""Build and check an unsigned guest APK with the repacker's pinned tools."""
+"""Check the unsigned guest APK and optionally sign a standalone probe with a disposable key."""
 
 import argparse
 import hashlib
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -30,10 +31,29 @@ def framework(cache, target, pin):
         os.link("framework-res.apk", cached)
 
 
+def build_probe(output):
+    source = remix.ROOT / "Tests/Probe"
+    app = {"name": "EmulatteProbe", "source": source}
+    apk = packages.build_unsigned(app, jni=("libprobe.so", "jni/probe.c", ["-lvulkan"]))
+    classes = apk.parent / "classes"
+    subprocess.run(["javac", "--release", "17", "-cp", f"{classes}:android.jar", "-d", "tests",
+                    source / "ReportTest.java"], check=True)
+    subprocess.run(["java", "-ea", "-cp", f"tests:{classes}:android.jar",
+                    "org.local.emulatte.probe.ReportTest"], check=True)
+    # Only the signed probe leaves the temporary build directory.
+    subprocess.run(["keytool", "-genkeypair", "-keystore", "probe.p12", "-alias", "probe",
+                    "-keyalg", "RSA", "-dname", "CN=Emulatte Probe", "-storepass", "throwaway"], check=True)
+    subprocess.run(["apksigner", "sign", "--ks", "probe.p12", "--ks-pass", "pass:throwaway",
+                    "--v4-signing-enabled", "false", "--out", output, apk], check=True)
+    packages.check_alignment(output)
+    packages.certificate(output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", help="private work directory outside the checkout")
     parser.add_argument("--cache-key", action="store_true")
+    parser.add_argument("--probe", action="store_true", help="also test and sign the standalone probe")
     args = parser.parse_args()
     guest = remix.arguments(["--guest-only", args.work])
     inputs, _, target = remix.pins(guest)
@@ -56,6 +76,9 @@ def main():
             remix.unpack_tools(cache, inputs)
         with remix.step("Build unsigned guest APK"):
             packages.check_alignment(packages.build_unsigned(app))
+        if args.probe:
+            with remix.step("Build and test the probe"):
+                build_probe(guest.work / "EmulatteProbe.apk")
 
 
 if __name__ == "__main__":
