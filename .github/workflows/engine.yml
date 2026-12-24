@@ -5,15 +5,16 @@ on:
     branches:
       - main
       - 'work/**'
-    paths:
+    paths: &engine-paths
       - 'Tools/Engine/**'
+      - '!Tools/Engine/renderer-patches/**'
+      - '!Tools/Engine/renderer-source.sh'
+      - '!Tools/Engine/build-renderer.sh'
+      - '!Tools/Engine/renderer.sources'
       - 'ThirdParty/**'
       - '.github/workflows/engine.yml'
   pull_request:
-    paths:
-      - 'Tools/Engine/**'
-      - 'ThirdParty/**'
-      - '.github/workflows/engine.yml'
+    paths: *engine-paths
 
 permissions:
   contents: read
@@ -24,8 +25,10 @@ concurrency:
 
 jobs:
   engine:
-    name: Engine build (macOS)
+    name: Engine build and tests (macOS)
     runs-on: xcode-27
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,6 +42,56 @@ jobs:
           cargo --version
           rustup component add rust-src
 
-      # Hosted Apple silicon runners lack Hypervisor.framework access, so build only.
-      - name: Build avo-vmm
-        run: Tools/Engine/build-avo-vmm.sh
+      - name: Cache Avo archive and Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/avo.tar.gz
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Tools/Engine/avo-source.sh', 'Tools/Engine/avo-vmm-crates.txt') }}
+
+      - name: Check engine patch round trip
+        run: |
+          source Tools/Engine/avo-source.sh
+          archive="$RUNNER_TEMP/avo.tar.gz"
+          if [[ ! -f "$archive" ]]; then
+            curl -fsS "https://codeload.github.com/nizwar/avo/tar.gz/$avo_revision" -o "$archive"
+          fi
+          cp -R Tools/Engine/patches "$RUNNER_TEMP/original"
+          Tools/Engine/engine-source.sh checkout "$RUNNER_TEMP/engine" "$archive"
+          Tools/Engine/engine-source.sh export "$RUNNER_TEMP/engine"
+          diff -ru "$RUNNER_TEMP/original" Tools/Engine/patches
+
+      - name: Build release and developer engines
+        run: |
+          Tools/Engine/build-avo-vmm.sh "$RUNNER_TEMP/avo.tar.gz"
+          Tools/Engine/build-avo-vmm.sh --dev "$RUNNER_TEMP/avo.tar.gz"
+
+      - name: Test release and developer engines
+        working-directory: ${{ runner.temp }}/engine/engine/hvf
+        env:
+          AVO_VMM_MUTE: '1'
+        run: |
+          # Darwin limits Unix socket paths to 103 bytes.
+          TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
+          export TMPDIR
+          trap 'rm -rf "$TMPDIR"' EXIT
+          skip=()
+          for test in tiny_guest_traps_mmio_and_psci \
+              machine::pause_tests::a_pause_stops_the_vcpus_and_their_counter \
+              machine::pause_tests::each_vcpu_reports_its_clusters_core \
+              machine::pause_tests::memory_given_back_is_the_macs_again \
+              machine::pause_tests::a_vcpu_waits_for_memory_on_its_way_and_goes_on; do
+            echo "::notice::Skipping $test in both variants. It needs Hypervisor.framework access."
+            skip+=(--skip "$test")
+          done
+
+          echo "Testing release engine"
+          cargo test --workspace --locked -- --exact "${skip[@]}"
+
+          # Like build-avo-vmm.sh --dev, stop before the first hardening patch.
+          harden=$(git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" {print $1; exit}')
+          git switch --detach "${harden:?Missing hardening commit}^"
+          echo "Testing developer engine"
+          cargo test --workspace --locked -- --exact "${skip[@]}"
