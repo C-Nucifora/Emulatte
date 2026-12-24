@@ -1,0 +1,197 @@
+#if os(macOS)
+  import Foundation
+  import Synchronization
+  import Testing
+
+  @testable import PlayerCore
+
+  private let everything =
+    #"{"v":1,"ok":true,"following":["appearance","hour24","fontScale","languages"]}"#
+  private let unknown = #"{"v":1,"ok":false,"error":"unknown operation"}"#
+
+  @Suite("Guest host state", .timeLimit(.minutes(1)))
+  struct HostStateTests {
+    @Test func sendsEveryField() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest([
+            "v": 1, "op": "host.state", "appearance": "dark", "languages": ["en-AU", "fr-FR"],
+            "hour24": false, "fontScale": 1.25, "resume": ["appearance", "hour24"],
+          ])
+          try guest.reply(everything)
+        },
+        test: { client in
+          let result = try await client.setHostState(
+            GuestHostState(
+              appearance: .dark, languages: ["en-AU", "fr-FR"], hour24: false, fontScale: 1.25),
+            resume: [.hour24, .appearance])
+          #expect(result == .applied(following: Set(GuestHostState.Item.allCases)))
+        })
+    }
+
+    @Test func omitsAbsentFieldsAndIgnoresUnknownItems() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "host.state", "hour24": true])
+          try guest.reply(#"{"v":1,"ok":true,"following":["hour24","wallpaper"]}"#)
+        },
+        test: { client in
+          let result = try await client.setHostState(GuestHostState(hour24: true))
+          #expect(result == .applied(following: [.hour24]))
+        })
+    }
+
+    @Test func rejectsGuestErrorsAndMalformedReplies() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "host.state"])
+          try guest.reply(#"{"v":1,"ok":false,"error":"Android refused languages"}"#)
+        },
+        test: { client in
+          await expectError(GuestError.rejected("Android refused languages")) {
+            _ = try await client.setHostState(GuestHostState())
+          }
+        })
+
+      for reply in [#"{"v":2,"ok":true,"following":[]}"#, #"{"v":1,"ok":true}"#] {
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "host.state"])
+            try guest.reply(reply)
+          },
+          test: { client in
+            await expectError(GuestError.invalidReply) {
+              _ = try await client.setHostState(GuestHostState())
+            }
+          })
+      }
+    }
+
+    @Test func sessionAsksAnOlderGuestOnce() async throws {
+      let attempts = Mutex(0)
+      var savedSession: GuestHostStateSession?
+      try await withGuest(
+        script: { guest in
+          attempts.withLock { $0 += 1 }
+          try guest.expectRequest(["v": 1, "op": "host.state", "appearance": "light"])
+          try guest.reply(unknown)
+        },
+        test: { client in
+          let session = GuestHostStateSession(guest: client)
+          savedSession = session
+          let first = await session.sync(GuestHostState(appearance: .light))
+          #expect(first == .unsupported)
+          #expect(await session.isSupported == false)
+        })
+      // The socket is gone, so this must not try to connect.
+      let second = await savedSession?.sync(GuestHostState(appearance: .dark))
+      #expect(second == .unsupported)
+      #expect(attempts.withLock { $0 } == 1)
+    }
+
+    @Test func sessionReportsARefusalAndKeepsTrying() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "host.state"])
+          try guest.reply(#"{"v":1,"ok":false,"error":"Android refused appearance"}"#)
+        },
+        test: { client in
+          let session = GuestHostStateSession(guest: client)
+          let result = await session.sync(GuestHostState())
+          #expect(result == .rejected("Android refused appearance"))
+          #expect(await session.isSupported)
+        })
+    }
+
+    @Test func sessionGivesUpOnASilentGuestForNow() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "host.state"])
+          try guest.waitForClose()
+        },
+        test: { client in
+          let session = GuestHostStateSession(guest: client)
+          let result = await session.sync(GuestHostState(), timeout: .milliseconds(200))
+          #expect(result == nil)
+          #expect(await session.isSupported)
+        })
+    }
+
+    @Test func guestReportTurnsHeldItemsOff() {
+      var following = HostStateFollowing()
+      following.received(.applied(following: [.appearance, .hour24]), resumed: [])
+      #expect(following.held == [.languages, .fontScale])
+      #expect(following.isOn(.appearance))
+      #expect(!following.isOn(.languages))
+      following.disconnected()
+      #expect(following.isOn(.languages))
+    }
+
+    @Test func turningAnItemOnAsksToResumeUntilAnswered() {
+      var following = HostStateFollowing()
+      following.received(.applied(following: []), resumed: [])
+      following.set(.languages, on: true)
+      #expect(following.isOn(.languages))
+      #expect(following.pendingResume == [.languages])
+      following.received(.unsupported, resumed: [.languages])
+      #expect(following.pendingResume == [.languages])
+      following.received(.applied(following: [.languages]), resumed: [.languages])
+      #expect(following.pendingResume.isEmpty)
+      #expect(following.isOn(.languages))
+    }
+
+    @Test func anOlderReplyDoesNotUndoANewerSwitch() {
+      var following = HostStateFollowing()
+      // Switched on while a request without the resume was on its way.
+      following.set(.appearance, on: true)
+      following.received(.applied(following: []), resumed: [])
+      #expect(following.isOn(.appearance))
+      #expect(following.pendingResume == [.appearance])
+    }
+
+    @Test func aRefusalDropsTheResumeSoItIsNotRepeated() {
+      var following = HostStateFollowing(pendingResume: [.fontScale])
+      following.received(.rejected("Android refused hour24"), resumed: [.fontScale])
+      #expect(following.pendingResume.isEmpty)
+    }
+
+    @Test func switchedOffItemsAreNeitherSentNorResumed() {
+      var following = HostStateFollowing()
+      following.set(.languages, on: true)
+      following.set(.languages, on: false)
+      following.set(.hour24, on: false)
+      #expect(following.pendingResume.isEmpty)
+      #expect(!following.isOn(.languages))
+      let state = GuestHostState(
+        appearance: .dark, languages: ["en-AU"], hour24: true, fontScale: 1.0)
+      #expect(following.outgoing(state) == GuestHostState(appearance: .dark, fontScale: 1.0))
+    }
+
+    @Test func languageTagsTakeTheMacsRegionWithoutChangingLanguage() {
+      func tags(_ preferred: [String], _ region: String?) -> [String] {
+        GuestHostState.languageTags(preferred: preferred, region: region)
+      }
+      #expect(tags(["en-AU", "fr-FR"], "AU") == ["en-AU", "fr-FR"])
+      #expect(tags(["en-US", "de-DE"], "DE") == ["en-US-u-rg-dezzzz", "de-DE"])
+      #expect(tags(["zh-Hans", "fr"], "AU") == ["zh-Hans-AU", "fr-AU"])
+      #expect(tags(["zh-Hant-HK"], "HK") == ["zh-Hant-HK"])
+      #expect(tags(["es-419"], "MX") == ["es-419-u-rg-mxzzzz"])
+      #expect(tags(["ja-u-ca-japanese"], "US") == ["ja-u-ca-japanese"])
+      #expect(tags(["en", "en-AU"], "AU") == ["en-AU"])
+      #expect(tags(["en-GB"], nil) == ["en-GB"])
+      #expect(tags(["en"], "001") == ["en"])
+      #expect(tags([], "AU") == [])
+    }
+
+    @Test func readsTheClockFormatFromTheHourPattern() {
+      #expect(GuestHostState.uses24Hour(pattern: "HH"))
+      #expect(GuestHostState.uses24Hour(pattern: "HH 'Uhr'"))
+      #expect(!GuestHostState.uses24Hour(pattern: "h a"))
+      #expect(!GuestHostState.uses24Hour(pattern: "a h時"))
+    }
+
+    @Test func textSizesAreAndroidsFirstFourSteps() {
+      #expect(HostTextSize.allCases.map(\.fontScale) == [0.85, 1.0, 1.15, 1.3])
+    }
+  }
+#endif

@@ -23,6 +23,7 @@ final class RequestHandler {
     private final TextClipboard mClipboard;
     private final ContentOffer mContentOffer;
     private final Clock mClock;
+    private final HostState mHostState;
 
     RequestHandler(Context context) {
         mContext = context;
@@ -33,6 +34,7 @@ final class RequestHandler {
         mClipboard = new TextClipboard(context);
         mContentOffer = new ContentOffer(context, mDisplays);
         mClock = new Clock(context);
+        mHostState = new HostState(context);
     }
 
     /** Returns true when a streaming operation has already sent its own replies. */
@@ -68,6 +70,7 @@ final class RequestHandler {
             }
             case "content.offer" -> mContentOffer.offer(request);
             case "clock.set" -> mClock.set(request);
+            case "host.state" -> mHostState.apply(request, reply);
             case "file.import" -> reply.put("name", DownloadImport.receive(mContext, request, in));
             case "file.export" -> {
                 FileExport.send(mContext, in, out);

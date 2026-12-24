@@ -2,7 +2,7 @@
 
 `EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
 
-It lists and launches apps, reports displays and icons, installs APKs, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
+It lists and launches apps, reports displays and icons, installs APKs, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock, matches some Android settings to the Mac and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
 
 ## Status
 
@@ -55,6 +55,9 @@ File export and folder access use Android's file picker.
 | `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
 | `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager. Listed in the privapp allowlist. |
+| `MODIFY_DAY_NIGHT_MODE` | Set light or dark for `host.state`. Listed in the privapp allowlist. |
+| `CHANGE_CONFIGURATION` | Set the system languages for `host.state`. Listed in the privapp allowlist. |
+| `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get` and background `clipboard.watch`. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
@@ -99,7 +102,7 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `shutdown`, connecting with `text.attach` |
+| Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `host.state`, `shutdown`, connecting with `text.attach` |
 | User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
 
 `GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
@@ -141,6 +144,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `folder.attach` | `root` | reverse RPC stream |
 | `text.attach` | `port` | event stream, with operations from the Mac |
 | `clock.set` | `millis`, optional `timezone` | none |
+| `host.state` | optional `appearance`, `languages`, `hour24`, `fontScale`, `resume` | `following` |
 | `shutdown` | none | none |
 
 ### Apps and displays
@@ -416,6 +420,38 @@ With the setting off, Android no longer corrects the clock from the network. The
 
 Android does not move a clock that is less than 2 seconds out, but still accepts the request.
 
+### Host state
+
+`host.state` makes Android match the Mac. Every field is optional, and the guest leaves an absent item alone.
+
+```json
+{"v":1,"op":"host.state","appearance":"dark","languages":["en-AU","fr-FR"],"hour24":true,"fontScale":1.0}
+```
+
+| Field | Value | How the guest applies it |
+| --- | --- | --- |
+| `appearance` | `light` or `dark` | `UiModeManager.setNightMode()`. AOSP locks night mode to holders of `MODIFY_DAY_NIGHT_MODE`. |
+| `languages` | non-empty array of BCP 47 tags, preferred first | `IActivityManager.updatePersistentConfigurationWithAttribution()`, the call under Settings' `LocalePicker`. Needs `CHANGE_CONFIGURATION` and `WRITE_SETTINGS`. |
+| `hour24` | boolean | `Settings.System.TIME_12_24`, then the `TIME_SET` broadcast that tells running apps. The setting needs `WRITE_SETTINGS`. The broadcast is protected, and Android lets a persistent system app send it. |
+| `fontScale` | number from 0.85 to 2.0 | `Settings.System.FONT_SCALE`, which the activity manager watches. Needs `WRITE_SETTINGS`. |
+| `resume` | array of the four names above | Follow these items again. |
+
+A bad value in any field is rejected before anything changes. The guest writes only what differs from Android's current value, because a new language or font scale restarts activities. If Android refuses one item, the guest still applies the others and then replies with an error.
+
+The Mac follows each item until the user changes it in Android. The guest remembers what Android reported after its last write. If the current value differs from that, it stops writing the item until a request names it in `resume`. Before the first write, a value that differs from both a new instance's default and the Mac's counts as the user's choice. The defaults are light, `en-US`, no time format and the device's font scale. The guest notices a change at the next request, so a user who changes a setting and changes it back before then goes unnoticed.
+
+`following` lists the items that are not stopped, including any the request left out:
+
+```json
+{"v":1,"ok":true,"following":["appearance","hour24","languages"]}
+```
+
+`host.state` works while Android is locked. It carries no personal data, and the reply holds only item names. That matters because Android may lock before the Mac sends a change.
+
+The Mac sends the request when the guest first answers, when one of these settings changes, after a resume or wake and when you open the Android Runtime page. macOS has no system-wide font scale, so Emulatte's Text size setting picks 0.85, 1.0, 1.15 or 1.3. A language tag without a region gets the Mac's region. If the first tag names a different region, the Mac keeps it and adds the `rg` extension, as in `en-US-u-rg-dezzzz`. Android's ICU uses that region for some formats, such as the first day of the week and measurement units, but not for the date order.
+
+These platform calls were read in the `android-17.0.0_r2` sources and compiled against Android 17's platform classes. None of this has run on a device.
+
 ### Shutdown
 
 `shutdown` calls `PowerManager.shutdown(false)` and replies once Android accepts it. The Mac resumes a paused VM before sending it, then waits for the engine to exit.
@@ -449,7 +485,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times and time zones, the notification rules, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They need no Android device or VM.
+It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones and `host.state` fields, the notification and follow rules, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They need no Android device or VM.
 
 ## Checking a running VM
 

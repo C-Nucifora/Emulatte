@@ -144,6 +144,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var clockRetryTask: Task<Void, Never>?
   private var clockSyncGeneration = 0
   private var needsClockSyncBeforeLaunch = false
+  let hostState = HostStateMatcher()
   private var microphoneTask: Task<Void, Never>?
   private var microphoneGeneration = 0
 
@@ -521,6 +522,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         clockSession = GuestClockSession(guest: session.guest)
         needsClockSyncBeforeLaunch = false
         syncClock()
+        hostState.connect(session.guest)
         restoreMicrophoneIfRemembered()
         onReady?(session)
         answerWaitingLaunchers()
@@ -629,10 +631,12 @@ final class RuntimeManager: NSObject, ObservableObject {
     phase = next
     if paused {
       cancelClockSync()
+      hostState.pause()
       turnOffMicrophoneForPause()
     } else {
       needsClockSyncBeforeLaunch = true
       syncClock()
+      hostState.resume()
       restoreMicrophoneIfRemembered()
     }
     if !paused || !pauseRequested { onPause?(paused) }
@@ -647,6 +651,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     pauseRequested = true
     if !resuming {
       cancelClockSync()
+      hostState.pause()
       turnOffMicrophoneForPause()
       onPause?(true)
       notify(Self.willPause)
@@ -673,6 +678,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     case .failure(let failure):
       onPause?(phase == .paused)
       if phase != .paused {
+        hostState.resume()
         notify(Self.pauseCancelled)
         if phase == .running { restoreMicrophoneIfRemembered() }
       }
@@ -799,6 +805,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     connection?.cancel()
     cancelClockSync()
     clockSession = nil
+    hostState.disconnect()
     needsClockSyncBeforeLaunch = false
     resetMicrophone(status: Self.microphoneOffline)
     connection = nil
@@ -875,7 +882,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   @objc private func hostClockOrWakeChanged(_ note: Notification) {
     if note.name == .NSSystemTimeZoneDidChange { NSTimeZone.resetSystemTimeZone() }
     guard ready, record != nil else { return }
-    if note.name == NSWorkspace.didWakeNotification { needsClockSyncBeforeLaunch = true }
+    if note.name == NSWorkspace.didWakeNotification {
+      needsClockSyncBeforeLaunch = true
+      hostState.send()
+    }
     syncClock()
   }
 

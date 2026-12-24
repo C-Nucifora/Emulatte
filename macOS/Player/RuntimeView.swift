@@ -55,6 +55,7 @@ struct RuntimeView: View {
       if let pid = session.enginePID {
         EngineMetricsView(pid: pid)
       }
+      MatchMacSection(matcher: session.hostState)
       Section {
         Picker("Connection", selection: $session.settings.mode) {
           Text("Local engine").tag(RuntimeConfiguration.Mode.managed)

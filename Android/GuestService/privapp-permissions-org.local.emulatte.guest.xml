@@ -5,5 +5,7 @@
         <permission name="android.permission.REBOOT" />
         <permission name="android.permission.MANAGE_TIME_AND_ZONE_DETECTION" />
         <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+        <permission name="android.permission.MODIFY_DAY_NIGHT_MODE" />
+        <permission name="android.permission.CHANGE_CONFIGURATION" />
     </privapp-permissions>
 </permissions>
