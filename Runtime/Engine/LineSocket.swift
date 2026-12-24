@@ -10,6 +10,9 @@ final class LineSocket: Sendable {
   typealias LineHandler = @Sendable (String) throws(EngineError) -> Void
   typealias EndHandler = @Sendable (EngineError) -> Void
 
+  /// The process that held the other end when this side connected, or nil if it
+  /// had already gone. Read early, since a process ID can be reused later.
+  let peer: audit_token_t?
   private let descriptor: Int32
   private let source: any DispatchSourceRead
   private let writes = DispatchQueue(label: "EngineClient.write", qos: .userInteractive)
@@ -23,6 +26,7 @@ final class LineSocket: Sendable {
   init(path: String, onLine: @escaping LineHandler, onEnd: @escaping EndHandler) throws(EngineError)
   {
     descriptor = try Self.connect(to: path)
+    peer = Self.peer(of: descriptor)
     let reads = DispatchQueue(label: "EngineClient.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: reads)
     source.setEventHandler { self.receive(onLine) }
@@ -107,6 +111,15 @@ final class LineSocket: Sendable {
       case let code: return finish(.transport(code: code))
       }
     }
+  }
+
+  private static func peer(of descriptor: Int32) -> audit_token_t? {
+    var token = audit_token_t()
+    var length = socklen_t(MemoryLayout<audit_token_t>.size)
+    guard getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
+      length == MemoryLayout<audit_token_t>.size
+    else { return nil }
+    return token
   }
 
   private static func connect(to path: String) throws(EngineError) -> Int32 {

@@ -86,7 +86,7 @@ extension EngineEvent {
     let fields = line.split(separator: " ", maxSplits: 7, omittingEmptySubsequences: false)
     let event: EngineEvent? =
       switch fields.first {
-      case "surfaces", "surface": Self.surfaceEvent(fields)
+      case "surfaces", "surface": Self.surfaceEvent(fields, line: line)
       case "frames": Self.layout(fields)
       case "frame": Self.frame(fields)
       case "frames-off": Self.display(fields, count: 2).map { .framesOff(display: $0) }

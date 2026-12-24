@@ -1,0 +1,47 @@
+#if os(macOS)
+  import Darwin
+  import Foundation
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("System display lease")
+  struct SystemDisplayLeaseTests {
+    /// The surface broker in FrameMemory reads exactly this file.
+    @Test func managerHoldsDisplayZeroInTheRecordTheBrokerReads() throws {
+      let files = FileManager.default
+      let support = files.temporaryDirectory.appending(path: "Emulatte-\(UUID().uuidString)")
+      try files.createDirectory(
+        at: support, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+      defer { try? files.removeItem(at: support) }
+      let session = UUID()
+      let path = support.appending(path: "Displays/0.lock").path
+
+      try withExtendedLifetime(
+        try #require(DisplayLease.system(session: session, support: support))
+      ) { lease in
+        #expect(lease.index == 0)
+        #expect(
+          try String(contentsOfFile: path, encoding: .utf8) == "\(session.uuidString):\(getpid())")
+        let mode = try files.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+        #expect(!canLock(path))
+
+        // Launchers never take display 0, and the manager never unplugs it.
+        #expect(DisplayLease.system(session: UUID(), support: support) == nil)
+        let window = try DisplayLease(session: session, occupiedPorts: [], support: support)
+        #expect(window.index == 1)
+        window.markDisconnected()
+      }
+      #expect(canLock(path))
+      #expect(DisplayLease.abandoned(session: session, pid: getpid(), support: support).isEmpty)
+      #expect(DisplayLease.system(session: UUID(), support: support)?.index == 0)
+    }
+
+    private func canLock(_ path: String) -> Bool {
+      let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+      defer { close(descriptor) }
+      return flock(descriptor, LOCK_SH | LOCK_NB) == 0
+    }
+  }
+#endif

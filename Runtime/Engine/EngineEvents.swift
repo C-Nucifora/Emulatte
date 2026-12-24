@@ -10,7 +10,8 @@ import Synchronization
 ///
 /// The engine first repeats every current layout, so a late subscriber misses
 /// nothing. If the reader falls behind, a new frame replaces the unread one of
-/// the same display. Every other event is kept.
+/// the same display. Every other event is kept. That includes surface frames,
+/// because each one lends the reader a slot that only the reader can give back.
 ///
 /// Iteration throws when the engine goes away and ends normally after
 /// `close()`, or when the iterating task is cancelled. Cancelling closes the
@@ -68,7 +69,7 @@ public final class EngineEvents: AsyncSequence, Sendable {
 }
 
 /// Holds events between the socket and the reader.
-private final class EventMailbox: Sendable {
+final class EventMailbox: Sendable {
   typealias Reader = CheckedContinuation<Result<EngineEvent?, EngineError>, Never>
 
   static let subscribe = "subscribe"

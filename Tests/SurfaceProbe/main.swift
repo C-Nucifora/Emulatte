@@ -22,99 +22,59 @@ private func listenForConsumers() -> Int32 {
   return fd
 }
 
-private final class Consumer {
-  let process = Process()
-  let output = Pipe()
-  let pool: Pattern.Pool
-  let control: UnsafeMutablePointer<FILE>
-  let events: FileHandle
+/// Runs `body` in a private folder that has a control socket and lease files.
+private func withEngineFolder(_ body: (_ listener: Int32, _ executable: URL) throws -> Void) throws
+{
+  signal(SIGPIPE, SIG_IGN)
+  let executable = Bundle.main.executableURL!
+  let files = FileManager.default
+  let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+  try files.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? files.removeItem(at: folder) }
+  precondition(chdir(folder.path) == 0)
+  try files.createDirectory(atPath: "Displays", withIntermediateDirectories: false)
+  let listener = listenForConsumers()
+  defer { close(listener) }
+  try body(listener, executable)
+}
 
-  init(listener: Int32, gpu: Pattern, session: UUID, window: UInt64, executable: URL) throws {
-    pool = Pattern.Pool(device: gpu.device, window: window)
-    var port = player_broker_open(nil)
-    precondition(port != 0)
-    defer { player_broker_close(port) }
-    process.executableURL = executable
-    process.arguments = [session.uuidString, String(window)]
-    process.standardOutput = output
-    precondition(mach_ports_register(mach_task_self_, &port, 1) == KERN_SUCCESS)
-    try process.run()
-    precondition(mach_ports_register(mach_task_self_, nil, 0) == KERN_SUCCESS)
-    let fd = accept(listener, nil, nil)
-    control = fdopen(fd, "r")!
-    let subscriber = accept(listener, nil, nil)
-    events = FileHandle(fileDescriptor: subscriber, closeOnDealloc: true)
-    let stream = fdopen(dup(subscriber), "r")!
-    var length = 0
-    let line = fgetln(stream, &length)!
-    precondition(
-      String(decoding: UnsafeRawBufferPointer(start: line, count: length), as: UTF8.self)
-        == "subscribe\n")
-    fclose(stream)
-    send("ok")
-    try expect(.enable(window: window, session: session))
-    send(pool.offer.line)
-    precondition(
-      player_broker_send(port, fd, session.uuidString, ".", window, pool.surfaces as CFArray))
-    try expect(.accept(pool.offer.id))
+/// One consumer through the whole protocol, with an intruder at the start.
+private func check(listener: Int32, executable: URL) throws {
+  let producer = try Producer(
+    listener: listener, gpu: try Pattern(), session: UUID(), window: 1, executable: executable,
+    isCheck: true)
+  for _ in 1...4 {
+    precondition(producer.publish())
+    try producer.serve { producer.isIdle }
   }
-
-  deinit { fclose(control) }
-
-  func send(_ line: String) {
-    events.write(Data("\(line)\n".utf8))
-  }
-
-  func expect(_ command: SurfaceCommand) throws {
-    var length = 0
-    guard let bytes = fgetln(control, &length) else { fatalError("Control disconnected") }
-    let line = String(decoding: UnsafeRawBufferPointer(start: bytes, count: length), as: UTF8.self)
-    let expected = try command.encoded()
-    precondition(line == "\(expected)\n")
-    precondition(write(fileno(control), "ok\n", 3) == 3)
-  }
-
-  func finish() -> [(Double, Double)] {
-    send("paused")
-    process.waitUntilExit()
-    precondition(process.terminationStatus == 0)
-    let data = output.fileHandleForReading.readDataToEndOfFile()
-    return String(decoding: data, as: UTF8.self).split(separator: "\n").map { line in
-      let pair = line.split(separator: " ")
-      return (Double(pair[0])!, Double(pair[1])!)
-    }
-  }
+  // Ends the frame loop. The consumer then asks for a refresh and a fallback.
+  producer.endFrames()
+  try producer.serve { false }
+  producer.requireCleanExit()
 }
 
 private func measure(_ count: Int, listener: Int32, gpu: Pattern, executable: URL) throws {
   let session = UUID()
   let peers = try (1...count).map {
-    try Consumer(
-      listener: listener, gpu: gpu, session: session, window: UInt64($0) << 32,
-      executable: executable)
+    try Producer(
+      listener: listener, gpu: gpu, session: session, window: $0, executable: executable,
+      isCheck: false)
   }
   let period = 1.0 / 144
   var next = CACurrentMediaTime()
   var starts = [Double]()
   var costs = [Double]()
-  for sequence in 1...45 {
+  for _ in 1...45 {
     let delay = next - CACurrentMediaTime()
     if delay > 0 { usleep(useconds_t(delay * 1e6)) }
     let tick = CACurrentMediaTime()
     starts.append(tick)
     next = max(next + period, tick)
     let before = cpu()
-    let frames = peers.map { peer in
-      let frame = EngineSurfaceFrame(
-        id: peer.pool.offer.id, sequence: UInt64(sequence), slot: sequence % 3)
-      autoreleasepool {
-        gpu.render(frame, in: peer.pool)
-        peer.send(frame.line)
-      }
-      return frame
-    }
+    for peer in peers { autoreleasepool { precondition(peer.publish()) } }
     costs.append(cpu() - before)
-    for (peer, frame) in zip(peers, frames) { try peer.expect(.release(frame)) }
+    for peer in peers { try peer.serve { peer.isIdle } }
   }
   let results = peers.map { $0.finish() }
   var times = [Double]()
@@ -133,31 +93,32 @@ private func measure(_ count: Int, listener: Int32, gpu: Pattern, executable: UR
   )
 }
 
-if CommandLine.arguments.count == 3 {
+let arguments = CommandLine.arguments
+switch arguments.dropFirst().first {
+case "consumer", "check-consumer":
   try await consume(
-    session: UUID(uuidString: CommandLine.arguments[1])!, window: UInt64(CommandLine.arguments[2])!)
-} else {
+    session: UUID(uuidString: arguments[2])!, window: UInt64(arguments[3])!,
+    isCheck: arguments[1] == "check-consumer")
+case "intruder":
+  let surfaces = player_broker_receive(arguments[2], audit_token_t(), PLAYER_BROKER_TIMEOUT_MS)
+  exit(surfaces == nil ? 0 : 1)
+case "check":
+  alarm(30)
+  try withEngineFolder(check)
+default:
   alarm(55)
   let start = CACurrentMediaTime()
-  let executable = Bundle.main.executableURL!
-  let files = FileManager.default
-  let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
-  try files.createDirectory(
-    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-  defer { try? files.removeItem(at: folder) }
-  precondition(chdir(folder.path) == 0)
-  try files.createDirectory(atPath: "Displays", withIntermediateDirectories: false)
-  let listener = listenForConsumers()
-  defer { close(listener) }
-  let gpu = try Pattern()
-  for count in [1, 4] { try measure(count, listener: listener, gpu: gpu, executable: executable) }
-  var usage = rusage()
-  getrusage(RUSAGE_CHILDREN, &usage)
-  let child =
-    Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(
-      usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-6
-  let wall = CACurrentMediaTime() - start
-  print(
-    "\(gpu.device.name), wall \(wall)s, producer CPU \(cpu())s, children \(child)s, mean \((cpu()+child)/wall) cores"
-  )
+  try withEngineFolder { listener, executable in
+    let gpu = try Pattern()
+    for count in [1, 4] { try measure(count, listener: listener, gpu: gpu, executable: executable) }
+    var usage = rusage()
+    getrusage(RUSAGE_CHILDREN, &usage)
+    let child =
+      Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(
+        usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-6
+    let wall = CACurrentMediaTime() - start
+    print(
+      "\(gpu.device.name), wall \(wall)s, producer CPU \(cpu())s, children \(child)s, mean \((cpu()+child)/wall) cores"
+    )
+  }
 }

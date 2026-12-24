@@ -9,25 +9,37 @@ import Synchronization
 /// mutable state below is used only on the view's serial render queue.
 final class FramePresenter: @unchecked Sendable {
   let source: FrameSource
+  /// Consecutive drawables of the wrong size after which the pool gives up. A
+  /// layer owns three drawables, so stale ones can account for three misses in a
+  /// row and six cannot be a leftover from an earlier size.
+  static let mismatchLimit = 6
+
   private let visible = Mutex(false)
   let layer: CAMetalLayer
   private let commandQueue: any MTLCommandQueue
   /// Frames up to this one were blanked and stay hidden.
   private let blankedThrough: UInt64
   private var presented: UInt64 = 0
+  private var mismatches = 0
+  /// Tests replace the layer's own drawables.
+  private let drawables: (@Sendable () -> (any CAMetalDrawable)?)?
   private var staging: [(buffer: any MTLBuffer, commands: (any MTLCommandBuffer)?)] = []
 
   @MainActor
-  init(source: FrameSource, commandQueue: any MTLCommandQueue, blankedThrough: UInt64 = 0) {
+  init(
+    source: FrameSource, commandQueue: any MTLCommandQueue, blankedThrough: UInt64 = 0,
+    drawables: (@Sendable () -> (any CAMetalDrawable)?)? = nil
+  ) {
     self.source = source
     self.commandQueue = commandQueue
     self.blankedThrough = blankedThrough
+    self.drawables = drawables
 
     layer = CAMetalLayer()
     layer.device = commandQueue.device
     layer.pixelFormat = .bgra8Unorm
     layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-    layer.framebufferOnly = false  // a blit writes the drawable
+    layer.framebufferOnly = false  // the ring blits into the drawable
     layer.isOpaque = true
     layer.drawableSize = CGSize(width: source.layout.width, height: source.layout.height)
   }
@@ -36,6 +48,9 @@ final class FramePresenter: @unchecked Sendable {
     visible.withLock { $0 = value }
   }
 
+  /// `onPresented` gets false when this call drew nothing or the drawable never
+  /// reached the screen. A surface frame that was not drawn stays pending, so
+  /// the caller only has to render again.
   func render(
     force: Bool, onPresented: (@Sendable (Bool) -> Void)? = nil,
     reportTime: (@Sendable (TimeInterval) -> Void)? = nil
@@ -54,34 +69,57 @@ final class FramePresenter: @unchecked Sendable {
     }
 
     // nextDrawable can wait for the compositor. Sample the source again
-    // after that wait, including the visibility of the window.
-    guard let drawable = layer.nextDrawable(), visible.withLock({ $0 }),
-      drawable.texture.width == source.layout.width,
-      drawable.texture.height == source.layout.height,
-      let commands = commandQueue.makeCommandBuffer()
-    else {
-      if case .surfaces(let pool) = source, visible.withLock({ $0 }) { pool.fail() }
+    // after that wait, including the visibility of the window. It returns nil while a
+    // layer is being attached, across Spaces switches and when the compositor is
+    // behind. None of those say anything about the pool.
+    let next = if let drawables { drawables() } else { layer.nextDrawable() }
+    guard let drawable = next, visible.withLock({ $0 }) else {
       onPresented?(false)
       return
     }
+    guard fits(drawable.texture) else {
+      mismatches += 1
+      if mismatches == Self.mismatchLimit { source.pool?.fail() }
+      onPresented?(false)
+      return
+    }
+    mismatches = 0
+    guard let commands = commandQueue.makeCommandBuffer() else {
+      source.pool?.fail()
+      onPresented?(false)
+      return
+    }
+    let sequence: UInt64?
     switch source {
     case .ring(let ring):
+      sequence = nil
       guard encode(ring, to: drawable.texture, commands: commands) else {
         onPresented?(false)
         return
       }
     case .surfaces(let pool):
-      guard pool.encode(to: drawable.texture, commands: commands) else { return }
+      sequence = pool.encode(to: drawable.texture, commands: commands)
+      guard sequence != nil else {
+        onPresented?(false)
+        return
+      }
     }
-    if onPresented != nil || reportTime != nil {
+    if onPresented != nil || reportTime != nil || sequence != nil {
+      let pool = source.pool
       drawable.addPresentedHandler { displayed in
         let time = displayed.presentedTime
+        if time > 0, let sequence { pool?.presented(sequence) }
         onPresented?(time > 0)
         if time > 0 { reportTime?(time) }
       }
     }
     commands.present(drawable)
     commands.commit()
+  }
+
+  private func fits(_ texture: any MTLTexture) -> Bool {
+    if let pool = source.pool { return pool.accepts(texture) }
+    return texture.width == source.layout.width && texture.height == source.layout.height
   }
 
   private func encode(

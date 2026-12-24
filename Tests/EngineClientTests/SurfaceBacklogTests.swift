@@ -1,0 +1,36 @@
+import Foundation
+import Testing
+
+@testable import EngineClient
+
+@Suite("Surface events under backlog", .timeLimit(.minutes(1)))
+struct SurfaceBacklogTests {
+  @Test func everyLeaseSurvivesWhileRingWakeupsCoalesce() async throws {
+    let id = SurfaceGeneration(window: 1, generation: 1, pool: UUID())
+    let offer = EngineSurfacePool(id: id, producer: 123, width: 64, height: 64, bytesPerRow: 256)
+    let frames = (1...3000).map {
+      EngineSurfaceFrame(id: id, sequence: UInt64($0), slot: $0 % 3)
+    }
+    // Nothing reads while these arrive.
+    let mailbox = EventMailbox()
+    try mailbox.receive("ok")
+    try mailbox.receive(offer.line)
+    for frame in frames {
+      try mailbox.receive("frame 1 \(frame.sequence)")
+      try mailbox.receive(frame.line)
+    }
+    mailbox.end(.disconnected)
+
+    var events = [EngineEvent]()
+    while case .success(let event?) = await withCheckedContinuation({ mailbox.take($0) }) {
+      events.append(event)
+    }
+    let leases = events.compactMap { event -> EngineSurfaceFrame? in
+      if case .surfaceFrame(let frame) = event { frame } else { nil }
+    }
+    #expect(events.first == .surfacePool(offer))
+    #expect(leases == frames)
+    #expect(events.count == frames.count + 2)
+    #expect(events.contains(.frame(display: 1, sequence: 3000)))
+  }
+}

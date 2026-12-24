@@ -30,7 +30,7 @@ struct SurfaceProtocolTests {
   }
 
   @Test(arguments: [
-    "surfaces", "surfaces 2 0 1 ID 123 64 64 256", "surfaces 1 1 1 bad 123 64 64 256",
+    "surfaces", "surfaces x 0 1 ID 123 64 64 256", "surfaces -1", "surfaces 1 1 1 bad 123 64 64 256",
     "surfaces 1 0 1 ID 1 64 64 256", "surfaces 1 0 1 ID 123 0 64 256",
     "surfaces 1 0 1 ID 123 64 0 256", "surfaces 1 0 1 ID 123 64 64 255",
     "surfaces 1 0 1 ID 123 64 64 256 0", "surface", "surface 1 -1 1 ID 1 1",
@@ -41,6 +41,39 @@ struct SurfaceProtocolTests {
   func malformed(_ template: String) {
     let line = template.replacingOccurrences(of: "ID", with: uuid.uuidString)
     #expect(throws: EngineError.protocolViolation(line: line)) { try EngineEvent(line: line) }
+  }
+
+  @Test(arguments: [
+    "surfaces 2 0 1 13519d1e-3988-4bac-a4dd-c00199870edb 123 64 64 256 p3", "surfaces 2",
+    "surface 2 0 1 1 1", "surface 4294967295 anything at all",
+  ])
+  func ignoresOtherVersions(line: String) throws {
+    #expect(try EngineEvent(line: line) == .other(line))
+  }
+
+  @Test func serviceNameKeepsTheIdentifiersFromTheWire() throws {
+    let text = "13519D1E-3988-4BAC-A4DD-C00199870EDB"
+    let session = UUID()
+    let enable = try EngineCommand.surface(.enable(window: 3, session: session)).encoded()
+    let wireSession = try #require(enable.split(separator: " ").last)
+    let line = "surfaces 1 3 1 \(text) 123 64 64 256"
+    guard case .surfacePool(let offer) = try EngineEvent(line: line) else {
+      Issue.record("Not an offer")
+      return
+    }
+    #expect(
+      offer.id.service(session: session)
+        == "org.local.emulatte.frames.1.\(geteuid()).\(wireSession).\(text)")
+  }
+
+  @Test(arguments: [
+    "13519d1e-3988-4bac-a4dd-c00199870edb", "13519D1E-3988-4BAC-A4DD-C00199870EDb",
+    "13519D1E39884BACA4DDC00199870EDB", "{13519D1E-3988-4BAC-A4DD-C00199870EDB}",
+  ])
+  func rejectsIdentifiersThatAreNotCanonical(text: String) {
+    for line in ["surfaces 1 0 1 \(text) 123 64 64 256", "surface 1 0 1 \(text) 1 1"] {
+      #expect(throws: EngineError.protocolViolation(line: line)) { try EngineEvent(line: line) }
+    }
   }
 
   @Test(arguments: [(0, 0), (1, -1), (1, 3)])

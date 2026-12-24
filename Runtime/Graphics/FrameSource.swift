@@ -26,6 +26,8 @@ enum FrameSource: Sendable {
 package final class SurfaceFrames: @unchecked Sendable {
   private struct State {
     var newest: UInt64 = 0
+    /// The newest frame that Metal reported on screen.
+    var shown: UInt64 = 0
     var pending: EngineSurfaceFrame?
     var lastSequence: [UInt64] = [0, 0, 0]
     var reading = Set<Int>()
@@ -37,19 +39,21 @@ package final class SurfaceFrames: @unchecked Sendable {
   let layout: FrameLayout
   // The texture array is immutable. Only the render queue encodes reads.
   private let textures: [any MTLTexture]
+  private let opaqueCopy: any MTLRenderPipelineState
   private let state = Mutex(State())
   private let send: @Sendable (SurfaceCommand) -> Void
 
-  static func service(session: UUID, pool: UUID) -> String {
-    "org.local.emulatte.frames.1.\(geteuid()).\(session.uuidString).\(pool.uuidString)"
-  }
-
-  static func connect(
-    _ offer: EngineSurfacePool, session: UUID, device: any MTLDevice,
+  /// `producer` is the peer of the control connection that carries this
+  /// pool's commands. It must be the process the offer names.
+  package static func connect(
+    _ offer: EngineSurfacePool, session: UUID, producer: audit_token_t, device: any MTLDevice,
     send: @escaping @Sendable (SurfaceCommand) -> Void
   ) throws -> SurfaceFrames {
-    let name = service(session: session, pool: offer.id.pool)
-    guard let handles = player_broker_receive(name, offer.producer) else {
+    let name = offer.id.service(session: session)
+    // The sixth word is the process ID.
+    guard pid_t(bitPattern: producer.val.5) == offer.producer,
+      let handles = player_broker_receive(name, producer, PLAYER_BROKER_TIMEOUT_MS)
+    else {
       throw FrameDisplayError.invalidLayout
     }
     return try SurfaceFrames(offer, handles: handles, device: device, send: send)
@@ -72,9 +76,12 @@ package final class SurfaceFrames: @unchecked Sendable {
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .bgra8Unorm, width: offer.width, height: offer.height, mipmapped: false)
     descriptor.storageMode = .shared
+    opaqueCopy = try Self.opaqueCopy(on: device)
     var seen = Set<IOSurfaceID>()
     textures = try surfaces.map { handle in
-      guard let surface = handle as? IOSurface, seen.insert(surface.surfaceID).inserted,
+      // An ID of 0 means there is no kernel surface behind the object.
+      guard let surface = handle as? IOSurface, surface.surfaceID != 0,
+        seen.insert(surface.surfaceID).inserted,
         surface.width == offer.width, surface.height == offer.height,
         surface.planeCount == 0, surface.bytesPerElement == 4,
         surface.pixelFormat == 0x4247_5241, surface.bytesPerRow == offer.bytesPerRow,
@@ -83,6 +90,33 @@ package final class SurfaceFrames: @unchecked Sendable {
       else { throw FrameDisplayError.invalidLayout }
       return texture
     }
+  }
+
+  /// Whoever drops a pool without retiring it still owes the producer an answer.
+  /// No command can be reading a slot here, because each one holds the pool.
+  deinit { fail() }
+
+  /// Copies a frame pixel for pixel and writes 1 as its alpha. A new layer blends
+  /// over the previous picture until its first frame is on screen, so an alpha
+  /// of 0 from the producer would make that frame invisible.
+  private static func opaqueCopy(on device: any MTLDevice) throws -> any MTLRenderPipelineState {
+    let library = try device.makeLibrary(
+      source: """
+        #include <metal_stdlib>
+        using namespace metal;
+        vertex float4 cover(uint id [[vertex_id]]) {
+          return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0, 1);
+        }
+        fragment float4 copy(float4 position [[position]],
+                             texture2d<float, access::read> frame [[texture(0)]]) {
+          return float4(frame.read(uint2(position.xy)).rgb, 1);
+        }
+        """, options: nil)
+    let descriptor = MTLRenderPipelineDescriptor()
+    descriptor.vertexFunction = library.makeFunction(name: "cover")
+    descriptor.fragmentFunction = library.makeFunction(name: "copy")
+    descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+    return try device.makeRenderPipelineState(descriptor: descriptor)
   }
 
   var hasFrame: Bool { state.withLock { $0.pending != nil } }
@@ -135,12 +169,29 @@ package final class SurfaceFrames: @unchecked Sendable {
     if discardPending(retiring: true) { send(.fallback(id)) }
   }
 
-  func refresh() {
-    if state.withLock({ !$0.blanked && $0.newest > 0 }) { send(.refresh(id)) }
+  func presented(_ sequence: UInt64) {
+    state.withLock { $0.shown = max($0.shown, sequence) }
   }
 
-  /// The caller commits this command immediately after encoding the blit.
-  package func encode(to destination: any MTLTexture, commands: any MTLCommandBuffer) -> Bool {
+  /// Asks for a new publication, unless the newest frame is already on screen.
+  func refresh() {
+    let isNeeded = state.withLock { !$0.retired && !$0.blanked && $0.newest > $0.shown }
+    if isNeeded { send(.refresh(id)) }
+  }
+
+  func accepts(_ destination: any MTLTexture) -> Bool {
+    destination.width == layout.width && destination.height == layout.height
+      && destination.pixelFormat == .bgra8Unorm && destination.textureType == .type2D
+      && destination.mipmapLevelCount == 1 && destination.sampleCount == 1
+      // An empty set means the usage is unknown.
+      && (destination.usage.isEmpty || destination.usage.contains(.renderTarget))
+  }
+
+  /// Returns the sequence it encoded, or nil if there is no frame to draw. A
+  /// destination of the wrong kind leaves the frame pending. The caller commits
+  /// this command immediately after encoding the copy.
+  package func encode(to destination: any MTLTexture, commands: any MTLCommandBuffer) -> UInt64? {
+    guard accepts(destination) else { return nil }
     guard
       let frame = state.withLock({ state -> EngineSurfaceFrame? in
         guard let frame = state.pending else { return nil }
@@ -148,19 +199,23 @@ package final class SurfaceFrames: @unchecked Sendable {
         state.reading.insert(frame.slot)
         return frame
       })
-    else { return false }
-    guard destination.width == layout.width, destination.height == layout.height,
-      destination.pixelFormat == .bgra8Unorm, let blit = commands.makeBlitCommandEncoder()
-    else {
+    else { return nil }
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = destination
+    pass.colorAttachments[0].loadAction = .dontCare
+    pass.colorAttachments[0].storeAction = .store
+    guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else {
       complete(frame, success: false)
-      return false
+      return nil
     }
-    blit.copy(from: textures[frame.slot], to: destination)
-    blit.endEncoding()
+    encoder.setRenderPipelineState(opaqueCopy)
+    encoder.setFragmentTexture(textures[frame.slot], index: 0)
+    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    encoder.endEncoding()
     commands.addCompletedHandler { [self] buffer in
       complete(frame, success: buffer.status == .completed)
     }
-    return true
+    return frame.sequence
   }
 
   private func complete(_ frame: EngineSurfaceFrame, success: Bool) {

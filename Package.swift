@@ -27,7 +27,8 @@ let package = Package(
         "PlayerWindows", "Lifecycle",
       ], path: "macOS/Player"),
     .executableTarget(
-      name: "SurfaceProbe", dependencies: ["EngineClient", "FrameDisplay", "FrameMemory"],
+      name: "SurfaceProbe",
+      dependencies: ["EngineClient", "FrameDisplay", "FrameMemory", "FrameMemoryTestSupport"],
       path: "Tests/SurfaceProbe"),
     .target(name: "GameControls", path: "Runtime/GameControls"),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),

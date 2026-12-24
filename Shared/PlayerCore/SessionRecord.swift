@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 /// Lock before creating a disk or starting the VM, even when two copies of
 /// the application launch at the same time.
@@ -40,7 +41,17 @@ public struct SessionRecord: Codable, Sendable {
     self.refreshRate = refreshRate
   }
 
-  public func publish() throws { try publish(at: PlayerPaths.session) }
+  /// The manager's own window shows display 0. Its lease lasts as long as the
+  /// session, so closing and reopening that window never contends for it.
+  private static let systemLease = Mutex<DisplayLease?>(nil)
+
+  public func publish() throws {
+    Self.systemLease.withLock { lease in
+      lease = nil
+      lease = DisplayLease.system(session: id)
+    }
+    try publish(at: PlayerPaths.session)
+  }
 
   /// Data's atomic write would leave the file readable by other accounts.
   func publish(at url: URL) throws {
@@ -106,7 +117,10 @@ public struct SessionRecord: Codable, Sendable {
     return record
   }
 
-  public func withdraw() { withdraw(at: PlayerPaths.session) }
+  public func withdraw() {
+    Self.systemLease.withLock { $0 = nil }
+    withdraw(at: PlayerPaths.session)
+  }
 
   func withdraw(at url: URL) {
     guard manager == getpid(), Self.current(at: url)?.id == id else { return }
@@ -124,11 +138,20 @@ public final class DisplayLease: Sendable {
     try self.init(session: session, occupiedPorts: occupiedPorts, support: PlayerPaths.support)
   }
 
-  init(session: UUID, occupiedPorts: Set<Int>, support: URL) throws {
+  /// The surface broker checks display 0 like any other window, by the owner
+  /// record and lock in `Displays/0.lock`. Without this lease the Android
+  /// System window stays on the shared memory ring, so failure is not an error.
+  static func system(session: UUID, support: URL = PlayerPaths.support) -> DisplayLease? {
+    try? DisplayLease(session: session, occupiedPorts: [], support: support, displays: 0..<1)
+  }
+
+  init(
+    session: UUID, occupiedPorts: Set<Int>, support: URL, displays: Range<Int> = 1..<16
+  ) throws {
     let locks = support.appending(path: "Displays", directoryHint: .isDirectory)
     try PlayerPaths.privateDirectory(locks)
     // Scanout 0 is the guest's system and permission display.
-    for candidate in 1..<16 where !occupiedPorts.contains(candidate) {
+    for candidate in displays where !occupiedPorts.contains(candidate) {
       let path = locks.appending(path: "\(candidate).lock").path
       let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
       guard fd >= 0 else {

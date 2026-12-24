@@ -1,0 +1,138 @@
+import EngineClient
+import Foundation
+import IOSurface
+import Metal
+import QuartzCore
+import Synchronization
+import Testing
+
+@testable import FrameDisplay
+
+/// Commands a pool or view sent, in order.
+final class SurfaceLog: Sendable {
+  private let storage = Mutex<[SurfaceCommand]>([])
+  var commands: [SurfaceCommand] { storage.withLock { $0 } }
+  func append(_ command: SurfaceCommand) { storage.withLock { $0.append(command) } }
+}
+
+func surfaceOffer(generation: UInt32 = 1) -> EngineSurfacePool {
+  EngineSurfacePool(
+    id: SurfaceGeneration(window: 3, generation: generation, pool: UUID()),
+    producer: getpid(), width: 64, height: 64, bytesPerRow: 256)
+}
+
+func surfaceSlots(width: Int = 64, height: Int = 64) -> [IOSurface] {
+  (0..<3).map { _ in
+    IOSurface(properties: [
+      .width: width, .height: height, .bytesPerElement: 4, .bytesPerRow: width * 4,
+      .pixelFormat: 0x4247_5241,
+    ])!
+  }
+}
+
+/// A layer in no window. It vends drawables that never reach a screen.
+private struct DetachedLayer: @unchecked Sendable {
+  private let layer = CAMetalLayer()
+
+  init(_ device: any MTLDevice, size: Int) {
+    layer.device = device
+    layer.framebufferOnly = false
+    layer.pixelFormat = .bgra8Unorm
+    layer.drawableSize = CGSize(width: size, height: size)
+  }
+
+  func next() -> (any CAMetalDrawable)? { layer.nextDrawable() }
+
+  func requireDrawables() throws {
+    guard autoreleasepool(invoking: { next() != nil }) else {
+      try Test.cancel("A layer without a window has no drawables in this session")
+    }
+  }
+}
+
+private let hasMetal = MTLCreateSystemDefaultDevice() != nil
+
+@MainActor
+@Suite("Surface presenter", .enabled(if: hasMetal, "This Mac has no Metal device"))
+struct SurfacePresenterTests {
+  private let queue = MTLCreateSystemDefaultDevice()!.makeCommandQueue()!
+  private let log = SurfaceLog()
+
+  private func pool() throws -> SurfaceFrames {
+    let frames = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: queue.device, send: log.append)
+    #expect(frames.publish(EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 0)))
+    return frames
+  }
+
+  @Test func aMissingDrawableKeepsTheFrameForARetry() throws {
+    let frames = try pool()
+    let outcomes = Mutex<[Bool]>([])
+    let presenter = FramePresenter(
+      source: .surfaces(frames), commandQueue: queue, drawables: { nil })
+    presenter.setVisible(true)
+    for _ in 0..<20 {
+      presenter.render(force: true, onPresented: { value in outcomes.withLock { $0.append(value) } })
+    }
+    #expect(outcomes.withLock { $0 } == Array(repeating: false, count: 20))
+    #expect(frames.hasFrame)
+    #expect(log.commands.isEmpty)
+  }
+
+  @Test func onlyASustainedSizeMismatchRetiresThePool() throws {
+    let frames = try pool()
+    let wrong = DetachedLayer(queue.device, size: 32)
+    let right = DetachedLayer(queue.device, size: 64)
+    try wrong.requireDrawables()
+    try right.requireDrawables()
+    let source = Mutex(false)
+    let presenter = FramePresenter(
+      source: .surfaces(frames), commandQueue: queue,
+      drawables: { source.withLock { $0 } ? right.next() : wrong.next() })
+    presenter.setVisible(true)
+    let outcomes = Mutex<[Bool]>([])
+    let report: @Sendable (Bool) -> Void = { value in outcomes.withLock { $0.append(value) } }
+
+    // The layer reuses a drawable only once the last reference to it is gone.
+    func render(_ count: Int = 1, onPresented: (@Sendable (Bool) -> Void)? = nil) {
+      for _ in 0..<count {
+        autoreleasepool { presenter.render(force: true, onPresented: onPresented) }
+      }
+    }
+    render(FramePresenter.mismatchLimit - 1, onPresented: report)
+    #expect(outcomes.withLock { $0 } == [false, false, false, false, false])
+    #expect(frames.hasFrame)
+    #expect(log.commands.isEmpty)
+
+    // The right size draws the frame that was waiting and starts the count again.
+    source.withLock { $0 = true }
+    render()
+    #expect(!frames.hasFrame)
+    source.withLock { $0 = false }
+    #expect(frames.publish(EngineSurfaceFrame(id: frames.id, sequence: 2, slot: 1)))
+    render(FramePresenter.mismatchLimit - 1)
+    #expect(frames.hasFrame)
+    #expect(!log.commands.contains(.fallback(frames.id)))
+    render()
+    #expect(!frames.hasFrame)
+    #expect(log.commands.contains(.fallback(frames.id)))
+  }
+
+  @Test func reportsWhenThereIsNothingLeftToEncode() throws {
+    let frames = try pool()
+    let layer = DetachedLayer(queue.device, size: 64)
+    try layer.requireDrawables()
+    let presenter = FramePresenter(
+      source: .surfaces(frames), commandQueue: queue,
+      drawables: {
+        // The frame goes away while the compositor keeps the caller waiting.
+        frames.discardPending(retiring: false)
+        return layer.next()
+      })
+    presenter.setVisible(true)
+    let outcomes = Mutex<[Bool]>([])
+    presenter.render(force: true, onPresented: { value in outcomes.withLock { $0.append(value) } })
+    #expect(outcomes.withLock { $0 } == [false])
+    #expect(!log.commands.contains(.fallback(frames.id)))
+  }
+}

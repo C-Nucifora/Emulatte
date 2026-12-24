@@ -10,15 +10,32 @@ import QuartzCore
 /// is drawn while a static frame remains visible.
 @MainActor
 public final class FrameDisplayView: NSView {
-  private let commandQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+  /// Carries a command to the producer and reports its answer.
+  typealias SurfacePost = @Sendable (SurfaceCommand, EngineControl.Completion?) -> Void
+  /// Fetches an offer's surfaces. Blocks, so it runs on a thread of its own.
+  typealias SurfaceImport =
+    @Sendable (any MTLDevice, @escaping @Sendable (SurfaceCommand) -> Void) throws -> SurfaceFrames
+
+  private let commandQueue: (any MTLCommandQueue)?
   private let renderQueue = DispatchQueue(
     label: "FrameDisplay.render", qos: .userInteractive, autoreleaseFrequency: .workItem)
   private(set) var presenter: FramePresenter?
-  private var offered: SurfaceGeneration?
+  /// An offer whose surfaces are still on their way. Until they arrive, the
+  /// presenter keeps whatever it was showing.
+  private var connecting: SurfaceGeneration?
+  private var active: SurfaceGeneration? { presenter?.source.pool?.id }
+  /// How long the active pool survives a rejected release or refresh. The engine
+  /// rejects them once it has replaced a pool, and the offer that says so comes
+  /// on another socket. A second is ample for that and short for a stuck window.
+  var retirementGrace = Duration.seconds(1)
+  /// The ring that the active pool replaced, if it had the same layout, and the
+  /// host's callback for it.
   private var fallbackRing: SharedFrameRing?
+  private var fallbackFirstFrame: (() -> Void)?
   // A previous generation can stay visible while the replacement is empty.
   // Keep only its layer. The ring and staging buffers can be released.
   private var visibleLayer: CAMetalLayer?
+  private var visibleSize = CGSize.zero
   private var retry: CADisplayLink?
   private var observation: PresentationObservation?
   public var onFirstFrame: (() -> Void)?
@@ -29,12 +46,19 @@ public final class FrameDisplayView: NSView {
     didSet { observation = onPresentation.map(PresentationObservation.init) }
   }
 
-  public override init(frame frameRect: NSRect) {
+  public override convenience init(frame frameRect: NSRect) {
+    self.init(
+      frame: frameRect, commandQueue: MTLCreateSystemDefaultDevice()?.makeCommandQueue())
+  }
+
+  init(frame frameRect: NSRect, commandQueue: (any MTLCommandQueue)?) {
+    self.commandQueue = commandQueue
     super.init(frame: frameRect)
     setUpLayer()
   }
 
   public required init?(coder: NSCoder) {
+    commandQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
     super.init(coder: coder)
     setUpLayer()
   }
@@ -49,8 +73,9 @@ public final class FrameDisplayView: NSView {
   public func map(sharedMemoryName: String, layout: FrameLayout) throws {
     guard let commandQueue else { throw FrameDisplayError.metalUnavailable }
     let ring = try SharedFrameRing(name: sharedMemoryName, layout: layout)
-    offered = nil
+    connecting = nil
     fallbackRing = ring
+    fallbackFirstFrame = nil
     show(FramePresenter(source: .ring(ring), commandQueue: commandQueue), keepPicture: true)
     render()
   }
@@ -61,54 +86,69 @@ public final class FrameDisplayView: NSView {
     surfacePool offer: EngineSurfacePool, session: UUID, control: EngineControl,
     onFirstFrame: (@MainActor @Sendable () -> Void)? = nil
   ) {
-    guard offered != offer.id, let commandQueue else { return }
-    offered = offer.id
+    connect(
+      offer, onFirstFrame: onFirstFrame, post: { control.post(.surface($0), completion: $1) }
+    ) { device, send in
+      guard let producer = control.peer else { throw FrameDisplayError.invalidLayout }
+      return try SurfaceFrames.connect(
+        offer, session: session, producer: producer, device: device, send: send)
+    }
+  }
+
+  func connect(
+    _ offer: EngineSurfacePool, onFirstFrame: (@MainActor @Sendable () -> Void)? = nil,
+    post: @escaping SurfacePost, using importer: @escaping SurfaceImport
+  ) {
+    let id = offer.id
+    guard connecting != id, active != id else { return }
+    // Without an answer the producer would hold the surfaces and wait.
+    guard let commandQueue else { return post(.fallback(id), nil) }
+    connecting = id
     let send: @Sendable (SurfaceCommand) -> Void = { [weak self] command in
       if case .fallback = command {
-        Task { @MainActor in self?.fallback(from: offer.id) }
-        control.post(.surface(command))
-      } else {
-        control.post(.surface(command)) { [weak self] result in
-          if case .failure = result {
-            Task { @MainActor in
-              guard let self, self.offered == offer.id else { return }
-              self.fallback(from: offer.id)
-              control.post(.surface(.fallback(offer.id)))
-            }
-          }
-        }
+        post(command, nil)
+        Task { @MainActor in self?.fallback(from: id) }
+        return
+      }
+      post(command) { [weak self] result in
+        guard case .failure(let error) = result else { return }
+        Task { @MainActor in self?.failed(command, of: id, error: error, post: post) }
       }
     }
     let device = SurfaceDevice(device: commandQueue.device)
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let frames = try? SurfaceFrames.connect(
-        offer, session: session, device: device.device, send: send)
+    Thread.detachNewThread { [weak self] in
+      let frames = autoreleasepool { try? importer(device.device, send) }
       Task { @MainActor in
-        guard let self, self.offered == offer.id else { return }
-        guard let frames else { return send(.fallback(offer.id)) }
-        if let onFirstFrame { self.onFirstFrame = { onFirstFrame() } }
+        guard let self, self.connecting == id else { return }
+        self.connecting = nil
+        // The active pool, if there is one, carries on. Only this offer failed.
+        guard let frames else { return post(.fallback(id), nil) }
         self.install(frames)
-        send(.accept(offer.id))
+        if let onFirstFrame { self.onFirstFrame = { onFirstFrame() } }
+        send(.accept(id))
       }
     }
   }
 
   func install(_ frames: SurfaceFrames) {
     guard let commandQueue else { return }
-    offered = frames.id
-    if presenter?.source.pool != nil || fallbackRing?.layout.generation != frames.id.generation
-      || fallbackRing?.layout.width != frames.layout.width
-      || fallbackRing?.layout.height != frames.layout.height
+    connecting = nil
+    let layout = frames.layout
+    if active == nil, let ring = fallbackRing, ring.layout.generation == layout.generation,
+      ring.layout.width == layout.width, ring.layout.height == layout.height
     {
+      fallbackFirstFrame = onFirstFrame
+    } else {
       fallbackRing = nil
+      fallbackFirstFrame = nil
     }
     show(FramePresenter(source: .surfaces(frames), commandQueue: commandQueue), keepPicture: true)
   }
 
   func fallback(from id: SurfaceGeneration) {
-    guard offered == id, let commandQueue else { return }
-    offered = nil
-    guard case .surfaces = presenter?.source else { return }
+    guard active == id, let commandQueue else { return }
+    // The pool's callback describes a picture that is not coming any more.
+    onFirstFrame = fallbackFirstFrame
     // The old ring may still contain an image older than the last blit.
     // Wait for a fresh publication or the engine's replacement layout.
     let next = fallbackRing.map {
@@ -116,6 +156,27 @@ public final class FrameDisplayView: NSView {
         source: .ring($0), commandQueue: commandQueue, blankedThrough: $0.publishedSequence)
     }
     show(next, keepPicture: true)
+  }
+
+  /// The producer refused a command or the connection ended. A late answer for
+  /// a pool that has been replaced means nothing.
+  private func failed(
+    _ command: SurfaceCommand, of id: SurfaceGeneration, error: EngineError,
+    post: @escaping SurfacePost
+  ) {
+    guard active == id else { return }
+    if case .rejected = error, command != .accept(id) {
+      Task { [weak self, retirementGrace] in
+        try? await Task.sleep(for: retirementGrace)
+        // An offer on its way settles the question, whichever way it ends.
+        guard let self, self.active == id, self.connecting == nil else { return }
+        self.fallback(from: id)
+        post(.fallback(id), nil)
+      }
+      return
+    }
+    fallback(from: id)
+    post(.fallback(id), nil)
   }
 
   public func signalNewFrame() {
@@ -140,8 +201,9 @@ public final class FrameDisplayView: NSView {
   }
 
   public func releaseLayout() {
-    offered = nil
+    connecting = nil
     fallbackRing = nil
+    fallbackFirstFrame = nil
     show(nil)
   }
 
@@ -189,7 +251,7 @@ public final class FrameDisplayView: NSView {
     retry = nil
   }
 
-  @objc private func retryFirstFrame(_ link: CADisplayLink) {
+  @objc private func retryPresentation(_ link: CADisplayLink) {
     guard link === retry else { return }
     cancelRetry()
     if window?.occlusionState.contains(.visible) == true { render(force: true) }
@@ -233,14 +295,17 @@ public final class FrameDisplayView: NSView {
     let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
     presenter.setVisible(visible)
     guard visible else { return }
-    let first: (@Sendable (Bool) -> Void)?
-    if visibleLayer === presenter.layer {
-      first = nil
+    let isShown = visibleLayer === presenter.layer
+    let outcome: (@Sendable (Bool) -> Void)?
+    if isShown, presenter.source.pool == nil {
+      outcome = nil
     } else {
-      first = { [weak self, weak presenter] displayed in
+      outcome = { [weak self, weak presenter] displayed in
+        // Once the layer is on screen only a missed surface frame matters.
+        guard !displayed || !isShown else { return }
         Task { @MainActor in
           guard let self, let presenter else { return }
-          self.firstPresentation(of: presenter, displayed: displayed)
+          self.presentation(of: presenter, displayed: displayed)
         }
       }
     }
@@ -248,38 +313,47 @@ public final class FrameDisplayView: NSView {
     // The view owns the presenter. A draw still queued when it is replaced
     // must not wait for a drawable or copy a frame nobody will see.
     renderQueue.async { [weak presenter] in
-      presenter?.render(force: force, onPresented: first, reportTime: report)
+      presenter?.render(force: force, onPresented: outcome, reportTime: report)
     }
   }
 
-  private func firstPresentation(of source: FramePresenter, displayed: Bool) {
-    guard source === presenter, visibleLayer !== source.layer else { return }
+  private func presentation(of source: FramePresenter, displayed: Bool) {
+    guard source === presenter else { return }
+    let isFirst = visibleLayer !== source.layer
     guard displayed else {
       // A new layer can miss its first presentation while Core Animation is
-      // attaching it. A static app may never send a second frame.
+      // attaching it. A static app may never send a second frame. Surfaces can
+      // miss a later one too, and the lease is held until it is drawn.
+      guard isFirst || source.source.pool != nil else { return }
       guard retry == nil, window?.occlusionState.contains(.visible) == true else { return }
-      let link = displayLink(target: self, selector: #selector(retryFirstFrame(_:)))
+      let link = displayLink(target: self, selector: #selector(retryPresentation(_:)))
       retry = link
       link.add(to: .main, forMode: .common)
       return
     }
+    guard isFirst else { return }
     cancelRetry()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     visibleLayer?.removeFromSuperlayer()
     source.layer.isOpaque = true
     visibleLayer = source.layer
+    visibleSize = CGSize(width: source.source.layout.width, height: source.source.layout.height)
     CATransaction.commit()
     onFirstFrame?()
   }
 
   /// The drawable keeps the source's size; Core Animation scales it to this
   /// frame, so resizing needs no new frame.
+  ///
+  /// `FramePresenter` sets the drawable size once, before it draws. From then on
+  /// the render queue may be waiting in `nextDrawable`, so the main thread must
+  /// not write it, even with the same value.
   private func fitVideo() {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     if let visibleLayer, visibleLayer !== presenter?.layer {
-      fit(visibleLayer, source: visibleLayer.drawableSize)
+      fit(visibleLayer, source: visibleSize)
     }
     if let presenter {
       let layout = presenter.source.layout
@@ -295,7 +369,6 @@ public final class FrameDisplayView: NSView {
     layer.frame = CGRect(
       x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
       width: size.width, height: size.height)
-    layer.drawableSize = source
   }
 }
 

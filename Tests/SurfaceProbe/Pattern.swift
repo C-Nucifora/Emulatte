@@ -41,9 +41,10 @@ struct Pattern {
     init(device: any MTLDevice, window: UInt64) {
       let width = 2560
       let height = 1440
+      let stride = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4)
       offer = EngineSurfacePool(
         id: SurfaceGeneration(window: window, generation: 1, pool: UUID()), producer: getpid(),
-        width: width, height: height, bytesPerRow: width * 4)
+        width: width, height: height, bytesPerRow: stride)
       let descriptor = MTLTextureDescriptor.texture2DDescriptor(
         pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
       descriptor.usage = [.shaderRead, .shaderWrite]
@@ -53,7 +54,7 @@ struct Pattern {
       descriptor.pixelFormat = .bgra8Unorm
       surfaces = (0..<3).map { _ in
         IOSurface(properties: [
-          .width: width, .height: height, .bytesPerRow: width * 4,
+          .width: width, .height: height, .bytesPerRow: stride,
           .bytesPerElement: 4, .pixelFormat: 0x4247_5241,
         ])!
       }
