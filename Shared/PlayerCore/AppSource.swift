@@ -71,8 +71,7 @@ public enum AppSourceError: LocalizedError, Equatable, Sendable {
   }
 }
 
-/// Tells an image's own apps from the ones a user added. The guest's app list does
-/// not say which is which, so this goes by package name.
+/// Only older guests need the package name guess.
 public enum AppSourceLibrary {
   /// Apps in the Android images that don't use the `com.android.` prefix.
   private static let builtIn: Set<String> = [
@@ -82,6 +81,9 @@ public enum AppSourceLibrary {
   ]
 
   public static func hasAddedApp(_ apps: [GuestApp]) -> Bool {
-    apps.contains { !$0.package.hasPrefix("com.android.") && !builtIn.contains($0.package) }
+    apps.contains { app in
+      if let system = app.system { return !system }
+      return !app.package.hasPrefix("com.android.") && !builtIn.contains(app.package)
+    }
   }
 }

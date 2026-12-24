@@ -41,11 +41,13 @@ public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
   public let versionName: String
   /// Zero if an older guest did not send one.
   public let versionCode: Int64
+  /// Older guests do not distinguish built-in apps.
+  public let system: Bool?
   public var id: String { package + "/" + activity }
 
   public init(
     package: String, activity: String, label: String, category: Int = -1,
-    versionName: String = "", versionCode: Int64 = 0
+    versionName: String = "", versionCode: Int64 = 0, system: Bool? = nil
   ) {
     self.package = package
     self.activity = activity
@@ -53,6 +55,7 @@ public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
     self.category = category
     self.versionName = versionName
     self.versionCode = versionCode
+    self.system = system
   }
 
   public init(from decoder: any Decoder) throws {
@@ -63,7 +66,8 @@ public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
       label: try values.decode(String.self, forKey: .label),
       category: try values.decodeIfPresent(Int.self, forKey: .category) ?? -1,
       versionName: try values.decodeIfPresent(String.self, forKey: .versionName) ?? "",
-      versionCode: try values.decodeIfPresent(Int64.self, forKey: .versionCode) ?? 0)
+      versionCode: try values.decodeIfPresent(Int64.self, forKey: .versionCode) ?? 0,
+      system: try values.decodeIfPresent(Bool.self, forKey: .system))
   }
 }
 
@@ -83,6 +87,7 @@ public struct GuestImageInfo: Decodable, Equatable, Sendable {
   public let sdk: String
   public let type: String
   public let securityPatch: String
+  public let features: [String]?
 }
 
 public struct GuestDisplay: Decodable, Sendable {
@@ -111,6 +116,12 @@ public struct GuestClient: Sendable {
       throw GuestError.invalidReply
     }
     return image
+  }
+
+  /// Guests can predate either the field or the whole request.
+  public func imageFeatures() async -> Set<String> {
+    let info = try? await imageInfo()
+    return Set(info?.features ?? [])
   }
 
   public func displays() async throws -> [GuestDisplay] {

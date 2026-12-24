@@ -343,7 +343,14 @@
       }
     }
 
-    @Test func noticesAnAddedApp() {
+    @Test func theGuestKnowsWhichAppsCameWithAndroid() {
+      let bundled = GuestApp(package: "org.example.browser", activity: ".Main", label: "Web", system: true)
+      let added = GuestApp(package: "com.android.extra", activity: ".Main", label: "Extra", system: false)
+      #expect(!AppSourceLibrary.hasAddedApp([bundled]))
+      #expect(AppSourceLibrary.hasAddedApp([bundled, added]))
+    }
+
+    @Test func noticesAnAddedAppOnOlderGuests() {
       func app(_ package: String) -> GuestApp {
         GuestApp(package: package, activity: package + ".Main", label: package)
       }

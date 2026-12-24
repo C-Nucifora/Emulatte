@@ -13,7 +13,7 @@
           try guest.reply(
             #"{"v":1,"ok":true,"sdk":37,"apps":["#
               + #"{"package":"com.example.notes","activity":".Main","label":"Notes","#
-              + #""category":7,"versionName":"2.1","versionCode":4294967297},"#
+              + #""category":7,"versionName":"2.1","versionCode":4294967297,"system":false},"#
               + #"{"package":"com.example.notes","activity":".Scan","label":"Scan"}]}"#)
         },
         test: { client in
@@ -22,7 +22,7 @@
           let expected = [
             GuestApp(
               package: "com.example.notes", activity: ".Main", label: "Notes",
-              category: 7, versionName: "2.1", versionCode: 4_294_967_297),
+              category: 7, versionName: "2.1", versionCode: 4_294_967_297, system: false),
             GuestApp(package: "com.example.notes", activity: ".Scan", label: "Scan"),
           ]
           #expect(apps == expected)
@@ -43,9 +43,31 @@
           let expected = GuestImageInfo(
             revision: "123abc", payloadSHA256: "", stockBuild: "17174557",
             fingerprint: "aosp/test", release: "17", sdk: "37", type: "userdebug",
-            securityPatch: "2026-09-05")
+            securityPatch: "2026-09-05", features: nil)
           #expect(info == expected)
         })
+    }
+
+    @Test func imageFeaturesIncludeOnlyReportedWords() async throws {
+      let image = #"{"v":1,"ok":true,"image":{"revision":"","payloadSHA256":"","stockBuild":"","#
+        + #""fingerprint":"","release":"","sdk":"","type":"","securityPatch":"""#
+      let cases: [(String, Set<String>)] = [
+        (#"{"v":1,"ok":false,"error":"unknown operation"}"#, []),
+        (image + "}}", []),
+        (image + #","features":[]}}"#, []),
+        (image + #","features":["external-camera","future"]}}"#, ["external-camera", "future"]),
+      ]
+      for (reply, expected) in cases {
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "image.info"])
+            try guest.reply(reply)
+          },
+          test: { client in
+            let words = await client.imageFeatures()
+            #expect(words == expected)
+          })
+      }
     }
 
     @Test func displaysReturnsEveryField() async throws {
