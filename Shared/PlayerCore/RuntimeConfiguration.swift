@@ -197,7 +197,10 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   ]
 
   /// Hold SessionLock throughout. Snapshotting a new build reads every image.
-  public func prepare(cameraAuthorized: Bool = false) throws -> RuntimePlan {
+  /// `source` confirms images that come from its download folder.
+  public func prepare(cameraAuthorized: Bool = false, source: ImageSource? = nil) throws
+    -> RuntimePlan
+  {
     let files = try checkedFiles(bundled: BundledRuntime.current, signing: SystemSignatures())
     try PlayerPaths.privateDirectory(PlayerPaths.support)
     if mode == .attach, let activeRuntime {
@@ -209,8 +212,10 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let identity = EngineBinary.identity(from: files.engine)
     let features = EngineBinary.features(from: files.engine)
     try files.boot.checkEngine(identity: identity, features: features)
+    let expected = selection == nil ? try ImageSource.identity(of: images, source: source) : nil
     let selected = try instanceStore.resolve(
-      source: images, names: Self.imageNames, selection: selection, dataSizeGiB: dataSizeGiB)
+      source: images, names: Self.imageNames, selection: selection, dataSizeGiB: dataSizeGiB,
+      expecting: expected)
     try Task.checkCancellation()
     let instance = instanceStore.directory(for: selected)
     let bootState = files.boot.state

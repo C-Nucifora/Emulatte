@@ -437,8 +437,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     // Initial image import can cross volumes. Keep the UI responsive and
     // retain the session lock until even a cancelled import has cleaned up.
     let cameraAuthorized = camera.authorized
+    let source = imageSetup?.source
     let worker = Task.detached(priority: .userInitiated) { [settings] in
-      try settings.prepare(cameraAuthorized: cameraAuthorized)
+      try settings.prepare(cameraAuthorized: cameraAuthorized, source: source)
     }
     preparing = worker
     Task {

@@ -106,6 +106,12 @@ struct ImageSourceTests {
     // Two copies of the same data, with holes in super and userdata.
     #expect(offer.spaceBytes >= compressed + (2 << 20))
     #expect(offer.spaceBytes < compressed + (5 << 20))
+    // The store refuses with the same number.
+    var full = fixture.store(server)
+    full.freeSpace = { _ in 0 }
+    let store = full
+    let refused = await #expect(throws: ImageStoreError.self) { try await store.install(from: base) }
+    #expect(refused == .insufficientSpace(required: offer.spaceBytes, available: 0))
     var settings = RuntimeConfiguration()
     settings.dataSizeGiB = 32
     let task = model.install(settings: settings) { images, selection in
@@ -217,6 +223,119 @@ struct ImageSourceTests {
     #expect(model.offer == nil)
   }
 
+  private func install(_ source: ImageSource) async throws -> RuntimeConfiguration {
+    let model = ImageSourceModel(source: source)
+    await model.check(selection: nil)
+    var settings = RuntimeConfiguration()
+    let task = model.install(settings: settings) { images, selection in
+      settings.images = images
+      settings.selection = selection
+    }
+    await task?.value
+    _ = try #require(settings.selection)
+    return settings
+  }
+
+  @Test(arguments: [false, true]) func aRecordNobodyCanConfirmGetsRepaired(firstRun: Bool)
+    async throws
+  {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    let source = try source(fixture, server)
+    let settings = try await install(source)
+    try Data("{}".utf8).write(to: source.images.appending(path: "installed.json"))
+
+    server.requests = Requests()
+    let model = ImageSourceModel(source: try self.source(fixture, server))
+    var current = firstRun ? RuntimeConfiguration() : settings
+    await model.check(selection: current.selection)
+    let offer = try #require(model.offer)
+    #expect(model.message == nil)
+    #expect(offer.canInstall)
+    #expect(offer.isRepair == !firstRun)
+    let task = model.install(settings: current) { images, selection in
+      current.images = images
+      current.selection = selection
+    }
+    await task?.value
+    // The images themselves were fine, and so was the disk made from them.
+    #expect(await server.requests.chunks.isEmpty)
+    #expect(current.selection == settings.selection)
+    await model.check(selection: current.selection)
+    #expect(model.offer == nil && model.message == nil)
+  }
+
+  @Test func onlyConfirmedDownloadsBecomeANewInstance() async throws {
+    let fixture = try Fixture()
+    let source = try source(fixture, try fixture.make())
+    let support = source.support
+    let settings = try await install(source)
+    let expected = try #require(
+      try ImageSource.identity(of: source.images, source: source, support: support))
+    #expect(expected == settings.selection?.digest)
+    // The engine checks a folder that the user chose.
+    #expect(try ImageSource.identity(of: fixture.root, source: source, support: support) == nil)
+    // Without the source that installed them, nothing vouches for these files.
+    #expect(throws: PlayerError.self) {
+      try ImageSource.identity(of: source.images, source: nil, support: support)
+    }
+
+    try Data("changed".utf8).write(to: source.images.appending(path: "boot.img"))
+    let instances = InstanceStore(support: support)
+    func count() throws -> Int {
+      try FileManager.default.contentsOfDirectory(
+        atPath: support.appending(path: "Instances").path).count
+    }
+    let before = try count()
+    let error = #expect(throws: PlayerError.self) {
+      try instances.resolve(
+        source: source.images, names: Manifest.names, selection: nil, dataSizeGiB: 32,
+        expecting: expected)
+    }
+    #expect(error?.message.contains("Download Android again") == true)
+    #expect(try count() == before)
+
+    try Data("{}".utf8).write(to: source.images.appending(path: "installed.json"))
+    #expect(throws: PlayerError.self) {
+      try ImageSource.identity(of: source.images, source: source, support: support)
+    }
+  }
+
+  @Test func aNewReleaseSaysWhenItLeavesAnInstanceBehind() async throws {
+    let fixture = try Fixture()
+    let first = try fixture.make()
+    let model = ImageSourceModel(source: try source(fixture, first))
+    await model.check(selection: nil)
+    #expect(model.offer?.leavesInstance == false)
+    _ = try await install(try source(fixture, first))
+    await model.check(selection: nil)
+    #expect(model.offer?.leavesInstance == false)
+    let next = ImageSourceModel(source: try source(fixture, try fixture.make(2)))
+    await next.check(selection: nil)
+    #expect(next.offer?.leavesInstance == true)
+  }
+
+  @Test func problemsOnThisMacStopSetupBeforeTheDownload() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let source = try source(fixture, server)
+    let model = ImageSourceModel(source: source)
+    await model.check(selection: nil)
+    var settings = RuntimeConfiguration()
+    settings.dataSizeGiB = Int.max
+    await model.install(settings: settings) { _, _ in Issue.record("Accepted the disk") }?.value
+    #expect(model.message?.contains("whole number of GiB") == true)
+
+    let lock = try SessionLock(support: source.support)
+    await model.install(settings: RuntimeConfiguration()) { _, _ in
+      Issue.record("Ignored the lock")
+    }?.value
+    withExtendedLifetime(lock) {}
+    #expect(model.message == "Another copy of Emulatte is managing this session.")
+    #expect(await server.requests.chunks.isEmpty)
+    #expect(model.offer?.canInstall == true)
+  }
+
   @Test func storeErrorsGiveNextSteps() {
     let cases: [(ImageStoreError, String)] = [
       (.insecureURL, "HTTPS"), (.download, "Check your connection"),
@@ -227,7 +346,7 @@ struct ImageSourceTests {
       (.invalidXZ, "Check for a newer release"), (.decoderMemory, "Check for a newer release"),
       (.imageMismatch("boot.img"), "boot.img"), (.insufficientSpace(required: 50, available: 25),
         "50 bytes and 25 are free"),
-      (.busy, "Wait for it to finish"), (.untrustedRecord, "Restore the image folder"),
+      (.busy, "Wait for it to finish"), (.untrustedRecord, "Download it again"),
       (.publicationUnconfirmed, "Check the disk"), (.storage, "Check disk space"),
       (.cancelled, "resume"),
     ]

@@ -101,9 +101,8 @@ public final class ImageSourceModel {
 
   static func explain(_ error: any Error) -> String {
     if error is CancellationError { return explain(ImageStoreError.cancelled) }
-    if error is ImageSourceError {
-      return "The copied images changed. Download Android again before starting it."
-    }
+    // These already say what to do.
+    if let failure = error as? PlayerError { return failure.message }
     guard let failure = error as? ImageStoreError else {
       return "\(error.localizedDescription) Check the instance folder and try again."
     }
@@ -139,7 +138,7 @@ public final class ImageSourceModel {
     case .busy:
       return "Another image installation is running. Wait for it to finish and try again."
     case .untrustedRecord:
-      return "Emulatte could not verify the installed release. Restore the image folder from a backup."
+      return "Emulatte could not verify the installed release. Download it again to repair it."
     case .publicationUnconfirmed:
       return "The disk could not confirm the new images. Check the disk and reinstall before use."
     case .storage:

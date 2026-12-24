@@ -200,8 +200,10 @@ struct InstanceStore: Sendable {
 
   /// A selection reopens its own snapshot and ignores `source` and `dataSizeGiB`.
   /// Pass nil to import `source`, or to find the instance that already has its contents.
+  /// `expecting` is the signed identity a downloaded folder must still have.
   func resolve(
-    source: URL, names: [String], selection: InstanceSelection?, dataSizeGiB: Int
+    source: URL, names: [String], selection: InstanceSelection?, dataSizeGiB: Int,
+    expecting: String? = nil
   ) throws -> InstanceSelection {
     let names = names.sorted()
     if selection == nil {
@@ -243,6 +245,10 @@ struct InstanceStore: Sendable {
     }
     try folder.privateFolder("Images").verifyImages(recorded)
     let manifest = Manifest(id: UUID(), dataSizeGiB: dataSizeGiB, images: recorded)
+    guard expecting == nil || manifest.digest == expecting else {
+      throw PlayerError(
+        "The downloaded images changed. Download Android again before starting it.")
+    }
     if let existing = try instance(matching: manifest.digest, in: instances) {
       return try reopen(existing, in: instances, digest: manifest.digest, names: names)
     }
@@ -396,6 +402,22 @@ struct InstanceStore: Sendable {
       return id
     }
     return nil
+  }
+
+  /// Whether an instance made from other images is here. Its disk is not moved.
+  func hasInstance(otherThan digest: String) -> Bool {
+    do {
+      let base = try File(support, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+      let instances = try base.privateFolder(root.lastPathComponent)
+      for name in try FileManager.default.contentsOfDirectory(atPath: root.path) {
+        guard UUID(uuidString: name) != nil,
+          let list = try? readManifest(Manifest.ImageList.self, in: instances.privateFolder(name)),
+          list.digest != digest
+        else { continue }
+        return true
+      }
+    } catch {}
+    return false
   }
 
   /// The session lock rules out another live import, so these came from a crash.

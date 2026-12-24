@@ -64,19 +64,52 @@ public struct ImageSource: Sendable {
 
   var images: URL { root.appending(path: "Images") }
 
+  /// Nil also when the pinned keys don't confirm the record, as after a key change.
+  /// Installing a release repairs that.
+  private func installed() throws -> ImageRelease? {
+    do {
+      return try store(using: transport).installed()
+    } catch ImageStoreError.untrustedRecord {
+      return nil
+    }
+  }
+
+  /// The signed identity that an import from a download folder must have. The
+  /// store checked those files when it saved them, and they can have changed since.
+  /// Nil for a folder the user chose.
+  static func identity(
+    of images: URL, source: ImageSource?, support: URL = PlayerPaths.support
+  ) throws -> String? {
+    let path = images.standardizedFileURL.path
+    guard [folder, testFolder].contains(where: {
+      support.appending(path: "\($0)/Images").standardizedFileURL.path == path
+    }) else { return nil }
+    guard let source, source.images.standardizedFileURL.path == path,
+      let release = try source.installed(), release.sequence >= source.minimum
+    else {
+      throw PlayerError(
+        "Emulatte can't confirm the downloaded images. Download Android again, or choose another image folder in Runtime.")
+    }
+    return release.identity
+  }
+
   func check(selection: InstanceSelection?) async throws -> ImageOffer? {
     let preview = ImageSourcePreview(transport)
     let store = store(using: preview)
-    let installed = try store.installed()
+    let installed = try installed()
     let release = try await store.release(at: base)
     guard release.sequence >= minimum else { throw ImageStoreError.downgrade }
-    if let selection {
-      guard let installed else { throw ImageStoreError.untrustedRecord }
-      if release.sequence == installed.sequence, installed.identity == selection.digest { return nil }
+    if let selection, let installed, release.sequence == installed.sequence,
+      installed.identity == selection.digest
+    {
+      return nil
     }
     try Task.checkCancellation()
     return try ImageOffer(
-      release: release, selection: selection, sizes: preview.sizes(on: support))
+      release: release, selection: selection, isRepair: selection != nil && installed == nil,
+      leavesInstance: selection == nil
+        && InstanceStore(support: support).hasInstance(otherThan: release.identity),
+      sizes: preview.sizes(on: support))
   }
 
   func install(
@@ -85,27 +118,27 @@ public struct ImageSource: Sendable {
     // Finish the stream even if the session lock fails before install starts.
     defer { progress.finish() }
     guard offer.canInstall, offer.release.sequence >= minimum else { throw ImageStoreError.downgrade }
+    // Don't download a gigabyte first and then refuse the disk.
+    if offer.selection == nil { try InstanceStore.validateDataSize(dataSizeGiB) }
     let lock = try SessionLock(support: support)
     defer { withExtendedLifetime(lock) {} }
     let store = store(using: transport)
     let release = try await store.install(from: base, expecting: offer.release, progress: progress)
     if let selection = offer.selection { return selection }
     try Task.checkCancellation()
-    let selection = try InstanceStore(support: support).resolve(
+    return try InstanceStore(support: support).resolve(
       source: store.images, names: Array(release.hashes.keys), selection: nil,
-      dataSizeGiB: dataSizeGiB)
-    guard selection.digest == release.identity else { throw ImageSourceError.copyChanged }
-    return selection
+      dataSizeGiB: dataSizeGiB, expecting: release.identity)
   }
-}
-
-enum ImageSourceError: Error {
-  case copyChanged
 }
 
 public struct ImageOffer: Sendable {
   let release: ImageRelease
   let selection: InstanceSelection?
+  /// The store has no record it can confirm for the images in use.
+  public let isRepair: Bool
+  /// Another instance keeps its own disk, and this release starts with an empty one.
+  public let leavesInstance: Bool
   let sizes: (download: Int, space: Int)
 
   public var version: String { release.version }
