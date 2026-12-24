@@ -1,0 +1,280 @@
+Finding 4. Images are read up to their limit, pipes and devices are refused, and slot B system is hashed as a stream.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+index 439e429..eeb0892 100644
+--- a/engine/hvf/vmm/src/avb.rs
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -351,21 +351,97 @@ pub struct Verified {
+     pub rollback: Rollback,
+ }
+ 
++/// An image's bytes, as far as the engine has a use for them. Whoever can
++/// write the file decides its kind and its length, so both are looked at
++/// before the first byte is read.
+ fn read(partition: &str, path: Option<PathBuf>) -> Checked<Vec<u8>> {
++    use std::io::Read;
++    use std::os::unix::fs::OpenOptionsExt;
+     let Some(path) = path else { return refuse(partition, "missing", "there is no such image") };
+-    let data = std::fs::read(&path).or_else(|e| refuse(partition, "missing", format!("{}: {e}", path.display())))?;
+-    // CommonCrypto counts in 32 bits, and a salt goes first.
+-    if data.len() > 1 << 31 {
++    let missing = |e: io::Error| Refusal { partition: partition.into(), word: "missing", why: format!("{}: {e}", path.display()) };
++    // Opening a pipe to read waits for somebody to write, unless told not to.
++    let file = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&path).map_err(missing)?;
++    let metadata = file.metadata().map_err(missing)?;
++    if !metadata.is_file() {
++        return refuse(partition, "missing", format!("{} is not a file", path.display()));
++    }
++    // Only the struct at the start of a vbmeta image counts, as for libavb.
++    // CommonCrypto counts the others in 32 bits, and a salt goes first.
++    let limit = if partition.starts_with("vbmeta") { VBMETA_MAX as u64 } else { 1 << 31 };
++    if limit > VBMETA_MAX as u64 && metadata.len() > limit {
+         return refuse(partition, "malformed", "it is too large");
+     }
++    let mut data = Vec::new();
++    file.take(limit).read_to_end(&mut data).map_err(missing)?;
+     Ok(data)
+ }
+ 
++/// Where `footer` says the vbmeta struct of its partition is: offset and size.
++fn footer_target(footer: &[u8]) -> Option<(usize, usize)> {
++    let footer = Data(footer);
++    let found = footer.0.len() == FOOTER && footer.0.starts_with(b"AVBf") && footer.u32(4) == Some(1);
++    Some((footer.size(20).filter(|_| found)?, footer.size(28).filter(|size| *size <= VBMETA_MAX)?))
++}
++
+ /// The vbmeta struct a footer at the end of `data` points to.
+ fn behind_footer(data: &[u8]) -> Option<&[u8]> {
+-    let footer = Data(data.get(data.len().checked_sub(FOOTER)?..)?);
+-    let found = footer.0.starts_with(b"AVBf") && footer.u32(4) == Some(1);
+-    Data(data).range(footer.size(20).filter(|_| found)?, footer.size(28).filter(|size| *size <= VBMETA_MAX)?)
++    let (at, size) = footer_target(data.get(data.len().checked_sub(FOOTER)?..)?)?;
++    Data(data).range(at, size)
++}
++
++/// A logical partition of a super image, read where its extents say. The
++/// table is unsigned, so the partition is never held in memory whole: its
++/// length is whatever the table says.
++struct Extents<'a> {
++    file: &'a std::fs::File,
++    /// Offset in the image and length, of each piece in order.
++    pieces: Vec<(u64, u64)>,
++}
++
++impl Extents<'_> {
++    /// `len` bytes of the partition from `at`.
++    fn range(&self, at: u64, len: usize) -> io::Result<Vec<u8>> {
++        let mut bytes = vec![0; len];
++        let (mut skip, mut filled) = (at, 0);
++        for (start, piece) in &self.pieces {
++            if skip >= *piece {
++                skip -= piece;
++                continue;
++            }
++            let now = (len - filled).min((piece - skip).min(usize::MAX as u64) as usize);
++            self.file.read_exact_at(&mut bytes[filled..filled + now], start + skip)?;
++            (skip, filled) = (0, filled + now);
++            if filled == len {
++                break;
++            }
++        }
++        if filled == len { Ok(bytes) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
++    }
++
++    /// The partition from its start, a megabyte in memory at a time.
++    fn stream(&self) -> impl io::Read + '_ {
++        let mut pieces = self.pieces.iter();
++        let (mut at, mut left) = (0u64, 0u64);
++        let next = move |buffer: &mut [u8]| -> io::Result<usize> {
++            while left == 0 {
++                let Some((start, piece)) = pieces.next() else { return Ok(0) };
++                (at, left) = (*start, *piece);
++            }
++            let now = buffer.len().min(left.min(usize::MAX as u64) as usize);
++            self.file.read_exact_at(&mut buffer[..now], at)?;
++            (at, left) = (at + now as u64, left - now as u64);
++            Ok(now)
++        };
++        io::BufReader::with_capacity(1 << 20, Pieces(next))
++    }
++}
++
++struct Pieces<F>(F);
++
++impl<F: FnMut(&mut [u8]) -> io::Result<usize>> io::Read for Pieces<F> {
++    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
++        (self.0)(buffer)
++    }
+ }
+ 
+ /// Checks everything `vbmeta` leads to, short of what Android checks itself.
+@@ -434,42 +510,60 @@ pub fn verify(key: &Key, vbmeta: &Path, image: impl Fn(&str) -> Option<PathBuf>,
+ /// mounts it without dm-verity. An image may do without one.
+ pub fn verify_system_other(key: &Key, super_image: &Path, stored: &Rollback, rollback: &mut Rollback) -> Checked<()> {
+     let file = std::fs::File::open(super_image).or_else(|e| refuse("super", "missing", format!("{}: {e}", super_image.display())))?;
+-    let Some(extents) = logical_partition(&file, "system_b") else { return refuse("super", "malformed", "its table of partitions is damaged") };
++    let Some(pieces) = logical_partition(&file, "system_b") else { return refuse("super", "malformed", "its table of partitions is damaged") };
+     let size = file.metadata().map(|metadata| metadata.len()).or_else(|e| refuse("super", "missing", e.to_string()))?;
+-    let mut data = Vec::new();
+-    for (at, len) in extents {
+-        let start = data.len();
++    let mut len = 0u64;
++    for (at, piece) in &pieces {
+         // The table can name any place and any length. Neither may wrap or
+-        // reach past the image, and no memory is set aside before that is known.
+-        if at.checked_add(len).is_none_or(|end| end > size) {
++        // reach past the image.
++        if at.checked_add(*piece).is_none_or(|end| end > size) {
+             return refuse("super", "malformed", "its table of partitions points outside the image");
+         }
+-        if len > (1 << 31) - start as u64 {
++        if *piece > (1 << 31) - len {
+             return refuse(SYSTEM_OTHER, "malformed", "it is too large");
+         }
+-        data.resize(start + len as usize, 0);
+-        file.read_exact_at(&mut data[start..], at).or_else(|e| refuse(SYSTEM_OTHER, "missing", e.to_string()))?;
++        len += piece;
+     }
+-    if data.is_empty() {
++    if len == 0 {
+         return Ok(());
+     }
+-    let vbmeta = Vbmeta::verify(SYSTEM_OTHER, behind_footer(&data).unwrap_or_default(), &key.0)?;
++    let partition = Extents { file: &file, pieces };
++    // The footer in its last bytes, and the struct that it points to.
++    let footer = len.checked_sub(FOOTER as u64).and_then(|at| partition.range(at, FOOTER).ok());
++    let behind = footer.and_then(|footer| footer_target(&footer)).filter(|(at, size)| (*at as u64).checked_add(*size as u64).is_some_and(|end| end <= len));
++    let behind = match behind {
++        Some((at, size)) => partition.range(at as u64, size).or_else(|e| refuse(SYSTEM_OTHER, "missing", e.to_string()))?,
++        None => Vec::new(),
++    };
++    let vbmeta = Vbmeta::verify(SYSTEM_OTHER, &behind, &key.0)?;
+     rollback.check(stored, SYSTEM_OTHER, SYSTEM_OTHER, vbmeta.rollback_index)?;
+     let trees = vbmeta.descriptors.iter().filter_map(|descriptor| match descriptor {
+         Descriptor::Tree { partition, size, hash: Some(Hash::Sha256), block: BLOCK, salt, root } if partition == SYSTEM_OTHER => Some((*size, salt, root)),
+         _ => None,
+     });
+     let [(size, salt, root)] = trees.collect::<Vec<_>>()[..] else { return refuse(SYSTEM_OTHER, "unsigned", "no SHA-256 hash tree covers it") };
+-    match data.get(..size) {
+-        Some(part) if tree_root(part, salt) == root[..] => Ok(()),
+-        _ => refuse(SYSTEM_OTHER, "hash", "it is not what was signed"),
++    if size as u64 > len {
++        return refuse(SYSTEM_OTHER, "hash", "it is shorter than what was signed");
++    }
++    // As many bytes as the signed descriptor says, and not one more.
++    match tree_root(partition.stream(), size, salt) {
++        Ok(found) if found == root[..] => Ok(()),
++        Ok(_) => refuse(SYSTEM_OTHER, "hash", "it is not what was signed"),
++        Err(e) => refuse(SYSTEM_OTHER, "missing", e.to_string()),
+     }
+ }
+ 
+-/// The root of dm-verity's hash tree over `data`: the hashes of its blocks
+-/// fill blocks of their own, until one is left.
+-fn tree_root(data: &[u8], salt: &[u8]) -> [u8; 32] {
++/// The root of dm-verity's hash tree over the first `size` bytes of `data`:
++/// the hashes of its blocks fill blocks of their own, until one is left. Only
++/// the hashes stay in memory, 32 bytes for each block of 4 KiB.
++fn tree_root(mut data: impl io::Read, size: usize, salt: &[u8]) -> io::Result<[u8; 32]> {
+     let mut block = [salt, &[0; BLOCK]].concat();
++    let mut hashes = Vec::with_capacity(size.div_ceil(BLOCK) * 32);
++    for at in (0..size).step_by(BLOCK) {
++        block[salt.len()..].fill(0);
++        data.read_exact(&mut block[salt.len()..][..BLOCK.min(size - at)])?;
++        hashes.extend(sha256(&block));
++    }
+     let mut level = |data: &[u8]| -> Vec<u8> {
+         let hashes = data.chunks(BLOCK).flat_map(|chunk| {
+             block[salt.len()..].fill(0);
+@@ -478,11 +572,10 @@ fn tree_root(data: &[u8], salt: &[u8]) -> [u8; 32] {
+         });
+         hashes.collect()
+     };
+-    let mut hashes = level(data);
+     while hashes.len() > 32 {
+         hashes = level(&hashes);
+     }
+-    hashes.try_into().unwrap_or_default()
++    Ok(hashes.try_into().unwrap_or_default())
+ }
+ 
+ /// Where `name` is in a raw super image: its extents' offsets and sizes in
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+index 5ef3919..ec1c767 100644
+--- a/engine/hvf/vmm/src/avb/tests.rs
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -178,7 +178,11 @@ fn tree_of(partition: &str, data: &[u8]) -> Vec<u8> {
+     descriptor(
+         1,
+         fixed.concat(),
+-        &[partition.as_bytes(), &salt, &tree_root(data, &salt)],
++        &[
++            partition.as_bytes(),
++            &salt,
++            &tree_root(data, data.len(), &salt).unwrap(),
++        ],
+     )
+ }
+ 
+@@ -934,6 +938,60 @@ fn an_extent_stays_inside_the_image() {
+     }
+ }
+ 
++#[test]
++fn a_file_decides_neither_the_memory_nor_the_wait() {
++    let images = Images::new("files");
++    let good = |name: &str| std::fs::read(images.path(name)).unwrap();
++    let grown = |name: &str, len: u64| {
++        let file = std::fs::File::options().write(true).open(images.path(name)).unwrap();
++        file.set_len(len).unwrap();
++    };
++    // A hole of 4 GiB after a vbmeta image is not read: only its start counts.
++    let vbmeta = good("vbmeta");
++    grown("vbmeta", 1 << 32);
++    images.check(&Rollback::default()).unwrap();
++    images.write("vbmeta", &vbmeta);
++    // An image past the limit is refused by its length, before it is read.
++    let boot = good("boot");
++    grown("boot", (1 << 31) + 1);
++    assert_eq!(images.refused(), is("boot", "malformed"));
++    images.write("boot", &boot);
++    // What is not a file is not waited for, and not read without end.
++    for name in ["vbmeta", "boot", "vbmeta_system", "vendor_boot"] {
++        let data = good(name);
++        let path = std::ffi::CString::new(images.path(name).to_str().unwrap()).unwrap();
++        std::fs::remove_file(images.path(name)).unwrap();
++        // SAFETY: a path that ends in a zero byte.
++        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
++        assert_eq!(images.refused(), is(name, "missing"), "a pipe");
++        std::fs::remove_file(images.path(name)).unwrap();
++        std::os::unix::fs::symlink("/dev/zero", images.path(name)).unwrap();
++        assert_eq!(images.refused(), is(name, "missing"), "a device");
++        std::fs::remove_file(images.path(name)).unwrap();
++        std::fs::create_dir(images.path(name)).unwrap();
++        assert_eq!(images.refused(), is(name, "missing"), "a folder");
++        std::fs::remove_dir(images.path(name)).unwrap();
++        images.write(name, &data);
++    }
++    // Slot B's system of 2 GiB, made of one megabyte named two thousand
++    // times, costs neither the memory nor the time to hash it: the struct
++    // behind its footer is looked at first, and there is none.
++    let mut image = super_image(&[("system_b", &[0xee; 256 * BLOCK])]);
++    for at in [12288, SECOND] {
++        let (entry, extent) = (at + 256, at + 256 + 52);
++        let one = image[extent..extent + 24].to_vec();
++        image[entry + 44..entry + 48].copy_from_slice(&2047u32.to_le_bytes());
++        image[at + 80 + 12 + 4..at + 80 + 12 + 8].copy_from_slice(&2047u32.to_le_bytes());
++        image[at + 44..at + 48].copy_from_slice(&(52 + 2047 * 24u32).to_le_bytes());
++        for n in 1..2047 {
++            image[extent + n * 24..extent + (n + 1) * 24].copy_from_slice(&one);
++        }
++        image = resealed(image, at);
++    }
++    images.write("super", &image);
++    assert_eq!(images.refused(), is(SYSTEM_OTHER, "missing"));
++}
++
+ /// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
+ /// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
+ #[test]

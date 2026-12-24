@@ -1,0 +1,53 @@
+Finding 2. One entry named system_b, or the table is refused.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+index 88d2bc1..f0f7773 100644
+--- a/engine/hvf/vmm/src/avb.rs
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -528,8 +528,14 @@ fn logical_partition(file: &std::fs::File, name: &str) -> Option<Vec<(u64, u64)>
+         Some(tables.get(offset?..)?.get(..entries.checked_mul(size)?)?.chunks_exact(size).collect::<Vec<_>>())
+     };
+     let (partitions, extents) = (table(0)?, table(1)?);
+-    let Some(partition) = partitions.iter().find(|p| p.get(..36).is_some_and(|n| n.split(|b| *b == 0).next() == Some(name.as_bytes()))) else {
+-        return Some(Vec::new());
++    // Android passes over an entry without extents and one marked disabled,
++    // and maps the next of that name (fs_mgr_dm_linear.cpp). One name, one
++    // entry: then it has no other to map.
++    let named: Vec<_> = partitions.iter().filter(|p| p.get(..36).is_some_and(|n| n.split(|b| *b == 0).next() == Some(name.as_bytes()))).collect();
++    let partition = match named[..] {
++        [] => return Some(Vec::new()),
++        [partition] => partition,
++        _ => return None,
+     };
+     let first = u32_at(partition, 40)?;
+     let extents = extents.get(first..first.checked_add(u32_at(partition, 44)?)?)?;
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+index 13e3055..b321dcd 100644
+--- a/engine/hvf/vmm/src/avb/tests.rs
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -894,6 +894,24 @@ fn android_finds_the_same_table_in_both_copies() {
+     }
+ }
+ 
++#[test]
++fn one_name_is_one_partition() {
++    let images = Images::new("names");
++    let twice = super_image(&[("system_b", &Images::other(ours())), ("system_b", &[0xee; 2 * BLOCK])]);
++    // Android would refuse to map the same name twice. It maps the second
++    // entry when the first has no extents, or is marked disabled.
++    for (attributes, extents) in [(1u32, 1u32), (1, 0), (1 | 8, 1)] {
++        let mut image = twice.clone();
++        for at in [12288, SECOND] {
++            image[at + 256 + 36..at + 256 + 40].copy_from_slice(&attributes.to_le_bytes());
++            image[at + 256 + 44..at + 256 + 48].copy_from_slice(&extents.to_le_bytes());
++            image = resealed(image, at);
++        }
++        images.write("super", &image);
++        assert_eq!(images.refused(), is("super", "malformed"), "{attributes} {extents}");
++    }
++}
++
+ /// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
+ /// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
+ #[test]

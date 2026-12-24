@@ -1,0 +1,136 @@
+Finding 1. Both copies of the geometry and of slot 0 table must be the same.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+index 2cc1c19..88d2bc1 100644
+--- a/engine/hvf/vmm/src/avb.rs
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -481,8 +481,13 @@ fn tree_root(data: &[u8], salt: &[u8]) -> [u8; 32] {
+ 
+ /// Where `name` is in a raw super image: its extents' offsets and sizes in
+ /// bytes, none if there is no such partition. From the first copy of slot 0's
+-/// metadata (liblp's metadata_format.h), which Android reads too. A damaged
+-/// one is an error here, where Android would turn to the second copy.
++/// metadata (liblp's metadata_format.h), which Android reads too.
++///
++/// Android turns to the second copy of the geometry or of the table when it
++/// refuses the first, and it refuses more than a wrong checksum: a version
++/// or an attribute it does not know, a group that is not there (liblp's
++/// reader.cpp). So both copies must say the same here, or a table that only
++/// Android reads could send it to other bytes than the ones checked.
+ fn logical_partition(file: &std::fs::File, name: &str) -> Option<Vec<(u64, u64)>> {
+     const SECTOR: u64 = 512;
+     let read = |at: u64, len: usize| {
+@@ -502,12 +507,21 @@ fn logical_partition(file: &std::fs::File, name: &str) -> Option<Vec<(u64, u64)>
+         return None;
+     }
+     let max = u32_at(&geometry, 40).filter(|max| (256..=1 << 20).contains(max))?;
++    let slots = u32_at(&geometry, 44).filter(|slots| *slots > 0)? as u64;
++    if read(2 * 4096, geometry.len())? != geometry {
++        return None;
++    }
+     let metadata = read(3 * 4096, max)?;
+     let header = metadata.get(..u32_at(&metadata, 8).filter(|size| (128..=256).contains(size))?)?;
+     let tables = metadata.get(header.len()..header.len().checked_add(u32_at(header, 44)?)?)?;
+     if u32_at(header, 0)? != 0x414c_5030 || header[4..6] != [10, 0] || !intact(header, 12) || sha256(tables) != header[48..80] {
+         return None;
+     }
++    // The second copies come after every slot's first.
++    let used = header.len() + tables.len();
++    if read(3 * 4096 + max as u64 * slots, used)? != metadata[..used] {
++        return None;
++    }
+     let table = |index: usize| {
+         let [offset, entries, size] = [0, 4, 8].map(|field| u32_at(header, 80 + index * 12 + field));
+         let (entries, size) = (entries?, size.filter(|size| *size > 0)?);
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+index cb22f57..13e3055 100644
+--- a/engine/hvf/vmm/src/avb/tests.rs
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -264,6 +264,21 @@ fn with_footer(data: &[u8], vbmeta: &[u8]) -> Vec<u8> {
+     image
+ }
+ 
++/// Where a super image from `super_image` has the second copy of its table.
++const SECOND: usize = 12288 + 3 * 65536;
++
++/// `image` with the checksums of the table at `at` right again.
++fn resealed(mut image: Vec<u8>, at: usize) -> Vec<u8> {
++    let le = |image: &[u8], at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
++    let (header, tables) = (le(&image, at + 8), le(&image, at + 44));
++    let digest = sha256(&image[at + header..at + header + tables]);
++    image[at + 48..at + 80].copy_from_slice(&digest);
++    image[at + 12..at + 44].fill(0);
++    let digest = sha256(&image[at..at + header]);
++    image[at + 12..at + 44].copy_from_slice(&digest);
++    image
++}
++
+ /// A raw super image whose slot 0 has `partitions`, one extent each.
+ fn super_image(partitions: &[(&str, &[u8])]) -> Vec<u8> {
+     let le = |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+@@ -308,9 +323,12 @@ fn super_image(partitions: &[(&str, &[u8])]) -> Vec<u8> {
+     header.resize(256, 0);
+     let mut image = vec![0; 1 << 20];
+     image[4096..4096 + 52].copy_from_slice(&geometry);
++    image[8192..8192 + 52].copy_from_slice(&geometry);
+     let header = sealed(header, 12);
+-    image[12288..12288 + 256].copy_from_slice(&header);
+-    image[12544..12544 + tables.len()].copy_from_slice(&tables);
++    for at in [12288, SECOND] {
++        image[at..at + 256].copy_from_slice(&header);
++        image[at + 256..at + 256 + tables.len()].copy_from_slice(&tables);
++    }
+     image.extend(contents);
+     image
+ }
+@@ -833,12 +851,49 @@ fn nonsense_is_refused_without_a_panic() {
+         image[12288 + 12..12288 + 44].fill(0);
+         let header = sha256(&image[12288..12544]);
+         image[12288 + 12..12288 + 44].copy_from_slice(&header);
++        image.copy_within(12288..12288 + 4096, SECOND);
+         images.write("super", &image);
+         // Fine if it gives the partition no room: nothing to copy then.
+         let _ = verify_system_other(&ours().public, &images.path("super"), &Rollback::default(), &mut Rollback::default());
+     }
+ }
+ 
++#[test]
++fn android_finds_the_same_table_in_both_copies() {
++    let images = Images::new("copies");
++    let good = super_image(&[("system_b", &Images::other(ours())), ("spare", &[0xee; 2 * BLOCK])]);
++    images.write("super", &good);
++    images.check(&Rollback::default()).unwrap();
++    // The second copy sends slot B's system to the spare partition's bytes.
++    // Extents follow the two entries of 52 bytes, 24 bytes each.
++    let extent = SECOND + 256 + 2 * 52;
++    let mut elsewhere = good.clone();
++    elsewhere.copy_within(extent + 24 + 12..extent + 24 + 20, extent + 12);
++    let elsewhere = resealed(elsewhere, SECOND);
++    images.write("super", &elsewhere);
++    assert_eq!(images.refused(), is("super", "malformed"));
++    // Android reads that copy when it refuses the first: for a version it
++    // does not know, a header too short for its version or an attribute it
++    // has no name for. Each has a right checksum.
++    for (at, value) in [(6, 9), (8, 128), (256 + 39, 0x80)] {
++        let mut image = elsewhere.clone();
++        image[12288 + at] = value;
++        images.write("super", &resealed(image, 12288));
++        assert_eq!(images.refused(), is("super", "malformed"), "byte {at}");
++    }
++    // Android takes the second geometry when the first has no slots or a
++    // table size that is not whole sectors. Neither may differ.
++    for at in [4096, 8192] {
++        let mut image = good.clone();
++        image[at + 40..at + 44].copy_from_slice(&65537u32.to_le_bytes());
++        image[at + 8..at + 40].fill(0);
++        let digest = sha256(&image[at..at + 52]);
++        image[at + 8..at + 40].copy_from_slice(&digest);
++        images.write("super", &image);
++        assert_eq!(images.refused(), is("super", "malformed"), "geometry at {at}");
++    }
++}
++
+ /// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
+ /// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
+ #[test]

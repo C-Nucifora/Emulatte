@@ -1,0 +1,145 @@
+Finding 5, first part. The record is a plain file that names each location once, and a record that cannot be saved ends the start.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+index eeb0892..514682a 100644
+--- a/engine/hvf/vmm/src/avb.rs
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -298,16 +298,32 @@ impl Rollback {
+ 
+     pub fn read(instance: &Path) -> Checked<Rollback> {
+         let damaged = |why: String| Refusal { partition: "vbmeta".into(), word: "rollback", why: format!("{}: {why}", Rollback::FILE) };
+-        let text = match std::fs::read_to_string(instance.join(Rollback::FILE)) {
+-            Ok(text) => text,
++        use std::io::Read;
++        use std::os::unix::fs::OpenOptionsExt;
++        // The engine writes a small file of its own here. A link, a pipe or a
++        // device in its place is damage, and nothing waits for it or follows it.
++        let file = match std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(instance.join(Rollback::FILE)) {
++            Ok(file) => file,
+             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Rollback::default()),
+             Err(e) => return Err(damaged(e.to_string())),
+         };
++        let mut text = String::new();
++        if !file.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() <= VBMETA_MAX as u64) || file.take(VBMETA_MAX as u64).read_to_string(&mut text).is_err() {
++            return Err(damaged("it is damaged".into()));
++        }
++        // As `raise` writes them: a location, a space and a number.
+         let line = |line: &str| {
+             let (location, index) = line.split_once(' ')?;
+-            Some((location.to_string(), index.parse().ok()?))
++            Some((location.to_string(), index.parse().ok().filter(|_| index.bytes().all(|b| b.is_ascii_digit()))?))
+         };
+-        text.lines().map(line).collect::<Option<_>>().map(Rollback).ok_or_else(|| damaged("it is damaged".into()))
++        let mut all = BTreeMap::new();
++        for (location, index) in text.lines().map(line).collect::<Option<Vec<(String, u64)>>>().ok_or_else(|| damaged("it is damaged".into()))? {
++            // A second line would take the place of the first, and may be lower.
++            if all.insert(location, index).is_some() {
++                return Err(damaged("it names a location twice".into()));
++            }
++        }
++        Ok(Rollback(all))
+     }
+ 
+     /// Remembers `accepted` where it is higher.
+@@ -322,8 +338,15 @@ impl Rollback {
+             return Ok(());
+         }
+         let text: String = stored.0.iter().map(|(location, index)| format!("{location} {index}\n")).collect();
++        use std::io::Write;
++        use std::os::unix::fs::OpenOptionsExt;
+         let partial = instance.join(".avb.rollback");
+-        std::fs::write(&partial, text)?;
++        // A new file of this process, never one that is already there or
++        // what a link in its place points to. On the disk before it counts.
++        let _ = std::fs::remove_file(&partial);
++        let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&partial)?;
++        file.write_all(text.as_bytes())?;
++        file.sync_all()?;
+         std::fs::rename(partial, instance.join(Rollback::FILE))
+     }
+ 
+@@ -332,7 +355,9 @@ impl Rollback {
+         if stored.0.get(location).is_some_and(|highest| index < *highest) {
+             return refuse(partition, "rollback", "it is older than one this instance already ran");
+         }
+-        self.0.insert(location.into(), index);
++        // Two structs may share a location. Its highest index counts, as for libavb.
++        let highest = self.0.entry(location.into()).or_default();
++        *highest = (*highest).max(index);
+         Ok(())
+     }
+ }
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+index ec1c767..6eca0a8 100644
+--- a/engine/hvf/vmm/src/avb/tests.rs
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -992,6 +992,51 @@ fn a_file_decides_neither_the_memory_nor_the_wait() {
+     assert_eq!(images.refused(), is(SYSTEM_OTHER, "missing"));
+ }
+ 
++#[test]
++fn the_record_of_what_ran_is_a_plain_file_that_says_one_thing() {
++    let images = Images::new("record");
++    let mut accepted = images.check(&Rollback::default()).unwrap().rollback;
++    let (record, partial) = (images.0.join(Rollback::FILE), images.0.join(".avb.rollback"));
++    // It is not written through a link somebody left in its way.
++    let boot = std::fs::read(images.path("boot")).unwrap();
++    std::os::unix::fs::symlink(images.path("boot"), &partial).unwrap();
++    Rollback::raise(&images.0, &accepted).unwrap();
++    assert_eq!(std::fs::read(images.path("boot")).unwrap(), boot);
++    assert_eq!(Rollback::read(&images.0).unwrap(), accepted);
++    // What cannot be saved is an error, for the engine to end on.
++    std::fs::create_dir(&partial).unwrap();
++    std::fs::write(partial.join("in the way"), b"").unwrap();
++    accepted.0.insert("0".into(), 99);
++    assert!(Rollback::raise(&images.0, &accepted).is_err());
++    assert_eq!(Rollback::read(&images.0).unwrap().0["0"], 5);
++    // A location named twice, where the second line would lower the first,
++    // and numbers the engine never writes.
++    for text in ["0 9\n0 1\n", "0 +5\n", "0 5 \n", "0  5\n", "0 5\n\n", "0 18446744073709551616\n"] {
++        std::fs::write(&record, text).unwrap();
++        assert_eq!(Rollback::read(&images.0).unwrap_err().word, "rollback", "{text:?}");
++    }
++    // Nor is it a link, a pipe, a device or a folder. None is waited for.
++    std::fs::remove_file(&record).unwrap();
++    let path = std::ffi::CString::new(record.to_str().unwrap()).unwrap();
++    std::os::unix::fs::symlink("nowhere", &record).unwrap();
++    assert_eq!(Rollback::read(&images.0).unwrap_err().word, "rollback", "a link to nothing");
++    std::fs::remove_file(&record).unwrap();
++    std::os::unix::fs::symlink("/dev/zero", &record).unwrap();
++    assert_eq!(Rollback::read(&images.0).unwrap_err().word, "rollback", "a link to a device");
++    std::fs::remove_file(&record).unwrap();
++    // SAFETY: a path that ends in a zero byte.
++    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
++    assert_eq!(Rollback::read(&images.0).unwrap_err().word, "rollback", "a pipe");
++    std::fs::remove_file(&record).unwrap();
++    std::fs::create_dir(&record).unwrap();
++    assert_eq!(Rollback::read(&images.0).unwrap_err().word, "rollback", "a folder");
++    // Two structs at one location keep its highest index.
++    let mut shared = Rollback::default();
++    shared.check(&Rollback::default(), "boot", "2", 9).unwrap();
++    shared.check(&Rollback::default(), "init_boot", "2", 4).unwrap();
++    assert_eq!(shared.0["2"], 9);
++}
++
+ /// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
+ /// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
+ #[test]
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 5aa8cb4..ae74be9 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -396,8 +396,11 @@ fn accept_rollback() {
+     let Some((instance, rollback)) = STARTING.lock().unwrap().take() else { return };
+     // Not on the vCPU that wrote the log line.
+     std::thread::spawn(move || {
++        // Android runs from these images now. Without the record, an older
++        // set could follow them. So this start ends here, like one that finds
++        // the record damaged.
+         if let Err(e) = avb::Rollback::raise(&instance, &rollback) {
+-            eprintln!("[vmm] rollback indexes not saved: {e}");
++            not_verified(&avb::Refusal { partition: "vbmeta".into(), word: "rollback", why: format!("avb.rollback cannot be saved: {e}") });
+         }
+     });
+ }

@@ -1,0 +1,58 @@
+Finding 3. Extents are checked for wrap and for the end of the image before memory is set aside.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+index f0f7773..439e429 100644
+--- a/engine/hvf/vmm/src/avb.rs
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -435,10 +435,16 @@ pub fn verify(key: &Key, vbmeta: &Path, image: impl Fn(&str) -> Option<PathBuf>,
+ pub fn verify_system_other(key: &Key, super_image: &Path, stored: &Rollback, rollback: &mut Rollback) -> Checked<()> {
+     let file = std::fs::File::open(super_image).or_else(|e| refuse("super", "missing", format!("{}: {e}", super_image.display())))?;
+     let Some(extents) = logical_partition(&file, "system_b") else { return refuse("super", "malformed", "its table of partitions is damaged") };
++    let size = file.metadata().map(|metadata| metadata.len()).or_else(|e| refuse("super", "missing", e.to_string()))?;
+     let mut data = Vec::new();
+     for (at, len) in extents {
+         let start = data.len();
+-        if start as u64 + len > 1 << 31 {
++        // The table can name any place and any length. Neither may wrap or
++        // reach past the image, and no memory is set aside before that is known.
++        if at.checked_add(len).is_none_or(|end| end > size) {
++            return refuse("super", "malformed", "its table of partitions points outside the image");
++        }
++        if len > (1 << 31) - start as u64 {
+             return refuse(SYSTEM_OTHER, "malformed", "it is too large");
+         }
+         data.resize(start + len as usize, 0);
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+index b321dcd..5ef3919 100644
+--- a/engine/hvf/vmm/src/avb/tests.rs
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -912,6 +912,28 @@ fn one_name_is_one_partition() {
+     }
+ }
+ 
++#[test]
++fn an_extent_stays_inside_the_image() {
++    let images = Images::new("extents");
++    let good = super_image(&[("system_b", &Images::other(ours())), ("spare", &[0xee; 2 * BLOCK])]);
++    let end = good.len() as u64 / 512;
++    // Slot B's system takes the spare partition's extent as its second, with
++    // a length that wraps a sum, 2 GiB that are not there, and a place at
++    // and across the end of the image.
++    for (sectors, sector) in [((1u64 << 55) - 1, 0u64), (u64::MAX / 512, 8), (1 << 22, 0), (8, end), (8, end - 7)] {
++        let mut image = good.clone();
++        for at in [12288, SECOND] {
++            image[at + 256 + 44..at + 256 + 48].copy_from_slice(&2u32.to_le_bytes());
++            let extent = at + 256 + 2 * 52 + 24;
++            image[extent..extent + 8].copy_from_slice(&sectors.to_le_bytes());
++            image[extent + 12..extent + 20].copy_from_slice(&sector.to_le_bytes());
++            image = resealed(image, at);
++        }
++        images.write("super", &image);
++        assert_eq!(images.refused(), is("super", "malformed"), "{sectors} sectors at {sector}");
++    }
++}
++
+ /// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
+ /// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
+ #[test]

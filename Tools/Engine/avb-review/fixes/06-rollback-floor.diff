@@ -1,0 +1,185 @@
+Finding 5, second part. --avb-min-rollback sets a floor that the instance folder cannot lower.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+index 514682a..840ebf4 100644
+--- a/engine/hvf/vmm/src/avb.rs
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -290,8 +290,12 @@ impl Descriptor {
+ /// The highest rollback index Android came up with, for each location: older
+ /// images signed with the same key have a lower one. Kept beside the disks,
+ /// where the guest cannot reach it.
++///
++/// Whoever can write there can also delete the record. The second number is
++/// out of their reach: the lowest index this start accepts at all, which the
++/// app passes with `--avb-min-rollback` from its own signed bundle.
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+-pub struct Rollback(BTreeMap<String, u64>);
++pub struct Rollback(BTreeMap<String, u64>, u64);
+ 
+ impl Rollback {
+     const FILE: &str = "avb.rollback";
+@@ -323,7 +327,13 @@ impl Rollback {
+                 return Err(damaged("it names a location twice".into()));
+             }
+         }
+-        Ok(Rollback(all))
++        Ok(Rollback(all, 0))
++    }
++
++    /// The same record, for a start that accepts no index below `floor`.
++    pub fn at_least(mut self, floor: u64) -> Rollback {
++        self.1 = floor;
++        self
+     }
+ 
+     /// Remembers `accepted` where it is higher.
+@@ -352,6 +362,9 @@ impl Rollback {
+ 
+     /// Notes the index of an image that is about to start.
+     fn check(&mut self, stored: &Rollback, partition: &str, location: &str, index: u64) -> Checked<()> {
++        if index < stored.1 {
++            return refuse(partition, "rollback", "it is older than the oldest release this app starts");
++        }
+         if stored.0.get(location).is_some_and(|highest| index < *highest) {
+             return refuse(partition, "rollback", "it is older than one this instance already ran");
+         }
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+index 6eca0a8..a5a475a 100644
+--- a/engine/hvf/vmm/src/avb/tests.rs
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -1037,6 +1037,34 @@ fn the_record_of_what_ran_is_a_plain_file_that_says_one_thing() {
+     assert_eq!(shared.0["2"], 9);
+ }
+ 
++#[test]
++fn a_deleted_record_does_not_bring_an_older_release_back() {
++    let images = Images::new("floor");
++    // Every struct of the set has index 5. Nothing is recorded, as after
++    // somebody deleted avb.rollback.
++    let none = Rollback::read(&images.0).unwrap();
++    assert_eq!(none, Rollback::default());
++    images.check(&none.clone().at_least(5)).unwrap();
++    assert_eq!(images.check(&none.clone().at_least(6)).unwrap_err().word, "rollback");
++    // One older struct among newer ones is enough, in slot B's system too.
++    let boot = std::fs::read(images.path("boot")).unwrap();
++    let newer = |descriptors: &[Vec<u8>]| Struct { index: 6, ..Struct::new(descriptors) }.build();
++    images.write("vbmeta", &Struct { index: 6, ..images.top(&[]) }.build());
++    images.write("vbmeta_system", &newer(&[]));
++    for name in ["boot", "init_boot"] {
++        images.write(name, &with_footer(&content(name, 3), &newer(&[hash_of(name, &content(name, 3))])));
++    }
++    let refusal = images.check(&none.clone().at_least(6)).unwrap_err();
++    assert_eq!((refusal.partition.as_str(), refusal.word), (SYSTEM_OTHER, "rollback"));
++    images.write("boot", &boot);
++    let refusal = images.check(&none.clone().at_least(6)).unwrap_err();
++    assert_eq!((refusal.partition.as_str(), refusal.word), ("boot", "rollback"));
++    // The floor is the app's and is not written down: the record keeps what ran.
++    let accepted = images.check(&none.at_least(5)).unwrap().rollback;
++    Rollback::raise(&images.0, &accepted).unwrap();
++    assert_eq!(Rollback::read(&images.0).unwrap(), accepted);
++}
++
+ /// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
+ /// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
+ #[test]
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index ae74be9..412b075 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -90,6 +90,8 @@ pub struct Options {
+     pub support: PathBuf,
+     /// The public key whose images may start (avb.rs).
+     pub avb_key: Option<PathBuf>,
++    /// The lowest rollback index that may start, whatever avb.rollback says.
++    pub avb_min_rollback: u64,
+     /// Memory Android has free goes back to the Mac (virtio/balloon.rs).
+     pub return_free_memory: bool,
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+@@ -369,14 +371,14 @@ fn verify_images(options: &Options, key: &avb::Key, vbmeta: &Path) -> Result<avb
+         Some(path) if name == "init_boot" => Some(path.clone()),
+         _ => Some(options.images.join(format!("{name}.img"))).filter(|path| path.exists()),
+     };
+-    avb::verify(key, vbmeta, image, &avb::Rollback::read(&options.instance)?)
++    avb::verify(key, vbmeta, image, &avb::Rollback::read(&options.instance)?.at_least(options.avb_min_rollback))
+ }
+ 
+ /// Checks everything this start is about to use, and leaves the process if
+ /// something is not what the owner of the key signed.
+ fn verify_start(options: &Options, key: &avb::Key) -> avb::Verified {
+     let verified = verify_images(options, key, &options.disks.join("vbmeta.img")).and_then(|mut verified| {
+-        let stored = avb::Rollback::read(&options.instance)?;
++        let stored = avb::Rollback::read(&options.instance)?.at_least(options.avb_min_rollback);
+         avb::verify_system_other(key, &options.disks.join("super.img"), &stored, &mut verified.rollback)?;
+         Ok(verified)
+     });
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 08a5222..3bd196b 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -10,7 +10,7 @@
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
+-//!                       --avb-key FILE
++//!                       --avb-key FILE [--avb-min-rollback INDEX]
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -78,6 +78,11 @@
+ //! lead back to it is refused with exit code 78 before anything runs, and a
+ //! line `error: verified boot: <partition>: <word>: <reason>`.
+ //!
++//! --avb-min-rollback is the lowest rollback index that may start, whatever
++//! the instance's avb.rollback says. That file sits where the images do, so
++//! whoever can change them can delete it. The app knows the index of the
++//! release it ships and passes it from its own bundle.
++//!
+ //! --support-dir names Emulatte's own folder, ~/Library/Application
+ //! Support/Emulatte unless given. A window gets its frames in IOSurfaces only
+ //! while it holds the lock on Displays/<window>.lock there
+@@ -163,7 +168,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR] --avb-key FILE";
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -209,6 +214,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut return_free_memory = false;
+     let mut support = None;
+     let mut avb_key = None;
++    let mut avb_min_rollback = 0;
+     let mut refresh_rate = virtio::gpu::edid::DEFAULT_RATE;
+     let (mut gpu, mut gfxstream_dir, mut hwc) = (None, None, None);
+     let mut i = 0;
+@@ -262,6 +268,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 }
+             }
+             "--avb-key" => avb_key = Some(PathBuf::from(value(i)?)),
++            "--avb-min-rollback" => avb_min_rollback = value(i)?.parse().map_err(|_| "bad --avb-min-rollback")?,
+             "--support-dir" => support = Some(PathBuf::from(value(i)?)),
+             "--verbose" => {
+                 verbose = true;
+@@ -315,7 +322,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, support, avb_key, exit_on_reboot, refresh_rate,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, support, avb_key, avb_min_rollback, exit_on_reboot, refresh_rate,
+     })
+ }
+ 
+@@ -440,6 +447,10 @@ mod tests {
+         assert!(parse(&args(&["--allow-host-loopback"])).unwrap().host_loopback);
+         assert_eq!(options.avb_key, None);
+         assert_eq!(parse(&args(&["--avb-key", "/k"])).unwrap().avb_key, Some(PathBuf::from("/k")));
++        // No floor under the rollback indexes unless the app names one.
++        assert_eq!(options.avb_min_rollback, 0);
++        assert_eq!(parse(&args(&["--avb-min-rollback", "1796428803"])).unwrap().avb_min_rollback, 1_796_428_803);
++        assert!(parse(&args(&["--avb-min-rollback", "-1"])).is_err());
+         // The app's own folder unless told otherwise.
+         assert!(options.support.ends_with("Library/Application Support/Emulatte") && options.support.is_absolute());
+         assert_eq!(parse(&args(&["--support-dir", "/s"])).unwrap().support, PathBuf::from("/s"));
