@@ -6,6 +6,7 @@ let package = Package(
   platforms: [.macOS(.v15)],
   products: [.executable(name: "Emulatte", targets: ["Emulatte"])],
   targets: [
+    .target(name: "WindowCapture", path: "Runtime/Capture", exclude: ["README.md"]),
     .target(name: "APKInspector", path: "Shared/APKInspector"),
     .target(name: "EngineClient", path: "Runtime/Engine"),
     .target(name: "ImageStore", path: "Runtime/ImageStore", exclude: ["README.md"]),
@@ -49,4 +50,5 @@ let package = Package(
       name: "FrameDisplayTests",
       dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),
     .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore", "APKInspector"]),
+    .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
