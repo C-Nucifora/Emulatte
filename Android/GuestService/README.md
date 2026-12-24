@@ -657,6 +657,18 @@ An announcement comes from comparing snapshots. The guest sends one when the tex
 
 `increment` and `decrement` use the view's own step if it has one, or a twentieth of the range. `focus` succeeds if the view already has focus, and moves Android's keyboard to its window either way. `a11yFocus` scrolls the view into sight. Android's own [accessibility focus](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#15919) works only with touch exploration on. The service does not ask for that, because it would change what a click from the Mac does.
 
+#### What the service can see
+
+The service sets `isAccessibilityTool`, because it exists for people who use VoiceOver or Switch Control. The flag has three effects in Android 17.
+
+- Android [shows it views](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#180) that an app marks with `accessibilityDataSensitive`, and those that ignore touches while something covers them. Without the flag VoiceOver would skip those controls. They go to the Mac like any other view.
+- Android does not [ask the user to review](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilitySecurityPolicy.java#754) the service in a notification.
+- Advanced Protection does not block the service.
+
+The tree of the system display includes the notification shade and other system windows while Android is unlocked. Nothing is sent while it is locked. A window that blocks screenshots is still in the tree, as it is for TalkBack.
+
+Apps can see that a service is on, and its name. Touch exploration, key filtering and gestures stay off, so Android gets the Mac's clicks as they are.
+
 #### Passwords and logs
 
 The guest sends one bullet for each UTF-16 unit of a password and never the text. It treats a field as a password if Android marks it as one, or if its input type is a password type. The second rule covers a revealed password, because [TextView](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/widget/TextView.java#14272) clears its own flag then. It also covers `textVisiblePassword`, which some apps use to turn off suggestions in ordinary fields. Those fields show bullets too.
