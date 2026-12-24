@@ -69,6 +69,26 @@ struct InstallTests {
     #expect(try reopened.installed() == first)
   }
 
+  @Test func downgradeInstallsOnlyTheReleaseTheUserSaw() async throws {
+    let fixture = try Fixture()
+    let oldest = try fixture.make()
+    let middle = try fixture.renumber(oldest, to: 2)
+    _ = try await fixture.store(try fixture.make(3)).install(from: base)
+    let offer = try await fixture.store(middle).release(at: base, allowDowngrade: true)
+
+    let swapped = fixture.store(oldest)
+    await #expect(throws: ImageStoreError.releaseChanged) {
+      try await swapped.install(from: base, expecting: offer, allowDowngrade: true)
+    }
+    #expect(await oldest.requests.chunks.isEmpty)
+    try fixture.check(swapped, sequence: 3)
+    let store = fixture.store(middle)
+    await #expect(throws: ImageStoreError.downgrade) {
+      try await store.install(from: base, expecting: offer)
+    }
+    #expect(try await store.install(from: base, expecting: offer, allowDowngrade: true) == offer)
+  }
+
   @Test func sameSequenceCannotDescribeDifferentImages() async throws {
     let fixture = try Fixture()
     let original = fixture.store(try fixture.make())

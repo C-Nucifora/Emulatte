@@ -35,7 +35,16 @@ the copied images with `identity` before starting Android.
 version and installed sequence without fetching chunks. Installation repeats
 the checks under the folder lock. Both calls refuse a lower sequence unless
 the caller passes `allowDowngrade: true`. The display version has no effect
-on this decision. The sequence runs from 1 to 2^53.
+on this decision. Consent covers one release, so pass the one the user saw.
+
+```swift
+let offer = try await store.release(at: packageURL, allowDowngrade: true)
+// Show offer.version and ask.
+try await store.install(from: packageURL, expecting: offer, allowDowngrade: true)
+```
+
+Without `expecting`, a server could swap in any older signed release after the
+user agreed. A different release throws `releaseChanged`. The sequence runs from 1 to 2^53.
 For the same sequence, the image identity must match the installed set.
 Even an explicit downgrade cannot replace a sequence with different images.
 

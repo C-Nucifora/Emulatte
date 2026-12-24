@@ -8,6 +8,7 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
   case badManifest
   case updateRequired(String)
   case downgrade
+  case releaseChanged
   case sequenceConflict(Int)
   case damagedChunk
   case invalidXZ
@@ -29,6 +30,7 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
     case .badManifest: "This image package is invalid or unsupported."
     case .updateRequired(let version): "Update the app to version \(version) or later to use these images."
     case .downgrade: "The installed Android images are newer than this release."
+    case .releaseChanged: "The server now offers different Android images. Check the release and try again."
     case .sequenceConflict(let sequence):
       "This release has the installed sequence \(sequence) but different image content. Choose a newer release."
     case .damagedChunk: "A downloaded part is incomplete or damaged."

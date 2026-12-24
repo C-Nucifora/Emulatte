@@ -85,9 +85,10 @@ public struct ImageStore: Sendable {
     }
   }
 
+  /// Pass the release the user saw as `expecting`. The server can offer another one by now.
   /// Owns the continuation for this installation and finishes it on every exit.
   public func install(
-    from base: URL, allowDowngrade: Bool = false,
+    from base: URL, expecting: ImageRelease? = nil, allowDowngrade: Bool = false,
     progress: AsyncStream<ImageProgress>.Continuation? = nil
   ) async throws(ImageStoreError) -> ImageRelease {
     defer { progress?.finish() }
@@ -107,6 +108,7 @@ public struct ImageStore: Sendable {
       report(.manifest)
       let (manifest, old) = try await checkedManifest(downloader, allowDowngrade: allowDowngrade)
       let release = manifest.release
+      if let expecting, release != expecting { throw ImageStoreError.releaseChanged }
       let encoder = JSONEncoder()
       encoder.outputFormatting = .withoutEscapingSlashes
       let record = try encoder.encode(manifest.record)
