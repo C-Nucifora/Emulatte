@@ -272,6 +272,24 @@ final class A11yTreeTest {
             button.password = true;
             check(!A11yJson.body(build(button)).contains("hunt"));
         });
+        test("password: a field stays one after an app reveals it without a trace", () -> {
+            A11yIds ids = new A11yIds();
+            A11yNode masked = text(1, BULLETS);
+            masked.password = true;
+            A11yTree.build(List.of(window(masked)), ids, false);
+            // Compose clears the flag and has no input type. The text is then in the clear.
+            A11yNode revealed = text(1, "hunter2");
+            revealed.editable = true;
+            revealed.description = "hunter2";
+            revealed.children.add(text(2, "hunter2"));
+            String body = A11yJson.body(A11yTree.build(List.of(window(revealed)), ids, false));
+            check(!body.contains("hunter2"));
+            check(body.contains("\"password\":true"));
+            // Another field, and the same one in a new session, are read as they are.
+            check(A11yJson.body(A11yTree.build(List.of(window(text(3, "plain"))), ids, false))
+                    .contains("plain"));
+            check(A11yJson.body(build(text(1, "plain"))).contains("plain"));
+        });
         test("password: an empty field still shows its hint", () -> {
             A11yNode field = text(1, "Password");
             field.editable = field.password = field.showingHint = true;

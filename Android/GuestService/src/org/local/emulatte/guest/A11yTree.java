@@ -75,6 +75,7 @@ final class A11yTree {
         if (node.hidesChildren()) {
             return;
         }
+        node.password = mIds.isSecret(node);
         String role = A11yRole.of(node);
         if (!node.visible || isWrapper(node, role)) {
             for (A11yNode child : node.children) {

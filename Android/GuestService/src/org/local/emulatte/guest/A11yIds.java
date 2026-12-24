@@ -20,6 +20,7 @@ final class A11yIds {
     private final int mMaxKept;
     private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
     private final Map<Integer, Set<A11yNode.Key>> mShown = new HashMap<>();
+    private final Set<A11yNode.Key> mSecret = new HashSet<>();
     private int mLast;
 
     A11yIds() {
@@ -34,6 +35,17 @@ final class A11yIds {
         return mIds.computeIfAbsent(key, unused -> ++mLast);
     }
 
+    /**
+     * Compose and web pages drop every sign of a password field when they reveal the password. So
+     * a view that was one stays one until the session ends. Returns whether this is such a view.
+     */
+    synchronized boolean isSecret(A11yNode node) {
+        if (node.isSecret()) {
+            mSecret.add(node.key);
+        }
+        return mSecret.contains(node.key);
+    }
+
     /** Records what a display shows now, and forgets old views once there are too many. */
     synchronized void shown(int display, Collection<A11yNode.Key> keys) {
         mShown.put(display, new HashSet<>(keys));
@@ -41,6 +53,7 @@ final class A11yIds {
             Set<A11yNode.Key> kept = new HashSet<>();
             mShown.values().forEach(kept::addAll);
             mIds.keySet().retainAll(kept);
+            mSecret.retainAll(kept);
         }
     }
 }

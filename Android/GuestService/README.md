@@ -661,6 +661,8 @@ An announcement comes from comparing snapshots. The guest sends one when the tex
 
 The guest sends one bullet for each UTF-16 unit of a password and never the text. It treats a field as a password if Android marks it as one, or if its input type is a password type. The second rule covers a revealed password, because [TextView](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/widget/TextView.java#14272) clears its own flag then. It also covers `textVisiblePassword`, which some apps use to turn off suggestions in ordinary fields. Those fields show bullets too.
 
+Compose and web pages leave neither sign when they reveal a password. [Compose](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/text/CoreTextField.kt) drops its password flag and sends no input type. So a view that was a password field once stays one until the session ends. The guest cannot tell if the password was already revealed when the session began, or if the app makes a new view for the revealed text.
+
 Children of a password field are not sent, and a description, hint, state or tooltip that repeats the password is dropped. The guest cannot recognise a password that an app shows in an ordinary label.
 
 The code logs no text, description or value from any app. It logs the class name of a failure in the settings code and nothing else.
