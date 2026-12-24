@@ -1,4 +1,4 @@
-"""Run with python3 Tests/Android/test_remix.py. No Android downloads needed."""
+"""Run with python3 -B Tests/Android/test_remix.py. No Android downloads needed."""
 
 import contextlib
 import hashlib
@@ -206,19 +206,20 @@ class Payload(Scratch):
         data = payload.load(TOOL / "payload.json")
         contexts = ROOT / "Android/GuestService/sepolicy/private/property_contexts"
         self.assertIn(contexts, data["policy"])
-        with contextlib.chdir(self.work):
-            target = Path("fs/system_ext/etc/selinux/system_ext_property_contexts")
-            target.parent.mkdir(parents=True)
-            target.write_text("stock")
-            Path("META").mkdir()
-            with patch("policy.compile_policy") as compile_policy:
-                payload.install(dict(files=[], properties={}, overlays=[], apps=[],
-                                     policy=[contexts]))
-                compile_policy.assert_called_once_with(Path("fs"), [])
-            self.assertEqual(target.read_text(), "stock\n" + contexts.read_text())
-            self.assertEqual([line.split() for line in contexts.read_text().splitlines()],
-                             [[f"ro.emulatte.{key}", "u:object_r:build_prop:s0", "exact", "string"]
-                              for key in ("revision", "payload_sha256", "stock_build", "features")])
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        target = Path("fs/system_ext/etc/selinux/system_ext_property_contexts")
+        target.parent.mkdir(parents=True)
+        target.write_text("stock")
+        Path("META").mkdir()
+        with patch("policy.compile_policy") as compile_policy:
+            payload.install(dict(files=[], properties={}, overlays=[], apps=[],
+                                 policy=[contexts]))
+            compile_policy.assert_called_once_with(Path("fs"), [])
+        self.assertEqual(target.read_text(), "stock\n" + contexts.read_text())
+        self.assertEqual([line.split() for line in contexts.read_text().splitlines()],
+                         [[f"ro.emulatte.{key}", "u:object_r:build_prop:s0", "exact", "string"]
+                          for key in ("revision", "payload_sha256", "stock_build", "features")])
 
     def test_vendor_policy_preserves_stock_rules(self):
         data = payload.load(TOOL / "payload.json")
