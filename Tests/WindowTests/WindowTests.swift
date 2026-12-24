@@ -1,0 +1,141 @@
+import CoreGraphics
+import Foundation
+import Testing
+
+@testable import PlayerWindows
+
+@Suite("Display geometry")
+struct WindowGeometryTests {
+  private let visible = CGRect(x: -1200, y: 20, width: 1200, height: 830)
+
+  @Test func zoomFitsPortraitAndLandscapeBelowTitleBar() {
+    let portrait = WindowGeometry.fit(
+      CGSize(width: 900, height: 1600), in: visible, titleHeight: 30)
+    #expect(portrait == CGRect(x: -825, y: 20, width: 450, height: 830))
+    let landscape = WindowGeometry.fit(
+      CGSize(width: 2400, height: 1200), in: visible, titleHeight: 30)
+    #expect(landscape == CGRect(x: -1200, y: 120, width: 1200, height: 630))
+  }
+
+  @Test func actualSizeUsesBackingPixelsAndKeepsTitleBarReachable() {
+    let pixels = CGSize(width: 802, height: 1800)
+    let frame = CGRect(x: -750, y: 550, width: 300, height: 300)
+    let actual = WindowGeometry.actualSize(
+      pixels, scale: 2, frame: frame, visible: visible, titleHeight: 30)
+    #expect(actual.size == CGSize(width: 401, height: 930))
+    #expect(actual.maxY == visible.maxY)
+    #expect(
+      WindowGeometry.actualSize(
+        pixels, scale: 1, frame: frame, visible: visible, titleHeight: 30
+      ).size == CGSize(width: 802, height: 1830))
+  }
+
+  @Test func fullScreenAndSplitViewExcludeCameraOnlyOnce() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let safe = CGRect(x: 0, y: 0, width: 1512, height: 945)
+    let tile = CGRect(x: 760, y: 0, width: 752, height: 945)
+    #expect(WindowGeometry.fullScreenContent(screen, safeFrame: safe) == safe)
+    #expect(WindowGeometry.fullScreenContent(safe, safeFrame: safe) == safe)
+    #expect(WindowGeometry.fullScreenContent(tile, safeFrame: safe) == tile)
+    #expect(WindowGeometry.fullScreenContent(screen, safeFrame: screen) == screen)
+  }
+}
+
+@Suite("Window preferences")
+struct WindowPlacementTests {
+  private let main = WindowScreen(
+    id: "main", visible: CGRect(x: 0, y: 40, width: 1000, height: 830))
+  private let external = WindowScreen(
+    id: "external", visible: CGRect(x: -1600, y: 0, width: 1600, height: 1200))
+
+  @Test func preferencesKeepPositionAndLockAcrossDisplayRearrangement() throws {
+    let frame = CGRect(x: -1450, y: 400, width: 420, height: 730)
+    let aspect = CGSize(width: 420, height: 700)
+    let saved = WindowPlacement(frame: frame, screen: external, lockedAspect: aspect)
+    let data = try JSONEncoder().encode(saved)
+    let loaded = try JSONDecoder().decode(WindowPlacement.self, from: data)
+    #expect(loaded.lockedAspect == aspect)
+    #expect(loaded.restoredFrame(screens: [main, external], main: main, titleHeight: 30) == frame)
+    let moved = WindowScreen(
+      id: "external", visible: CGRect(x: 1000, y: 20, width: 1600, height: 900))
+    let result = loaded.restoredFrame(screens: [main, moved], main: main, titleHeight: 30)
+    #expect(result == CGRect(x: 1150, y: 120, width: 420, height: 730))
+  }
+
+  @Test func disconnectedScreenCentersAndFitsOnMain() {
+    let saved = WindowPlacement(
+      frame: CGRect(x: -1500, y: 0, width: 1400, height: 1150), screen: external, lockedAspect: nil)
+    #expect(saved.restoredFrame(screens: [main], main: main, titleHeight: 30) == main.visible)
+    let small = WindowPlacement(
+      frame: CGRect(x: -1600, y: 300, width: 300, height: 430), screen: external, lockedAspect: nil)
+    let result = small.restoredFrame(screens: [main], main: main, titleHeight: 30)
+    #expect(result == CGRect(x: 350, y: 240, width: 300, height: 430))
+  }
+
+  @Test func unreachableFrameIsMovedBackAndInvalidSizeIgnored() {
+    let saved = WindowPlacement(
+      frame: CGRect(x: 990, y: -800, width: 350, height: 330), screen: main, lockedAspect: nil)
+    let result = saved.restoredFrame(screens: [main], main: main, titleHeight: 30)
+    #expect(result == CGRect(x: 650, y: 40, width: 350, height: 330))
+    let invalid = WindowPlacement(frame: .zero, screen: main, lockedAspect: nil)
+    #expect(invalid.restoredFrame(screens: [main], main: main, titleHeight: 30) == nil)
+  }
+
+  @Test func keepsAnIntentionalOverhangWhenTitleBarIsReachable() {
+    let frame = CGRect(x: 20, y: -22, width: 315, height: 184)
+    let saved = WindowPlacement(frame: frame, screen: main, lockedAspect: nil)
+    #expect(saved.restoredFrame(screens: [main], main: main, titleHeight: 30) == frame)
+  }
+}
+
+@Suite("Guest display changes")
+struct DisplayResizeTests {
+  let points = CGSize(width: 412, height: 734)
+
+  @Test func dragSendsOnlyFinalSizeAndBackingChangeResizesAgain() {
+    var state = DisplayResize()
+    let start = DisplayMode(points: points, scale: 1, rate: 60)
+    let end = DisplayMode(points: CGSize(width: 512, height: 780), scale: 1, rate: 60)
+    #expect(state.request(start) == start)
+    state.live = true
+    #expect(!state.canSaveFrame)
+    #expect(state.request(DisplayMode(points: points, scale: 2, rate: 60)) == nil)
+    #expect(state.request(end) == nil)
+    state.live = false
+    #expect(state.request(end) == end)
+    #expect(state.request(end) == nil)
+    let retina = DisplayMode(points: CGSize(width: 512, height: 780), scale: 2, rate: 60)
+    #expect(state.request(retina) == retina)
+    #expect(retina.width == 1024 && retina.height == 1560)
+  }
+
+  @Test func fullScreenSuppressesIntermediateSizesAndPreservesWindowedPreferences() {
+    var state = DisplayResize()
+    let before = DisplayMode(points: points, scale: 2, rate: 120)
+    let full = DisplayMode(points: CGSize(width: 1512, height: 945), scale: 2, rate: 120)
+    #expect(state.request(before) == before)
+    state.phase = .entering
+    #expect(state.request(full) == nil)
+    #expect(!state.canSaveFrame)
+    state.phase = .fullScreen
+    #expect(state.request(full) == full)
+    #expect(!state.canSaveFrame)
+    #expect(full.width == 3024 && full.height == 1890)
+    state.phase = .exiting
+    #expect(state.request(before) == nil)
+    #expect(!state.canSaveFrame)
+    state.phase = .windowed
+    #expect(state.canSaveFrame)
+    #expect(state.request(before) == before)
+  }
+
+  @Test func refreshOnlyChangesAndProtocolBounds() {
+    var state = DisplayResize()
+    let low = DisplayMode(points: CGSize(width: 12, height: 9000), scale: 1, rate: 1)
+    let high = DisplayMode(points: CGSize(width: 12, height: 9000), scale: 1, rate: 300)
+    #expect(low.width == 64 && low.height == 8192)
+    #expect(low.rate == 24 && high.rate == 240)
+    #expect(state.request(low) == low)
+    #expect(state.request(high) == high)
+  }
+}

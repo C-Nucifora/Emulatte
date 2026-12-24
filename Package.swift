@@ -11,6 +11,7 @@ let package = Package(
     .target(name: "FrameMemory", path: "Runtime/FrameMemory"),
     .target(name: "FrameDisplay", dependencies: ["FrameMemory"], path: "Runtime/Graphics"),
     .target(name: "PlayerInput", dependencies: ["EngineClient"], path: "Runtime/Input"),
+    .target(name: "PlayerWindows", path: "Runtime/Windows"),
     .target(name: "AppLaunchers", path: "Runtime/Launchers"),
     .target(
       name: "PlayerCore", dependencies: ["APKInspector", "EngineClient"],
@@ -19,10 +20,12 @@ let package = Package(
       name: "Emulatte",
       dependencies: [
         "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
+        "PlayerWindows",
       ], path: "macOS/Player"),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
+    .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
     .testTarget(
       name: "FrameDisplayTests", dependencies: ["FrameDisplay", "FrameMemoryTestSupport"]),

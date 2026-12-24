@@ -1,0 +1,92 @@
+import CoreGraphics
+import Foundation
+
+package enum WindowGeometry {
+  /// AppKit supplies the part of the screen occupied by the tile. The OS may
+  /// have already removed the camera housing from this rectangle.
+  package static func fullScreenContent(_ content: CGRect, safeFrame: CGRect) -> CGRect {
+    let visible = content.intersection(safeFrame)
+    return visible.isEmpty ? content : visible
+  }
+
+  package static func fit(_ pixels: CGSize, in visible: CGRect, titleHeight: CGFloat) -> CGRect {
+    guard pixels.width > 0, pixels.height > 0, visible.height > titleHeight else { return visible }
+    let scale = min(visible.width / pixels.width, (visible.height - titleHeight) / pixels.height)
+    let size = CGSize(
+      width: (pixels.width * scale).rounded(),
+      height: (pixels.height * scale).rounded() + titleHeight)
+    return centered(size, in: visible)
+  }
+
+  package static func actualSize(
+    _ pixels: CGSize, scale: CGFloat, frame: CGRect, visible: CGRect, titleHeight: CGFloat
+  ) -> CGRect {
+    let size = CGSize(width: pixels.width / scale, height: pixels.height / scale + titleHeight)
+    return position(centered(size, in: frame), in: visible)
+  }
+
+  static func centered(_ size: CGSize, in rect: CGRect) -> CGRect {
+    CGRect(
+      x: (rect.midX - size.width / 2).rounded(), y: (rect.midY - size.height / 2).rounded(),
+      width: size.width, height: size.height)
+  }
+
+  /// Leave the title bar reachable even for an oversized Actual Size window.
+  static func position(_ frame: CGRect, in visible: CGRect) -> CGRect {
+    CGRect(
+      x: max(visible.minX, min(frame.minX, visible.maxX - frame.width)),
+      y: min(visible.maxY - frame.height, max(frame.minY, visible.minY)),
+      width: frame.width, height: frame.height)
+  }
+}
+
+package struct WindowScreen: Codable, Equatable {
+  let id: String
+  let visible: CGRect
+
+  package init(id: String, visible: CGRect) {
+    self.id = id
+    self.visible = visible
+  }
+}
+
+package struct WindowPlacement: Codable, Equatable {
+  let frame: CGRect
+  let screen: WindowScreen
+  package let lockedAspect: CGSize?
+
+  package init(frame: CGRect, screen: WindowScreen, lockedAspect: CGSize?) {
+    self.frame = frame
+    self.screen = screen
+    self.lockedAspect = lockedAspect
+  }
+
+  package func restoredFrame(
+    screens: [WindowScreen], main: WindowScreen, titleHeight: CGFloat
+  ) -> CGRect? {
+    guard frame.size.width > 0, frame.size.height > titleHeight,
+      lockedAspect.map({ $0.width > 0 && $0.height > 0 }) ?? true
+    else { return nil }
+    let match = screens.first { $0.id == screen.id }
+    let visible = (match ?? main).visible
+    guard visible.width > 0, visible.height > titleHeight else { return nil }
+    // A user can leave the bottom offscreen or straddle two displays.
+    if match == screen, frame.maxY <= visible.maxY, frame.maxY - titleHeight >= visible.minY,
+      frame.minX < visible.maxX, frame.maxX > visible.minX
+    {
+      return frame
+    }
+    var size = frame.size
+    if size.width > visible.width || size.height > visible.height {
+      let aspect = lockedAspect ?? CGSize(width: size.width, height: size.height - titleHeight)
+      size = WindowGeometry.fit(aspect, in: visible, titleHeight: titleHeight).size
+    }
+    guard match != nil else { return WindowGeometry.centered(size, in: visible) }
+    // Keep the offset from the top left when the display arrangement changes.
+    let moved = CGRect(
+      x: visible.minX + (frame.minX - screen.visible.minX),
+      y: visible.maxY + (frame.maxY - screen.visible.maxY) - size.height,
+      width: size.width, height: size.height)
+    return WindowGeometry.position(moved, in: visible)
+  }
+}

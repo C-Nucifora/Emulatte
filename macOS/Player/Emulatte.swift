@@ -227,6 +227,17 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   edit.addItem(
     withTitle: "Copy Android Text to Mac Clipboard", action: #selector(InputView.copyTextToMac(_:)),
     keyEquivalent: "")
+  let view = addMenu("View")
+  view.addItem(
+    withTitle: "Actual Size", action: #selector(WindowHost.actualSize(_:)), keyEquivalent: "")
+  view.addItem(
+    withTitle: "Fit to Screen", action: #selector(WindowHost.fitToScreen(_:)), keyEquivalent: "")
+  view.addItem(.separator())
+  view.addItem(
+    withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
+    keyEquivalent: "f"
+  )
+  .keyEquivalentModifierMask = [.command, .control]
   if library == nil {
     let game = addMenu("Game")
     game.addItem(
@@ -250,11 +261,6 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   window.addItem(
     withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
   window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-  window.addItem(
-    withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
-    keyEquivalent: "f"
-  )
-  .keyEquivalentModifierMask = [.command, .control]
   if let library {
     window.addItem(.separator())
     window.addItem(
@@ -262,6 +268,9 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       keyEquivalent: "1"
     ).target = library
   } else {
+    window.addItem(
+      withTitle: "Lock Aspect Ratio", action: #selector(WindowHost.toggleAspectLock(_:)),
+      keyEquivalent: "")
     window.addItem(.separator())
     window.addItem(
       withTitle: "Show Android System", action: #selector(LauncherDelegate.openSystem(_:)),

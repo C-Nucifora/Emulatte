@@ -3,10 +3,17 @@ import EngineClient
 import FrameDisplay
 import PlayerCore
 import PlayerInput
+import PlayerWindows
+
+extension DisplayMode {
+  fileprivate func command(_ index: Int) -> EngineCommand {
+    .display(index, width: width, height: height, refreshRate: rate)
+  }
+}
 
 @MainActor
 final class DisplayWindow: NSObject, NSWindowDelegate {
-  private let window: NSWindow
+  private let window: WindowHost
   private let input: InputView
   private let frames: FrameDisplayView
   private let control: EngineControl
@@ -30,7 +37,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var needsKeyboardFocus = false
   private var waitingForPort = false
   private var waitingForUnlock = false
-  private var lastMode: Mode?
   private var requestedDisplay = false
   private var closing = false
   var isClosing: Bool { closing }
@@ -41,15 +47,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var canReopen: Bool {
     lease != nil && launched && !closing && !paused && editor == nil && !showingError
       && launchTask == nil && window.attachedSheet == nil
-  }
-
-  private struct Mode: Equatable {
-    let width: Int
-    let height: Int
-    let rate: Int
-    func command(_ index: Int) -> EngineCommand {
-      .display(index, width: width, height: height, refreshRate: rate)
-    }
   }
 
   /// A nil lease shows the existing primary display. Never unplug or resize it.
@@ -66,13 +63,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
     input = InputView(frame: box, display: index, control: control)
     frames = FrameDisplayView(frame: box)
-    window = NSWindow(
+    window = WindowHost(
       contentRect: box, styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false)
     super.init()
     window.title = title
     window.isReleasedWhenClosed = false
-    window.collectionBehavior = [.fullScreenPrimary]
+    window.collectionBehavior = [.managed, .fullScreenPrimary, .fullScreenAllowsTiling]
     window.backgroundColor = .black
     let content = NSView(frame: box)
     window.contentView = content
@@ -81,8 +78,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window.delegate = self
     window.tabbingMode = .disallowed
     window.center()
-    if let lease {
-      window.setFrameAutosaveName("Display-\(Bundle.main.bundleIdentifier ?? String(lease.index))")
+    if lease != nil {
       // Each launcher has its own bundle identifier and defaults domain.
       if let data = UserDefaults.standard.data(forKey: "touchBindings"),
         let stored = try? JSONDecoder().decode([TouchBinding].self, from: data)
@@ -131,8 +127,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func show() {
     guard !closing else { return }
     if !paused { control.wakeDisplay() }
-    window.makeKeyAndOrderFront(nil)
-    focusContent()
+    if !window.finishRestoration() {
+      window.makeKeyAndOrderFront(nil)
+      focusContent()
+    }
     if eventTask == nil {
       control.post(.touch(display: index, contacts: []))
       eventTask = Task { [weak self, events] in
@@ -210,9 +208,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func open(_ app: GuestApp, guest: GuestClient) {
     guard lease != nil, !requestedDisplay else { return }
+    window.prepare(for: app.id)
     show()
     let initial = mode()
-    lastMode = initial
+    _ = window.resizeState.request(initial)
     requestedDisplay = true
     launch(app, guest: guest, initial: initial)
   }
@@ -224,7 +223,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   }
 
   /// Resolve the port again on every launch. Android can assign a new logical ID.
-  private func launch(_ app: GuestApp, guest: GuestClient, initial: Mode?) {
+  private func launch(_ app: GuestApp, guest: GuestClient, initial: DisplayMode?) {
     launched = false
     waitingForPort = false
     waitingForUnlock = false
@@ -368,6 +367,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       frames.onFirstFrame = { [weak self] in
         guard let self, !self.closing else { return }
         self.input.sourceSize = CGSize(width: info.width, height: info.height)
+        self.window.guestPixels = self.input.sourceSize
         self.editor?.sourceSize = self.input.sourceSize
         self.hasFrame = true
         self.updateMessage()
@@ -379,6 +379,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       input.sourceSize = .zero
       editor?.sourceSize = .zero
       frames.releaseLayout()
+      window.guestPixels = .zero
       hasFrame = false
       updateMessage()
     case .paused: setPaused(true)
@@ -387,33 +388,63 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 
-  private func mode() -> Mode {
-    let size = input.convertToBacking(input.bounds).size
-    let width = max(64, min(8192, Int(size.width.rounded())))
-    let height = max(64, min(8192, Int(size.height.rounded())))
+  private func mode() -> DisplayMode {
+    // Keeping Android UI at the same size in points would also require the
+    // guest to update densityDpi per logical display when the scale changes.
     let hz = refreshRate ?? window.screen?.maximumFramesPerSecond ?? 60
-    return Mode(width: width, height: height, rate: max(24, min(240, hz)))
+    return DisplayMode(points: input.bounds.size, scale: window.backingScaleFactor, rate: hz)
   }
 
   /// During a live drag Core Animation scales the current drawable. Change
   /// Android's mode when the drag ends so activities need only one relayout.
   private func resize() {
-    guard launched, !closing, !window.inLiveResize else { return }
-    let next = mode()
-    guard next != lastMode else { return }
-    lastMode = next
+    guard !closing else { return }
+    input.frame = window.displayRect
+    editor?.frame = input.frame
+    window.rememberFrame()
+    guard launched, !window.inLiveResize, let next = window.resizeState.request(mode()) else {
+      return
+    }
     control.post(next.command(index)) { [weak self] result in
       guard case .failure(let error) = result else { return }
       Task { @MainActor in self?.present(error) }
     }
   }
 
+  func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame: NSRect) -> NSRect {
+    self.window.standardFrame(in: window.screen?.visibleFrame ?? defaultFrame)
+  }
+
+  func windowDidMove(_ notification: Notification) { window.rememberFrame() }
+  func windowWillStartLiveResize(_ notification: Notification) { window.resizeState.live = true }
   func windowDidResize(_ notification: Notification) { resize() }
-  func windowDidEndLiveResize(_ notification: Notification) { resize() }
+  func windowDidEndLiveResize(_ notification: Notification) {
+    window.resizeState.live = false
+    resize()
+  }
   func windowDidChangeBackingProperties(_ notification: Notification) { resize() }
   func windowDidChangeScreen(_ notification: Notification) { resize() }
-  func windowDidEnterFullScreen(_ notification: Notification) { resize() }
-  func windowDidExitFullScreen(_ notification: Notification) { resize() }
+
+  func windowWillEnterFullScreen(_ notification: Notification) {
+    window.rememberFrame()
+    window.resizeState.phase = .entering
+    window.applyAspect()
+  }
+
+  func windowWillExitFullScreen(_ notification: Notification) {
+    window.resizeState.phase = .exiting
+  }
+
+  private func finishTransition(_ phase: DisplayResize.Phase) {
+    window.resizeState.phase = phase
+    window.applyAspect()
+    resize()
+  }
+
+  func windowDidEnterFullScreen(_ notification: Notification) { finishTransition(.fullScreen) }
+  func windowDidExitFullScreen(_ notification: Notification) { finishTransition(.windowed) }
+  func windowDidFailToEnterFullScreen(_ window: NSWindow) { finishTransition(.windowed) }
+  func windowDidFailToExitFullScreen(_ window: NSWindow) { finishTransition(.fullScreen) }
   func windowDidBecomeKey(_ notification: Notification) { focusContent() }
 
   func close() { if !closing { window.close() } }
@@ -429,6 +460,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     guard !closing else { return }
+    window.rememberFrame()
     closing = true
     stopMetrics()
     editor?.removeFromSuperview()
