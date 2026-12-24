@@ -24,10 +24,10 @@ operation, an unrecognized rejection or a malformed reply stops retries.
 
 ## Wiring
 
-Import `AccessibilityBridge` in both player files.
+The player has the call sites below. Both player files import `AccessibilityBridge`.
 
-In `LibraryModel.swift`, store the session next to the notification relay.
-Connect before the `ownsEngine` guard so an attached guest works too.
+`LibraryModel.swift` stores the session next to the notification relay. It
+connects before the `ownsEngine` guard so an attached guest works too.
 
 ```swift
 private var accessibilitySession: AccessibilitySession?
@@ -44,7 +44,7 @@ self?.accessibilitySession?.stop()
 self?.accessibilitySession = nil
 ```
 
-In `DisplayWindow.swift`, add the property and method below. Keep the watch
+`DisplayWindow.swift` has the property and method below. It keeps the watch
 when a reopen resolves to the same id. If launch fails, the old display is
 still usable.
 
@@ -59,7 +59,7 @@ private func watchAccessibility(_ guest: GuestClient, display: Int) {
 }
 ```
 
-Use these lines in the indicated methods.
+These lines sit in the indicated methods.
 
 ```swift
 // At the end of init, after the input view is in the window.

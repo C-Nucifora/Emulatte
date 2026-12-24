@@ -1,3 +1,4 @@
+import AccessibilityBridge
 import AppKit
 import EngineClient
 import FrameDisplay
@@ -37,6 +38,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private let controls: WindowControls
   /// Surface frames: asks an engine that offers them. See WindowSurfaces.swift.
   private let surfaces: WindowSurfaces
+  /// Accessibility: mirrors this window's Android display for VoiceOver and
+  /// Switch Control. It connects only while one of them is on.
+  private var accessibilityWatch: AccessibilityWatch?
   private var metricsTask: Task<Void, Never>?
   var usesGameControls: Bool { controls.isOn }
   var canEditGameControls: Bool {
@@ -137,6 +141,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       message.centerYAnchor.constraint(equalTo: input.centerYAnchor),
       message.widthAnchor.constraint(lessThanOrEqualTo: input.widthAnchor, multiplier: 0.85),
     ])
+    // Android System is always logical display 0. An app's display is known after launch.
+    if index == 0 { watchAccessibility(GuestClient(runtime: runtime), display: 0) }
+  }
+
+  /// `display` is Android's logical ID, which a relaunch can change. A reopen
+  /// that resolves to the same ID keeps its watch.
+  private func watchAccessibility(_ guest: GuestClient, display: Int) {
+    guard !closing, accessibilityWatch?.display != display else { return }
+    accessibilityWatch?.stop()
+    accessibilityWatch = AccessibilityWatch(guest: guest, display: display, input: input)
+    accessibilityWatch?.setPaused(paused)
   }
 
   func show() {
@@ -293,6 +308,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             try Task.checkCancellation()
             self?.waitingForUnlock = false
             self?.launched = true
+            self?.watchAccessibility(guest, display: display.id)
             if display.supportsChanges { self?.watchDisplays(guest) }
             self?.drops.attach(guest: guest, package: app.package, display: display.id) {
               [weak self] in self?.canReopen == true
@@ -418,6 +434,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func setPaused(_ value: Bool) {
     paused = value
+    accessibilityWatch?.setPaused(value)
     if value { drops.cancel() }
     updateMessage()
     if !value, currentDisplay != nil { resize() }
@@ -658,6 +675,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     window.rememberFrame()
     closing = true
+    accessibilityWatch?.stop()
+    accessibilityWatch = nil
     drops.cancel()
     stopMetrics()
     controls.close()

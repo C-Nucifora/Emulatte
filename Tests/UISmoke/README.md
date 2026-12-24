@@ -47,6 +47,8 @@ boots and the simulator checks no image signatures.
   `surface-enable` with its own display and the session ID. The simulator
   never offers a pool, so its frames still come through the ring. The
   Android System window later asks the same way for display 0.
+* VoiceOver and Switch Control are off on the runner, and the guest gets no
+  `a11y.` request from the manager or from any window.
 * Closing Plum leaves Lime running. The manager pauses Android after both
   display ports disconnect and keeps the session. Reopening Lime resumes
   that session. Quitting the manager shuts down the guest and removes the

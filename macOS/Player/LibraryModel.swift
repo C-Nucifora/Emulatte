@@ -1,4 +1,5 @@
 import APKInspector
+import AccessibilityBridge
 import AppKit
 import AppLaunchers
 import Combine
@@ -56,6 +57,9 @@ final class LibraryModel: ObservableObject {
   @Published var error: String?
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
+  /// Keeps Android's accessibility service on while VoiceOver or Switch Control
+  /// is on. The manager holds it, because a launcher can exit at any time.
+  private var accessibilitySession: AccessibilitySession?
   var systemWindowChanged: (() -> Void)?
   private var systemDisplay: DisplayWindow? { didSet { systemWindowChanged?() } }
   private var systemPresentation = UUID()
@@ -91,6 +95,7 @@ final class LibraryModel: ObservableObject {
     session.onPause = { [weak self] paused in
       self?.systemDisplay?.setPaused(paused)
       self?.notifications.setPaused(paused)
+      self?.accessibilitySession?.setPaused(paused)
       if !paused, let self, self.appManagement.refreshOnResume {
         self.appManagement.refreshOnResume = false
         self.refresh()
@@ -102,6 +107,9 @@ final class LibraryModel: ObservableObject {
       self.claimLaunchers()
       // An Android System window opened during startup can ask for surfaces now.
       self.systemDisplay?.sessionPublished(record.id)
+      // Before the guard below, so that an attached guest gets it too.
+      self.accessibilitySession?.stop()
+      self.accessibilitySession = AccessibilitySession(guest: record.guest)
       self.syncLaunchers()
       guard self.session.ownsEngine else { return }
       self.notifications.connect(record, instance: self.session.instance)
@@ -109,6 +117,8 @@ final class LibraryModel: ObservableObject {
     session.onStop = { [weak self] in
       self?.appManagement.disconnect()
       self?.notifications.disconnect()
+      self?.accessibilitySession?.stop()
+      self?.accessibilitySession = nil
       self?.transfers.disconnect()
       self?.sharedFolder.disconnect()
       self?.systemDisplay?.close()

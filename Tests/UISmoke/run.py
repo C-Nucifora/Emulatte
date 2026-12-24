@@ -435,6 +435,9 @@ def exercise(driver, output, home, stack):
     check(not session.exists() and {"request": "shutdown"} in history and history[-1].get("stopped"),
           "Managed shutdown did not finish")
     check(not (session.parent / "Controls").exists(), "An app without game controls saved a profile")
+    # VoiceOver and Switch Control are off here, so nothing may ask Android for its screen contents.
+    mirrored = [e["request"] for e in history if str(e.get("request", "")).startswith("a11y.")]
+    check(not mirrored, f"Accessibility requests with VoiceOver off: {mirrored}")
 
 
 def main():
