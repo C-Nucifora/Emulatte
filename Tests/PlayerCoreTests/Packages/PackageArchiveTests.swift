@@ -139,6 +139,18 @@
       }
     }
 
+    /// Android's shared storage ignores case, so the second file would replace the first.
+    @Test func rejectsExpansionNamesThatDifferOnlyByCase() throws {
+      let folder = "Android/obb/\(playerPackage)"
+      let bundle = try zip([
+        ZipFile("base.apk", try makeAPK()), ZipFile("\(folder)/main.obb", Data(count: 1)),
+        ZipFile("\(folder)/Main.obb", Data(count: 2)),
+      ])
+      try withFiles([("player.xapk", bundle)]) { urls in
+        expectMalformed { try PackageArchive(url: urls[0]) }
+      }
+    }
+
     @Test func refusesAnotherPackagesExpansionWithoutAManifest() throws {
       let bundle = try zip([
         ZipFile("base.apk", try makeAPK()), ZipFile("Android/obb/com.other/main.obb", Data()),

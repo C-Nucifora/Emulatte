@@ -81,6 +81,20 @@
       try expectTooLarge(opening: bundle)
     }
 
+    @Test(arguments: [(1024, true), (1025, false)])
+    func anXAPKCannotListEndlessGameData(count: Int, opens: Bool) throws {
+      let data = (0..<count).map { ZipFile("Android/obb/\(playerPackage)/\($0).obb", Data()) }
+      let bundle = try zip([ZipFile("base.apk", try makeAPK())] + data)
+      try withFiles([("game.xapk", bundle)]) { urls in
+        if opens {
+          let summary = try PackageArchive(url: urls[0]).summary
+          #expect(summary.obbFiles.count == count)
+        } else {
+          expectTooLarge { try PackageArchive(url: urls[0]) }
+        }
+      }
+    }
+
     @Test func compressedAPKsShareOneTemporaryFile() throws {
       let base = try makeAPK()
       let split = try makeAPK(split: "config.fr")

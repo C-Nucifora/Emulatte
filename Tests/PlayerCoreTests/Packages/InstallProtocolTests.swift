@@ -154,6 +154,47 @@
       }
     }
 
+    @Test func refusesGameDataThatCannotFitBeforeCopyingAnyOfIt() async throws {
+      try await withGame(
+        files: [
+          ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 3)),
+          ZipFile("Android/obb/\(playerPackage)/patch.obb", Data(count: 2)),
+        ],
+        // Either file fits on its own.
+        listing: #"{"v":1,"ok":true,"files":[],"free":4}"#, imports: []
+      ) { client, archive in
+        do {
+          try await client.install(archive)
+          Issue.record("Expected the game data not to fit.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.confirmed == 0)
+          #expect(failure.file == nil)
+          #expect(failure.localizedDescription.contains("No game data was copied."))
+          #expect(failure.localizedDescription.contains("free"))
+        }
+      }
+    }
+
+    @Test func countsTheSpaceThatReplacedGameDataGivesBack() async throws {
+      func receive(_ name: String, _ size: Int) -> @Sendable (GuestConnection) throws -> Void {
+        { guest in
+          try guest.expectRequest([
+            "v": 1, "op": "obb.import", "package": playerPackage, "name": name, "size": size,
+          ])
+          _ = try guest.read(size)
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        }
+      }
+      try await withGame(
+        files: [
+          ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 4)),
+          ZipFile("Android/obb/\(playerPackage)/patch.obb", Data(count: 5)),
+        ],
+        listing: #"{"v":1,"ok":true,"files":[{"name":"main.obb","size":5}],"free":4}"#,
+        imports: [receive("main.obb", 4), receive("patch.obb", 5)]
+      ) { client, archive in try await client.install(archive) }
+    }
+
     @Test func countsBothExistingAndCopiedFilesOnFailure() async throws {
       try await withGame(
         files: [
