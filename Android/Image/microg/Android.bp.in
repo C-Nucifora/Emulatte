@@ -1,0 +1,51 @@
+// fetch.sh installs this file beside the verified APKs in the AOSP checkout.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Both releases have compressed dex. Keep the signed archives byte for byte.
+android_app_import {
+    name: "EmulatteGmsCore",
+    apk: "GmsCore.apk",
+    package_name: "com.google.android.gms",
+    privileged: true,
+    system_ext_specific: true,
+    preprocessed: true,
+    skip_preprocessed_apk_checks: true,
+    uses_libs: ["com.android.location.provider"],
+    optional_uses_libs: [
+        "org.apache.http.legacy",
+        "androidx.window.extensions",
+        "androidx.window.sidecar",
+    ],
+}
+
+android_app_import {
+    name: "EmulatteMicroGCompanion",
+    apk: "Companion.apk",
+    package_name: "com.android.vending",
+    privileged: true,
+    system_ext_specific: true,
+    preprocessed: true,
+    skip_preprocessed_apk_checks: true,
+    optional_uses_libs: [
+        "androidx.window.extensions",
+        "androidx.window.sidecar",
+    ],
+}
+
+// PackageAbiHelperImpl skips JNI extraction for bundled system apps.
+// Keep these private to GmsCore, including its copy of libc++_shared.so.
+prebuilt_lib {
+    name: "EmulatteGmsCoreLibraries",
+    system_ext_specific: true,
+    srcs: ["arm64-v8a/*.so"],
+    sub_dir: "EmulatteGmsCore",
+}
+
+install_symlink {
+    name: "EmulatteGmsCoreLibraryPath",
+    system_ext_specific: true,
+    installed_location: "priv-app/EmulatteGmsCore/lib/arm64",
+    symlink_target: "/system_ext/lib/EmulatteGmsCore",
+}

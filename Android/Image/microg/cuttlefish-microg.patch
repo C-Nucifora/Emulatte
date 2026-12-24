@@ -1,0 +1,53 @@
+Android Open Source Project, device/google/cuttlefish, Apache-2.0
+Modified by Emulatte contributors, 2026. Apply after cuttlefish.patch.
+
+diff --git a/shared/bluetooth/device_vendor.mk b/shared/bluetooth/device_vendor.mk
+index d4b6667..536e74e 100644
+--- a/shared/bluetooth/device_vendor.mk
++++ b/shared/bluetooth/device_vendor.mk
+@@ -38,5 +38,5 @@ else # BOARD_HAVE_BLUETOOTH == true
+
+ # The player keeps the feature. Android's Settings crashes without an adapter.
+-ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
+ PRODUCT_COPY_FILES += \
+     device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml \
+diff --git a/shared/device.mk b/shared/device.mk
+index 69fec53..f556ed4 100644
+--- a/shared/device.mk
++++ b/shared/device.mk
+@@ -47,5 +47,5 @@ TARGET_USERDATAIMAGE_PARTITION_SIZE ?= 8589934592
+ TARGET_VULKAN_SUPPORT ?= true
+
+-ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
+ ifneq ($(RELEASE_ADBD_OPEN_VSOCK_PORT),)
+ PRODUCT_SYSTEM_PROPERTIES += service.adb.listen_addrs=vsock:8382,vsock:5555
+@@ -76,5 +76,5 @@ PRODUCT_PRODUCT_PROPERTIES += \
+     persist.sys.fuse.passthrough.enable=true
+
+-ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
+ PRODUCT_PRODUCT_PROPERTIES += \
+     persist.adb.tcp.port=5555 \
+@@ -83,5 +83,5 @@ endif
+
+ # RKPD
+-ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
+ PRODUCT_VENDOR_PROPERTIES += \
+     remote_provisioning.hostname=preprod-remoteprovisioning.googleapis.com \
+@@ -92,5 +92,5 @@ endif
+ # spawn adbd by default without authorization for "adb logcat"
+ ifeq ($(TARGET_BUILD_VARIANT),user)
+-ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
+ PRODUCT_PRODUCT_PROPERTIES += \
+     ro.adb.secure=0
+@@ -632,5 +632,5 @@ endif
+
+ # Enable adb debugging
+-ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)
+ PRODUCT_PACKAGES += set_adb
+ endif
