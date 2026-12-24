@@ -152,6 +152,8 @@ class ImagePackageTests(unittest.TestCase):
             "identity": lambda m: m.update(identity="0" * 64),
             "format": lambda m: m.update(format=2),
             "sequence": lambda m: m.update(sequence=True),
+            "printable": lambda m: m.update(version="\x1b[2J"),
+            "too long": lambda m: m.update(minimumAppVersion="9" * 5000),
         }
         original = (self.package / "manifest.json").read_bytes()
         for pattern, edit in cases.items():
@@ -159,6 +161,26 @@ class ImagePackageTests(unittest.TestCase):
                 (self.package / "manifest.json").write_bytes(original)
                 self.resign(change(edit))
                 self.rejects(pattern)
+
+    def test_rejects_a_manifest_that_is_not_utf_8(self):
+        path = self.package / "manifest.json"
+        path.write_bytes(path.read_text().encode("utf-16"))
+        image_package.sign(path, self.package / "manifest.json.sig", self.key)
+        self.rejects("utf-8")
+
+    def test_build_refuses_what_a_reader_would(self):
+        for pattern, options in {
+            "sequence": {"sequence": 2**53 + 1},
+            "printable": {"version": "a\nb"},
+            "chunk size": {"chunk_size": 0},
+            "one job": {"jobs": -1},
+        }.items():
+            with self.subTest(pattern):
+                settings = {"version": "v", "sequence": 1, "chunk_size": CHUNK, **options}
+                with self.assertRaisesRegex(image_package.PackageError, pattern):
+                    image_package.build(
+                        self.images, self.folder / "out", self.key, minimum_app_version="0.1.0", **settings)
+                self.assertFalse((self.folder / "out").exists())
 
     def test_requires_a_new_enough_app(self):
         image_package.verify(self.package, self.public, app_version="0.1.0")

@@ -30,8 +30,8 @@ UTF-8 JSON, at most 16 MiB.
 | --- | --- |
 | `format` | `1`. Refuse any other. |
 | `kind` | `emulatte-android-image`. |
-| `version` | Name of this image build, for display. |
-| `sequence` | Whole number that goes up with each release. |
+| `version` | Name of this image build, for display. 1 to 64 printable characters. |
+| `sequence` | Whole number from 1 to 2^53 that goes up with each release. |
 | `architecture` | `arm64`. |
 | `minimumAppVersion` | Oldest app that may use these images, such as `0.1.0`. |
 | `identity` | Identity of the image set, below. |

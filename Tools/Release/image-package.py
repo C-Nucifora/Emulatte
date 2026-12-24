@@ -37,6 +37,7 @@ MAX_CHUNK = 256 << 20
 MAX_IMAGE = 1 << 40
 MAX_MANIFEST = 16 << 20
 MAX_SIGNATURE = 1024
+MAX_SEQUENCE = 2**53
 DECODER_MEMORY = 128 << 20
 # DER header of a P-256 public key, the one kind CryptoKit's P256 type reads.
 P256_PUBLIC_KEY = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
@@ -62,8 +63,16 @@ def identity(files):
 def version_tuple(text):
     if not isinstance(text, str) or not VERSION.fullmatch(text):
         raise PackageError("%r is not a version number like 1.2.3" % (text,))
-    parts = [int(part) for part in text.split(".")]
+    try:
+        parts = [int(part) for part in text.split(".")]
+    except ValueError as error:  # Python refuses to convert thousands of digits.
+        raise PackageError("A version number is too long: %s" % error) from error
     return tuple(parts + [0] * (4 - len(parts)))
+
+
+def valid_version(text):
+    """People see this text, so it can't carry control characters."""
+    return isinstance(text, str) and 1 <= len(text) <= 64 and text.isprintable()
 
 
 # Signatures
@@ -175,13 +184,16 @@ def build(images, output, key, version, sequence, minimum_app_version,
           chunk_size=DEFAULT_CHUNK, jobs=None, passphrase_file=None, openssl="openssl"):
     images, output = Path(images), Path(output)
     jobs = jobs or os.cpu_count() or 1
+    # Look before compressing for minutes. validate() holds the same rules.
     version_tuple(minimum_app_version)
-    if not version or not version.isprintable() or len(version) > 64:
+    if not valid_version(version):
         raise PackageError("The image version must be 1 to 64 printable characters.")
-    if sequence < 1:
-        raise PackageError("The sequence number starts at 1 and goes up with each image.")
+    if not 1 <= sequence <= MAX_SEQUENCE:
+        raise PackageError("The sequence number starts at 1 and goes up with each image, to at most %d." % MAX_SEQUENCE)
     if not 0 < chunk_size <= MAX_CHUNK:
-        raise PackageError("The chunk size must be at most %d bytes." % MAX_CHUNK)
+        raise PackageError("The chunk size must be from 1 to %d bytes." % MAX_CHUNK)
+    if jobs < 1:
+        raise PackageError("Use at least one job.")
     if os.path.lexists(output):
         raise PackageError("%s already exists." % output)
     missing = [name for name in IMAGE_NAMES if not (images / name).is_file()]
@@ -208,6 +220,7 @@ def build(images, output, key, version, sequence, minimum_app_version,
             "chunkSize": chunk_size,
             "files": files,
         }
+        validate(manifest)
         path = staging / "manifest.json"
         path.write_bytes((json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode())
         if path.stat().st_size > MAX_MANIFEST:
@@ -253,8 +266,8 @@ def validate(manifest):
     require(manifest.get("format") == FORMAT, "format %r is not supported" % (manifest.get("format"),))
     require(manifest.get("architecture") == "arm64", "the images are not for arm64")
     require(manifest.get("compression") == "xz", "the compression is not xz")
-    require(isinstance(manifest.get("version"), str), "version is missing")
-    integer(manifest.get("sequence"), 1, 2**53, "sequence")
+    require(valid_version(manifest.get("version")), "version must be 1 to 64 printable characters")
+    integer(manifest.get("sequence"), 1, MAX_SEQUENCE, "sequence")
     version_tuple(manifest.get("minimumAppVersion"))
     chunk_size = integer(manifest.get("chunkSize"), 1, MAX_CHUNK, "chunkSize")
     files = manifest.get("files")
@@ -306,7 +319,8 @@ def load(package, public_key, openssl="openssl"):
     signature = read_bounded(package / "manifest.json.sig", MAX_SIGNATURE)
     check_signature(data, signature, public_key, openssl)
     try:
-        manifest = json.loads(data)
+        # json.loads also takes UTF-16 and UTF-32, which the format doesn't allow.
+        manifest = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError) as error:
         raise PackageError("Bad manifest: %s" % error) from error
     return validate(manifest)
