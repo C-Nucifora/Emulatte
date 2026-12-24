@@ -215,18 +215,22 @@ echo 'Gatekeeper'
 verdict=$(spctl --assess --type execute --verbose=2 "$app" 2>&1) && accepted=yes || accepted=
 source=$(sed -n 's/^source=//p' <<< "$verdict")
 if [[ $(spctl --status 2>&1) != 'assessments enabled' ]]; then
-    warn 'Gatekeeper assessments are off on this Mac, so spctl says nothing'
+    if [[ -n $notarized ]]; then
+        fail 'Gatekeeper assessments are off on this Mac, so --notarized proves nothing. Run it on a Mac with them on.'
+    else
+        warn 'Gatekeeper assessments are off on this Mac, so spctl says nothing'
+    fi
 elif [[ $kind == adhoc ]]; then
     if [[ -z $accepted ]]; then ok 'spctl rejects it, as expected for ad hoc'; else fail "spctl accepted an ad hoc build: $verdict"; fi
 elif [[ -n $accepted && $source == 'Notarized Developer ID' ]]; then
     ok 'spctl accepts it: Notarized Developer ID'
-    if [[ -n $notarized ]]; then
-        if xcrun stapler validate "$app" >/dev/null 2>&1; then ok 'ticket is stapled'; else fail 'no stapled ticket'; fi
-    fi
 elif [[ -z $accepted && $source == 'Unnotarized Developer ID' && -z $notarized ]]; then
     ok 'spctl rejects it: Unnotarized Developer ID, as expected before notarize.sh'
 else
     fail "unexpected spctl verdict: $verdict"
+fi
+if [[ -n $notarized ]]; then
+    if xcrun stapler validate "$app" >/dev/null 2>&1; then ok 'ticket is stapled'; else fail 'no stapled ticket'; fi
 fi
 
 echo

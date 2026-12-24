@@ -149,7 +149,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 | Developer ID, not yet notarised | rejected, `source=Unnotarized Developer ID` |
 | Notarised | accepted, `source=Notarized Developer ID` |
 
-Use `verify.sh --notarized` for the last, which also checks the stapled ticket.
+Use `verify.sh --notarized` for the last, which also checks the stapled ticket. It fails on a Mac where Gatekeeper is off.
 
 ## Tested and not tested
 

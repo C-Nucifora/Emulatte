@@ -196,6 +196,13 @@ class VerifyTests(ScriptCase):
         result = self.run_script("verify.sh", self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_notarized_needs_a_ticket_and_gatekeeper(self):
+        self.make_notarized()
+        self.answer("gatekeeper", "assessments disabled\n")
+        self.fails("Gatekeeper assessments are off", "--notarized")
+        (self.stubs / "stapled").unlink()
+        self.fails("no stapled ticket", "--notarized")
+
 
 if __name__ == "__main__":
     unittest.main()
