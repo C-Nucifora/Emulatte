@@ -2,13 +2,13 @@ import Darwin
 import EngineClient
 import Foundation
 
-extension EngineIdentity {
+enum EngineBinary {
   /// Run only during managed startup after validation, off the main thread.
-  static func read(from binary: URL) -> EngineIdentity? {
+  private static func output(from binary: URL, argument: String) -> String? {
     let process = Process()
     let output = Pipe()
     process.executableURL = binary
-    process.arguments = ["--version"]
+    process.arguments = [argument]
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
@@ -17,8 +17,18 @@ extension EngineIdentity {
       let data = try output.fileHandleForReading.readToEnd() ?? Data()
       process.waitUntilExit()
       guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
-      return EngineIdentity(line: String(decoding: data, as: UTF8.self))
+      return String(decoding: data, as: UTF8.self)
     } catch { return nil }
+  }
+
+  static func identity(from binary: URL) -> EngineIdentity? {
+    guard let line = output(from: binary, argument: "--version") else { return nil }
+    return EngineIdentity(line: line)
+  }
+
+  static func features(from binary: URL) -> Set<String> {
+    guard let line = output(from: binary, argument: "--features") else { return [] }
+    return EngineQuery.capabilities(line)
   }
 }
 

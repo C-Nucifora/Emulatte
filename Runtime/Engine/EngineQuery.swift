@@ -1,7 +1,7 @@
-enum EngineQuery: String {
+package enum EngineQuery: String {
   case features, stats
 
-  static func capabilities(_ body: String) -> Set<String> {
+  package static func capabilities(_ body: String) -> Set<String> {
     Set(body.split(whereSeparator: \.isWhitespace).map(String.init))
   }
 }

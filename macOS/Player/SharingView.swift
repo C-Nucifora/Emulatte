@@ -10,7 +10,7 @@ struct SharingView: View {
       FileTransferSection(transfers: model.transfers, model: model, session: session)
       SharedFolderSection(folder: model.sharedFolder, session: session)
       ClipboardSection(sync: session.clipboard, session: session)
-      if session.cameraGate.isOpen {
+      if session.gates.camera {
         CameraSection(session: session, camera: session.camera)
       }
       Section {

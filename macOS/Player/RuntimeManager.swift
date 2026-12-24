@@ -91,7 +91,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var diskWarning: String?
   /// The instance that stopped the last start. Cleared by the next one.
   @Published private(set) var damagedInstance: URL?
-  let cameraGate = CameraGate()
+  @Published private(set) var gates = RuntimeGates(engine: [], image: [])
+  @Published private(set) var instanceFeatures = InstanceFeatures()
   let camera = CameraSharing(source: CameraFeed())
   /// The user's choice for this session. It outlasts a pause, unlike `microphoneEnabled`.
   @Published private(set) var microphoneChosen = false
@@ -542,7 +543,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     let frames = FrameSubscription.requesting(ownsEngine ? [] : [0], features: features)
     if ownsEngine, frames != .all { try ManagedFrameNames.prepare(in: plan.runtime) }
     hasControl = true
-    if cameraGate.isOpen, let selection = plan.selection {
+    // Keep any stream request that arrives before the guest service is ready.
+    if plan.camera != nil, features.contains("camera-facing"), let selection = plan.selection {
       camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: plan.camera)
     }
     let initial = try EngineEvents(socketPath: plan.controlPath, frames: frames)
@@ -599,7 +601,6 @@ final class RuntimeManager: NSObject, ObservableObject {
         replaceLibrary(result)
         bootTime = started.duration(to: .now)
         phase = .running
-        camera.setRunning(true)
         clipboard.connect(session, instance: instance) { [weak self] app in
           guard let self else { return false }
           let pid = app.processIdentifier
@@ -616,6 +617,22 @@ final class RuntimeManager: NSObject, ObservableObject {
         onReady?(session)
         answerWaitingLaunchers()
         pauseIfIdle()
+        if let selection = plan.selection {
+          let image = await session.guest.imageFeatures()
+          guard !Task.isCancelled, record?.id == session.id else { return }
+          instanceFeatures = InstanceFeatures.load(selection.id)
+          instanceFeatures.image = image
+          instanceFeatures.save(selection.id)
+          gates = RuntimeGates(engine: features, image: image)
+          if gates.camera {
+            if plan.camera == nil {
+              camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: nil)
+            }
+            camera.setRunning(ready)
+          } else {
+            camera.disconnect()
+          }
+        }
         return
       } catch GuestError.unavailable {
         // The guest starts listening after Android unlocks the primary user.
@@ -627,6 +644,12 @@ final class RuntimeManager: NSObject, ObservableObject {
       }
       try await Task.sleep(for: .milliseconds(500))
     }
+  }
+
+  func setReturnFreeMemory(_ enabled: Bool) {
+    guard gates.memoryReturn, let selection = plan?.selection else { return }
+    instanceFeatures.returnFreeMemory = enabled
+    instanceFeatures.save(selection.id)
   }
 
   /// A guest can restart while vsock is connecting. Only repeat the
@@ -726,7 +749,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let next: Phase = paused ? .paused : .running
     guard phase != next else { return }
     phase = next
-    camera.setRunning(!paused)
+    if gates.camera { camera.setRunning(!paused) }
     clipboard.setPaused(paused)
     if paused {
       cancelClockSync()
@@ -795,7 +818,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         hostState.resume()
         notify(Self.pauseCancelled)
         if phase == .running {
-          camera.setRunning(true)
+          if gates.camera { camera.setRunning(true) }
           restoreMicrophoneIfRemembered()
           location.resume()
         }
@@ -920,6 +943,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Leaves the event subscription running. Android can still fill the disk while it
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
+    gates = RuntimeGates(engine: [], image: [])
+    instanceFeatures = InstanceFeatures()
     camera.disconnect()
     connection?.cancel()
     cancelClockSync()

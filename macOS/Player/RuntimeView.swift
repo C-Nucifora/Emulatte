@@ -161,6 +161,16 @@ struct RuntimeView: View {
             Text("GPU rendering supports up to 30,720 MiB of guest memory.")
           }
         }.disabled(session.phase != .stopped)
+        if session.gates.memoryReturn {
+          Section {
+            Toggle("Return unused memory to this Mac", isOn: Binding(
+              get: { session.instanceFeatures.returnFreeMemory },
+              set: { session.setReturnFreeMemory($0) }
+            ))
+          } footer: {
+            Text("Changes take effect the next time Android starts.")
+          }
+        }
         Section {
           Toggle("Pause Android when the last app closes", isOn: $session.pauseAfterLastApp)
         } header: {

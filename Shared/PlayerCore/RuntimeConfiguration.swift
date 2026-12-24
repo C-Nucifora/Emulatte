@@ -224,14 +224,14 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let renderer = files.renderer {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
-    let camera = CameraSettings.bootCamera(
-      for: selected.id, authorized: cameraAuthorized, defaults: .standard, gate: CameraGate())
-    if let camera { arguments += ["--cameras", camera.rawValue] }
-    process.arguments = arguments
+    let options = RuntimeGates.bootOptions(
+      for: selected.id, engine: EngineBinary.features(from: files.engine),
+      cameraAuthorized: cameraAuthorized)
+    process.arguments = arguments + options.arguments
     process.standardInput = FileHandle.nullDevice
     return RuntimePlan(
-      runtime: runtime, selection: selected, process: process, camera: camera,
-      identity: EngineIdentity.read(from: files.engine), log: log)
+      runtime: runtime, selection: selected, process: process, camera: options.camera,
+      identity: EngineBinary.identity(from: files.engine), log: log)
   }
 }
 
