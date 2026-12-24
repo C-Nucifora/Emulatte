@@ -58,7 +58,7 @@ File export and folder access use Android's file picker.
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
 | `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager, and switch Android's location setting for `location.set`. The permission covers every secure setting, and the service uses it only for these two. Listed in the privapp allowlist. |
 | `MODIFY_DAY_NIGHT_MODE` | Set light or dark for `host.state`. Listed in the privapp allowlist. |
-| `CHANGE_CONFIGURATION` | Set the system languages for `host.state`. Listed in the privapp allowlist. |
+| `CHANGE_CONFIGURATION` | Set system languages and font scale for `host.state`. Listed in the privapp allowlist. |
 | `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. The allowed app-op gives the service its OBB mount at startup. See [expansion file access](#expansion-file-access). |
 | `REQUEST_DELETE_PACKAGES` | Request a user-confirmed uninstall. The app does not ask for `DELETE_PACKAGES`. |
@@ -624,10 +624,12 @@ Android does not move a clock that is less than 2 seconds out, but still accepts
 | `appearance` | `light` or `dark` | `UiModeManager.setNightMode()`. AOSP locks night mode to holders of `MODIFY_DAY_NIGHT_MODE`. |
 | `languages` | non-empty array of BCP 47 tags, preferred first | `IActivityManager.updatePersistentConfigurationWithAttribution()`, the call under Settings' `LocalePicker`. Needs `CHANGE_CONFIGURATION` and `WRITE_SETTINGS`. The tag Android selects for `persist.sys.locale` must fit in 91 UTF-8 bytes. |
 | `hour24` | boolean | `Settings.System.TIME_12_24`, then the `TIME_SET` broadcast that tells running apps. The setting needs `WRITE_SETTINGS`. The broadcast is protected, and Android lets a persistent system app send it. |
-| `fontScale` | number from 0.85 to 2.0 | `Settings.System.FONT_SCALE`, which the activity manager watches. Needs `WRITE_SETTINGS`. |
+| `fontScale` | number from 0.85 to 2.0 | The same persistent configuration update as languages. Needs `CHANGE_CONFIGURATION` and `WRITE_SETTINGS`. |
 | `resume` | array of the four names above | Follow these items again. |
 
-A bad value in any field is rejected before anything changes. The guest writes only what differs from Android's current value, because a new language or font scale restarts activities. If Android refuses one item, the guest still applies the others and then replies with an error.
+The guest sends language and font scale changes in one configuration update. It reads the live configuration because Android saves both settings together later. Appearance, language and font changes can recreate activities, including a picker or install prompt.
+
+A bad value in any field is rejected before anything changes. The guest writes only what differs from Android's current value. If Android refuses one item, the guest still applies the others and then replies with an error.
 
 The Mac follows each item until the user changes it in Android. The guest remembers what Android reported after its last write. If the current value differs from that, it stops writing the item until a request names it in `resume`. Before the first write, a value that differs from both a new instance's default and the Mac's counts as the user's choice. The defaults are light, `en-US`, no time format and the device's font scale. The guest notices a change at the next request, so a user who changes a setting and changes it back before then goes unnoticed.
 

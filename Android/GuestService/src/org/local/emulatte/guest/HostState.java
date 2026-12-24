@@ -18,9 +18,14 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.local.emulatte.guest.HostStateRules.ConfigurationChange;
+import org.local.emulatte.guest.HostStateRules.Item;
+import org.local.emulatte.guest.HostStateRules.Write;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Makes Android's appearance, time format, font scale and languages match the Mac, until the user
@@ -47,7 +52,7 @@ final class HostState {
         HostStateRules.Request request = HostStateRules.parse(
                 json.opt("appearance"), json.opt("hour24"), json.opt("fontScale"),
                 list(json.opt("languages")), list(json.opt("resume")));
-        String languages = request.wanted().get(HostStateRules.Item.LANGUAGES);
+        String languages = request.wanted().get(Item.LANGUAGES);
         if (languages != null) {
             // Match ActivityTaskManagerService's choice for persist.sys.locale.
             LocaleList locales = LocaleList.forLanguageTags(languages);
@@ -60,19 +65,38 @@ final class HostState {
                 mContext.getSharedPreferences("host_state", Context.MODE_PRIVATE);
         JSONArray following = new JSONArray();
         List<String> refused = new ArrayList<>();
-        for (HostStateRules.Item item : HostStateRules.Item.values()) {
+        Map<Item, Write> configuration = new EnumMap<>(Item.class);
+        for (Item item : Item.values()) {
             try {
-                HostStateRules.Memory memory = update(item, load(store, item),
-                        request.wanted().get(item), request.resume().contains(item));
-                save(store, item, memory);
-                if (!memory.held()) {
-                    following.put(item.field);
+                String current = read(item);
+                String wanted = request.wanted().get(item);
+                HostStateRules.Decision decision = HostStateRules.decide(load(store, item),
+                        current, factory(item), wanted, request.resume().contains(item));
+                HostStateRules.Memory memory = decision.memory();
+                if (decision.write()) {
+                    Write write = new Write(current, wanted);
+                    switch (item) {
+                        case APPEARANCE -> mUiMode.setNightMode(wanted.equals("dark")
+                                ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO);
+                        case HOUR24 -> {
+                            require(Settings.System.putString(mResolver,
+                                    Settings.System.TIME_12_24, wanted), item);
+                            announceTimeFormat(wanted.equals("24"));
+                        }
+                        case FONT_SCALE, LANGUAGES -> {
+                            configuration.put(item, write);
+                            continue;
+                        }
+                    }
+                    memory = write.confirm(read(item));
                 }
+                remember(store, following, item, memory);
             } catch (RequestException | RemoteException | RuntimeException e) {
-                // One refusal should not leave the other items unapplied.
-                Log.e(TAG, "host.state " + item.field + " failed: " + e.getClass().getSimpleName());
-                refused.add(item.field);
+                recordFailure(refused, item, e);
             }
+        }
+        if (!configuration.isEmpty()) {
+            applyConfiguration(configuration, store, following, refused);
         }
         if (!refused.isEmpty()) {
             throw new RequestException("Android refused " + String.join(", ", refused));
@@ -80,19 +104,41 @@ final class HostState {
         reply.put("following", following);
     }
 
-    private HostStateRules.Memory update(HostStateRules.Item item, HostStateRules.Memory memory,
-            String wanted, boolean resume) throws RequestException, RemoteException {
-        String current = read(item);
-        HostStateRules.Decision decision =
-                HostStateRules.decide(memory, current, factory(item), wanted, resume);
-        if (!decision.write()) {
-            return decision.memory();
+    // Android posts a snapshot of both settings for persistence after updating the live
+    // configuration. Mixing direct setting writes with these snapshots can lose a later write.
+    private void applyConfiguration(Map<Item, Write> writes, SharedPreferences store,
+            JSONArray following, List<String> refused) {
+        try {
+            ConfigurationChange delta = ConfigurationChange.from(writes);
+            Configuration change = new Configuration();
+            change.fontScale = delta.fontScale();
+            if (delta.languages() != null) {
+                change.setLocales(LocaleList.forLanguageTags(delta.languages()));
+                change.userSetLocale = true;
+            }
+            ActivityManager.getService().updatePersistentConfigurationWithAttribution(
+                    change, mContext.getOpPackageName(), null);
+        } catch (RemoteException | RuntimeException e) {
+            for (Item item : writes.keySet()) {
+                recordFailure(refused, item, e);
+            }
+            return;
         }
-        write(item, wanted);
-        return new HostStateRules.Write(current, wanted).confirm(read(item));
+        for (Item item : writes.keySet()) {
+            try {
+                remember(store, following, item, writes.get(item).confirm(read(item)));
+            } catch (RequestException | RemoteException | RuntimeException e) {
+                recordFailure(refused, item, e);
+            }
+        }
     }
 
-    private String read(HostStateRules.Item item) {
+    private static void recordFailure(List<String> refused, Item item, Exception e) {
+        Log.e(TAG, "host.state " + item.field + " failed: " + e.getClass().getSimpleName());
+        refused.add(item.field);
+    }
+
+    private String read(Item item) throws RemoteException {
         return switch (item) {
             case APPEARANCE -> switch (mUiMode.getNightMode()) {
                 case UiModeManager.MODE_NIGHT_NO -> "light";
@@ -104,12 +150,13 @@ final class HostState {
                 String value = Settings.System.getString(mResolver, Settings.System.TIME_12_24);
                 yield value == null ? "" : value;
             }
-            case FONT_SCALE -> Float.toString(fontScale());
+            case FONT_SCALE -> Float.toString(
+                    ActivityManager.getService().getConfiguration().fontScale);
             case LANGUAGES -> mLocales.getSystemLocales().toLanguageTags();
         };
     }
 
-    private String factory(HostStateRules.Item item) {
+    private String factory(Item item) {
         return switch (item) {
             // config_defaultNightMode is "no" in AOSP and the image does not change it.
             case APPEARANCE -> "light";
@@ -118,36 +165,6 @@ final class HostState {
             // AOSP's product locale. This domain cannot read ro.product.locale.
             case LANGUAGES -> "en-US";
         };
-    }
-
-    private void write(HostStateRules.Item item, String value)
-            throws RequestException, RemoteException {
-        switch (item) {
-            case APPEARANCE -> mUiMode.setNightMode(value.equals("dark")
-                    ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO);
-            case HOUR24 -> {
-                require(Settings.System.putString(mResolver, Settings.System.TIME_12_24, value),
-                        item);
-                announceTimeFormat(value.equals("24"));
-            }
-            case FONT_SCALE -> require(Settings.System.putFloat(
-                    mResolver, Settings.System.FONT_SCALE, Float.parseFloat(value)), item);
-            case LANGUAGES -> setSystemLocales(LocaleList.forLanguageTags(value));
-        }
-    }
-
-    /**
-     * The update that Settings makes through LocalePicker. It also carries the font scale, because
-     * Android writes the whole configuration back to the settings and could otherwise restore the
-     * old scale while its observer for a new one is still pending.
-     */
-    private void setSystemLocales(LocaleList locales) throws RemoteException {
-        Configuration change = new Configuration();
-        change.setLocales(locales);
-        change.userSetLocale = true;
-        change.fontScale = fontScale();
-        ActivityManager.getService().updatePersistentConfigurationWithAttribution(
-                change, mContext.getOpPackageName(), null);
     }
 
     /**
@@ -163,31 +180,29 @@ final class HostState {
         mContext.sendBroadcast(changed);
     }
 
-    private float fontScale() {
-        return Settings.System.getFloat(mResolver, Settings.System.FONT_SCALE, defaultFontScale());
-    }
-
     private float defaultFontScale() {
         return Settings.System.getFloat(
                 mResolver, Settings.System.DEFAULT_DEVICE_FONT_SCALE, 1.0f);
     }
 
-    private static void require(boolean written, HostStateRules.Item item)
-            throws RequestException {
+    private static void require(boolean written, Item item) throws RequestException {
         if (!written) {
             throw new RequestException("Android refused " + item.field);
         }
     }
 
-    private static HostStateRules.Memory load(SharedPreferences store, HostStateRules.Item item) {
+    private static HostStateRules.Memory load(SharedPreferences store, Item item) {
         return new HostStateRules.Memory(
                 store.getBoolean(item.field + ".held", false),
                 store.getString(item.field + ".requested", null),
                 store.getString(item.field + ".applied", null));
     }
 
-    private static void save(SharedPreferences store, HostStateRules.Item item,
+    private static void remember(SharedPreferences store, JSONArray following, Item item,
             HostStateRules.Memory memory) throws RequestException {
+        if (!memory.held()) {
+            following.put(item.field);
+        }
         if (memory.equals(load(store, item))) {
             return;
         }

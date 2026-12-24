@@ -28,7 +28,6 @@ final class HostStateRules {
         APPEARANCE("appearance"),
         HOUR24("hour24"),
         FONT_SCALE("fontScale"),
-        // Last, so that the configuration update for it carries the new font scale.
         LANGUAGES("languages");
 
         final String field;
@@ -67,6 +66,16 @@ final class HostStateRules {
             }
             // A different value can be a user edit that raced the write. Leave it alone.
             return new Memory(!current.equals(wanted), wanted, current);
+        }
+    }
+
+    /** Android leaves the current font scale alone when a configuration delta contains zero. */
+    record ConfigurationChange(float fontScale, String languages) {
+        static ConfigurationChange from(Map<Item, Write> writes) {
+            Write scale = writes.get(Item.FONT_SCALE);
+            Write languages = writes.get(Item.LANGUAGES);
+            return new ConfigurationChange(scale == null ? 0 : Float.parseFloat(scale.wanted()),
+                    languages == null ? null : languages.wanted());
         }
     }
 
