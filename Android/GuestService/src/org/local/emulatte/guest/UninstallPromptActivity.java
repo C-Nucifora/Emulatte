@@ -38,6 +38,7 @@ public final class UninstallPromptActivity extends Activity {
         private final Context mContext;
         private volatile Intent mPrompt;
         private volatile boolean mFailed;
+        private volatile RequestException mDenied;
         private volatile boolean mClosed;
         // Only the main thread touches these, including during configuration changes.
         private UninstallPromptActivity mActivity;
@@ -65,6 +66,9 @@ public final class UninstallPromptActivity extends Activity {
 
         /** Throws if the confirmation could not be opened. */
         void check() throws RequestException {
+            if (mDenied != null) {
+                throw mDenied;
+            }
             if (mFailed) {
                 throw new RequestException(FAILURE);
             }
@@ -124,9 +128,13 @@ public final class UninstallPromptActivity extends Activity {
         }
         mRequest.mTaskId = getTaskId();
         try {
+            AppPackages.requireUnlocked(this);
             // No NEW_TASK flag, so the confirmation joins this task and leaves with it.
             Intent prompt = mRequest.mPrompt.putExtra(Intent.EXTRA_RETURN_RESULT, true);
             startActivityForResult(prompt, CONFIRM, primaryDisplay());
+        } catch (RequestException e) {
+            mRequest.mDenied = e;
+            finishAndRemoveTask();
         } catch (RuntimeException e) {
             Log.w(TAG, FAILURE, e);
             mRequest.mFailed = true;

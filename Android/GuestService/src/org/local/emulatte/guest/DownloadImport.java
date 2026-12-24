@@ -116,7 +116,7 @@ final class DownloadImport {
         return stem;
     }
 
-    static void requireUnlocked(Context context) throws RequestException {
+    private static void requireUnlocked(Context context) throws RequestException {
         if (!GuestApplication.sharingAllowed(context)) {
             throw new RequestException("Unlock Android to transfer files.");
         }

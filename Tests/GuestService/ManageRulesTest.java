@@ -8,6 +8,18 @@ final class ManageRulesTest {
     private static int sFailed;
 
     public static void main(String[] args) {
+        test("only a confirmed unlock allows management and OBB access", () -> {
+            ManageRules.Query yes = () -> true;
+            ManageRules.Query no = () -> false;
+            ManageRules.Query failed = () -> { throw new Exception(); };
+            ManageRules.requireUnlocked(yes, no, no);
+            rejected("Unlock", "locked", () -> ManageRules.requireUnlocked(yes, yes, no));
+            rejected("Unlock", "locked", () -> ManageRules.requireUnlocked(yes, no, yes));
+            rejected("Unlock", null, () -> ManageRules.requireUnlocked(no, no, no));
+            rejected("Unlock", null, () -> ManageRules.requireUnlocked(failed, no, no));
+            rejected("Unlock", null, () -> ManageRules.requireUnlocked(yes, failed, no));
+            rejected("Unlock", null, () -> ManageRules.requireUnlocked(yes, no, failed));
+        });
         test("package: ordinary names pass through", () -> {
             for (String name : new String[] {"com.example", "org.example.app_2", OWN}) {
                 equal(name, ManageRules.packageName(name));

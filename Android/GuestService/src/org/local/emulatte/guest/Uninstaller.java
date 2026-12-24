@@ -89,6 +89,7 @@ final class Uninstaller {
             if (result == null) {
                 requireConnected(connection);
                 prompt.check();
+                AppPackages.requireUnlocked(context);
                 if (prompt.closed() && ++closedFor > SECONDS_AFTER_PROMPT) {
                     throw new RequestException(
                             "Android closed the uninstall confirmation without a result");

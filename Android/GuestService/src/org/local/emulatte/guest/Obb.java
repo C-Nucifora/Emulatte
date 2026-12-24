@@ -29,14 +29,14 @@ final class Obb {
         for (ObbFiles.Entry file : ObbFiles.list(directory)) {
             files.put(new JSONObject().put("name", file.name()).put("size", file.size()));
         }
-        DownloadImport.requireUnlocked(context);
+        AppPackages.requireUnlocked(context);
         return files;
     }
 
     static void remove(Context context, JSONObject request) throws RequestException, IOException {
         Path target = ObbFiles.destination(directory(context, request),
                 RequestHandler.requireString(request, "name"));
-        DownloadImport.requireUnlocked(context);
+        AppPackages.requireUnlocked(context);
         ObbFiles.remove(target);
     }
 
@@ -48,7 +48,7 @@ final class Obb {
         if (size < 0) {
             throw new RequestException("size must be non-negative");
         }
-        DownloadImport.requireUnlocked(context);
+        AppPackages.requireUnlocked(context);
         File folder = directory.toFile();
         if (!folder.mkdir() && !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
             throw new RequestException("Android could not open the expansion directory.");
@@ -67,7 +67,7 @@ final class Obb {
         } catch (ErrnoException e) {
             throw new RequestException("Android could not check the expansion directory.");
         }
-        ObbFiles.receive(target, in, size, () -> DownloadImport.requireUnlocked(context), () -> {
+        ObbFiles.receive(target, in, size, () -> AppPackages.requireUnlocked(context), () -> {
             if (requireInstalled(context, packageName) != uid) {
                 throw new RequestException("The app changed during the transfer.");
             }
@@ -76,7 +76,7 @@ final class Obb {
     }
 
     private static Path directory(Context context, JSONObject request) throws RequestException {
-        DownloadImport.requireUnlocked(context);
+        AppPackages.requireUnlocked(context);
         String packageName = RequestHandler.requireString(request, "package");
         Arguments.packageName(packageName);
         requireInstalled(context, packageName);
@@ -101,6 +101,6 @@ final class Obb {
         } catch (PackageManager.NameNotFoundException ignored) {
             // Hidden packages are unavailable too.
         }
-        throw new RequestException("Install the app before accessing its expansion files.");
+        throw AppPackages.notInstalled(packageName);
     }
 }
