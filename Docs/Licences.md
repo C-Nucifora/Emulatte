@@ -1,0 +1,253 @@
+This is an engineering inventory, not legal advice.
+
+# Licences and source obligations
+
+This lists what Emulatte distributes or will distribute, and what each licence asks of the distributor. Nothing has been released yet.
+
+It was checked on 24 December 2026 against `main` at `5d9c123`, `work/microg-verified` at `f147937` and Android CI build 17174557. That build is tag `android-17.0.0_r2`, build ID `CP4A.261205.010`. Licence texts come from this repository, from upstream sources or from files inside the image.
+
+## How to read the tables
+
+The last column uses these words.
+
+| Word | What the distributor does |
+| --- | --- |
+| Notice | Keep the copyright notices with the binary. |
+| Text | Include the full licence text. |
+| Mark | Say which files changed. |
+| Source | Provide the complete corresponding source, or a written offer for it. |
+| Relink | Let the recipient run the program with a changed copy of the library. |
+
+The rules behind those words are as follows.
+
+- **Apache-2.0**, section 4, asks for Text, Mark on changed files and the relevant parts of any upstream `NOTICE` file.
+- **BSD and MIT** licences ask for Notice and Text in the documentation or other material shipped with the binary.
+- **0BSD** asks for nothing.
+- **GPL-2.0**, section 3, asks for the source with the binary, or a written offer to any third party that stays valid for at least three years. Offering the source from the same place as the binary also counts. Source includes the scripts that control compilation and installation. Passing on someone else's offer is allowed only for noncommercial distribution.
+- **LGPL-2.1**, section 4, asks for the library's source. Section 6 covers a program that links the library. It asks for a prominent notice, the licence text and Relink, for example through a shared library.
+
+## What ships where
+
+| Artefact | Holds | Distributed |
+| --- | --- | --- |
+| Release app and disk image, from [package.sh](../Tools/Release/package.sh) and [dmg.sh](../Tools/Release/dmg.sh) | Mac app, engine, renderer, licence texts | Planned |
+| Android image package, from [image-package.py](../Tools/Release/image-package.py) | Nine disk images | Planned |
+| Development app from [build-macos.sh](../Tools/build-macos.sh) | Mac app only | Not as a binary |
+| [Repacked development image](../Android/Image/remix/README.md) | Stock build with our changes and public test keys | Never |
+
+## Mac app
+
+`Package.swift` declares no external package. The app links libraries and frameworks that come with macOS and ships none of them.
+
+| Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
+| --- | --- | --- | --- | --- | --- |
+| Mac app (`macOS`, `Runtime`, `Shared`) | This repository | Release commit | Apache-2.0, [LICENSE](../LICENSE) | Our own code | Text, Notice |
+| Package inspector, six files in `Shared/APKInspector` | [Avo AvoPackages](../ThirdParty/AvoPackages/README.md) | `9e1f1ba18ef8` | Apache-2.0 | Adapted. Each file says so. | Text, Notice, Mark, Avo's `NOTICE` |
+| Sparkle. Planned, not yet a dependency. | [sparkle-project/Sparkle](https://github.com/sparkle-project/Sparkle/blob/2.11.1/LICENSE) | 2.11.1 | MIT. Its licence file also covers bsdiff and SUSignatureVerifier (two-clause BSD terms), sais-lite (MIT terms) and Ed25519 (zlib-style terms). | None | Text, Notice for each |
+
+## Engine
+
+[build-avo-vmm.sh](../Tools/Engine/build-avo-vmm.sh) collects the licence texts into `build/Engine/licenses`. `package.sh` copies them into the app, and [check-licenses.py](../Tools/Release/check-licenses.py) stops the packaging if a text that the index names is missing.
+
+| Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
+| --- | --- | --- | --- | --- | --- |
+| `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | 22 [patches](../Tools/Engine/patches), our changes under Apache-2.0 | Notice, BSD text, Apache text |
+| Vulkan layer inside the engine, C layer | Avo, `engine/hvf/vmm/layer` | Same | BSD-3-Clause, with the engine crates | None | Notice, Text |
+| Vulkan layer inside the engine, `frag_outputs.c` and `.h` | Avo, `guest/gfxsync/src` | Same | Apache-2.0. We apply Avo's root licence, since the files have no header. | None | Text, Notice |
+| smoltcp | [smoltcp-rs/smoltcp](https://github.com/smoltcp-rs/smoltcp) | 0.14.0 | 0BSD | None. The offline build edits its manifest. | Nothing |
+| managed | [smoltcp-rs/rust-managed](https://github.com/smoltcp-rs/rust-managed) | 0.8.0 | 0BSD | None | Nothing |
+| mio | [tokio-rs/mio](https://github.com/tokio-rs/mio) | 1.2.5 | MIT | None | Notice, Text |
+| libc | [rust-lang/libc](https://github.com/rust-lang/libc) | 0.2.191 | MIT or Apache-2.0 | None | Notice, Text |
+| bitflags | [bitflags/bitflags](https://github.com/bitflags/bitflags) | 1.3.2 | MIT or Apache-2.0 | None | Notice, Text |
+| byteorder | [BurntSushi/byteorder](https://github.com/BurntSushi/byteorder) | 1.5.0 | Unlicense or MIT | None | Notice, Text under MIT |
+| cfg-if | [rust-lang/cfg-if](https://github.com/rust-lang/cfg-if) | 1.0.5 | MIT or Apache-2.0 | None | Notice, Text |
+| heapless | [rust-embedded/heapless](https://github.com/rust-embedded/heapless) | 0.9.3 | MIT or Apache-2.0 | None | Notice, Text |
+| hash32 | [japaric/hash32](https://github.com/japaric/hash32) | 0.3.1 | MIT or Apache-2.0 | None | Notice, Text |
+| stable_deref_trait | [storyyeller/stable_deref_trait](https://github.com/storyyeller/stable_deref_trait) | 1.2.1 | MIT or Apache-2.0 | None | Notice, Text |
+| log | [rust-lang/log](https://github.com/rust-lang/log) | 0.4.34 | MIT or Apache-2.0 | None | Notice, Text |
+| Rust standard library and its dependencies | [rust-lang/rust](https://github.com/rust-lang/rust/blob/main/COPYRIGHT) | **Not pinned.** Whatever stable toolchain builds. | Mostly Apache-2.0 or MIT. Some files differ. | None | Notice, Text for what the build collects |
+
+The crate versions come from the `Cargo.lock` in the pinned Avo archive. We worked out which crates the macOS build compiles from their manifests and did not run `cargo tree`. The `INDEX.txt` from a build is the check. The `--offline` build takes six of these crates from GitHub commits in [avo-vmm-crates.txt](../Tools/Engine/avo-vmm-crates.txt).
+
+## GPU renderer
+
+[build-renderer.sh](../Tools/Engine/build-renderer.sh) writes the licence texts into `build/Renderer/licenses`. Pins and archive hashes are in [renderer.sources](../Tools/Engine/renderer.sources).
+
+| Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
+| --- | --- | --- | --- | --- | --- |
+| gfxstream | [google/gfxstream](https://github.com/google/gfxstream) | `ec3143b4ac34` | Apache-2.0 | 5 [patches](../Tools/Engine/renderer-patches). The first is Avo's. | Text, Notice, Mark |
+| Avo's ASTC fix, renderer patch 0001 | [nizwar/avo](https://github.com/nizwar/avo) | `8758854f168b` | Apache-2.0 | None | Text, Notice, Avo's `NOTICE` |
+| GLM, inside gfxstream | gfxstream `third_party/glm` | Same as gfxstream | Happy Bunny or MIT | None | Notice, Text |
+| libdrm headers, inside gfxstream | `third_party/drm` | Same | MIT | None | Notice, Text |
+| OpenGL headers, inside gfxstream | `third_party/opengl` | Same | Khronos MIT-style and SGI terms | None | Notice, Text |
+| RenderDoc header, inside gfxstream | `third_party/renderdoc` | Same | MIT | None | Notice, Text |
+| stb, inside gfxstream | `third_party/stb` | Same | MIT or public domain | None | Notice, Text under MIT |
+| Vulkan headers, inside gfxstream | `third_party/vulkan` | Same | Apache-2.0 | None | Text, Notice |
+| X11 and XCB headers, inside gfxstream | `third_party/x11`, `third_party/xcb` | Same | MIT-style | None | Notice, Text |
+| Vulkan-Headers, for the loader | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | `c46850864f46` | Apache-2.0 or MIT | None | Notice, Text |
+| Vulkan-Loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | `f866657ff687`, 1.4.365 | Apache-2.0 | None | Text, Notice |
+| cJSON, inside the loader | `loader/cJSON.c` | Same as loader | MIT | None | Notice, Text |
+| MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) | `458870543b9b`, 1.4.0 | Apache-2.0. See the Wine note below. | The build writes the revision into a header script. | Text, Notice |
+| cereal | [USCiLab/cereal](https://github.com/USCiLab/cereal) | `51cbda5f30e5` | BSD-3-Clause | None | Notice, Text |
+| SPIRV-Cross | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | `0a88b2d5c087` | Apache-2.0, some files Apache-2.0 or MIT | None | Text, Notice |
+| SPIRV-Tools | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | `783d7033613c` | Apache-2.0 | None | Text, Notice |
+| SPIRV-Headers | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | `bab63ff679c4` | Khronos MIT-style | None | Notice, Text |
+| Vulkan-Headers, for MoltenVK | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | `088a00d81d1f` | Apache-2.0 or MIT | None | Notice, Text |
+
+**Wine note, possible LGPL.** MoltenVK's `MoltenVK/MoltenVK/Utility/MVKCodec.mm` carries an Apache-2.0 header with a CodeWeavers copyright. A comment says its DXTn decoder is largely derived from Wine code by Connor McAdams. [Wine's licence](https://github.com/wine-mirror/wine/blob/master/LICENSE) is LGPL-2.1 or later. Whether the author gave permission to relicense it is **not established**.
+
+A gfxstream shader, `astc_to_bc3.comp`, credits an ANGLE shader. [ANGLE](https://github.com/google/angle/blob/main/LICENSE) uses BSD terms. Whether code was copied, and so whether ANGLE's notice is owed, is **not established**.
+
+## Android image
+
+The image is Google's CI build with our additions. The development repack and the [release re-signing](../Android/Image/release/README.md) both keep Google's kernel and most of its userspace. No full source build has been made, so this section does not cover one.
+
+Each partition carries its notices in `etc/NOTICE.xml.gz` and each APEX module in `assets/NOTICE.html.gz`. They are incomplete.
+
+- They have no entry for the kernel or its modules.
+- They label the second kernel, inside the virtualisation module, with the Apache text only.
+- 47 files in the program, library and app folders of the partitions have no entry. `webview.apk` is one.
+- The repacker and the release tool add no entry for the guest service or our other additions.
+- Inside APEX modules they list licence texts without saying which file each belongs to.
+
+| Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
+| --- | --- | --- | --- | --- | --- |
+| **GPL** Linux kernel in `boot.img` | `kernel/common` | `6.18.32-android17-5-g7db742ad9d16-ab16041044-4k` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
+| **GPL** 169 kernel modules | `kernel/common` and two module projects, below | Same build | GPL. Module tags are below. | None | Source, Text, Notice |
+| **GPL** Second kernel, in `com.android.virt` | `kernel/common` | `6.12.63-android16-6-g9d9c7472ef9e-ab14882719` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
+| **GPL** U-Boot, in `com.android.virt` | `external/u-boot` | `2025.01-g9d63f7b17f69-ab16106771` | GPL-2.0 | None | Source, Text, Notice |
+| **GPL** and **LGPL** userspace | AOSP projects, below | `manifest_17174557.xml` | Below | The release tool drops debug files. | Source, Text, Notice, Relink |
+| Other AOSP userspace | [android.googlesource.com](https://android.googlesource.com/platform/manifest) | `manifest_17174557.xml` | Mostly Apache-2.0, with many others in the notice files | Properties, configuration, SELinux policy, removed files. Re-signed for release. | Text, Notice, Mark |
+| Guest service | This repository, `Android/GuestService` | Commit in `ro.emulatte.revision` | Apache-2.0 | Our own code | Text, Notice |
+| Overlays, configuration and SELinux rules | This repository, `Android/Image`. The audio policy file is AOSP's. | Same | Apache-2.0 | Added. The audio policy file is marked as changed. | Text, Notice, Mark |
+| Display composer service | `device/generic/goldfish` | `6d6774dfaa9a` | Apache-2.0 | [goldfish-hwc3.patch](../Android/Image/goldfish-hwc3.patch). The external display patch is off by default. | Text, Notice, Mark |
+| Code linked into our composer build | Projects and Rust crates in [inputs.ini](../Android/Image/composer/inputs.ini) | Pins in that file | **Not established** here, project by project | None | Keep the stock APEX notice. Whether it covers our build is not established. |
+
+The toolchains and tools that the repacker and composer build download stay on the build machine. We do not distribute them.
+
+### Kernel and modules
+
+The version string identifies the source.
+
+- `g7db742ad9d16` is the start of the `kernel/common` commit `7db742ad9d16a7d148b90d8d776f0dcf046bd2c0`.
+- `ab16041044` is Android CI build [16041044](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/latest). Its `manifest_16041044.xml` pins every project. The SHA-256 of that manifest is `0e91f61dac064656f940894b9b39c9f819ab3d35d12ad9612cceccc1de333661`.
+- `4k` is the page size.
+
+The `boot.img` kernel carries that string. So does the `vermagic` of all 169 modules. They sit in the `vendor_boot` ramdisk (20), `vendor_dlkm` (44) and `system_dlkm` (105). Their licence tags read `GPL` (109), `GPL v2` (37), `Dual BSD/GPL` (22) and `GPL and additional rights` (1). Each module's `scmversion` names its source commit.
+
+A distributor has to provide the complete source for this exact build.
+
+| Project | Commit | Covers |
+| --- | --- | --- |
+| `kernel/common` | `7db742ad9d16a7d148b90d8d776f0dcf046bd2c0` | The kernel and 164 modules |
+| `kernel/common-modules/virtual-device` | `138b39b97781f34fe3cbfccad59e32a7dd0d3a5f` | 4 modules |
+| `platform/external/virtio-media` | `c8d880c2ac0aa5bbf309cf64d61d3852f99e2b25` | `virtio-media.ko` |
+| `kernel/build` | `e87de61feda6df60866f0921fc19917c6ae3a498` | Build scripts |
+
+The source also needs the configuration that the build used. The target-files archive holds `META/kernel_configs.txt`. We have not checked that file against the build, or rebuilt the kernel from these commits.
+
+### Second kernel and bootloader
+
+`/system/apex/com.android.virt.apex` is AOSP's virtualisation module. It holds `etc/fs/microdroid_kernel`, `etc/u-boot.bin` and the microdroid system image.
+
+- The second kernel's source is `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`, from CI build 14882719. Its `manifest_14882719.xml` pins that commit. Its SHA-256 is `518b48dc0e706f0e4801957ef8356261144f599971be44fbe56d814041d2a0ed`.
+- U-Boot comes from the prebuilt in `device/google/cuttlefish_prebuilts`, which AOSP declares as GPL-2.0-only. The version string was read from that prebuilt at the manifest's commit, not from inside the module. Its source is `external/u-boot` at the commit starting `9d63f7b17f69`.
+- What else the microdroid image and ramdisks hold is **not established**.
+
+### GPL and LGPL userspace
+
+Commits are the first 12 characters of the revision in `manifest_17174557.xml`. The files named are examples.
+
+| Component | Upstream project | Version or pin | Licence | Our changes | Distributor must |
+| --- | --- | --- | --- | --- | --- |
+| `iptables`, `ip6tables` | `external/iptables` | `4ee0f9eb2d10` | **GPL-2.0** | None | Source, Text, Notice |
+| `ip`, `ss`, `tc` | `external/iproute2` | `98d58311c223`, v4.14.1 | **GPL-2.0** | The release tool drops `ss`. | Source, Text, Notice |
+| `dnsmasq` | `external/dnsmasq` | `73d55b872aa3`, 2.51 | **GPL-2.0** or 3.0 | None | Source, Text, Notice |
+| `e2fsck`, `mke2fs` and libraries, also in the `vendor_boot` ramdisk | `external/e2fsprogs` | `41ffd36afa6e` | **GPL-2.0** tools, **LGPL-2.0** `libext2fs` and `libe2p`, BSD and MIT for others | None | Source, Text, Notice |
+| F2FS tools, also in the ramdisk | `external/f2fs-tools` | `d2790e0e582d` | **GPL-2.0**, some files also **LGPL-2.1** | None | Source, Text, Notice |
+| `mkfs.exfat`, `fsck.exfat` | `external/exfatprogs` | `4dcfc0a35805` | **GPL-2.0** | None | Source, Text, Notice |
+| `sgdisk` | `external/gptfdisk` | `2be101052c17` | **GPL-2.0** | None | Source, Text, Notice |
+| `v4l2-ctl`, `v4l2-compliance` | `external/v4l-utils` | `acd456fbf1c3` | **GPL-2.0** tools, **LGPL-2.1** libraries | None | Source, Text, Notice |
+| `bpftool` | `external/bpftool` | `dba45f2b25dd` | BSD-2-Clause for its own source, **GPL-2.0** for the kernel headers. AOSP marks it GPL. | None | Source, Text, Notice |
+| `ethtool`, in the tethering module | `external/ethtool` | `20cd76af5d2d` | **GPL-2.0**, with **LGPL-2.1** `libmnl` | None | Source, Text, Notice |
+| eBPF programs such as `timeInState.bpf` in `/system/etc/bpf` | `system/bpfprogs` | `7b3627550312` | **GPL-2.0** | None | Source, Text, Notice |
+| `libsepol`, linked into `secilc` | `external/selinux` | `f43d51bda8d1` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
+| `libexif.so` | `external/libexif` | `d2e45a3cf351` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
+| `libnl.so` | `external/libnl` | `2fb958638b29` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
+| `libfec.so`, `libfec_rs.so`, also in the ramdisk | `external/fec` | `90857deb7973`, 3.0.1 | **LGPL-2.1** | None | Source, Text, Notice, Relink |
+| WebView, `webview.apk` | [Chromium](https://github.com/chromium/chromium/tree/149.0.7827.5) through `external/chromium-webview` | `d623e7b66d22`, Chromium 149.0.7827.5 | BSD-style, with **LGPL-2.1** parts from FFmpeg and Blink. Full third-party list **not established**. | None | Source, Text, Notice, Relink |
+| Hyphenation data for Armenian, Hungarian, Latvian, Russian and Swedish | `external/hyphenation-patterns` | `487eaf7776fa` | **LGPL** for Armenian and Russian. **LGPL** or **GPL** for Latvian. MPL, **GPL** or **LGPL** for Hungarian. MPL or **LGPL-3.0** for Swedish. | None | Source, Text, Notice |
+| Code inside APEX modules | Several | `manifest_17174557.xml` | 24 modules carry **LGPL** texts. Which files they cover is **not established**. | None | **Not established** |
+| eBPF programs in the tethering and uprobestats modules | Several | `manifest_17174557.xml` | **Not established** | None | **Not established** |
+
+The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence and ships no licence text.
+
+Some LGPL code is linked into a program instead of shipping as a shared library, as `libsepol` is in `secilc`. Providing the whole program's source meets Relink.
+
+`zstd`, `libcap` and FreeType offer GPL as one of two choices. We take the other licence.
+
+### What a binary distribution of the image has to provide
+
+1. The kernel source in the table above, for both kernels, with build scripts and configuration.
+2. The U-Boot source for the commit above.
+3. The source of each GPL and LGPL project in the userspace table at the pinned commit, with its build files. For WebView that means the Chromium source for the tag and its dependencies.
+4. The source from the same download place as the image, or a written offer that lasts at least three years.
+5. The licence texts and notices, including the ones the image leaves out.
+
+Keep our own copy of the manifests and sources. A link to Google's servers can stop working. The APEX notices point readers to Google's [source request page](https://source.android.com/opensourcerequest). That is Google's offer and does not replace ours.
+
+### Other terms found in the image
+
+- The notices give the Android Software Development Kit licence agreement for code from `prebuilts/sdk` in 36 files, `Settings.apk` and `SystemUI.apk` among them. Its section 3.3 limits copying and redistribution except where third party licences require otherwise. Whether it restricts us is **not established**.
+- Some files carry MPL, EPL or CDDL texts, which have their own source terms. Fonts use the SIL Open Font License. These are not traced file by file here.
+- Whether Google's terms allow redistributing a CI build is **not established**. We did not find or read such terms.
+
+## Optional microG image
+
+This exists only on `work/microg-verified`, in `Android/Image/microg`. It adds microG to the image and changes how Android reports microG's certificate.
+
+| Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
+| --- | --- | --- | --- | --- | --- |
+| microG Services and Companion | [microg/GmsCore](https://github.com/microg/GmsCore/tree/998388eba3cc2e09deae4a5387c962e3fc6770e4) | v0.3.19.252432, hashes in `repack.ini` | Apache-2.0 | APKs unchanged. ARM64 libraries are also copied out of GmsCore. | Text, Notice |
+| microG artwork | Same | Same | CC-BY-4.0 and CC-BY-SA-4.0 on some source files | None | Attribution. CC-BY-SA also asks adaptations to use the same licence. |
+| Native libraries inside GmsCore: libc++, Conscrypt, Cronet, Mapbox GL, OpenCV and an image processing library | Several | Bundled in the APK | **Not established**. The APK holds no texts for them. | None | **Not established** |
+| Signature reporting change | [LineageOS](https://github.com/LineageOS/android_frameworks_base/commit/198fa72864710315a791ca620ffb2f6c823b6054) and AOSP `frameworks/base` | `198fa728` | Apache-2.0 | Ported to Android 17. The repacker redirects one call in `services.jar`. | Text, Notice, Mark |
+| Device configuration patch | AOSP `device/google/cuttlefish` | `2258630a0f68` | Apache-2.0 | `cuttlefish-microg.patch` | Text, Notice, Mark |
+
+The branch's repack guide says never to distribute its output. The smali library that the repacker uses is not placed in the image.
+
+## Downloaded at the person's request and not distributed by us
+
+| Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
+| --- | --- | --- | --- | --- | --- |
+| F-Droid app. **Not distributed by us.** | [f-droid.org](https://f-droid.org/F-Droid.apk), source at [fdroid/fdroidclient](https://gitlab.com/fdroid/fdroidclient) | Version code 2000053 or later, signer pinned in [AppSource.swift](../Shared/PlayerCore/AppSource.swift) | **GPL-3.0** or later | None | Nothing from us while we do not ship it |
+
+The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads open-source apps for [compatibility runs](../Tests/Compatibility/README.md). None of them ships with Emulatte.
+
+## Not established
+
+- Exact Rust standard library version and notices, because the toolchain is not pinned.
+- The crate list from `cargo tree`.
+- Permission behind the Wine-derived code in MoltenVK, and the status of the ANGLE credit.
+- Whether patched gfxstream and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
+- Licences for the code linked into our composer build, and whether the stock notice covers it.
+- Which files in APEX modules hold LGPL code. MediaProvider's use of libfuse, whose library is LGPL, is one place to look. We did not check it.
+- Licences of the eBPF programs in two APEX modules and of `/vendor/etc/bpf/filterPowerSupplyEvents.o`.
+- WebView's full third-party list.
+- Contents of the microdroid image and ramdisks.
+- Whether the Android SDK agreement or Google's CI build terms limit redistribution.
+- That rebuilding from the listed commits gives the shipped kernel.
+- Native library licences in the microG variant.
+
+## Open decisions
+
+1. **Where to host source.** Next to the image download, or behind a written offer. Someone has to keep it available.
+2. **The virtualisation module.** Removing it from release images would drop the second kernel and U-Boot. Nobody has tried booting without it.
+3. **WebView.** Ship Google's prebuilt APK or build it from Chromium source, which would also give a third-party list.
+4. **Google's build or our own.** Redistributing the CI build depends on its terms and on the SDK agreement question.
+5. **Avo's BSD text.** Ask Avo to add the licence file and an engine copyright line.
+6. **MoltenVK's codec.** Ask upstream about the Wine code, or build without it.
+7. **Image notices.** Decide how to add the missing kernel, WebView and Emulatte entries, and where people read them.
+8. **Rust toolchain.** Pin it for releases, so the notices match the binary.
+9. **microG.** Decide whether that variant is ever distributed.
+10. **Legal review** before the first release.
