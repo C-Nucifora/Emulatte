@@ -4,7 +4,8 @@
 # non-AOSP vendor files when a product name lacks it.
 
 # The engine has no Bluetooth, UWB or Thread controller. Cuttlefish's makefiles
-# read these when they are inherited below.
+# read these when they are inherited below. The first leaves out the Bluetooth
+# HAL. cuttlefish.patch keeps the feature, which Android's own Settings needs.
 BOARD_HAVE_BLUETOOTH := false
 CF_VENDOR_NO_UWB := true
 CF_VENDOR_NO_THREADNETWORK := true
@@ -61,7 +62,8 @@ PRODUCT_SOONG_ONLY := $(RELEASE_SOONG_ONLY_CUTTLEFISH)
 # The privapp allowlist and JNI library come in as dependencies.
 PRODUCT_PACKAGES += EmulatteGuestService
 
-# Let each physical scanout host tasks independently of the phone display.
+# Let each physical scanout host tasks independently of the phone display. Start
+# with Bluetooth off.
 PRODUCT_PACKAGE_OVERLAYS += vendor/emulatte/Image/overlay
 
 # A separate APK, so it can also be added to a prebuilt image.

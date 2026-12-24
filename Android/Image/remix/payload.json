@@ -25,6 +25,13 @@
             "partition": "system_ext"
         },
         {
+            "name": "EmulatteSettingsDefaults",
+            "package": "org.local.emulatte.settings",
+            "resources": "Android/Image/overlay/frameworks/base/packages/SettingsProvider/res",
+            "partition": "system_ext",
+            "target": "com.android.providers.settings"
+        },
+        {
             "name": "EmulatteFrameworkOverlay",
             "package": "org.local.emulatte.overlay.framework",
             "resources": "Android/Image/overlay/EmulatteFrameworkOverlay/res",
@@ -32,12 +39,7 @@
             "priority": 1
         }
     ],
-    "files": [
-        {
-            "source": "Android/Image/remix/bluetooth_excluded_hardware.xml",
-            "destination": "vendor/etc/permissions/bluetooth_excluded_hardware.xml"
-        }
-    ],
+    "files": [],
     "properties": {
         "product": {
             "aaudio.hw_burst_min_usec": null,

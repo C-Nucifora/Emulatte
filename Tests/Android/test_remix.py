@@ -99,7 +99,7 @@ class Inputs(Scratch):
 class Payload(Scratch):
     def test_guest_only_ignores_unrelated_sources(self):
         data = json.loads((TOOL / "payload.json").read_text())
-        data["files"][0]["source"] = "missing"
+        data["files"] = [{"source": "missing", "destination": "vendor/etc/missing"}]
         path = self.work / "payload.json"
         path.write_text(json.dumps(data))
         guest = payload.load(path, guest_only=True)

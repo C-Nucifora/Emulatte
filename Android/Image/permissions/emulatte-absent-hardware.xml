@@ -2,9 +2,12 @@
 <!--
   Hardware that Cuttlefish declares but the engine does not provide. Android removes these after
   reading every partition and APEX, and does not start the matching system services.
+
+  android.hardware.bluetooth is missing here on purpose. Without its service there is no
+  BluetoothAdapter, and Android's Sound and Connected devices settings crash.
+  config_defaultFirstUserRestrictions keeps Bluetooth off instead.
 -->
 <permissions>
-    <unavailable-feature name="android.hardware.bluetooth" />
     <unavailable-feature name="android.hardware.bluetooth_le" />
     <unavailable-feature name="android.hardware.bluetooth_le.channel_sounding" />
     <unavailable-feature name="android.hardware.nfc" />

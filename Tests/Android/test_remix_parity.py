@@ -110,7 +110,7 @@ def patch_exclusions():
                         patch, re.M | re.S)
     result = {}
     for block in blocks:
-        body = "\n".join(line[1:] for line in block.splitlines() if line.startswith((" ", "+")))
+        body = "".join(line[1:] + "\n" for line in block.splitlines() if line.startswith((" ", "+")))
         for line in body.replace("\\\n", " ").splitlines():
             if line.startswith(("ifneq ", "endif")):
                 continue
@@ -177,6 +177,10 @@ class RepackParity(unittest.TestCase):
     def test_properties_and_patch(self):
         expected = {part: props.copy() for part, props in OMITTED_PROPERTIES.items()}
         excluded = patch_exclusions()
+        # BOARD_HAVE_BLUETOOTH=false would withdraw the feature. Neither image installs this file.
+        self.assertEqual(excluded.pop("PRODUCT_COPY_FILES"), [
+            "device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:"
+            "$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml"])
         for name, keep in KEEP_ADB.items():
             for item in keep:
                 excluded[name].remove(item)
@@ -219,8 +223,7 @@ class RepackParity(unittest.TestCase):
                   self.product["LOCAL_AUDIO_PRODUCT_COPY_FILES"]).split()
         for name in STOCK_AUDIO:
             copies.remove(f"device/google/cuttlefish/shared/config/audio/policy/{name}:vendor/etc/{name}")
-        expected = [(TOOL / "bluetooth_excluded_hardware.xml",
-                     "vendor/etc/permissions/bluetooth_excluded_hardware.xml")]
+        expected = []
         for entry in copies:
             source, destination = entry.split(":")
             self.assertTrue(source.startswith("vendor/emulatte/"), entry)
@@ -252,6 +255,23 @@ class RepackParity(unittest.TestCase):
             {"name": f"port:{port}", "imePolicy": "0", "removeContentMode": "2"}
             for port in range(1, 16)
         ])
+
+    def test_bluetooth_adapter_exists_but_stays_off(self):
+        absent = {node.get("name") for node in
+                  ET.parse(IMAGE / "permissions/emulatte-absent-hardware.xml").getroot()}
+        # Stock handheld_core_hardware.xml declares the feature that starts the Bluetooth service.
+        self.assertNotIn("android.hardware.bluetooth", absent)
+        self.assertLessEqual({"android.hardware.bluetooth_le",
+                              "android.hardware.bluetooth_le.channel_sounding"}, absent)
+        self.assertIn("vendor/apex/com.google.cf.bt.apex", self.data["remove_files"])
+        values = {}
+        for entry in self.data["overlays"]:
+            for path in entry["resources"].glob("values/*.xml"):
+                for node in ET.parse(path).getroot():
+                    values[entry.get("target", "android"), node.get("name")] = (
+                        [item.text for item in node] or node.text)
+        self.assertEqual(values["android", "config_defaultFirstUserRestrictions"], ["no_bluetooth"])
+        self.assertEqual(values["com.android.providers.settings", "def_bluetooth_on"], "false")
 
     def test_external_camera_config(self):
         destination = "vendor/etc/external_camera_config.xml"
@@ -309,18 +329,24 @@ class RepackParity(unittest.TestCase):
         self.assertIn("system_ext_specific: true", bp)
         # The source build overlays framework-res directly. Remix uses a
         # second, platform-signed static APK with the same resource directory.
-        display = IMAGE / "overlay/frameworks/base/core/res/res"
+        base = IMAGE / "overlay/frameworks/base"
+        display = base / "core/res/res"
+        settings = base / "packages/SettingsProvider/res"
         self.assertCountEqual(self.data["overlays"], [
             dict(name="EmulatteDisplays", package="org.local.emulatte.displays",
                  resources=display, partition="system_ext"),
+            dict(name="EmulatteSettingsDefaults", package="org.local.emulatte.settings",
+                 resources=settings, partition="system_ext", target="com.android.providers.settings"),
             dict(name=overlay.name, package=manifest.get("package"), resources=overlay / "res",
                  partition="system_ext", priority=int(attrs[android + "priority"])),
         ])
         self.assertEqual(attrs[android + "targetPackage"], "android")
         self.assertCountEqual((IMAGE / "overlay").rglob("res/values*/*.xml"),
-                              [display / "values/config.xml", overlay / "res/values/config.xml"])
-        resources = [(node.tag, node.get("name"), node.text) for entry in self.data["overlays"]
-                     for node in ET.parse(entry["resources"] / "values/config.xml").getroot()]
+                              [display / "values/config.xml", overlay / "res/values/config.xml",
+                               settings / "values/defaults.xml"])
+        resources = [(node.tag, node.get("name"), node.text) for folder in (display, overlay / "res")
+                     for node in ET.parse(folder / "values/config.xml").getroot()
+                     if node.tag != "string-array"]
         self.assertCountEqual(resources, [
             ("bool", "config_localDisplaysMirrorContent", "false"),
             ("bool", "config_disableLockscreenByDefault", "true"),

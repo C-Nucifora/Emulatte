@@ -7,4 +7,11 @@
          switcher. -->
     <integer name="config_multiuserMaximumUsers">1</integer>
     <bool name="config_enableMultiUserUI">false</bool>
+
+    <!-- The engine has no Bluetooth controller. Android sets this restriction when it creates
+         user 0. The Bluetooth service then exists but refuses to start its native stack, which
+         would abort without a controller. -->
+    <string-array name="config_defaultFirstUserRestrictions">
+        <item>no_bluetooth</item>
+    </string-array>
 </resources>

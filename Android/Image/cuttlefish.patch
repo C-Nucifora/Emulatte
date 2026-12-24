@@ -1,6 +1,22 @@
 Android Open Source Project, device/google/cuttlefish, Apache-2.0
 Modified by Emulatte contributors, 2026
 
+diff --git a/shared/bluetooth/device_vendor.mk b/shared/bluetooth/device_vendor.mk
+index d36e306..d4b6667 100644
+--- a/shared/bluetooth/device_vendor.mk
++++ b/shared/bluetooth/device_vendor.mk
+@@ -36,7 +36,11 @@ PRODUCT_COPY_FILES += \
+
+ else # BOARD_HAVE_BLUETOOTH == true
+
++# The player keeps the feature. Android's Settings crashes without an adapter.
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
+ PRODUCT_COPY_FILES += \
+     device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml \
+
++endif
++
+ endif # BOARD_HAVE_BLUETOOTH == true
 diff --git a/shared/device.mk b/shared/device.mk
 index a47896debf30..69fec53006e8 100644
 --- a/shared/device.mk
