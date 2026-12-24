@@ -43,6 +43,7 @@ DECODER_MEMORY = 128 << 20
 P256_PUBLIC_KEY = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 HEX = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"[0-9]+(\.[0-9]+){0,3}")
+WRONG = "The signed package itself is wrong, so downloading it again won't help. Tell whoever published it."
 
 
 class PackageError(Exception):
@@ -85,7 +86,7 @@ def run_openssl(openssl, arguments, what):
         raise PackageError("Cannot run %s: %s" % (openssl, error)) from error
     if result.returncode != 0:
         detail = result.stderr.decode(errors="replace").strip().splitlines()
-        raise PackageError("%s%s" % (what, ": " + detail[-1] if detail else ""))
+        raise PackageError("%s%s" % (what, " (%s)" % detail[-1] if detail else ""))
     return result.stdout
 
 
@@ -99,10 +100,10 @@ def keygen(private, public, openssl="openssl"):
     for path in (private, public):
         if os.path.lexists(path):
             raise PackageError("%s already exists. A signing key is never overwritten." % path)
-    pem = run_openssl(openssl, ["ecparam", "-name", "prime256v1", "-genkey", "-noout"], "Could not make a key")
+    pem = run_openssl(openssl, ["ecparam", "-name", "prime256v1", "-genkey", "-noout"], "Could not make a key.")
     with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
         output.write(pem)
-    public_pem = run_openssl(openssl, ["ec", "-in", str(private), "-pubout"], "Could not read the key")
+    public_pem = run_openssl(openssl, ["ec", "-in", str(private), "-pubout"], "Could not read the key.")
     with open(public, "xb") as output:
         output.write(public_pem)
 
@@ -110,16 +111,21 @@ def keygen(private, public, openssl="openssl"):
 def sign(manifest, signature, key, passphrase_file=None, openssl="openssl"):
     der = run_openssl(
         openssl, ["ec", "-in", str(key), *passphrase(passphrase_file), "-pubout", "-outform", "DER"],
-        "Cannot read the signing key")
+        "Cannot read the signing key. Check --key and --passphrase-file.")
     if not der.startswith(P256_PUBLIC_KEY):
         raise PackageError("The signing key must be an ECDSA P-256 key. Make one with keygen.")
     run_openssl(
         openssl, ["dgst", "-sha256", "-sign", str(key), *passphrase(passphrase_file),
                   "-out", str(signature), str(manifest)],
-        "Could not sign the manifest")
+        "Could not sign the manifest.")
 
 
 def check_signature(data, signature, public_key, openssl="openssl"):
+    der = run_openssl(
+        openssl, ["ec", "-pubin", "-in", str(public_key), "-pubout", "-outform", "DER"],
+        "Cannot read the public key %s." % public_key)
+    if not der.startswith(P256_PUBLIC_KEY):
+        raise PackageError("The public key must be an ECDSA P-256 key, the kind keygen makes.")
     with tempfile.TemporaryDirectory() as folder:
         # Verify the bytes we are about to parse, not the file a second time.
         message, detached = Path(folder, "manifest"), Path(folder, "signature")
@@ -127,7 +133,8 @@ def check_signature(data, signature, public_key, openssl="openssl"):
         detached.write_bytes(signature)
         run_openssl(
             openssl, ["dgst", "-sha256", "-verify", str(public_key), "-signature", str(detached), str(message)],
-            "The manifest signature does not match this public key")
+            "The manifest signature does not match this public key. Download manifest.json and manifest.json.sig again, "
+            "and check that the key belongs to this package.")
 
 
 # Building
@@ -195,7 +202,7 @@ def build(images, output, key, version, sequence, minimum_app_version,
     if jobs < 1:
         raise PackageError("Use at least one job.")
     if os.path.lexists(output):
-        raise PackageError("%s already exists." % output)
+        raise PackageError("%s already exists. Move it away or choose another folder." % output)
     missing = [name for name in IMAGE_NAMES if not (images / name).is_file()]
     if missing:
         raise PackageError("%s is missing %s." % (images, ", ".join(missing)))
@@ -239,15 +246,15 @@ def read_bounded(path, limit):
         with open(path, "rb") as source:
             data = source.read(limit + 1)
     except OSError as error:
-        raise PackageError("Cannot read %s: %s" % (path.name, error)) from error
+        raise PackageError("Cannot read %s. If it is missing, download it again: %s" % (path.name, error)) from error
     if len(data) > limit:
-        raise PackageError("%s is larger than %d bytes." % (path.name, limit))
+        raise PackageError("%s is larger than %d bytes. Download it again." % (path.name, limit))
     return data
 
 
 def require(condition, message):
     if not condition:
-        raise PackageError("Bad manifest: " + message)
+        raise PackageError("Bad manifest: %s. %s" % (message, WRONG))
 
 
 def integer(value, low, high, name):
@@ -263,7 +270,9 @@ def validate(manifest):
     """Everything a downloader must check before it uses a field."""
     require(isinstance(manifest, dict), "it is not an object")
     require(manifest.get("kind") == KIND, "it is not an Emulatte image package")
-    require(manifest.get("format") == FORMAT, "format %r is not supported" % (manifest.get("format"),))
+    if manifest.get("format") != FORMAT:
+        raise PackageError("This package has format %r and only format %d is supported. Update Emulatte." % (
+            manifest.get("format"), FORMAT))
     require(manifest.get("architecture") == "arm64", "the images are not for arm64")
     require(manifest.get("compression") == "xz", "the compression is not xz")
     require(valid_version(manifest.get("version")), "version must be 1 to 64 printable characters")
@@ -301,15 +310,15 @@ def read_chunk(package, chunk):
     name = chunk["compressedSha256"] + ".xz"
     packed = read_bounded(package / "chunks" / name, chunk["compressedSize"])
     if len(packed) != chunk["compressedSize"] or hashlib.sha256(packed).hexdigest() != chunk["compressedSha256"]:
-        raise PackageError("Chunk %s is damaged or incomplete." % name)
+        raise PackageError("Chunk %s is damaged or incomplete. Delete it and download it again." % name)
     decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=DECODER_MEMORY)
     try:
         # Never inflate past the declared size.
         block = decoder.decompress(packed, max_length=chunk["size"] + 1)
     except lzma.LZMAError as error:
-        raise PackageError("Chunk %s does not decompress: %s" % (name, error)) from error
+        raise PackageError("Chunk %s does not decompress: %s. %s" % (name, error, WRONG)) from error
     if len(block) != chunk["size"] or not decoder.eof or decoder.unused_data:
-        raise PackageError("Chunk %s does not have the size the manifest gives." % name)
+        raise PackageError("Chunk %s does not have the size the manifest gives. %s" % (name, WRONG))
     return block
 
 
@@ -336,7 +345,7 @@ def load(package, public_key, openssl="openssl"):
         # json.loads also takes UTF-16 and UTF-32, which the format doesn't allow.
         manifest = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError) as error:
-        raise PackageError("Bad manifest: %s" % error) from error
+        raise PackageError("Bad manifest: %s. %s" % (error, WRONG)) from error
     return validate(manifest)
 
 
@@ -348,12 +357,12 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
         raise PackageError("This package has sequence %d, older than the installed %d. Download the newest package." % (
             manifest["sequence"], installed_sequence))
     if app_version and version_tuple(app_version) < version_tuple(manifest["minimumAppVersion"]):
-        raise PackageError("These images need app version %s or later." % manifest["minimumAppVersion"])
+        raise PackageError("These images need app version %s or later. Update Emulatte first." % manifest["minimumAppVersion"])
     staging = None
     if extract:
         extract = Path(extract)
         if os.path.lexists(extract):
-            raise PackageError("%s already exists." % extract)
+            raise PackageError("%s already exists. Move it away or choose another folder." % extract)
         extract.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=".image-package.", dir=extract.parent))
     try:
@@ -380,7 +389,8 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
                 if output:
                     output.close()
             if whole.hexdigest() != entry["sha256"]:
-                raise PackageError("%s does not match its SHA-256." % entry["name"])
+                raise PackageError(
+                    "%s does not match its SHA-256. Try again. If that fails too, the disk or the package is bad." % entry["name"])
         if staging:
             staging.chmod(0o755)
             flush_folder(staging)

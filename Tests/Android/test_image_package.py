@@ -138,6 +138,31 @@ class ImagePackageTests(unittest.TestCase):
         before = {inode for inode, published in flushed if not published}
         self.assertLessEqual({p.stat().st_ino for p in [output, *output.iterdir()]}, before)
 
+    def test_names_a_bad_public_key(self):
+        private = self.folder / "p384.pem"
+        image_package.run_openssl(
+            "openssl", ["ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(private)], "")
+        other = self.folder / "p384.pub.pem"
+        image_package.run_openssl("openssl", ["ec", "-in", str(private), "-pubout", "-out", str(other)], "")
+        for key, pattern in ((self.folder / "none.pem", "Cannot read the public key"), (other, "P-256")):
+            with self.subTest(pattern), self.assertRaisesRegex(image_package.PackageError, pattern):
+                image_package.verify(self.package, key)
+
+    def test_errors_say_what_to_do(self):
+        self.rejects("Update Emulatte", app_version="0.0.9")
+        self.rejects("choose another folder", extract=self.folder)
+        self.stored_chunk().write_bytes(b"")
+        self.rejects("download it again")
+        self.stored_chunk().unlink()
+        self.rejects("download it again")
+        manifest = self.manifest()
+        manifest["format"] = 2
+        self.resign(manifest)
+        self.rejects("Update Emulatte")
+        path = self.package / "manifest.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        self.rejects("again.*check that the key")
+
     def test_rejects_a_damaged_chunk(self):
         path = self.stored_chunk()
         path.write_bytes(path.read_bytes()[:-1] + b"?")
