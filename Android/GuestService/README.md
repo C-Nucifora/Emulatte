@@ -394,21 +394,23 @@ The guest opens the package directory without following links. It uses that dire
 
 ### XAPK installer integration
 
-Use `archive.summary.obbFiles`. In `manifest.json`, each `expansions[].file` names the zip entry. Its destination is `install_path` if present, otherwise `file`. Without declared expansions, use direct `.obb` entries in `Android/obb/<package>/`. Only accept destinations directly under that exact package directory. Use the destination leaf for `name` and the uncompressed byte count for `size`.
+`PackageInspector` reads the game data list when the user opens an XAPK. In `manifest.json`, each `expansions[].file` names the ZIP entry. Its destination is `install_path` if present, otherwise `file`. Without declared expansions, the inspector uses the `.obb` entries in `Android/obb/<package>/`. It rejects the archive if:
 
-The current installer still rejects archives with expansions. Once the inspector can stream an `OBBFile`, remove the OBB checks in the installability test and `GuestClient.install`. After the APK install succeeds, send each expansion before launching the game. The stream overload below is the part the inspector still needs.
+- a destination is not directly in the folder of the package being installed, or not a valid `.obb` name
+- two destinations differ only by case, or one entry is listed twice
+- there are more than 1024 game data files
 
-```swift
-for file in archive.summary.obbFiles {
-  let name = (file.destination as NSString).lastPathComponent
-  try await client.importObb(package: archive.summary.packageName, name: name, size: file.size,
-                             progress: reportBytes) { write in
-    try archive.stream(file, write)
-  }
-}
-```
+The inspector reads names and sizes only. It does not unpack game data. Loose `.obb` files selected with a plain APK block the install, and the Mac asks for an XAPK instead.
 
-Progress counts bytes sent for this file. The call returns after Android confirms the rename. If an import fails, the APKs and earlier expansions stay installed.
+`GuestClient.install` sends the APKs first. If Android refuses them or the user cancels, no game data is sent. After Android confirms the install, `GuestObb.swift` does this:
+
+1. It calls `obb.list`. If the files cannot all fit in `free`, it stops before the first one.
+2. It sends each file with `obb.import`, streamed from the archive. It holds back the last chunk until the size and checksum match, so a damaged file never replaces a good one.
+3. If a transfer fails or is cancelled, the APKs and the files already copied stay in Android. The Installer page says which file failed and why.
+
+Click **Install** again to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
+
+Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data.
 
 ### Clipboard
 
