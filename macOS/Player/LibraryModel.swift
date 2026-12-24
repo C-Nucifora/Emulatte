@@ -1,6 +1,7 @@
 import APKInspector
 import AppKit
 import AppLaunchers
+import Combine
 import PlayerCore
 import UniformTypeIdentifiers
 
@@ -46,6 +47,7 @@ final class LibraryModel: ObservableObject {
   @Published var icons: [String: CGImage] = [:]
   @Published var error: String?
   var bringForward: (() -> Void)?
+  private var notificationWatch: AnyCancellable?
   private var systemDisplay: DisplayWindow?
   private var installTask: Task<Void, Never>?
   private var refreshTask: Task<Void, Never>?
@@ -57,11 +59,16 @@ final class LibraryModel: ObservableObject {
   let iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
   init() {
+    session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
     session.canPauseWhenIdle = { [weak self] in
       guard let self else { return false }
-      return self.systemDisplay == nil && self.installing == nil && self.refreshTask == nil
+      return self.installing == nil && self.refreshTask == nil
         && self.opening.isEmpty && !self.transfers.busy && !self.sharedFolder.active
-        && self.syncTask == nil
+        && self.syncTask == nil && !self.notifications.enabled
+    }
+    notificationWatch = notifications.$enabled.removeDuplicates().sink { [weak self] _ in
+      // Published sends the new value before the property changes.
+      Task { @MainActor in self?.session.pauseIfIdle() }
     }
     session.onShowSystem = { [weak self] in
       self?.openSystem()
@@ -173,6 +180,7 @@ final class LibraryModel: ObservableObject {
       throw PlayerError("The engine hasn't opened its control socket yet.")
     }
     if let systemDisplay, !systemDisplay.isClosing {
+      session.wakeSystemWindow()
       systemDisplay.show()
       return
     }
@@ -185,6 +193,7 @@ final class LibraryModel: ObservableObject {
       self.session.pauseIfIdle()
     }
     systemDisplay = controller
+    session.wakeSystemWindow()
     controller.setPaused(session.phase == .paused)
     controller.show()
   }

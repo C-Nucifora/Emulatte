@@ -3,24 +3,12 @@ import AppLaunchers
 import AVFoundation
 import EngineClient
 import Foundation
+import Lifecycle
 import PlayerCore
 
 @MainActor
 final class RuntimeManager: NSObject, ObservableObject {
-  enum Phase: Equatable {
-    case stopped, starting, waitingForAndroid, running, paused, stopping
-
-    var label: String {
-      switch self {
-      case .stopped: "Offline"
-      case .starting: "Starting engine"
-      case .waitingForAndroid: "Waiting for Android"
-      case .running: "Running"
-      case .paused: "Paused"
-      case .stopping: "Stopping"
-      }
-    }
-  }
+  typealias Phase = AndroidLifecycle.Phase
 
   private static let configKey = "runtimeConfiguration"
   private static let pauseKey = "pauseAfterLastApp"
@@ -87,7 +75,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published var pauseAfterLastApp = UserDefaults.standard.bool(forKey: RuntimeManager.pauseKey) {
     didSet {
       UserDefaults.standard.set(pauseAfterLastApp, forKey: Self.pauseKey)
-      if !pauseAfterLastApp { idlePausePending = false }
+      pauseIfIdle()
     }
   }
   @Published private(set) var phase: Phase = .stopped
@@ -112,6 +100,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   var onReady: ((SessionRecord) -> Void)?
   var onShowLibrary: (() -> Void)?
   var onShowSystem: (() -> Void)?
+  var hasSystemWindow: (() -> Bool)?
   var canPauseWhenIdle: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
   var onPause: ((Bool) -> Void)?
@@ -127,9 +116,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
   private var stopping: Task<Void, Never>?
-  private var pauseRequested = false
+  @Published private var pauseTarget: Bool?
+  private var pauseRequested: Bool { pauseTarget != nil }
   private var resumeAfterPause = false
-  private var idlePausePending = false
+  let background = BackgroundActivity()
   private var launchers: [pid_t: NSRunningApplication] = [:]
   private var waiting: [pid_t: WakeRequest] = [:]
   private var failed: [pid_t: UUID] = [:]
@@ -160,7 +150,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard let process = plan?.process, process.isRunning else { return nil }
     return process.processIdentifier
   }
-  var ready: Bool { phase == .running }
+  var ready: Bool { phase == .running && pauseTarget != true }
 
   override init() {
     settings =
@@ -236,9 +226,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     launcherSessions[pid] = nil
     // Android may already be booting a new session after a guest reboot.
     guard session == nil || session == record?.id else { return }
-    if ownsEngine && pauseAfterLastApp && phase != .stopping {
-      idlePausePending = true
-    }
+    background.handle(.appClosed, session: self, excluding: pid)
     guard let record, let control else { return }
     for lease in DisplayLease.abandoned(session: record.id, pid: app.processIdentifier) {
       control.post(.touch(display: lease.index, contacts: []))
@@ -254,25 +242,39 @@ final class RuntimeManager: NSObject, ObservableObject {
         }
       }
     }
-    pauseIfIdle(excluding: app.processIdentifier)
   }
 
-  /// Closing a launcher can race with an installer prompt or another launch.
-  /// Recheck after either finishes, without polling the process list.
-  func pauseIfIdle(excluding pid: pid_t? = nil) {
-    guard idlePausePending, ready, ownsEngine, pauseAfterLastApp, !pauseRequested, waiting.isEmpty,
-      canPauseWhenIdle?() == true
-    else { return }
-    if NSWorkspace.shared.runningApplications.contains(where: { app in
+  var runningApps: [NSRunningApplication] {
+    guard let record else { return [] }
+    return launchers.values.filter {
+      !$0.isTerminated && launcherSessions[$0.processIdentifier] == record.id
+    }
+  }
+
+  func backgroundState(excluding pid: pid_t? = nil) -> AndroidLifecycle.State {
+    // A launcher can appear in the workspace before its first wake request.
+    let hasApps = !waiting.isEmpty || NSWorkspace.shared.runningApplications.contains { app in
       if let session = launcherSessions[app.processIdentifier], session != record?.id {
         return false
       }
       return app.processIdentifier != pid && !app.isTerminated && isLauncher(app)
-    }) {
-      return
     }
-    idlePausePending = false
-    togglePause()
+    return AndroidLifecycle.State(
+      phase: phase, local: settings.mode == .managed, configured: settings.isConfigured,
+      keepReady: background.keepReady, pauseAfterLastApp: pauseAfterLastApp, hasApps: hasApps,
+      hasSystemWindow: hasSystemWindow?() == true,
+      busy: pauseRequested || canPauseWhenIdle?() != true)
+  }
+
+  func pauseIfIdle() { background.handle(.activityChanged, session: self) }
+
+  func wakeSystemWindow() {
+    if phase == .paused || pauseRequested { wakeForWindow() } else { pauseIfIdle() }
+  }
+
+  func wakeForWindow() {
+    if pauseRequested { resumeAfterPause = true }
+    background.handle(.openApp, session: self)
   }
 
   @objc private func wake(_ note: Notification) {
@@ -300,7 +302,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         return
       }
       onShowSystem?()
-      if phase == .paused || (phase == .waitingForAndroid && !ownsEngine) { togglePause() }
+      if phase == .waitingForAndroid && !ownsEngine { togglePause() }
       return
     }
     guard failed[request.pid] != request.token, phase != .stopping else {
@@ -308,24 +310,18 @@ final class RuntimeManager: NSObject, ObservableObject {
       answer(request, success: false)
       return
     }
-    idlePausePending = false
     let first = waiting[request.pid] != request
     waiting[request.pid] = request
-    if pauseRequested {
-      resumeAfterPause = true
-    } else if phase == .paused {
-      togglePause()
-    } else if phase == .waitingForAndroid && !ownsEngine && first {
+    if phase == .stopped && !settings.isConfigured {
+      onShowLibrary?()
+      failWaitingLaunchers()
+      return
+    }
+    wakeForWindow()
+    if phase == .waitingForAndroid && !ownsEngine && first {
       togglePause()
     } else if ready {
       answerWaitingLaunchers()
-    } else if phase == .stopped {
-      if settings.isConfigured {
-        start()
-      } else {
-        onShowLibrary?()
-        failWaitingLaunchers()
-      }
     }
   }
 
@@ -647,8 +643,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       phase == .running || phase == .paused || phase == .waitingForAndroid
     else { return }
     let resuming = phase != .running
-    idlePausePending = false
-    pauseRequested = true
+    background.reset()
+    pauseTarget = !resuming
     if !resuming {
       cancelClockSync()
       hostState.pause()
@@ -676,6 +672,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         control?.wakeDisplay()
       }
     case .failure(let failure):
+      pauseTarget = nil
       onPause?(phase == .paused)
       if phase != .paused {
         hostState.resume()
@@ -689,14 +686,14 @@ final class RuntimeManager: NSObject, ObservableObject {
       // Asking for the pause cancelled any sync that was under way.
       if phase == .running { syncClock() }
     }
-    pauseRequested = false
+    pauseTarget = nil
     let shouldWake = resumeAfterPause && !resuming && phase == .paused
     resumeAfterPause = false
     if shouldWake {
       togglePause()
     } else {
       answerWaitingLaunchers()
-      pauseIfIdle()
+      if case .success = result { pauseIfIdle() }
     }
   }
 
@@ -815,9 +812,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     onStop?()
     control = nil
     hasControl = false
-    pauseRequested = false
+    pauseTarget = nil
     resumeAfterPause = false
-    idlePausePending = false
+    background.reset()
   }
 
   private func engineExited(token: UUID, status: Int32) {

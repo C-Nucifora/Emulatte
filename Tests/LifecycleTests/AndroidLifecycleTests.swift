@@ -1,0 +1,112 @@
+import Lifecycle
+import Testing
+
+@Suite("Android in the background")
+struct AndroidLifecycleTests {
+  private var state = AndroidLifecycle.State(
+    phase: .stopped, local: true, configured: true, keepReady: false, pauseAfterLastApp: false,
+    hasApps: false, hasSystemWindow: false, busy: false)
+  private var policy = AndroidLifecycle()
+
+  @Test mutating func warmStartWaitsForGuestAndHonoursStop() {
+    #expect(policy.handle(.prepare, in: state) == .none)
+    state.keepReady = true
+    #expect(policy.handle(.prepare, in: state) == .start)
+    for phase in [AndroidLifecycle.Phase.starting, .waitingForAndroid] {
+      state.phase = phase
+      #expect(policy.handle(.prepare, in: state) == .none)
+      #expect(policy.handle(.activityChanged, in: state) == .none)
+    }
+    state.phase = .running
+    #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    #expect(policy.handle(.graceElapsed, in: state) == .pause)
+    state.phase = .stopped
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    #expect(policy.handle(.openApp, in: state) == .start)
+  }
+
+  @Test mutating func neverStartsUnconfiguredOrManagesExternalGuest() {
+    state.keepReady = true
+    state.configured = false
+    #expect(policy.handle(.prepare, in: state) == .none)
+    #expect(policy.handle(.openApp, in: state) == .none)
+    state.configured = true
+    state.local = false
+    #expect(policy.handle(.prepare, in: state) == .none)
+    state.phase = .running
+    state.pauseAfterLastApp = true
+    #expect(policy.handle(.appClosed, in: state) == .none)
+    state.phase = .paused
+    #expect(policy.handle(.freeMemory(underPressure: true), in: state) == .none)
+  }
+
+  @Test mutating func relaunchCancelsGraceAndPausedAppResumes() {
+    state.phase = .running
+    state.keepReady = true
+    #expect(policy.handle(.appClosed, in: state) == .schedulePause)
+    #expect(policy.handle(.openApp, in: state) == .cancelPause)
+    #expect(policy.handle(.graceElapsed, in: state) == .none)
+    state.phase = .paused
+    #expect(policy.handle(.openApp, in: state) == .resume)
+  }
+
+  @Test mutating func oldPreferenceOnlyPausesAfterLastApp() {
+    state.phase = .running
+    #expect(policy.handle(.appClosed, in: state) == .none)
+    state.pauseAfterLastApp = true
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    state.hasApps = true
+    #expect(policy.handle(.appClosed, in: state) == .none)
+    state.hasApps = false
+    #expect(policy.handle(.appClosed, in: state) == .schedulePause)
+    state.busy = true
+    #expect(policy.handle(.graceElapsed, in: state) == .none)
+    state.busy = false
+    #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
+    #expect(policy.handle(.graceElapsed, in: state) == .pause)
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+  }
+
+  @Test mutating func rechecksWindowsWorkAndPreferences() {
+    state.phase = .running
+    state.keepReady = true
+    for flag in [\AndroidLifecycle.State.hasApps, \.hasSystemWindow, \.busy] {
+      #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
+      state[keyPath: flag] = true
+      #expect(policy.handle(.graceElapsed, in: state) == .none)
+      state[keyPath: flag] = false
+    }
+    #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
+    state.keepReady = false
+    #expect(policy.handle(.activityChanged, in: state) == .cancelPause)
+    #expect(policy.handle(.graceElapsed, in: state) == .none)
+  }
+
+  @Test mutating func pressureOnlyOffersStopAndClickRechecksWindows() {
+    state.phase = .running
+    #expect(!state.offerStop(underPressure: true))
+    state.phase = .paused
+    #expect(!state.offerStop(underPressure: false))
+    #expect(state.offerStop(underPressure: true))
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    #expect(policy.handle(.freeMemory(underPressure: true), in: state) == .stop)
+    #expect(policy.handle(.freeMemory(underPressure: false), in: state) == .none)
+    state.hasSystemWindow = true
+    #expect(policy.handle(.freeMemory(underPressure: true), in: state) == .none)
+    state.hasSystemWindow = false
+    state.hasApps = true
+    #expect(policy.handle(.freeMemory(underPressure: true), in: state) == .none)
+  }
+
+  @Test mutating func quitOnlyConfirmsForOpenAppsOnLocalGuest() {
+    state.phase = .running
+    #expect(!state.confirmQuit)
+    state.hasApps = true
+    #expect(state.confirmQuit)
+    state.phase = .paused
+    #expect(state.confirmQuit)
+    state.local = false
+    #expect(!state.confirmQuit)
+  }
+}

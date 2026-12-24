@@ -31,33 +31,37 @@ enum Emulatte {
     } else {
       delegate = LibraryDelegate()
     }
-    app.setActivationPolicy(.regular)
+    app.setActivationPolicy(delegate is LibraryDelegate ? .accessory : .regular)
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
   }
 }
 
 @MainActor
-final class LibraryDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
+final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
   let model = LibraryModel()
   private var library: NSWindow?
-  private var status: NSStatusItem?
+  private var status: MenuBar?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     model.bringForward = { [weak self] in self?.showLibrary() }
     installMenus(name: "Emulatte", library: self)
-    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    item.button?.image = NSImage(
-      systemSymbolName: "square.stack.3d.up", accessibilityDescription: "Emulatte")
-    let menu = NSMenu()
-    menu.delegate = self
-    item.menu = menu
-    status = item
+    status = MenuBar(library: self)
+    let session = model.session
     // A Dock launch waits for the helper's scoped request. Starting here too
     // could repeat a failed boot before the helper has registered.
-    if !CommandLine.arguments.contains("--wake") || !model.session.settings.isConfigured {
-      showLibrary()
+    if CommandLine.arguments.contains("--wake") {
+      if !session.settings.isConfigured { showLibrary() }
+      return
     }
+    if !BackgroundLogin.launchedAtLogin { showLibrary() }
+    session.background.handle(.prepare, session: session)
+  }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+  func windowWillClose(_ notification: Notification) {
+    NSApp.setActivationPolicy(.accessory)
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -70,6 +74,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NS
   }
 
   @objc func showLibrary() {
+    NSApp.setActivationPolicy(.regular)
     if library == nil {
       let root = LibraryView(model: model, session: model.session)
       let window = NSWindow(contentViewController: NSHostingController(rootView: root))
@@ -82,13 +87,17 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NS
       window.isReleasedWhenClosed = false
       window.center()
       window.setFrameAutosaveName("Emulatte.Library")
+      window.delegate = self
       library = window
     }
     library?.makeKeyAndOrderFront(nil)
     NSApp.activate()
   }
 
-  @objc func openPackages() { model.choosePackages() }
+  @objc func openPackages() {
+    showLibrary()
+    model.choosePackages()
+  }
   @objc func sendFiles() {
     model.page = .sharing
     showLibrary()
@@ -108,42 +117,26 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NS
   }
   @objc func settings() { model.configure() }
   @objc func start() { model.start() }
-  @objc func pauseOrResume() { model.session.togglePause() }
-  @objc func systemWindow() { model.openSystem() }
+  @objc func systemWindow() {
+    model.openSystem()
+    NSApp.activate()
+  }
   @objc func stop() { model.session.requestStop() }
   @objc func forceStop() { model.session.forceStop() }
-
-  func menuNeedsUpdate(_ menu: NSMenu) {
-    let session = model.session
-    menu.removeAllItems()
-    menu.addItem(withTitle: "Android · \(session.phase.label)", action: nil, keyEquivalent: "")
-    menu.addItem(.separator())
-    func add(_ title: String, _ selector: Selector) {
-      menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
-    }
-    add("Show Applications", #selector(showLibrary))
-    add("Open Package…", #selector(openPackages))
-    if session.phase == .stopped {
-      add(session.settings.isConfigured ? "Start Android" : "Set Up Android…", #selector(start))
-    }
-    if session.hasControl { add("Show Android System", #selector(systemWindow)) }
-    if session.phase == .running || session.phase == .paused {
-      add(session.phase == .paused ? "Resume Android" : "Pause Android", #selector(pauseOrResume))
-    }
-    if session.phase != .stopped, session.phase != .stopping {
-      add(session.ownsEngine ? "Stop Android" : "Disconnect", #selector(stop))
-    } else if session.phase == .stopping, session.ownsEngine {
-      add("Force Stop Android…", #selector(forceStop))
-    }
-    menu.addItem(.separator())
-    menu.addItem(
-      withTitle: "Quit Emulatte", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"
-    )
-  }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
     guard session.phase != .stopped else { return .terminateNow }
+    if session.backgroundState().confirmQuit {
+      let alert = NSAlert()
+      alert.messageText = "Quit Emulatte and stop Android?"
+      alert.informativeText = "Your Android apps will close. You may lose unsaved changes."
+      alert.addButton(withTitle: "Cancel")
+      alert.addButton(withTitle: "Quit Emulatte").hasDestructiveAction = true
+      NSApp.activate()
+      guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+      if session.phase == .stopped { return .terminateNow }
+    }
     // Keep the regular event loop running. If a shutdown stalls the user
     // can still reach the status menu and the explicit force-stop warning.
     session.onTermination = { allowed in

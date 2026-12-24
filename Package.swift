@@ -16,6 +16,7 @@ let package = Package(
     .target(name: "PlayerInput", dependencies: ["EngineClient"], path: "Runtime/Input"),
     .target(name: "PlayerWindows", path: "Runtime/Windows"),
     .target(name: "AppLaunchers", path: "Runtime/Launchers"),
+    .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
       name: "PlayerCore", dependencies: ["APKInspector", "EngineClient"],
       path: "Shared/PlayerCore"),
@@ -23,7 +24,7 @@ let package = Package(
       name: "Emulatte",
       dependencies: [
         "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
-        "PlayerWindows",
+        "PlayerWindows", "Lifecycle",
       ], path: "macOS/Player"),
     .executableTarget(
       name: "SurfaceProbe", dependencies: ["EngineClient", "FrameDisplay", "FrameMemory"],
@@ -32,6 +33,7 @@ let package = Package(
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
+    .testTarget(name: "LifecycleTests", dependencies: ["Lifecycle"]),
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
     .testTarget(name: "GameControlsTests", dependencies: ["GameControls", "PlayerInput"]),
