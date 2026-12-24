@@ -32,7 +32,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// Only public identifiers travel over distributed notifications. A request
   /// never supplies an executable, engine path or package to the manager.
-  struct WakeRequest: Equatable {
+  struct WakeRequest: Equatable, Sendable {
     let pid: pid_t
     let token: UUID
     let session: UUID?
@@ -122,7 +122,13 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var pauseRequested: Bool { pauseTarget != nil }
   private var resumeAfterPause = false
   let background = BackgroundActivity()
+  /// Launchers that passed the check.
   private var launchers: [pid_t: NSRunningApplication] = [:]
+  private struct HeldRequest: Equatable {
+    let name: Notification.Name
+    let request: WakeRequest
+  }
+  private var checks = LauncherChecks<NSRunningApplication, HeldRequest>()
   private var waiting: [pid_t: WakeRequest] = [:]
   private var failed: [pid_t: UUID] = [:]
   // A Dock launcher starts without a session. Once answered it belongs to
@@ -207,22 +213,39 @@ final class RuntimeManager: NSObject, ObservableObject {
     return bundle
   }
 
-  /// Checks the running code against this program, once for each process.
-  private func isLauncher(_ app: NSRunningApplication) -> Bool {
-    if launchers[app.processIdentifier] == app { return true }
-    guard let bundle = claimedLauncher(app), let program = try? AppLauncher.program
-    else { return false }
-    return AppLauncher.isRunning(
-      app.processIdentifier, launcher: bundle, in: PlayerPaths.launchers, executable: program)
+  /// Whether to keep Android awake for this process. One that has not been
+  /// checked yet may be about to ask for a session.
+  private func mayBeLauncher(_ app: NSRunningApplication) -> Bool {
+    let pid = app.processIdentifier
+    return launchers[pid] == app || (!checks.refused(app, pid: pid) && claimedLauncher(app) != nil)
+  }
+
+  /// Compares the running code with this program. That reads both programs and
+  /// waits for Security, so it must stay off the main thread and off Swift's own.
+  private nonisolated static func isGenuine(_ pid: pid_t, launcher: URL) async -> Bool {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        let program = try? AppLauncher.program
+        continuation.resume(
+          returning: program.map {
+            AppLauncher.isRunning(
+              pid, launcher: launcher, in: PlayerPaths.launchers, executable: $0)
+          } ?? false)
+      }
+    }
   }
 
   @objc private func launcherExited(_ note: Notification) {
     guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
     else { return }
     let pid = app.processIdentifier
+    checks.forget(app, pid: pid)
     // A launcher asks for a session before it opens a display. One that never
-    // passed the check has nothing to give back.
-    guard launchers[pid] == app else { return }
+    // passed the check has nothing to give back, but may have held up a pause.
+    guard launchers[pid] == app else {
+      if claimedLauncher(app) != nil { pauseIfIdle() }
+      return
+    }
     let session = launcherSessions[pid]
     launchers[pid] = nil
     if systemRequestedBy == pid { systemRequestedBy = nil }
@@ -262,7 +285,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if let session = launcherSessions[app.processIdentifier], session != record?.id {
         return false
       }
-      return app.processIdentifier != pid && !app.isTerminated && isLauncher(app)
+      return app.processIdentifier != pid && !app.isTerminated && mayBeLauncher(app)
     }
     return AndroidLifecycle.State(
       phase: phase, local: settings.mode == .managed, configured: settings.isConfigured,
@@ -286,10 +309,31 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard let request = WakeRequest(note),
       let source = NSRunningApplication(processIdentifier: request.pid)
     else { return }
-    guard isLauncher(source) else {
-      if let bundle = claimedLauncher(source) { onRejectedLauncher?(source, bundle) }
-      return
+    let held = HeldRequest(name: note.name, request: request)
+    guard let bundle = claimedLauncher(source) else { return }
+    switch checks.receive(held, from: source, pid: request.pid) {
+    case .ignore: return
+    case .handle: handle(held, from: source)
+    case .check: check(source, bundle: bundle)
     }
+  }
+
+  private func check(_ source: NSRunningApplication, bundle: URL) {
+    let pid = source.processIdentifier
+    Task { [weak self] in
+      let accepted = await Self.isGenuine(pid, launcher: bundle)
+      guard let self, let waited = self.checks.finish(source, pid: pid, accepted: accepted)
+      else { return }
+      guard accepted else {
+        onRejectedLauncher?(source, bundle)
+        return
+      }
+      for held in waited { handle(held, from: source) }
+    }
+  }
+
+  private func handle(_ held: HeldRequest, from source: NSRunningApplication) {
+    let request = held.request
     if let previous = launchers[request.pid], previous != source {
       // The old process exited and its termination notice is still queued.
       waiting[request.pid] = nil
@@ -301,7 +345,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       answer(request, success: false)
       return
     }
-    if note.name == Self.requestSystem {
+    if held.name == Self.requestSystem {
       guard hasControl else {
         if phase == .starting || phase == .stopped { systemRequestedBy = request.pid }
         return
