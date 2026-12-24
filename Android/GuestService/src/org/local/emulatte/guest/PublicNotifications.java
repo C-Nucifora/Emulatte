@@ -120,7 +120,7 @@ public final class PublicNotifications extends NotificationListenerService {
         }
 
         void cancel() throws RequestException {
-            if (!notification.isClearable() || notification.isOngoing()) {
+            if (!notification.isClearable() || notification.isNonDismissable()) {
                 throw refused();
             }
             check();
@@ -146,7 +146,8 @@ public final class PublicNotifications extends NotificationListenerService {
                 throw stale();
             }
             StatusBarNotification sbn = found[0];
-            if (!target.key().equals(sbn.getKey()) || !target.packageName().equals(sbn.getPackageName())
+            if (!target.key().equals(sbn.getKey())
+                    || !target.packageName().equals(sbn.getPackageName())
                     || target.time() != sbn.getPostTime()
                     || publicPost(sbn, listener.getCurrentRanking()) == null) {
                 throw stale();
@@ -177,12 +178,15 @@ public final class PublicNotifications extends NotificationListenerService {
                 action.check();
                 apps.launch(packageName, activity, display);
             } else {
+                int displayId = displays.require(display);
                 ActivityOptions options = ActivityOptions.makeBasic()
-                        .setLaunchDisplayId(displays.require(display))
+                        .setLaunchDisplayId(displayId)
+                        .setCallerDisplayId(displayId)
                         .setPendingIntentBackgroundActivityStartMode(
                                 ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
                 action.check();
-                intent.send(context, 0, null, null, null, null, options.toBundle());
+                // Passing the service context would reset the caller display to display 0.
+                intent.send(options.toBundle());
             }
             // The listener must handle AUTO_CANCEL. The app may already have replaced the post.
             if ((notification.flags & Notification.FLAG_AUTO_CANCEL) != 0) {
