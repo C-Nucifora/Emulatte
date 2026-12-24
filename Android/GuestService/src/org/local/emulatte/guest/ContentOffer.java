@@ -1,7 +1,6 @@
 package org.local.emulatte.guest;
 
 import android.app.ActivityOptions;
-import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -14,7 +13,6 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
-import android.os.UserManager;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Downloads;
 import android.webkit.MimeTypeMap;
@@ -34,7 +32,6 @@ import java.util.Set;
 final class ContentOffer {
     private static final String UNLOCK_REQUIRED = "Unlock Android to deliver dropped content.";
     private static final String UNSUPPORTED_CODE = "unsupported";
-    private static final String LOCKED_CODE = "locked";
 
     private record ImportedFile(Uri uri, String mimeType) {}
 
@@ -63,7 +60,7 @@ final class ContentOffer {
         List<String> fileNames = hasFiles ? parseFiles(request) : null;
         String text = hasText ? RequestHandler.requireString(request, "text") : null;
 
-        requireUnlocked();
+        GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
         int displayId = mDisplays.require(display);
         requireInstalled(packageName);
 
@@ -91,7 +88,7 @@ final class ContentOffer {
         ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
         // The display may have disconnected or Android may have locked during the lookups.
         mDisplays.require(displayId);
-        requireUnlocked();
+        GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
         try {
             mContext.startActivity(intent, options.toBundle());
         } catch (ActivityNotFoundException e) {
@@ -117,22 +114,6 @@ final class ContentOffer {
             names.add(ContentOfferPlan.validateFileName(value));
         }
         return names;
-    }
-
-    private void requireUnlocked() throws RequestException {
-        // Match GuestApplication.sharingAllowed, while marking a confirmed screen lock.
-        try {
-            UserManager users = mContext.getSystemService(UserManager.class);
-            KeyguardManager keyguard = mContext.getSystemService(KeyguardManager.class);
-            if (!users.isSystemUser() || !users.isUserForeground() || !users.isUserUnlocked()) {
-                throw new RequestException(UNLOCK_REQUIRED);
-            }
-            if (keyguard.isDeviceLocked() || keyguard.isKeyguardLocked()) {
-                throw new RequestException(UNLOCK_REQUIRED, LOCKED_CODE);
-            }
-        } catch (RuntimeException ignored) {
-            throw new RequestException(UNLOCK_REQUIRED);
-        }
     }
 
     private void requireInstalled(String packageName) throws RequestException {

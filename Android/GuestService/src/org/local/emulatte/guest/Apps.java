@@ -1,7 +1,6 @@
 package org.local.emulatte.guest;
 
 import android.app.ActivityOptions;
-import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -14,7 +13,6 @@ import android.graphics.Color;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
-import android.os.UserManager;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -62,7 +60,7 @@ final class Apps {
     }
 
     void launch(String packageName, String activity, long display) throws RequestException {
-        requireUnlocked();
+        GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
         int displayId = mDisplays.require(display);
         boolean launchable = launcherActivities(packageName).stream()
                 .anyMatch(info -> info.activityInfo.name.equals(activity));
@@ -77,27 +75,11 @@ final class Apps {
                         | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
         // Android may have locked during the display and activity lookups.
-        requireUnlocked();
+        GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
         try {
             mContext.startActivity(intent, options.toBundle());
         } catch (ActivityNotFoundException | SecurityException e) {
             throw new RequestException("launch refused: " + e.getMessage());
-        }
-    }
-
-    private void requireUnlocked() throws RequestException {
-        // Match GuestApplication.sharingAllowed, but distinguish a confirmed screen lock.
-        try {
-            UserManager users = mContext.getSystemService(UserManager.class);
-            KeyguardManager keyguard = mContext.getSystemService(KeyguardManager.class);
-            if (!users.isSystemUser() || !users.isUserForeground() || !users.isUserUnlocked()) {
-                throw new RequestException(UNLOCK_REQUIRED);
-            }
-            if (keyguard.isDeviceLocked() || keyguard.isKeyguardLocked()) {
-                throw new RequestException(UNLOCK_REQUIRED, "locked");
-            }
-        } catch (RuntimeException ignored) {
-            throw new RequestException(UNLOCK_REQUIRED);
         }
     }
 
