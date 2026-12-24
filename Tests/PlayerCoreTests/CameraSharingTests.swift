@@ -84,6 +84,23 @@ struct CameraSharingTests {
     }
   }
 
+  @Test func theEngineStartsWithoutCamerasWhileTheGateIsClosed() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    CameraSettings(enabled: true, facing: .back).save(instance, defaults: defaults)
+    func boot(_ gate: CameraGate) -> EngineCamera? {
+      CameraSettings.bootCamera(
+        for: instance, authorized: true, defaults: defaults, gate: gate)
+    }
+    #expect(!CameraGate(defaults: defaults).isOpen)
+    #expect(boot(CameraGate(defaults: defaults)) == nil)
+    #expect(!CameraGate(defaults: defaults, engineReportsFacing: true).isOpen)
+    defaults.set(true, forKey: CameraGate.key)
+    #expect(boot(CameraGate(defaults: defaults)) == .back)
+    #expect(boot(CameraGate(defaults: defaults, engineReportsFacing: false)) == nil)
+  }
+
   @Test func streamsOnlyOnDemandWhileRunning() async {
     await withCamera { camera in
       camera.setEnabled(true)

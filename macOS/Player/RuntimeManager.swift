@@ -90,6 +90,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var diskWarning: String?
   /// The instance that stopped the last start. Cleared by the next one.
   @Published private(set) var damagedInstance: URL?
+  let cameraGate = CameraGate()
   let camera = CameraSharing(source: CameraFeed())
   /// The user's choice for this session. It outlasts a pause, unlike `microphoneEnabled`.
   @Published private(set) var microphoneChosen = false
@@ -535,7 +536,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let frames = FrameSubscription.requesting(ownsEngine ? [] : [0], features: features)
     if ownsEngine, frames != .all { try ManagedFrameNames.prepare(in: plan.runtime) }
     hasControl = true
-    if let selection = plan.selection {
+    if cameraGate.isOpen, let selection = plan.selection {
       camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: plan.camera)
     }
     let initial = try EngineEvents(socketPath: plan.controlPath, frames: frames)

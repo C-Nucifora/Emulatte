@@ -189,8 +189,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let renderer {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
-    let camera = CameraSettings.load(selected.id, defaults: .standard)
-      .bootCamera(authorized: cameraAuthorized)
+    let camera = CameraSettings.bootCamera(
+      for: selected.id, authorized: cameraAuthorized, defaults: .standard, gate: CameraGate())
     if let camera { arguments += ["--cameras", camera.rawValue] }
     process.arguments = arguments
     process.standardInput = FileHandle.nullDevice
