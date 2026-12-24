@@ -1,0 +1,215 @@
+"""Drive Emulatte and two signed launcher bundles on a disposable macOS runner."""
+
+from contextlib import closing, ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+PROGRAM = HERE.parents[1] / "build/Emulatte.app/Contents/MacOS/Emulatte"
+REPORTS = Path("Library/Logs/DiagnosticReports")
+IMAGES = ("boot", "init_boot", "vendor_boot", "super", "userdata", "vbmeta", "vbmeta_system",
+          "vbmeta_system_dlkm", "vbmeta_vendor_dlkm")
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def crashes(home):
+    return {path for folder in (Path.home(), home, Path("/"))
+            for path in (folder / REPORTS).glob("*")
+            if path.suffix in (".ips", ".crash")
+            and path.name.startswith(("Emulatte", "PlayerLauncher", "Lime", "Plum",
+                                      "Python", "python", "avo-vmm"))}
+
+
+def capture(window, path):
+    try:
+        subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(window), path],
+                       check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Window capture unavailable: {error}")
+
+
+def configuration(home):
+    images = home / "images"
+    images.mkdir()
+    for name in IMAGES:
+        (images / f"{name}.img").write_bytes(name.encode())
+    settings = dict(mode="managed", executable=(HERE / "avo-vmm").as_uri(), images=images.as_uri(),
+                    cpus=4, memoryMiB=4096, displayWidth=720, displayHeight=1280, refreshRate=60)
+    # NSArgumentDomain interprets a hexadecimal property list value as Data.
+    return "<" + json.dumps(settings).encode().hex() + ">"
+
+
+def exercise(driver, output, home, stack):
+    trace = output / "engine.jsonl"
+    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
+               SMOKE_TRACE=str(trace), PYTHONDONTWRITEBYTECODE="1")
+    session = home / "Library/Application Support/Emulatte/Session.json"
+    running = {}
+    log = stack.enter_context((output / "player.log").open("w"))
+
+    def tool(*args):
+        return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
+                                       timeout=30).strip()
+
+    def start(name, *args):
+        process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
+
+        def cleanup():
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+        stack.callback(cleanup)
+        running[name] = process
+        print(f"Started {name} pid {process.pid}")
+        return process.pid
+
+    def quit(name):
+        process = running.pop(name)
+        tool("quit" if name == "manager" else "close", process.pid)
+        check(process.wait(timeout=20) == 0, f"{name} exited with {process.returncode}")
+        print(f"{name} exited normally")
+
+    def events():
+        if not trace.exists():
+            return []
+        return [json.loads(line) for line in trace.read_text().splitlines(keepends=True)
+                if line.endswith("\n")]
+
+    def commands():
+        return [event["command"] for event in events() if "command" in event]
+
+    def wait(description, test):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            for name, process in running.items():
+                check(process.poll() is None, f"{name} exited early with {process.returncode}")
+            if result := test():
+                print(description, result)
+                return result
+            time.sleep(0.1)
+        raise TimeoutError(description)
+
+    def inspect(*names):
+        return json.loads(tool("inspect", *(running[name].pid for name in names)))
+
+    def open_app(label):
+        package = library[label]["package"]
+        activity = library[label]["activity"]
+        bundle = Path(tool("make", PROGRAM, package, activity, label))
+        key = hashlib.sha256(f"{package}\0{activity}".encode()).hexdigest()[:32]
+        check(bundle.parent.samefile(home / "Applications/Emulatte" / key),
+              f"Unexpected path {bundle}")
+        start(label, bundle / "Contents/MacOS/PlayerLauncher", "--session", record["id"])
+        return "org.local.emulatte.launcher.h" + key
+
+    manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
+                    "-pauseAfterLastApp", "YES")
+    wait("Manager registered", lambda: inspect("manager"))
+    tool("menu", manager, "Start Android")
+    wait("Session published", session.exists)
+    record = json.loads(session.read_text())
+    check(record["manager"] == manager, "Wrong session owner")
+    apps = next(event["apps"] for event in events() if "apps" in event)
+    library = {app["label"]: app for app in apps}
+    check(set(library) == {"Lime", "Plum"}, library)
+    engine = events()[0]["pid"]
+    exits = stack.enter_context(closing(select.kqueue()))
+    # Darwin sys/event.h defines NOTE_EXITSTATUS, which Python does not export.
+    watch = select.kevent(engine, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                          fflags=select.KQ_NOTE_EXIT | 0x04000000)
+    exits.control([watch], 0)
+    bundles = {}
+    for label, x in (("Lime", 40), ("Plum", 490)):
+        bundles[label] = open_app(label)
+        wait(f"{label} opened", lambda: any(e.get("launched") == label for e in events()))
+        # Both windows start centred. Separate them so Metal can present both rings.
+        tool("place", running[label].pid, x)
+    launches = {e["launched"]: e for e in events() if "launched" in e}
+    check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
+    time.sleep(2)  # Give the compositor time to present both windows before capture.
+    rows = inspect(*bundles)
+    print("On screen", rows)
+    check(len(rows) == 2 and rows[0]["pid"] != rows[1]["pid"], "Expected two live launchers")
+    for (label, bundle), row in zip(bundles.items(), rows):
+        guest = launches[label]
+        check(row["bundle"] == bundle and row["count"] == 1 and row["title"] == label, row)
+        # WindowServer includes the title bar. Its height varies by AppKit version.
+        width, height = row["frame"]
+        title_height = (height - guest["height"]) / row["scale"]
+        check(width == guest["width"] and 20 <= title_height <= 40, (row, guest))
+        capture(row["window"], output / f"{label}.png")
+
+    port = launches["Plum"]["port"]
+    delta = (96, -80)
+    tool("resize", running["Plum"].pid, *delta)
+    dx, dy = (int(change * rows[1]["scale"]) for change in delta)
+    width = launches["Plum"]["width"] + dx
+    height = launches["Plum"]["height"] + dy
+    final = f"display {port} {width} {height} 60"
+    wait("Final display size", lambda: final in commands())
+    resized, = inspect("Plum")
+    old_width, old_height = rows[1]["frame"]
+    check(resized["frame"] == [old_width + dx, old_height + dy], resized)
+    tool("menu", manager, "Pause Android")
+    wait("Menu pause", lambda: "pause" in commands())
+    tool("menu", manager, "Resume Android")
+    wait("Menu resume", lambda: "resume" in commands())
+    capture(resized["window"], output / "resized.png")
+    quit("Plum")
+    changes = [line for line in commands() if line.startswith(f"display {port} ")]
+    check(changes[1:] == [final, f"display {port} off"], changes)
+    check(commands().count("pause") == 1 and inspect("Lime") == rows[:1],
+          "Lime did not stay open and running")
+    quit("Lime")
+    wait("Last close paused Android", lambda: commands().count("pause") == 2)
+    lifecycle = [line for line in commands() if line in ("pause", "resume") or line.endswith(" off")]
+    expected = ["pause", "resume", f"display {port} off",
+                f"display {launches['Lime']['port']} off", "pause"]
+    check(lifecycle == expected, f"Unexpected display shutdown order {lifecycle}")
+    check(json.loads(session.read_text()) == record, "Manager lost the paused session")
+    open_app("Lime")
+    wait("Reopening resumed Android", lambda: commands().count("resume") == 2)
+    wait("Lime relaunched", lambda: sum(e.get("launched") == "Lime" for e in events()) == 2)
+    quit("Lime")
+    wait("Second idle pause", lambda: commands().count("pause") == 3)
+    quit("manager")
+    status, = exits.control(None, 1, 5)
+    check(status.data == 0, f"Engine exit status {status.data}")
+    history = events()
+    check(not session.exists() and {"request": "shutdown"} in history and history[-1].get("stopped"),
+          "Managed shutdown did not finish")
+
+
+def main():
+    driver, output = map(Path, sys.argv[1:])
+    output.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="ui-smoke-") as folder:
+        home = Path(folder).resolve()
+        before = crashes(home)
+        try:
+            with ExitStack() as stack:
+                exercise(driver, output, home, stack)
+        finally:
+            for path in sorted(output.glob("*")):
+                if path.suffix in (".log", ".jsonl"):
+                    print(path.name, path.read_text())
+            reports = crashes(home) - before
+            print("New crash reports", sorted(reports))
+        check(not reports, "Player or engine crashed")
+    print("UI smoke passed")
+
+
+if __name__ == "__main__":
+    main()

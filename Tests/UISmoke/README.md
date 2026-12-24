@@ -1,0 +1,63 @@
+# macOS window smoke test
+
+[UI smoke](../../.github/workflows/ui-smoke.yml) runs on GitHub's hosted
+`xcode-27` image for pushes to `main` and `work/**`, and for pull requests.
+Use a disposable runner with a logged-in desktop. The test opens real windows
+and uses the session's Launch Services and distributed notifications.
+
+## What runs
+
+The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
+The Swift helper compiles the same launcher sources with the package's debug
+notice lookup so it can sign bundles from the checkout. Python starts each
+executable directly to control its environment and collect its exit status.
+
+The manager and launchers share a temporary `HOME` and `CFFIXED_USER_HOME`.
+The driver supplies a managed configuration through the argument domain of
+`UserDefaults`. It creates nine tiny image files for the normal snapshot import.
+The manager starts [avo-vmm](avo-vmm), an executable Python wrapper around
+the [acceptance simulator](../Acceptance/sim). It uses the manager's
+`--runtime` directory for both Unix sockets and publishes real shared memory
+frame rings for the app displays. No VM boots.
+
+## What a pass means
+
+* The driver selects Start Android in the manager's status menu. The guest
+  answers the app list request before the manager publishes its session.
+  The driver builds launchers for the returned activities and passes the
+  session ID to both with `--session`.
+* The launchers have separate PIDs, expected bundle IDs and distinct display
+  ports. Core Graphics reports one on-screen layer-zero window per launcher.
+  Each title matches its app label. The frame width matches the guest width
+  in backing pixels. The height allows 20 to 40 points for the title bar.
+* Making Plum 96 points wider and 80 points shorter sends exactly one new
+  display mode. Its size change matches the window at the screen scale.
+  The manager's Pause Android and Resume Android actions reach the simulator.
+* Closing Plum leaves Lime running. The manager pauses Android after both
+  display ports disconnect and keeps the session. Reopening Lime resumes
+  that session. Quitting the manager shuts down the guest and removes the
+  session file.
+* The manager, launchers and simulator exit normally. The driver checks for
+  new player and Python crash reports in the system and user log folders.
+
+## Reading a run
+
+Check the **Exercise app windows** step for `UI smoke passed`. A failed step
+fails the workflow.
+
+Download the `ui-smoke` artifact for the simulator trace, player log and,
+when capture works, images of Lime and Plum and the resized Plum window.
+Missing screen recording permission does not fail the test. The helper can
+read a redacted window title through Accessibility. The menu actions, window
+placement, resize and close buttons require Accessibility. The hosted runner
+already grants it. The driver never sends mouse or keyboard events.
+
+On the hosted Mac the captures showed the simulator's frame colours with
+"Waiting for Android display" still visible, even after two seconds with
+the windows side by side. A pass does not establish that the player received
+Metal's first presentation callback or enabled input.
+
+The test sets the window size once. It cannot prove drag coalescing, pixel
+correctness, Android boot or guest app behaviour. It bypasses the library
+grid and the Launch Services handoff. The windows, display leases, runtime
+manager and shutdown path all come from the built app.

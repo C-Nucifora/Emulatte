@@ -1,0 +1,121 @@
+import AppKit
+import ApplicationServices
+
+func fail(_ message: String) -> Never {
+  FileHandle.standardError.write(Data((message + "\n").utf8))
+  exit(1)
+}
+
+func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+  var result: CFTypeRef?
+  AXUIElementCopyAttributeValue(element, key as CFString, &result)
+  return result
+}
+
+func appWindow(_ pid: pid_t) -> AXUIElement {
+  let app = AXUIElementCreateApplication(pid)
+  guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+    windows.count == 1
+  else { fail("Expected one accessible window for \(pid)") }
+  return windows[0]
+}
+
+func children(_ element: AXUIElement) -> [AXUIElement] {
+  attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+}
+
+func selectStatusItem(_ pid: pid_t, title: String) {
+  let app = AXUIElementCreateApplication(pid)
+  guard let bar = attribute(app, kAXExtrasMenuBarAttribute),
+    let item = children(bar as! AXUIElement).first
+  else { fail("Emulatte has no status item") }
+  // AppKit can keep the first press pending while it tracks the menu.
+  AXUIElementSetMessagingTimeout(item, 0.5)
+  let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+  guard result == .success || result == .cannotComplete else {
+    fail("Opening the status menu failed with \(result.rawValue)")
+  }
+  let deadline = Date(timeIntervalSinceNow: 5)
+  repeat {
+    if let menu = children(item).first, let action = children(menu).first(where: {
+      attribute($0, kAXTitleAttribute) as? String == title
+    }) {
+      guard AXUIElementPerformAction(action, kAXPressAction as CFString) == .success else {
+        fail("Cannot select \(title)")
+      }
+      return
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+  } while Date() < deadline
+  fail("Missing menu item \(title)")
+}
+
+let args = CommandLine.arguments
+switch args[1] {
+case "make":
+  let launcher = try AppLauncher.make(
+    in: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications/Emulatte"),
+    executable: URL(filePath: args[2]),
+    app: LauncherApp(package: args[3], activity: args[4], label: args[5]), icns: nil)
+  print(launcher.url.path)
+case "inspect":
+  let pids = args.dropFirst(2).compactMap { pid_t($0) }
+  let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                        kCGNullWindowID) as? [[String: Any]] ?? []
+  let screen = NSScreen.main!
+  var result: [[String: Any]] = []
+  for pid in pids {
+    guard let app = NSRunningApplication(processIdentifier: pid), app.isFinishedLaunching,
+      let bundle = app.bundleIdentifier else { continue }
+    let windows = info.filter {
+      $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == 0
+    }
+    var row: [String: Any] = ["pid": pid, "bundle": bundle, "count": windows.count]
+    if let window = windows.first, let bounds = window["kCGWindowBounds"] as? [String: CGFloat] {
+      let frame = NSRect(x: 0, y: 0, width: bounds["Width"]!, height: bounds["Height"]!)
+      row["window"] = window["kCGWindowNumber"]
+      if let title = window["kCGWindowName"] as? String, !title.isEmpty {
+        row["title"] = title
+      } else {
+        row["title"] = attribute(appWindow(pid), kAXTitleAttribute) as? String
+      }
+      row["scale"] = screen.backingScaleFactor
+      row["frame"] = [frame.width, frame.height].map {
+        Int(($0 * screen.backingScaleFactor).rounded())
+      }
+    }
+    result.append(row)
+  }
+  print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
+case "place":
+  let window = appWindow(pid_t(args[2])!)
+  var point = CGPoint(x: Int(args[3])!, y: 70)
+  let result = AXUIElementSetAttributeValue(
+    window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &point)!)
+  guard result == .success else { fail("Moving window failed with \(result.rawValue)") }
+case "close":
+  let window = appWindow(pid_t(args[2])!)
+  guard let button = attribute(window, kAXCloseButtonAttribute),
+    AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
+  else { fail("Could not press the window close button") }
+case "resize":
+  let window = appWindow(pid_t(args[2])!)
+  var size = CGSize.zero
+  guard let current = attribute(window, kAXSizeAttribute),
+    AXValueGetValue(current as! AXValue, .cgSize, &size)
+  else { fail("Cannot read window size") }
+  size.width += CGFloat(Int(args[3])!)
+  size.height += CGFloat(Int(args[4])!)
+  let result = AXUIElementSetAttributeValue(
+    window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+  guard result == .success else { fail("Setting window size failed with \(result.rawValue)") }
+case "menu":
+  guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
+  selectStatusItem(pid_t(args[2])!, title: args[3])
+case "quit":
+  guard NSRunningApplication(processIdentifier: pid_t(args[2])!)?.terminate() == true else {
+    fail("Could not request a normal quit for \(args[2])")
+  }
+default:
+  fail("Unknown action \(args[1])")
+}

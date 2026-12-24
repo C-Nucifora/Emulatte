@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Serve the acceptance fixture in the runtime directory owned by the manager."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import socketserver
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
+from sim import Simulator
+
+# A real engine exits while clients are still connected. The manager keeps its event
+# subscription until then, so shutdown must not wait for that connection to close.
+socketserver.ThreadingUnixStreamServer.daemon_threads = True
+
+
+class WindowSimulator(Simulator):
+    apps = [Simulator.app, dict(package="local.emulatte.plum",
+                                activity="local.emulatte.plum.DisplayActivity", label="Plum")]
+
+    def log(self, **event):
+        print(json.dumps(event), file=self.trace, flush=True)
+
+    def command(self, line):
+        self.log(command=line)
+        # A launcher releases any stale touches before plugging in its display.
+        if line.startswith("touch ") and len(line.split()) == 2:
+            return
+        super().command(line)
+
+    def request(self, op, req):
+        self.log(request=op)
+        if op == "list":
+            self.log(apps=self.apps)
+            return dict(sdk=37, apps=self.apps)
+        if op == "shutdown":
+            self.stop.set()
+            self.changed.set()
+            return {}
+        if op == "launch":
+            # The simulator serializes requests under its lock.
+            match = next((app for app in self.apps if app["package"] == req["package"]), None)
+            if not match:
+                raise ValueError("Unknown package")
+            self.app = match
+            reply = super().request(op, req)
+            screen = next(s for s in self.screens.values() if s.display == req["display"])
+            self.log(launched=self.app["label"], **screen.describe())
+            return reply
+        return super().request(op, req)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["cuttlefish"])
+    parser.add_argument("images", type=Path)
+    parser.add_argument("--runtime", required=True, type=Path)
+    args, _ = parser.parse_known_args()
+    with open(os.environ["SMOKE_TRACE"], "x") as trace:
+        sim = WindowSimulator(args.runtime)
+        sim.trace = trace
+        sim.log(pid=os.getpid(), runtime=str(args.runtime))
+        with sim:
+            while not sim.stop.wait(0.5):
+                if os.getppid() == 1:
+                    raise SystemExit("Manager exited before shutdown")
+        sim.log(stopped=True)
+
+
+if __name__ == "__main__":
+    main()
