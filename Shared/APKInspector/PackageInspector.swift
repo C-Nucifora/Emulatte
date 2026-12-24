@@ -1,0 +1,727 @@
+// Adapted from Avo by the Avo contributors, Apache-2.0.
+// Modified for APKInspector. See ThirdParty/AvoPackages for source and changes.
+
+import Foundation
+
+public enum PackageFormat: String, Sendable, Codable {
+  /// A standalone APK or loose APKs selected together.
+  case apk
+  /// APKPure bundle: manifest.json, split APKs and optional OBB expansions.
+  case xapk
+  /// APKMirror bundle: info.json and split APKs.
+  case apkm
+  /// SAI or bundletool split set.
+  case apks
+}
+
+public struct APKPart: Sendable, Hashable, Codable {
+  /// Path inside the bundle, or nil for an APK on disk.
+  public let entryPath: String?
+  /// The manifest split name, or nil for the base APK.
+  public let splitName: String?
+  public let size: UInt64
+
+  /// File name used for `pm install-write`.
+  public var installName: String {
+    if let splitName { return "split_\(splitName).apk" }
+    return "base.apk"
+  }
+}
+
+public struct OBBFile: Sendable, Hashable, Codable {
+  public let entryPath: String
+  /// Destination relative to /sdcard, e.g. `Android/obb/<pkg>/main.12.<pkg>.obb`.
+  public let destination: String
+  public let size: UInt64
+}
+
+public enum IconLayer: Sendable, Equatable {
+  /// ARGB color.
+  case color(UInt32)
+  /// PNG, WebP or JPEG bytes.
+  case bitmap(Data)
+  /// Binary VectorDrawable XML.
+  case vector(Data)
+}
+
+public enum PackageIcon: Sendable, Equatable {
+  case bitmap(Data)
+  case adaptive(background: IconLayer?, foreground: IconLayer?, monochrome: IconLayer?)
+}
+
+public enum CompatibilityIssue: Sendable, Equatable, Codable {
+  case missingRequiredSplits
+  /// The guest cannot run any of the available native code.
+  case noArm64Code(abis: [String])
+  /// Needs a newer Android than the image provides.
+  case requiresNewerAndroid(minSdk: Int, available: Int)
+
+  public var isBlocking: Bool { true }
+
+  public var message: String {
+    switch self {
+    case .missingRequiredSplits:
+      "This app requires split APKs. Select the base APK and all matching splits together."
+    case .noArm64Code(let abis):
+      "The app includes native code for \(abis.joined(separator: ", ")). The guest requires arm64-v8a."
+    case .requiresNewerAndroid(let minSdk, let available):
+      "This app needs Android API \(minSdk). The guest provides API \(available)."
+    }
+  }
+}
+
+public struct PackageSummary: Sendable {
+  public let format: PackageFormat
+  public let packageName: String
+  public let label: String
+  public let versionName: String?
+  public let versionCode: Int64
+  public let minSdk: Int?
+  public let targetSdk: Int?
+  public let permissions: [String]
+  public let icon: PackageIcon?
+  /// APKs that will be installed, base first.
+  public let parts: [APKPart]
+  /// ABI splits omitted from the install set.
+  public let skippedSplits: [String]
+  public let obbFiles: [OBBFile]
+  public let nativeABIs: [String]
+  public let compatibility: [CompatibilityIssue]
+
+  public let installBytes: UInt64
+  public let obbBytes: UInt64
+  public var isInstallable: Bool { !compatibility.contains { $0.isBlocking } }
+
+  /// Recheck the guest's API level without losing issues found during inspection.
+  public func compatibility(forSDK sdk: Int) -> [CompatibilityIssue] {
+    Self.compatibility(forSDK: sdk, minSdk: minSdk, preserving: compatibility)
+  }
+
+  fileprivate static func compatibility(
+    forSDK sdk: Int, minSdk: Int?, preserving issues: [CompatibilityIssue]
+  )
+    -> [CompatibilityIssue]
+  {
+    var result = issues.filter {
+      if case .requiresNewerAndroid = $0 { return false }
+      return true
+    }
+    if let minSdk, minSdk > sdk {
+      result.append(.requiresNewerAndroid(minSdk: minSdk, available: sdk))
+    }
+    return result
+  }
+}
+
+/// Keeps the original files open so each selected APK can be streamed after inspection.
+public final class PackageArchive: Sendable {
+  public static let guestSDK = 37
+  public static let supportedABIs: Set<String> = ["arm64-v8a"]
+  private static let knownABIs = [
+    "arm64-v8a", "armeabi-v7a", "armeabi", "x86", "x86_64", "riscv64", "mips", "mips64",
+  ]
+
+  public let url: URL
+  public let summary: PackageSummary
+  private let sources: [APKPart: ZipArchive]
+
+  public convenience init(
+    url: URL, guestSDK: Int = PackageArchive.guestSDK,
+    languages: [String] = Locale.preferredLanguages
+  ) throws {
+    try self.init(url: url, input: Input(url), guestSDK: guestSDK, languages: languages)
+  }
+
+  private enum Input {
+    case apk(ParsedAPK)
+    case bundle(ZipArchive)
+
+    init(_ url: URL) throws {
+      let archive: ZipArchive
+      do {
+        archive = try ZipArchive(url: url)
+      } catch PackageError.notAZipArchive {
+        throw PackageError.unknownFormat
+      }
+      if archive.entry("AndroidManifest.xml") != nil {
+        self = .apk(try ParsedAPK(archive: archive))
+      } else {
+        self = .bundle(archive)
+      }
+    }
+  }
+
+  private init(
+    url: URL, input: Input, splits: [ParsedAPK] = [], guestSDK: Int,
+    languages: [String] = Locale.preferredLanguages
+  ) throws {
+    self.url = url
+    switch input {
+    case .apk(let base):
+      guard base.part.splitName == nil else { throw PackageError.noBaseAPK }
+      let selection = try Self.select(base: base, splits: splits)
+      summary = try Self.summarize(
+        format: .apk, base: base, selection: selection, obb: [], guestSDK: guestSDK,
+        languages: languages)
+      sources = Dictionary(uniqueKeysWithValues: selection.apks.map { ($0.part, $0.archive) })
+    case .bundle(let outer):
+      summary = try Self.inspectBundle(outer, url: url, guestSDK: guestSDK, languages: languages)
+      sources = Dictionary(uniqueKeysWithValues: summary.parts.map { ($0, outer) })
+    }
+  }
+
+  /// A group occupies its first selection's position and uses the base APK's URL.
+  /// Bundles and independent bases keep their own results. Loose parts stream base first,
+  /// followed by splits in selection order.
+  public static func inspectBatch(_ urls: [URL], guestSDK: Int = PackageArchive.guestSDK)
+    -> [(url: URL, result: Result<PackageArchive, Error>)]
+  {
+    var packages: [String: [(index: Int, apk: ParsedAPK)]] = [:]
+    var results: [Int: (url: URL, result: Result<PackageArchive, Error>)] = [:]
+    for (index, url) in urls.enumerated() {
+      do {
+        let input = try Input(url)
+        if case .apk(let apk) = input, url.pathExtension.lowercased() == "apk" {
+          packages[apk.packageName, default: []].append((index, apk))
+        } else {
+          results[index] = (
+            url, .success(try PackageArchive(url: url, input: input, guestSDK: guestSDK))
+          )
+        }
+      } catch {
+        results[index] = (url, .failure(error))
+      }
+    }
+
+    for files in packages.values {
+      let bases = files.filter { $0.apk.part.splitName == nil }
+      // Some configuration APKs omit versionCode. Never infer it across releases.
+      // Multiple bases for the same release must also fail together on an unversioned split.
+      let versions = Set(files.compactMap { $0.apk.versionCode })
+      let inferred =
+        versions.count == 1 && bases.allSatisfy({ $0.apk.versionCode != nil })
+        ? versions.first : nil
+      let groups = Dictionary(grouping: files) { $0.apk.versionCode ?? inferred }
+      // A base and a split from different releases must not silently become a standalone install.
+      let hasOrphan = groups.values.contains { group in
+        group.allSatisfy { $0.apk.part.splitName != nil }
+      }
+      for (version, group) in groups {
+        let splits = group.compactMap { $0.apk.part.splitName == nil ? nil : $0.apk }
+        if splits.isEmpty && !hasOrphan {
+          for file in group {
+            let url = urls[file.index]
+            let result = Result {
+              try PackageArchive(url: url, input: .apk(file.apk), guestSDK: guestSDK)
+            }
+            results[file.index] = (url, result)
+          }
+          continue
+        }
+        let matching = group.filter { $0.apk.part.splitName == nil }
+        guard version != nil, !splits.isEmpty, matching.count == 1, let base = matching.first,
+          let first = group.first
+        else {
+          let error: PackageError
+          if bases.isEmpty {
+            error = .noBaseAPK
+          } else if matching.count > 1 {
+            error = .malformed("Select just one base APK for this package and version.")
+          } else {
+            error = .malformed("Select a base APK and splits from the same version of this app.")
+          }
+          for file in group { results[file.index] = (urls[file.index], .failure(error)) }
+          continue
+        }
+        let url = urls[base.index]
+        let result = Result {
+          try PackageArchive(url: url, input: .apk(base.apk), splits: splits, guestSDK: guestSDK)
+        }
+        results[first.index] = (url, result)
+      }
+    }
+    return urls.indices.compactMap { results[$0] }
+  }
+
+  /// Pass a part from summary.parts. Discard partial output if streaming throws.
+  public func stream(_ part: APKPart, _ body: (Data) throws -> Void) throws {
+    guard let source = sources[part] else { throw PackageError.unselectedPart }
+    if let path = part.entryPath {
+      guard let entry = source.entry(path) else { throw PackageError.missingEntry(path) }
+      try source.stream(entry, body)
+    } else {
+      try source.copy(from: 0, count: part.size, body)
+    }
+  }
+
+  private struct ParsedAPK {
+    let archive: ZipArchive
+    let part: APKPart
+    let manifest: BinaryXMLElement
+    let packageName: String
+    let versionCode: Int64?
+    let minSdk: Int?
+    let targetSdk: Int?
+    let abis: Set<String>
+
+    init(archive: ZipArchive, entry: ZipEntry? = nil) throws {
+      self.archive = archive
+      let root = try BinaryXML.parse(archive.data(at: "AndroidManifest.xml"))
+      guard root.name == "manifest", case .string(let name)? = root.attribute("package"),
+        Self.validPackageName(name)
+      else {
+        throw PackageError.malformed("Invalid package name or manifest root.")
+      }
+      manifest = root
+      packageName = name
+      let split = root.attribute("split")
+      if let split {
+        guard case .string(let value) = split, Self.validSplitName(value) else {
+          throw PackageError.malformed("Invalid split name.")
+        }
+      }
+      part = APKPart(
+        entryPath: entry?.path, splitName: split?.stringValue, size: archive.source.size)
+
+      let low = try Self.number(root.attribute("versionCode", id: AndroidAttribute.versionCode))
+      let high = try Self.number(
+        root.attribute("versionCodeMajor", id: AndroidAttribute.versionCodeMajor))
+      versionCode = low == nil && high == nil ? nil : (Int64(high ?? 0) << 32) | Int64(low ?? 0)
+      let sdk = root.first("uses-sdk")
+      minSdk = try Self.number(sdk?.attribute("minSdkVersion", id: AndroidAttribute.minSdkVersion))
+      targetSdk = try Self.number(
+        sdk?.attribute("targetSdkVersion", id: AndroidAttribute.targetSdkVersion))
+      var native = Set<String>()
+      for entry in archive.entries where entry.path.hasPrefix("lib/") && entry.path.hasSuffix(".so")
+      {
+        let components = entry.path.split(separator: "/")
+        if components.count == 3 { native.insert(String(components[1])) }
+      }
+      abis = native
+    }
+
+    private static func number(_ value: ResourceValue?) throws -> Int? {
+      guard let value else { return nil }
+      guard let number = value.intValue, number >= 0, number <= Int32.max else {
+        throw PackageError.malformed("Invalid version or SDK value in AndroidManifest.xml.")
+      }
+      return Int(number)
+    }
+
+    // Keep in sync with PACKAGE_NAME and MAX_PACKAGE_NAME_LENGTH in Installer.java.
+    private static func validPackageName(_ name: String) -> Bool {
+      name.utf8.count <= 255
+        && name.wholeMatch(of: #/[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+/#) != nil
+    }
+
+    private static func validSplitName(_ name: String) -> Bool {
+      name.wholeMatch(of: #/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*/#) != nil
+    }
+
+    /// A feature can itself be named "config.x86". Only filter configuration APKs.
+    func configuration(for split: String) throws -> (module: String, abi: String?)? {
+      let target = manifest.attribute("configForSplit")
+      if try manifest.flag("isFeatureSplit", id: AndroidAttribute.isFeatureSplit) {
+        guard target == nil else {
+          throw PackageError.malformed("Feature \(split) is also a configuration APK.")
+        }
+        return nil
+      }
+      let inferred = PackageArchive.module(of: split)
+      let module: String
+      if let target {
+        guard case .string(let name) = target, name.isEmpty || Self.validSplitName(name),
+          inferred.isEmpty || inferred == split || inferred == name
+        else { throw PackageError.malformed("Invalid configuration target for \(split).") }
+        module = name
+      } else {
+        guard inferred != split else { return nil }
+        module = inferred
+      }
+      let abi = PackageArchive.abiOfConfigSplit(split)
+      if let abi, !abis.isEmpty, abis != [abi] {
+        throw PackageError.malformed("The native libraries in \(split) disagree with its ABI.")
+      }
+      if abi != nil || (versionCode == nil && part.entryPath == nil) {
+        let hasCode = try manifest.first("application")?.flag(
+          "hasCode", id: AndroidAttribute.hasCode)
+        guard hasCode != true, archive.entry("classes.dex") == nil else {
+          throw PackageError.malformed(
+            "Configuration split \(split) also contains application code.")
+        }
+      }
+      return (module, abi)
+    }
+  }
+
+  private struct XAPKManifest: Decodable {
+    struct Split: Decodable { let file: String }
+    struct Expansion: Decodable {
+      let file: String
+      let installPath: String?
+
+      enum CodingKeys: String, CodingKey {
+        case file
+        case installPath = "install_path"
+      }
+    }
+    let packageName: String?
+    let splitAPKs: [Split]?
+    let expansions: [Expansion]?
+
+    enum CodingKeys: String, CodingKey {
+      case packageName = "package_name"
+      case splitAPKs = "split_apks"
+      case expansions
+    }
+  }
+
+  private static func inspectBundle(
+    _ outer: ZipArchive, url: URL, guestSDK: Int, languages: [String]
+  ) throws
+    -> PackageSummary
+  {
+    let format: PackageFormat
+    let xapk: XAPKManifest?
+    if let entry = outer.entry("manifest.json") {
+      format = .xapk
+      let data = try outer.data(of: entry)
+      guard let manifest = try? JSONDecoder().decode(XAPKManifest.self, from: data) else {
+        throw PackageError.malformed("Invalid XAPK manifest.")
+      }
+      xapk = manifest
+    } else {
+      xapk = nil
+      if outer.entry("info.json") != nil || url.pathExtension.lowercased() == "apkm" {
+        format = .apkm
+      } else {
+        format = url.pathExtension.lowercased() == "xapk" ? .xapk : .apks
+      }
+    }
+
+    var candidates = outer.entries.filter { $0.path.lowercased().hasSuffix(".apk") }
+    guard !candidates.isEmpty else { throw PackageError.unknownFormat }
+    if let declared = xapk?.splitAPKs, !declared.isEmpty {
+      candidates = try declared.map { item in
+        guard item.file.lowercased().hasSuffix(".apk"), let entry = outer.entry(item.file) else {
+          throw PackageError.missingEntry(item.file)
+        }
+        return entry
+      }
+    } else if candidates.contains(where: { $0.path.hasPrefix("splits/") || $0.path == "base.apk" })
+    {
+      // Bundletool can also include independent standalone and instant alternatives.
+      candidates.removeAll {
+        $0.path == "universal.apk" || $0.path.hasPrefix("standalones/")
+          || $0.path.hasPrefix("instant/")
+      }
+      if candidates.contains(where: { $0.path.hasPrefix("splits/") }),
+        candidates.contains(where: { !$0.path.hasPrefix("splits/") })
+      {
+        throw PackageError.malformed("Multiple APK variants are unsupported. Choose one split set.")
+      }
+    }
+
+    var base: ParsedAPK?
+    var splits: [ParsedAPK] = []
+    for entry in candidates {
+      let apk = try ParsedAPK(archive: outer.nestedArchive(entry), entry: entry)
+      if apk.part.splitName != nil {
+        splits.append(apk)
+      } else {
+        guard base == nil else {
+          throw PackageError.malformed(
+            "The bundle contains multiple base APKs. Choose a single APK variant.")
+        }
+        base = apk
+      }
+    }
+    guard let base else { throw PackageError.noBaseAPK }
+    if let package = xapk?.packageName, package != base.packageName {
+      throw PackageError.malformed("The XAPK manifest names a different package from the base APK.")
+    }
+    splits.sort { ($0.part.splitName ?? "") < ($1.part.splitName ?? "") }
+    let selection = try select(base: base, splits: splits)
+    let obb =
+      format == .xapk ? try obbFiles(in: outer, package: base.packageName, manifest: xapk) : []
+    return try summarize(
+      format: format, base: base, selection: selection, obb: obb, guestSDK: guestSDK,
+      languages: languages)
+  }
+
+  private struct Selection {
+    let apks: [ParsedAPK]
+    let skipped: [String]
+    let abis: [String]
+    let issues: [CompatibilityIssue]
+  }
+
+  private static func select(base: ParsedAPK, splits: [ParsedAPK]) throws -> Selection {
+    let manifest = base.manifest
+    guard manifest.attribute("configForSplit") == nil,
+      try !manifest.flag("isFeatureSplit", id: AndroidAttribute.isFeatureSplit)
+    else { throw PackageError.malformed("A split APK is missing its split name.") }
+
+    var selected = [base]
+    var skipped: [String] = []
+    var names = Set<String>()
+    var features = Set<String>()
+    var requiredFeatures = Set<String>()
+    // A feature can be missing arm64 even when the base has a matching ABI.
+    var byModule = ["": base.abis]
+    var configurations: [String: Set<String>] = [:]
+    for apk in splits {
+      guard apk.packageName == base.packageName,
+        apk.versionCode == nil || apk.versionCode == base.versionCode
+      else {
+        throw PackageError.malformed("All APKs must have the same package and version as the base.")
+      }
+      guard let split = apk.part.splitName, names.insert(split).inserted else {
+        throw PackageError.malformed(
+          "Duplicate APK split \(apk.part.installName). Choose a single APK variant.")
+      }
+      if let config = try apk.configuration(for: split) {
+        if !config.module.isEmpty { requiredFeatures.insert(config.module) }
+        byModule[config.module, default: []].formUnion(apk.abis)
+        if let abi = config.abi {
+          guard configurations[config.module, default: []].insert(abi).inserted else {
+            throw PackageError.malformed(
+              "Multiple \(abi) splits target the same module. Choose one APK variant.")
+          }
+          if !supportedABIs.contains(abi) {
+            byModule[config.module, default: []].insert(abi)
+            skipped.append(split)
+            continue
+          }
+        }
+      } else {
+        guard apk.versionCode != nil || apk.part.entryPath != nil else {
+          throw PackageError.malformed(
+            "Feature \(split) has no version code to match against the base APK.")
+        }
+        features.insert(split)
+        byModule[split, default: []].formUnion(apk.abis)
+      }
+      selected.append(apk)
+    }
+
+    var requiredTypes = Set<String>()
+    var providedTypes = Set<String>()
+    for apk in selected {
+      requiredTypes.formUnion(
+        try apk.manifest.types("requiredSplitTypes", id: AndroidAttribute.requiredSplitTypes))
+      providedTypes.formUnion(try apk.manifest.types("splitTypes", id: AndroidAttribute.splitTypes))
+      for child in apk.manifest.children where child.name == "uses-split" {
+        guard case .string(let name)? = child.attribute("name", id: AndroidAttribute.name),
+          !name.isEmpty
+        else {
+          throw PackageError.malformed("Invalid uses-split declaration.")
+        }
+        requiredFeatures.insert(name)
+      }
+    }
+    var abis = Set<String>()
+    var incompatible = Set<String>()
+    for variants in byModule.values {
+      abis.formUnion(variants)
+      if variants.isDisjoint(with: supportedABIs) { incompatible.formUnion(variants) }
+    }
+    var issues: [CompatibilityIssue] = []
+    if !incompatible.isEmpty { issues.append(.noArm64Code(abis: incompatible.sorted())) }
+    let needsSplit = try manifest.flag("isSplitRequired", id: AndroidAttribute.isSplitRequired)
+    if (needsSplit && selected.count == 1) || !requiredTypes.isSubset(of: providedTypes)
+      || !requiredFeatures.isSubset(of: features)
+    {
+      issues.append(.missingRequiredSplits)
+    }
+    return Selection(apks: selected, skipped: skipped, abis: abis.sorted(), issues: issues)
+  }
+
+  private static func summarize(
+    format: PackageFormat, base: ParsedAPK, selection: Selection,
+    obb: [OBBFile], guestSDK: Int, languages: [String]
+  ) throws -> PackageSummary {
+    let archives = selection.apks.map(\.archive)
+    let resources = try Resources(archives: archives, guestSDK: guestSDK)
+    let manifest = base.manifest
+    let application = manifest.first("application")
+    func text(_ value: ResourceValue?) -> String? {
+      if case .reference(let id) = value { return resources.string(id, languages: languages) }
+      return value?.stringValue
+    }
+    let label =
+      text(application?.attribute("label", id: AndroidAttribute.label))
+      ?? text(manifest.attribute("label", id: AndroidAttribute.label)) ?? base.packageName
+
+    var permissions: [String] = []
+    var seen = Set<String>()
+    for apk in selection.apks {
+      for child in apk.manifest.children
+      where child.name == "uses-permission" || child.name == "uses-permission-sdk-23" {
+        if let name = child.attribute("name", id: AndroidAttribute.name)?.stringValue,
+          seen.insert(name).inserted
+        {
+          permissions.append(name)
+        }
+      }
+    }
+    let minSdk = selection.apks.compactMap(\.minSdk).max()
+    let issues = PackageSummary.compatibility(
+      forSDK: guestSDK, minSdk: minSdk, preserving: selection.issues)
+
+    let iconValue = application?.attribute("icon", id: AndroidAttribute.icon)
+    let icon = iconValue.flatMap { loadIcon($0, table: resources, archives: archives) }
+    return PackageSummary(
+      format: format, packageName: base.packageName, label: label,
+      versionName: text(manifest.attribute("versionName", id: AndroidAttribute.versionName)),
+      versionCode: base.versionCode ?? 0, minSdk: minSdk, targetSdk: base.targetSdk,
+      permissions: permissions, icon: icon, parts: selection.apks.map(\.part),
+      skippedSplits: selection.skipped,
+      obbFiles: obb, nativeABIs: selection.abis, compatibility: issues,
+      installBytes: try total(selection.apks.map(\.part.size)), obbBytes: try total(obb.map(\.size))
+    )
+  }
+
+  private static func total(_ sizes: [UInt64]) throws -> UInt64 {
+    try sizes.reduce(0) { total, size in
+      guard size <= UInt64.max - total else {
+        throw PackageError.malformed("Invalid combined size.")
+      }
+      return total + size
+    }
+  }
+
+  static func abiOfConfigSplit(_ split: String) -> String? {
+    let components = split.split(separator: ".")
+    guard components.count >= 2, components[components.count - 2] == "config",
+      let qualifier = components.last
+    else {
+      return nil
+    }
+    return knownABIs.first {
+      $0 == qualifier || $0.replacingOccurrences(of: "-", with: "_") == qualifier
+    }
+  }
+
+  private static func module(of split: String) -> String {
+    if let suffix = split.range(of: ".config.", options: .backwards) {
+      return String(split[..<suffix.lowerBound])
+    }
+    if split.hasPrefix("config.") { return "" }
+    return split
+  }
+
+  private static func obbFiles(in archive: ZipArchive, package: String, manifest: XAPKManifest?)
+    throws -> [OBBFile]
+  {
+    let allowed = "Android/obb/\(package)/"
+    var files: [OBBFile] = []
+    if let manifest {
+      for expansion in manifest.expansions ?? [] {
+        let destination = expansion.installPath ?? expansion.file
+        guard let file = archive.entry(expansion.file), !file.isDirectory,
+          ZipEntry.isSafePath(destination),
+          destination.hasPrefix(allowed), destination.hasSuffix(".obb"),
+          !destination.dropFirst(allowed.count).contains("/")
+        else {
+          throw PackageError.malformed("Invalid expansion file in the XAPK manifest.")
+        }
+        files.append(
+          OBBFile(entryPath: file.path, destination: destination, size: file.uncompressedSize))
+      }
+    }
+    if files.isEmpty {
+      // XAPK v1 keeps the expansion files in the package's OBB directory.
+      for entry in archive.entries
+      where entry.path.hasPrefix(allowed) && entry.path.hasSuffix(".obb")
+        && !entry.path.dropFirst(allowed.count).contains("/")
+      {
+        files.append(
+          OBBFile(entryPath: entry.path, destination: entry.path, size: entry.uncompressedSize))
+      }
+    }
+    return files
+  }
+
+  // MARK: Icons
+
+  private static func loadIcon(_ value: ResourceValue, table: Resources, archives: [ZipArchive])
+    -> PackageIcon?
+  {
+    guard case .reference(let id) = value, let resolved = table.drawable(id) else { return nil }
+    if case .string(let path) = resolved {
+      if path.hasSuffix(".xml"), let xml = file(path, in: archives) {
+        if let root = try? BinaryXML.parse(xml), root.name == "adaptive-icon" {
+          func layer(_ name: String) -> IconLayer? {
+            guard let element = root.first(name),
+              let drawable = element.attribute("drawable", id: AndroidAttribute.drawable)
+            else { return nil }
+            return iconLayer(drawable, table: table, archives: archives)
+          }
+          let background = layer("background")
+          let foreground = layer("foreground")
+          if background != nil || foreground != nil {
+            return .adaptive(
+              background: background, foreground: foreground, monochrome: layer("monochrome"))
+          }
+        }
+        // Not adaptive (or unreadable): fall back to the best bitmap.
+        if let bitmap = table.drawable(id, adaptive: false), case .string(let bitmapPath) = bitmap,
+          !bitmapPath.hasSuffix(".xml"), let data = file(bitmapPath, in: archives)
+        {
+          return .bitmap(data)
+        }
+        return nil
+      }
+      return file(path, in: archives).map(PackageIcon.bitmap)
+    }
+    return nil
+  }
+
+  private static func iconLayer(_ value: ResourceValue, table: Resources, archives: [ZipArchive])
+    -> IconLayer?
+  {
+    switch value {
+    case .color(let argb):
+      return .color(argb)
+    case .reference(let id):
+      guard let resolved = table.drawable(id, adaptive: false) else { return nil }
+      if case .color(let argb) = resolved { return .color(argb) }
+      guard case .string(let path) = resolved, let data = file(path, in: archives) else {
+        return nil
+      }
+      return path.hasSuffix(".xml") ? .vector(data) : .bitmap(data)
+    default:
+      return nil
+    }
+  }
+
+  /// A file from the base APK or, for density splits, from any split.
+  private static func file(_ path: String, in archives: [ZipArchive]) -> Data? {
+    for archive in archives {
+      if let entry = archive.entry(path), let data = try? archive.data(of: entry) { return data }
+    }
+    return nil
+  }
+}
+
+extension BinaryXMLElement {
+  fileprivate func flag(_ name: String, id: UInt32) throws -> Bool {
+    switch attribute(name, id: id) {
+    case .bool(let value): return value
+    case .int(let value): return value != 0
+    case .string("true"), .string("1"): return true
+    case nil, .string("false"), .string("0"): return false
+    default: throw PackageError.malformed("Invalid \(name) in AndroidManifest.xml.")
+    }
+  }
+
+  fileprivate func types(_ name: String, id: UInt32) throws -> Set<String> {
+    guard let value = attribute(name, id: id) else { return [] }
+    guard case .string(let list) = value else {
+      throw PackageError.malformed("Invalid \(name) in AndroidManifest.xml.")
+    }
+    return Set(
+      list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+  }
+}
