@@ -138,23 +138,40 @@ struct Manifest: Sendable {
   }
 
   // Foundation accepts trailing commas and can auto-detect UTF-16 or UTF-32.
-  // Neither is valid in the signed UTF-8 package.
+  // Neither is valid in the signed UTF-8 package. It also keeps the first of two
+  // equal names, while the reference verifier keeps the last, so refuse both.
   private static func isStrictJSON(_ bytes: Data) -> Bool {
     guard String(data: bytes, encoding: .utf8) != nil else { return false }
     var quoted = false
     var escaped = false
     var comma = false
-    for byte in bytes {
+    var text = bytes.startIndex..<bytes.startIndex
+    var names = [Set<String>]()
+    let decoder = JSONDecoder()
+    for index in bytes.indices {
+      let byte = bytes[index]
       if byte == 0 { return false }
       if quoted {
         if escaped { escaped = false }
         else if byte == 92 { escaped = true }
-        else if byte == 34 { quoted = false }
+        else if byte == 34 {
+          quoted = false
+          text = text.lowerBound..<index + 1
+        }
       } else {
         switch byte {
         case 9, 10, 13, 32: continue
-        case 34: quoted = true
-        case 93, 125: if comma { return false }
+        case 34:
+          quoted = true
+          text = index..<index
+        case 58:
+          guard !names.isEmpty, let name = try? decoder.decode(String.self, from: bytes[text]),
+            names[names.count - 1].insert(name).inserted
+          else { return false }
+        case 123: names.append([])
+        case 93, 125:
+          if comma { return false }
+          if byte == 125 { _ = names.popLast() }
         default: break
         }
         comma = byte == 44

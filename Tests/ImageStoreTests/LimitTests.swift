@@ -36,6 +36,15 @@ struct LimitTests {
     let text = String(decoding: server.files["manifest.json"]!, as: UTF8.self)
     try rejectsBytes(Data(text.replacingOccurrences(of: "\n}", with: ",\n}").utf8))
     try rejectsBytes(Data(text.replacingOccurrences(of: "\"sequence\": 1", with: "\"sequence\": 1.0").utf8))
+    for (field, repeated) in [
+      ("\"sequence\": 1", "\"sequence\": 1, \"sequence\": 2"),
+      ("\"sequence\": 1", "\"s\\u0065quence\": 2, \"sequence\": 1"),
+      ("\"zero\": true", "\"zero\": true, \"zero\": true"),
+    ] {
+      let changed = text.replacingOccurrences(of: field, with: repeated)
+      #expect(changed != text)
+      try rejectsBytes(Data(changed.utf8))
+    }
     for (key, value) in [
       ("format", 2), ("version", ""), ("version", String(repeating: "v", count: 65)),
       ("kind", "other"), ("architecture", "x86"), ("compression", "lzma"),
