@@ -539,7 +539,9 @@ class Suite(StateChecks, AccessibilityChecks):
             return receive(stream)
 
     def obb_list(self):
-        items = fields(self.call("obb.list", package=self.package), files=list)["files"]
+        reply = fields(self.call("obb.list", package=self.package), files=list, free=int)
+        require(reply["free"] >= 0, "free space is negative")
+        items = reply["files"]
         return {fields(f, name=str, size=int)["name"]: f["size"] for f in items}
 
     def obb_checks(self):

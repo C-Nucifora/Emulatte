@@ -300,7 +300,8 @@ class Android:
         elif op.startswith("obb."):
             files = self.obb.setdefault(package, {})
             if op == "obb.list":
-                return dict(files=[dict(name=n, size=len(data)) for n, data in files.items()])
+                return dict(files=[dict(name=n, size=len(data)) for n, data in files.items()],
+                            free=1 << 30)
             name = req["name"]
             if not name.endswith(".obb") or "/" in name:
                 raise ValueError("Bad OBB name")
