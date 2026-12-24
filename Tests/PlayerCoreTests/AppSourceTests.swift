@@ -247,7 +247,7 @@
         #expect(package.summary.parts.map(\.entryPath) == ["base.apk"])
       }
       try await withTemporaryFolder { folder in
-        await #expect(throws: AppSourceError.self) {
+        await #expect(throws: failure(.notAnAPK)) {
           _ = try await serving(wrapper).fetch(source(), into: folder) { _ in }
         }
         let left = try names(in: folder)

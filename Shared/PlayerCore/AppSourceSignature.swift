@@ -6,6 +6,7 @@ public enum AppSourceCheckFailure: Sendable, Equatable {
   case unsigned
   case unsupportedScheme
   case otherSigner
+  case notAnAPK
 
   var reason: String {
     switch self {
@@ -13,6 +14,7 @@ public enum AppSourceCheckFailure: Sendable, Equatable {
     case .unsigned: "It has no APK signature."
     case .unsupportedScheme: "It has a kind of signature that Emulatte can't check."
     case .otherSigner: "It isn't signed with F-Droid's key."
+    case .notAnAPK: "It isn't a plain Android app."
     }
   }
 }

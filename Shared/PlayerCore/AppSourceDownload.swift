@@ -1,3 +1,4 @@
+import APKInspector
 import Darwin
 import Foundation
 import Synchronization
@@ -43,6 +44,7 @@ public struct AppSourceDownloader: Sendable {
       try await transport.download(source.url, to: partial, progress: progress)
       try Task.checkCancellation()
       try AppSourceSignature.check(partial, certificateSHA256: source.certificateSHA256)
+      try Self.requireAPK(partial)
       try Task.checkCancellation()
       guard rename(partial.path, destination.path) == 0 else {
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -51,6 +53,17 @@ public struct AppSourceDownloader: Sendable {
     } catch {
       if Task.isCancelled { throw CancellationError() }
       throw AppSourceError.explaining(error)
+    }
+  }
+}
+
+extension AppSourceDownloader {
+  /// The installer opens a file without a manifest as a bundle and installs the
+  /// APKs inside it. Android then never sees the outer file, so the certificate
+  /// checked there would say nothing about what gets installed.
+  private static func requireAPK(_ file: URL) throws {
+    guard let package = try? PackageArchive(url: file), package.summary.format == .apk else {
+      throw AppSourceError.checkFailed(.notAnAPK)
     }
   }
 }
