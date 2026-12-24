@@ -1,0 +1,67 @@
+# Files a release leaves out. Paths follow the target-files archive.
+
+# Debug packages. A user build leaves these out. Lists from platform/build db2af427
+# target/product base_system.mk, generic_system.mk and the modules' debuggable variants.
+SYSTEM/bin/adevice_fingerprint
+SYSTEM/bin/arping
+SYSTEM/bin/avbctl
+SYSTEM/bin/bootctl
+SYSTEM/bin/dmuserd
+SYSTEM/bin/idlcli
+SYSTEM/bin/iotop
+SYSTEM/bin/iperf3
+SYSTEM/bin/iw
+SYSTEM/bin/layertracegenerator
+SYSTEM/bin/lpmodify
+SYSTEM/bin/ot-cli-ftd
+SYSTEM/bin/ot-ctl
+SYSTEM/bin/procrank
+SYSTEM/bin/record_binder
+SYSTEM/bin/remount
+SYSTEM/bin/sanitizer-status
+SYSTEM/bin/servicedispatcher
+SYSTEM/bin/set-verity-state
+SYSTEM/bin/showmap
+SYSTEM/bin/snapshotctl
+SYSTEM/bin/sqlite3
+SYSTEM/bin/ss
+SYSTEM/bin/start_with_lockagent
+SYSTEM/bin/strace
+SYSTEM/bin/tinycap
+SYSTEM/bin/tinyhostless
+SYSTEM/bin/tinymix
+SYSTEM/bin/tinypcminfo
+SYSTEM/bin/tinyplay
+SYSTEM/bin/tracepath
+SYSTEM/bin/tracepath6
+SYSTEM/bin/traceroute6
+SYSTEM/bin/unwind_info
+SYSTEM/bin/unwind_reg_info
+SYSTEM/bin/unwind_symbols
+SYSTEM/bin/update_engine_client
+SYSTEM/etc/init/atrace_userdebug.rc
+SYSTEM/etc/init/bootstat-debug.rc
+SYSTEM/etc/init/init-debug.rc
+SYSTEM/etc/init/llkd-debuggable.rc
+SYSTEM/etc/init/logtagd.rc
+SYSTEM/xbin/overlay_remounter
+SYSTEM/xbin/su
+VENDOR/bin/perf-setup.sh
+
+# cuttlefish.patch drops these. They turn adb on at every boot.
+SYSTEM_EXT/bin/set_adb.sh
+SYSTEM_EXT/etc/init/set_adb.rc
+
+# Signed with the public test key and marked PRESIGNED, so the signer skips it. Only CTS uses it.
+SYSTEM/apex/com.android.apex.cts.shim.apex
+
+# File digests for CompOS, which needs nested VMs. Signing makes them stale and leaves the test key.
+SYSTEM/etc/security/fsverity/BuildManifest.apk
+SYSTEM/etc/security/fsverity/BuildManifest.apk.idsig
+SYSTEM_EXT/etc/security/fsverity/BuildManifestSystemExt.apk
+SYSTEM_EXT/etc/security/fsverity/BuildManifestSystemExt.apk.idsig
+
+# Firmware for nested protected VMs. The engine has no disk for it.
+PREBUILT_IMAGES/pvmfw.img
+PREBUILT_IMAGES/pvmfw_embedded.avbpubkey
+PVMFW/pvmfw_bin
