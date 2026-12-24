@@ -4,10 +4,10 @@ Modified by Emulatte contributors, 2026. Only for aosp_player_cf_arm64_microg.
 
 diff --git a/services/core/java/com/android/server/pm/parsing/MicrogSigning.java b/services/core/java/com/android/server/pm/parsing/MicrogSigning.java
 new file mode 100644
-index 0000000..95f92e5
+index 0000000..37b52c7
 --- /dev/null
 +++ b/services/core/java/com/android/server/pm/parsing/MicrogSigning.java
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,132 @@
 +/*
 + * Copyright (C) 2024 The LineageOS Project
 + * Copyright (C) 2026 Emulatte contributors
@@ -72,7 +72,9 @@ index 0000000..95f92e5
 +                    + "cb1c4fd2aaa6131a7ad254e9742022cfd597d2ca5c660ce9e41ff537e5a4041e37");
 +
 +    // SHA-256 f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83.
-+    // Both apps in that release name this certificate as their fake-signature.
++    // Google publishes it for com.android.vending in
++    // https://play.google.com/.well-known/assetlinks.json. Both microG apps name it as their
++    // fake-signature.
 +    private static final Signature GOOGLE = new Signature(
 +            "308204433082032ba003020102020900c2e08746644a308d300d06092a864886f70d010104050030"
 +                    + "74310b3009060355040613025553311330110603550408130a43616c69666f726e69613116301406"

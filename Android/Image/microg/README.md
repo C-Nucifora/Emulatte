@@ -18,7 +18,7 @@ Both the old `signatures` field and `signingInfo` then carry the Google certific
 | Certificate | SHA-256 | Source |
 | --- | --- | --- |
 | microG release key | `9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165` | The repository link on [microG's download page](https://microg.org/download.html), and the signer of both apps in [v0.3.19.252432](https://github.com/microg/GmsCore/releases/tag/v0.3.19.252432) |
-| Google, as reported | `f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83` | The `fake-signature` value in the manifest of both apps in that release |
+| Google, as reported | `f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83` | Google's own [statement for `com.android.vending`](https://play.google.com/.well-known/assetlinks.json), and the `fake-signature` value in the manifest of both microG apps |
 
 ## What it does not do
 
