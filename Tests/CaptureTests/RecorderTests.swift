@@ -347,6 +347,48 @@ struct RecorderTests {
     #expect(try await recorder.stop().frameCount == 2)
   }
 
+  @Test @MainActor func quittingGivesUpOnAStuckEncoder() async throws {
+    #expect(MovieFile.quitSeconds == 10)
+    let gate = Flag(true)
+    defer { gate.value = true }
+    let notifications = NotificationCenter()
+    let recorder = try makeRecorder(
+      url, now: { 6 }, notifications: notifications, inputGate: { gate.value }, quitLimit: 1)
+    for (second, color) in [Color.red, .green, .blue, .white].enumerated() {
+      try await recorder.appendAndSettle(solid(color), at: Double(second))
+    }
+    gate.value = false
+    try solid(.black).withFrame { try recorder.append($0, at: 5) }
+    let start = ContinuousClock.now
+    notifications.post(name: NSApplication.willTerminateNotification, object: nil)
+    let waited = start.duration(to: .now)
+    #expect(waited > .milliseconds(900) && waited < .seconds(5), "\(waited)")
+
+    // The process would exit here and leave the file like this.
+    let left = folder.file("left.mp4")
+    try FileManager.default.copyItem(at: url, to: left)
+    let movie = try await Movie.read(left)
+    #expect((1...4).contains(movie.frames.count))
+    let first = try #require(movie.frames.first)
+    #expect(first.color(160, 120).isClose(to: .red))
+  }
+
+  @Test @MainActor func quittingBeforeTheFirstFragmentLeavesNoVideo() async throws {
+    let gate = Flag(false)
+    defer { gate.value = true }
+    let notifications = NotificationCenter()
+    let recorder = try makeRecorder(
+      url, now: { 6 }, notifications: notifications, inputGate: { gate.value }, quitLimit: 0.2)
+    try solid(.red).withFrame { try recorder.append($0, at: 5) }
+    notifications.post(name: NSApplication.willTerminateNotification, object: nil)
+
+    #expect(FileManager.default.fileExists(atPath: url.path))
+    let left = folder.file("left.mp4")
+    try FileManager.default.copyItem(at: url, to: left)
+    let tracks = try? await AVURLAsset(url: left).loadTracks(withMediaType: .video)
+    #expect(tracks?.isEmpty ?? true)
+  }
+
   @Test func finishesTheFileWhenTheRecorderIsReleased() async throws {
     var recorder: WindowRecorder? = try makeRecorder(url, now: { 3 })
     try await recorder?.appendAndSettle(solid(.blue), at: 0)

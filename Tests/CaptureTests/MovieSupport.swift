@@ -131,11 +131,12 @@ func makeRecorder(
   options: RecordingOptions = TestEncoder.options(),
   now: @escaping @Sendable () -> TimeInterval = { 1_000 },
   notifications: NotificationCenter = NotificationCenter(),
-  inputGate: @escaping @Sendable () -> Bool = { true }
+  inputGate: @escaping @Sendable () -> Bool = { true },
+  quitLimit: TimeInterval = MovieFile.quitSeconds
 ) throws -> WindowRecorder {
   try WindowRecorder(
     url: url, width: width, height: height, options: options, onFailure: nil, now: now,
-    notifications: notifications, inputGate: inputGate)
+    notifications: notifications, inputGate: inputGate, quitLimit: quitLimit)
 }
 
 extension WindowRecorder {

@@ -48,11 +48,11 @@ public final class WindowRecorder: Sendable {
     url: URL, width: Int, height: Int, options: RecordingOptions,
     onFailure: (@Sendable (CaptureError) -> Void)?,
     now: @escaping @Sendable () -> TimeInterval, notifications: NotificationCenter,
-    inputGate: @escaping @Sendable () -> Bool
+    inputGate: @escaping @Sendable () -> Bool, quitLimit: TimeInterval = MovieFile.quitSeconds
   ) throws {
     movie = try MovieFile(
       url: url, width: width, height: height, options: options, onFailure: onFailure, now: now,
-      notifications: notifications, inputGate: inputGate)
+      notifications: notifications, inputGate: inputGate, quitLimit: quitLimit)
   }
 
   /// Starts finishing the file without waiting for it. Call `stop` to learn

@@ -37,9 +37,10 @@ final class RecordingEnding: @unchecked Sendable {
     group.leave()
   }
 
-  /// Blocks the calling thread. Only for quitting, on the main thread.
-  func wait() {
-    group.wait()
+  /// Blocks the calling thread until the result is there or `seconds` have
+  /// passed. Only for quitting, on the main thread.
+  func wait(atMost seconds: TimeInterval) {
+    _ = group.wait(timeout: .now() + seconds)
   }
 
   func value() async throws -> RecordingSummary {

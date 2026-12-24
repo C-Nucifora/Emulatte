@@ -12,6 +12,9 @@ final class MovieFile: @unchecked Sendable {
   /// A picture that stays up longer is written again, once an hour. The writer
   /// fails when one sample has to last for half a day.
   static let longestSampleTicks: Int64 = 3_600 * 90_000
+  /// How long quitting waits for one recording to finish. After that the file
+  /// stays as it is on disk.
+  static let quitSeconds: TimeInterval = 10
   private static let retryMilliseconds = 5
   private static let firstFragmentSeconds = 1.0
   private static let fragmentSeconds = 10.0
@@ -50,7 +53,7 @@ final class MovieFile: @unchecked Sendable {
     url: URL, width: Int, height: Int, options: RecordingOptions,
     onFailure: (@Sendable (CaptureError) -> Void)?,
     now: @escaping @Sendable () -> TimeInterval, notifications: NotificationCenter,
-    inputGate: @escaping @Sendable () -> Bool
+    inputGate: @escaping @Sendable () -> Bool, quitLimit: TimeInterval
   ) throws {
     let edges = 1...CaptureFrame.maximumEdge
     guard edges.contains(width), edges.contains(height), options.bitRate.map({ $0 > 0 }) ?? true
@@ -108,13 +111,18 @@ final class MovieFile: @unchecked Sendable {
     self.ending = ending
 
     // AppKit posts this on the main thread just before the process exits, so
-    // the handler blocks until the file is finished. It also waits for a
-    // recorder that was released moments ago and is still writing.
+    // the handler blocks until the file is finished or the limit is reached. It
+    // also waits for a recorder that was released moments ago and is still
+    // writing.
     ending.observer = notifications.addObserver(
       forName: NSApplication.willTerminateNotification, object: nil, queue: nil
     ) { [weak self, ending] _ in
-      self?.close()
-      ending.wait()
+      let time = now()
+      if let self {
+        // Off this thread, because an encoder that hangs may hold the lock.
+        DispatchQueue.global(qos: .userInitiated).async { self.close(at: time) }
+      }
+      ending.wait(atMost: quitLimit)
     }
   }
 

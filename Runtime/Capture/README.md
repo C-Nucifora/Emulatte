@@ -64,7 +64,9 @@ Only one frame waits for the encoder. A newer one replaces it and adds to `dropp
 
 ### Finishing
 
-`stop` finishes the file and returns when it is written. Frames appended after `stop` was called are ignored, even while the encoder still has pictures to take. Releasing the recorder also finishes it, in the background and with no result. On `NSApplication.willTerminateNotification` the recorder finishes the file and blocks the main thread until it is written, including for a recorder released just before. That wait has no timeout. A recording with no frames throws `noFrames` and leaves no file.
+`stop` finishes the file and returns when it is written. Frames appended after `stop` was called are ignored, even while the encoder still has pictures to take. Releasing the recorder also finishes it, in the background and with no result. On `NSApplication.willTerminateNotification` the recorder finishes the file and blocks the main thread until it is written, including for a recorder released just before. It waits at most 10 s for each recording. A recording with no frames throws `noFrames` and leaves no file.
+
+If the file is not finished after those 10 s, the app quits and the file stays as it is on disk. It has no proper end. It plays up to the last fragment that was written, as after a crash, and the pictures after that are lost. If no fragment was written yet, the file has no video and cannot be played. Nothing deletes or repairs it.
 
 The movie is written in fragments, the first after 1 s and then every 10 s. After a writer error, such as a full disk, or a crash, the file plays up to the last fragment on disk. A fragment is written only as new samples arrive. After a writer error `onFailure` runs once, later frames are ignored, and `stop` throws the error.
 
@@ -113,6 +115,7 @@ The window code chooses the folder. The Desktop matches the macOS default.
 | Codec | H.264 | Plays widely. |
 | Hardware encoder | Required | Initialization fails without one. |
 | Frame reordering | Off | Samples are stored in display order. Files may be a little larger. |
+| Wait when quitting | 10 s for each recording | An encoder that never recovers cannot stop the app from quitting. The file may lack its end. |
 | App name in file names | 180 bytes | Keeps the name within the 255 byte file system limit. |
 
 There is no frame rate ceiling and no cap on a recording's length or file size. The encoder has its own maximum picture size, which this library does not set. HEVC generally reaches larger sizes than H.264.
