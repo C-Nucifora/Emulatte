@@ -19,6 +19,9 @@ enum ManagedFrameNames {
   }
 
   static func remove(in runtime: URL, pid: Int32) {
+    // The engine reads the boot's first frame even if no window watches, so no
+    // layout event names it. It is always the first layout of display 0.
+    _ = shm_unlink("/avo.\(pid).0.1")
     let folder = runtime.appending(path: "FrameNames")
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
     for name in names {
