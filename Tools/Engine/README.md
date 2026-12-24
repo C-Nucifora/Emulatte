@@ -75,7 +75,7 @@ The script also checks each MoltenVK dependency against the revision MoltenVK re
 
 ### Licence files
 
-The script copies licences, notices, source headers and an index into `build/Renderer/licenses/`. The index records the source pins and the scope of the Avo change. Some upstream SGI notices lack first-publication dates. When changing a pin, check the actual library inputs again and update the hash, `Pkg.BuildId` and the notice list in [build-renderer.sh](build-renderer.sh).
+The script copies licences, notices, source headers and an index into `build/Renderer/licenses/`. The index records the source pins and the scope of the Avo change. `copyright-holders.txt` lists the copyright lines found in the gfxstream, loader, MoltenVK, SPIRV-Cross and SPIRV-Tools source trees, including some files the macOS build skips. `source-notices.txt` includes comments that credit Wine and ANGLE without naming a licence. Some upstream SGI notices lack first-publication dates. When changing a pin, check the actual library inputs again and update the hash, `Pkg.BuildId` and the notice list in [build-renderer.sh](build-renderer.sh).
 
 ## Outputs and app settings
 

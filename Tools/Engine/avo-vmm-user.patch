@@ -629,3 +629,135 @@
  pub fn graphics_properties(mode: &GpuMode) -> &'static str {
      match mode {
          GpuMode::TwoD => "",
+--- a/engine/hvf/vmm/src/virtio/gpu.rs
++++ b/engine/hvf/vmm/src/virtio/gpu.rs
+@@ -217,6 +217,8 @@
+     scanouts: [Scanout; MAX_SCANOUTS],
+     resources: HashMap<u32, Resource>,
+     events: u32,
++    // A mode changed while Linux could have been processing an older display event.
++    display_again: bool,
+     active: Option<Active>,
+     sink: Box<dyn FrameSink>,
+     /// GPU mode: the render thread holds `Active`; display changes still
+@@ -249,12 +251,8 @@
+                 state.sink.scanout_removed(index);
+             }
+         }
+-        state.events |= EVENT_DISPLAY;
+-        if let Some(active) = &state.active {
+-            active.interrupt.signal_config();
+-        } else if let Some(interrupt) = &state.config_interrupt {
+-            interrupt.signal_config();
+-        }
++        state.display_again |= state.events & EVENT_DISPLAY != 0;
++        state.signal_display();
+     }
+ }
+ 
+@@ -273,7 +271,7 @@
+         for (i, &(width, height)) in displays.iter().enumerate().take(MAX_SCANOUTS) {
+             scanouts[i] = Scanout { width, height, enabled: true, resource: 0, rect: None, refresh: edid::DEFAULT_RATE };
+         }
+-        let state = State { scanouts, resources: HashMap::new(), events: 0, active: None, sink, config_interrupt: None };
++        let state = State { scanouts, resources: HashMap::new(), events: 0, display_again: false, active: None, sink, config_interrupt: None };
+         Gpu { state: Arc::new(Mutex::new(state)), renderer: None, lease: None }
+     }
+ 
+@@ -350,6 +348,15 @@
+ }
+ 
+ impl State {
++    fn signal_display(&mut self) {
++        self.events |= EVENT_DISPLAY;
++        if let Some(active) = &self.active {
++            active.interrupt.signal_config();
++        } else if let Some(interrupt) = &self.config_interrupt {
++            interrupt.signal_config();
++        }
++    }
++
+     fn display_info(&self) -> Vec<u8> {
+         let mut response = vec![0u8; 24 + MAX_SCANOUTS * 24];
+         response[0..4].copy_from_slice(&RESP_OK_DISPLAY_INFO.to_le_bytes());
+@@ -568,7 +575,14 @@
+         // events_clear
+         if offset == 4 && data.len() >= 4 {
+             let clear = u32::from_le_bytes(data[..4].try_into().unwrap());
+-            self.state.lock().unwrap().events &= !clear;
++            let mut state = self.state.lock().unwrap();
++            state.events &= !clear;
++            // Linux can read display info, miss a concurrent unplug, then
++            // clear the shared bit for both. Replay once for the whole burst.
++            if clear & EVENT_DISPLAY != 0 && state.display_again {
++                state.display_again = false;
++                state.signal_display();
++            }
+         }
+     }
+ 
+@@ -607,6 +621,8 @@
+         let mut state = self.state.lock().unwrap();
+         state.active = None;
+         state.config_interrupt = None;
++        state.events = 0;
++        state.display_again = false;
+         state.resources.clear();
+         for s in &mut state.scanouts {
+             s.resource = 0;
+@@ -723,6 +739,55 @@
+     }
+ 
+     #[test]
++    fn an_older_display_acknowledgement_cannot_hide_a_later_unplug() {
++        for renderer in [false, true] {
++            let (mut gpu, memory, _) = device();
++            let irq = Interrupt::new(|_| {});
++            if renderer {
++                gpu.state.lock().unwrap().config_interrupt = Some(irq.clone());
++            } else {
++                gpu.activate(Arc::new(memory), Vec::new(), irq.clone(), 0);
++            }
++            let displays = gpu.control();
++            let enabled = |index: usize| le32(&displays.0.lock().unwrap().display_info(), 24 + 24 * index + 16);
++            let ack = EVENT_DISPLAY.to_le_bytes();
++
++            displays.set_display(15, Some((640, 480, 60)));
++            assert_eq!(irq.take(), 2);
++            assert_eq!(enabled(15), 1);
++            gpu.write_config(4, &ack);
++            assert_eq!(irq.take(), 0);
++
++            displays.set_display(1, Some((1250, 860, 144)));
++            assert_eq!(irq.take(), 2);
++            assert_eq!(enabled(15), 1);
++            displays.set_display(2, None);
++            displays.set_display(15, None);
++            assert_eq!(irq.take(), 2);
++            gpu.write_config(4, &2u32.to_le_bytes());
++            assert_eq!(irq.take(), 0);
++            gpu.write_config(4, &ack);
++            assert_eq!(le32(&gpu.config(), 0), EVENT_DISPLAY);
++            assert_eq!(irq.take(), 2);
++            assert_eq!(enabled(15), 0);
++            gpu.write_config(4, &ack);
++            assert_eq!(le32(&gpu.config(), 0), 0);
++            assert_eq!(irq.take(), 0);
++        }
++    }
++
++    #[test]
++    fn reset_drops_pending_display_changes() {
++        let (mut gpu, _, _) = device();
++        gpu.control().set_display(1, Some((640, 480, 60)));
++        gpu.control().set_display(1, None);
++        gpu.reset();
++        assert_eq!(le32(&gpu.config(), 0), 0);
++        gpu.write_config(4, &EVENT_DISPLAY.to_le_bytes());
++        assert_eq!(le32(&gpu.config(), 0), 0);
++    }
++
++    #[test]
+     fn each_scanout_has_an_edid_at_its_rate() {
+         let (gpu, memory, _) = device();
+         assert_ne!(gpu.features() & FEATURE_EDID, 0);

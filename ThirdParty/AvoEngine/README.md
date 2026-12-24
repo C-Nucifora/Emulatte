@@ -26,8 +26,9 @@ engine.
 Emulatte's `Tools/Engine/avo-vmm-user.patch` requests shutdown through
 the guest service, sets SELinux to enforcing, disables the serial console
 and removes debug ramdisk overrides. It also creates sparse data disks and
-checks the writable disk set on restart. It changes `android.rs`,
-`cuttlefish.rs`, `main.rs`, `sparse.rs` and `virtio/gpu/guest.rs` under
+checks the writable disk set on restart. It preserves display changes that
+arrive while the guest acknowledges an earlier change. It changes `android.rs`,
+`cuttlefish.rs`, `main.rs`, `sparse.rs`, `virtio/gpu.rs` and `virtio/gpu/guest.rs` under
 `engine/hvf/vmm/src`.
 
 Only the `--offline` build applies `Tools/Engine/avo-vmm-offline.patch`.
