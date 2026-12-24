@@ -1,0 +1,381 @@
+import CoreServices
+import Darwin
+import Foundation
+import UniformTypeIdentifiers
+
+/// Owned by one session's serial request worker. Only entries and opaque handles cross the socket.
+final class FolderAccess {
+  struct Entry: Codable {
+    let id: String
+    let name: String
+    let directory: Bool
+    let size: Int64
+    let modified: Int64
+    let writable: Bool
+  }
+
+  private struct Identity: Hashable {
+    let device: dev_t
+    let inode: ino_t
+    let generation: UInt32
+    let created: Int
+    let nanos: Int
+
+    init(_ info: Darwin.stat) {
+      device = info.st_dev
+      inode = info.st_ino
+      generation = info.st_gen
+      created = info.st_birthtimespec.tv_sec
+      nanos = info.st_birthtimespec.tv_nsec
+    }
+  }
+
+  private struct Node: Hashable {
+    let parent: String?
+    let url: URL
+    let identity: Identity
+    let directory: Bool
+
+    func entry(_ id: String, _ info: Darwin.stat) throws -> Entry {
+      guard identity == Identity(info) else { throw POSIXError(.ESTALE) }
+      guard info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
+        info.st_flags & UInt32(UF_HIDDEN) == 0,
+        directory || (info.st_nlink == 1 && info.st_mode & 0o111 == 0 && info.st_size >= 0)
+      else { throw POSIXError(.EACCES) }
+      let name = url.lastPathComponent
+      try FolderAccess.checkName(name, directory: directory)
+      let keys: Set<URLResourceKey> = [
+        .fileIdentifierKey, .isAliasFileKey, .isHiddenKey, .isPackageKey, .isVolumeKey,
+        .isMountTriggerKey, .isReadableKey, .isExecutableKey, .isWritableKey,
+      ]
+      // A URL can cache these flags across changes made in Finder.
+      var current = url
+      current.removeAllCachedResourceValues()
+      guard let values = try? current.resourceValues(forKeys: keys),
+        values.fileIdentifier == identity.inode, values.isHidden == false,
+        values.isAliasFile == false,
+        values.isPackage == false, values.isVolume == false, values.isMountTrigger == false,
+        values.isReadable == true, values.isExecutable == directory
+      else { throw POSIXError(.EACCES) }
+      let modified =
+        Int64(info.st_mtimespec.tv_sec) * 1000 + Int64(info.st_mtimespec.tv_nsec / 1_000_000)
+      return Entry(
+        id: id, name: name, directory: directory, size: directory ? 0 : info.st_size,
+        modified: modified, writable: values.isWritable == true)
+    }
+  }
+
+  private struct Handle {
+    enum State { case pendingTruncate, ready, quarantined }
+
+    let id: String
+    let file: FileHandle
+    let flags: Int32
+    var state: State
+  }
+
+  private static let flags = O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW | O_NOCTTY
+  private let anchor: FileHandle
+  private let base: Node
+  private var nodes: [String: Node] = [:]
+  private var ids: [Node: String] = [:]
+  private var handles: [String: Handle] = [:]
+  let root: Entry
+
+  init(folder: URL) throws {
+    guard folder.isFileURL, !folder.path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
+    anchor = try Self.file(Darwin.open(folder.path, O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY))
+    let url = URL(fileURLWithPath: try Self.path(anchor), isDirectory: true)
+    let info = try Self.status(anchor)
+    base = Node(parent: nil, url: url, identity: Identity(info), directory: true)
+    root = try base.entry(UUID().uuidString, info)
+    nodes[root.id] = base
+  }
+
+  func stat(_ id: String) throws -> Entry {
+    try resolve(id).entry
+  }
+
+  func list(_ id: String) throws -> [Entry] {
+    let (folder, entry) = try resolve(id)
+    guard entry.directory, let parent = nodes[id] else { throw POSIXError(.ENOTDIR) }
+    // A fresh open gives each enumeration an independent directory offset.
+    let fd = openat(folder.fileDescriptor, ".", O_DIRECTORY | Self.flags)
+    guard fd >= 0 else { throw Self.error() }
+    guard let stream = fdopendir(fd) else {
+      let error = Self.error()
+      Darwin.close(fd)
+      throw error
+    }
+    defer { closedir(stream) }
+    var entries: [Entry] = []
+    while true {
+      errno = 0
+      guard let record = readdir(stream) else {
+        guard errno == 0 else { throw Self.error() }
+        break
+      }
+      let length = Int(record.pointee.d_namlen)
+      let name = withUnsafeBytes(of: &record.pointee.d_name) {
+        String(validating: $0.prefix(length), as: UTF8.self)
+      }
+      guard let name, name.utf8.first != UInt8(ascii: ".") else { continue }
+      // Individual children can disappear or be ineligible for sharing.
+      if let child = try? autoreleasepool(invoking: {
+        try register(name, parent: parent, id: id, fd: fd, inode: record.pointee.d_ino)
+      }) {
+        entries.append(child)
+      }
+    }
+    _ = try resolve(id)
+    return entries
+  }
+
+  func child(_ id: String, of parent: String) throws -> Bool {
+    _ = try stat(id)
+    var next = nodes[id]?.parent
+    while let ancestor = next {
+      if ancestor == parent { return true }
+      next = nodes[ancestor]?.parent
+    }
+    return false
+  }
+
+  func create(parent: String, name: String, directory: Bool) throws -> Entry {
+    try Self.checkName(name, directory: directory)
+    let (folder, entry) = try resolve(parent)
+    guard entry.directory, let node = nodes[parent] else { throw POSIXError(.ENOTDIR) }
+    let fd = folder.fileDescriptor
+    defer { withExtendedLifetime(folder) {} }
+    if directory {
+      guard mkdirat(fd, name, 0o700) == 0 else { throw Self.error() }
+      let child = try register(name, parent: node, id: parent, fd: fd)
+      guard child.directory else { throw POSIXError(.ESTALE) }
+      return try stat(child.id)
+    }
+    let file = try Self.file(openat(fd, name, O_WRONLY | O_CREAT | O_EXCL | Self.flags, 0o600))
+    let info = try Self.status(file)
+    let child = try register(name, parent: node, id: parent, fd: fd, inode: info.st_ino)
+    try quarantine(file, id: child.id)
+    return child
+  }
+
+  func open(_ id: String, mode: String, prepareTruncate: Bool) throws -> String {
+    let flags: Int32
+    switch (mode, prepareTruncate) {
+    case ("r", false): flags = O_RDONLY
+    case ("w", true), ("wt", true): flags = O_WRONLY
+    case ("wa", false): flags = O_WRONLY | O_APPEND
+    case ("rw", false), ("rwt", true): flags = O_RDWR
+    default: throw POSIXError(.EINVAL)
+    }
+    guard nodes[id]?.directory == false else { throw POSIXError(.EINVAL) }
+    let (file, entry) = try resolve(id, flags: flags)
+    guard flags & O_ACCMODE == O_RDONLY || entry.writable else { throw POSIXError(.EACCES) }
+    let handle = UUID().uuidString
+    handles[handle] = Handle(
+      id: id, file: file, flags: flags, state: prepareTruncate ? .pendingTruncate : .ready)
+    return handle
+  }
+
+  func truncate(_ handle: String, isCancelled: () -> Bool) throws {
+    guard let opened = handles[handle], opened.state == .pendingTruncate else {
+      throw POSIXError(.EBADF)
+    }
+    // Quarantine checks the pinned file's identity and writability again after proxy setup.
+    try quarantine(opened.file, id: opened.id)
+    guard !isCancelled() else { throw CancellationError() }
+    guard ftruncate(opened.file.fileDescriptor, 0) == 0 else { throw Self.error() }
+    handles[handle]?.state = .quarantined
+  }
+
+  func size(_ handle: String) throws -> Int64 {
+    // Android can ask for the initial size while creating the proxy.
+    let (opened, entry) = try checked(handle, allowPending: true)
+    return opened.state == .pendingTruncate ? 0 : entry.size
+  }
+
+  func read(_ handle: String, offset: Int64, size: Int) throws -> Data {
+    guard offset >= 0, size >= 0 else { throw POSIXError(.EINVAL) }
+    let (opened, entry) = try checked(handle)
+    guard opened.flags & O_ACCMODE != O_WRONLY else { throw POSIXError(.EBADF) }
+    guard size > 0, offset < entry.size else { return Data() }
+    var data = Data(count: min(size, Int(entry.size - offset)))
+    let count = try data.withUnsafeMutableBytes { bytes in
+      try Self.io { pread(opened.file.fileDescriptor, bytes.baseAddress, bytes.count, offset) }
+    }
+    data.count = count
+    return data
+  }
+
+  func write(_ handle: String, offset: Int64, data: Data) throws -> Int {
+    guard offset >= 0, offset <= Int64.max - Int64(data.count) else { throw POSIXError(.EINVAL) }
+    let (opened, entry) = try checked(handle)
+    guard opened.flags & O_ACCMODE != O_RDONLY else { throw POSIXError(.EBADF) }
+    guard entry.writable else { throw POSIXError(.EACCES) }
+    guard !data.isEmpty else { return 0 }
+    let fd = opened.file.fileDescriptor
+    if opened.state != .quarantined || !Self.hasQuarantine(fd) {
+      try quarantine(opened.file, id: opened.id)
+      handles[handle]?.state = .quarantined
+    }
+    return try data.withUnsafeBytes { bytes in
+      try Self.io {
+        if opened.flags & O_APPEND != 0 { return Darwin.write(fd, bytes.baseAddress, bytes.count) }
+        return pwrite(fd, bytes.baseAddress, bytes.count, offset)
+      }
+    }
+  }
+
+  func sync(_ handle: String) throws {
+    let (opened, _) = try checked(handle)
+    _ = try Self.io { Int(fsync(opened.file.fileDescriptor)) }
+  }
+
+  func close(_ handle: String) throws {
+    guard let opened = handles.removeValue(forKey: handle) else { throw POSIXError(.EBADF) }
+    try opened.file.close()
+  }
+
+  private func checked(
+    _ handle: String, allowPending: Bool = false
+  ) throws -> (opened: Handle, entry: Entry) {
+    guard let opened = handles[handle], allowPending || opened.state != .pendingTruncate else {
+      throw POSIXError(.EBADF)
+    }
+    return (opened, try resolve(opened.id, existing: opened.file).entry)
+  }
+
+  private func register(
+    _ name: String, parent: Node, id: String, fd: Int32, inode: ino_t? = nil
+  ) throws -> Entry {
+    let info = try Self.status(at: fd, name: name)
+    guard info.st_dev == base.identity.device, inode == nil || inode == info.st_ino else {
+      throw POSIXError(.ESTALE)
+    }
+    let directory = info.st_mode & S_IFMT == S_IFDIR
+    let url = parent.url.appending(
+      path: name, directoryHint: directory ? .isDirectory : .notDirectory)
+    let node = Node(parent: id, url: url, identity: Identity(info), directory: directory)
+    let key = ids[node] ?? UUID().uuidString
+    let entry = try node.entry(key, info)
+    ids[node] = key
+    nodes[key] = node
+    return entry
+  }
+
+  /// Rewalk the recorded chain from the pinned root, including for already-open files.
+  /// A descriptor alone would keep granting access after a move out of the shared tree.
+  private func resolve(
+    _ id: String, flags: Int32 = O_EVTONLY, existing: FileHandle? = nil
+  ) throws -> (file: FileHandle, entry: Entry) {
+    var chain: [(String, Node)] = []
+    var key = id
+    while key != root.id {
+      guard let node = nodes[key], let parent = node.parent else { throw POSIXError(.ENOENT) }
+      chain.append((key, node))
+      key = parent
+    }
+    var file = anchor
+    var entry = try Self.verify(file, base, root.id)
+    for (key, node) in chain.reversed() {
+      let name = node.url.lastPathComponent
+      let info = try Self.status(at: file.fileDescriptor, name: name)
+      guard Identity(info) == node.identity, node.directory || info.st_mode & S_IFMT == S_IFREG
+      else {
+        throw POSIXError(.ESTALE)
+      }
+      if let existing, key == id {
+        file = existing
+      } else {
+        let access = node.directory ? O_DIRECTORY : flags
+        file = try Self.file(openat(file.fileDescriptor, name, access | Self.flags))
+      }
+      entry = try Self.verify(file, node, key)
+    }
+    return (file, entry)
+  }
+
+  private static func verify(_ file: FileHandle, _ node: Node, _ id: String) throws -> Entry {
+    // Foundation may decompose accents in a file URL. String equality preserves case.
+    guard try path(file) == node.url.path else { throw POSIXError(.ESTALE) }
+    return try node.entry(id, status(file))
+  }
+
+  private func quarantine(_ file: FileHandle, id: String) throws {
+    guard let node = nodes[id],
+      let reference = CFURLCreateFileReferenceURL(nil, node.url as CFURL, nil)?.takeRetainedValue(),
+      CFURLIsFileReferenceURL(reference), (reference as URL).path == node.url.path,
+      let values = try? (reference as NSURL).resourceValues(forKeys: [.fileIdentifierKey]),
+      values[.fileIdentifierKey] as? UInt64 == node.identity.inode
+    else { throw POSIXError(.ESTALE) }
+    guard try resolve(id, existing: file).entry.writable else { throw POSIXError(.EACCES) }
+    // Keep the file reference as a CFURL. Bridging to Swift URL for the setter
+    // converts it back to a path that a replacement could occupy.
+    let properties =
+      [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String] as CFDictionary
+    guard CFURLSetResourcePropertyForKey(reference, kCFURLQuarantinePropertiesKey, properties, nil),
+      Self.hasQuarantine(file.fileDescriptor)
+    else { throw POSIXError(.EACCES) }
+    guard try resolve(id, existing: file).entry.writable else { throw POSIXError(.EACCES) }
+  }
+
+  private static func hasQuarantine(_ fd: Int32) -> Bool {
+    fgetxattr(fd, "com.apple.quarantine", nil, 0, 0, 0) > 0
+  }
+
+  private static func checkName(_ name: String, directory: Bool) throws {
+    guard !name.isEmpty, name.utf8.first != UInt8(ascii: "."),
+      !name.unicodeScalars.contains(where: { scalar in
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator: return true
+        default: return scalar == "/" || scalar == "\\" || scalar == ":"
+        }
+      })
+    else { throw POSIXError(.EINVAL) }
+    let ext = (name as NSString).pathExtension
+    if !ext.isEmpty,
+      let type = UTType(filenameExtension: ext, conformingTo: directory ? .directory : .data),
+      type.conforms(to: .package) || type.conforms(to: .bundle) || type.conforms(to: .executable)
+    {
+      throw POSIXError(.EACCES)
+    }
+  }
+
+  private static func path(_ file: FileHandle) throws -> String {
+    var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+    guard fcntl(file.fileDescriptor, F_GETPATH, &buffer) == 0 else { throw error() }
+    guard let path = String(validating: buffer.prefix(while: { $0 != 0 }), as: UTF8.self) else {
+      throw POSIXError(.EINVAL)
+    }
+    return path
+  }
+
+  private static func file(_ fd: Int32) throws -> FileHandle {
+    guard fd >= 0 else { throw error() }
+    return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+  }
+
+  private static func status(_ file: FileHandle) throws -> Darwin.stat {
+    var info = Darwin.stat()
+    guard fstat(file.fileDescriptor, &info) == 0 else { throw error() }
+    return info
+  }
+
+  private static func status(at fd: Int32, name: String) throws -> Darwin.stat {
+    var info = Darwin.stat()
+    guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw error() }
+    return info
+  }
+
+  private static func io(_ operation: () -> Int) throws -> Int {
+    var result: Int
+    repeat { result = operation() } while result == -1 && errno == EINTR
+    guard result >= 0 else { throw error() }
+    return result
+  }
+
+  private static func error() -> POSIXError {
+    POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+  }
+}

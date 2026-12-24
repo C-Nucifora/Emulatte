@@ -1,0 +1,239 @@
+import CoreServices
+import Darwin
+import Foundation
+
+public struct GuestFiles: Sendable {
+  private static let chunkSize = 1 << 20
+  private let socketPath: String
+
+  public init(socketPath: String) {
+    self.socketPath = socketPath
+  }
+
+  /// Returns the name Android assigned in Downloads.
+  public func send(_ source: URL) async throws -> String {
+    try await withSocket { socket in
+      let (input, size) = try await Self.io {
+        guard source.isFileURL else { throw PlayerError("Choose a file on this Mac.") }
+        // O_NONBLOCK lets us inspect a FIFO without waiting for a writer.
+        let fd = open(source.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw Self.fileError() }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw Self.fileError() }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size >= 0 else {
+          throw PlayerError("Choose a regular file to send to Android.")
+        }
+        try socket.connect(path: socketPath)
+        let request = Request(op: "file.import", name: source.lastPathComponent, size: info.st_size)
+        try request.write(to: socket)
+        return (input, info.st_size)
+      }
+
+      // Read concurrently so a rejection can interrupt a blocked write.
+      async let receipt = Self.io {
+        defer { socket.cancel() }
+        guard case .name(let name) = try Self.reply(socket) else { throw GuestError.invalidReply }
+        return name
+      }
+      do {
+        try await Self.io { try Self.stream(input, size: size, to: socket) }
+      } catch {
+        try Task.checkCancellation()
+        if error is GuestError || socket.isCancelled {
+          // A broken pipe may arrive before the reader finishes decoding the rejection.
+          _ = try await receipt
+          throw GuestError.invalidReply
+        }
+        socket.cancel()
+        throw error
+      }
+      return try await receipt
+    }
+  }
+
+  /// Either picker can cancel. The guest supplies a suggestion only, never a Mac path.
+  public func receive(
+    destination: @escaping @MainActor @Sendable (String) async -> URL?
+  ) async throws -> URL? {
+    try await withSocket { socket in
+      let suggestion = try await Self.io { () -> String? in
+        try socket.connect(path: socketPath)
+        try Request(op: "file.export").write(to: socket)
+        switch try Self.reply(socket) {
+        case .cancelled: return nil
+        case .name(let name): return Self.suggestedName(name)
+        case .complete: throw GuestError.invalidReply
+        }
+      }
+      guard let suggestion else { return nil }
+      let selected = await destination(suggestion)
+      try Task.checkCancellation()
+      guard let selected else { return nil }
+      return try await Self.io {
+        try Self.save(from: socket, to: selected)
+        return selected
+      }
+    }
+  }
+
+  private func withSocket<T: Sendable>(_ body: (GuestSocket) async throws -> T) async throws -> T {
+    try Task.checkCancellation()
+    let socket = try GuestSocket()
+    return try await withTaskCancellationHandler {
+      defer { socket.cancel() }
+      return try await body(socket)
+    } onCancel: {
+      socket.cancel()
+    }
+  }
+
+  private static func io<T: Sendable>(
+    _ work: @escaping @Sendable () throws -> T
+  ) async throws -> T {
+    try Task.checkCancellation()
+    let result = await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(returning: Result { try work() })
+      }
+    }
+    try Task.checkCancellation()
+    return try result.get()
+  }
+
+  private static func stream(_ input: FileHandle, size: Int64, to socket: GuestSocket) throws {
+    defer { try? input.close() }
+    var remaining = size
+    while remaining > 0 {
+      guard !socket.isCancelled else { throw CancellationError() }
+      // FileHandle otherwise retains the chunks until the dispatch block ends.
+      try autoreleasepool {
+        let count = min(Int(remaining), chunkSize)
+        guard let bytes = try input.read(upToCount: count), !bytes.isEmpty else {
+          throw PlayerError("The file ended before its declared size.")
+        }
+        try socket.write(bytes)
+        remaining -= Int64(bytes.count)
+      }
+    }
+  }
+
+  private static func save(from socket: GuestSocket, to destination: URL) throws {
+    guard destination.isFileURL else { throw PlayerError("Choose a location on this Mac.") }
+    let exists = PlayerError("A file with that name already exists. Choose another name.")
+    var info = stat()
+    guard lstat(destination.path, &info) != 0 else { throw exists }
+    guard errno == ENOENT else { throw fileError() }
+
+    // Keep the partial file private and on the destination volume. RENAME_EXCL
+    // also protects a file created while the transfer is in progress.
+    var stage = destination.deletingLastPathComponent().appending(
+      path: ".\(UUID().uuidString)", directoryHint: .notDirectory)
+    let fd = open(stage.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw fileError() }
+    let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    do {
+      var values = URLResourceValues()
+      values.quarantineProperties = [
+        kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String
+      ]
+      try stage.setResourceValues(values)
+      try Request(op: "file.accept").write(to: socket)
+      while true {
+        let count = try length(socket)
+        if count == 0 { break }
+        guard count <= chunkSize else { throw GuestError.invalidReply }
+        try autoreleasepool { try output.write(contentsOf: socket.read(count)) }
+      }
+      guard case .complete = try reply(socket) else { throw GuestError.invalidReply }
+      try output.close()
+      stage.removeCachedResourceValue(forKey: .quarantinePropertiesKey)
+      let saved = try stage.resourceValues(forKeys: [.quarantinePropertiesKey])
+      guard saved.quarantineProperties != nil else {
+        throw PlayerError("This location can't quarantine the file. Choose another location.")
+      }
+      guard !socket.isCancelled else { throw CancellationError() }
+      guard renamex_np(stage.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+        throw errno == EEXIST ? exists : fileError()
+      }
+    } catch {
+      try? output.close()
+      unlink(stage.path)
+      throw error
+    }
+  }
+
+  private static func fileError() -> POSIXError {
+    POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+  }
+
+  private static func suggestedName(_ name: String) -> String {
+    var leaf = name.unicodeScalars[...]
+    if let separator = leaf.lastIndex(where: { $0 == "/" || $0 == "\\" || $0 == ":" }) {
+      leaf = leaf[leaf.index(after: separator)...]
+    }
+    var safe = ""
+    for scalar in leaf {
+      switch scalar.properties.generalCategory {
+      case .control, .format, .lineSeparator, .paragraphSeparator: continue
+      default: safe.unicodeScalars.append(scalar)
+      }
+      if safe.utf8.count > NAME_MAX { return "Android File" }
+    }
+    let trim = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "."))
+    safe = safe.trimmingCharacters(in: trim)
+    return safe.isEmpty ? "Android File" : safe
+  }
+
+  private struct Request: Encodable {
+    let v = 1
+    let op: String
+    var name: String?
+    var size: Int64?
+
+    func write(to socket: GuestSocket) throws {
+      let data = try JSONEncoder().encode(self)
+      guard data.count <= 1 << 20 else {
+        throw PlayerError("The request exceeds the guest's 1 MiB limit.")
+      }
+      var count = UInt32(data.count).bigEndian
+      try socket.write(withUnsafeBytes(of: &count) { Data($0) })
+      try socket.write(data)
+    }
+  }
+
+  private enum Reply {
+    case name(String)
+    case cancelled
+    case complete
+  }
+
+  private struct Frame: Decodable {
+    let v: Int
+    let ok: Bool
+    let error: String?
+    let name: String?
+    let cancelled: Bool?
+  }
+
+  private static func length(_ socket: GuestSocket) throws -> Int {
+    try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
+  }
+
+  private static func reply(_ socket: GuestSocket) throws -> Reply {
+    let count = try length(socket)
+    guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
+    let body = try socket.read(count)
+    // JSONDecoder also accepts UTF-16 and UTF-32. The wire format is UTF-8 only.
+    guard !body.contains(0), String(validating: body, as: UTF8.self) != nil,
+      let frame = try? JSONDecoder().decode(Frame.self, from: body), frame.v == 1
+    else { throw GuestError.invalidReply }
+    switch (frame.ok, frame.error, frame.name, frame.cancelled) {
+    case (false, let error?, nil, nil) where !error.isEmpty: throw GuestError.rejected(error)
+    case (true, nil, let name?, nil) where !name.isEmpty: return .name(name)
+    case (true, nil, nil, true): return .cancelled
+    case (true, nil, nil, nil): return .complete
+    default: throw GuestError.invalidReply
+    }
+  }
+}

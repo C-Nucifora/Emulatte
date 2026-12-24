@@ -1,0 +1,211 @@
+import APKInspector
+import Darwin
+import Foundation
+
+public struct PlayerError: LocalizedError, Sendable {
+  public let message: String
+  public init(_ message: String) { self.message = message }
+  public var errorDescription: String? { message }
+}
+
+public enum GuestError: LocalizedError, Sendable {
+  case unavailable
+  case transport(Int32)
+  case invalidReply
+  case rejected(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .unavailable: "Android hasn't opened the guest service on port 5701."
+    case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
+    case .invalidReply: "Android sent an invalid response. Check the guest service version."
+    case .rejected(let reason): reason
+    }
+  }
+}
+
+public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
+  public let package: String
+  public let activity: String
+  public let label: String
+  public var id: String { package + "/" + activity }
+  public init(package: String, activity: String, label: String) {
+    self.package = package
+    self.activity = activity
+    self.label = label
+  }
+}
+
+public struct GuestDisplay: Decodable, Sendable {
+  public let id: Int
+  public let uniqueID: String
+  public let port: Int
+  public let width: Int
+  public let height: Int
+}
+
+public struct GuestClient: Sendable {
+  public let socketPath: String
+
+  public init(runtime: URL) {
+    socketPath = runtime.appending(path: "vsock.sock").path
+  }
+
+  public func list() async throws -> (sdk: Int, apps: [GuestApp]) {
+    let reply = try await call(Request(op: "list"))
+    guard let sdk = reply.sdk, sdk > 0, let apps = reply.apps else { throw GuestError.invalidReply }
+    return (sdk, apps)
+  }
+
+  public func displays() async throws -> [GuestDisplay] {
+    guard let displays = try await call(Request(op: "displays")).displays else {
+      throw GuestError.invalidReply
+    }
+    return displays
+  }
+
+  public func launch(_ app: GuestApp, display: Int) async throws {
+    _ = try await call(
+      Request(op: "launch", package: app.package, activity: app.activity, display: display))
+  }
+
+  /// A reply means Android accepted the request. Wait for the engine to
+  /// exit before unlocking or moving any instance files.
+  public func shutdown() async throws {
+    _ = try await call(Request(op: "shutdown"))
+  }
+
+  public func clipboardText() async throws -> String {
+    guard let text = try await call(Request(op: "clipboard.get")).text, !text.isEmpty else {
+      throw GuestError.invalidReply
+    }
+    return text
+  }
+
+  public func setClipboardText(_ text: String) async throws {
+    guard !text.isEmpty else { throw PlayerError("Copy text on this Mac first.") }
+    _ = try await call(Request(op: "clipboard.set", text: text))
+  }
+
+  public func icon(package: String) async throws -> Data {
+    guard let png = try await call(Request(op: "icon", package: package)).png else {
+      throw GuestError.invalidReply
+    }
+    return png
+  }
+
+  public func install(_ archive: PackageArchive, guestSDK: Int = PackageArchive.guestSDK)
+    async throws
+  {
+    let summary = archive.summary
+    if let issue = summary.compatibility(forSDK: guestSDK).first(where: \.isBlocking) {
+      throw PlayerError(issue.message)
+    }
+    guard summary.obbFiles.isEmpty else {
+      throw PlayerError(
+        "This bundle includes OBB expansion files. The installer cannot transfer them yet.")
+    }
+    let parts = summary.parts.map { Part(name: $0.installName, size: $0.size) }
+    guard !parts.isEmpty, Set(parts.map(\.name)).count == parts.count,
+      parts.allSatisfy({ $0.size > 0 && $0.size <= Int64.max })
+    else { throw PlayerError("This archive contains invalid or duplicate APK parts.") }
+    try Task.checkCancellation()
+    _ = try await call(
+      Request(op: "install", package: summary.packageName, parts: parts), archive: archive)
+  }
+
+  private struct Part: Encodable, Sendable {
+    let name: String
+    let size: UInt64
+  }
+
+  private struct Request: Encodable, Sendable {
+    let v = 1
+    let op: String
+    var package: String?
+    var activity: String?
+    var display: Int?
+    var parts: [Part]?
+    var text: String?
+  }
+
+  private struct Reply: Decodable, Sendable {
+    let v: Int
+    let ok: Bool
+    let error: String?
+    let sdk: Int?
+    let apps: [GuestApp]?
+    let displays: [GuestDisplay]?
+    let png: Data?
+    let text: String?
+  }
+
+  /// Blocking socket and archive work belongs off Swift's cooperative pool.
+  /// The installer may wait for a user, so cancellation closes its connection
+  /// instead of treating the time spent at a confirmation sheet as a timeout.
+  private func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
+    let payload = try JSONEncoder().encode(request)
+    guard payload.count <= 1 << 20 else {
+      throw PlayerError("The request exceeds the guest's 1 MiB limit.")
+    }
+    let socket = try GuestSocket()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            try socket.connect(path: socketPath)
+            var size = UInt32(payload.count).bigEndian
+            try socket.write(withUnsafeBytes(of: &size) { Data($0) })
+            try socket.write(payload)
+            if let archive {
+              for part in archive.summary.parts {
+                var remaining = part.size
+                try archive.stream(part) { data in
+                  guard data.count <= remaining else {
+                    throw PlayerError("An APK changed during installation.")
+                  }
+                  if socket.replyAvailable {
+                    _ = try Self.receive(socket)
+                    throw GuestError.invalidReply
+                  }
+                  do {
+                    try socket.write(data)
+                  } catch {
+                    // A rejection can arrive between the peek and a blocked write.
+                    if !socket.isCancelled && socket.replyAvailable {
+                      _ = try Self.receive(socket)
+                      throw GuestError.invalidReply
+                    }
+                    throw error
+                  }
+                  remaining -= UInt64(data.count)
+                }
+                guard remaining == 0 else {
+                  throw PlayerError("An APK ended before the declared size.")
+                }
+              }
+            }
+            continuation.resume(returning: try Self.receive(socket))
+          } catch {
+            continuation.resume(throwing: socket.isCancelled ? CancellationError() : error)
+          }
+        }
+      }
+    } onCancel: {
+      socket.cancel()
+    }
+  }
+
+  private static func receive(_ socket: GuestSocket) throws -> Reply {
+    let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
+    guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
+    let body = try socket.read(count)
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
+      throw GuestError.invalidReply
+    }
+    guard reply.ok else {
+      throw GuestError.rejected(reply.error ?? "Android declined the request.")
+    }
+    return reply
+  }
+}
