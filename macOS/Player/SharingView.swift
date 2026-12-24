@@ -19,7 +19,7 @@ struct SharingView: View {
       Section {
         Toggle(
           isOn: Binding(
-            get: { session.microphoneEnabled },
+            get: { session.microphoneChosen },
             set: { session.setMicrophone($0) }
           )
         ) {
@@ -31,12 +31,12 @@ struct SharingView: View {
               .fixedSize(horizontal: false, vertical: true)
           }
         }
-        .disabled(!session.ready || !session.ownsEngine || session.microphoneBusy)
+        .disabled(!canChangeMicrophone)
       } header: {
         Text("Microphone")
       } footer: {
         Text(
-          "Android records silence until you turn this on. Pausing or stopping Android turns microphone sharing off."
+          "Android records silence until you turn this on. Sharing stops while Android is paused and continues when you resume. It is off each time Android starts."
         )
       }
       Section {
@@ -71,9 +71,14 @@ struct SharingView: View {
     .formStyle(.grouped)
   }
 
+  /// While Android is paused, sharing can be turned off but not on.
+  private var canChangeMicrophone: Bool {
+    session.ownsEngine && !session.microphoneBusy
+      && (session.ready || (session.phase == .paused && session.microphoneChosen))
+  }
+
   private var microphoneStatus: String {
     if session.settings.mode == .attach { return "Available with the local engine only." }
-    if session.phase == .paused { return "Resume Android to share the microphone." }
     return session.microphoneStatus
   }
 
