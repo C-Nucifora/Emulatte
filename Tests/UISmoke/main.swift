@@ -30,14 +30,28 @@ func children(_ element: AXUIElement) -> [AXUIElement] {
   attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
 }
 
-func statusItem(_ pid: pid_t) -> AXUIElement? {
-  let app = AXUIElementCreateApplication(pid)
+/// One look, without waiting, for callers that poll.
+func statusItemNow(_ app: AXUIElement) -> AXUIElement? {
   guard let bar = attribute(app, kAXExtrasMenuBarAttribute) else { return nil }
   return children(bar as! AXUIElement).first
 }
 
+/// macOS can report that an app has launched before Accessibility shows its
+/// status item, so allow it ten seconds.
+func statusItem(_ pid: pid_t) -> AXUIElement {
+  let app = AXUIElementCreateApplication(pid)
+  // A busy app must not use up the whole wait in one call.
+  AXUIElementSetMessagingTimeout(app, 1)
+  let deadline = Date(timeIntervalSinceNow: 10)
+  repeat {
+    if let item = statusItemNow(app) { return item }
+    Thread.sleep(forTimeInterval: 0.1)
+  } while Date() < deadline
+  fail("Emulatte has no status item after 10 seconds")
+}
+
 func selectStatusItem(_ pid: pid_t, title: String) {
-  guard let item = statusItem(pid) else { fail("Emulatte has no status item") }
+  let item = statusItem(pid)
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
   let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
@@ -133,7 +147,7 @@ case "resize":
   guard result == .success else { fail("Setting window size failed with \(result.rawValue)") }
 case "status":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
-  if statusItem(pid_t(args[2])!) != nil { print("ready") }
+  if statusItemNow(AXUIElementCreateApplication(pid_t(args[2])!)) != nil { print("ready") }
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
