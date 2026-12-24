@@ -7,6 +7,88 @@ public enum GuestNotification: Sendable {
   case disconnected
 }
 
+/// Keeps one Android app from filling Notification Center. Decides only. The caller shows alerts.
+public struct AlertGate {
+  private struct Allowance {
+    var alerts = Double(GuestLimits.alertBurst)
+    var updated: ContinuousClock.Instant
+  }
+
+  private var live: [String: String] = [:]
+  private var allowances: [String: Allowance] = [:]
+
+  public init() {}
+
+  /// The app's icon is Emulatte's, so the title has to say that Android sent this. It goes first
+  /// because macOS cuts long titles at the end.
+  public static func title(label: String, package: String) -> String {
+    "Android: \(label.isEmpty ? package : label)"
+  }
+
+  /// False if the app, or Android as a whole, already shows as many alerts as it may. An update
+  /// to a live alert always passes.
+  public mutating func admit(_ id: String, package: String) -> Bool {
+    if live[id] != nil { return true }
+    guard live.count < GuestLimits.alerts,
+      live.values.count(where: { $0 == package }) < GuestLimits.alertsPerApp
+    else { return false }
+    live[id] = package
+    return true
+  }
+
+  public mutating func remove(_ id: String) { live[id] = nil }
+
+  /// Past alerts still count towards the rate, so reconnecting does not reset it.
+  public mutating func removeAll() { live.removeAll() }
+
+  /// Zero if the app may show an alert now, which uses up one. Otherwise the time to wait before
+  /// asking again. A waiting alert is not lost and can still be updated or removed.
+  public mutating func delay(package: String, now: ContinuousClock.Instant = .now) -> Duration {
+    var allowance = allowances[package] ?? Allowance(updated: now)
+    allowance.alerts = min(
+      Double(GuestLimits.alertBurst),
+      allowance.alerts + (now - allowance.updated) / .seconds(1) * GuestLimits.alertsPerSecond)
+    allowance.updated = now
+    defer { allowances[package] = allowance }
+    guard allowance.alerts < 1 else {
+      allowance.alerts -= 1
+      return .zero
+    }
+    return .seconds((1 - allowance.alerts) / GuestLimits.alertsPerSecond)
+  }
+}
+
+enum AlertText {
+  /// Removes characters that can reorder or hide text, then cuts it to `limit` UTF-16 units
+  /// without splitting a character. Line breaks become spaces unless `lines` is set.
+  static func clean(_ text: String, limit: Int, lines: Bool = false) -> String {
+    var scalars = String.UnicodeScalarView()
+    var previous: Unicode.Scalar?
+    for scalar in text.unicodeScalars {
+      defer { previous = scalar }
+      switch scalar.properties.generalCategory {
+      case .lineSeparator, .paragraphSeparator: scalars.append(lines ? "\n" : " ")
+      case .control where scalar == "\n" && previous == "\r": continue
+      case .control where scalar == "\n" || scalar == "\r": scalars.append(lines ? "\n" : " ")
+      case .control where scalar == "\t": scalars.append(" ")
+      // The two joiners are part of ordinary spelling and emoji.
+      case .format where scalar == "\u{200C}" || scalar == "\u{200D}": scalars.append(scalar)
+      // Apple's logo is a private-use character.
+      case .control, .format, .privateUse, .surrogate: continue
+      default: scalars.append(scalar)
+      }
+    }
+    var result = ""
+    var length = 0
+    for character in String(scalars).trimmingCharacters(in: .whitespacesAndNewlines) {
+      length += character.utf16.count
+      if length > limit { break }
+      result.append(character)
+    }
+    return result
+  }
+}
+
 extension GuestClient {
   public func notificationAccess(request: Bool) async throws -> Bool {
     let op = request ? "notifications.request" : "notifications.status"
@@ -92,7 +174,11 @@ private struct NotificationReply: Decodable, Sendable {
     guard event == "posted", let package, let label, let title, let text else {
       throw GuestError.invalidReply
     }
-    return .posted(id: id, package: package, label: label, title: title, text: text)
+    return .posted(
+      id: id, package: AlertText.clean(package, limit: GuestLimits.alertTitle),
+      label: AlertText.clean(label, limit: GuestLimits.alertLabel),
+      title: AlertText.clean(title, limit: GuestLimits.alertTitle),
+      text: AlertText.clean(text, limit: GuestLimits.alertText, lines: true))
   }
 }
 

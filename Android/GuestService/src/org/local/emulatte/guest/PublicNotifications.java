@@ -159,8 +159,10 @@ public final class PublicNotifications extends NotificationListenerService {
                 return null;
             }
             // Never fall back to publicVersion, expanded text, messages, intents or other extras.
-            String title = plainText(n.extras, Notification.EXTRA_TITLE);
-            String text = plainText(n.extras, Notification.EXTRA_TEXT);
+            String title = NotificationMirror.clean(plainText(n.extras, Notification.EXTRA_TITLE),
+                    GuestLimits.ALERT_TITLE, false);
+            String text = NotificationMirror.clean(plainText(n.extras, Notification.EXTRA_TEXT),
+                    GuestLimits.ALERT_TEXT, true);
             if (!title.isBlank() || !text.isBlank()) {
                 return new NotificationMirror.Post(
                         sbn.getPostTime(), sbn.getPackageName(), title, text);
@@ -200,8 +202,9 @@ public final class PublicNotifications extends NotificationListenerService {
     private static String label(Context context, String packageName) {
         PackageManager pm = context.getPackageManager();
         try {
-            return pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
-                    .loadLabel(pm).toString();
+            String label = pm.getApplicationInfo(
+                    packageName, PackageManager.ApplicationInfoFlags.of(0)).loadLabel(pm).toString();
+            return NotificationMirror.clean(label, GuestLimits.ALERT_LABEL, false);
         } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
             return packageName;
         }

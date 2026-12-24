@@ -1,3 +1,4 @@
+import APKInspector
 import CoreServices
 import Darwin
 import Foundation
@@ -80,9 +81,16 @@ final class FolderAccess {
   private var nodes: [String: Node] = [:]
   private var ids: [Node: String] = [:]
   private var handles: [String: Handle] = [:]
+  private let maximumHandles: Int
+  private let maximumNodes: Int
   let root: Entry
 
-  init(folder: URL) throws {
+  init(
+    folder: URL, maximumHandles: Int = GuestLimits.folderHandles,
+    maximumNodes: Int = GuestLimits.folderNodes
+  ) throws {
+    self.maximumHandles = maximumHandles
+    self.maximumNodes = maximumNodes
     guard folder.isFileURL, !folder.path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
     anchor = try Self.file(Darwin.open(folder.path, O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY))
     let url = URL(fileURLWithPath: try Self.path(anchor), isDirectory: true)
@@ -120,12 +128,16 @@ final class FolderAccess {
         String(validating: $0.prefix(length), as: UTF8.self)
       }
       guard let name, name.utf8.first != UInt8(ascii: ".") else { continue }
-      // Individual children can disappear or be ineligible for sharing.
-      if let child = try? autoreleasepool(invoking: {
-        try register(name, parent: parent, id: id, fd: fd, inode: record.pointee.d_ino)
-      }) {
-        entries.append(child)
-      }
+      // Individual children can disappear or be ineligible for sharing. Running out of IDs is
+      // different. Leaving those files out would make the folder look complete.
+      do {
+        entries.append(
+          try autoreleasepool {
+            try register(name, parent: parent, id: id, fd: fd, inode: record.pointee.d_ino)
+          })
+      } catch let error as POSIXError where error.code == .ENOMEM {
+        throw error
+      } catch {}
     }
     _ = try resolve(id)
     return entries
@@ -145,19 +157,48 @@ final class FolderAccess {
     try Self.checkName(name, directory: directory)
     let (folder, entry) = try resolve(parent)
     guard entry.directory, let node = nodes[parent] else { throw POSIXError(.ENOTDIR) }
+    guard nodes.count < maximumNodes else { throw POSIXError(.ENOMEM) }
     let fd = folder.fileDescriptor
     defer { withExtendedLifetime(folder) {} }
     if directory {
       guard mkdirat(fd, name, 0o700) == 0 else { throw Self.error() }
-      let child = try register(name, parent: node, id: parent, fd: fd)
-      guard child.directory else { throw POSIXError(.ESTALE) }
-      return try stat(child.id)
+      let info = try Self.status(at: fd, name: name)
+      return try undoOnFailure(name, in: fd, created: info) {
+        let child = try register(name, parent: node, id: parent, fd: fd, inode: info.st_ino)
+        guard child.directory else { throw POSIXError(.ESTALE) }
+        return try stat(child.id)
+      }
     }
     let file = try Self.file(openat(fd, name, O_WRONLY | O_CREAT | O_EXCL | Self.flags, 0o600))
     let info = try Self.status(file)
-    let child = try register(name, parent: node, id: parent, fd: fd, inode: info.st_ino)
-    try quarantine(file, id: child.id)
-    return child
+    return try undoOnFailure(name, in: fd, created: info) {
+      let child = try register(name, parent: node, id: parent, fd: fd, inode: info.st_ino)
+      try quarantine(file, id: child.id)
+      return child
+    }
+  }
+
+  /// Takes a new, still empty item away again if Android will not be told about it.
+  private func undoOnFailure(
+    _ name: String, in fd: Int32, created: Darwin.stat, _ body: () throws -> Entry
+  ) throws -> Entry {
+    do {
+      return try body()
+    } catch {
+      let identity = Identity(created)
+      for (id, node) in nodes where node.identity == identity {
+        nodes[id] = nil
+        ids[node] = nil
+      }
+      // Someone on the Mac may have replaced or filled it already. Leave that alone. macOS does
+      // not remove a folder that has contents.
+      if let info = try? Self.status(at: fd, name: name), Identity(info) == identity,
+        info.st_mode & S_IFMT == S_IFDIR || info.st_size == 0
+      {
+        unlinkat(fd, name, info.st_mode & S_IFMT == S_IFDIR ? AT_REMOVEDIR : 0)
+      }
+      throw error
+    }
   }
 
   func open(_ id: String, mode: String, prepareTruncate: Bool) throws -> String {
@@ -170,6 +211,7 @@ final class FolderAccess {
     default: throw POSIXError(.EINVAL)
     }
     guard nodes[id]?.directory == false else { throw POSIXError(.EINVAL) }
+    guard handles.count < maximumHandles else { throw POSIXError(.EMFILE) }
     let (file, entry) = try resolve(id, flags: flags)
     guard flags & O_ACCMODE == O_RDONLY || entry.writable else { throw POSIXError(.EACCES) }
     let handle = UUID().uuidString
@@ -215,6 +257,9 @@ final class FolderAccess {
     guard entry.writable else { throw POSIXError(.EACCES) }
     guard !data.isEmpty else { return 0 }
     let fd = opened.file.fileDescriptor
+    if opened.flags & O_APPEND == 0 {
+      try checkRoom(fd, id: opened.id, size: entry.size, end: offset + Int64(data.count))
+    }
     if opened.state != .quarantined || !Self.hasQuarantine(fd) {
       try quarantine(opened.file, id: opened.id)
       handles[handle]?.state = .quarantined
@@ -225,6 +270,25 @@ final class FolderAccess {
         return pwrite(fd, bytes.baseAddress, bytes.count, offset)
       }
     }
+  }
+
+  /// A write far past the end leaves a gap that takes no space, so the disk being full never
+  /// stops it. Refuse a file that the disk could not hold once its gaps were filled in.
+  private func checkRoom(_ fd: Int32, id: String, size: Int64, end: Int64) throws {
+    guard end > size else { return }
+    var info = Darwin.stat()
+    var volume = statfs()
+    guard fstat(fd, &info) == 0, fstatfs(fd, &volume) == 0 else { throw Self.error() }
+    let needed = end - min(end, Int64(info.st_blocks) * 512)
+    let free = volume.f_bavail.multipliedReportingOverflow(by: UInt64(volume.f_bsize))
+    if free.overflow || UInt64(needed) <= free.partialValue { return }
+    // This figure adds space macOS can clear. It is slower, so only ask when it matters.
+    if let folder = nodes[id]?.url.deletingLastPathComponent(),
+      let free = FreeSpace.bytes(at: folder), UInt64(needed) <= free
+    {
+      return
+    }
+    throw POSIXError(.EFBIG)
   }
 
   func sync(_ handle: String) throws {
@@ -257,7 +321,9 @@ final class FolderAccess {
     let url = parent.url.appending(
       path: name, directoryHint: directory ? .isDirectory : .notDirectory)
     let node = Node(parent: id, url: url, identity: Identity(info), directory: directory)
-    let key = ids[node] ?? UUID().uuidString
+    let known = ids[node]
+    guard known != nil || nodes.count < maximumNodes else { throw POSIXError(.ENOMEM) }
+    let key = known ?? UUID().uuidString
     let entry = try node.entry(key, info)
     ids[node] = key
     nodes[key] = node

@@ -1,3 +1,4 @@
+import APKInspector
 import CoreServices
 import Darwin
 import Foundation
@@ -5,9 +6,25 @@ import Foundation
 public struct GuestFiles: Sendable {
   private static let chunkSize = 1 << 20
   private let socketPath: String
+  private let receiveLimit: @Sendable (URL) -> Int64
 
   public init(socketPath: String) {
+    self.init(socketPath: socketPath) { destination in
+      // A volume that cannot say how much is free still reports when it fills up.
+      FreeSpace.bytes(at: destination.deletingLastPathComponent())
+        .map { GuestLimits.receivedBytes(free: Int64(clamping: $0)) } ?? .max
+    }
+  }
+
+  init(socketPath: String, receiveLimit: @escaping @Sendable (URL) -> Int64) {
     self.socketPath = socketPath
+    self.receiveLimit = receiveLimit
+  }
+
+  /// What the Android app says about the file. The size can be missing or wrong.
+  public struct Offer: Sendable {
+    public let name: String
+    public let size: Int64?
   }
 
   /// Returns the name Android assigned in Downloads.
@@ -33,7 +50,7 @@ public struct GuestFiles: Sendable {
       // Read concurrently so a rejection can interrupt a blocked write.
       async let receipt = Self.io {
         defer { socket.cancel() }
-        guard case .name(let name) = try Self.reply(socket) else { throw GuestError.invalidReply }
+        guard case .name(let name, _) = try Self.reply(socket) else { throw GuestError.invalidReply }
         return name
       }
       do {
@@ -56,22 +73,32 @@ public struct GuestFiles: Sendable {
   public func receive(
     destination: @escaping @MainActor @Sendable (String) async -> URL?
   ) async throws -> URL? {
+    try await receive(progress: { _ in }) { await destination($0.name) }
+  }
+
+  /// `progress` gets the total number of bytes received so far.
+  public func receive(
+    progress: @escaping @Sendable (Int64) -> Void,
+    destination: @escaping @MainActor @Sendable (Offer) async -> URL?
+  ) async throws -> URL? {
     try await withSocket { socket in
-      let suggestion = try await Self.io { () -> String? in
+      let offer = try await Self.io { () -> Offer? in
         try socket.connect(path: socketPath)
         try Request(op: "file.export").write(to: socket)
         switch try Self.reply(socket) {
         case .cancelled: return nil
-        case .name(let name): return Self.suggestedName(name)
+        case .name(let name, let size): return Offer(name: Self.suggestedName(name), size: size)
         case .complete: throw GuestError.invalidReply
         }
       }
-      guard let suggestion else { return nil }
-      let selected = await destination(suggestion)
+      guard let offer else { return nil }
+      let selected = await destination(offer)
       try Task.checkCancellation()
       guard let selected else { return nil }
       return try await Self.io {
-        try Self.save(from: socket, to: selected)
+        let limit = receiveLimit(selected)
+        guard offer.size ?? 0 <= limit else { throw Self.tooLarge(limit) }
+        try Self.save(from: socket, to: selected, limit: limit, progress: progress)
         return selected
       }
     }
@@ -118,7 +145,17 @@ public struct GuestFiles: Sendable {
     }
   }
 
-  private static func save(from socket: GuestSocket, to destination: URL) throws {
+  private static func tooLarge(_ limit: Int64) -> PlayerError {
+    let size = ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)
+    return PlayerError(
+      "The file is larger than the \(size) this disk has room for. Free up space or choose another disk."
+    )
+  }
+
+  /// An Android app can supply the bytes, and it does not have to stop.
+  private static func save(
+    from socket: GuestSocket, to destination: URL, limit: Int64, progress: (Int64) -> Void
+  ) throws {
     guard destination.isFileURL else { throw PlayerError("Choose a location on this Mac.") }
     let exists = PlayerError("A file with that name already exists. Choose another name.")
     var info = stat()
@@ -138,12 +175,16 @@ public struct GuestFiles: Sendable {
         kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String
       ]
       try stage.setResourceValues(values)
-      try Request(op: "file.accept").write(to: socket)
+      try Request(op: "file.accept", limit: limit).write(to: socket)
+      var received: Int64 = 0
       while true {
         let count = try length(socket)
         if count == 0 { break }
         guard count <= chunkSize else { throw GuestError.invalidReply }
+        guard Int64(count) <= limit - received else { throw tooLarge(limit) }
         try autoreleasepool { try output.write(contentsOf: socket.read(count)) }
+        received += Int64(count)
+        progress(received)
       }
       guard case .complete = try reply(socket) else { throw GuestError.invalidReply }
       try output.close()
@@ -190,6 +231,7 @@ public struct GuestFiles: Sendable {
     let op: String
     var name: String?
     var size: Int64?
+    var limit: Int64?
 
     func write(to socket: GuestSocket) throws {
       let data = try JSONEncoder().encode(self)
@@ -203,7 +245,7 @@ public struct GuestFiles: Sendable {
   }
 
   private enum Reply {
-    case name(String)
+    case name(String, size: Int64?)
     case cancelled
     case complete
   }
@@ -213,6 +255,7 @@ public struct GuestFiles: Sendable {
     let ok: Bool
     let error: String?
     let name: String?
+    let size: Int64?
     let cancelled: Bool?
   }
 
@@ -230,7 +273,8 @@ public struct GuestFiles: Sendable {
     else { throw GuestError.invalidReply }
     switch (frame.ok, frame.error, frame.name, frame.cancelled) {
     case (false, let error?, nil, nil) where !error.isEmpty: throw GuestError.rejected(error)
-    case (true, nil, let name?, nil) where !name.isEmpty: return .name(name)
+    case (true, nil, let name?, nil) where !name.isEmpty:
+      return .name(name, size: frame.size.flatMap { $0 >= 0 ? $0 : nil })
     case (true, nil, nil, true): return .cancelled
     case (true, nil, nil, nil): return .complete
     default: throw GuestError.invalidReply

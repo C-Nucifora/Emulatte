@@ -31,6 +31,8 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
   private static let off = "Android notifications are off."
   private static let resume = "Resume Android to receive notifications."
   private static let on = "New Android notifications appear on this Mac."
+  private static let crowded =
+    "Some Android notifications were not shown because an app posted too many."
   private static let macAccess =
     "Allow notifications for Emulatte in System Settings, then turn this on again."
   private static let androidAccess =
@@ -47,6 +49,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
   private var listening = false
   private var paused = false
   private var alerts: [String: Alert] = [:]
+  private var gate = AlertGate()
 
   override init() {
     super.init()
@@ -176,6 +179,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     listening = false
     Self.withdraw(alerts.values.map(\.identifier))
     alerts.removeAll()
+    gate.removeAll()
   }
 
   private func follow(_ guest: GuestClient, after delay: Duration = .zero) {
@@ -262,12 +266,16 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     case .posted(let id, let package, let label, let title, let text):
       // Anything before ready was already in Android's shade.
       guard listening else { return }
-      let lines = [label, title, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      guard gate.admit(id, package: package) else {
+        status = Self.crowded
+        return
+      }
       show(
         Content(
-          package: package, app: lines[0].isEmpty ? package : lines[0], title: lines[1],
-          text: lines[2]), id: id)
+          package: package, app: AlertGate.title(label: label, package: package), title: title,
+          text: text), id: id)
     case .removed(let id):
+      gate.remove(id)
       if let alert = alerts.removeValue(forKey: id) { Self.withdraw([alert.identifier]) }
     case .disconnected:
       // Android also sends this after the user revokes access.
@@ -290,6 +298,13 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
   private func deliver(_ alert: Alert, id: String) async {
     defer { alert.delivering = false }
     while alert.shown != alert.latest {
+      // Only the newest version goes out after a wait, so a busy progress bar loses nothing.
+      let delay = gate.delay(package: alert.latest.package)
+      if delay > .zero {
+        try? await Task.sleep(for: delay)
+        guard alerts[id] === alert else { return }
+        continue
+      }
       let authorized = await Self.isAuthorized()
       guard alerts[id] === alert else { return }
       guard authorized else {
@@ -303,7 +318,12 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
         guard alerts[id] === alert else { return }
         if alert.latest != content { continue }
         // Forget the failed version so that Android can post it again.
-        if let shown = alert.shown { alert.latest = shown } else { alerts[id] = nil }
+        if let shown = alert.shown {
+          alert.latest = shown
+        } else {
+          alerts[id] = nil
+          gate.remove(id)
+        }
         status = "macOS could not show an Android notification."
         return
       }

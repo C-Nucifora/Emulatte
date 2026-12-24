@@ -146,6 +146,89 @@
     }
   }
 
+  @Suite("Shared Mac folder limits")
+  struct FolderLimitTests {
+    @Test func openFilesAreLimitedUntilOneCloses() throws {
+      try withFolder { root, _ in
+        try original.write(to: root.appending(path: "note.txt"))
+        let access = try FolderAccess(folder: root, maximumHandles: 2)
+        let id = try #require(try access.list(access.root.id).first).id
+        let first = try access.open(id, mode: "r", prepareTruncate: false)
+        // A handle that is still waiting to truncate holds a descriptor as well.
+        _ = try access.open(id, mode: "w", prepareTruncate: true)
+        #expect(throws: POSIXError(.EMFILE)) {
+          try access.open(id, mode: "r", prepareTruncate: false)
+        }
+        try access.close(first)
+        _ = try access.open(id, mode: "r", prepareTruncate: false)
+      }
+    }
+
+    @Test func theDefaultLimitLeavesHalfTheDescriptorsForTheApp() {
+      var limit = rlimit()
+      #expect(getrlimit(RLIMIT_NOFILE, &limit) == 0)
+      #expect(GuestLimits.folderHandles > 0)
+      #expect(GuestLimits.folderHandles <= Int(clamping: limit.rlim_cur) / 2)
+    }
+
+    @Test func registeredFilesAreLimited() throws {
+      try withFolder { root, _ in
+        // The shared folder itself counts.
+        let access = try FolderAccess(folder: root, maximumNodes: 3)
+        let folder = try access.create(parent: access.root.id, name: "Notes", directory: true)
+        let note = try access.create(parent: folder.id, name: "a.txt", directory: false)
+        for directory in [false, true] {
+          #expect(throws: POSIXError(.ENOMEM)) {
+            try access.create(parent: folder.id, name: "b", directory: directory)
+          }
+        }
+        let names = try FileManager.default.contentsOfDirectory(
+          atPath: root.appending(path: "Notes").path)
+        #expect(names == ["a.txt"])
+        // Known files still work, but a partial listing must not look complete.
+        #expect(try access.list(folder.id).map(\.id) == [note.id])
+        try original.write(to: root.appending(path: "Notes/c.txt"))
+        #expect(throws: POSIXError(.ENOMEM)) { try access.list(folder.id) }
+        #expect(try access.stat(note.id).name == "a.txt")
+      }
+    }
+
+    @Test func writesPastWhatTheDiskCanHoldAreRefused() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "rw", prepareTruncate: false)
+        for offset in [Int64.max - 1, 1 << 50] {
+          #expect(throws: POSIXError(.EFBIG)) {
+            try access.write(handle, offset: offset, data: Data("x".utf8))
+          }
+        }
+        #expect(try Data(contentsOf: url) == original)
+        // A gap that the disk has room for is ordinary.
+        #expect(try access.write(handle, offset: 1 << 20, data: Data("x".utf8)) == 1)
+        #expect(try access.size(handle) == 1 << 20 + 1)
+        try access.close(handle)
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func aFailedCreateLeavesNothingBehind(directory: Bool) throws {
+      try withFolder { root, access in
+        // New items inherit a rule that fails the checks after creation, as a volume that cannot
+        // quarantine files would.
+        let rule = directory ? "deny list,directory_inherit" : "deny write,file_inherit"
+        let chmod = try Process.run(
+          URL(filePath: "/bin/chmod"),
+          arguments: ["+a", "user:\(NSUserName()) \(rule),only_inherit", root.path])
+        chmod.waitUntilExit()
+        #expect(chmod.terminationStatus == 0)
+        #expect(throws: POSIXError.self) {
+          try access.create(parent: access.root.id, name: "Draft", directory: directory)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+        #expect(try access.list(access.root.id).isEmpty)
+      }
+    }
+  }
+
   private let original = Data("abcd".utf8)
 
   private func withDocument(_ test: (URL, FolderAccess, String) throws -> Void) throws {

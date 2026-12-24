@@ -22,34 +22,44 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /** Sends one document selected in Android after the Mac accepts its proposed name. */
 final class FileExport {
     private static final String READ_ERROR = "Android could not read the selected file.";
+    private static final String SIZE_ERROR = "The file is larger than the Mac has room for.";
+
+    /** The provider's own claims. The size is -1 if it gives none, and can be wrong. */
+    private record Details(String name, long size) {}
 
     private FileExport() {}
 
     static void send(Context context, FileInputStream in, OutputStream out)
             throws RequestException, IOException, JSONException {
         requireUnlocked(context);
-        StructPollfd socket = watch(in.getFD());
-        try (ExportPickerActivity.Request picker = new ExportPickerActivity.Request()) {
-            Uri uri = awaitSelection(picker.choose(context), socket);
+        StructPollfd[] socket = {watch(in.getFD())};
+        ExportStream.Check connected = () -> requireConnected(socket);
+        // Leaving this block releases the picker's read grant, even if the provider is stuck.
+        try (ExportPickerActivity.Request picker = new ExportPickerActivity.Request();
+                ExportStream stream = new ExportStream(connected)) {
+            Uri uri = awaitSelection(picker.choose(context), connected);
             JSONObject metadata = reply(true);
             if (uri == null) {
                 metadata.put("cancelled", true);
             } else {
                 requireUnlocked(context);
-                metadata.put("name", displayName(context.getContentResolver(), uri));
+                Details details = stream.call(() -> details(context.getContentResolver(), uri));
+                metadata.put("name", details.name());
+                if (details.size() >= 0) {
+                    metadata.put("size", details.size());
+                }
                 requireUnlocked(context);
             }
 
             try {
                 Wire.writeReply(out, metadata.toString());
-                if (uri != null && accepted(in)) {
-                    sendContents(context, uri, socket, new DataOutputStream(out));
+                if (uri != null) {
+                    long limit = acceptedLimit(in);
+                    sendContents(context, uri, stream, limit, new DataOutputStream(out));
                 }
             } catch (Throwable ignored) {
                 // From the first write onward, the server's catch-all would append an error
@@ -58,23 +68,13 @@ final class FileExport {
         }
     }
 
-    private static Uri awaitSelection(Future<Uri> selection, StructPollfd socket)
+    private static Uri awaitSelection(Future<Uri> selection, ExportStream.Check connected)
             throws RequestException, IOException {
-        StructPollfd[] connection = {socket};
-        while (true) {
-            try {
-                return selection.get(1, TimeUnit.SECONDS);
-            } catch (TimeoutException e) {
-                // No host bytes are due until we send a name. The picker has no deadline.
-                if (!connected(connection, 0)) {
-                    throw new IOException("export connection closed");
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RequestException("File selection was interrupted.");
-            } catch (ExecutionException e) {
-                throw new RequestException("Android could not select a file.");
-            }
+        try {
+            // No host bytes are due until we send a name. The picker has no deadline.
+            return ExportStream.await(selection, connected);
+        } catch (ExecutionException e) {
+            throw new RequestException("Android could not select a file.");
         }
     }
 
@@ -85,16 +85,19 @@ final class FileExport {
         return poll;
     }
 
-    private static boolean connected(StructPollfd[] fds, int timeout) throws IOException {
+    private static void requireConnected(StructPollfd[] socket) throws IOException {
         while (true) {
             try {
-                Os.poll(fds, timeout);
-                return fds[0].revents == 0;
+                Os.poll(socket, 0);
+                break;
             } catch (ErrnoException e) {
                 if (e.errno != OsConstants.EINTR) {
-                    throw new IOException("could not check export connection");
+                    throw new ExportStream.Disconnected();
                 }
             }
+        }
+        if (socket[0].revents != 0) {
+            throw new ExportStream.Disconnected();
         }
     }
 
@@ -102,12 +105,17 @@ final class FileExport {
         return new JSONObject().put("v", RequestHandler.VERSION).put("ok", ok);
     }
 
-    private static boolean accepted(FileInputStream in)
+    /** The most bytes the Mac will take. Older versions of the Mac app do not say. */
+    private static long acceptedLimit(FileInputStream in)
             throws IOException, RequestException, JSONException {
         JSONTokener tokens = new JSONTokener(Wire.readRequest(in));
-        return tokens.nextValue() instanceof JSONObject request && tokens.nextClean() == 0
-                && RequestHandler.requireInteger(request, "v") == RequestHandler.VERSION
-                && "file.accept".equals(request.opt("op"));
+        if (!(tokens.nextValue() instanceof JSONObject request) || tokens.nextClean() != 0
+                || RequestHandler.requireInteger(request, "v") != RequestHandler.VERSION
+                || !"file.accept".equals(request.opt("op"))) {
+            throw new RequestException("file.accept expected");
+        }
+        return request.has("limit")
+                ? RequestHandler.requireInteger(request, "limit") : Long.MAX_VALUE;
     }
 
     private static void requireUnlocked(Context context) throws RequestException {
@@ -116,20 +124,26 @@ final class FileExport {
         }
     }
 
-    private static String displayName(ContentResolver resolver, Uri uri) throws RequestException {
-        String[] columns = {OpenableColumns.DISPLAY_NAME};
+    private static Details details(ContentResolver resolver, Uri uri) throws RequestException {
+        // Never use a provider's URI or document ID as a suggested file name.
+        String name = "Android file";
+        long size = -1;
+        String[] columns = {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
         try (Cursor cursor = resolver.query(uri, columns, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                String name = column < 0 ? null : cursor.getString(column);
-                if (name != null && !name.isBlank() && !name.equals(".") && !name.equals("..")
-                        && !name.contains("/") && !name.contains("\\") && !name.contains(":")
-                        && name.chars().noneMatch(Character::isISOControl)) {
-                    return name;
+                String value = column < 0 ? null : cursor.getString(column);
+                if (value != null && !value.isBlank() && !value.equals(".") && !value.equals("..")
+                        && !value.contains("/") && !value.contains("\\") && !value.contains(":")
+                        && value.chars().noneMatch(Character::isISOControl)) {
+                    name = value;
+                }
+                column = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (column >= 0 && !cursor.isNull(column)) {
+                    size = cursor.getLong(column);
                 }
             }
-            // Never use a provider's URI or document ID as a suggested file name.
-            return "Android file";
+            return new Details(name, size);
         } catch (RuntimeException e) {
             throw new RequestException(READ_ERROR);
         }
@@ -146,46 +160,25 @@ final class FileExport {
         return asset;
     }
 
-    private static void sendContents(Context context, Uri uri, StructPollfd socket,
+    private static void sendContents(Context context, Uri uri, ExportStream stream, long limit,
             DataOutputStream out) throws IOException, JSONException {
-        boolean ok;
-        boolean writingChunk = false;
-        try (AssetFileDescriptor asset = open(context, uri);
-                FileInputStream file = asset.createInputStream()) {
-            // A local provider can supply a pipe. Watch the socket as well so a stalled
-            // writer cannot keep the grant after the Mac cancels the transfer.
-            StructPollfd[] sources = {socket, watch(file.getFD())};
-            byte[] buffer = new byte[Wire.MAX_REQUEST_BYTES];
-            while (true) {
-                if (!connected(sources, -1)) {
-                    return;
-                }
-                requireUnlocked(context);
-                int count = file.read(buffer);
-                if (count < 0) {
-                    break;
-                }
-                if (count > 0) {
-                    requireUnlocked(context);
-                    writingChunk = true;
-                    out.writeInt(count);
-                    out.write(buffer, 0, count);
-                    writingChunk = false;
-                }
+        String error = null;
+        try {
+            AssetFileDescriptor asset = stream.open(() -> open(context, uri));
+            if (!stream.copy(asset.createInputStream(), out, limit,
+                    () -> requireUnlocked(context))) {
+                error = SIZE_ERROR;
             }
-            requireUnlocked(context);
-            ok = true;
+        } catch (ExportStream.Disconnected e) {
+            return;
         } catch (RequestException | IOException | RuntimeException e) {
-            // Provider failures leave a complete chunk boundary. A failed socket write may not.
-            if (writingChunk || socket.revents != 0) {
-                return;
-            }
-            ok = false;
+            // Provider failures leave a complete chunk boundary.
+            error = READ_ERROR;
         }
         out.writeInt(0);
-        JSONObject result = reply(ok);
-        if (!ok) {
-            result.put("error", READ_ERROR);
+        JSONObject result = reply(error == null);
+        if (error != null) {
+            result.put("error", error);
         }
         Wire.writeReply(out, result.toString());
     }

@@ -2,7 +2,7 @@
 
 `EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
 
-It lists and launches apps, reports displays and icons, installs APKs, transfers clipboard text and files, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock and shuts Android down.
+It lists and launches apps, reports displays and icons, installs APKs, transfers clipboard text and files, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
 
 ## Status
 
@@ -47,6 +47,7 @@ File export and folder access use Android's file picker.
 | `ExportPickerActivity` | not exported | Temporary, translucent activity that runs one export's file picker and holds its read grant. |
 | `MacFolderProvider` | exported, requires `MANAGE_DOCUMENTS`, grants URI permissions | Shows the shared Mac folder through the Storage Access Framework. |
 | `PublicNotifications` | not exported, requires `BIND_NOTIFICATION_LISTENER_SERVICE` | Notification listener, bound by Android after the user grants access. |
+| `TextInputService` | not exported, requires `BIND_INPUT_METHOD` | Emulatte Keyboard, the input method. It shows no keyboard and types what the Mac sends. Needs no permission of its own. |
 
 | Permission | Use |
 | --- | --- |
@@ -93,14 +94,16 @@ There is no client authentication or encryption in the protocol. Any process tha
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `list`, `displays`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `shutdown` |
-| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `file.import`, `file.export`, Mac folder access and notification content |
+| Service running, with no further lock check | `list`, `displays`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `shutdown`, connecting with `text.attach` |
+| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `file.import`, `file.export`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
 
 `GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
 
-**Guest apps.** Apps cannot call the vsock protocol through any Android component. They can affect the Mac in two ways. An app can post a public notification, whose label and text the Mac should treat as untrusted. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
+**Guest apps.** Apps cannot call the vsock protocol through any Android component. They can affect the Mac in two ways. An app can post a public notification, whose label and text are untrusted. Both sides strip and cut them, and the Mac puts "Android:" in front of the label. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
 
 **Android to Mac.** The guest never opens a connection. For a folder share, the Mac opens one and then serves requests on it, limited to the folder the user picked. The Mac does the path checks. It skips hidden files, links, aliases, packages, executables, hard-linked files and other volumes. It quarantines files that Android creates or changes, and exported files.
+
+Both sides also limit what an app can use up. `GuestLimits.java` and `GuestLimits.swift` hold the numbers, and the sections below describe them.
 
 ## Protocol v1
 
@@ -127,6 +130,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.request` | none | `allowed` |
 | `notifications.watch` | none | event stream |
 | `folder.attach` | `root` | reverse RPC stream |
+| `text.attach` | `port` | event stream, with operations from the Mac |
 | `clock.set` | `millis`, optional `timezone` | none |
 | `shutdown` | none | none |
 
@@ -186,11 +190,15 @@ The file stays pending under a random name until it is complete. Import and expo
 1. Mac sends `{"v":1,"op":"file.export"}`.
 2. The guest opens the system file picker on display 0 for local documents. It rejects URIs from other Android profiles before looking up the name.
 3. The guest replies `{"v":1,"ok":true,"name":"..."}` or `{"v":1,"ok":true,"cancelled":true}`.
-4. Mac sends a `{"v":1,"op":"file.accept"}` frame, or closes to cancel.
+4. Mac sends a `{"v":1,"op":"file.accept","limit":...}` frame, or closes to cancel.
 5. The guest sends chunks as a `uint32` length and up to 1 MiB of data, then a zero length.
 6. A final frame reports `ok: true`, or `ok: false` with `error`.
 
 The picker and the Mac's save panel have no deadline. The temporary activity moves to the back after selection, keeps the read grant and finishes when the connection ends. A lost connection can end the stream without a final frame. Keep the output only after a zero length and `ok: true`.
+
+The reply in step 3 also has `size` if the app that supplies the file gave one. That app can leave it out or get it wrong. `limit` is the most bytes the Mac will take: the free space on the destination disk less 2 GiB, or half of the free space if that is more. The guest stops at a chunk boundary and reports an error rather than go past it. The Mac counts the bytes too. Without `limit`, the guest sends the whole file.
+
+The app that supplies the file can stall any call into it. The guest makes those calls on a separate thread and checks the connection twice a second, so a cancelled export releases its connection and read grant even if the app never answers. The separate thread ends when the app answers or dies.
 
 ### Notifications
 
@@ -215,6 +223,10 @@ A notification is mirrored only if all of these hold:
 - It was posted after the watch started and after the latest unlock. There is no backlog.
 
 Locking or switching users removes what was mirrored and pauses new posts.
+
+The guest removes control characters, direction overrides and other invisible formatting, apart from the two joiners. It then cuts the label to 128 UTF-16 units, the title to 256 and the text to 1,024. Only the text can have line breaks.
+
+One app can have 50 alerts mirrored at a time, which is also Android's own limit, and all apps together 500. The guest leaves out new alerts past that. An app can send 20 posts or updates at once and then one a second. The rest wait, and only the newest version of each goes out. Removals never wait.
 
 ### Mac folder
 
@@ -246,6 +258,70 @@ An entry is `{id, name, directory, size, modified, writable}`, with `modified` i
 For a truncating open, `prepare` leaves the file intact. The pending handle reports zero size and accepts no data operations. After Android creates the proxy descriptor and checks access again, it sends `truncate` once. The Mac rechecks the file identity before clearing it. Closing an unconfirmed handle preserves the original contents.
 
 In Android's file picker the root is called "Mac". Apps can browse, read, write and create files and folders, subject to the Mac's permissions. Rename, delete, move and copy operations are not provided. Only one Mac folder can be shared at a time, and it stays shared until the connection closes. Locking hides it and blocks access, apart from closing open handles.
+
+An app sees a file error once it reaches one of these limits:
+
+- 128 open files for all apps, or 64 for one app. The Mac allows half of the descriptors its process may open, which is 128 for an app opened from Finder.
+- 125,000 files and folders created by one app during one share.
+- 250,000 files and folders that the Mac has given an ID during one share. Listing a folder with more fails instead of leaving some out.
+- A write that ends past what the disk could hold with every gap in the file filled in.
+
+If the Mac cannot quarantine or register a new file or folder, it removes it again.
+
+### Text input
+
+Emulatte Keyboard is the image's only input method. It has no keyboard to show. A Mac window attaches to it for one display. What the user types on the Mac then reaches the app through Android's `InputConnection`, as text from any Android keyboard does. The Mac's layout, dead keys, input methods, emoji picker and dictation decide the text. Android's key character map plays no part.
+
+`text.attach` takes `port`, the display's physical port as `displays` reports it, from 0 to 15. The first frame back is `ready`. After that the guest sends events and the Mac sends operations on the same connection until either side closes it. Several windows can attach, to one port or to different ones. A session only hears about, and only types into, the editor on its own port.
+
+```json
+{"v":1,"op":"text.attach","port":3}
+```
+
+Events carry `v`, `ok: true` and `event`.
+
+| `event` | Other fields |
+| --- | --- |
+| `ready` | none |
+| `editor` | `display`, `package`, `inputType`, `imeOptions`, `password`, `restart`, optional `action` |
+| `idle` | none. No editor on this display has input. |
+| `caret` | `rect` as `[left, top, right, bottom]` and `size` as `[width, height]`, or neither |
+| `applied` | `seq` |
+| `moved` | `seq`, `composing` |
+
+Operations carry `v`, `op` and `seq`, a number that grows with every operation on the connection.
+
+| `op` | Other fields | Effect |
+| --- | --- | --- |
+| `commit` | `text`, optional `replace` | `commitText`. Replaces the composing text if there is some. The caret ends up after the text. |
+| `compose` | `text`, optional `selection` as `[start, end]`, optional `replace` | `setComposingText`. An empty `text` removes the composing text. |
+| `finish` | none | `finishComposingText` |
+| `delete` | `before` | `deleteSurroundingText(before, 0)` |
+| `action` | `id` | `performEditorAction` |
+| `key` | `code`, optional `meta` | `sendKeyEvent`, down then up, as a virtual keyboard |
+
+Offsets and lengths are UTF-16 units. `text` holds at most 16,384 of them and may be empty. The guest answers each operation with `applied` once it has dealt with it, including one it dropped because the editor had gone or Android was locked. There are no error replies after `ready`. A frame the guest cannot read ends the session.
+
+**Editors.** `editor` says that an editor on the session's display took input. `display` is Android's ID for the display. `inputType` and `imeOptions` are the raw `EditorInfo` values. `password` is true for the four password input types, including the visible one. `action` appears only when the editor labels its own Return key, and holds that action's ID. `restart` means the same editor started over because the app changed its text. The composing text is then ordinary text. A session that attaches while an editor has input gets `editor` straight away, and otherwise `idle`.
+
+The guest reports no editor, and the Mac keeps using raw keys, in these cases:
+
+- The focused view is not a text editor, or its input type is `TYPE_NULL`. Games and terminals ask for raw keys this way.
+- Android is locked, under the rule in [Lock state](#lock-state).
+- The field is a password in `com.android.systemui` or `com.android.settings`. That covers the screen lock password or PIN where it is chosen, confirmed and entered. The lock screen also appears before this service starts, when only the raw keyboard works. A raw key types what Android's key map says and the session types what the Mac's layout says. Typing one secret both ways could lock a user out, so the lock credential always uses raw keys.
+- Another input method is selected, or the display's IME policy is not local. See [the image's keyboard defaults](../Image/keyboard/README.md).
+
+**Caret.** `rect` is the caret in pixels of the unrotated display, with y running down. `size` is that display's size, so the Mac can place the caret even while a resize is on its way. The guest asks the editor for `CursorAnchorInfo` updates. An editor that has no caret to report sends `caret` without `rect`, and one that does not support the request sends nothing.
+
+**Replacing text.** `replace` asks for that many units before the caret to be deleted first. macOS needs this to swap a held letter for its accented form and to correct dictated words. The guest only deletes text that this display's sessions typed, and only while the editor's own selection reports agree that it still sits before the caret. `TextInputTracker` works that out from `onUpdateSelection` alone. If something else moved the caret, the guest deletes nothing, types the new text and sends `moved`. It also sends `moved` when the caret moves for any other reason while the Mac's typing is before it. `seq` is the last operation applied at that point. Typing from later operations went in at the new caret. `composing` says whether the editor still has composing text.
+
+**Composing.** In `compose`, `selection` is the part of the text that the Mac's input method has selected. A range becomes a highlight on that clause. A caret inside the text is placed with `setSelection` when the guest knows where the text starts. The default is a caret after the text.
+
+**Keys.** `key` takes an Android key code and `KeyEvent` meta state bits for Shift, Alt, Control and Meta. The Mac uses it only for commands that arrive without a key press, such as dictation's "new line". Keys the user presses still travel through the engine's keyboard. That keyboard and this connection can overtake each other, so the Mac holds a key back until `applied` covers the text typed before it, for at most 150 ms.
+
+**What the Mac receives.** The guest sends the editor's package, input type, IME options and action ID, the display ID, the caret rectangle, `seq` numbers and the two flags above. It never reads or sends an editor's text. It does not call `getTextBeforeCursor`, `getSurroundingText`, `getExtractedText` or `getSelectedText`, and it ignores the text in `EditorInfo` and `CursorAnchorInfo`. It does not send selection offsets or the hint text either. This holds for every field, so nothing about the content of a password field leaves Android. The caret rectangle of a password field does show how far along the field the caret is, which the dots on screen show too.
+
+**Trust.** An app controls its editor's type, options and caret, and can change them as often as it likes. The Mac keeps the caret inside the window and treats the numbers as untrusted. The guest drops repeated caret reports and cuts off a session whose Mac has stopped reading 256 events behind. A session's operations can type and press keys in the focused editor, which the engine's keyboard already allows.
 
 ### Clock
 
@@ -290,6 +366,8 @@ After an error on an ordinary request, the guest discards unread input until EOF
 - Installs, pickers and folder operations have no timeout. A stalled Mac can block Android apps using the shared folder until the connection closes.
 - Import and export handle one file per connection, with no resume.
 - Notification mirroring carries text only, with no actions, replies or images.
+- Text input never reads an editor's text. A Mac input method cannot reconvert text that was already in the field, and dictation sees only what was typed since the caret last moved.
+- Text input needs the editor to report selection changes for `replace` to stay safe. In an editor that never reports them the guest trusts its own count.
 
 ## Host tests
 
@@ -299,7 +377,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles `Wire.java`, `Arguments.java`, `RequestException.java` and their two test classes into a temporary directory, runs the tests and removes the directory. They cover the wire format and the checks on icon sizes, clock times and time zones. They need no Android device or VM.
+It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times and time zones, the notification rules, the folder limits per app and how an export is cut off or cancelled. They need no Android device or VM.
 
 ## Checking a running VM
 

@@ -15,10 +15,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
@@ -33,7 +31,7 @@ final class MacFolderSession {
     private final Entry mRoot;
     private final FileInputStream mIn;
     private final OutputStream mOut;
-    private final Set<String> mHandles = new HashSet<>();
+    private final MacFolderUsage mUsage = new MacFolderUsage();
 
     // Provider callers hold the session monitor across an operation. The connection thread
     // must always be able to finish that operation, even when the Mac disconnects mid-write.
@@ -256,8 +254,13 @@ final class MacFolderSession {
                 reply -> bool(reply, "child"));
     }
 
-    synchronized Entry create(String parent, String name, boolean directory) throws IOException {
-        return call("create", Map.of("parent", required(parent), "name", required(name),
+    /** uid is the app that asked. One app cannot use up what all of them share. */
+    synchronized Entry create(String parent, String name, boolean directory, int uid)
+            throws IOException {
+        if (!mUsage.mayCreate(uid)) {
+            throw new IOException("This app created too many Mac files.");
+        }
+        Entry created = call("create", Map.of("parent", required(parent), "name", required(name),
                 "directory", directory), reply -> {
             Entry result = entry(reply, "entry");
             if (result.directory() != directory) {
@@ -265,14 +268,20 @@ final class MacFolderSession {
             }
             return result;
         });
+        mUsage.created(uid);
+        return created;
     }
 
-    synchronized String open(String id, String mode, boolean truncate) throws IOException {
+    synchronized String open(String id, String mode, boolean truncate, int uid)
+            throws IOException {
+        if (!mUsage.mayOpen(uid)) {
+            throw new IOException("Too many Mac files are open.");
+        }
         // A separate op keeps older Macs from truncating during proxy setup.
         String handle = call(truncate ? "prepare" : "open",
                 Map.of("id", required(id), "mode", required(mode)),
                 reply -> RequestHandler.requireString(reply, "handle"));
-        if (!mHandles.add(handle)) {
+        if (!mUsage.opened(handle, uid)) {
             disconnect();
             throw new IOException("Duplicate Mac file handle.");
         }
@@ -351,12 +360,12 @@ final class MacFolderSession {
 
     synchronized void close(String handle) throws IOException {
         requireHandle(handle);
-        mHandles.remove(handle);
+        mUsage.closed(handle);
         call("close", Map.of("handle", handle), reply -> true);
     }
 
     private void requireHandle(String handle) throws IOException {
-        if (sCurrent != this || !mHandles.contains(handle)) {
+        if (sCurrent != this || !mUsage.isOpen(handle)) {
             throw new IOException("The Mac file is closed.");
         }
     }

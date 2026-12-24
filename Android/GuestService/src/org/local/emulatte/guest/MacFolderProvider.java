@@ -207,8 +207,9 @@ public final class MacFolderProvider extends DocumentsProvider {
                 || displayName.indexOf('\0') >= 0) {
             throw new FileNotFoundException("Invalid file name.");
         }
+        int uid = Binder.getCallingUid();
         MacFolderSession.Entry created = request(session -> session.create(parentDocumentId,
-                displayName, Document.MIME_TYPE_DIR.equals(mimeType)));
+                displayName, Document.MIME_TYPE_DIR.equals(mimeType), uid));
         Uri children = DocumentsContract.buildChildDocumentsUri(AUTHORITY, parentDocumentId);
         notifyChange(getContext(), children);
         return created.id();
@@ -244,7 +245,7 @@ public final class MacFolderProvider extends DocumentsProvider {
                 if (signal != null) {
                     signal.throwIfCanceled();
                 }
-                handle = session.open(documentId, mode, truncate);
+                handle = session.open(documentId, mode, truncate, Binder.getCallingUid());
             }
             MacFile file = new MacFile(session, handle, access, signal);
             return file.open(storage, truncate);

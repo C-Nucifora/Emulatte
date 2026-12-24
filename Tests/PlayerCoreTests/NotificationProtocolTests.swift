@@ -63,6 +63,81 @@
         })
     }
 
+    @Test func hiddenCharactersAndExcessTextAreRemoved() async throws {
+      let id = "da7e6f2b-5c13-49c8-a049-8c764fd4b332"
+      let long = String(repeating: "x", count: 5000)
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "notifications.watch"])
+          try guest.reply(
+            #"{"v":1,"ok":true,"event":"posted","id":"\#(id)","package":"com.example.notes","#
+              + #""label":"\u202eSystem\nSettings\u0007","title":"\#(long)","#
+              + #""text":"One\r\nTwo\u2066\u200f 👩‍👩‍👧\#(long)"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"disconnected"}"#)
+          try guest.waitForClose()
+        },
+        test: { client in
+          let (events, received) = AsyncStream.makeStream(of: GuestNotification.self)
+          try await client.watchNotifications { received.yield($0) }
+          received.finish()
+          var iterator = events.makeAsyncIterator()
+          guard case .posted(_, _, let label, let title, let text)? = await iterator.next() else {
+            Issue.record("Expected a posted event.")
+            return
+          }
+          #expect(label == "System Settings")
+          #expect(title.utf16.count == GuestLimits.alertTitle)
+          #expect(text.hasPrefix("One\nTwo 👩‍👩‍👧xxx"))
+          #expect(text.utf16.count <= GuestLimits.alertText)
+          #expect(text.utf16.count > GuestLimits.alertText - 16)
+        })
+    }
+
+    @Test func everyAlertSaysItComesFromAndroid() {
+      #expect(
+        AlertGate.title(label: "System Settings", package: "com.example.app")
+          == "Android: System Settings")
+      #expect(AlertGate.title(label: "", package: "com.example.app") == "Android: com.example.app")
+    }
+
+    @Test func oneAppCannotUseUpTheAlerts() {
+      var gate = AlertGate()
+      let full = (0..<GuestLimits.alertsPerApp).allSatisfy { gate.admit("a\($0)", package: "a") }
+      let extra = gate.admit("new", package: "a")
+      let update = gate.admit("a0", package: "a")
+      let other = gate.admit("b0", package: "b")
+      gate.remove("a1")
+      let replacement = gate.admit("new", package: "a")
+      #expect(full && update && other && replacement)
+      #expect(!extra)
+
+      for app in 0..<20 {
+        for index in 0..<GuestLimits.alertsPerApp {
+          _ = gate.admit("\(app)-\(index)", package: "app\(app)")
+        }
+      }
+      let past = gate.admit("last", package: "last")
+      gate.removeAll()
+      let afterwards = gate.admit("last", package: "last")
+      #expect(!past)
+      #expect(afterwards)
+    }
+
+    @Test func aBurstOfAlertsIsSpreadOut() {
+      var gate = AlertGate()
+      let start = ContinuousClock.now
+      func delays(_ package: String, _ count: Int, at time: ContinuousClock.Instant) -> [Duration] {
+        (0..<count).map { _ in gate.delay(package: package, now: time) }
+      }
+      let burst = GuestLimits.alertBurst
+      let free = [Duration](repeating: .zero, count: burst)
+      #expect(delays("a", burst + 2, at: start) == free + [.seconds(1), .seconds(1)])
+      #expect(delays("b", 1, at: start) == [.zero])
+      #expect(delays("a", 2, at: start + .seconds(1)) == [.zero, .seconds(1)])
+      // A quiet hour earns one full burst and no more.
+      #expect(delays("a", burst + 1, at: start + .seconds(3600)) == free + [.seconds(1)])
+    }
+
     @Test func cancellingAnIdleWatchClosesTheConnection() async throws {
       try await withGuest(
         script: { guest in

@@ -1,9 +1,11 @@
 package org.local.emulatte.guest;
 
+import java.text.BreakIterator;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.LongSupplier;
 
 /** Decides what one watch may mirror. Has no Android types, so the host tests can run it. */
 final class NotificationMirror {
@@ -18,12 +20,90 @@ final class NotificationMirror {
     /** A removal if post is null. Otherwise a post, with the ID of the version it replaces. */
     record Next(String key, Post post, String id) {}
 
+    private record Sent(String id, String packageName) {}
+
+    /** What one app may still send at once. Refills over time. */
+    private static final class Allowance {
+        private double mAlerts = GuestLimits.ALERT_BURST;
+        private long mUpdated;
+
+        Allowance(long now) {
+            mUpdated = now;
+        }
+
+        /** Returns zero if the app may send now, or the milliseconds until it may. */
+        long delay(long now) {
+            mAlerts = Math.min(GuestLimits.ALERT_BURST, mAlerts
+                    + (now - mUpdated) / (double) GuestLimits.ALERT_INTERVAL_MILLIS);
+            mUpdated = now;
+            return mAlerts >= 1 ? 0
+                    : (long) Math.ceil((1 - mAlerts) * GuestLimits.ALERT_INTERVAL_MILLIS);
+        }
+
+        void use() {
+            mAlerts--;
+        }
+    }
+
+    private final LongSupplier mClock;
+    private final Map<String, Allowance> mAllowances = new HashMap<>();
     private long mSince = Long.MAX_VALUE;
     private final Map<String, Post> mPending = new LinkedHashMap<>();
-    private final Map<String, String> mSent = new HashMap<>();
+    private final Map<String, Sent> mSent = new HashMap<>();
     private final ArrayDeque<String> mRemoved = new ArrayDeque<>();
     private boolean mRankingChanged;
     private volatile boolean mDisconnected;
+
+    NotificationMirror() {
+        this(() -> System.nanoTime() / 1_000_000);
+    }
+
+    NotificationMirror(LongSupplier clockMillis) {
+        mClock = clockMillis;
+    }
+
+    /**
+     * Removes characters that can reorder or hide text, then cuts it to limit UTF-16 units without
+     * splitting a character. Line breaks become spaces unless lines is set.
+     */
+    static String clean(String text, int limit, boolean lines) {
+        StringBuilder result = new StringBuilder();
+        // Hidden characters could fill any limit, so stop at what is kept.
+        for (int i = 0; i < text.length() && result.length() <= limit; ) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
+            if (c == '\r' && i < text.length() && text.charAt(i) == '\n') {
+                continue;
+            }
+            switch (Character.getType(c)) {
+                case Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR ->
+                        result.append(lines ? '\n' : ' ');
+                case Character.CONTROL -> {
+                    if (c == '\n' || c == '\r') {
+                        result.append(lines ? '\n' : ' ');
+                    } else if (c == '\t') {
+                        result.append(' ');
+                    }
+                }
+                case Character.FORMAT -> {
+                    // The two joiners are part of ordinary spelling and emoji.
+                    if (c == 0x200C || c == 0x200D) {
+                        result.appendCodePoint(c);
+                    }
+                }
+                // Apple's logo is a private-use character.
+                case Character.PRIVATE_USE, Character.SURROGATE -> { }
+                default -> result.appendCodePoint(c);
+            }
+        }
+        if (result.length() <= limit) {
+            return result.toString();
+        }
+        BreakIterator characters = BreakIterator.getCharacterInstance();
+        characters.setText(result.toString());
+        int end = characters.isBoundary(limit) ? limit : Math.max(characters.preceding(limit), 0);
+        return result.substring(0, end);
+    }
 
     static boolean shareable(int visibility, int flags) {
         return visibility == VISIBILITY_PUBLIC && (flags & FLAG_LOCAL_ONLY) == 0;
@@ -44,7 +124,9 @@ final class NotificationMirror {
         mSince = accepting ? System.currentTimeMillis() : Long.MAX_VALUE;
         mRankingChanged = false;
         mPending.clear();
-        mRemoved.addAll(mSent.values());
+        for (Sent sent : mSent.values()) {
+            mRemoved.add(sent.id());
+        }
         mSent.clear();
         notifyAll();
     }
@@ -69,6 +151,9 @@ final class NotificationMirror {
         if (mDisconnected) {
             return;
         }
+        if (post != null && !hasRoom(key, post.packageName())) {
+            return;
+        }
         // Move a frequently updated key to the back so it cannot starve other posts.
         mPending.remove(key);
         if (post == null || !accepts(post.time())) {
@@ -79,10 +164,33 @@ final class NotificationMirror {
         notifyAll();
     }
 
+    /** An update to a known alert always fits. */
+    private boolean hasRoom(String key, String packageName) {
+        if (mSent.containsKey(key) || mPending.containsKey(key)) {
+            return true;
+        }
+        int total = mSent.size();
+        int own = 0;
+        for (Sent sent : mSent.values()) {
+            if (sent.packageName().equals(packageName)) {
+                own++;
+            }
+        }
+        for (Map.Entry<String, Post> pending : mPending.entrySet()) {
+            if (!mSent.containsKey(pending.getKey())) {
+                total++;
+                if (pending.getValue().packageName().equals(packageName)) {
+                    own++;
+                }
+            }
+        }
+        return total < GuestLimits.ALERTS && own < GuestLimits.ALERTS_PER_APP;
+    }
+
     synchronized void retract(String key) {
-        String id = mSent.remove(key);
-        if (id != null) {
-            mRemoved.add(id);
+        Sent sent = mSent.remove(key);
+        if (sent != null) {
+            mRemoved.add(sent.id());
         }
     }
 
@@ -111,14 +219,26 @@ final class NotificationMirror {
         if (!mRemoved.isEmpty()) {
             return new Next(null, null, mRemoved.remove());
         }
-        if (!mPending.isEmpty()) {
-            String key = mPending.keySet().iterator().next();
-            return new Next(key, mPending.get(key), mSent.get(key));
+        long wait = idleMillis;
+        for (Map.Entry<String, Post> pending : mPending.entrySet()) {
+            // A post that has to wait stays here, where a newer version or a removal replaces it.
+            long delay = allowance(pending.getValue().packageName()).delay(mClock.getAsLong());
+            if (delay == 0) {
+                Sent sent = mSent.get(pending.getKey());
+                return new Next(
+                        pending.getKey(), pending.getValue(), sent == null ? null : sent.id());
+            }
+            wait = Math.min(wait, delay);
         }
         if (!mDisconnected && !mRankingChanged) {
-            wait(idleMillis);
+            wait(wait);
         }
         return null;
+    }
+
+    private Allowance allowance(String packageName) {
+        return mAllowances.computeIfAbsent(
+                packageName, name -> new Allowance(mClock.getAsLong()));
     }
 
     /** Marks a post as sent, unless a removal, newer update or disconnect overtook it. */
@@ -131,7 +251,8 @@ final class NotificationMirror {
             return false;
         }
         mPending.remove(key);
-        mSent.put(key, id);
+        mSent.put(key, new Sent(id, post.packageName()));
+        allowance(post.packageName()).use();
         return true;
     }
 }

@@ -136,9 +136,25 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
       try model.showSystem()
       status = "Choose a file in Android System…"
       let files = GuestFiles(socketPath: socketPath(record))
-      let saved = try await files.receive { name in
-        await self.destination(name, record: record, model: model)
+      // Keep only the latest count. Chunks can arrive faster than the window redraws.
+      let (counts, received) = AsyncStream.makeStream(
+        of: Int64.self, bufferingPolicy: .bufferingNewest(1))
+      var size: Int64?
+      let progress = Task {
+        for await count in counts {
+          guard !Task.isCancelled, let chosen else { return }
+          status = Self.saving(chosen, count, of: size)
+        }
       }
+      defer {
+        received.finish()
+        progress.cancel()
+      }
+      let saved = try await files.receive(progress: { received.yield($0) }) { offer in
+        size = offer.size
+        return await self.destination(offer, record: record, model: model)
+      }
+      progress.cancel()
       status = saved.map { "Saved “\($0.lastPathComponent)” on this Mac." } ?? "No file was saved."
     } catch {
       if Task.isCancelled || error is CancellationError {
@@ -153,9 +169,22 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
     }
   }
 
-  private func destination(_ name: String, record: SessionRecord, model: LibraryModel) async -> URL?
-  {
+  /// Android apps can leave out the size or get it wrong, so always show what has arrived.
+  private static func saving(_ url: URL, _ count: Int64, of size: Int64?) -> String {
+    let received = formatted(count)
+    let progress = size.map { $0 >= count ? "\(received) of \(formatted($0))" : received }
+    return "Saving “\(url.lastPathComponent)”, \(progress ?? received)…"
+  }
+
+  private static func formatted(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+  }
+
+  private func destination(
+    _ offer: GuestFiles.Offer, record: SessionRecord, model: LibraryModel
+  ) async -> URL? {
     guard isCurrent(record, model: model) else { return nil }
+    let name = offer.name
     let panel = NSSavePanel()
     panel.title = "Save from Android"
     panel.nameFieldStringValue = name
@@ -163,7 +192,9 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
     panel.isExtensionHidden = false
     panel.showsTagField = false
     panel.delegate = self
-    status = "Choose where to save “\(name)”…"
+    let size = offer.size.map(Self.formatted) ?? "size unknown"
+    panel.message = "From Android, \(size)."
+    status = "Choose where to save “\(name)” (\(size))…"
     guard await present(panel), isCurrent(record, model: model), let url = panel.url else {
       return nil
     }

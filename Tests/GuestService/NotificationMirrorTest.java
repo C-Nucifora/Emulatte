@@ -11,6 +11,7 @@ final class NotificationMirrorTest {
     /** Later than any unlock, but refused while locked. */
     private static final long FRESH = Long.MAX_VALUE - 1;
 
+    private static long sNow;
     private static int sRun;
     private static int sFailed;
 
@@ -133,6 +134,72 @@ final class NotificationMirrorTest {
             idle(mirror);
         });
 
+        test("limit: one app cannot use up the alerts, sent or waiting", () -> {
+            NotificationMirror mirror = unlocked();
+            send(mirror, "a0", "id-a0");
+            for (int i = 1; i < GuestLimits.ALERTS_PER_APP; i++) {
+                mirror.update("a" + i, post(FRESH));
+            }
+            mirror.update("extra", post(FRESH));
+            mirror.update("other", from("other"));
+            mirror.update("a0", post(FRESH));
+            // Everything but a0, which was already sent, and the extra one.
+            check(drain(mirror).equals(GuestLimits.ALERTS_PER_APP + " alerts, other"));
+
+            mirror.update("a1", null);
+            mirror.next(1);
+            mirror.update("extra", post(FRESH));
+            check(drain(mirror).equals("1 alerts, extra"));
+        });
+        test("limit: the total is bounded across apps", () -> {
+            NotificationMirror mirror = unlocked();
+            for (int i = 0; i < GuestLimits.ALERTS + 1; i++) {
+                mirror.update("key" + i, from("app" + i));
+            }
+            check(drain(mirror).startsWith(GuestLimits.ALERTS + " alerts"));
+        });
+        test("rate: a burst passes, then the newest versions wait their turn", () -> {
+            sNow = 0;
+            NotificationMirror mirror = new NotificationMirror(() -> sNow);
+            mirror.reset(true);
+            for (int i = 0; i < GuestLimits.ALERT_BURST; i++) {
+                send(mirror, "a" + i, "id-" + i);
+            }
+            mirror.update("a0", post(FRESH));
+            NotificationMirror.Post latest = post(FRESH);
+            mirror.update("a0", latest);
+            idle(mirror);
+            // Another app is not held up.
+            mirror.update("b", from("other"));
+            NotificationMirror.Next next = mirror.next(1);
+            check(next.key().equals("b") && mirror.commit("b", next.post(), "id-b", true));
+            // Neither is taking an alert back.
+            mirror.update("a1", null);
+            removed(mirror, "id-1");
+
+            sNow += GuestLimits.ALERT_INTERVAL_MILLIS;
+            next = mirror.next(1);
+            check(next.post() == latest && next.id().equals("id-0"));
+            check(mirror.commit("a0", latest, "id-0", true));
+            mirror.update("a2", post(FRESH));
+            idle(mirror);
+        });
+        test("text: controls and direction overrides are removed", () -> {
+            equal("System Settings", NotificationMirror.clean(
+                    "\u202eSystem\nSet\u0007tings\u2069\uf8ff", 99, false));
+            equal("One\nTwo\nThree Four", NotificationMirror.clean(
+                    "One\r\nTwo\u2028Three\tFour", 99, true));
+            String joined = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \ud83d\udc69\u200d\ud83d\udc67";
+            equal(joined, NotificationMirror.clean(joined, 99, false));
+        });
+        test("text: long text is cut between characters", () -> {
+            equal("x".repeat(GuestLimits.ALERT_TEXT), NotificationMirror.clean(
+                    "x".repeat(100_000), GuestLimits.ALERT_TEXT, true));
+            equal("ab", NotificationMirror.clean("ab\ud83d\ude00", 3, false));
+            equal("a", NotificationMirror.clean("ae\u0301\u0302", 3, false));
+            equal("", NotificationMirror.clean("\u202e".repeat(100_000), 3, false));
+        });
+
         System.out.println((sRun - sFailed) + "/" + sRun + " passed");
         if (sFailed > 0) {
             System.exit(1);
@@ -140,13 +207,41 @@ final class NotificationMirrorTest {
     }
 
     private static NotificationMirror unlocked() {
-        NotificationMirror mirror = new NotificationMirror();
+        NotificationMirror mirror = new NotificationMirror(() -> sNow);
         mirror.reset(true);
         return mirror;
     }
 
     private static NotificationMirror.Post post(long time) {
         return new NotificationMirror.Post(time, "app", "title", "text");
+    }
+
+    private static NotificationMirror.Post from(String app) {
+        return new NotificationMirror.Post(FRESH, app, "title", "text");
+    }
+
+    /** Sends whatever is due and reports how many alerts went out and the last one's key. */
+    private static String drain(NotificationMirror mirror) throws InterruptedException {
+        java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+        while (true) {
+            // Skip ahead so the rate limit never holds anything back here.
+            sNow += GuestLimits.ALERT_BURST * GuestLimits.ALERT_INTERVAL_MILLIS;
+            NotificationMirror.Next next = mirror.next(1);
+            if (next == null) {
+                break;
+            }
+            keys.remove(next.key());
+            keys.add(next.key());
+            check(mirror.commit(next.key(), next.post(), next.key(), true));
+        }
+        keys.remove("a0");
+        return keys.size() + " alerts, " + (keys.isEmpty() ? "" : keys.toArray()[keys.size() - 1]);
+    }
+
+    private static void equal(String expected, String actual) {
+        if (!expected.equals(actual)) {
+            throw new AssertionError("expected <" + expected + "> but got <" + actual + ">");
+        }
     }
 
     private static void send(NotificationMirror mirror, String key, String id)
