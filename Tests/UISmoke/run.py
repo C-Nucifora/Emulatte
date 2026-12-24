@@ -56,6 +56,7 @@ def exercise(driver, output, home, stack):
                SMOKE_TRACE=str(trace), PYTHONDONTWRITEBYTECODE="1")
     session = home / "Library/Application Support/Emulatte/Session.json"
     running = {}
+    system = "Android System"
     log = stack.enter_context((output / "player.log").open("w"))
 
     def tool(*args):
@@ -107,6 +108,12 @@ def exercise(driver, output, home, stack):
     def state():
         found = json.loads(tool("state", manager))
         return found["titles"], found["regular"]
+
+    def close_library():
+        # The library's title follows the page it shows.
+        titles, _ = state()
+        title, = (title for title in titles if title != system)
+        tool("close", manager, title)
 
     def open_app(label):
         package = library[label]["package"]
@@ -211,7 +218,7 @@ def exercise(driver, output, home, stack):
     # With the library open, Android must outlast the ten second grace period.
     tool("menu", manager, "Keep Android ready")
     tool("menu", manager, "Open Library")
-    library_title, = wait("Library opened", lambda: state()[0])
+    wait("Library opened", lambda: state()[0])
     tool("menu", manager, "Resume Android")
     wait("Resumed from the menu", lambda: commands().count("resume") == 3)
     open_app("Lime")
@@ -220,16 +227,15 @@ def exercise(driver, output, home, stack):
     quit("Lime")
     time.sleep(13)
     check(commands().count("pause") == 3, "Android paused under an open library")
-    tool("close", manager, library_title)
+    close_library()
     wait("Closing the library paused Android", lambda: commands().count("pause") == 4)
     # Android System needs the menu bar and the Dock icon, with or without the library.
     check(state() == ([], False), "The background manager kept its Dock icon")
-    system = "Android System"
     tool("menu", manager, "Show Android System")
     wait("Android System opened alone", lambda: state() == ([system], True))
     tool("menu", manager, "Open Library")
     wait("Library joined it", lambda: len(state()[0]) == 2)
-    tool("close", manager, library_title)
+    close_library()
     wait("Library closed", lambda: state()[0] == [system])
     time.sleep(1)
     check(state() == ([system], True), "Closing the library hid the menus of Android System")
