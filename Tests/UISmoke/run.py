@@ -266,6 +266,9 @@ def main():
             with ExitStack() as stack:
                 exercise(driver, output, home, stack)
         finally:
+            # The app keeps the engine's output here, and the folder is about to go.
+            for log in home.glob("Library/Application Support/Emulatte/Instances/*/engine.log"):
+                (output / "engine.log").write_bytes(log.read_bytes())
             for path in sorted(output.glob("*")):
                 if path.suffix in (".log", ".jsonl"):
                     print(path.name, path.read_text())

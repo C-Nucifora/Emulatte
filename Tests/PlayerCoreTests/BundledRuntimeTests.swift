@@ -1,0 +1,426 @@
+#if os(macOS)
+  import Foundation
+  import Synchronization
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("Bundled engine and renderer")
+  struct BundledRuntimeTests {
+    @Test func findsTheEngineAndRendererInsideTheBundle() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        #expect(bundled.engine.path == fake.engine.path)
+        #expect(bundled.renderer.path == fake.renderer.path)
+        #expect(bundled.version == "1.2.3 (45)")
+        #expect(bundled.rendererVersion == "emulatte.1")
+        #expect(bundled.rendererBuild == "gfxstream-test")
+      }
+    }
+
+    @Test func aBundleWithoutBothPartsHasNoDefaults() throws {
+      try withFakeApp { fake in
+        try files.removeItem(at: fake.renderer)
+        #expect(BundledRuntime(app: fake.app) == nil)
+      }
+      try withFakeApp { fake in
+        try files.removeItem(at: fake.engine)
+        #expect(BundledRuntime(app: fake.app) == nil)
+      }
+    }
+
+    @Test func aDeveloperEngineInTheBundleIsNeverADefault() throws {
+      try withFakeApp { fake in
+        let developer = fake.app.appending(path: "Contents/Helpers/avo-vmm-dev")
+        try files.moveItem(at: fake.engine, to: developer)
+        #expect(BundledRuntime(app: fake.app) == nil)
+        var settings = RuntimeConfiguration()
+        settings.images = fake.images
+        #expect(!settings.isConfigured(with: BundledRuntime(app: fake.app)))
+      }
+    }
+
+    @Test func anImageIsTheOnlyChoiceABuiltInRuntimeNeeds() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        var settings = RuntimeConfiguration()
+        #expect(!settings.isConfigured(with: bundled))
+        settings.images = fake.images
+        #expect(settings.isConfigured(with: bundled))
+        #expect(!settings.isConfigured(with: nil))
+        #expect(!settings.isDeveloperEngine)
+
+        let checked = try #require(
+          try settings.checkedFiles(bundled: bundled, signing: FakeSignatures()))
+        #expect(checked.engine.path == fake.engine.path)
+        #expect(checked.renderer?.path == fake.renderer.path)
+        #expect(checked.layers?.path == fake.renderer.appending(path: "avo-layer").path)
+
+        // Nothing about the bundle is saved, because the app can move.
+        let saved = String(decoding: try JSONEncoder().encode(settings), as: UTF8.self)
+        #expect(!saved.contains("Helpers"))
+        #expect(!saved.contains("Resources"))
+      }
+    }
+
+    @Test func withoutABundleNothingIsChosenForYou() throws {
+      try withFakeApp { fake in
+        var settings = RuntimeConfiguration()
+        settings.images = fake.images
+        #expect(settings.engine(with: nil) == nil)
+        #expect(settings.rendererFolder(with: nil) == nil)
+        #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: nil, signing: FakeSignatures())
+        }
+      }
+    }
+
+    @Test func aChosenEngineAndRendererReplaceTheBuiltInOnes() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        let developer = fake.root.appending(path: "own/avo-vmm-dev")
+        try makeFile(developer, mode: 0o755)
+        let renderer = fake.root.appending(path: "own/Renderer", directoryHint: .isDirectory)
+        try makeRenderer(renderer)
+
+        var settings = RuntimeConfiguration()
+        settings.images = fake.images
+        settings.executable = developer
+        settings.renderer = renderer
+        #expect(settings.isDeveloperEngine)
+        let checked = try #require(
+          try settings.checkedFiles(bundled: bundled, signing: FakeSignatures()))
+        #expect(checked.engine == developer)
+        #expect(checked.renderer == renderer)
+        // Your own engine writes and loads its own layer.
+        #expect(checked.layers == nil)
+
+        settings.executable = nil
+        settings.renderer = nil
+        #expect(settings.engine(with: bundled) == bundled.engine)
+        #expect(settings.rendererFolder(with: bundled) == bundled.renderer)
+      }
+    }
+
+    @Test func softwareRenderingSurvivesARestartAndCanBeUndone() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        var settings = RuntimeConfiguration()
+        settings.images = fake.images
+        settings.softwareRendering = true
+        let restored = try JSONDecoder().decode(
+          RuntimeConfiguration.self, from: JSONEncoder().encode(settings))
+        #expect(restored.softwareRendering)
+        #expect(restored.rendererFolder(with: bundled) == nil)
+        let checked = try #require(
+          try restored.checkedFiles(bundled: bundled, signing: FakeSignatures()))
+        #expect(checked.renderer == nil)
+        #expect(checked.layers == nil)
+
+        settings.softwareRendering = false
+        #expect(settings.rendererFolder(with: bundled) == bundled.renderer)
+        var fresh = RuntimeConfiguration()
+        fresh.images = fake.images
+        #expect(settings == fresh)
+      }
+    }
+
+    @Test func linksIntoFrameworksPassAndAreResolved() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        let libraries = try RuntimeChecks.renderer(bundled.renderer, bundled: bundled)
+        #expect(libraries.count == 3)
+        for library in libraries {
+          #expect(library.deletingLastPathComponent().lastPathComponent == "Frameworks")
+        }
+      }
+    }
+
+    @Test(arguments: [
+      "Contents/Resources/Renderer/lib64/libgfxstream_backend.dylib",
+      "Contents/Resources/Renderer/lib64/vulkan/libMoltenVK.dylib",
+      "Contents/Resources/Renderer/avo-layer/libVkLayer_avo_native_astc.dylib",
+      "Contents/Resources/Renderer/avo-layer/VkLayer_avo_native_astc.json",
+      "Contents/Resources/Renderer/lib64/vulkan/MoltenVK_icd.json",
+    ])
+    func aLinkOutOfTheBundleIsRefused(path: String) throws {
+      try withFakeApp { fake in
+        let outside = fake.root.appending(path: "outside")
+        try makeFile(outside)
+        let link = fake.app.appending(path: path)
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(at: link, withDestinationURL: outside)
+        #expect(throws: PlayerError.self) { try fake.validate() }
+      }
+    }
+
+    @Test func aBuiltInRendererFolderThatIsItselfALinkOutIsRefused() throws {
+      try withFakeApp { fake in
+        let outside = fake.root.appending(path: "Renderer", directoryHint: .isDirectory)
+        try makeRenderer(outside)
+        try files.removeItem(at: fake.renderer)
+        try files.createSymbolicLink(at: fake.renderer, withDestinationURL: outside)
+        #expect(throws: PlayerError.self) { try fake.validate() }
+      }
+    }
+
+    @Test func aBuiltInEngineReachedThroughALinkOutIsRefused() throws {
+      try withFakeApp { fake in
+        let helpers = fake.app.appending(path: "Contents/Helpers")
+        let outside = fake.root.appending(path: "Helpers")
+        try files.moveItem(at: helpers, to: outside)
+        try files.createSymbolicLink(at: helpers, withDestinationURL: outside)
+        #expect(throws: PlayerError.self) { try fake.validate() }
+      }
+    }
+
+    @Test func aMissingLibraryIsNamed() throws {
+      try withFakeApp { fake in
+        try files.removeItem(at: fake.frameworks.appending(path: "libvulkan.dylib"))
+        let error = #expect(throws: PlayerError.self) { try fake.validate() }
+        #expect(error?.localizedDescription.contains("lib64/vulkan/libvulkan.dylib") == true)
+        #expect(error?.localizedDescription.contains("Reinstall") == true)
+      }
+    }
+
+    @Test func anEmptyLibraryOrAFolderInItsPlaceIsRefused() throws {
+      try withFakeApp { fake in
+        let library = fake.frameworks.appending(path: "libvulkan.dylib")
+        try Data().write(to: library)
+        #expect(throws: PlayerError.self) { try fake.validate() }
+        try files.removeItem(at: library)
+        try files.createDirectory(at: library, withIntermediateDirectories: false)
+        #expect(throws: PlayerError.self) { try fake.validate() }
+      }
+    }
+
+    @Test func aChosenFolderMayLinkWithinItselfOrIntoTheApp() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        let folder = fake.root.appending(path: "Renderer", directoryHint: .isDirectory)
+        try makeRenderer(folder)
+        let inside = folder.appending(path: "lib64/libgfxstream_backend.dylib")
+        let real = folder.appending(path: "backend.dylib")
+        try files.moveItem(at: inside, to: real)
+        try files.createSymbolicLink(at: inside, withDestinationURL: real)
+        let shared = folder.appending(path: "lib64/vulkan/libvulkan.dylib")
+        try files.removeItem(at: shared)
+        try files.createSymbolicLink(
+          at: shared, withDestinationURL: fake.frameworks.appending(path: "libvulkan.dylib"))
+        _ = try RuntimeChecks.renderer(folder, bundled: bundled)
+
+        let outside = fake.root.appending(path: "outside.dylib")
+        try makeFile(outside)
+        try files.removeItem(at: shared)
+        try files.createSymbolicLink(at: shared, withDestinationURL: outside)
+        #expect(throws: PlayerError.self) {
+          try RuntimeChecks.renderer(folder, bundled: bundled)
+        }
+      }
+    }
+
+    @Test func aChosenFolderCannotLinkToASiblingWithALongerName() throws {
+      try withFakeApp { fake in
+        let folder = fake.root.appending(path: "Renderer", directoryHint: .isDirectory)
+        try makeRenderer(folder)
+        let outside = fake.root.appending(path: "Renderer-other/libvulkan.dylib")
+        try makeFile(outside)
+        let library = folder.appending(path: "lib64/vulkan/libvulkan.dylib")
+        try files.removeItem(at: library)
+        try files.createSymbolicLink(at: library, withDestinationURL: outside)
+        #expect(throws: PlayerError.self) { try RuntimeChecks.renderer(folder, bundled: nil) }
+      }
+    }
+
+    @Test func aMissingLayerFolderLeavesTheEnvironmentAlone() throws {
+      try withFakeApp { fake in
+        try files.removeItem(at: fake.renderer.appending(path: "avo-layer"))
+        let checked = try #require(try fake.validate())
+        #expect(checked.layers == nil)
+      }
+    }
+
+    @Test func theBundledLayerLeadsTheSearchPath() throws {
+      let cache = URL(filePath: "/tmp/cache", directoryHint: .isDirectory)
+      let layers = URL(filePath: "/Applications/Emulatte.app/avo-layer")
+      let inherited = ["PATH": "/usr/bin", "VK_ADD_LAYER_PATH": "/mine"]
+      let environment = try RuntimeChecks.engineEnvironment(
+        inherited, cache: cache, layers: layers)
+      #expect(environment["VK_ADD_LAYER_PATH"] == "\(layers.path):/mine")
+      #expect(environment["AVO_GPU_CACHE_DIR"] == cache.path)
+      #expect(environment["PATH"] == "/usr/bin")
+
+      for empty in [[:], ["VK_ADD_LAYER_PATH": ""]] {
+        let alone = try RuntimeChecks.engineEnvironment(empty, cache: cache, layers: layers)
+        #expect(alone["VK_ADD_LAYER_PATH"] == layers.path)
+      }
+      let without = try RuntimeChecks.engineEnvironment(inherited, cache: cache, layers: nil)
+      #expect(without["VK_ADD_LAYER_PATH"] == "/mine")
+      #expect(throws: PlayerError.self) {
+        try RuntimeChecks.engineEnvironment(
+          [:], cache: cache, layers: URL(filePath: "/Apps: old/avo-layer"))
+      }
+    }
+
+    @Test func aDeveloperIDBuildChecksEveryMachOItHandsOver() throws {
+      try withFakeApp { fake in
+        let signing = FakeSignatures(team: "TEAM123456")
+        _ = try fake.validate(signing)
+        #expect(
+          signing.checked.sorted() == [
+            "avo-vmm", "libMoltenVK.dylib", "libVkLayer_avo_native_astc.dylib",
+            "libgfxstream_backend.dylib", "libvulkan.dylib",
+          ])
+      }
+    }
+
+    @Test(arguments: ["avo-vmm", "libMoltenVK.dylib", "libVkLayer_avo_native_astc.dylib"])
+    func aDeveloperIDBuildRefusesAnotherSigner(name: String) throws {
+      try withFakeApp { fake in
+        let signing = FakeSignatures(team: "TEAM123456", refused: name)
+        let error = #expect(throws: PlayerError.self) { try fake.validate(signing) }
+        #expect(error?.localizedDescription.hasPrefix(name) == true)
+      }
+    }
+
+    @Test func anAdHocBuildSkipsTheTeamCheckAndSaysSo() throws {
+      try withFakeApp { fake in
+        let signing = FakeSignatures(refused: "avo-vmm")
+        _ = try fake.validate(signing)
+        #expect(signing.checked.isEmpty)
+        #expect(signing.teamStatus.contains("skips the team check"))
+        #expect(FakeSignatures(team: "TEAM123456").teamStatus.contains("TEAM123456"))
+      }
+    }
+
+    @Test func anUnreadableSignatureStopsTheStart() throws {
+      try withFakeApp { fake in
+        #expect(throws: PlayerError.self) { try fake.validate(FakeSignatures(broken: true)) }
+      }
+    }
+
+    @Test func systemSignaturesRefuseAdHocAndUnsignedFiles() throws {
+      try withFakeApp { fake in
+        let system = SystemSignatures()
+        // The test runner has no Developer ID signature, like a development build.
+        #expect(try system.appTeam() == nil)
+
+        let copy = fake.root.appending(path: "copy")
+        try files.copyItem(at: URL(filePath: "/usr/bin/true"), to: copy)
+        let sign = Process()
+        sign.executableURL = URL(filePath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--timestamp=none", copy.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        #expect(sign.terminationStatus == 0)
+
+        #expect(!system.isSigned(copy, byTeam: "TEAM123456"))
+        #expect(!system.isSigned(fake.engine, byTeam: "TEAM123456"))
+        #expect(!system.isSigned(URL(filePath: "/usr/bin/true"), byTeam: "TEAM123456"))
+        #expect(!system.isSigned(copy, byTeam: "\" or anchor apple"))
+      }
+    }
+  }
+
+  private final class FakeSignatures: SignatureChecking {
+    private let team: String?
+    private let refused: String?
+    private let broken: Bool
+    private let seen = Mutex<[String]>([])
+
+    init(team: String? = nil, refused: String? = nil, broken: Bool = false) {
+      self.team = team
+      self.refused = refused
+      self.broken = broken
+    }
+
+    var checked: [String] { seen.withLock { $0 } }
+
+    func appTeam() throws -> String? {
+      if broken { throw PlayerError("Unreadable.") }
+      return team
+    }
+
+    func isSigned(_ file: URL, byTeam team: String) -> Bool {
+      seen.withLock { $0.append(file.lastPathComponent) }
+      return team == self.team && file.lastPathComponent != refused
+    }
+  }
+
+  /// The layout that Tools/Release/package.sh writes, with stand-in files.
+  private struct FakeApp {
+    let root: URL
+    var app: URL { root.appending(path: "Emulatte.app", directoryHint: .isDirectory) }
+    var engine: URL { app.appending(path: "Contents/Helpers/avo-vmm") }
+    var frameworks: URL { app.appending(path: "Contents/Frameworks") }
+    var renderer: URL {
+      app.appending(path: "Contents/Resources/Renderer", directoryHint: .isDirectory)
+    }
+    var images: URL { root.appending(path: "Images", directoryHint: .isDirectory) }
+
+    @discardableResult
+    func validate(_ signing: FakeSignatures = FakeSignatures()) throws
+      -> RuntimeConfiguration.Files?
+    {
+      let bundled = try #require(BundledRuntime(app: app))
+      var settings = RuntimeConfiguration()
+      settings.images = images
+      return try settings.checkedFiles(bundled: bundled, signing: signing)
+    }
+  }
+
+  private var files: FileManager { .default }
+
+  private func makeFile(_ url: URL, _ text: String = "stand-in", mode: Int = 0o644) throws {
+    try files.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(text.utf8).write(to: url)
+    try files.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+  }
+
+  private func makeRenderer(_ folder: URL) throws {
+    for name in RuntimeChecks.libraries + [RuntimeChecks.loaderManifest] {
+      try makeFile(folder.appending(path: name))
+    }
+  }
+
+  private func withFakeApp(_ body: (FakeApp) throws -> Void) throws {
+    let root = files.temporaryDirectory.appending(
+      path: "bundled-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+    try files.createDirectory(
+      at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: root) }
+    let fake = FakeApp(root: root)
+
+    let plist = try PropertyListSerialization.data(
+      fromPropertyList: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "45"],
+      format: .xml, options: 0)
+    try files.createDirectory(
+      at: fake.app.appending(path: "Contents"), withIntermediateDirectories: true)
+    try plist.write(to: fake.app.appending(path: "Contents/Info.plist"))
+    try makeFile(fake.engine, mode: 0o755)
+    try files.createDirectory(at: fake.images, withIntermediateDirectories: false)
+
+    let view = fake.renderer
+    try makeFile(view.appending(path: RuntimeChecks.loaderManifest))
+    try makeFile(view.appending(path: RuntimeChecks.layerManifest))
+    try makeFile(
+      view.appending(path: "source.properties"),
+      "Pkg.Desc=test\nPkg.Revision=emulatte.1\nPkg.BuildId=gfxstream-test\n")
+    for (link, up) in [
+      (RuntimeChecks.libraries[0], "../../../"), (RuntimeChecks.libraries[1], "../../../../"),
+      (RuntimeChecks.libraries[2], "../../../../"), (RuntimeChecks.layerLibrary, "../../../"),
+    ] {
+      let name = URL(filePath: link).lastPathComponent
+      try makeFile(fake.frameworks.appending(path: name))
+      let url = view.appending(path: link)
+      try files.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      // Relative, as codesign seals them.
+      try files.createSymbolicLink(
+        atPath: url.path, withDestinationPath: "\(up)Frameworks/\(name)")
+    }
+    try body(fake)
+  }
+#endif

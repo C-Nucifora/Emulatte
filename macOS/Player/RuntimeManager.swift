@@ -952,7 +952,9 @@ final class RuntimeManager: NSObject, ObservableObject {
         error = "Android requested a restart. Start Android again."
       case 75:
         error =
-          "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
+          settings.renderer == nil
+          ? "The GPU renderer failed. Choose Use Software next to GPU renderer to try without it."
+          : "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
       case 76:
         error =
           "Android requested a factory reset. Emulatte stopped the VM. Check your backup before restarting."
@@ -963,6 +965,8 @@ final class RuntimeManager: NSObject, ObservableObject {
         error =
           "The engine exited with status \(status). Check the image, entitlements and engine logs."
       }
+      // The engine's own reason beats a guess from its exit status.
+      if status != 0, record == nil, let reason = plan?.log?.lastError { error = reason }
     }
     finish()
     if restart { start() }

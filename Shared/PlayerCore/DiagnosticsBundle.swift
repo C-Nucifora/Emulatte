@@ -34,6 +34,7 @@ public struct DiagnosticsBundle: Sendable {
   public var runtime: URL?
   private let settings: RuntimeConfiguration
   var support = PlayerPaths.support
+  var bundled = BundledRuntime.current
   var reports = URL.libraryDirectory.appending(path: "Logs/DiagnosticReports")
 
   public init(settings: RuntimeConfiguration) {
@@ -91,7 +92,7 @@ public struct DiagnosticsBundle: Sendable {
     var omitted = [
       "Images, disks and Android user data are private. Only recorded image hashes and sizes are included.",
       "Clipboard, notifications and shared folders are private.",
-      "Emulatte does not save an app log or redirect engine stderr.",
+      "Emulatte does not save an app log.",
       "Logs omit partial first lines, paths and likely secrets. Review for personal data before sharing.",
     ]
   }
@@ -123,7 +124,8 @@ public struct DiagnosticsBundle: Sendable {
     let state = Session(
       phase: phase.map(clean) ?? control?.phase ?? "Unknown",
       timeToAppListSeconds: bootTime.map { Double($0.components.seconds) + Double($0.components.attoseconds) / 1e18 },
-      configuredBackend: settings.mode == .managed ? (settings.renderer == nil ? "software" : "gfxstream") : nil,
+      configuredBackend: settings.mode == .managed
+        ? (settings.rendererFolder(with: bundled) == nil ? "software" : "gfxstream") : nil,
       activeGPU: (graphics ?? control?.gpu).map(clean),
       attachedDisplays: control?.displays, diskFull: control?.diskFull)
     try write("session.json", encoder.encode(state))
@@ -142,7 +144,7 @@ public struct DiagnosticsBundle: Sendable {
       manifest.omitted.append("No readable image manifest for this instance.")
     }
 
-    for log in ["kernel", "console", "logcat", "avo-vmm"] {
+    for log in ["kernel", "console", "logcat", "avo-vmm", "engine"] {
       for name in ["\(log).log", "\(log).1.log"] {
         guard let instance, let tail = Self.read(instance.appending(path: name), tail: true) else {
           manifest.omitted.append("\(name) is missing or unreadable.")
@@ -340,9 +342,10 @@ extension DiagnosticsBundle {
 
   private func configuration() -> Configuration {
     Configuration(
-      mode: settings.mode.rawValue, executable: settings.executable.map { clean($0.lastPathComponent) },
+      mode: settings.mode.rawValue,
+      executable: settings.engine(with: bundled).map { clean($0.lastPathComponent) },
       images: settings.images.map { clean($0.lastPathComponent) },
-      renderer: settings.renderer.map { clean($0.lastPathComponent) },
+      renderer: settings.rendererFolder(with: bundled).map { clean($0.lastPathComponent) },
       runtime: runtime.map { clean($0.lastPathComponent) },
       cpus: settings.cpus, memoryMiB: settings.memoryMiB, dataSizeGiB: settings.dataSizeGiB,
       displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
@@ -373,11 +376,18 @@ extension DiagnosticsBundle {
     {
       engine.variant = identity.variant
       engine.versionLine = identity.line
-    } else if let binary = settings.executable {
-      let developer = engine.variant == "developer"
+    } else if let binary = settings.engine(with: bundled) {
+      let developer = binary.lastPathComponent == "avo-vmm-dev" || engine.variant == "developer"
       let notices = developer ? "licenses-dev" : "licenses"
-      // Older engines left only a build notice.
-      let notice = binary.deletingLastPathComponent().appending(path: "\(notices)/avo/README.md")
+      // Older engines left only a build notice. Never execute a configured path to
+      // inspect it. A packaged app keeps the built-in engine's notices in Resources,
+      // not beside the program.
+      let builtIn = bundled.flatMap {
+        binary.standardizedFileURL.path == $0.engine.standardizedFileURL.path
+          ? $0.engineLicenses : nil
+      }
+      let folder = builtIn ?? binary.deletingLastPathComponent().appending(path: notices)
+      let notice = folder.appending(path: "avo/README.md")
       if let data = Self.read(notice)?.data,
         let pin = String(decoding: data, as: UTF8.self).firstMatch(of: /nizwar\/avo at ([a-f0-9]{40})/)
       {
@@ -392,7 +402,7 @@ extension DiagnosticsBundle {
       "--mem", String(settings.memoryMiB), "--display", "\(settings.displayWidth)x\(settings.displayHeight)",
       "--refresh-rate", String(settings.refreshRate), "--no-microphone", "--exit-on-reboot",
     ]
-    if let renderer = settings.renderer {
+    if let renderer = settings.rendererFolder(with: bundled) {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", clean(renderer.lastPathComponent)]
     }
     engine.configuredArguments = arguments

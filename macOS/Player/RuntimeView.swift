@@ -6,9 +6,23 @@ struct RuntimeView: View {
   @ObservedObject var model: LibraryModel
   @ObservedObject var session: RuntimeManager
   @State private var availableGiB: Int?
+  private let bundled = BundledRuntime.current
+  private static let teamStatus = SystemSignatures().teamStatus
+
+  /// A packaged app has everything but Android until an image is chosen.
+  private var needsImage: Bool {
+    bundled != nil && session.phase == .stopped && session.settings.mode == .managed
+      && session.settings.images == nil && session.settings.executable == nil
+      && session.settings.renderer == nil
+  }
 
   var body: some View {
     Form {
+      if needsImage {
+        AndroidImageSetup {
+          if session.phase == .stopped { session.settings.images = $0 }
+        }
+      }
       Section {
         HStack(spacing: 14) {
           Image(systemName: "cpu").font(.system(size: 28)).foregroundStyle(Color.accentColor)
@@ -65,7 +79,7 @@ struct RuntimeView: View {
           Text("Running engine").tag(RuntimeConfiguration.Mode.attach)
         }.pickerStyle(.segmented)
         if session.settings.mode == .managed {
-          path("Engine", value: $session.settings.executable, folder: false)
+          engineRow
           if session.engineIdentity.map({ $0.variant == "developer" }) ?? session.settings.isDeveloperEngine {
             VStack(alignment: .leading, spacing: 4) {
               Label("Developer engine", systemImage: "exclamationmark.triangle.fill")
@@ -77,25 +91,26 @@ struct RuntimeView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
           }
-          path("Android images", value: $session.settings.images)
-          if session.settings.selection != nil {
-            LabeledContent("Data disk", value: "\(session.settings.dataSizeGiB) GiB")
-          } else {
-            numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
+          if !needsImage {
+            path("Android images", value: $session.settings.images)
+            if session.settings.selection != nil {
+              LabeledContent("Data disk", value: "\(session.settings.dataSizeGiB) GiB")
+            } else {
+              numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
+            }
           }
-          path("GPU renderer", value: $session.settings.renderer, optional: true)
+          rendererRow
         } else {
           path("Socket folder", value: $session.settings.activeRuntime)
         }
       } header: {
         Text("Runtime")
       } footer: {
-        Text(
-          session.settings.mode == .managed
-            ? "Use a trusted avo-vmm executable and a Cuttlefish image with Emulatte Guest Service. Select a gfxstream folder for GPU acceleration. Without one, Android uses software rendering."
-            : "Choose a private folder with control.sock and vsock.sock. Use one display manager per engine. Disconnecting leaves Android running."
-        )
-        if session.settings.mode == .managed {
+        Text(runtimeHelp)
+        if bundled != nil, session.settings.mode == .managed {
+          Text(Self.teamStatus)
+        }
+        if session.settings.mode == .managed, !needsImage {
           if session.settings.selection == nil {
             Text(
               "The suggested capacity is \(RuntimeConfiguration.suggestedDataSizeGiB) GiB. The disk grows as Android writes data. Matching images keep their existing disk and capacity."
@@ -140,7 +155,9 @@ struct RuntimeView: View {
               "The hypervisor allows up to \(maximum) virtual CPUs. Assigning more than the physical core count can slow Android down."
             )
           }
-          if session.settings.renderer != nil, ProcessInfo.processInfo.physicalMemory >> 30 > 30 {
+          if session.settings.rendererFolder(with: bundled) != nil,
+            ProcessInfo.processInfo.physicalMemory >> 30 > 30
+          {
             Text("GPU rendering supports up to 30,720 MiB of guest memory.")
           }
         }.disabled(session.phase != .stopped)
@@ -175,7 +192,8 @@ struct RuntimeView: View {
       return "Waiting for the guest service. Check Android System for prompts."
     case .running:
       if session.settings.mode == .attach { return "Connected to Android API \(session.sdk)" }
-      return session.settings.renderer == nil ? "Software rendering" : "Waiting for GPU information"
+      return session.settings.rendererFolder(with: bundled) == nil
+        ? "Software rendering" : "Waiting for GPU information"
     case .paused: return "Resume to use your Android apps."
     default: return "Emulatte"
     }
@@ -184,8 +202,13 @@ struct RuntimeView: View {
   @ViewBuilder private var controls: some View {
     switch session.phase {
     case .stopped:
-      Button(session.settings.mode == .managed ? "Start Android" : "Connect", action: session.start)
+      // The setup above has the one action until there is an image.
+      if !needsImage {
+        Button(
+          session.settings.mode == .managed ? "Start Android" : "Connect", action: session.start
+        )
         .disabled(!session.settings.isConfigured).buttonStyle(.borderedProminent)
+      }
     case .starting, .waitingForAndroid:
       ProgressView().controlSize(.small)
       if session.hasControl, !session.ownsEngine {
@@ -198,6 +221,40 @@ struct RuntimeView: View {
     case .stopping:
       ProgressView().controlSize(.small)
       if session.ownsEngine { Button("Force Stop…", action: session.forceStop) }
+    }
+  }
+
+  private var runtimeHelp: String {
+    if session.settings.mode == .attach {
+      return
+        "Choose a private folder with control.sock and vsock.sock. Use one display manager per engine. Disconnecting leaves Android running."
+    }
+    if bundled != nil {
+      return
+        "Android needs a Cuttlefish image with Emulatte Guest Service. Override the built-in engine or renderer only for development."
+    }
+    return
+      "Use a trusted avo-vmm executable and a Cuttlefish image with Emulatte Guest Service. Select a gfxstream folder for GPU acceleration. Without one, Android uses software rendering."
+  }
+
+  @ViewBuilder private var engineRow: some View {
+    if let bundled {
+      builtIn(
+        "Engine", value: $session.settings.executable, folder: false,
+        version: bundled.version.map { "Emulatte \($0)" })
+    } else {
+      path("Engine", value: $session.settings.executable, folder: false)
+    }
+  }
+
+  @ViewBuilder private var rendererRow: some View {
+    if let bundled {
+      builtIn(
+        "GPU renderer", value: $session.settings.renderer, folder: true,
+        version: bundled.rendererVersion, detail: bundled.rendererBuild,
+        software: $session.settings.softwareRendering)
+    } else {
+      path("GPU renderer", value: $session.settings.renderer, optional: true)
     }
   }
 
@@ -217,23 +274,51 @@ struct RuntimeView: View {
           }
           .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
         }
-        Button("Choose…") {
-          let panel = NSOpenPanel()
-          panel.title = title
-          panel.canChooseDirectories = folder
-          panel.canChooseFiles = !folder
-          panel.allowsMultipleSelection = false
-          panel.directoryURL = value.wrappedValue?.deletingLastPathComponent()
-          if panel.directoryURL == nil, !folder {
-            let engine = Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "Engine")
-            if FileManager.default.fileExists(atPath: engine.appending(path: "avo-vmm").path) {
-              panel.directoryURL = engine
-            }
-          }
-          if panel.runModal() == .OK, session.phase == .stopped { value.wrappedValue = panel.url }
-        }
+        Button("Choose…") { choose(title, value: value, folder: folder) }
       }
     }
+  }
+
+  /// A row for a part the app carries. Choosing a file or folder overrides it.
+  private func builtIn(
+    _ title: String, value: Binding<URL?>, folder: Bool, version: String?, detail: String? = nil,
+    software: Binding<Bool>? = nil
+  ) -> some View {
+    let chosen = value.wrappedValue
+    let usesSoftware = chosen == nil && software?.wrappedValue == true
+    let name = ["Built in", version].compactMap { $0 }.joined(separator: " · ")
+    return LabeledContent(title) {
+      HStack {
+        Text(chosen?.lastPathComponent ?? (usesSoftware ? "Software" : name))
+          .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+          .help(chosen?.path ?? detail ?? title)
+        if chosen != nil || usesSoftware {
+          Button("Use Built-in") {
+            value.wrappedValue = nil
+            software?.wrappedValue = false
+          }
+        } else if let software {
+          Button("Use Software") { software.wrappedValue = true }
+        }
+        Button("Override…") { choose(title, value: value, folder: folder) }
+      }
+    }
+  }
+
+  private func choose(_ title: String, value: Binding<URL?>, folder: Bool) {
+    let panel = NSOpenPanel()
+    panel.title = title
+    panel.canChooseDirectories = folder
+    panel.canChooseFiles = !folder
+    panel.allowsMultipleSelection = false
+    panel.directoryURL = value.wrappedValue?.deletingLastPathComponent()
+    if panel.directoryURL == nil, !folder {
+      let engine = Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "Engine")
+      if FileManager.default.fileExists(atPath: engine.appending(path: "avo-vmm").path) {
+        panel.directoryURL = engine
+      }
+    }
+    if panel.runModal() == .OK, session.phase == .stopped { value.wrappedValue = panel.url }
   }
 
   private func numeric(_ name: String, value: Binding<Int>, unit: String) -> some View {
@@ -253,6 +338,42 @@ struct RuntimeView: View {
         .labelsHidden().multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
         .frame(width: 88)
       Text(unit).foregroundStyle(.secondary).frame(width: 35, alignment: .leading)
+    }
+  }
+}
+
+/// What a packaged app asks for first. A downloader for the package described in
+/// Tools/Release/image-package.md plugs in here, and finishes by passing `use`
+/// the folder it unpacked.
+private struct AndroidImageSetup: View {
+  let use: (URL) -> Void
+
+  private static let guide = URL(
+    string: "https://github.com/C-Nucifora/Emulatte/blob/main/Android/Image/README.md")!
+
+  var body: some View {
+    Section {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Choose an Android image").font(.title2.weight(.semibold))
+        Text("The engine and GPU renderer are built in. Android isn't included.")
+        Text(
+          "For now, images are built from source with the guide in the Emulatte repository, or made with the development repack it describes."
+        ).font(.callout).foregroundStyle(.secondary)
+        HStack(spacing: 14) {
+          Button("Choose Image Folder…") {
+            let panel = NSOpenPanel()
+            panel.title = "Android image folder"
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            if panel.runModal() == .OK, let folder = panel.url { use(folder) }
+          }
+          .buttonStyle(.borderedProminent).controlSize(.large)
+          Link("Image guide", destination: Self.guide)
+        }
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.vertical, 6)
     }
   }
 }

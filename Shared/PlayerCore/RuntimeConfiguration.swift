@@ -45,6 +45,16 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     set { if selection == nil { requestedSizeGiB = newValue } }
   }
   public var renderer: URL?
+  private var software: Bool?
+  /// Only needed where a renderer is built in. No chosen folder means that one
+  /// there, so software rendering has its own switch.
+  public var softwareRendering: Bool {
+    get { software == true }
+    set {
+      software = newValue ? true : nil
+      if newValue { renderer = nil }
+    }
+  }
   public var activeRuntime: URL?
   // The pinned engine's defaults. Every value is editable in the library.
   public var cpus = 4
@@ -65,16 +75,40 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     return nil
   }
 
-  public var isConfigured: Bool {
-    mode == .managed ? executable != nil && images != nil : activeRuntime != nil
+  public var isConfigured: Bool { isConfigured(with: BundledRuntime.current) }
+
+  public func isConfigured(with bundled: BundledRuntime?) -> Bool {
+    mode == .managed ? engine(with: bundled) != nil && images != nil : activeRuntime != nil
+  }
+
+  /// A chosen engine or renderer wins over the built-in one.
+  public func engine(with bundled: BundledRuntime?) -> URL? { executable ?? bundled?.engine }
+
+  public func rendererFolder(with bundled: BundledRuntime?) -> URL? {
+    renderer ?? (softwareRendering ? nil : bundled?.renderer)
   }
 
   public var isDeveloperEngine: Bool {
     mode == .managed && executable?.lastPathComponent == Self.developerEngineName
   }
 
-  public func validate() throws {
-    let files = FileManager.default
+  public func validate(
+    bundled: BundledRuntime? = BundledRuntime.current,
+    signing: any SignatureChecking = SystemSignatures()
+  ) throws {
+    _ = try checkedFiles(bundled: bundled, signing: signing)
+  }
+
+  struct Files {
+    let engine: URL
+    let renderer: URL?
+    /// The folder to name in VK_ADD_LAYER_PATH.
+    let layers: URL?
+  }
+
+  /// Validates the settings and returns what a start uses. Nil in attach mode,
+  /// where the app starts nothing.
+  func checkedFiles(bundled: BundledRuntime?, signing: any SignatureChecking) throws -> Files? {
     if mode == .attach {
       guard let activeRuntime else { throw PlayerError("Choose a running engine's socket folder.") }
       var status = stat()
@@ -87,30 +121,26 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
           status.st_uid == getuid()
         else { throw PlayerError("No active \(name) in the selected folder.") }
       }
-      return
+      return nil
     }
-    guard let executable, executable.isFileURL,
-      Self.acceptedEngineNames.contains(executable.lastPathComponent),
-      files.isExecutableFile(atPath: executable.path),
-      try executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
-    else { throw PlayerError("Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.") }
+    guard let engine = engine(with: bundled) else {
+      throw PlayerError("Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.")
+    }
+    try RuntimeChecks.engine(engine, bundled: bundled)
     guard let images else { throw PlayerError("Choose the folder containing the Android images.") }
     guard images.isFileURL else { throw PlayerError("Choose an image folder on this Mac.") }
     try InstanceStore.validateDataSize(dataSizeGiB)
+    let renderer = rendererFolder(with: bundled)
+    var code = [engine]
+    var layers: URL?
     if let renderer {
-      for name in [
-        "lib64/libgfxstream_backend.dylib", "lib64/vulkan/libvulkan.dylib",
-        "lib64/vulkan/libMoltenVK.dylib", "lib64/vulkan/MoltenVK_icd.json",
-      ] {
-        let file = renderer.appending(path: name)
-        guard files.isReadableFile(atPath: file.path),
-          let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-          info.isRegularFile == true, (info.fileSize ?? 0) > 0
-        else {
-          throw PlayerError("The renderer folder is missing \(name).")
-        }
+      code += try RuntimeChecks.renderer(renderer, bundled: bundled)
+      if let layer = try RuntimeChecks.layer(for: engine, bundled: bundled) {
+        layers = layer.folder
+        code.append(layer.library)
       }
     }
+    try RuntimeChecks.signatures(code, signing: signing)
     let system = ProcessInfo.processInfo
     guard let maximum = Self.maximumCPUs else {
       throw PlayerError("This Mac does not support the Apple Silicon hypervisor.")
@@ -133,6 +163,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     else {
       throw PlayerError("The engine accepts 64 to 8192 pixels per side and 24 to 240 Hz.")
     }
+    return Files(engine: engine, renderer: renderer, layers: layers)
   }
 
   // Android 17 Cuttlefish's first-stage fstab also needs the chained vbmeta partitions.
@@ -143,28 +174,32 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   /// Hold SessionLock throughout. Snapshotting a new build reads every image.
   public func prepare(cameraAuthorized: Bool = false) throws -> RuntimePlan {
-    try validate()
+    let files = try checkedFiles(bundled: BundledRuntime.current, signing: SystemSignatures())
     try PlayerPaths.privateDirectory(PlayerPaths.support)
     if mode == .attach, let activeRuntime {
-      return RuntimePlan(runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil)
+      return RuntimePlan(
+        runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil, log: nil)
     }
-    guard let images, let executable else { throw PlayerError("The engine is not configured.") }
+    guard let images, let files else { throw PlayerError("The engine is not configured.") }
     let selected = try instanceStore.resolve(
       source: images, names: Self.imageNames, selection: selection, dataSizeGiB: dataSizeGiB)
     try Task.checkCancellation()
     let instance = instanceStore.directory(for: selected)
     let snapshot = instance.appending(path: "Images", directoryHint: .isDirectory)
     let process = Process()
-    process.executableURL = executable
+    process.executableURL = files.engine
     process.currentDirectoryURL = instance
-    if renderer != nil {
+    let log = try EngineLog(folder: instance)
+    let output = try log.handle()
+    process.standardOutput = output
+    process.standardError = output
+    if files.renderer != nil {
       // avo-vmm prunes stale cache keys. Never let it touch another app's cache.
       let cache = URL.cachesDirectory.appending(
         path: "org.local.emulatte/GPU", directoryHint: .isDirectory)
       try PlayerPaths.privateDirectory(cache)
-      var environment = ProcessInfo.processInfo.environment
-      environment["AVO_GPU_CACHE_DIR"] = cache.path
-      process.environment = environment
+      process.environment = try RuntimeChecks.engineEnvironment(
+        ProcessInfo.processInfo.environment, cache: cache, layers: files.layers)
     }
     // Keep even the longest hybrid vsock name below Darwin's 104-byte sun_path.
     var template = FileManager.default.temporaryDirectory.appending(path: "ap.XXXXXX").path
@@ -186,7 +221,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       "--display", "\(displayWidth)x\(displayHeight)", "--refresh-rate", String(refreshRate),
       "--no-microphone", "--exit-on-reboot",
     ]
-    if let renderer {
+    if let renderer = files.renderer {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
     let camera = CameraSettings.bootCamera(
@@ -196,7 +231,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     process.standardInput = FileHandle.nullDevice
     return RuntimePlan(
       runtime: runtime, selection: selected, process: process, camera: camera,
-      identity: EngineIdentity.read(from: executable))
+      identity: EngineIdentity.read(from: files.engine), log: log)
   }
 }
 
@@ -207,6 +242,7 @@ public struct RuntimePlan: Sendable {
   public let process: Process?
   public let camera: EngineCamera?
   public let identity: EngineIdentity?
+  public let log: EngineLog?
   public var controlPath: String { runtime.appending(path: "control.sock").path }
 
   public func cleanUp() {
