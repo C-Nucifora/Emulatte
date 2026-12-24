@@ -247,13 +247,21 @@ struct RecorderTests {
   @Test func keepsAStillStretchOfManyHours() async throws {
     let recorder = try makeRecorder(url)
     try await recorder.appendAndSettle(solid(.red), at: 0)
-    try await recorder.appendAndSettle(solid(.green), at: 50_000)
+    try solid(.green).withFrame { try recorder.append($0, at: 50_000) }
     let summary = try await recorder.stop(at: 100_000)
     #expect(abs(summary.duration - 100_000) < 0.001)
     let movie = try await Movie.read(url)
     #expect(abs(movie.duration - 100_000) < 0.05)
-    movie.expectTimes([0, 50_000, 100_000 - 1.0 / 60])
-    movie.expectColors([.red, .green, .green])
+    let times = movie.frames.map(\.time)
+    #expect(times.count == summary.frameCount)
+    #expect(zip(times, times.dropFirst()).allSatisfy { $1 > $0 && $1 - $0 < 3_600.01 })
+    #expect(times.contains { abs($0 - 50_000) < 0.002 })
+    let last = try #require(times.last)
+    #expect(abs(last - (100_000 - 1.0 / 60)) < 0.002)
+    for frame in movie.frames {
+      let color = frame.color(frame.width / 2, frame.height / 2)
+      #expect(color.isClose(to: frame.time < 49_999 ? .red : .green), "\(color) at \(frame.time)")
+    }
   }
 
   @Test func copiesBorrowedMemoryBeforeReturning() async throws {

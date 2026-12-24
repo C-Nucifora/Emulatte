@@ -23,7 +23,8 @@ public struct RecordingSummary: Sendable, Equatable {
   public let url: URL
   /// Length of the movie in seconds, without the paused stretches.
   public let duration: TimeInterval
-  /// Samples written, the closing repeat of the last picture included.
+  /// Samples written. This includes the closing repeat of the last picture and
+  /// the hourly repeats of a still one.
   public let frameCount: Int
   /// Frames that back pressure kept out of the movie.
   public let droppedFrames: Int

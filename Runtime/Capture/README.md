@@ -54,7 +54,7 @@ A later frame of another size, after a resize or a rotation, is scaled to fit an
 
 ### Timeline
 
-The movie has a variable frame rate. Each frame keeps its own time and stays up until the next one, so a still window adds no samples. The movie begins with the first frame. `stop` repeats the last picture 1/60 s before the end, which carries the movie to the stop time.
+The movie has a variable frame rate. Each frame keeps its own time and stays up until the next one, so a still window adds only one sample an hour. The movie begins with the first frame. `stop` repeats the last picture 1/60 s before the end, which carries the movie to the stop time.
 
 Paused time is left out. Frames appended while paused are not recorded, but the newest one is shown on `resume`.
 
@@ -106,6 +106,7 @@ The window code chooses the folder. The Desktop matches the macOS default.
 | Waiting frames | 1 | Bounds memory. A slow encoder loses intermediate frames. |
 | Retry interval | 5 ms | How soon a waiting frame is offered again. |
 | Time resolution | 1/90000 s | Frame times are rounded to about 11 µs. |
+| Longest sample | 1 h | A picture that stays up longer is written again. One sample of about 14 hours made the writer fail. |
 | Closing frame length | 1/60 s | How long the repeated last picture lasts. |
 | Fragment interval | 1 s, then 10 s | Apple's suggested values. Bounds what a crash loses while frames are arriving. |
 | Bit rate | Unset | The encoder chooses. |

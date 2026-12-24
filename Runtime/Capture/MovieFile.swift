@@ -9,6 +9,9 @@ final class MovieFile: @unchecked Sendable {
   static let timescale: CMTimeScale = 90_000
   /// How long the closing repeat of the last picture stays up, 1/60 s.
   static let finalFrameTicks: Int64 = 1_500
+  /// A picture that stays up longer is written again, once an hour. The writer
+  /// fails when one sample has to last for half a day.
+  static let longestSampleTicks: Int64 = 3_600 * 90_000
   private static let retryMilliseconds = 5
   private static let firstFragmentSeconds = 1.0
   private static let fragmentSeconds = 10.0
@@ -191,6 +194,7 @@ final class MovieFile: @unchecked Sendable {
 
     let end = max(ticks(at: pauseStart ?? time), lastTicks + Self.finalFrameTicks)
     let repeatTicks = end - Self.finalFrameTicks
+    guard fillStill(until: repeatTicks) else { return }
     if repeatTicks > lastTicks {
       guard isInputReady else { return scheduleRetry() }
       guard adaptor.append(shown, withPresentationTime: Self.time(repeatTicks)) else {
@@ -220,6 +224,7 @@ final class MovieFile: @unchecked Sendable {
   private func writePending() {
     guard !closed, let next = pending else { return }
     guard writer.status == .writing else { return fail() }
+    guard fillStill(until: next.ticks) else { return }
     guard isInputReady else { return scheduleRetry() }
     let ticks = max(next.ticks, lastTicks + 1)
     guard adaptor.append(next.buffer, withPresentationTime: Self.time(ticks)) else {
@@ -229,6 +234,26 @@ final class MovieFile: @unchecked Sendable {
     shown = next.buffer
     lastTicks = ticks
     written += 1
+  }
+
+  /// Repeats the picture on screen while the next one is further away than one
+  /// sample may last. False if the encoder is busy, which schedules a retry, or
+  /// if writing failed.
+  private func fillStill(until ticks: Int64) -> Bool {
+    while let shown, ticks - lastTicks > Self.longestSampleTicks {
+      guard isInputReady else {
+        scheduleRetry()
+        return false
+      }
+      let next = lastTicks + Self.longestSampleTicks
+      guard adaptor.append(shown, withPresentationTime: Self.time(next)) else {
+        fail()
+        return false
+      }
+      lastTicks = next
+      written += 1
+    }
+    return true
   }
 
   /// A still window sends no further frame to push the waiting one through.
