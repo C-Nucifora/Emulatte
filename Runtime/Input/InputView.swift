@@ -110,23 +110,15 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   /// The engine has one keyboard. Making a Mac window key does not select
   /// Android's focused display. Require a click or confirmed field focus on each
-  /// switch, unless Android's keyboard focus is known to be here still.
+  /// switch. An Android editor that still has input here does not stand in for either.
   private func canType() -> Bool {
     guard isInputEnabled, window?.isKeyWindow == true else { return false }
-    guard hasAndroidFocus || typingFromAccessibility else {
+    guard hasTypingFocus else {
       onKeyboardFocusNeeded?()
       return false
     }
     return true
   }
-
-  /// The user clicked the content since the window became key, or the Android editor that
-  /// took input while they were typing here still has it. Android gives input only to an
-  /// editor on the display that has its keyboard focus.
-  private var hasAndroidFocus: Bool {
-    clickedContent || (keptEditor && typing.hasEditor)
-  }
-  private var keptEditor = false
 
   /// The display's size in pixels. Touches are ignored until this is set.
   public var sourceSize = CGSize.zero {
@@ -332,8 +324,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   public override func flagsChanged(with event: NSEvent) {
-    guard isInputEnabled, hasAndroidFocus || typingFromAccessibility, window?.isKeyWindow == true
-    else { return }
+    guard isInputEnabled, hasTypingFocus, window?.isKeyWindow == true else { return }
     syncModifiers(with: event)
   }
 
@@ -631,10 +622,6 @@ extension InputView {
     package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
     restarted: Bool
   ) {
-    // A report that arrives while another window is being typed in says less. If the image
-    // lacks its display settings, the guest reports every editor on the system display.
-    // Moving from one field to the next in the same window keeps the focus.
-    keptEditor = isFocusedForTyping || (keptEditor && typing.hasEditor)
     // An input method shows what it converts in its candidate window, and may learn it or
     // send it elsewhere. A password gets Latin keyboard layouts only, as before text input.
     textContext?.allowedInputSourceLocales =
@@ -647,7 +634,6 @@ extension InputView {
 
   /// No editor on this display has Android's input now, or the guest is not connected.
   public func textInputEditorLost() {
-    keptEditor = false
     typing.editorLost()
     textContext?.allowedInputSourceLocales = nil
   }
