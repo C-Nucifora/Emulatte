@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Hardware that Cuttlefish declares but the engine does not provide. Android removes these after
+  reading every partition and APEX, and does not start the matching system services.
+-->
+<permissions>
+    <unavailable-feature name="android.hardware.bluetooth" />
+    <unavailable-feature name="android.hardware.bluetooth_le" />
+    <unavailable-feature name="android.hardware.bluetooth_le.channel_sounding" />
+    <unavailable-feature name="android.hardware.nfc" />
+    <unavailable-feature name="android.hardware.nfc.any" />
+    <unavailable-feature name="android.hardware.nfc.hce" />
+    <unavailable-feature name="android.hardware.nfc.hcef" />
+    <unavailable-feature name="android.hardware.thread_network" />
+    <unavailable-feature name="android.hardware.usb.host" />
+    <unavailable-feature name="android.hardware.uwb" />
+</permissions>

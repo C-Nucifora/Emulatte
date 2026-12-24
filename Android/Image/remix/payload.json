@@ -13,15 +13,44 @@
             "package": "org.local.emulatte.displays",
             "resources": "Android/Image/overlay/frameworks/base/core/res/res",
             "partition": "system_ext"
+        },
+        {
+            "name": "EmulatteFrameworkOverlay",
+            "package": "org.local.emulatte.overlay.framework",
+            "resources": "Android/Image/overlay/EmulatteFrameworkOverlay/res",
+            "partition": "system_ext"
         }
     ],
     "files": [
         {
             "source": "Android/Image/input/input-port-associations.xml",
             "destination": "vendor/etc/input-port-associations.xml"
+        },
+        {
+            "source": "Android/Image/permissions/emulatte-absent-hardware.xml",
+            "destination": "system_ext/etc/permissions/emulatte-absent-hardware.xml"
+        },
+        {
+            "source": "Android/Image/init/init.emulatte.rc",
+            "destination": "vendor/etc/init/init.emulatte.rc"
+        },
+        {
+            "source": "Android/Image/audio/primary_audio_policy_configuration.xml",
+            "destination": "vendor/etc/primary_audio_policy_configuration.xml"
         }
     ],
-    "properties": {},
+    "properties": {
+        "product": {
+            "aaudio.mmap_policy": "1",
+            "aaudio.mmap_exclusive_policy": "1"
+        },
+        "vendor": {
+            "ro.boot.vendor.apex.com.google.cf.bt": "none",
+            "ro.boot.vendor.apex.com.android.hardware.nfc": "none",
+            "ro.boot.vendor.apex.com.android.hardware.threadnetwork": "none",
+            "ro.boot.vendor.apex.com.android.hardware.uwb": "none"
+        }
+    },
     "policy": [
         "Android/GuestService/sepolicy/private/player_guest_app.te",
         "Android/GuestService/sepolicy/private/seapp_contexts"

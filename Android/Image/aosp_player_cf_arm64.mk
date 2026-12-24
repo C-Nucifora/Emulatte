@@ -2,7 +2,46 @@
 #
 # Keep the aosp_ prefix. device/google/cuttlefish/shared/device.mk looks for
 # non-AOSP vendor files when a product name lacks it.
+
+# The engine has no Bluetooth, UWB or Thread controller. Cuttlefish's makefiles
+# read these when they are inherited below.
+BOARD_HAVE_BLUETOOTH := false
+CF_VENDOR_NO_UWB := true
+CF_VENDOR_NO_THREADNETWORK := true
+
+# Cuttlefish's audio HAL has no real MMAP or compressed offload output. Replace
+# the two audio blocks in device/google/cuttlefish/shared/device.mk, which it
+# skips when these variables are set. Compare them when the pinned commit moves.
+$(call soong_config_set, audio_hal, fcm_version, SYSTEM)
+LOCAL_AUDIO_PRODUCT_PACKAGE := \
+    android.hardware.audio.parameter_parser.example_service \
+    com.android.hardware.audio
+PRODUCT_SYSTEM_EXT_PROPERTIES += \
+    ro.audio.ihaladaptervendorextension_enabled=true
+# 1 is AAUDIO_POLICY_NEVER. Only audio HALs older than AIDL read these. The AIDL
+# HAL reports the same policy because the file below has no MMAP ports.
+PRODUCT_PRODUCT_PROPERTIES += \
+    aaudio.mmap_policy=1 \
+    aaudio.mmap_exclusive_policy=1
+
+LOCAL_AUDIO_PRODUCT_COPY_FILES := \
+    device/google/cuttlefish/shared/config/audio/policy/audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
+    device/google/cuttlefish/shared/config/audio/policy/bluetooth_with_le_audio_policy_configuration_7_0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/bluetooth_with_le_audio_policy_configuration_7_0.xml \
+    vendor/emulatte/Image/audio/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
+$(call inherit-product, hardware/interfaces/audio/aidl/default/audio_effects.mk)
+
 $(call inherit-product, device/google/cuttlefish/vsoc_arm64_only/phone/aosp_cf.mk)
+
+# Cuttlefish has no switch for its NFC HAL. This tells apexd to skip it.
+PRODUCT_VENDOR_PROPERTIES += ro.boot.vendor.apex.com.android.hardware.nfc=none
+
+# Stop Android from starting services for hardware the engine lacks.
+PRODUCT_COPY_FILES += \
+    vendor/emulatte/Image/permissions/emulatte-absent-hardware.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/emulatte-absent-hardware.xml
+
+# Remove the A+B key chord that starts a bug report.
+PRODUCT_COPY_FILES += \
+    vendor/emulatte/Image/init/init.emulatte.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.emulatte.rc
 
 # The player does not run nested protected VMs. Its disk has no pvmfw partition.
 PRODUCT_BUILD_PVMFW_IMAGE := false
@@ -20,6 +59,9 @@ PRODUCT_PACKAGES += EmulatteGuestService
 
 # Let each physical scanout host tasks independently of the phone display.
 PRODUCT_PACKAGE_OVERLAYS += vendor/emulatte/Image/overlay
+
+# A separate APK, so it can also be added to a prebuilt image.
+PRODUCT_PACKAGES += EmulatteFrameworkOverlay
 
 # The generic system product restricts properties from derived products.
 PRODUCT_SYSTEM_EXT_PROPERTIES += \

@@ -32,7 +32,7 @@ The `player_guest_app` SELinux domain is mandatory. As `platform_app`, the servi
 
 ### On first use
 
-Unlock Android after boot.
+A new instance has no lock screen. If you set a PIN, pattern or password, unlock Android after each boot.
 
 - On Android 17, installing can ask you to allow Emulatte Guest Service as a source for that one install session. Every install also needs your confirmation. Both happen in Android on display 0.
 - Notifications need notification access for Emulatte Guest Service. `notifications.request` opens that screen on display 0.
@@ -55,6 +55,7 @@ File export and folder access use Android's file picker.
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get`. |
+| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
 
 ### Persistent app conditions
 
@@ -64,6 +65,23 @@ File export and folder access use Android's file picker.
 - It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
 - The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
 - A process restart drops open connections, including the folder share, notification watches and pickers. On startup the service abandons leftover install sessions.
+
+## Networking
+
+The engine gives Android three network cards. Cuttlefish's `setup_wifi` wraps the third, `eth2`, as `wlan0`, which sees one open access point called VirtWifi. AOSP ships with Wi-Fi off and never joins it.
+
+`VirtualWifi` runs each time the service starts:
+
+1. It stops if airplane mode is on.
+2. It turns Wi-Fi on. This also undoes turning Wi-Fi off in Settings. Use airplane mode to stay offline across restarts.
+3. It allows Android about 10 seconds to rejoin by itself, then asks for VirtWifi with `WifiManager.connect()`.
+4. It checks every 5 seconds, 60 times at most. After about 5 minutes it logs a failure and waits for the next start.
+
+The explicit request matters after the first boot too. When Android's internet check fails, for example because the Mac was offline, Android can stop rejoining the network and remembers that across restarts. Connecting by request clears the block.
+
+`WifiManager.connect()` is documented as needing `NETWORK_SETTINGS`. Android 17's [`WifiServiceImpl.isPrivileged`](https://android.googlesource.com/platform/packages/modules/Wifi/+/ad9e09123cdc332e21b4e66186d2b71d9a097f7c/service/java/com/android/server/wifi/WifiServiceImpl.java) also accepts an app signed with the platform key, so the service does not request it. Holding it would mark each join as the user's own choice, and Android could then ask in the guest whether to stay on a network without internet.
+
+The service itself still has no `INTERNET` permission and no IP sockets. This has compiled against Android 17's platform classes. It has not run in a guest.
 
 ## Trust boundaries
 

@@ -17,6 +17,7 @@ ANDROID = Path(__file__).resolve().parents[2] / "Android"
 GUEST = ANDROID / "GuestService"
 VERIFY = ANDROID / "Image/verify-images.sh"
 PORTS = ANDROID / "Image/input/input-port-associations.xml"
+AUDIO = ANDROID / "Image/audio/primary_audio_policy_configuration.xml"
 NAME = "{http://schemas.android.com/apk/res/android}name"
 
 # Whether each permission's protectionLevel has the privileged flag, from the API 37
@@ -27,6 +28,8 @@ PRIVILEGED = {
     "android.permission.MANAGE_TIME_AND_ZONE_DETECTION": True,
     "android.permission.REQUEST_INSTALL_PACKAGES": False,
     "android.permission.READ_CLIPBOARD_IN_BACKGROUND": False,
+    "android.permission.ACCESS_WIFI_STATE": False,
+    "android.permission.CHANGE_WIFI_STATE": False,
 }
 
 
@@ -101,6 +104,20 @@ class GuestPackageTests(unittest.TestCase):
         # Android ignores a listener that other apps could bind.
         self.assertEqual(self.attribute(listener, "permission"),
                          "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")
+
+
+class AudioPolicyTests(unittest.TestCase):
+    def test_no_stub_outputs(self):
+        # Cuttlefish's audio HAL accepts MMAP and offloaded streams but never plays them.
+        module = ET.parse(AUDIO).getroot()
+        mixes = {p.get("name"): p.get("flags", "") for p in module.iter("mixPort")}
+        self.assertIn("primary output", mixes)
+        for name, flags in mixes.items():
+            self.assertNotRegex(flags, "MMAP|OFFLOAD", name)
+        # The HAL aborts on start if a route names a port that is not there.
+        ports = set(mixes) | {p.get("tagName") for p in module.iter("devicePort")}
+        for route in module.iter("route"):
+            self.assertLessEqual({route.get("sink"), *route.get("sources").split(",")}, ports)
 
 
 class TouchPortTests(unittest.TestCase):

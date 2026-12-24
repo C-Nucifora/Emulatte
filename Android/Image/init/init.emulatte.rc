@@ -1,0 +1,8 @@
+# Cuttlefish starts a bug report when A and B are held together. This is its definition without
+# the keycodes. init only lets another vendor file replace a vendor service.
+service bugreport /system/bin/dumpstate -d -p -z
+    class main
+    user root
+    disabled
+    oneshot
+    override

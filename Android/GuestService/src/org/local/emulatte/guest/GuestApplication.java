@@ -15,6 +15,7 @@ public final class GuestApplication extends Application {
             return;
         }
         new Thread(new VsockServer(new RequestHandler(this)), "vsock-listener").start();
+        new Thread(new VirtualWifi(this), "virtual-wifi").start();
     }
 
     static boolean sharingAllowed(Context context) {

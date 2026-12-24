@@ -1,0 +1,11 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Android applies system_ext overlays after vendor and product ones, so these values win over
+// Cuttlefish's own overlays.
+runtime_resource_overlay {
+    name: "EmulatteFrameworkOverlay",
+    system_ext_specific: true,
+    sdk_version: "current",
+}

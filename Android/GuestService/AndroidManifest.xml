@@ -16,6 +16,11 @@
     <!-- Platform signature permission for an explicit clipboard transfer. -->
     <uses-permission android:name="android.permission.READ_CLIPBOARD_IN_BACKGROUND" />
 
+    <!-- Let the service turn Wi-Fi on and join the VM's access point. Android also accepts the
+         platform signature for the join, so the service does not ask for NETWORK_SETTINGS. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
     <!-- TimeManager checks this one permission to turn off automatic detection and to set the
          time and time zone. SET_TIME and SET_TIME_ZONE are for AlarmManager and are not needed. -->
     <uses-permission android:name="android.permission.MANAGE_TIME_AND_ZONE_DETECTION" />

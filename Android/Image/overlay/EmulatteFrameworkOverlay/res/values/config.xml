@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No swipe lock screen. Android ignores this for a user with a PIN, pattern or password. -->
+    <bool name="config_disableLockscreenByDefault">true</bool>
+
+    <!-- The guest service works for user 0 only. Cuttlefish allows four users and shows the
+         switcher. -->
+    <integer name="config_multiuserMaximumUsers">1</integer>
+    <bool name="config_enableMultiUserUI">false</bool>
+</resources>

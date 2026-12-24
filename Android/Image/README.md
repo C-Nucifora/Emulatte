@@ -85,6 +85,19 @@ player_patches apply
 - [The product](aosp_player_cf_arm64.mk) disables local display mirroring and sets Android's multi-file EGL cache to 128 MiB. [The touchscreen map](input/README.md) ties each touchscreen to a physical port. The guest service resolves each port to the current logical display ID.
 - `PRODUCT_BUILD_PVMFW_IMAGE := false` omits firmware for nested protected VMs. The engine has no `pvmfw` partition. Keep Android Verified Boot checks enabled.
 
+### Defaults for a new instance
+
+Nobody should need Android's own screen before opening an app. The product sets these defaults on top of Cuttlefish's. Joining Wi-Fi is the [guest service's job](../GuestService/README.md#networking).
+
+[The repack payload](remix/payload.json) applies the same defaults to a stock image without an AOSP build. A repacked image still starts adb.
+
+- **Lock screen.** [EmulatteFrameworkOverlay](overlay/EmulatteFrameworkOverlay/res/values/config.xml) turns the swipe lock screen off. A PIN, pattern or password set in Android still locks it. Choosing **Swipe** in Settings has no effect.
+- **Radios.** The product leaves out Cuttlefish's Bluetooth, UWB and Thread HALs and tells `apexd` to skip the NFC one. [emulatte-absent-hardware.xml](permissions/emulatte-absent-hardware.xml) also withdraws their features, so Android does not start the services that would wait for them. A repacked image keeps all four HALs on disk and skips them with the same kind of `ro.boot.vendor.apex` property.
+- **Bug report shortcut.** Cuttlefish starts a bug report when A and B are held together. `init` acts on key chords only while `adbd` runs, so it already did nothing in this product but works in a repacked image. [init.emulatte.rc](init/init.emulatte.rc) removes it from both. `init` rejects the override from any other partition except `odm`.
+- **One user.** The same overlay APK allows one user and hides the user switcher, because the guest service only works for user 0. Cuttlefish's phone overlay on `vendor` allows four. Android applies static overlays partition by partition and `system_ext` comes last, so ours wins whatever its priority number.
+- **Audio.** [primary_audio_policy_configuration.xml](audio/primary_audio_policy_configuration.xml) is Cuttlefish's file without the MMAP and compressed offload ports. Its audio HAL accepts those streams and discards the sound, so low-latency AAudio and Oboe games would be silent. The HAL works out its MMAP policy from this file. With this HAL Android ignores `aaudio.mmap_policy`, which the product still sets to 1, never. The HAL also reports a fixed 85 ms latency for ordinary output, compiled into `ModulePrimary::getNominalLatencyMs`. This product leaves that alone.
+- **USB.** The same absent-hardware file withdraws USB host mode, since the engine has no USB controller. Cuttlefish declares no USB accessory feature either, so Android does not start its USB service and apps get `null` for `UsbManager`.
+
 Before changing source revisions, running another `repo sync` or building a different product, run `player_patches remove` against the same two patch files. Check both repositories with `git status --short`. Preserve unrelated edits. To update the player sources, compare the old overlay with the new checkout and replace only the files from this project.
 
 ## Build and record the inputs
