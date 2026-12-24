@@ -62,6 +62,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   // Keep unfinished edits out of defaults. Menu and Dock starts must see them too.
   @Published var invalidNumbers: [String: String] = [:]
+  let imageSetup = ImageSourceModel.configured()
   @Published var settings: RuntimeConfiguration {
     didSet {
       if let data = try? JSONEncoder().encode(settings) {
@@ -413,6 +414,11 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   func start() {
     guard phase == .stopped else { return }
+    guard imageSetup?.installing != true else {
+      onShowLibrary?()
+      failWaitingLaunchers()
+      return
+    }
     let token = UUID()
     identifier = token
     started = .now

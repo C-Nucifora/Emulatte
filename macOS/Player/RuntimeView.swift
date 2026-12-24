@@ -9,16 +9,27 @@ struct RuntimeView: View {
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
 
-  /// A packaged app has everything but Android until an image is chosen.
+  private var installingImages: Bool { session.imageSetup?.installing == true }
+
   private var needsImage: Bool {
-    bundled != nil && session.phase == .stopped && session.settings.mode == .managed
-      && session.settings.images == nil && session.settings.executable == nil
-      && session.settings.renderer == nil
+    session.phase == .stopped && session.settings.mode == .managed && session.settings.images == nil
+      && (session.imageSetup != nil
+        || (bundled != nil && session.settings.executable == nil && session.settings.renderer == nil))
   }
 
   var body: some View {
     Form {
-      if needsImage {
+      if let setup = session.imageSetup, session.settings.mode == .managed,
+        needsImage || setup.manages(session.settings.images)
+      {
+        ImageSetupView(session: session, setup: setup) {
+          choose("Android image folder", value: $session.settings.images)
+        }
+        if needsImage {
+          numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
+            .disabled(installingImages)
+        }
+      } else if needsImage {
         AndroidImageSetup {
           if session.phase == .stopped { session.settings.images = $0 }
         }
@@ -134,7 +145,7 @@ struct RuntimeView: View {
             )
           }
         }
-      }.disabled(session.phase != .stopped)
+      }.disabled(session.phase != .stopped || installingImages)
       if session.settings.mode == .managed {
         Section {
           numeric("Virtual CPUs", value: $session.settings.cpus, unit: "CPUs")
@@ -217,7 +228,7 @@ struct RuntimeView: View {
         Button(
           session.settings.mode == .managed ? "Start Android" : "Connect", action: session.start
         )
-        .disabled(!session.settings.isConfigured).buttonStyle(.borderedProminent)
+        .disabled(!session.settings.isConfigured || installingImages).buttonStyle(.borderedProminent)
       }
     case .starting, .waitingForAndroid:
       ProgressView().controlSize(.small)
@@ -352,9 +363,7 @@ struct RuntimeView: View {
   }
 }
 
-/// What a packaged app asks for first. A downloader for the package described in
-/// Tools/Release/image-package.md plugs in here, and finishes by passing `use`
-/// the folder it unpacked.
+/// A packaged app without a download source needs a local folder.
 private struct AndroidImageSetup: View {
   let use: (URL) -> Void
 
