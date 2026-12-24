@@ -58,9 +58,7 @@ enum Diagnostics {
   static func snapshot(
     session: RuntimeManager? = nil, includeApps: Bool, includeCrashes: Bool
   ) -> DiagnosticsBundle {
-    let settings = session?.settings ?? UserDefaults.standard.data(forKey: "runtimeConfiguration")
-      .flatMap { try? JSONDecoder().decode(RuntimeConfiguration.self, from: $0) }
-      ?? RuntimeConfiguration()
+    let settings = session?.settings ?? RuntimeConfiguration.saved() ?? RuntimeConfiguration()
     var bundle = DiagnosticsBundle(settings: settings)
     bundle.includeApps = includeApps
     bundle.includeCrashes = includeCrashes

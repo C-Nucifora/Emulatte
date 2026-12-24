@@ -5,7 +5,7 @@ import Observation
 @MainActor
 @Observable
 public final class ImageSourceModel {
-  private let source: ImageSource
+  public let source: ImageSource
   private var installation: Task<Void, Never>?
   public private(set) var offer: ImageOffer?
   public private(set) var message: String?
@@ -22,6 +22,9 @@ public final class ImageSourceModel {
   }
 
   init(source: ImageSource) { self.source = source }
+
+  /// The host that the environment chose in place of the publisher's.
+  public var testHost: String? { source.testing ? source.base.host() : nil }
 
   public func manages(_ images: URL?) -> Bool {
     images?.path == source.images.path

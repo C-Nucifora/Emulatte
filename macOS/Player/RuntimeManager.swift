@@ -10,7 +10,6 @@ import PlayerCore
 final class RuntimeManager: NSObject, ObservableObject {
   typealias Phase = AndroidLifecycle.Phase
 
-  private static let configKey = "runtimeConfiguration"
   private static let pauseKey = "pauseAfterLastApp"
   private static let microphoneOffline = "Start Android to share the microphone."
   private static let microphoneOff = "Android records silence."
@@ -65,9 +64,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   let imageSetup = ImageSourceModel.configured()
   @Published var settings: RuntimeConfiguration {
     didSet {
-      if let data = try? JSONEncoder().encode(settings) {
-        UserDefaults.standard.set(data, forKey: Self.configKey)
-      }
+      settings.save(testing: imageSetup?.testHost != nil)
       if settings.images != oldValue.images || settings.mode != oldValue.mode {
         damagedInstance = nil
       }
@@ -172,9 +169,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   override init() {
     settings =
-      UserDefaults.standard.data(forKey: Self.configKey).flatMap {
-        try? JSONDecoder().decode(RuntimeConfiguration.self, from: $0)
-      }
+      RuntimeConfiguration.saved(testing: imageSetup?.testHost != nil)
       ?? {
         var initial = RuntimeConfiguration()
         if let hz = NSScreen.screens.map(\.maximumFramesPerSecond).max(), hz > 0 {

@@ -15,6 +15,14 @@ struct ImageSetupView: View {
         if firstRun {
           Text("Set up Android").font(.title2.weight(.semibold))
         }
+        if let host = setup.testHost {
+          Label("Test images from \(host)", systemImage: "exclamationmark.triangle.fill")
+            .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+          Text(
+            "The environment that opened Emulatte chose this address and the key that signs the images. These images and settings stay apart from the ones Emulatte normally uses."
+          )
+          .font(.callout).foregroundStyle(.secondary)
+        }
         if let step = setup.step {
           progress(step)
         } else {

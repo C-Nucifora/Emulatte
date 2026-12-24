@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import ImageStore
 
-struct ImageSource: Sendable {
+public struct ImageSource: Sendable {
   // Raise this to the oldest release a new installation may accept.
   static let minimumSequence = 1
 
@@ -13,26 +13,36 @@ struct ImageSource: Sendable {
   let transport: any ImageTransport
   let minimum: Int
   let root: URL
+  /// The address and key came from the environment, not from the signed app.
+  let testing: Bool
 
+  private static let folder = "ImageStore"
+  private static let testFolder = "TestImageStore"
+
+  /// Any program can set the environment of an app it opens, or of every app this
+  /// Mac user opens later. A Developer ID build therefore ignores the override.
   init?(
     info: [String: Any], environment: [String: String], support: URL = PlayerPaths.support,
-    transport: any ImageTransport = ImageSession(), minimum: Int = minimumSequence
+    transport: any ImageTransport = ImageSession(), minimum: Int = minimumSequence,
+    signing: any SignatureChecking = SystemSignatures()
   ) {
     let url: String
     let pins: [String]
     if let override = environment["EMULATTE_IMAGE_MANIFEST_URL"],
-      let key = environment["EMULATTE_IMAGE_PUBLIC_KEY"]
+      let key = environment["EMULATTE_IMAGE_PUBLIC_KEY"], signing.isDevelopmentBuild
     {
       url = override
       pins = [key]
-      root = support.appending(path: "TestImageStore")
+      testing = true
+      root = support.appending(path: Self.testFolder)
     } else {
       guard let address = info["EmulatteImageManifestURL"] as? String,
         let bundled = info["EmulatteImagePublicKeys"] as? [String]
       else { return nil }
       url = address
       pins = bundled
-      root = support.appending(path: "ImageStore")
+      testing = false
+      root = support.appending(path: Self.folder)
     }
     guard let manifest = URL(string: url), manifest.lastPathComponent == "manifest.json",
       manifest.host != nil, manifest.query == nil, manifest.fragment == nil,

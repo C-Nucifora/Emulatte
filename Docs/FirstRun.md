@@ -25,8 +25,10 @@ EMULATTE_IMAGE_PUBLIC_KEY="$(cat image-key.pub.pem)" \
 build/Emulatte.app/Contents/MacOS/Emulatte
 ```
 
-The override has its own image store. Use the same variables to resume or check for
-updates. Open **Android Runtime**. Check the download size and free space estimate
+Only a development build reads these variables. A copy signed with Developer ID ignores
+them, because any program can set them for an app it opens. The override has its own
+image store and its own Runtime settings, and the page names the host. Use the same
+variables to resume or check for updates. Open **Android Runtime**. Check the download size and free space estimate
 before choosing **Download Android**. The estimate covers a fresh install on a volume
 that supports sparse files and clones. It excludes filesystem metadata and future
 data disk writes. Cancel partway through, relaunch and choose **Download Android**

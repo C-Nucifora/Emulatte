@@ -67,6 +67,28 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   public init() {}
 
+  /// A test image source keeps its own settings, or the next ordinary launch would
+  /// start the images it installed.
+  private static func key(testing: Bool) -> String {
+    testing ? "testRuntimeConfiguration" : "runtimeConfiguration"
+  }
+
+  public static func saved(testing: Bool = false, in defaults: UserDefaults = .standard) -> Self? {
+    func read(_ key: String) -> Self? {
+      defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+    }
+    if let saved = read(key(testing: testing)) { return saved }
+    guard testing, var settings = read(key(testing: false)) else { return nil }
+    settings.images = nil
+    return settings
+  }
+
+  public func save(testing: Bool = false, in defaults: UserDefaults = .standard) {
+    if let data = try? JSONEncoder().encode(self) {
+      defaults.set(data, forKey: Self.key(testing: testing))
+    }
+  }
+
   public static var availableInstanceSpaceGiB: Int? { instanceStore.availableSpaceGiB }
 
   public static var maximumCPUs: Int? {

@@ -1,9 +1,20 @@
 import CryptoKit
 import Foundation
-import ImageStore
 import Testing
 
+@testable import ImageStore
 @testable import PlayerCore
+
+private struct Signing: SignatureChecking {
+  var team: String?
+  var broken = false
+
+  func appTeam() throws -> String? {
+    if broken { throw PlayerError("Unreadable.") }
+    return team
+  }
+  func isSigned(_ file: URL, byTeam team: String) -> Bool { false }
+}
 
 @Suite("Android image setup")
 @MainActor
@@ -31,6 +42,55 @@ struct ImageSourceTests {
       "EMULATTE_IMAGE_PUBLIC_KEY": P256.Signing.PrivateKey().publicKey.pemRepresentation,
     ]
     #expect(ImageSource(info: info, environment: override)?.base == base)
+  }
+
+  @Test func aReleaseBuildIgnoresTheEnvironment() throws {
+    let own = P256.Signing.PrivateKey().publicKey
+    let info: [String: Any] = [
+      "CFBundleShortVersionString": "1.2",
+      "EmulatteImageManifestURL": "https://publisher.invalid/manifest.json",
+      "EmulatteImagePublicKeys": [own.pemRepresentation],
+    ]
+    let environment = [
+      "EMULATTE_IMAGE_MANIFEST_URL": base.appending(path: "manifest.json").absoluteString,
+      "EMULATTE_IMAGE_PUBLIC_KEY": P256.Signing.PrivateKey().publicKey.pemRepresentation,
+    ]
+    for signing in [Signing(team: "TEAM123456"), Signing(broken: true)] {
+      let source = try #require(
+        ImageSource(info: info, environment: environment, signing: signing))
+      #expect(source.base.host() == "publisher.invalid")
+      #expect(source.keys.map(\.rawRepresentation) == [own.rawRepresentation])
+      #expect(ImageSourceModel(source: source).testHost == nil)
+      #expect(
+        ImageSource(
+          info: ["CFBundleShortVersionString": "1.2"], environment: environment, signing: signing)
+          == nil)
+    }
+    let test = try #require(
+      ImageSource(info: info, environment: environment, signing: Signing()))
+    #expect(ImageSourceModel(source: test).testHost == base.host())
+    #expect(test.root.lastPathComponent == "TestImageStore")
+  }
+
+  @Test func aTestSourceLeavesTheUsualSettingsAlone() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    #expect(RuntimeConfiguration.saved(testing: true, in: defaults) == nil)
+    var usual = RuntimeConfiguration()
+    usual.cpus = 2
+    usual.images = URL(filePath: "/usual/Images")
+    usual.selection = InstanceSelection(id: UUID(), dataSizeGiB: 32, digest: "usual")
+    usual.save(in: defaults)
+
+    var test = try #require(RuntimeConfiguration.saved(testing: true, in: defaults))
+    #expect(test.cpus == 2)
+    #expect(test.images == nil && test.selection == nil)
+    test.images = URL(filePath: "/test/Images")
+    test.selection = InstanceSelection(id: UUID(), dataSizeGiB: 32, digest: "test")
+    test.save(testing: true, in: defaults)
+    #expect(RuntimeConfiguration.saved(in: defaults) == usual)
+    #expect(RuntimeConfiguration.saved(testing: true, in: defaults) == test)
   }
 
   @Test func previewAndImport() async throws {
