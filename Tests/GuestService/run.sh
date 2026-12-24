@@ -14,7 +14,7 @@ trap 'exit 1' HUP INT TERM
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
-    "$source/ExportStream.java" "$source/HostStateRules.java" \
+    "$source/ExportStream.java" "$source/HostStateRules.java" "$source/SharingState.java" \
     "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
     "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \

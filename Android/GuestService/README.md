@@ -105,7 +105,7 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 | Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `host.state`, `shutdown`, connecting with `text.attach` |
 | User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
 
-`GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
+The guest checks `ITrustManager.isDeviceLocked()` and `IWindowManager.isKeyguardLocked()` directly. The public wrappers report an unlocked device on some Binder failures. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
 
 **Guest apps.** Apps cannot call the vsock protocol through any Android component. They can affect the Mac in two ways. An app can post a public notification, whose label and text are untrusted. Both sides strip and cut them, and the Mac puts "Android:" in front of the label. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
 

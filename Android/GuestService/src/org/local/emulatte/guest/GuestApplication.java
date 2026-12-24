@@ -1,9 +1,11 @@
 package org.local.emulatte.guest;
 
 import android.app.Application;
-import android.app.KeyguardManager;
+import android.app.trust.ITrustManager;
 import android.content.Context;
+import android.os.ServiceManager;
 import android.os.UserManager;
+import android.view.WindowManagerGlobal;
 
 public final class GuestApplication extends Application {
     @Override
@@ -19,13 +21,18 @@ public final class GuestApplication extends Application {
     }
 
     static boolean sharingAllowed(Context context) {
-        try {
+        return sharingState(context) == SharingState.ALLOWED;
+    }
+
+    static SharingState sharingState(Context context) {
+        // KeyguardManager turns Binder failures into false for both lock queries.
+        // Ask the same services directly so a failed check denies access.
+        return SharingState.check(() -> {
             UserManager users = context.getSystemService(UserManager.class);
-            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-            return users.isSystemUser() && users.isUserForeground() && users.isUserUnlocked()
-                    && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked();
-        } catch (RuntimeException ignored) {
-            return false;
-        }
+            return users.isSystemUser() && users.isUserForeground() && users.isUserUnlocked();
+        }, () -> ITrustManager.Stub.asInterface(
+                ServiceManager.getServiceOrThrow(Context.TRUST_SERVICE))
+                .isDeviceLocked(context.getUserId(), context.getDeviceId()),
+                () -> WindowManagerGlobal.getWindowManagerService().isKeyguardLocked());
     }
 }

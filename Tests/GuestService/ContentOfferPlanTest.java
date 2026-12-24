@@ -9,6 +9,20 @@ final class ContentOfferPlanTest {
     private static int sFailed;
 
     public static void main(String[] args) {
+        test("lock: only a confirmed lock has a code and failed queries deny sharing", () -> {
+            SharingState.Query yes = () -> true;
+            SharingState.Query no = () -> false;
+            SharingState.Query failed = () -> { throw new java.io.IOException(); };
+            SharingState.check(yes, no, no).require("unlock");
+            for (SharingState blocked : List.of(
+                    SharingState.check(no, no, no), SharingState.check(failed, no, no),
+                    SharingState.check(yes, failed, no), SharingState.check(yes, no, failed))) {
+                equal(SharingState.UNAVAILABLE, blocked);
+                check(denialCode(blocked) == null);
+            }
+            equal("locked", denialCode(SharingState.check(yes, yes, no)));
+            equal("locked", denialCode(SharingState.check(yes, no, yes)));
+        });
         test("package: valid Android package names pass and malformed ones fail", () -> {
             equal("com.example.notes", ContentOfferPlan.validatePackageName("com.example.notes"));
             equal("a.b_1.c2", ContentOfferPlan.validatePackageName("a.b_1.c2"));
@@ -145,6 +159,15 @@ final class ContentOfferPlanTest {
         System.out.println((sRun - sFailed) + "/" + sRun + " passed");
         if (sFailed > 0) {
             System.exit(1);
+        }
+    }
+
+    private static String denialCode(SharingState state) {
+        try {
+            state.require("unlock");
+            throw new AssertionError("sharing was allowed");
+        } catch (RequestException e) {
+            return e.getCode();
         }
     }
 
