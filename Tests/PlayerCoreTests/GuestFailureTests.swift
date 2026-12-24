@@ -1,0 +1,110 @@
+#if os(macOS)
+  import Darwin
+  import Foundation
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("Guest connection failures", .timeLimit(.minutes(1)))
+  struct GuestFailureTests {
+    @Test(arguments: [
+      "not JSON",
+      #"{"v":2,"ok":true,"sdk":37,"apps":[]}"#,
+      #"{"ok":true,"sdk":37,"apps":[]}"#,
+      #"{"v":1,"sdk":37,"apps":[]}"#,
+      #"{"v":1,"ok":true,"sdk":37}"#,
+      #"{"v":1,"ok":true,"sdk":0,"apps":[]}"#,
+    ])
+    func rejectsAnInvalidReply(reply: String) async throws {
+      try await expectListFailure(GuestError.invalidReply) { try $0.reply(reply) }
+    }
+
+    @Test(arguments: [0, (16 << 20) + 1] as [UInt32])
+    func rejectsAReplyLengthOutsideTheLimits(length: UInt32) async throws {
+      try await expectListFailure(GuestError.invalidReply) { guest in
+        try guest.write(withUnsafeBytes(of: length.bigEndian) { Data($0) })
+      }
+    }
+
+    @Test(
+      arguments: [
+        (#"{"v":1,"ok":false,"error":"Unlock Android first."}"#, "Unlock Android first."),
+        (#"{"v":1,"ok":false}"#, "Android declined the request."),
+      ] as [(String, String)])
+    func reportsARejection(reply: String, message: String) async throws {
+      try await expectListFailure(GuestError.rejected(message)) { try $0.reply(reply) }
+    }
+
+    // Nothing, half of the length, then a whole length with one byte of its body.
+    @Test(arguments: [Data(), Data([0, 0]), Data([0, 0, 0, 8, 0x7b])])
+    func reportsAConnectionClosedBeforeTheReplyEnds(partial: Data) async throws {
+      try await expectListFailure(GuestError.transport(ECONNRESET)) { try $0.write(partial) }
+    }
+
+    // The client gives up on a line once it has 14 bytes without a newline.
+    @Test(arguments: ["NO\n", "OK x\n", String(repeating: "x", count: 14)])
+    func rejectsABadHandshake(handshake: String) async throws {
+      try await withGuest(
+        handshake: handshake,
+        script: { _ in },
+        test: { client in
+          await expectError(GuestError.unavailable) { _ = try await client.list() }
+        })
+    }
+
+    @Test func cancellingAPendingReplyClosesTheConnection() async throws {
+      let (received, signal) = AsyncStream.makeStream(of: Void.self)
+      try await withGuest(
+        script: { guest in
+          defer { signal.finish() }
+          try expectList(guest)
+          signal.yield()
+          try guest.waitForClose()
+        },
+        test: { client in
+          let call = Task {
+            // Ends the wait below if the call fails before the guest gets its request.
+            defer { signal.finish() }
+            _ = try await client.list()
+          }
+          var requests = received.makeAsyncIterator()
+          _ = await requests.next()
+          call.cancel()
+          await expectError(CancellationError()) { try await call.value }
+        })
+    }
+
+    @Test func anAlreadyCancelledCallThrowsCancellationError() async {
+      // No socket exists here, so an uncancelled call would fail with a transport error.
+      let client = GuestClient(runtime: URL(filePath: "/nonexistent-\(UUID().uuidString)"))
+      let call = Task {
+        cancelCurrentTask()
+        _ = try await client.list()
+      }
+      await expectError(CancellationError()) { try await call.value }
+    }
+  }
+
+  private func expectList(_ guest: GuestConnection) throws {
+    try guest.expectRequest(["v": 1, "op": "list"])
+  }
+
+  /// Answers one `list` request with `answer`, then hangs up.
+  private func expectListFailure(
+    _ expected: any Error, answer: @escaping @Sendable (GuestConnection) throws -> Void
+  ) async throws {
+    try await withGuest(
+      script: { guest in
+        try expectList(guest)
+        try answer(guest)
+      },
+      test: { client in
+        await expectError(expected) { _ = try await client.list() }
+      })
+  }
+
+  // A synchronous caller avoids the async overload of withUnsafeCurrentTask.
+  private func cancelCurrentTask() {
+    withUnsafeCurrentTask { $0?.cancel() }
+  }
+#endif

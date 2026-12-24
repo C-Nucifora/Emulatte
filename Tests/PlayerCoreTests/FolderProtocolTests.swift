@@ -1,0 +1,150 @@
+#if os(macOS)
+  import Darwin
+  import Foundation
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("Shared folder protocol", .timeLimit(.minutes(1)))
+  struct FolderProtocolTests {
+    @Test func aRejectedWriteDoesNotInterruptTheNextRead() async throws {
+      try await withTemporaryFolder { folder in
+        let file = folder.appending(path: "notes.txt")
+        let contents = Data([0x41, 0, 0xff, 0x0a])
+        try contents.write(to: file)
+        try await withFolder(folder) { guest, root in
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
+          let id = try guest.fileID(name: "notes.txt", size: contents.count)
+          try guest.expectRequest(["v": 1, "ok": true, "done": true])
+          let handle = try guest.openFile(id, mode: "r")
+
+          try guest.writeFile(Data([0, 0, 0, 0]), to: handle)
+          try guest.expectRequest([
+            "v": 1, "ok": false, "error": "The Mac could not complete the file operation.",
+          ])
+
+          try guest.reply(#"{"v":1,"op":"read","handle":"\#(handle)","offset":1,"size":8}"#)
+          try guest.expectRequest(["v": 1, "ok": true, "size": 3])
+          guard try guest.read(3) == contents.dropFirst() else {
+            throw GuestPeerError("The guest read the wrong bytes at offset 1.")
+          }
+          try guest.reply(#"{"v":1,"op":"close","handle":"\#(handle)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
+        }
+        #expect(try Data(contentsOf: file) == contents)
+      }
+    }
+
+    @Test func createsAndWritesAFileInTheSelectedFolder() async throws {
+      try await withTemporaryFolder { folder in
+        let contents = Data([0xff, 0, 0x41, 0x0a])
+        try await withFolder(folder) { guest, root in
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.reply(
+            #"{"v":1,"op":"create","parent":"\#(root)","name":"new.txt","directory":false}"#)
+          let id = try guest.fileID(name: "new.txt", size: 0)
+          let handle = try guest.openFile(id, mode: "rw")
+          try guest.writeFile(contents, to: handle)
+          try guest.expectRequest(["v": 1, "ok": true, "size": contents.count])
+          try guest.reply(#"{"v":1,"op":"sync","handle":"\#(handle)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
+          try guest.reply(#"{"v":1,"op":"close","handle":"\#(handle)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
+        }
+        #expect(try Data(contentsOf: folder.appending(path: "new.txt")) == contents)
+      }
+    }
+
+    @Test func aRejectedAttachmentHidesTheGuestMessage() async throws {
+      try await withTemporaryFolder { folder in
+        let error = PlayerError(
+          "Unlock Android and check that the guest supports sharing a folder.")
+        try await withFolder(folder, expecting: error) { guest, _ in
+          try guest.reply(#"{"v":1,"ok":false,"error":"Private guest detail"}"#)
+          try guest.waitForClose()
+        }
+      }
+    }
+
+    @Test(arguments: [
+      #"{"v":2,"op":"list","id":"root"}"#,
+      #"{"v":1,"op":"stat"}"#,
+      #"{"v":1,"op":"read","handle":"file","offset":-1,"size":1}"#,
+      #"{"v":1,"op":"read","handle":"file","offset":0,"size":1048577}"#,
+    ])
+    func invalidCommandsEndTheSessionWithoutAReply(command: String) async throws {
+      try await withTemporaryFolder { folder in
+        try await withFolder(folder, expecting: GuestError.invalidReply) { guest, _ in
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.reply(command)
+          try guest.waitForClose()
+        }
+      }
+    }
+  }
+
+  // Sharing lasts until the peer hangs up, even after the last file closes.
+  private func withFolder(
+    _ folder: URL, expecting error: any Error = GuestError.transport(ECONNRESET),
+    script: @escaping @Sendable (GuestConnection, String) throws -> Void
+  ) async throws {
+    // FolderAccess rejects symlinks in the path, including the Mac's /var alias.
+    guard let path = realpath(folder.path, nil) else {
+      throw GuestPeerError("Could not resolve the temporary folder.")
+    }
+    let selected = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+    free(path)
+    try await withGuest(
+      script: { guest in
+        let attachment = try guest.folderFrame()
+        guard attachment.op == "folder.attach", let root = attachment.root,
+          root.directory, root.name == selected.lastPathComponent, !root.id.isEmpty
+        else { throw GuestPeerError("Expected the selected folder in folder.attach.") }
+        try script(guest, root.id)
+      },
+      test: { client in
+        await expectError(error) { try await client.shareFolder(selected) {} }
+      })
+  }
+
+  private struct FolderFrame: Decodable {
+    let v: Int
+    let op: String?
+    let root: FolderAccess.Entry?
+    let ok: Bool?
+    let entry: FolderAccess.Entry?
+    let handle: String?
+  }
+
+  private extension GuestConnection {
+    func folderFrame() throws -> FolderFrame {
+      let length = try read(4).reduce(0) { ($0 << 8) | Int($1) }
+      let frame = try JSONDecoder().decode(FolderFrame.self, from: read(length))
+      guard frame.v == 1 else { throw GuestPeerError("Unexpected folder protocol version.") }
+      return frame
+    }
+
+    func fileID(name: String, size: Int) throws -> String {
+      let reply = try folderFrame()
+      guard reply.ok == true, let entry = reply.entry, !entry.directory,
+        entry.name == name, entry.size == size, !entry.id.isEmpty
+      else { throw GuestPeerError("Expected a file named \(name) with \(size) bytes.") }
+      return entry.id
+    }
+
+    func openFile(_ id: String, mode: String) throws -> String {
+      try reply(#"{"v":1,"op":"open","id":"\#(id)","mode":"\#(mode)"}"#)
+      let opened = try folderFrame()
+      guard opened.ok == true, let handle = opened.handle, !handle.isEmpty else {
+        throw GuestPeerError("Expected a file handle for mode \(mode).")
+      }
+      return handle
+    }
+
+    func writeFile(_ data: Data, to handle: String) throws {
+      try reply(#"{"v":1,"op":"write","handle":"\#(handle)","offset":0,"size":\#(data.count)}"#)
+      try write(data)
+    }
+  }
+#endif

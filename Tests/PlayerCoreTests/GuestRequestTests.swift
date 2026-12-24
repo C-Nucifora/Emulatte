@@ -1,0 +1,117 @@
+#if os(macOS)
+  import Foundation
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("Guest requests", .timeLimit(.minutes(1)))
+  struct GuestRequestTests {
+    @Test func listReturnsTheSDKAndApps() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "list"])
+          try guest.reply(
+            #"{"v":1,"ok":true,"sdk":37,"apps":["#
+              + #"{"package":"com.example.notes","activity":".Main","label":"Notes"},"#
+              + #"{"package":"com.example.notes","activity":".Scan","label":"Scan"}]}"#)
+        },
+        test: { client in
+          let (sdk, apps) = try await client.list()
+          #expect(sdk == 37)
+          let expected = [
+            GuestApp(package: "com.example.notes", activity: ".Main", label: "Notes"),
+            GuestApp(package: "com.example.notes", activity: ".Scan", label: "Scan"),
+          ]
+          #expect(apps == expected)
+        })
+    }
+
+    @Test func displaysReturnsEveryField() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "displays"])
+          try guest.reply(
+            #"{"v":1,"ok":true,"displays":["#
+              + #"{"id":2,"uniqueID":"local:7","width":2560,"height":1440,"port":1}]}"#)
+        },
+        test: { client in
+          let displays = try await client.displays()
+          #expect(displays.count == 1)
+          let display = try #require(displays.first)
+          #expect(display.uniqueID == "local:7")
+          #expect(display.id == 2)
+          #expect(display.width == 2560)
+          #expect(display.height == 1440)
+          #expect(display.port == 1)
+        })
+    }
+
+    @Test func iconSendsThePackageAndDecodesThePNG() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "icon", "package": "com.example.notes"])
+          try guest.reply(#"{"v":1,"ok":true,"png":"iVBORw0KGgoA/w=="}"#)
+        },
+        test: { client in
+          let png = try await client.icon(package: "com.example.notes")
+          #expect(png == Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]))
+        })
+    }
+
+    @Test func clipboardTextCrossesTheWireInBothDirections() async throws {
+      let text = "Grüße 👋\n世界"
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.get"])
+          try guest.reply(#"{"v":1,"ok":true,"text":"Grüße 👋\n世界"}"#)
+        },
+        test: { client in
+          let received = try await client.clipboardText()
+          #expect(received == text)
+        })
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.set", "text": text])
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in try await client.setClipboardText(text) })
+    }
+
+    @Test func launchSendsOnlyTheAppAndDisplay() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest([
+            "v": 1, "op": "launch", "package": "com.example.notes", "activity": ".Main",
+            "display": 2,
+          ])
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in
+          let app = GuestApp(package: "com.example.notes", activity: ".Main", label: "Notes")
+          try await client.launch(app, display: 2)
+        })
+    }
+
+    @Test func onlyAnExplicitLockDenialAllowsLaunchToWaitForUnlock() async throws {
+      let app = GuestApp(package: "com.example.notes", activity: ".Main", label: "Notes")
+      let cases: [(String, GuestError)] = [
+        (#"{"v":1,"ok":false,"code":"locked","error":"Unlock Android."}"#, .locked),
+        (#"{"v":1,"ok":false,"error":"Unlock Android."}"#, .rejected("Unlock Android.")),
+        (#"{"v":1,"ok":false,"code":"denied","error":"Refused."}"#, .rejected("Refused.")),
+      ]
+      for (reply, expected) in cases {
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "launch", "package": app.package, "activity": app.activity, "display": 2,
+            ])
+            try guest.reply(reply)
+            try guest.waitForClose()
+          },
+          test: { client in
+            await expectError(expected) { try await client.launch(app, display: 2) }
+          })
+      }
+    }
+  }
+#endif

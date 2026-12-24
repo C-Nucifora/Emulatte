@@ -1,0 +1,116 @@
+#if os(macOS)
+  import Darwin
+  import Foundation
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("Display leases")
+  struct DisplayLeaseTests {
+    @Test func disconnectClearsTheOwnerButKeepsThePortLockedUntilRelease() throws {
+      try withDisplayLocks { locks in
+        let occupied: Set<Int> = [1, 3]
+        try withExtendedLifetime(try locks.lease(occupiedPorts: occupied)) { first in
+          #expect(first.index == 2)
+          #expect(locks.abandoned().isEmpty)
+          first.markDisconnected()
+
+          let next = try locks.lease(occupiedPorts: occupied)
+          #expect(next.index == 4)
+          next.markDisconnected()
+        }
+        #expect(locks.abandoned().isEmpty)
+        #expect(try locks.lease(occupiedPorts: occupied).index == 2)
+      }
+    }
+
+    @Test func fifteenLaunchersFillTheSecondaryDisplaysUntilOneCloses() throws {
+      try withDisplayLocks { locks in
+        var leases = try (1...15).map { _ in try locks.lease() }
+        #expect(leases.map(\.index) == Array(1...15))
+        #expect(throws: PlayerError.self) { try locks.lease() }
+
+        leases.remove(at: 6).markDisconnected()
+        try withExtendedLifetime(leases) {
+          let replacement = try locks.lease()
+          #expect(replacement.index == 7)
+        }
+      }
+    }
+
+    @Test func recoveryHoldsTheLockAndCanRetryAnInterruptedDisconnect() throws {
+      try withDisplayLocks { locks in
+        // Drop the descriptor without marking the display disconnected, as on process exit.
+        let index = try locks.lease().index
+        // A shorter PID can match every byte up to the last digit of the owner's PID.
+        #expect(locks.abandoned(pid: getpid() / 10).isEmpty)
+        try withExtendedLifetime(locks.abandoned()) { pending in
+          #expect(pending.map(\.index) == [index])
+          #expect(locks.abandoned().isEmpty)
+          let other = try locks.lease()
+          #expect(other.index == 2)
+          other.markDisconnected()
+        }
+
+        withExtendedLifetime(locks.abandoned()) { retry in
+          #expect(retry.map(\.index) == [index])
+          retry.first?.markDisconnected()
+        }
+        #expect(locks.abandoned().isEmpty)
+        #expect(try locks.lease().index == index)
+      }
+    }
+
+    @Test func aLateExitFromTheOldSessionCannotReclaimAReusedPort() throws {
+      try withDisplayLocks { old in
+        let occupied = Set(1..<15)
+        let index = try old.lease(occupiedPorts: occupied).index
+        #expect(index == 15)
+        let current = DisplayLocks(support: old.support)
+        let replacement = try current.lease(occupiedPorts: occupied).index
+        #expect(replacement == index)
+        #expect(old.abandoned().isEmpty)
+        #expect(current.abandoned().map(\.index) == [replacement])
+      }
+    }
+
+    @Test func withdrawingAnOldRecordPreservesTheNewSession() throws {
+      try withDisplayLocks { locks in
+        let url = locks.support.appending(path: "Session.json")
+        let stale = SessionRecord(runtime: locks.support)
+        let current = SessionRecord(runtime: locks.support)
+        try JSONEncoder().encode(current).write(to: url)
+
+        stale.withdraw(at: url)
+        #expect(SessionRecord.current(at: url)?.id == current.id)
+        current.withdraw(at: url)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+      }
+    }
+  }
+
+  private struct DisplayLocks {
+    let support: URL
+    let session = UUID()
+
+    func lease(occupiedPorts: Set<Int> = []) throws -> DisplayLease {
+      try DisplayLease(session: session, occupiedPorts: occupiedPorts, support: support)
+    }
+
+    func abandoned(pid: pid_t = getpid()) -> [DisplayLease] {
+      DisplayLease.abandoned(session: session, pid: pid, support: support)
+    }
+  }
+
+  private func withDisplayLocks(_ test: (DisplayLocks) throws -> Void) throws {
+    let files = FileManager.default
+    let support = files.temporaryDirectory.appending(
+      path: "Emulatte-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try files.createDirectory(
+      at: support, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer {
+      do { try files.removeItem(at: support) } catch { Issue.record(error) }
+    }
+    try test(DisplayLocks(support: support))
+  }
+#endif
