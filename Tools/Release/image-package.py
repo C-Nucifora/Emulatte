@@ -312,9 +312,13 @@ def load(package, public_key, openssl="openssl"):
     return validate(manifest)
 
 
-def verify(package, public_key, extract=None, app_version=None, openssl="openssl"):
+def verify(package, public_key, extract=None, app_version=None, openssl="openssl", installed_sequence=None):
     package = Path(package)
     manifest = load(package, public_key, openssl)
+    # An old package keeps its valid signature, so only the sequence shows that it is old.
+    if installed_sequence is not None and manifest["sequence"] < installed_sequence:
+        raise PackageError("This package has sequence %d, older than the installed %d. Download the newest package." % (
+            manifest["sequence"], installed_sequence))
     if app_version and version_tuple(app_version) < version_tuple(manifest["minimumAppVersion"]):
         raise PackageError("These images need app version %s or later." % manifest["minimumAppVersion"])
     staging = None
@@ -381,6 +385,7 @@ def main(arguments=None):
     check.add_argument("--public-key", required=True)
     check.add_argument("--extract", help="write the images into this new folder")
     check.add_argument("--app-version", help="fail if this app version is too old")
+    check.add_argument("--installed-sequence", type=int, help="fail if the package is older than this sequence")
     args = parser.parse_args(arguments)
     try:
         if args.command == "keygen":
@@ -397,7 +402,8 @@ def main(arguments=None):
                 args.output, manifest["identity"], sum(f["size"] for f in manifest["files"]),
                 len(packed), sum(packed.values())))
         else:
-            manifest = verify(args.package, args.public_key, args.extract, args.app_version, args.openssl)
+            manifest = verify(
+                args.package, args.public_key, args.extract, args.app_version, args.openssl, args.installed_sequence)
             print("Signature, chunks and all nine images match. Version %s, sequence %d, identity %s" % (
                 manifest["version"], manifest["sequence"], manifest["identity"]))
     except (PackageError, OSError) as error:

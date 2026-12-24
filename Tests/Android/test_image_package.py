@@ -165,6 +165,16 @@ class ImagePackageTests(unittest.TestCase):
         image_package.verify(self.package, self.public, app_version="1.0")
         self.rejects("app version 0.1.0", app_version="0.0.9")
 
+    def test_refuses_an_older_package_than_the_installed_one(self):
+        output = self.folder / "out"
+        self.rejects("older than the installed 2", installed_sequence=2, extract=output)
+        self.assertFalse(output.exists())
+        image_package.verify(self.package, self.public, installed_sequence=1)
+        with self.assertRaises(SystemExit) as failure:
+            image_package.main([
+                "verify", str(self.package), "--public-key", str(self.public), "--installed-sequence", "2"])
+        self.assertIn("older", str(failure.exception))
+
     def test_build_refuses_bad_inputs(self):
         images = self.folder / "images"
         shutil.copytree(self.images, images)

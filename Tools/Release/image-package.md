@@ -71,12 +71,12 @@ Embed the public key in the app. Accept a list, so a new key can be shipped in a
 1. Fetch `manifest.json` and `manifest.json.sig` over HTTPS from the address built into the app. Stop reading at 16 MiB and 1 KiB.
 2. Check the signature before parsing. If it fails, fetch both once more, since a release may have replaced one of them, then give up.
 3. Check every rule on this page before using a field. Take file names only from your own list. A chunk's path is made from 64 hex digits and nothing else. `compressedSize` is at most `size + size / 64 + 4096`.
-4. Refuse if `minimumAppVersion` is newer than the app, and say that an app update is needed. Refuse a `sequence` lower than the installed one unless the user asks for the older image.
+4. Refuse if `minimumAppVersion` is newer than the app, and say that an app update is needed. Refuse a `sequence` lower than the installed one unless the user asks for the older image. An old package keeps its valid signature, so nothing else stops a server from offering it again. `verify --installed-sequence` makes the same check.
 5. If an instance already has this `identity`, there is nothing to download.
 6. Check free space for the chunks and the unpacked images.
 7. For each distinct chunk, skip it if a finished file has the right size and hash. Otherwise download to a `.part` file, continuing with a `Range` request if the server answers 206 and starting over if not. Check size and hash, then rename it. A dropped connection costs at most one chunk.
 8. Write each image into a new folder, putting chunk `i` at `i × chunkSize`. Seek past zero chunks so they take no space. Set the final length, then check the file's `sha256`.
-9. Rename the folder into place only when all nine match, then make it the app's image folder. Delete the chunks.
+9. Rename the folder into place only when all nine match, then make it the app's image folder. Save its `sequence` for step 4, also when step 5 found nothing to download. Delete the chunks.
 
 Apple's Compression framework reads the chunks with `COMPRESSION_LZMA`. Give `compression_decode_buffer` room for `size + 1` bytes and require it to return `size`, because it stops silently when the output is full. On a mismatch delete the chunk and fetch it again.
 
