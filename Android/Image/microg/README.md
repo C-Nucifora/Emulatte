@@ -11,6 +11,7 @@ Android fills in the signer of a package in `PackageInfoUtils`. The change swaps
 - The package name is `com.google.android.gms` or `com.android.vending`.
 - The package has one current signer, and its certificate is byte for byte microG's release certificate.
 - An app is asking. A caller with a UID below 10000 is part of the system and gets the real signer.
+- The image sets `ro.emulatte.microg=true`. Only the microG product and its repacker do.
 
 Both the old `signatures` field and `signingInfo` then carry the Google certificate. An app still has to request each field with its usual flag.
 
@@ -28,7 +29,7 @@ Both the old `signatures` field and `signingInfo` then carry the Google certific
 - Play Integrity still fails.
 - The default image and its repacker contain none of this.
 
-LineageOS limits its version to debuggable builds. This product is a `user` build, so that limit would switch the change off. The patch leaves it out and applies to the microG product alone. LineageOS also lets a microG app installed by the user stay visible to every app. Here microG is a system app, which Android already allows.
+LineageOS limits its version to debuggable builds. This product is a `user` build, so that limit would switch the change off. The patch checks the image property instead. LineageOS also lets a microG app installed by the user stay visible to every app. Here microG is a system app, which Android already allows.
 
 ## Who sees which key
 
@@ -69,7 +70,7 @@ work="$HOME/emulatte-dev"
 Android/Image/microg/repack.py "$work"
 ```
 
-It shares the default repacker's cache and downloads another 117 MB from the pins in [repack.ini](repack.ini). It does everything the default repack does, then adds both microG apps, their settings and the changed `services.jar`. The output folder starts with `images-microg-`. The image stamp has the same three properties as the default image, so check for `com.google.android.gms` to tell them apart. Use a fresh instance.
+It shares the default repacker's cache and downloads another 117 MB from the pins in [repack.ini](repack.ini). It does everything the default repack does, then adds both microG apps, their settings and the changed `services.jar`. The output folder starts with `images-microg-`. The image stamp has the same three properties as the default image. `adb shell getprop ro.emulatte.microg` prints `true` only on this one. Use a fresh instance.
 
 ### How the jar changes
 

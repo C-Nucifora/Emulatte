@@ -4,10 +4,10 @@ Modified by Emulatte contributors, 2026. Only for aosp_player_cf_arm64_microg.
 
 diff --git a/services/core/java/com/android/server/pm/parsing/MicrogSigning.java b/services/core/java/com/android/server/pm/parsing/MicrogSigning.java
 new file mode 100644
-index 0000000..b12b9e7
+index 0000000..95f92e5
 --- /dev/null
 +++ b/services/core/java/com/android/server/pm/parsing/MicrogSigning.java
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,130 @@
 +/*
 + * Copyright (C) 2024 The LineageOS Project
 + * Copyright (C) 2026 Emulatte contributors
@@ -31,6 +31,7 @@ index 0000000..b12b9e7
 +import android.content.pm.SigningDetails;
 +import android.os.Binder;
 +import android.os.Process;
++import android.os.SystemProperties;
 +import android.os.UserHandle;
 +import android.util.Slog;
 +
@@ -42,6 +43,8 @@ index 0000000..b12b9e7
 + * Reports Google's certificate to apps for the two microG packages when microG's own release key
 + * signed them. Every other package keeps its real signer. Only {@link PackageInfoUtils} calls this,
 + * so installs, updates, permissions and shared user checks still see microG's key.
++ *
++ * <p>Does nothing unless the image sets ro.emulatte.microg. Only the microG image does.
 + */
 +final class MicrogSigning {
 +    // SHA-256 9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165.
@@ -118,7 +121,8 @@ index 0000000..b12b9e7
 +        if (GOOGLE_DETAILS != null
 +                && ("com.google.android.gms".equals(name) || "com.android.vending".equals(name))
 +                && Signature.areExactMatch(actual, new Signature[] {MICROG})
-+                && isApp(Binder.getCallingUid())) {
++                && isApp(Binder.getCallingUid())
++                && SystemProperties.getBoolean("ro.emulatte.microg", false)) {
 +            return GOOGLE_DETAILS;
 +        }
 +        return actual;

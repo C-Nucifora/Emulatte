@@ -31,6 +31,7 @@ HELPER = "services/core/java/com/android/server/pm/parsing/MicrogSigning.java"
 SIGNER = "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165"
 SERVICES = Path("system/system/framework/services.jar")
 INSTALLED = b"/system/framework/services.jar"
+PROPERTY = "ro.emulatte.microg"
 APPS = {"EmulatteGmsCore": "microg/GmsCore.apk", "EmulatteMicroGCompanion": "microg/Companion.apk"}
 SETTINGS = {
     "privapp-permissions-microg.xml": "system_ext/etc/permissions/privapp-permissions-microg.xml",
@@ -217,12 +218,21 @@ def verify_spoofing(fs):
     calls = re.findall(r"invoke-static .*MicrogSigning;\.getReportedSigningDetails:", listing)
     if sorted(classes) != ["MicrogSigning", "PackageInfoUtils"] or len(calls) != 1:
         raise ValueError("the signer lookup is missing from services.jar")
+    if f"{PROPERTY}=true" not in (fs / "system_ext/etc/build.prop").read_text().splitlines():
+        raise ValueError(f"{PROPERTY} is missing, so the signer lookup would do nothing")
     if stale_artifacts(fs):
         raise ValueError("compiled code still matches the stock services.jar")
     for name in APPS:
         if packages.certificate(fs / f"system_ext/priv-app/{name}/{name}.apk") != SIGNER:
             raise ValueError(f"unexpected signer on {name}")
     print("Verified microG apps, the signer lookup and the unchanged stock dex")
+
+
+def mark(manifest):
+    """Set the property that the source product sets too. MicrogSigning does nothing without it."""
+    if any(PROPERTY in section for section in manifest["properties"].values()):
+        raise ValueError(f"reserved image property: {PROPERTY}")
+    manifest["properties"].setdefault("system_ext", {})[PROPERTY] = "true"
 
 
 def main(argv):
@@ -234,6 +244,7 @@ def main(argv):
     path = remix.HERE / "payload.json"
     manifest = payload.load(path)
     remix.stamp(manifest, args.build, path)
+    mark(manifest)
     print(f"Development only. {args.target} build {args.build} uses public keys and starts adb.")
     os.umask(0o077)
     args.work.mkdir(parents=True, exist_ok=True)

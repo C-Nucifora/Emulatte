@@ -36,6 +36,12 @@ public class Slog { public static int e(String t, String m, Throwable x) { throw
 public class Binder { public static int uid; public static int getCallingUid() { return uid; } }""",
     "android/os/Process.java": """package android.os;
 public class Process { public static final int FIRST_APPLICATION_UID = 10000; }""",
+    "android/os/SystemProperties.java": """package android.os;
+public class SystemProperties {
+    public static boolean getBoolean(String key, boolean otherwise) {
+        return Boolean.parseBoolean(System.getProperty(key, String.valueOf(otherwise)));
+    }
+}""",
     "android/os/UserHandle.java": """package android.os;
 public class UserHandle { public static int getAppId(int uid) { return uid % 100000; } }""",
     "android/content/pm/Signature.java": """package android.content.pm;
@@ -158,10 +164,16 @@ class Certificates(unittest.TestCase):
                             *(f"src/{name}" for name in sources)], cwd=temp, check=True)
             rows = [" ".join([name, str(uid), ",".join(keys), ",".join(past)])
                     for name, uid, keys, past, _ in table]
-            out = subprocess.check_output(["java", "-cp", "classes", f"-Dgoogle={google}",
-                                           "com.android.server.pm.parsing.Table", *rows],
-                                          cwd=temp, text=True)
-        self.assertEqual(out.split(), [expected for *_, expected in table])
+
+            def reported(*flags):
+                return subprocess.check_output(["java", "-cp", "classes", f"-Dgoogle={google}", *flags,
+                                                "com.android.server.pm.parsing.Table", *rows],
+                                               cwd=temp, text=True).split()
+
+            self.assertEqual(reported("-Dro.emulatte.microg=true"), [expected for *_, expected in table])
+            # An image without the property reports the real signer in every row.
+            for flags in ((), ("-Dro.emulatte.microg=false",)):
+                self.assertEqual(reported(*flags), ["real"] * len(table))
 
 
 class SourcePatch(unittest.TestCase):
@@ -231,6 +243,20 @@ class Repack(unittest.TestCase):
             with self.assertRaises(ValueError):
                 repack.shift_profile(bad)
 
+    def test_only_the_variant_sets_the_property(self):
+        self.assertIn(f'SystemProperties.getBoolean("{repack.PROPERTY}", false)', JAVA)
+        product = (MICROG / "aosp_player_cf_arm64_microg.mk").read_text()
+        self.assertIn(f"\nPRODUCT_SYSTEM_EXT_PROPERTIES += {repack.PROPERTY}=true\n", product)
+        manifest = repack.payload.load(repack.remix.HERE / "payload.json")
+        default = {name: dict(values) for name, values in manifest["properties"].items()}
+        self.assertNotIn(repack.PROPERTY, str(manifest))
+        repack.mark(manifest)
+        self.assertEqual(manifest["properties"].pop("system_ext"),
+                         default.pop("system_ext") | {repack.PROPERTY: "true"})
+        self.assertEqual(manifest["properties"], default)
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            repack.mark({"properties": {"product": {repack.PROPERTY: "false"}}})
+
     def jar(self, name, entries):
         path = self.work / name
         with ZipFile(path, "w") as z:
@@ -268,11 +294,14 @@ class Repack(unittest.TestCase):
         odex("system/system", "am.odex", b"PCL[]")
         self.assertEqual(set(repack.stale_artifacts(self.work)), stale)
 
-    def verify(self, entries, listing, signer=repack.SIGNER):
+    def verify(self, entries, listing, signer=repack.SIGNER, prop=f"{repack.PROPERTY}=true"):
         jar = self.jar("services.jar", entries)
         target = self.work / "fs" / repack.SERVICES
         target.parent.mkdir(parents=True, exist_ok=True)
         jar.replace(target)
+        props = self.work / "fs/system_ext/etc/build.prop"
+        props.parent.mkdir(parents=True, exist_ok=True)
+        props.write_text(f"other=1\n{prop}\n")
         (self.work / "microg").mkdir(exist_ok=True)
         (self.work / "audit").mkdir(exist_ok=True)
         self.jar("microg/stock-services.jar", {"classes.dex": b"stock"})
@@ -299,6 +328,9 @@ class Repack(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 self.verify(entries, listing, signer)
+        for prop in ("", f"{repack.PROPERTY}=false"):
+            with self.assertRaisesRegex(ValueError, "would do nothing"):
+                self.verify(jar, good, prop=prop)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,9 @@ PRODUCT_PACKAGES += \
     EmulatteGmsCoreLibraries \
     EmulatteGmsCoreLibraryPath
 
+# The framework patch reports Google's certificate only when this is set.
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.emulatte.microg=true
+
 PRODUCT_COPY_FILES += \
     vendor/emulatte/Image/microg/privapp-permissions-microg.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-microg.xml \
     vendor/emulatte/Image/microg/default-permissions-microg.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/default-permissions/default-permissions-microg.xml \
