@@ -101,6 +101,7 @@ class Payload(Scratch):
         self.assertEqual([app["name"] for app in guest["apps"]], ["EmulatteGuestService"])
         self.assertFalse(guest["overlays"])
         self.assertFalse(guest["policy"])
+        self.assertFalse(guest["vendor_policy"])
 
     def test_install_extra_partitions(self):
         self.addCleanup(os.chdir, Path.cwd())
@@ -164,6 +165,21 @@ class Payload(Scratch):
                              [[f"ro.emulatte.{key}", "u:object_r:build_prop:s0", "exact", "string"]
                               for key in ("revision", "payload_sha256", "stock_build")])
 
+    def test_vendor_policy_preserves_stock_rules(self):
+        data = payload.load(TOOL / "payload.json")
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        target = Path("fs/vendor/etc/selinux/vendor_sepolicy.cil")
+        target.parent.mkdir(parents=True)
+        target.write_text("(type setup_wifi)\n")
+        with patch("policy.compile_policy") as compile_policy:
+            changed = payload.install(dict(files=[], properties={}, overlays=[], apps=[],
+                                           policy=[], vendor_policy=data["vendor_policy"]))
+            compile_policy.assert_called_once_with(Path("fs"), [])
+        self.assertIn("vendor", changed)
+        self.assertEqual(target.read_text(), "(type setup_wifi)\n\n" +
+                         policy.translate(data["vendor_policy"][0].read_text()))
+
     def test_reject_unsafe_destination(self):
         for name in ("/product/file", "product/../escape", "vendor//bad", "system/etc/a", "vendor/*"):
             with self.assertRaises(ValueError):
@@ -221,7 +237,8 @@ class Policy(Scratch):
         self.assertEqual(apps, "original\nuser=_app name=test domain=demo\n")
 
     def test_unknown_or_incomplete_te_fails(self):
-        for text in ("other_macro(domain)", "allow app self:file read", "unrecognised;"):
+        for text in ("other_macro(domain)", "allow app self:file read", "unrecognised;",
+                     "allowxperm setup_wifi self:netlink_route_socket nlmsg *;"):
             with self.assertRaises(ValueError):
                 policy.translate(text)
 

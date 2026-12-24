@@ -31,14 +31,15 @@ def destination(path):
 
 def load(path, guest_only=False):
     data = json.loads(path.read_text())
-    if set(data) != {"apps", "overlays", "files", "policy", "properties",
+    if set(data) != {"apps", "overlays", "files", "policy", "vendor_policy", "properties",
                      "product_makefiles", "remove_files"}:
         raise ValueError(f"unexpected or missing payload section in {path}")
     if guest_only:
         apps = [a for a in data["apps"] if a["name"] == GUEST]
         for app in apps:
             app.pop("allowlist", None)
-        data = dict(apps=apps, overlays=[], files=[], policy=[], properties={}, remove_files=[])
+        data = dict(apps=apps, overlays=[], files=[], policy=[], vendor_policy=[],
+                    properties={}, remove_files=[])
     else:
         for makefile in data.pop("product_makefiles"):
             product.add_settings(data, source(makefile))
@@ -85,6 +86,7 @@ def load(path, guest_only=False):
                     value is not None and (not isinstance(value, str) or re.search(r"[\0\r\n]", value))):
                 raise ValueError(f"invalid property: {key}")
     data["policy"] = [source(p) for p in data["policy"]]
+    data["vendor_policy"] = [source(p) for p in data["vendor_policy"]]
     return data
 
 
@@ -188,5 +190,10 @@ def install(data):
                 out.write("\n" + source.read_text())
         else:
             rules.append(source)
+    if data.get("vendor_policy"):
+        path = claim("vendor/etc/selinux/vendor_sepolicy.cil")
+        with path.open("a") as out:
+            for source in data["vendor_policy"]:
+                out.write("\n" + policy.translate(source.read_text()))
     policy.compile_policy(Path("fs"), rules)
     return changed

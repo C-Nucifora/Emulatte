@@ -50,6 +50,9 @@
         "Android/GuestService/sepolicy/private/property_contexts",
         "Android/GuestService/sepolicy/private/seapp_contexts"
     ],
+    "vendor_policy": [
+        "Android/Image/sepolicy/vendor/setup_wifi.te"
+    ],
     "remove_files": [
         "vendor/apex/com.google.cf.bt.apex",
         "vendor/etc/permissions/android.hardware.bluetooth_le.channel_sounding.xml",

@@ -11,3 +11,6 @@ endif
 
 # EmulatteGuestService cannot open its vsock listener without this domain.
 SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/emulatte/GuestService/sepolicy/private
+
+# Cuttlefish defines setup_wifi in vendor policy.
+BOARD_VENDOR_SEPOLICY_DIRS += vendor/emulatte/Image/sepolicy/vendor

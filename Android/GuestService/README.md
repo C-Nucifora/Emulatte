@@ -77,7 +77,9 @@ File export and folder access use Android's file picker.
 
 ## Networking
 
-The engine gives Android three network cards. Cuttlefish's `setup_wifi` wraps the third, `eth2`, as `wlan0`, which sees one open access point called VirtWifi. AOSP ships with Wi-Fi off and never joins it.
+The [engine](https://github.com/nizwar/avo/blob/8758854f168bcc1f13e9988e3177d2f03407994a/engine/hvf/vmm/src/cuttlefish.rs#L242-L243) sets `androidboot.wifi_impl=virt_wifi` and [connects the third network card](https://github.com/nizwar/avo/blob/8758854f168bcc1f13e9988e3177d2f03407994a/engine/hvf/vmm/src/cuttlefish.rs#L913-L929). At [post-fs-data](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/shared/config/init.vendor.rc#66), Cuttlefish starts [setup_wifi](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/guest/commands/setup_wifi/main.cpp#47). It renames `eth2` to `buried_eth2` and creates `wlan0` over it. The guest sees one open access point called VirtWifi. Cuttlefish's own launcher [defaults to simulated radios](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/host/commands/assemble_cvd/flags.cc#1426) and [selects a different boot path](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/host/commands/assemble_cvd/bootconfig_args.cpp#348) that skips `setup_wifi`.
+
+Android 17 [enables per-message checks](https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r2/private/policy_capabilities#26). The [stock rule](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/shared/sepolicy/vendor/setup_wifi.te#8) grants only the old `nlmsg_write` permission for route changes. [The image policy](../Image/sepolicy/vendor/setup_wifi.te) lets the `setup_wifi` domain send [RTM_SETLINK and RTM_NEWLINK](https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r2/public/nlmsg_defines#8). The guest app needs neither permission.
 
 `VirtualWifi` runs each time the service starts:
 

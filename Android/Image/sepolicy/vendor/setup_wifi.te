@@ -1,0 +1,4 @@
+# With netlink_xperm, Cuttlefish's nlmsg_write no longer covers these messages.
+# RTM_NEWLINK (16) creates wlan0. RTM_SETLINK (19) configures its backing link.
+allow setup_wifi self:netlink_route_socket nlmsg;
+allowxperm setup_wifi self:netlink_route_socket nlmsg { 0x10 0x13 };

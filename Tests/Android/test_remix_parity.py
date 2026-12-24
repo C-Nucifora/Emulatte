@@ -14,6 +14,7 @@ TOOL = IMAGE / "remix"
 GUEST = ANDROID / "GuestService"
 sys.path.insert(0, str(TOOL))
 import payload
+import policy
 
 # Source build only. These select the product, device and build graph. Stock
 # stays a userdebug phone with its real fingerprints and compiled composer.
@@ -120,7 +121,7 @@ class RepackParity(unittest.TestCase):
     def test_every_make_setting_has_a_destination_or_exception(self):
         settings = self.product.copy()
         for key in ("PRODUCT_COPY_FILES", "LOCAL_AUDIO_PRODUCT_COPY_FILES", "PRODUCT_PACKAGES",
-                    "PRODUCT_PACKAGE_OVERLAYS", "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS",
+                    "PRODUCT_PACKAGE_OVERLAYS", "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS", "BOARD_VENDOR_SEPOLICY_DIRS",
                     "PRODUCT_PRODUCT_PROPERTIES", "PRODUCT_VENDOR_PROPERTIES", "PRODUCT_SYSTEM_EXT_PROPERTIES"):
             settings.pop(key)
         self.assertEqual(settings, {
@@ -210,6 +211,15 @@ class RepackParity(unittest.TestCase):
         limit, = root.findall("Device/FpsList/Limit")
         self.assertEqual(limit.attrib, {"width": "1920", "height": "1080", "fpsBound": "30.0"})
         self.assertEqual(root.find("Device/Orientation").get("degree"), "270")
+
+    def test_wifi_vendor_policy(self):
+        self.assertEqual(self.product["BOARD_VENDOR_SEPOLICY_DIRS"], "vendor/emulatte/Image/sepolicy/vendor")
+        source = IMAGE / "sepolicy/vendor/setup_wifi.te"
+        self.assertCountEqual(self.data["vendor_policy"], source.parent.glob("*"))
+        self.assertEqual(policy.translate(source.read_text()).splitlines(), [
+            "(allow setup_wifi self (netlink_route_socket (nlmsg)))",
+            "(allowx setup_wifi self (nlmsg netlink_route_socket (0x10 0x13)))",
+        ])
 
     def test_packages_and_policy(self):
         app, = self.data["apps"]

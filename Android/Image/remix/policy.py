@@ -1,4 +1,4 @@
-"""Merge checkout policy into system_ext and compile the same inputs as Android init."""
+"""Translate checkout policy and compile the same inputs as Android init."""
 
 import hashlib
 import re
@@ -10,7 +10,7 @@ ID = r"([A-Za-z_][A-Za-z0-9_]*)"
 
 
 def translate(text):
-    """Translate the TE subset used by GuestService. Never drop an unknown rule."""
+    """Translate the player's TE subset. Never drop an unknown rule."""
     text = re.sub(r"#.*", "", text)
     text = re.sub(r"app_domain\s*\(\s*" + ID + r"\s*\)", r"app_domain(\1);", text)
     output = []
@@ -34,6 +34,9 @@ def translate(text):
                                    r" (\{[A-Za-z0-9_ ]+\}|[A-Za-z0-9_]+)", rule):
             name, target, kind, permissions = match.groups()
             output.append(f"(allow {name} {target} ({kind} ({permissions.strip('{} ')})))")
+        elif match := re.fullmatch("allowxperm " + ID + r" self:netlink_route_socket nlmsg "
+                                   r"\{ (0x[0-9a-f]+(?: 0x[0-9a-f]+)*) \}", rule):
+            output.append(f"(allowx {match[1]} self (nlmsg netlink_route_socket ({match[2]})))")
         else:
             raise ValueError(f"unsupported TE rule: {rule}")
     return "\n".join(output) + "\n"
