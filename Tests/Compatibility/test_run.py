@@ -235,6 +235,25 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(set(self.invoke("--all")), {"first", "second"})
         self.assertEqual(len(self.sim.launches), 2)
 
+    def test_interrupted_redo_does_not_skip_unfinished_apps(self):
+        self.need_ring()
+        self.add("first")
+        self.add("second")
+        self.add("keep")
+        original = self.invoke("--all")
+        install = run.install
+
+        def interrupt(guest, app, path):
+            if app["id"] == "second":
+                raise KeyboardInterrupt
+            install(guest, app, path)
+
+        with patch.object(run, "install", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.invoke("--apps", "first,second", "--redo")
+        rows = self.invoke("--all")
+        self.assertEqual(len(self.sim.launches), 5)
+        self.assertEqual(rows["keep"], original["keep"])
+
     def test_missing_frame_is_distinct_from_blank(self):
         self.need_ring()
         self.add("missing")

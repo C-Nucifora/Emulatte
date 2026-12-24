@@ -250,7 +250,13 @@ def run_app(args, guest, port, app):
                 adb(args, "shell", "dumpsys", "activity", "activities"), row["display"], package))
         if rgb is not None:
             image = Path("frames") / (row["id"] + ".png")
-            save_png(args.output / image, layout, rgb)
+            target = args.output / image
+            temporary = target.with_suffix(".png.tmp")
+            try:
+                save_png(temporary, layout, rgb)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
             row["png"] = str(image)
         row["outcome"] = ("not_foreground" if row["foreground"] is False
                           else row["frames"] or "no_frame")
@@ -315,6 +321,15 @@ def run(args):
     ports = [p for p in range(1, 16) if p not in taken]
     workers = min(args.parallel, len(pending))
     require(len(ports) >= workers, f"Need {workers} free app ports, found {len(ports)}")
+
+    if args.redo:
+        # Retire the old rows before any worker can replace a picture. A normal
+        # resume can now distinguish unfinished apps from completed ones.
+        for app in pending:
+            results.pop(app["id"], None)
+        save(args.output, results)
+        for app in pending:
+            (args.output / "frames" / (app["id"] + ".png")).unlink(missing_ok=True)
 
     def record(row):
         results[row["id"]] = row

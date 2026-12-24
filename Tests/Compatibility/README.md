@@ -71,7 +71,9 @@ python3 -B Tests/Compatibility/run.py --runtime "$RUNTIME" --cache-dir "$CACHE" 
 ```
 
 The runner saves each completed app. A repeat skips every recorded ID,
-including failures. Add `--redo` to replace just the selected records.
+including failures. After checking for free ports, `--redo` removes the selected
+records and pictures before testing those apps again. If interrupted, repeat
+the selection without `--redo` to finish the missing rows.
 Use a fresh output folder for another build or guest.
 
 Without adb, omit `--adb "$SERIAL"`. Guest protocol v1 cannot identify the
