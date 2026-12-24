@@ -116,7 +116,7 @@ means the measurement was unavailable or the step did not run.
 | `install`, `launch` | Boolean results of the guest requests. Launch success means Android accepted the request. |
 | `install_ms`, `launch_ms` | Elapsed milliseconds for each request. Install includes confirmation time. |
 | `first_change_ms` | Milliseconds from launch to the first observed RGB change from the prelaunch frame. If no baseline exists, the first nonuniform frame counts. |
-| `foreground` | Whether the package has a resumed activity on this display at 20 seconds. Requires adb. |
+| `foreground` | Whether the package has a resumed activity on this display when adb checks after observation. Missing or unreadable activity details leave this unknown. |
 | `frames` | `blank` for one solid colour, `changing` for RGB changes in the final window, otherwise `static`. Repeated identical frames do not count as changes. |
 | `png` | Relative path `frames/<id>.png` for the last readable post-launch frame. |
 | `logcat` | Array of `am_crash` and `am_anr` event lines for the package and its subprocesses since install began. An empty array means no matches in the available log. |

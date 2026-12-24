@@ -135,13 +135,21 @@ def adb(args, *command):
 
 
 def foreground(dump, display, package):
+    # The summary below the last display includes activities from every display.
+    dump = re.split(r"(?m)^\s*Resumed activities in task display areas\b", dump, maxsplit=1)[0]
     sections = re.split(r"(?m)^\s*Display #(\d+)\b", dump)
     for number, body in zip(sections[1::2], sections[2::2]):
         if int(number) == display:
-            resumed = re.findall(r"(?m)^\s*Resumed:.*?\b([\w.]+)/", body)
-            if not resumed:
-                resumed = re.findall(
-                    r"(?m)^\s*(?:topResumedActivity=|mResumedActivity[:=]).*?\b([\w.]+)/", body)
+            records = re.findall(
+                r"(?m)^[ \t]*(?:Resumed|(?:top|m)?ResumedActivity)[ \t]*[:=](.*)$", body)
+            resumed = []
+            for record in records:
+                if record.strip() == "null":
+                    continue
+                component = re.search(r"\b([\w.]+)/", record)
+                require(component, f"Unreadable resumed activity for display {display}")
+                resumed.append(component[1])
+            require(records, f"No resumed activity information for display {display}")
             return package in resumed
     raise ValueError(f"No activity dump for display {display}")
 

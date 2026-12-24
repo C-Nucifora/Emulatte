@@ -17,6 +17,17 @@ from sim import Screen, Simulator
 
 
 class ObservationTests(unittest.TestCase):
+    def test_foreground_uses_only_the_requested_display(self):
+        local = "Display #3 (activities from top to bottom):\n"
+        summary = ("  Resumed activities in task display areas (from top to bottom):\n"
+                   "    Resumed: ActivityRecord{a u0 example.other/.Main}\n")
+        dump = local + "    topResumedActivity=ActivityRecord{b u0 example.app/.Main}\n" + summary
+        self.assertTrue(run.foreground(dump, 3, "example.app"))
+        self.assertFalse(run.foreground(dump, 3, "example.other"))
+        self.assertFalse(run.foreground(local + "    mResumedActivity: null", 3, "example.app"))
+        with self.assertRaisesRegex(ValueError, "resumed"):
+            run.foreground(local + "    Partial dump\n", 3, "example.app")
+
     def observe(self, events, ring):
         class Display:
             layout = None
@@ -234,6 +245,8 @@ class RunnerTests(unittest.TestCase):
                         output += f"Display #{screen.display} (activities from top to bottom):\n"
                         if screen.package:
                             output += f"    Resumed: ActivityRecord{{a u0 {screen.package}/.Main}}\n"
+                        else:
+                            output += "    topResumedActivity=null\n"
                 output += "Display #0\n    topResumedActivity=ActivityRecord{a u0 org.example.gone/.Main}"
             elif args[0] == "logcat":
                 self.assertIn("1234567890.123456789", args)
