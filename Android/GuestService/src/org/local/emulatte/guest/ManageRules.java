@@ -36,6 +36,20 @@ final class ManageRules {
         }
     }
 
+    /** A status broadcast can arrive after the activity has finished. */
+    static final class UninstallWait {
+        private static final int SECONDS_AFTER_PROMPT = 5;
+        private int mClosedFor;
+
+        void afterPoll(boolean closed) throws RequestException {
+            if (!closed) {
+                mClosedFor = 0;
+            } else if (++mClosedFor > SECONDS_AFTER_PROMPT) {
+                throw new RequestException("Android closed the uninstall confirmation without a result");
+            }
+        }
+    }
+
     /** Takes the raw JSON value, or null if the request has no such field. */
     static boolean requireBoolean(Object value, String name) throws RequestException {
         if (value instanceof Boolean flag) {

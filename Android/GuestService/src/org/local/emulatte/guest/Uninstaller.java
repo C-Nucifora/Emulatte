@@ -27,8 +27,6 @@ import java.util.concurrent.TimeUnit;
 final class Uninstaller {
     private static final String TAG = "EmulatteGuestService";
     private static final String ACTION_STATUS = "org.local.emulatte.guest.UNINSTALL_STATUS.";
-    /** The status and the news that the prompt closed travel separately. */
-    private static final int SECONDS_AFTER_PROMPT = 5;
 
     private Uninstaller() {}
 
@@ -58,7 +56,7 @@ final class Uninstaller {
             context.registerReceiver(
                     receiver, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
             try (UninstallPromptActivity.Request prompt =
-                    new UninstallPromptActivity.Request(context)) {
+                    UninstallPromptActivity.Request.begin(context)) {
                 AppPackages.requireUnlocked(context);
                 requireConnected(connection);
                 context.getPackageManager().getPackageInstaller()
@@ -76,7 +74,7 @@ final class Uninstaller {
     private static void await(Context context, BlockingQueue<Intent> statuses,
             UninstallPromptActivity.Request prompt, FileDescriptor connection)
             throws RequestException, IOException {
-        int closedFor = 0;
+        ManageRules.UninstallWait wait = new ManageRules.UninstallWait();
         while (true) {
             Intent result;
             try {
@@ -90,10 +88,7 @@ final class Uninstaller {
                 requireConnected(connection);
                 prompt.check();
                 AppPackages.requireUnlocked(context);
-                if (prompt.closed() && ++closedFor > SECONDS_AFTER_PROMPT) {
-                    throw new RequestException(
-                            "Android closed the uninstall confirmation without a result");
-                }
+                wait.afterPoll(prompt.closed());
                 continue;
             }
             int status = result.getIntExtra(

@@ -12,7 +12,7 @@ import android.util.Log;
 import android.view.Display;
 
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Holds Android's uninstall confirmation in a task of its own. Android has no call that withdraws an
@@ -29,7 +29,7 @@ public final class UninstallPromptActivity extends Activity {
     private static final int NOT_LAUNCHED = -1;
     private static final int CONFIRM = 1;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ConcurrentHashMap<String, Request> REQUESTS = new ConcurrentHashMap<>();
+    private static final AtomicReference<Request> PENDING = new AtomicReference<>();
 
     private Request mRequest;
 
@@ -40,18 +40,25 @@ public final class UninstallPromptActivity extends Activity {
         private volatile boolean mFailed;
         private volatile RequestException mDenied;
         private volatile boolean mClosed;
-        // Only the main thread touches these, including during configuration changes.
+        // Only the main thread touches the activity, including during configuration changes.
         private UninstallPromptActivity mActivity;
-        private int mTaskId = NOT_LAUNCHED;
+        private volatile int mTaskId = NOT_LAUNCHED;
 
-        Request(Context context) {
+        private Request(Context context) {
             mContext = context;
+        }
+
+        static Request begin(Context context) throws RequestException {
+            Request request = new Request(context);
+            if (!PENDING.compareAndSet(null, request)) {
+                throw new RequestException("Another uninstall is pending", ManageRules.REFUSED);
+            }
+            return request;
         }
 
         /** Shows the confirmation that PackageInstaller asked for. */
         void show(Intent prompt) throws RequestException {
             mPrompt = prompt;
-            REQUESTS.put(mId, this);
             try {
                 Intent host = new Intent(mContext, UninstallPromptActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
@@ -74,14 +81,25 @@ public final class UninstallPromptActivity extends Activity {
             }
         }
 
-        /** True once the confirmation has closed and Android has told this activity. */
         boolean closed() {
-            return mClosed;
+            if (mClosed || mTaskId == NOT_LAUNCHED) {
+                return mClosed;
+            }
+            // Home finishes the noHistory installer. Android can queue its result until
+            // this excluded task resumes, which may never happen. Count only our own task.
+            for (ActivityManager.AppTask task
+                    : mContext.getSystemService(ActivityManager.class).getAppTasks()) {
+                ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                if (info != null && info.taskId == mTaskId) {
+                    return info.numActivities <= 1;
+                }
+            }
+            return true;
         }
 
         @Override
         public void close() {
-            REQUESTS.remove(mId);
+            PENDING.compareAndSet(this, null);
             MAIN.post(() -> {
                 if (mActivity != null) {
                     // Also removes the confirmation above it, if that is still there.
@@ -97,7 +115,8 @@ public final class UninstallPromptActivity extends Activity {
             try {
                 for (ActivityManager.AppTask task
                         : mContext.getSystemService(ActivityManager.class).getAppTasks()) {
-                    if (task.getTaskInfo().taskId == mTaskId) {
+                    ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                    if (info != null && info.taskId == mTaskId) {
                         task.finishAndRemoveTask();
                         return;
                     }
@@ -116,22 +135,27 @@ public final class UninstallPromptActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         String id = getIntent().getStringExtra(EXTRA_REQUEST);
-        mRequest = id == null ? null : REQUESTS.get(id);
-        if (mRequest == null) {
+        Request request = PENDING.get();
+        if (request == null || !request.mId.equals(id)) {
             // The request ended or the process restarted. Never ask again for a stale one.
             finishAndRemoveTask();
             return;
         }
+        mRequest = request;
         mRequest.mActivity = this;
         if (mRequest.mTaskId != NOT_LAUNCHED) {
             return;
         }
-        mRequest.mTaskId = getTaskId();
         try {
             AppPackages.requireUnlocked(this);
             // No NEW_TASK flag, so the confirmation joins this task and leaves with it.
-            Intent prompt = mRequest.mPrompt.putExtra(Intent.EXTRA_RETURN_RESULT, true);
+            Intent prompt = mRequest.mPrompt
+                    .setClassName("com.android.packageinstaller",
+                            "com.android.packageinstaller.UninstallerActivity")
+                    .putExtra(Intent.EXTRA_RETURN_RESULT, true);
             startActivityForResult(prompt, CONFIRM, primaryDisplay());
+            // Publish the task ID to the worker only after Android has added the installer.
+            mRequest.mTaskId = getTaskId();
         } catch (RequestException e) {
             mRequest.mDenied = e;
             finishAndRemoveTask();

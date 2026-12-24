@@ -264,7 +264,9 @@ These checks cannot rule out a race. The connection can close just after a check
 
 The guest refuses its own package, active device admins and every system app, including an updated one, with `"code":"refused"`. It then asks `PackageInstaller.uninstall()`, which answers a caller without `DELETE_PACKAGES` with a confirmation. The guest opens it on display 0. It replies after Android reports the result, with no deadline or progress frame. If the user presses Cancel or Back, or taps outside the prompt, the error has `"code":"cancelled"`.
 
-Pressing Home takes the prompt off the screen and Android reports nothing, so the request waits until the Mac closes the connection. If the prompt closes in front of the guest's own activity and no result follows within about 5 seconds, the request fails.
+Only one uninstall can wait for confirmation. A second request gets `"code":"refused"`. Locking Android ends the wait. The guest targets the [AOSP uninstaller](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/PackageInstaller/AndroidManifest.xml#114) on display 0.
+
+Home can finish the uninstaller without a cancellation callback. Android can hold the activity result until the guest task resumes. The guest also checks whether the confirmation is still in its task. If it closes and no installer status arrives within about 5 seconds, the request fails with an unknown outcome.
 
 Close the connection to cancel. Android cannot withdraw a pending uninstall, so the guest removes the prompt's task instead, within about a second. A confirmation tapped just before that still removes the app, and so can one followed at once by Cancel. Call `list` after any failure to see what happened.
 

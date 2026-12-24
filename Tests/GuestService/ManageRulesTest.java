@@ -34,6 +34,18 @@ final class ManageRulesTest {
             }
             ManageRules.packageName("com." + "a".repeat(251));
         });
+        test("uninstall: wait only after the prompt is gone", () -> {
+            ManageRules.UninstallWait wait = new ManageRules.UninstallWait();
+            for (int i = 0; i < 20; i++) {
+                wait.afterPoll(false);
+            }
+            wait.afterPoll(true);
+            wait.afterPoll(false);
+            for (int i = 0; i < 5; i++) {
+                wait.afterPoll(true);
+            }
+            rejected("without a result", null, () -> wait.afterPoll(true));
+        });
         test("uninstall: an ordinary app may be removed", () ->
                 ManageRules.refuseRemoval("com.example", OWN, false));
         test("uninstall: system apps are refused", () ->
