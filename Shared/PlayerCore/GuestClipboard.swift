@@ -1,5 +1,30 @@
 import Foundation
 
+/// When a window should tell the manager about the pasteboard's change count.
+///
+/// It does so on becoming key, because people copy in one app and then switch
+/// to the other. The second report covers the first arriving before macOS says
+/// that this app is in front. The manager ignores a count it has handled.
+public struct GuestClipboardReports: Sendable {
+  private var last: Int?
+  private var unconditional = 0
+
+  public init() {}
+
+  public mutating func becameKey() { unconditional = 2 }
+
+  public mutating func shouldReport(_ changeCount: Int) -> Bool {
+    defer {
+      last = changeCount
+      unconditional = max(0, unconditional - 1)
+    }
+    return unconditional > 0 || last != changeCount
+  }
+}
+
+/// The manager's record of what it has dealt with. Text from before sync was
+/// turned on, or before Android started, never counts as new.
+///
 /// The pasteboard can change during a read. Only inspect one new item, and
 /// check its types before asking a pasteboard owner to materialize the text.
 public struct GuestClipboardChanges: Sendable {
@@ -10,9 +35,9 @@ public struct GuestClipboardChanges: Sendable {
 
   public mutating func reset(to changeCount: Int) { count = changeCount }
 
-  public mutating func shouldRead(_ changeCount: Int, isKey: Bool) -> Bool {
-    defer { count = isKey ? changeCount : nil }
-    return isKey && count != nil && count != changeCount
+  public mutating func shouldRead(_ changeCount: Int) -> Bool {
+    defer { count = changeCount }
+    return count != nil && count != changeCount
   }
 
   public static func allowsText(types: [String]) -> Bool {

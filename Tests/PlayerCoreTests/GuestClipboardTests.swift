@@ -29,12 +29,12 @@
           for case .changed(let seq, _) in received {
             let ownWrite = 25 + seq
             changes.reset(to: ownWrite)
-            let echoed = changes.shouldRead(ownWrite, isKey: true)
+            let echoed = changes.shouldRead(ownWrite)
             #expect(!echoed)
           }
           // Copying the same string again is a new change.
-          let newCopy = changes.shouldRead(28, isKey: true)
-          let sameCount = changes.shouldRead(28, isKey: true)
+          let newCopy = changes.shouldRead(28)
+          let sameCount = changes.shouldRead(28)
           #expect(newCopy)
           #expect(!sameCount)
         })
@@ -69,13 +69,34 @@
         })
     }
 
-    @Test func neverReplaysTextCopiedBeforeFocus() {
+    @Test func sendsTextCopiedElsewhereOnceWhenAWindowBecomesKey() {
       var changes = GuestClipboardChanges()
-      let samples = [(4, true), (5, true), (6, false), (7, true), (8, true)]
-      let forwarded = samples.compactMap { count, isKey in
-        changes.shouldRead(count, isKey: isKey) ? count : nil
+      var reports = GuestClipboardReports()
+      func forwarded(_ counts: [Int]) -> [Int] {
+        counts.filter { reports.shouldReport($0) && changes.shouldRead($0) }
       }
-      #expect(forwarded == [5, 8])
+      // Sync was turned on after the fourth copy, which stays private.
+      changes.reset(to: 4)
+      reports.becameKey()
+      #expect(forwarded([4, 4, 4]) == [])
+      // The user copies in another app while no window is key.
+      reports.becameKey()
+      #expect(forwarded([5, 5, 5, 6, 6]) == [5, 6])
+      reports.becameKey()
+      #expect(forwarded([6, 6]) == [])
+    }
+
+    @Test func aWindowReportsTwiceInCaseTheFirstComesTooSoon() {
+      var reports = GuestClipboardReports()
+      reports.becameKey()
+      let reported = [5, 5, 5, 6, 6].map { reports.shouldReport($0) }
+      #expect(reported == [true, true, false, true, false])
+    }
+
+    @Test func readsNothingBeforeItHasAStartingPoint() {
+      var changes = GuestClipboardChanges()
+      let first = changes.shouldRead(4)
+      #expect(!first)
     }
 
     @Test func filtersPrivateClipsFilesAndLargeUTF8() {

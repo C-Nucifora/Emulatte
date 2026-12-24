@@ -39,6 +39,7 @@ final class ClipboardSync: NSObject, ObservableObject {
     session = GuestClipboardSession(guest: record.guest)
     self.instance = instance.flatMap { UUID(uuidString: $0.lastPathComponent)?.uuidString }
     enabled = self.instance.map { remembered.contains($0) } ?? false
+    changes.reset(to: NSPasteboard.general.changeCount)
     start()
   }
 
@@ -64,7 +65,12 @@ final class ClipboardSync: NSObject, ObservableObject {
     if let instance {
       if value { remembered.insert(instance) } else { remembered.remove(instance) }
     }
-    if value { start() } else { stop() }
+    if value {
+      changes.reset(to: NSPasteboard.general.changeCount)
+      start()
+    } else {
+      stop()
+    }
   }
 
   func setPaused(_ value: Bool) {
@@ -105,10 +111,11 @@ final class ClipboardSync: NSObject, ObservableObject {
     guard !Task.isCancelled, let record else { return }
     switch event {
     case .ready:
-      changes.reset(to: NSPasteboard.general.changeCount)
+      // Keep the count from before a pause. The copy that made the user open
+      // an Android window often comes just before the resume.
       watching = true
-      ClipboardSyncMonitor.shared.observe { [weak self] count in
-        self?.forward(count, from: getpid())
+      ClipboardSyncMonitor.shared.observe { [weak self] report in
+        self?.handle(report, from: getpid())
       }
       ClipboardSyncMonitor.announce(session: record.id, enabled: true)
     case .changed(_, let text):
@@ -139,7 +146,19 @@ final class ClipboardSync: NSObject, ObservableObject {
       let pid = note.userInfo?["pid"] as? pid_t, pid != getpid(),
       let count = note.userInfo?["count"] as? Int
     else { return }
-    forward(count, from: pid)
+    let isFromAndroid = note.userInfo?["fromAndroid"] as? Bool == true
+    handle(
+      ClipboardSyncMonitor.Report(count: count, isFromAndroid: isFromAndroid), from: pid)
+  }
+
+  private func handle(_ report: ClipboardSyncMonitor.Report, from pid: pid_t) {
+    if report.isFromAndroid {
+      if watching, NSPasteboard.general.changeCount == report.count {
+        changes.reset(to: report.count)
+      }
+    } else {
+      forward(report.count, from: pid)
+    }
   }
 
   private func isFrontmost(_ pid: pid_t) -> Bool {
@@ -153,7 +172,7 @@ final class ClipboardSync: NSObject, ObservableObject {
   private func forward(_ count: Int, from pid: pid_t) {
     guard watching, let record, isFrontmost(pid) else { return }
     let board = NSPasteboard.general
-    guard board.changeCount == count, changes.shouldRead(count, isKey: true),
+    guard board.changeCount == count, changes.shouldRead(count),
       let items = board.pasteboardItems, items.count == 1,
       let item = items.first, GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue)),
       let text = item.string(forType: .string), GuestClipboardChanges.fits(text),

@@ -5,6 +5,12 @@ import PlayerCore
 /// the text. Distributed notifications carry session IDs, PIDs and counts.
 @MainActor
 final class ClipboardSyncMonitor: NSObject {
+  struct Report {
+    let count: Int
+    /// The change came from Android by hand, so it must not go back there.
+    let isFromAndroid: Bool
+  }
+
   static let shared = ClipboardSyncMonitor()
   static let query = Notification.Name("org.local.emulatte.clipboard.query")
   static let changed = Notification.Name("org.local.emulatte.clipboard.changed")
@@ -13,9 +19,9 @@ final class ClipboardSyncMonitor: NSObject {
   // NSPasteboard has no change notification. Twice a second keeps copy and
   // paste responsive without waking the key process on every display frame.
   private static let pollInterval: Duration = .milliseconds(500)
-  private var changes = GuestClipboardChanges()
+  private var reports = GuestClipboardReports()
   private var poll: Task<Void, Never>?
-  private var report: ((Int) -> Void)?
+  private var report: ((Report) -> Void)?
   private var launcherSession: UUID?
 
   private override init() {
@@ -53,21 +59,25 @@ final class ClipboardSyncMonitor: NSObject {
       return
     }
     guard report == nil else { return }
-    observe { count in
+    observe { report in
       DistributedNotificationCenter.default().postNotificationName(
         Self.changed, object: launcherSession.uuidString,
-        userInfo: ["pid": getpid(), "count": count], deliverImmediately: true)
+        userInfo: [
+          "pid": getpid(), "count": report.count, "fromAndroid": report.isFromAndroid,
+        ], deliverImmediately: true)
     }
   }
 
-  func observe(_ report: ((Int) -> Void)?) {
+  func observe(_ report: ((Report) -> Void)?) {
     stop()
     self.report = report
     start()
   }
 
   func skipCurrentChange() {
-    if report != nil { changes.reset(to: NSPasteboard.general.changeCount) }
+    let count = NSPasteboard.general.changeCount
+    _ = reports.shouldReport(count)
+    report?(Report(count: count, isFromAndroid: true))
   }
 
   @objc private func stop() {
@@ -78,13 +88,13 @@ final class ClipboardSyncMonitor: NSObject {
   @objc private func start() {
     guard let report, NSApp.isActive, NSApp.keyWindow != nil else { return }
     stop()
-    skipCurrentChange()
+    reports.becameKey()
     poll = Task {
       while !Task.isCancelled {
-        do { try await Task.sleep(for: Self.pollInterval) } catch { return }
         guard NSApp.isActive, NSApp.keyWindow != nil else { return }
         let count = NSPasteboard.general.changeCount
-        if changes.shouldRead(count, isKey: true) { report(count) }
+        if reports.shouldReport(count) { report(Report(count: count, isFromAndroid: false)) }
+        do { try await Task.sleep(for: Self.pollInterval) } catch { return }
       }
     }
   }
