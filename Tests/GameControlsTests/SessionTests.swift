@@ -196,6 +196,32 @@ struct SessionTests {
     #expect(!press(session, Keys.space))
   }
 
+  @Test func reloadAndResizeForgetTheLastStickPosition() throws {
+    let session = try makeSession([joystick(travelTime: 0, stick: .left)])
+    let deflected = ControllerState(leftX: 1)
+    #expect(session.handle(deflected, at: 0))
+    #expect(!sink.down.isEmpty)
+    try session.load(session.profile)
+    session.tick(at: 1)
+    #expect(sink.down.isEmpty)
+    #expect(session.handle(deflected, at: 2))
+    #expect(!sink.down.isEmpty)
+    session.setDisplaySize(width: 500, height: 1000)
+    session.tick(at: 3)
+    #expect(sink.down.isEmpty)
+  }
+
+  @Test func aMissingDisplayCannotKeepOrTakeTheCursor() throws {
+    let session = try makeSession()
+    _ = press(session, 48)
+    _ = lift(session, 48)
+    #expect(session.isPointerCaptured)
+    session.setDisplaySize(width: 0, height: 0)
+    #expect(!session.isPointerCaptured)
+    _ = press(session, 48)
+    #expect(!session.isPointerCaptured)
+  }
+
   @Test func anInvalidProfileChangesNothing() throws {
     let session = try makeSession()
     _ = press(session, Keys.space)

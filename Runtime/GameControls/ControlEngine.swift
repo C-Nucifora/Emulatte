@@ -109,7 +109,6 @@ public struct ControlEngine: Sendable {
     try profile.validate()
     output = []
     releaseAll()
-    isMouseLookCaptured = false
     self.profile = profile
     states = Array(repeating: ControlState(), count: profile.controls.count)
     return output
@@ -163,9 +162,6 @@ public struct ControlEngine: Sendable {
       return false
     case .focusLost:
       releaseAll()
-      isMouseLookCaptured = false
-      controller = ControllerState()
-      pulledTriggers = []
       reserved = 0
       return false
     case .tick:
@@ -175,6 +171,10 @@ public struct ControlEngine: Sendable {
 
   private mutating func releaseAll() {
     for id in contacts.keys.sorted() { lift(id) }
+    // A tick after a resize or a profile change must not replay an old stick.
+    controller = ControllerState()
+    pulledTriggers = []
+    isMouseLookCaptured = false
     claims = [:]
     states = Array(repeating: ControlState(), count: profile.controls.count)
     scrollTravel = .zero
@@ -364,6 +364,7 @@ public struct ControlEngine: Sendable {
   }
 
   private mutating func setCapture(_ isOn: Bool) {
+    guard !isOn || width > 0 else { return }
     guard let index = mouseLookIndex, isOn != isMouseLookCaptured else { return }
     isMouseLookCaptured = isOn
     guard !isOn else { return }
