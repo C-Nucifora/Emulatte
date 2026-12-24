@@ -73,16 +73,60 @@
       }
     }
 
-    @Test func xapkListsDeclaredAPKsAndBlocksExpansionTransfer() throws {
+    @Test func xapkListsDeclaredAPKsAndStreamsGameData() throws {
       let destination = "Android/obb/\(playerPackage)/main.7.\(playerPackage).obb"
       try withFiles([("player.xapk", try xapk(expansionPath: destination))]) { urls in
-        let summary = try PackageArchive(url: urls[0]).summary
+        let archive = try PackageArchive(url: urls[0])
+        let summary = archive.summary
         #expect(summary.format == .xapk)
         #expect(summary.parts.map(\.entryPath) == ["player.apk"])
         #expect(
           summary.obbFiles == [OBBFile(entryPath: "main.obb", destination: destination, size: 5)])
         #expect(summary.obbBytes == 5)
-        #expect(!summary.isInstallable)
+        #expect(summary.isInstallable)
+        let file = try #require(summary.obbFiles.first)
+        #expect(file.name == "main.7.\(playerPackage).obb")
+        var contents = Data()
+        try archive.stream(file) { contents.append($0) }
+        #expect(contents == Data("scene".utf8))
+      }
+    }
+
+    @Test func missingDeclaredExpansionNamesTheMissingEntry() throws {
+      let manifest = #"{"expansions":[{"file":"missing.obb"}]}"#
+      let bundle = try zip([
+        ZipFile("manifest.json", Data(manifest.utf8)), ZipFile("base.apk", try makeAPK()),
+        ZipFile("Android/obb/\(playerPackage)/other.obb", Data()),
+      ])
+      try withFiles([("player.xapk", bundle)]) { urls in
+        #expect(throws: PackageError.missingEntry("missing.obb")) {
+          try PackageArchive(url: urls[0])
+        }
+      }
+    }
+
+    @Test func rejectsDuplicateExpansionDestinations() throws {
+      let manifest = """
+        {"expansions":[
+          {"file":"one","install_path":"Android/obb/\(playerPackage)/main.obb"},
+          {"file":"two","install_path":"Android/obb/\(playerPackage)/main.obb"}
+        ]}
+        """
+      let bundle = try zip([
+        ZipFile("manifest.json", Data(manifest.utf8)), ZipFile("base.apk", try makeAPK()),
+        ZipFile("one", Data()), ZipFile("two", Data()),
+      ])
+      try withFiles([("player.xapk", bundle)]) { urls in
+        expectMalformed { try PackageArchive(url: urls[0]) }
+      }
+    }
+
+    @Test func refusesAnotherPackagesExpansionWithoutAManifest() throws {
+      let bundle = try zip([
+        ZipFile("base.apk", try makeAPK()), ZipFile("Android/obb/com.other/main.obb", Data()),
+      ])
+      try withFiles([("player.xapk", bundle)]) { urls in
+        expectMalformed { try PackageArchive(url: urls[0]) }
       }
     }
 
@@ -372,6 +416,9 @@
 
     @Test(arguments: [
       "Android/obb/com.example.other/main.obb",
+      "Android/obb/\(playerPackage)/.obb",
+      "Android/obb/\(playerPackage)/sub/main.obb",
+      "Android/obb/\(playerPackage)/" + String(repeating: "é", count: 126) + ".obb",
       "Android/obb/\(playerPackage)/../main.obb",
       "/Android/obb/\(playerPackage)/main.obb",
     ])

@@ -32,6 +32,7 @@ public struct OBBFile: Sendable, Hashable, Codable {
   public let entryPath: String
   /// Destination relative to /sdcard, e.g. `Android/obb/<pkg>/main.12.<pkg>.obb`.
   public let destination: String
+  public var name: String { String(destination.split(separator: "/").last ?? "") }
   public let size: UInt64
 }
 
@@ -94,7 +95,8 @@ public struct PackageSummary: Sendable {
 
   public let installBytes: UInt64
   public let obbBytes: UInt64
-  public var isInstallable: Bool { obbFiles.isEmpty && !compatibility.contains { $0.isBlocking } }
+  public var hasLooseExpansions: Bool { format == .apk && !obbFiles.isEmpty }
+  public var isInstallable: Bool { !hasLooseExpansions && !compatibility.contains { $0.isBlocking } }
 
   /// Recheck the guest's API level without losing issues found during inspection.
   public func compatibility(forSDK sdk: Int) -> [CompatibilityIssue] {
@@ -128,6 +130,7 @@ public final class PackageArchive: Sendable {
   public let url: URL
   public let summary: PackageSummary
   private let sources: [APKPart: ZipArchive]
+  private let expansionSources: [OBBFile: ZipArchive]
 
   public convenience init(
     url: URL, guestSDK: Int = PackageArchive.guestSDK,
@@ -172,11 +175,13 @@ public final class PackageArchive: Sendable {
       summary = try Self.summarize(
         format: .apk, base: base, selection: selection, obb: obb, guestSDK: guestSDK,
         languages: languages)
+      expansionSources = [:]
       sources = Dictionary(uniqueKeysWithValues: selection.apks.map { ($0.part, $0.archive) })
     case .bundle(let outer):
       summary = try Self.inspectBundle(
         outer, url: url, guestSDK: guestSDK, languages: languages, target: target)
       sources = Dictionary(uniqueKeysWithValues: summary.parts.map { ($0, outer) })
+      expansionSources = Dictionary(uniqueKeysWithValues: summary.obbFiles.map { ($0, outer) })
     }
   }
 
@@ -293,6 +298,17 @@ public final class PackageArchive: Sendable {
     guard let last else { throw PackageError.malformed("An APK ended early.") }
     try file?.checkUnchanged()
     try body(last)
+  }
+
+  /// The guest client holds the last chunk until the checksum and file checks pass.
+  public func stream(_ file: OBBFile, _ body: (Data) throws -> Void) throws {
+    guard let archive = expansionSources[file], let entry = archive.entry(file.entryPath) else {
+      throw PackageError.malformed("This expansion is outside the selected XAPK.")
+    }
+    let source = archive.source as? FileSource
+    try source?.checkUnchanged()
+    try archive.stream(entry, body)
+    try source?.checkUnchanged()
   }
 
   private struct ParsedAPK {
@@ -801,30 +817,42 @@ public final class PackageArchive: Sendable {
   private static func obbFiles(in archive: ZipArchive, package: String, manifest: XAPKManifest?)
     throws -> [OBBFile]
   {
-    let allowed = "Android/obb/\(package)/"
+    let directory = "Android/obb/\(package)/"
     var files: [OBBFile] = []
-    if let manifest {
-      for expansion in manifest.expansions ?? [] {
-        let destination = expansion.installPath ?? expansion.file
-        guard let file = archive.entry(expansion.file), !file.isDirectory,
-          ZipEntry.isSafePath(destination),
-          destination.hasPrefix(allowed), destination.hasSuffix(".obb"),
-          !destination.dropFirst(allowed.count).contains("/")
-        else {
-          throw PackageError.malformed("Invalid expansion file in the XAPK manifest.")
-        }
-        files.append(
-          OBBFile(entryPath: file.path, destination: destination, size: file.uncompressedSize))
+    var entries = Set<String>()
+    var names = Set<String>()
+
+    func append(_ entry: ZipEntry, destination: String) throws {
+      guard !entry.isDirectory, ZipEntry.isSafePath(destination), destination.hasPrefix(directory)
+      else {
+        throw PackageError.malformed("Game data must go directly in \(directory).")
       }
+      let name = destination.dropFirst(directory.count)
+      guard !name.utf8.contains(UInt8(ascii: "/")), name.hasSuffix(".obb"), name != ".obb" else {
+        throw PackageError.malformed("Game data needs a single file name ending in .obb.")
+      }
+      guard name.utf8.count <= 255 else {
+        throw PackageError.malformed("A game data file name exceeds 255 UTF-8 bytes.")
+      }
+      guard entries.insert(entry.path).inserted, names.insert(String(name)).inserted else {
+        throw PackageError.malformed("The XAPK lists a game data file twice.")
+      }
+      files.append(
+        OBBFile(entryPath: entry.path, destination: destination, size: entry.uncompressedSize))
     }
-    if files.isEmpty {
-      // XAPK v1 keeps the expansion files in the package's OBB directory.
+
+    if let declared = manifest?.expansions, !declared.isEmpty {
+      for expansion in declared {
+        guard let entry = archive.entry(expansion.file) else {
+          throw PackageError.missingEntry(expansion.file)
+        }
+        try append(entry, destination: expansion.installPath ?? expansion.file)
+      }
+    } else {
+      // XAPK v1 uses the ZIP path as the destination.
       for entry in archive.entries
-      where entry.path.hasPrefix(allowed) && entry.path.hasSuffix(".obb")
-        && !entry.path.dropFirst(allowed.count).contains("/")
-      {
-        files.append(
-          OBBFile(entryPath: entry.path, destination: entry.path, size: entry.uncompressedSize))
+      where entry.path.hasPrefix("Android/obb/") && entry.path.hasSuffix(".obb") {
+        try append(entry, destination: entry.path)
       }
     }
     return files
