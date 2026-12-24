@@ -50,7 +50,7 @@ func statusItem(_ pid: pid_t) -> AXUIElement {
   fail("Emulatte has no status item after 10 seconds")
 }
 
-func selectStatusItem(_ pid: pid_t, title: String) {
+func openStatusMenu(_ pid: pid_t) -> AXUIElement {
   let item = statusItem(pid)
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
@@ -60,17 +60,51 @@ func selectStatusItem(_ pid: pid_t, title: String) {
   }
   let deadline = Date(timeIntervalSinceNow: 5)
   repeat {
-    if let menu = children(item).first, let action = children(menu).first(where: {
-      attribute($0, kAXTitleAttribute) as? String == title
-    }) {
-      guard AXUIElementPerformAction(action, kAXPressAction as CFString) == .success else {
-        fail("Cannot select \(title)")
-      }
-      return
-    }
+    if let menu = children(item).first, !children(menu).isEmpty { return menu }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
-  fail("Missing menu item \(title)")
+  fail("The status menu did not open")
+}
+
+/// AppKit runs the chosen action once its menu has closed. Another press before
+/// then can replace that choice.
+func waitForMenuToClose(_ pid: pid_t) {
+  let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
+  let deadline = Date(timeIntervalSinceNow: 5)
+  repeat {
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
+    let windows = info as? [[String: Any]] ?? []
+    if !windows.contains(where: {
+      $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == level
+    }) {
+      return
+    }
+    Thread.sleep(forTimeInterval: 0.05)
+  } while Date() < deadline
+  fail("The status menu did not close")
+}
+
+func selectStatusItem(_ pid: pid_t, title: String) {
+  let menu = openStatusMenu(pid)
+  guard let action = children(menu).first(where: {
+    attribute($0, kAXTitleAttribute) as? String == title
+  }) else { fail("Missing menu item \(title)") }
+  guard AXUIElementPerformAction(action, kAXPressAction as CFString) == .success else {
+    fail("Cannot select \(title)")
+  }
+  waitForMenuToClose(pid)
+}
+
+/// The titles in the status menu, with a tick in front of the ones that are on.
+func readStatusMenu(_ pid: pid_t) -> [String] {
+  let menu = openStatusMenu(pid)
+  let items = children(menu).map { item in
+    let mark = attribute(item, "AXMenuItemMarkChar") as? String ?? ""
+    return (mark.isEmpty ? "" : "✓ ") + title(item)
+  }
+  AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+  waitForMenuToClose(pid)
+  return items
 }
 
 let args = CommandLine.arguments
@@ -151,6 +185,10 @@ case "status":
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
+case "items":
+  guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
+  let items = readStatusMenu(pid_t(args[2])!)
+  print(String(decoding: try JSONEncoder().encode(items), as: UTF8.self))
 case "quit":
   guard NSRunningApplication(processIdentifier: pid_t(args[2])!)?.terminate() == true else {
     fail("Could not request a normal quit for \(args[2])")

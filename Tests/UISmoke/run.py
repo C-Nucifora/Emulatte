@@ -100,6 +100,10 @@ def exercise(driver, output, home, stack):
                 print(description, result)
                 return result
             time.sleep(0.1)
+        try:
+            print("Menu at timeout", tool("items", running["manager"].pid))
+        except (KeyError, subprocess.SubprocessError) as error:
+            print(f"Menu unavailable: {error}")
         raise TimeoutError(description)
 
     def inspect(*names):
@@ -217,6 +221,8 @@ def exercise(driver, output, home, stack):
     wait("Second idle pause", lambda: commands().count("pause") == 3)
     # With the library open, Android must outlast the ten second grace period.
     tool("menu", manager, "Keep Android ready")
+    menu = json.loads(tool("items", manager))
+    check("✓ Keep Android ready" in menu, menu)
     tool("menu", manager, "Open Library")
     wait("Library opened", lambda: state()[0])
     tool("menu", manager, "Resume Android")
