@@ -27,7 +27,7 @@ Android/Image/release/release.py "$HOME/emulatte-release" \
   --keys /path/to/private/keys --version 1
 ```
 
-Raise `--version` for every release. It ends up in the build fingerprint, which Android compares to notice an update. Add `--composer FILE` to replace the stock Ranchu composer APEX with one that carries [our resize patch](../goldfish-hwc3.patch). The tool signs it again with our keys. [The composer build](../composer/README.md#run-it-alone) writes that file with `--apex`. Without the option the release keeps the stock composer, and the first lines of output say so. `ro.emulatte.composer_sha256` holds the hash of FILE, or `stock`.
+Raise `--version` for every release. It ends up in the build fingerprint, which Android compares to notice an update. Add `--composer FILE` to replace the stock Ranchu composer APEX with one that carries [our resize patch](../goldfish-hwc3.patch). The tool signs it again with our keys. [The composer build](../composer/README.md#run-it-alone) writes that file with `--apex`. Without the option the release keeps the stock composer, and the first lines of output say so. `ro.emulatte.composer_sha256` holds the hash of FILE, or `stock`. The revision ends in `-dirty` if [the composer's pins](../composer/README.md#the-expected-result) do not list FILE, because the commit then does not lead back to its source.
 
 The result is a `player-*` folder with the nine images, a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
 

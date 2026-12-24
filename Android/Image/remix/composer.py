@@ -5,7 +5,15 @@ import sys
 from pathlib import Path
 
 BUILD = Path(__file__).resolve().parents[1] / "composer/build.py"
+sys.path.append(str(BUILD.parent))
+import inputs
+
 APEX = "vendor/apex/com.android.hardware.graphics.composer.ranchu.apex"
+
+
+def pinned(apex):
+    """Whether the checkout expects this APEX, so that its commit leads back to the patches."""
+    return inputs.sha256(apex) in {built[0] for built in inputs.load()["patched"].values()}
 
 
 def build(option, cache):

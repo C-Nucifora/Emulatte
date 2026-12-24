@@ -174,14 +174,15 @@ def stamp_composer(manifest, apex):
     set_stamp(manifest, {"ro.emulatte.composer_sha256": sha256(apex) if apex else "stock"})
 
 
-def stamp(manifest, build, path):
+def stamp(manifest, build, path, apex=None):
+    """Record the checkout. A composer it does not pin makes the image as untraceable as an edit."""
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
     if git("rev-parse", "--show-prefix"):
         raise ValueError("build from an Emulatte Git checkout to stamp the revision")
     revision = git("rev-parse", "HEAD")
-    if git("status", "--porcelain", "--untracked-files=normal"):
+    if git("status", "--porcelain", "--untracked-files=normal") or apex and not composer.pinned(apex):
         revision += "-dirty"
     set_stamp(manifest, {"ro.emulatte.revision": revision,
                          "ro.emulatte.payload_sha256": sha256(path),

@@ -47,6 +47,19 @@ class ImageStamp(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reserved"):
             remix.stamp_composer({"properties": {"vendor": {key: "other"}}}, None)
 
+    def test_unpinned_composer_makes_the_revision_dirty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apex = Path(tmp) / "composer.apex"
+            apex.write_bytes(b"built")
+            built = hashlib.sha256(b"built").hexdigest()
+            for pins, suffix in (({"patches": (built, "service")}, ""), ({"patches": ("other", built)}, "-dirty")):
+                data = {"properties": {}, "files": []}
+                with patch("subprocess.check_output", side_effect=["", "a" * 40, ""]), \
+                        patch("inputs.load", return_value={"patched": pins}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    remix.stamp(data, "123", TOOL / "payload.json", apex)
+                self.assertEqual(data["properties"]["system_ext"]["ro.emulatte.revision"], "a" * 40 + suffix)
+
     def test_reject_shadowed_stamp(self):
         data = {"properties": {"product": {"ro.emulatte.features": "other"}}, "files": []}
         with patch("subprocess.check_output", side_effect=["", "a" * 40, ""]):

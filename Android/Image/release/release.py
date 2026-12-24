@@ -137,7 +137,7 @@ def main(argv):
     # build, and payload.install would look for an APEX that nothing here builds.
     manifest["composer"] = None
     print(f"Composer: {args.composer or 'stock, without the resize patch. See --composer.'}")
-    remix.stamp(manifest, args.build, PAYLOAD)
+    remix.stamp(manifest, args.build, PAYLOAD, args.composer)
     remix.stamp_composer(manifest, args.composer)
     variant = args.target.rsplit("-", 1)[1]
     manifest["properties"]["system_ext"]["ro.emulatte.stock_variant"] = variant

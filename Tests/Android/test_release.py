@@ -133,11 +133,13 @@ class Command(Scratch):
         base = [str(self.work / "out"), "--keys", str(self.work), "--version", "1"]
         for options, note in (([], "Composer: stock, without the resize patch"),
                               (["--composer", str(self.work / "new.apex")], f"Composer: {self.work}/new.apex")):
-            with patch.dict(os.environ), patch("keys.check"), patch("remix.stamp"), \
+            with patch.dict(os.environ), patch("keys.check"), patch("remix.stamp") as stamp, \
                     patch("remix.prepare"), patch("packages.build"), patch("release.prepare_tree", side_effect=stop), \
                     contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaisesRegex(ValueError, "stop"):
                 release.main(base + options)
             self.assertIn(note, out.getvalue())
+            # A composer the checkout does not pin marks the revision.
+            self.assertEqual(stamp.call_args.args[-1], seen[-1][0])
         self.assertEqual(seen, [(None, "stock"), (self.work / "new.apex", hashlib.sha256(b"").hexdigest())])
 
 
