@@ -207,6 +207,15 @@ public final class FrameDisplayView: NSView {
     show(nil)
   }
 
+  /// Lets go of the layout and leaves its last picture in place until the next
+  /// one draws. For a window that stops watching its display for a while.
+  public func releaseLayoutKeepingPicture() {
+    connecting = nil
+    fallbackRing = nil
+    fallbackFirstFrame = nil
+    show(nil, keepPicture: true)
+  }
+
   public override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
     fitVideo()

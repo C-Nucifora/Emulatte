@@ -170,8 +170,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let wasVisible = visible
     visible = visibleDisplay != nil
     if WindowEvents.shared.update(self), wasVisible && !visible {
-      // Drop the old ring before AppKit can redraw it on restore.
-      try? handle(.framesOff(display: index))
+      // The window can still be seen, in Mission Control or as it is uncovered,
+      // so it keeps its last picture. The layout may change while nobody
+      // watches, so touches wait for the one that comes with the next frame.
+      input.releaseInput()
+      input.sourceSize = .zero
+      editor?.sourceSize = .zero
+      frames.releaseLayoutKeepingPicture()
     }
   }
 
