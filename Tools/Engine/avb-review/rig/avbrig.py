@@ -11,6 +11,7 @@ import io
 import os
 import resource
 import select
+import signal
 import shutil
 import struct
 import subprocess
@@ -380,8 +381,17 @@ class Oracles:
         self.engine_py = load(engine_py, "release_engine") if engine_py.exists() else None
         self.baseline = baseline
 
-    def avbtool_says(self, folder):
-        """None if `avbtool verify_image` accepts the set, else its complaint."""
+    def avbtool_says(self, folder, seconds=10):
+        """None if `avbtool verify_image` accepts the set, else its complaint.
+
+        avbtool hashes whatever size a descriptor names, in Python. A signed
+        size of 2 GiB takes it minutes, so an alarm ends the question.
+        """
+        def late(*_):
+            raise TimeoutError(f"no answer in {seconds} s")
+
+        before = signal.signal(signal.SIGALRM, late)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 tool = self.avbtool.Avb()
@@ -394,6 +404,9 @@ class Oracles:
             if isinstance(error, KeyboardInterrupt):
                 raise
             return f"{type(error).__name__}: {str(error)[:120]}"
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, before)
 
     def engine_py_says(self, folder, index=INDEX):
         """None if engine.py accepts, else (partition, word)."""

@@ -101,6 +101,8 @@ class Rig:
         if changed is None:
             return
         self.count += 1
+        if self.count % 5000 == 0:
+            print(f"... {self.count} cases, {time.time() - self.started:.0f} s", file=sys.stderr, flush=True)
         folder = self.cases / f"{self.count:06d}"
         folder.mkdir()
         for name in self.base.NAMES:

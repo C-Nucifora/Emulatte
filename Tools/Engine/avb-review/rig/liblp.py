@@ -158,6 +158,8 @@ def mapped(image, name, slot=0):
         for sectors, kind, at, source in table["extents"][partition["first"]:partition["first"] + partition["number"]]:
             if kind not in (0, 1) or (kind == 0 and source != 0):
                 raise Rejected("an extent of another kind or device")
+            if not sectors:
+                raise Rejected("zero-length target")  # the kernel's dm_table_add_target
             if kind == 0 and (at + sectors) * SECTOR > len(image):
                 raise Rejected("an extent past the end of super")
             pieces.append((sectors * SECTOR, kind, at * SECTOR))
