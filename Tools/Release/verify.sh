@@ -1,0 +1,224 @@
+#!/bin/bash
+# Check a packaged app: signatures, entitlements, linked libraries, layout,
+# licences and Gatekeeper's verdict. Reads only. Exit 1 if any check fails.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+here="$root/Tools/Release"
+# shellcheck source=Tools/Release/common.sh
+source "$here/common.sh"
+
+notarized=
+if [[ ${1-} == --notarized ]]; then
+    notarized=yes
+    shift
+fi
+(( $# == 1 )) || die "Usage: $0 [--notarized] Emulatte.app"
+[[ -d $1/Contents ]] || die "No app bundle at $1"
+app=$(cd "$1" && pwd -P)
+contents="$app/Contents"
+failures=0
+fail() {
+    echo "FAIL  $*"
+    failures=$((failures + 1))
+}
+ok() { echo "ok    $*"; }
+warn() { echo "WARN  $*"; }
+
+kind=$(signing_kind "$app")
+case $kind in
+    adhoc | developerid) ok "signing: $kind" ;;
+    *) fail "signing: $kind, expected ad hoc or Developer ID" ;;
+esac
+if [[ -n $notarized && $kind != developerid ]]; then fail '--notarized needs a Developer ID signature'; fi
+
+if out=$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1); then
+    ok 'codesign --verify --deep --strict'
+else
+    fail "codesign --verify --deep --strict: $out"
+fi
+
+sparkle=
+if [[ -d $contents/Frameworks/Sparkle.framework ]]; then sparkle=yes; fi
+
+# The entitlements a file must have. Anything more or less fails.
+expected_entitlements() {
+    case $1 in
+        Contents/Helpers/avo-vmm)
+            if [[ $kind == adhoc ]]; then echo 'com.apple.security.cs.disable-library-validation '; fi
+            echo 'com.apple.security.device.audio-input '
+            echo 'com.apple.security.hypervisor '
+            ;;
+        Contents/MacOS/Emulatte)
+            if [[ $kind == adhoc && -n $sparkle ]]; then echo 'com.apple.security.cs.disable-library-validation '; fi
+            echo 'com.apple.security.device.audio-input '
+            ;;
+    esac
+}
+
+known() {
+    case $1 in
+        Contents/MacOS/Emulatte | Contents/Helpers/avo-vmm) return 0 ;;
+        Contents/Frameworks/libgfxstream_backend.dylib | Contents/Frameworks/libvulkan.dylib) return 0 ;;
+        Contents/Frameworks/libMoltenVK.dylib | Contents/Frameworks/libVkLayer_avo_native_astc.dylib) return 0 ;;
+        Contents/Frameworks/Sparkle.framework/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# True if a loader path names a file inside the bundle. $1 is the file that
+# refers to it, $2 the reference.
+inside() {
+    local from=$1 ref=$2 exe="$contents/MacOS" path rpath
+    if [[ $from == "$contents/Helpers/"* ]]; then exe="$contents/Helpers"; fi
+    case $ref in
+        @executable_path*) path="$exe${ref#@executable_path}" ;;
+        @loader_path*) path="$(dirname "$from")${ref#@loader_path}" ;;
+        @rpath/*)
+            while IFS= read -r rpath; do
+                [[ $rpath == @executable_path* || $rpath == @loader_path* ]] || continue
+                if inside "$from" "$rpath/${ref#@rpath/}"; then return 0; fi
+            done < <(rpaths "$from"; rpaths "$contents/MacOS/Emulatte")
+            return 1
+            ;;
+        *) return 1 ;;
+    esac
+    [[ -e $path ]] || return 1
+    [[ $(realpath "$path") == "$app/"* ]]
+}
+rpaths() {
+    otool -l "$1" | awk '/cmd LC_RPATH/ { r = 1 } r && $1 == "path" { print $2; r = 0 }' | sort -u
+}
+
+team=
+minimum=$(plist_value "$contents/Info.plist" LSMinimumSystemVersion)
+echo
+echo 'Signature and entitlements of each Mach-O'
+count=0
+while IFS= read -r file; do
+    relative=${file#"$app/"}
+    count=$((count + 1))
+    before=$failures
+    known "$relative" || fail "$relative: unexpected Mach-O file"
+    codesign --verify --strict "$file" 2>/dev/null || fail "$relative: signature does not verify"
+    info=$(codesign -dvv "$file" 2>&1) || info=
+    identifier=$(sed -n 's/^Identifier=//p' <<< "$info")
+    grep -Eq '^CodeDirectory .*\(.*runtime.*\)' <<< "$info" || fail "$relative: no hardened runtime"
+    found=$(codesign -d --entitlements - --xml "$file" 2>/dev/null | python3 -I -c '
+import plistlib, sys
+data = sys.stdin.buffer.read()
+for key, value in sorted(plistlib.loads(data).items() if data else []):
+    print(key if value is True else "%s=%r" % (key, value), end=" ")
+')
+    wanted=$(expected_entitlements "$relative" | tr -d '\n')
+    [[ $found == "$wanted" ]] || fail "$relative: entitlements [$found] expected [$wanted]"
+    if [[ $kind == developerid ]]; then
+        grep -q '^Timestamp=' <<< "$info" || fail "$relative: no secure timestamp"
+        grep -q '^Authority=Developer ID Application:' <<< "$info" || fail "$relative: not signed with Developer ID"
+        this_team=$(sed -n 's/^TeamIdentifier=//p' <<< "$info")
+        team=${team:-$this_team}
+        [[ -n $this_team && $this_team == "$team" ]] || fail "$relative: team $this_team differs from $team"
+    fi
+
+    lipo "$file" -verify_arch arm64 2>/dev/null || fail "$relative: no arm64 code"
+    minos=$(otool -arch arm64 -l "$file" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && !seen++ { print $2 }')
+    if [[ -n $minos && $(printf '%s\n%s\n' "$minos" "$minimum" | sort -V | tail -n 1) != "$minimum" ]]; then
+        fail "$relative: needs macOS $minos, the app says $minimum"
+    fi
+    own=$(otool -D "$file" | tail -n +2)
+    while IFS= read -r library; do
+        [[ -n $library ]] || continue
+        if grep -qxF -- "$library" <<< "$own"; then continue; fi
+        case $library in
+            /usr/lib/* | /System/Library/*) ;;
+            *) inside "$file" "$library" || fail "$relative: links $library, outside the bundle and the system" ;;
+        esac
+    done < <(otool -L "$file" | awk '/^\t/ { sub(/^\t/, ""); sub(/ \(compatibility.*/, ""); print }' | sort -u)
+    while IFS= read -r path; do
+        case $path in
+            '' | /usr/lib/swift) ;;
+            @executable_path* | @loader_path*) ;;
+            *) fail "$relative: search path $path is outside the bundle" ;;
+        esac
+    done < <(rpaths "$file")
+    if grep -qaF -- "$HOME/" "$file"; then fail "$relative: contains a path into this user's home folder"; fi
+
+    if (( failures == before )); then
+        ok "$relative  id=$identifier  entitlements: ${found:-none}"
+    fi
+done < <(machos "$app")
+(( count > 0 )) || fail 'no Mach-O files found'
+if [[ $kind == developerid ]]; then ok "team identifier $team"; fi
+
+echo
+echo 'Layout'
+for file in Helpers/avo-vmm Resources/Renderer/lib64/libgfxstream_backend.dylib \
+    Resources/Renderer/lib64/vulkan/libvulkan.dylib Resources/Renderer/lib64/vulkan/libMoltenVK.dylib \
+    Resources/Renderer/lib64/vulkan/MoltenVK_icd.json Resources/Renderer/source.properties \
+    Resources/Renderer/avo-layer/VkLayer_avo_native_astc.json \
+    Resources/Renderer/avo-layer/libVkLayer_avo_native_astc.dylib; do
+    [[ -s $contents/$file ]] || fail "missing Contents/$file"
+done
+while IFS= read -r -d '' link; do
+    target=$(readlink "$link")
+    if [[ $target == /* ]] || ! resolved=$(realpath "$link" 2>/dev/null) || [[ $resolved != "$app/"* ]]; then
+        fail "${link#"$app/"} -> $target is not a relative link inside the bundle"
+    fi
+done < <(find "$app" -type l -print0)
+for key in NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
+    [[ -n $(plist_value "$contents/Info.plist" "$key") ]] || fail "Info.plist has no $key"
+done
+if [[ $(plist_value "$contents/Info.plist" LSFileQuarantineEnabled) == true ]]; then
+    fail 'LSFileQuarantineEnabled would quarantine every launcher the app writes'
+fi
+if [[ -n $(xattr -r "$app" 2>/dev/null | grep -F com.apple.quarantine || true) ]]; then
+    warn 'the bundle carries com.apple.quarantine'
+fi
+# Without this the app can't use what is in the bundle. See Tools/Release/README.md.
+if grep -qaF VK_ADD_LAYER_PATH "$contents/MacOS/Emulatte"; then
+    ok 'the app names the bundled Vulkan layer to the engine'
+elif [[ $kind == developerid ]]; then
+    fail 'the app does not set VK_ADD_LAYER_PATH, so the engine cannot load its Vulkan layer'
+else
+    warn 'the app does not set VK_ADD_LAYER_PATH yet (README.md, "Changes the app still needs")'
+fi
+ok "version $(plist_value "$contents/Info.plist" CFBundleShortVersionString), build $(plist_value "$contents/Info.plist" CFBundleVersion)"
+
+echo
+echo 'Licences'
+for file in LICENSE NOTICE AvoPackages/LICENSE AvoPackages/NOTICE AvoPackages/README.md; do
+    [[ -s $contents/Resources/$file ]] || fail "missing Contents/Resources/$file"
+done
+if [[ -n $sparkle && ! -s $contents/Resources/Licenses/Sparkle/LICENSE ]]; then fail 'missing the Sparkle licence'; fi
+if out=$(python3 -I "$here/check-licenses.py" --renderer-sources "$root/Tools/Engine/renderer.sources" \
+    "$contents/Resources/Licenses" 2>&1); then
+    ok "$out"
+else
+    fail "$out"
+fi
+
+echo
+echo 'Gatekeeper'
+verdict=$(spctl --assess --type execute --verbose=2 "$app" 2>&1) && accepted=yes || accepted=
+source=$(sed -n 's/^source=//p' <<< "$verdict")
+if [[ $(spctl --status 2>&1) != 'assessments enabled' ]]; then
+    warn 'Gatekeeper assessments are off on this Mac, so spctl says nothing'
+elif [[ $kind == adhoc ]]; then
+    if [[ -z $accepted ]]; then ok 'spctl rejects it, as expected for ad hoc'; else fail "spctl accepted an ad hoc build: $verdict"; fi
+elif [[ -n $accepted && $source == 'Notarized Developer ID' ]]; then
+    ok 'spctl accepts it: Notarized Developer ID'
+    if [[ -n $notarized ]]; then
+        if xcrun stapler validate "$app" >/dev/null 2>&1; then ok 'ticket is stapled'; else fail 'no stapled ticket'; fi
+    fi
+elif [[ -z $accepted && $source == 'Unnotarized Developer ID' && -z $notarized ]]; then
+    ok 'spctl rejects it: Unnotarized Developer ID, as expected before notarize.sh'
+else
+    fail "unexpected spctl verdict: $verdict"
+fi
+
+echo
+if (( failures )); then
+    echo "$failures check(s) failed."
+    exit 1
+fi
+echo "All checks passed for this $kind build."

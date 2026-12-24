@@ -1,0 +1,188 @@
+#!/bin/bash
+# Put the engine, renderer and licences inside a copy of the development app and
+# sign every Mach-O from the inside out.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+here="$root/Tools/Release"
+# shellcheck source=Tools/Release/common.sh
+source "$here/common.sh"
+# shellcheck source=/dev/null
+source "$here/version"
+
+usage() {
+    cat >&2 <<EOF
+Usage: $0 [options]
+  --identity NAME          "Developer ID Application: ..." (default: ad hoc, for testing)
+  --app PATH               development app (default: build/Emulatte.app)
+  --engine DIR             holds avo-vmm and licenses (default: build/Engine)
+  --renderer DIR           holds lib64 and licenses (default: build/Renderer)
+  --output PATH            release app to write (default: build/release/Emulatte.app)
+  --sparkle FRAMEWORK      add Sparkle.framework
+  --sparkle-license FILE   its licence (default: LICENSE beside the framework)
+  --feed-url URL           SUFeedURL, needs --sparkle
+  --update-public-key KEY  SUPublicEDKey, needs --sparkle
+EOF
+    exit 2
+}
+
+identity=-
+app="$root/build/Emulatte.app"
+engine="$root/build/Engine"
+renderer="$root/build/Renderer"
+out="$root/build/release/Emulatte.app"
+sparkle='' sparkle_license='' feed='' public_key=''
+while (( $# )); do
+    (( $# >= 2 )) || usage
+    case $1 in
+        --identity) identity=$2 ;;
+        --app) app=$2 ;;
+        --engine) engine=$2 ;;
+        --renderer) renderer=$2 ;;
+        --output) out=$2 ;;
+        --sparkle) sparkle=$2 ;;
+        --sparkle-license) sparkle_license=$2 ;;
+        --feed-url) feed=$2 ;;
+        --update-public-key) public_key=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+[[ -n $identity ]] || die "--identity is empty. Name a Developer ID identity, or leave the option out."
+
+[[ $(uname -sm) == 'Darwin arm64' ]] || die 'Run this on an Apple silicon Mac.'
+[[ -f $app/Contents/Info.plist && -x $app/Contents/MacOS/Emulatte ]] ||
+    die "No development app at $app. Run Tools/build-macos.sh."
+[[ -f $engine/avo-vmm && -f $engine/licenses/INDEX.txt ]] ||
+    die "No engine and licences in $engine. Run Tools/Engine/build-avo-vmm.sh."
+libraries=(lib64/libgfxstream_backend.dylib lib64/vulkan/libvulkan.dylib lib64/vulkan/libMoltenVK.dylib)
+for file in "${libraries[@]}" lib64/vulkan/MoltenVK_icd.json source.properties licenses/INDEX.txt; do
+    [[ -f $renderer/$file ]] || die "The renderer is missing $renderer/$file. Run Tools/Engine/build-renderer.sh."
+done
+if [[ -z $sparkle && -d $app/Contents/Frameworks/Sparkle.framework ]]; then
+    sparkle="$app/Contents/Frameworks/Sparkle.framework"
+    sparkle_license=${sparkle_license:-${SWIFT_BUILD_PATH:-$root/.build}/checkouts/Sparkle/LICENSE}
+fi
+if [[ -n $sparkle ]]; then
+    [[ -x $sparkle/Versions/B/Autoupdate ]] || die "$sparkle is not a Sparkle 2 framework."
+    sparkle_license=${sparkle_license:-$(dirname "$sparkle")/LICENSE}
+    [[ -s $sparkle_license ]] || die "Missing Sparkle's licence at $sparkle_license. Pass --sparkle-license."
+elif [[ -n $feed$public_key$sparkle_license ]]; then
+    die '--feed-url, --update-public-key and --sparkle-license need --sparkle.'
+fi
+[[ -z $feed || $feed == https://* ]] || die 'The update feed must use https.'
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $BUILD =~ ^[1-9][0-9]*$ ]] ||
+    die "Bad VERSION or BUILD in $here/version."
+check_replaceable_app "$out"
+
+mkdir -p "$(dirname "$out")"
+# Stage beside the destination so the last step is a rename on one volume.
+work=$(mktemp -d "$(dirname "$out")/.package.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+stage="$work/Emulatte.app"
+contents="$stage/Contents"
+ditto --norsrc --noextattr --noqtn "$app" "$stage"
+rm -rf "$contents/_CodeSignature" "$contents/Frameworks/Sparkle.framework"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$contents/Info.plist"
+plutil -replace CFBundleVersion -string "$BUILD" "$contents/Info.plist"
+
+# Code goes in Helpers and Frameworks. Data and licences go in Resources.
+mkdir -p "$contents/Helpers" "$contents/Frameworks" "$contents/Resources/Licenses"
+cp "$engine/avo-vmm" "$contents/Helpers/avo-vmm"
+chmod 755 "$contents/Helpers/avo-vmm"
+for file in "${libraries[@]}"; do
+    cp "$renderer/$file" "$contents/Frameworks/"
+done
+python3 -I "$here/extract-layer.py" "$engine/avo-vmm" "$contents/Frameworks/libVkLayer_avo_native_astc.dylib"
+
+# The engine wants lib64/ and lib64/vulkan/ under one folder. That folder holds
+# the data files and relative links to the libraries in Frameworks.
+view="$contents/Resources/Renderer"
+mkdir -p "$view/lib64/vulkan" "$view/avo-layer"
+cp "$renderer/source.properties" "$view/"
+cp "$renderer/lib64/vulkan/MoltenVK_icd.json" "$view/lib64/vulkan/"
+ln -s ../../../Frameworks/libgfxstream_backend.dylib "$view/lib64/"
+ln -s ../../../../Frameworks/libvulkan.dylib "$view/lib64/vulkan/"
+ln -s ../../../../Frameworks/libMoltenVK.dylib "$view/lib64/vulkan/"
+cp "$here/VkLayer_avo_native_astc.json" "$view/avo-layer/"
+ln -s ../../../Frameworks/libVkLayer_avo_native_astc.dylib "$view/avo-layer/"
+
+ditto --norsrc --noextattr --noqtn "$engine/licenses" "$contents/Resources/Licenses/Engine"
+ditto --norsrc --noextattr --noqtn "$renderer/licenses" "$contents/Resources/Licenses/Renderer"
+
+if [[ -n $sparkle ]]; then
+    framework="$contents/Frameworks/Sparkle.framework"
+    ditto --norsrc --noextattr --noqtn "$sparkle" "$framework"
+    # The XPC services are only for sandboxed apps.
+    rm -rf "$framework/XPCServices" "$framework/Versions/B/XPCServices"
+    mkdir -p "$contents/Resources/Licenses/Sparkle"
+    cp "$sparkle_license" "$contents/Resources/Licenses/Sparkle/LICENSE"
+    commands=$(otool -l "$contents/MacOS/Emulatte")
+    if ! grep -q ' path @executable_path/../Frameworks ' <<< "$commands"; then
+        install_name_tool -add_rpath @executable_path/../Frameworks "$contents/MacOS/Emulatte"
+    fi
+    if [[ -n $feed ]]; then plutil -replace SUFeedURL -string "$feed" "$contents/Info.plist"; fi
+    if [[ -n $public_key ]]; then
+        plutil -replace SUPublicEDKey -string "$public_key" "$contents/Info.plist"
+        plutil -replace SURequireSignedFeed -bool true "$contents/Info.plist"
+        plutil -replace SUVerifyUpdateBeforeExtraction -bool true "$contents/Info.plist"
+    fi
+fi
+plutil -lint "$contents/Info.plist" >/dev/null
+python3 -I "$here/check-licenses.py" --renderer-sources "$root/Tools/Engine/renderer.sources" \
+    "$contents/Resources/Licenses"
+
+# Debug symbol entries name the source and object folders on the build Mac.
+strip -S "$contents/MacOS/Emulatte" "$contents/Helpers/avo-vmm"
+
+# Drop search paths into Xcode or a build folder. Users don't have them.
+while IFS= read -r file; do
+    otool -l "$file" | awk '/cmd LC_RPATH/ { r = 1 } r && $1 == "path" { print $2; r = 0 }' | sort -u |
+        while IFS= read -r path; do
+            case $path in
+                @executable_path* | @loader_path* | /usr/lib/swift) ;;
+                *) install_name_tool -delete_rpath "$path" "$file" ;;
+            esac
+        done
+done < <(machos "$contents")
+# SwiftPM checks its files out read-only, and both xattr and codesign need to write.
+chmod -R u+w "$stage"
+xattr -cr "$stage"
+
+flags=(--force --sign "$identity" --options runtime)
+if [[ $identity == - ]]; then
+    flags+=(--timestamp=none)
+    # An ad hoc signature has no team, so library validation would refuse our own libraries.
+    engine_entitlements="$here/adhoc-engine.entitlements"
+    app_entitlements="$here/app.entitlements"
+    if [[ -n $sparkle ]]; then app_entitlements="$here/adhoc-app.entitlements"; fi
+else
+    flags+=(--timestamp)
+    engine_entitlements="$here/engine.entitlements"
+    app_entitlements="$here/app.entitlements"
+fi
+
+for name in libMoltenVK libvulkan libgfxstream_backend libVkLayer_avo_native_astc; do
+    codesign "${flags[@]}" --identifier "org.local.emulatte.$name" "$contents/Frameworks/$name.dylib"
+done
+codesign "${flags[@]}" --identifier org.local.emulatte.avo-vmm \
+    --entitlements "$engine_entitlements" "$contents/Helpers/avo-vmm"
+if [[ -n $sparkle ]]; then
+    codesign "${flags[@]}" "$framework/Versions/B/Autoupdate"
+    codesign "${flags[@]}" "$framework/Versions/B/Updater.app"
+    codesign "${flags[@]}" "$framework"
+fi
+codesign "${flags[@]}" --entitlements "$app_entitlements" "$stage"
+
+if [[ $identity != - && $(signing_kind "$stage") != developerid ]]; then
+    die "The identity \"$identity\" is not a Developer ID Application certificate."
+fi
+"$here/verify.sh" "$stage"
+
+check_replaceable_app "$out"
+if [[ -d $out ]]; then mv "$out" "$work/previous.app"; fi
+if ! mv "$stage" "$out"; then
+    if [[ -d $work/previous.app ]]; then mv "$work/previous.app" "$out"; fi
+    exit 1
+fi
+echo "Packaged $out ($VERSION, build $BUILD)"

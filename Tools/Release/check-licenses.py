@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Check that a licence folder holds everything its two indexes name.
+
+The folder holds Engine/ (from build/Engine/licenses) and Renderer/ (from
+build/Renderer/licenses).
+
+Usage: check-licenses.py [--renderer-sources FILE] LICENSES_DIR
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+LICENCE_NAMES = ("LICENSE", "LICENCE", "UNLICENSE", "COPYING")
+
+
+def filled(path):
+    return path.is_file() and path.stat().st_size > 0
+
+
+def has_licence(folder):
+    """A non-empty licence text in the folder or under it."""
+    if not folder.is_dir():
+        return False
+    return any(
+        filled(path) and (path.name.upper().startswith(LICENCE_NAMES) or path.parent.name == "LICENSES")
+        for path in folder.rglob("*")
+    )
+
+
+def block_after(lines, start):
+    """The lines that follow the first line beginning with start, up to a blank one."""
+    for number, line in enumerate(lines):
+        if line.startswith(start):
+            block = []
+            for entry in lines[number + 1:]:
+                if not entry.strip():
+                    break
+                block.append(entry)
+            return block
+    return []
+
+
+def check_engine(folder, problems):
+    index = folder / "INDEX.txt"
+    if not filled(index):
+        problems.append("Engine/INDEX.txt is missing")
+        return 0
+    lines = index.read_text(encoding="utf-8").splitlines()
+    for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
+        if not filled(folder / "avo" / name):
+            problems.append("Engine/avo/%s is missing" % name)
+
+    crates = block_after(lines, "crates/ covers")
+    if not crates:
+        problems.append("Engine/INDEX.txt lists no crates")
+    for entry in crates:
+        name = entry.split()[0]
+        if not has_licence(folder / "crates" / name):
+            problems.append("Engine/crates/%s has no licence text" % name)
+
+    rust = block_after(lines, "These notices cover installed")
+    if not rust:
+        problems.append("Engine/INDEX.txt lists no Rust notices")
+    else:
+        if not filled(folder / "rust" / rust[0]):
+            problems.append("Engine/rust/%s is missing" % rust[0])
+        for name in rust[1:]:
+            # The collector writes a sentence here when the toolchain has no vendored sources.
+            if " " in name:
+                continue
+            if not (folder / "rust" / "vendor" / name).is_dir():
+                problems.append("Engine/rust/vendor/%s is missing" % name)
+    return len(crates)
+
+
+def check_renderer(folder, sources, problems):
+    index = folder / "INDEX.txt"
+    if not filled(index):
+        problems.append("Renderer/INDEX.txt is missing")
+        return 0
+    lines = index.read_text(encoding="utf-8").splitlines()
+    entries = block_after(lines, "Licence directory and source revision")
+    if not entries:
+        problems.append("Renderer/INDEX.txt lists no sources")
+    pins = {}
+    for entry in entries:
+        directory, pin = entry.split()
+        pins[directory.rstrip("/")] = pin
+        if not has_licence(folder / directory):
+            problems.append("Renderer/%s has no licence text" % directory)
+    for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
+        if not filled(folder / name):
+            problems.append("Renderer/%s is missing" % name)
+
+    if sources:
+        wanted = {}
+        for line in sources.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                directory, repository, revision = line.split()[:3]
+                wanted[directory] = "%s@%s" % (repository, revision)
+        for directory in sorted(set(wanted) | set(pins)):
+            if wanted.get(directory) != pins.get(directory):
+                problems.append("Renderer licences for %s don't match %s. Rebuild the renderer." % (directory, sources.name))
+    return len(entries)
+
+
+def check(folder, sources=None):
+    problems = []
+    crates = check_engine(folder / "Engine", problems)
+    pinned = check_renderer(folder / "Renderer", sources, problems)
+    return problems, crates, pinned
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--renderer-sources", type=Path)
+    parser.add_argument("folder", type=Path)
+    args = parser.parse_args()
+    problems, crates, pinned = check(args.folder, args.renderer_sources)
+    if problems:
+        sys.exit("\n".join(problems))
+    print("licences complete: %d engine crates and %d renderer sources" % (crates, pinned))
+
+
+if __name__ == "__main__":
+    main()

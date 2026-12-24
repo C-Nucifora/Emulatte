@@ -1,0 +1,188 @@
+# Release the Mac app
+
+These scripts turn the development build into an app the public can download. They sign with a Developer ID certificate, or ad hoc so the layout can be tested without one.
+
+**Status.** Ad hoc packaging works and passes `verify.sh`. Nothing has been signed with Developer ID, notarised or downloaded by another Mac. The packaged app can't use its own engine yet, because the app still needs [a few changes](#changes-the-app-still-needs).
+
+## What you need
+
+- Apple silicon Mac, macOS 15 or later, full Xcode, Rust, CMake, Ninja and Python 3.9 or later.
+- To publish, a paid Apple Developer membership and a "Developer ID Application" certificate with its private key in your keychain.
+- To notarise, an app-specific password or an App Store Connect API key.
+- For updates, the `bin` folder from a [Sparkle](updates.md) release.
+
+## From a clean checkout to a disk image
+
+```sh
+Tools/Engine/build-avo-vmm.sh
+Tools/Engine/build-renderer.sh
+```
+
+Set `VERSION` and raise `BUILD` in [version](version). Then
+
+```sh
+Tools/build-macos.sh
+mkdir -p build/release
+dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
+identity='Developer ID Application: Your Name (TEAMID)'
+Tools/Release/package.sh --identity "$identity"
+Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte.app
+Tools/Release/dmg.sh --identity "$identity" build/release/Emulatte.app
+Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte-0.1.0.dmg
+```
+
+`package.sh` strips the debug symbol entries, which name folders on your Mac. Keep the `dSYM` so you can read crash reports.
+
+Store the notary credentials once, before the first release.
+
+```sh
+xcrun notarytool store-credentials emulatte-notary --apple-id YOU --team-id TEAMID
+```
+
+`codesign` may ask for access to the private key the first time. Choose Always Allow, or run `security set-key-partition-list` for a build machine with no screen. `notarize.sh` and `dmg.sh` take no passwords and stop with a message when a credential is missing. A locked keychain can still make macOS ask to unlock it, so unlock it first, or use `--key`, `--key-id` and `--issuer`.
+
+Notarising the app before the disk image puts a ticket inside the copy people drag to Applications, so it opens offline. Apple only needs the disk image to be notarised. Skip the first `notarize.sh` if you don't care about that.
+
+Then publish the [update feed](updates.md) and, when the Android image changes, its [package](image-package.md).
+
+## Test without a certificate
+
+```sh
+Tools/build-macos.sh
+Tools/Release/package.sh
+Tools/Release/verify.sh build/release/Emulatte.app
+Tools/Release/dmg.sh --adhoc build/release/Emulatte.app
+python3 -B -m unittest discover -s Tests/Android
+```
+
+## What goes where
+
+```text
+Emulatte.app/Contents/
+  MacOS/Emulatte
+  Helpers/avo-vmm
+  Frameworks/libgfxstream_backend.dylib
+             libvulkan.dylib
+             libMoltenVK.dylib
+             libVkLayer_avo_native_astc.dylib
+             Sparkle.framework              once updates are added
+  Resources/Renderer/lib64/...              links to Frameworks, and MoltenVK_icd.json
+            Renderer/avo-layer/             layer manifest and a link to the layer
+            Renderer/source.properties
+            Licenses/Engine, Renderer, Sparkle
+            LICENSE, NOTICE, AvoPackages/
+```
+
+Apple's [bundle layout](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle) puts helper programs in `Helpers`, libraries in `Frameworks` and data in `Resources`. The engine wants `lib64/` under one folder, so `Resources/Renderer` offers that layout with relative links. `codesign` seals the links.
+
+The engine goes in `Helpers` and not `MacOS` so that macOS doesn't treat it as a second copy of the app. Launchers look for the running manager by bundle identifier.
+
+The Android image is never inside the app.
+
+## Signing and entitlements
+
+`package.sh` signs from the inside out, libraries first and the app last, with the hardened runtime on every file. Developer ID builds also get a secure timestamp.
+
+| File | Developer ID | Ad hoc | Why |
+| --- | --- | --- | --- |
+| `MacOS/Emulatte` | audio input | audio input, and library validation off with Sparkle | It asks for the microphone when you turn on sharing. It loads only system code. Asking the hypervisor for its CPU limit needs no entitlement. |
+| `Helpers/avo-vmm` | hypervisor, audio input | the same, and library validation off | Without the first, `hv_vm_create` fails. It is the process that records. |
+| The four libraries | none | none | A library runs with its host's entitlements. |
+| Sparkle's `Autoupdate`, `Updater.app` and framework | none | none | Sparkle's documented signing for apps outside the sandbox. |
+
+"Hypervisor" is `com.apple.security.hypervisor`, "audio input" is `com.apple.security.device.audio-input` and "library validation off" is `com.apple.security.cs.disable-library-validation`. The development engine's [Engine.entitlements](../Engine/Engine.entitlements) has no audio input, which is why release builds use [engine.entitlements](engine.entitlements).
+
+### Microphone and local network
+
+The engine does the work in both cases. It records through Core Audio and makes the guest's network connections. macOS asks the user on behalf of the app, the engine's responsible code.
+
+| Permission | `Info.plist` key, in the app | Entitlement on the app | Entitlement on the engine | Key for the engine |
+| --- | --- | --- | --- | --- |
+| Microphone | `NSMicrophoneUsageDescription` | audio input | audio input | none |
+| Local network | `NSLocalNetworkUsageDescription` | none | none | none |
+
+For the local network this is Apple's own account. [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) says that when an app's helper tool uses the network, macOS holds the app responsible, shows the app's name and usage text and records one choice for the whole app. A helper like ours needs no key of its own, and macOS needs no entitlement.
+
+For the microphone Apple says less. It [requires the usage key and the audio input entitlement](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media) before an app asks or captures, and the app is what asks. I found no Apple page on a helper that records. Third-party reports, such as [this one with its `tccd` log](https://github.com/mcdonc/msks/pull/1506), show macOS checking the responsible app's entitlement. The engine has the entitlement too, because it is the hardened process that opens the microphone. Whether its copy is required is untested, as is sharing itself under the hardened runtime. On the first Developer ID build, turn sharing on and watch `log stream --predicate 'subsystem == "com.apple.TCC"'`.
+
+Ad hoc builds can ask again after every rebuild. Apple says local network privacy tracks a program by its signature and needs an Apple-issued identity to do it reliably.
+
+**The renderer needs no library validation exception with Developer ID.** A hardened process may load libraries signed by Apple or by its own team. All of ours carry one team. An ad hoc signature has no team, so a hardened ad hoc engine refuses its own libraries. On macOS 27 a test host did refuse them, and loaded them with the exception. That is why only ad hoc builds have it.
+
+**One library would have needed it.** The engine carries a Vulkan layer inside itself, writes it to the temporary folder and lets the Vulkan loader open it. That copy is signed ad hoc, so a Developer ID engine should refuse it, and games would lose native ASTC textures and multisampled render to texture. `package.sh` takes the same bytes out of the engine with [extract-layer.py](extract-layer.py), signs them with your identity and puts them in the bundle. The app then names that folder in `VK_ADD_LAYER_PATH`. The engine appends its temporary folder after it, and the loader takes the first match. A later engine change that reads the layer from the renderer folder would be cleaner, and would stop it writing code to a temporary folder at all.
+
+**Not needed.** `allow-jit`, `allow-unsigned-executable-memory` and `disable-executable-page-protection` are for a process that runs code it wrote into its own memory. Guest code runs under the hypervisor. A hardened test program with only the hypervisor entitlement mapped a page as executable for a guest and ran it. MoltenVK hands shader compilation to Metal. Real guest rendering hasn't run under the hardened runtime yet. `allow-dyld-environment-variables` isn't needed because nothing sets `DYLD_` variables. `get-task-allow` would fail notarisation.
+
+Planned features will need more, listed under [decisions](#decisions-before-the-first-release).
+
+## Changes the app still needs
+
+The packaged files are in place, but the app doesn't look for them. These are small changes in `Shared/PlayerCore/RuntimeConfiguration.swift`.
+
+1. When `Contents/Helpers/avo-vmm` exists in the running bundle, use it and `Contents/Resources/Renderer` without asking. Work the paths out at each launch. Don't save them, because the app can move.
+2. `validate()` must follow links. `resourceValues` on a link reports that it isn't a regular file, so the check rejects the renderer as it is laid out. Call `file.resolvingSymlinksInPath()` first.
+3. In `prepare()`, give a bundled engine `VK_ADD_LAYER_PATH`, set to `Contents/Resources/Renderer/avo-layer`. If the variable already has a value, the bundled folder goes first.
+
+```swift
+environment["VK_ADD_LAYER_PATH"] = renderer.appending(path: "avo-layer").path
+```
+
+`verify.sh` warns about the third on an ad hoc build and fails a Developer ID build.
+
+Launchers copy the app's own program, which breaks once Sparkle is linked into it. Read [launchers.md](launchers.md) before adding Sparkle.
+
+`NOTICE` and the two READMEs still say the engine stays outside the app. Update them before the first release.
+
+## What `verify.sh` checks
+
+- `codesign --verify --deep --strict` on the bundle, and each Mach-O on its own.
+- The exact entitlements in the table above, the hardened runtime, and with Developer ID a timestamp and one team.
+- No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
+- Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.
+- No path into the builder's home folder, and no `LSFileQuarantineEnabled`.
+- Every crate and source named in the two licence indexes has its texts, and the renderer's pins match [renderer.sources](../Engine/renderer.sources).
+- Gatekeeper's verdict.
+
+| Build | `spctl` should say |
+| --- | --- |
+| Ad hoc | rejected |
+| Developer ID, not yet notarised | rejected, `source=Unnotarized Developer ID` |
+| Notarised | accepted, `source=Notarized Developer ID` |
+
+Use `verify.sh --notarized` for the last, which also checks the stapled ticket.
+
+## Tested and not tested
+
+Tested on an M-series Mac with macOS 27 and ad hoc signatures, on copies of the build.
+
+- `package.sh` and `verify.sh`, including failures for a missing licence, a changed file, an extra entitlement, an outside library and an absolute link.
+- A hardened host with the engine's hypervisor and library validation entitlements loaded the packaged renderer through its links, and the loader inserted the signed layer. The packaged engine started and printed its usage. No VM ran.
+- Sparkle 2.11.1 inside the bundle, both copied in by `--sparkle` and linked through SwiftPM in a scratch copy of the source.
+- An unsigned disk image keeps the app's signature. `appcast.sh` signed a feed with a throwaway key and caught a wrong one.
+- The refusals in `notarize.sh` and `dmg.sh` that happen before the keychain or network.
+
+Waiting for the certificate.
+
+- Developer ID signing, timestamps and the same-team loading of the renderer.
+- Notarisation, stapling, a signed disk image and Gatekeeper on a clean Mac.
+- A launcher created by the notarised app and opened by macOS.
+- An update from one notarised version to the next.
+
+Not tested for other reasons. Nobody has started the packaged app, and there is no Android image to boot with it.
+
+## Decisions before the first release
+
+1. **Apple team.** Which account holds the Developer ID certificate. The team identifier is visible in every signature.
+2. **Bundle identifier.** `org.local.emulatte` is a placeholder. Changing it after release loses settings, breaks pinned launchers and stops updates, so choose first. It appears in `Info.plist`, `PlayerPaths.identifier`, `LauncherIdentity` and these scripts.
+3. **Update feed host.** It needs HTTPS and a stable address, since the app carries the URL.
+4. **Image host.** A static file host that takes many files and Range requests. The image holds GPL code, so publish the matching source or a written offer beside it.
+5. **Signing keys.** Who holds the Sparkle key and the image key, and where the backups are. Neither belongs on the web host.
+6. **Licences.** [The engine notes](../Engine/README.md#before-sharing-anything) still say binaries are not cleared for distribution. Settle the engine's BSD attribution and review the notices.
+7. **Location and camera.** Both are planned and neither is declared yet. Add each with its feature, to `Info.plist`, [app.entitlements](app.entitlements), [adhoc-app.entitlements](adhoc-app.entitlements) and the list in `verify.sh`.
+
+   | Planned | `Info.plist` key | Entitlement on the app |
+   | --- | --- | --- |
+   | Location from CoreLocation in the app | `NSLocationUsageDescription` | `com.apple.security.personal-information.location` |
+   | Camera capture in the app, passed to the engine | `NSCameraUsageDescription` | `com.apple.security.device.camera` |
+
+   The engine needs neither, as long as only the app opens the device.

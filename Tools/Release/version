@@ -1,0 +1,5 @@
+# The one place the release version lives. build-macos.sh and package.sh stamp
+# Info.plist from it, and image-package.py reads VERSION as its default.
+# Raise BUILD for every release. Sparkle compares it, not VERSION.
+VERSION=0.1.0
+BUILD=1

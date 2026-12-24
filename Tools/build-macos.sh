@@ -4,6 +4,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# shellcheck source=/dev/null
+source Tools/Release/version
 if [[ $(uname -sm) != 'Darwin arm64' ]]; then
     echo 'Run this build on an Apple silicon Mac.' >&2
     exit 1
@@ -18,10 +20,18 @@ app="$work/Emulatte.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/AvoPackages" "$work/AppIcon.iconset"
 cp "$bin/Emulatte" "$app/Contents/MacOS/"
 cp macOS/Bundle/Info.plist "$app/Contents/"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$BUILD" "$app/Contents/Info.plist"
 cp LICENSE NOTICE "$app/Contents/Resources/"
 cp ThirdParty/AvoPackages/{LICENSE,NOTICE,README.md} "$app/Contents/Resources/AvoPackages/"
 swift macOS/Bundle/Icon.swift "$work/AppIcon.iconset"
 iconutil --convert icns "$work/AppIcon.iconset" --output "$app/Contents/Resources/AppIcon.icns"
+# SwiftPM leaves a binary dependency's framework beside the program.
+if [[ -d "$bin/Sparkle.framework" ]]; then
+    mkdir -p "$app/Contents/Frameworks"
+    ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+    install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/Emulatte"
+fi
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
