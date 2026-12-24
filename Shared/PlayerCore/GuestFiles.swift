@@ -282,6 +282,7 @@ public struct GuestFiles: Sendable {
     let v: Int
     let ok: Bool
     let error: String?
+    let code: String?
     let name: String?
     let size: Int64?
     let cancelled: Bool?
@@ -300,7 +301,8 @@ public struct GuestFiles: Sendable {
       let frame = try? JSONDecoder().decode(Frame.self, from: body), frame.v == 1
     else { throw GuestError.invalidReply }
     switch (frame.ok, frame.error, frame.name, frame.cancelled) {
-    case (false, let error?, nil, nil) where !error.isEmpty: throw GuestError.rejected(error)
+    case (false, let error?, nil, nil) where !error.isEmpty:
+      throw GuestError.rejection(error, code: frame.code)
     case (true, nil, let name?, nil) where !name.isEmpty:
       return .name(name, size: frame.size.flatMap { $0 >= 0 ? $0 : nil })
     case (true, nil, nil, true): return .cancelled

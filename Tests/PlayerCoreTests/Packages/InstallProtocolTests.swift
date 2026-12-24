@@ -217,6 +217,41 @@
       ) { client, archive in try await client.install(archive) }
     }
 
+    @Test(arguments: [
+      ("refused", GameDataFailure.Reason.needsPermission, "Install unknown apps"),
+      ("unavailable", .needsRestart, "Restart Android"),
+    ])
+    func saysHowToGetGameDataAccess(
+      code: String, reason: GameDataFailure.Reason, advice: String
+    ) async throws {
+      let reply = #"{"v":1,"ok":false,"code":"\#(code)","error":"No access."}"#
+      try await withGame(
+        files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 1))],
+        listing: reply, imports: []
+      ) { client, archive in
+        do {
+          try await client.install(archive)
+          Issue.record("Expected a setup failure.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.reason == reason)
+          #expect(failure.localizedDescription.contains(advice))
+        }
+      }
+      await expectError(
+        reason == .needsRestart ? GuestError.gameDataNeedsRestart : .gameDataRefused
+      ) {
+        try await withGuest(
+          script: { guest in
+            _ = try guest.request()
+            try guest.reply(reply)
+            try guest.waitForClose()
+          },
+          test: { client in
+            try await client.importObb(package: playerPackage, name: "main.obb", size: 0) { _ in }
+          })
+      }
+    }
+
     @Test func countsBothExistingAndCopiedFilesOnFailure() async throws {
       try await withGame(
         files: [

@@ -80,18 +80,18 @@
     "obb.list": {
       "request": {"package": "string"},
       "reply": {"files": [{"name": "string", "size": "integer"}], "free": "integer"},
-      "codes": ["locked", "not_installed"],
+      "codes": ["locked", "not_installed", "refused", "unavailable"],
       "lock": "unlocked"
     },
     "obb.import": {
       "request": {"package": "string", "name": "string", "size": "integer"},
       "bytes": true,
-      "codes": ["locked", "not_installed"],
+      "codes": ["locked", "not_installed", "refused", "unavailable"],
       "lock": "unlocked"
     },
     "obb.remove": {
       "request": {"package": "string", "name": "string"},
-      "codes": ["locked", "not_installed"],
+      "codes": ["locked", "not_installed", "refused", "unavailable"],
       "lock": "unlocked"
     },
     "clipboard.get": {

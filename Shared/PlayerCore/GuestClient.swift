@@ -18,6 +18,10 @@ public enum GuestError: LocalizedError, Sendable {
   case transport(Int32)
   case invalidReply
   case locked
+  /// Android does not allow the guest service as an install source.
+  case gameDataRefused
+  /// The guest service is allowed, but started before it was.
+  case gameDataNeedsRestart
   case rejected(String)
 
   public var errorDescription: String? {
@@ -26,7 +30,19 @@ public enum GuestError: LocalizedError, Sendable {
     case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
     case .invalidReply: "Android sent an invalid response. Check the guest service version."
     case .locked: "Unlock Android in the Android System window, then try again."
+    case .gameDataRefused:
+      "Allow Emulatte Guest Service to install unknown apps, then restart Android."
+    case .gameDataNeedsRestart: "Restart Android so that it can copy game data."
     case .rejected(let reason): reason
+    }
+  }
+
+  /// Of the requests that use this, only those for game data send a code.
+  static func rejection(_ reason: String, code: String?) -> GuestError {
+    switch code {
+    case "refused": .gameDataRefused
+    case "unavailable": .gameDataNeedsRestart
+    default: .rejected(reason)
     }
   }
 }
@@ -305,7 +321,7 @@ public struct GuestClient: Sendable {
     }
     guard reply.ok else {
       if launching && reply.code == "locked" { throw GuestError.locked }
-      throw GuestError.rejected(reply.error ?? "Android declined the request.")
+      throw GuestError.rejection(reply.error ?? "Android declined the request.", code: reply.code)
     }
     return reply
   }

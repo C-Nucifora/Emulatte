@@ -352,6 +352,17 @@ The platform signature grants the manifest permission. [The app-op](https://andr
 
 On a fresh development guest, check `adb shell cmd appops get --user 0 org.local.emulatte.guest REQUEST_INSTALL_PACKAGES` for `allow`. Before rebooting, import a small test file with `obb.import` into an installed test game's directory, check the name and size with `obb.list`, read it from the game and delete it with `obb.remove`. Revoke the source in Settings and reboot. Confirm the app-op stays denied and the service refuses access.
 
+Android picks a process's storage view when it starts the process. A later grant does not change it. [ProcessList](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/am/ProcessList.java#1770) gives the `ext_obb_rw` group, 1079, only to processes with a view that can write there. At startup the service looks for that group in `/proc/self/status`. If it is missing and the app-op is still at its default, the service waits up to 10 seconds for the image to allow it. Once it is allowed, the service ends its own process, and [ActivityManager starts the persistent app again](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/am/ActivityManagerService.java#15011) with the right view. All of this happens before it listens for the Mac. A file with the kernel's boot ID limits this to one restart per boot.
+
+If the service still has no access, `obb.list`, `obb.import` and `obb.remove` fail with a code. These are all the codes they use:
+
+| `code` | Meaning |
+| --- | --- |
+| `locked` | Android is locked. |
+| `not_installed` | The package is not installed, or is hidden from the service. |
+| `refused` | The service is not allowed as an install source. Allow it, then restart Android. |
+| `unavailable` | The service is allowed, but its process started without the access. Restart Android. |
+
 Android 17 makes these checks:
 
 - The [manifest permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/res/AndroidManifest.xml#7163) is `signature|appop`. [StorageManagerService](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#4662) selects `MOUNT_MODE_EXTERNAL_INSTALLER` for `INSTALL_PACKAGES` or an allowed `OP_REQUEST_INSTALL_PACKAGES` for the UID. The service uses the latter. [Settings](https://android.googlesource.com/platform/packages/apps/Settings/+/android-17.0.0_r2/src/com/android/settings/applications/appinfo/ExternalSourcesDetails.java#148) sets that mode. [One-session consent](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/pm/PackageInstallerSession.java#5731) changes only the session. [StorageManagerService](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#5081) calls `killUid` only when the mode changes away from `allow`. [ActivityManager includes persistent processes](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/am/ActivityManagerService.java#9891), so revoking access can interrupt the Mac connection.
@@ -909,7 +920,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `cancelled` | The user cancelled the uninstall in Android. |
 | `busy` | Another `clipboard.watch` or accessibility session is already open. |
 | `unsupported` | No activity in the app accepts the offered content. |
-| `unavailable` | Android did not start the accessibility bridge. |
+| `unavailable` | Android did not start the accessibility bridge, or must restart before the service can reach expansion files. |
 | `disabled` | No accessibility session is open. |
 | `stale` | The notification has expired, or the accessibility element or its view is gone. |
 

@@ -11,6 +11,7 @@ public struct GameDataFailure: LocalizedError, Sendable {
   public enum Reason: Equatable, Sendable {
     case unsupported
     case needsPermission
+    case needsRestart
     case cancelled
     case failed(String)
   }
@@ -32,6 +33,8 @@ public struct GameDataFailure: LocalizedError, Sendable {
         Android needs permission to copy game data. In Emulatte Guest Service settings, \
         open Install unknown apps and allow this source. Then restart Android.
         """
+    case .needsRestart:
+      detail = "Android was not ready to copy game data when it started. Restart Android."
     case .cancelled:
       detail = "You cancelled the game data transfer."
     case .failed(let message):
@@ -97,7 +100,12 @@ extension GuestClient {
         message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unknown operation"
       {
         reason = .unsupported
+      } else if case GuestError.gameDataRefused = error {
+        reason = .needsPermission
+      } else if case GuestError.gameDataNeedsRestart = error {
+        reason = .needsRestart
       } else if case GuestError.rejected(let message) = error,
+        // Older guests send this without a code.
         message.contains("Allow Emulatte Guest Service to install unknown apps")
       {
         reason = .needsPermission
