@@ -51,6 +51,7 @@ final class LibraryModel: ObservableObject {
   private var notificationWatch: AnyCancellable?
   var systemWindowChanged: (() -> Void)?
   private var systemDisplay: DisplayWindow? { didSet { systemWindowChanged?() } }
+  private var systemPresentation = UUID()
   private var installTask: Task<Void, Never>?
   private var refreshTask: Task<Void, Never>?
   private var launchTasks: [String: Task<Void, Never>] = [:]
@@ -196,6 +197,7 @@ final class LibraryModel: ObservableObject {
     guard let runtime = session.runtime, session.hasControl else {
       throw PlayerError("The engine hasn't opened its control socket yet.")
     }
+    systemPresentation = UUID()
     if let systemDisplay, !systemDisplay.isClosing {
       session.wakeSystemWindow()
       systemDisplay.show()
@@ -233,15 +235,19 @@ final class LibraryModel: ObservableObject {
       return
     }
     installing = item.id
+    let presentation = systemPresentation
+    let prompt = systemDisplay
     installTask = Task {
-      let prompt = systemDisplay
       defer {
         // Android can finish a confirmed install as the Mac cancels the transfer.
         // Ask for the app list in a fresh task before closing the last window.
         if Task.isCancelled, session.ready, session.record?.id == record.id { refresh() }
         installing = nil
         installTask = nil
-        if !alreadyVisible && systemDisplay === prompt { prompt?.close() }
+        // An uninstall or Settings may now be using the same window.
+        if !alreadyVisible, presentation == systemPresentation, systemDisplay === prompt {
+          prompt?.close()
+        }
         session.pauseIfIdle()
       }
       do {

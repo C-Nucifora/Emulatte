@@ -143,8 +143,12 @@ struct AppInfoSheet: View {
   private func waiting(_ task: Task<Void, Never>) -> some View {
     HStack {
       if selection.action == .uninstall {
-        ProgressView("Waiting for confirmation in the Android System window…")
-        Spacer()
+        VStack(alignment: .leading, spacing: 4) {
+          ProgressView("Confirm in Android System")
+          Text("If you already confirmed, Android may finish after you cancel. Refresh to check.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        Button("Show Android System", action: model.openSystem)
         Button("Cancel") { task.cancel() }.keyboardShortcut(.cancelAction)
       } else {
         ProgressView("Stopping \(label)…")
