@@ -30,7 +30,7 @@ The last two lines of output are the SHA-256 and path of the signed APEX and of 
 | `--apex FILE`, `--service FILE` | Copy the signed APEX or the binary here |
 | `--jobs N` | Parallel compile and hash jobs. The default is one per core |
 
-You need Python 3.10 or newer, Git, curl, GNU tar, gzip, OpenSSL for `avbtool` and a Java runtime for `signapk`. These, `sh` and `cp` come from `PATH` and have no pin. The repacker brings its own JDK. The toolchains are pinned Linux x86-64 binaries. Run alone, the build does not check the OTA tools you pass. The repacker checks their archive.
+You need Python 3.10 or newer, Git, curl, GNU tar, OpenSSL for `avbtool` and a Java runtime for `signapk`. These, `sh` and `cp` come from `PATH` and have no pin. The repacker brings its own JDK. The toolchains are pinned Linux x86-64 binaries. Run alone, the build does not check the OTA tools you pass. The repacker checks their archive.
 
 ### The cache
 
@@ -71,11 +71,20 @@ The first run spent 5 min 24 s fetching and checking the inputs. Every later run
 
 The tool downloads each directory as an archive from android.googlesource.com and recomputes its Git tree ID from the unpacked files. A tree ID covers every file's bytes, name and executable bit, so it pins a directory as a commit pins a project. Git's usual ID is a SHA-1 hash, so [inputs.ini](inputs.ini) also has the ID Git gives the same tree in a SHA-256 repository. The tool computes both from one read. GNU tar unpacks the archive before that check, because the server does not promise the same archive bytes twice. Single files carry a SHA-256. A cached input that fails its check stops the run and stays where it is. Look at it before you delete it.
 
+Two limits in [inputs.py](inputs.py) bound what one run writes before those checks.
+
+| Limit | Value | Pinned inputs |
+| --- | ---: | ---: |
+| `DOWNLOAD_LIMIT` | 4 GiB | 2.75 GB |
+| `UNPACK_LIMIT` | 12 GiB | 8.66 GB |
+
+At a limit the run stops, removes what it was fetching and names the limit. Inputs that already passed stay in the cache. An archive that unpacks to more bytes than it holds, as a sparse file does, stops the run too.
+
 Downloads use at most four connections, the `sync-j` value in the CI manifest. The tool prints that limit when it has something to fetch. If curl fails through a proxy it retries directly over HTTPS.
 
 The repository holds no binaries and no keys. The signing keys are AOSP's public test keys in `hardware/interfaces/apexkey`, which arrive with that project. Anyone can sign with them, so the result is for development only.
 
-To move to another CI build, take the revisions from its manifest and pin the new stock APEX and binary. In a clone of a project, `git rev-parse COMMIT^{tree}` prints the tree ID of the whole project and `git rev-parse COMMIT:DIRECTORY` that of one directory. For the SHA-256 ID, copy the files into a repository made with `git init --object-format=sha256`, then run `git add -A` and `git write-tree`. Check the flag tables in [soong.py](soong.py) against the new `build/soong`. The control build below tells you when they are wrong.
+To move to another CI build, take the revisions from its manifest and pin the new stock APEX and binary. In a clone of a project, `git rev-parse COMMIT^{tree}` prints the tree ID of the whole project and `git rev-parse COMMIT:DIRECTORY` that of one directory. For the SHA-256 ID, copy the files into a repository made with `git init --object-format=sha256`, then run `git add -A` and `git write-tree`. Raise the limits if the new inputs need it. Check the flag tables in [soong.py](soong.py) against the new `build/soong`. The control build below tells you when they are wrong.
 
 ## What each run proves
 

@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import os
@@ -28,6 +29,9 @@ import build
 import elf
 import inputs
 import soong
+
+
+GNU_TAR = "GNU tar" in subprocess.run(["tar", "--version"], capture_output=True, text=True).stdout
 
 
 def tree_pin(files):
@@ -104,7 +108,7 @@ class Pins(Scratch):
         self.assertEqual([digest.hex() for digest in inputs.tree_ids(tree)], expected)
         self.assertIsNone(inputs.tree_ids(tree / "empty"))
 
-    def archive(self, url, output):
+    def archive(self, url, output, budget):
         with tarfile.open(output, "w:gz") as tar:
             for name, data in (("src/main.c", b"int main;\n"), ("Android.bp", b"")):
                 info = tarfile.TarInfo(name)
@@ -185,7 +189,7 @@ class Pins(Scratch):
     def test_fetch_states_its_connection_limit(self):
         pins = {"trees": {}, "files": {"bin/tool": (hashlib.sha256(b"tool").hexdigest(), inputs.HOST + "tool")}}
 
-        def download(url, output):
+        def download(url, output, budget):
             Path(output).write_bytes(base64.b64encode(b"tool"))
 
         with patch("inputs.download", side_effect=download), contextlib.redirect_stdout(io.StringIO()) as first:
@@ -196,46 +200,100 @@ class Pins(Scratch):
         self.assertEqual(second.getvalue(), "")
 
     def test_archive_modes_do_not_reach_the_cache(self):
-        commands = []
-
-        def unpack(command, **kwargs):
-            commands.append(command)
-            Path(command[-1], "file").write_text("")
-
-        with patch("inputs.download"), patch("subprocess.run", side_effect=unpack), \
-                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "git tree mismatch"):
-            inputs.fetch_tree(self.work, "external/demo", "0" * 40, "0" * 64, inputs.HOST + "demo")
+        self.archive("", self.work / "a.tar.gz", None)
+        (self.work / "tree").mkdir()
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+            inputs.unpack(self.work / "a.tar.gz", self.work / "tree", inputs.budgets()[1])
         # Only root sees the difference, so check the command.
-        self.assertLessEqual({"--no-same-owner", "--no-same-permissions"}, set(commands[0]))
+        self.assertLessEqual({"--no-same-owner", "--no-same-permissions"}, set(started.call_args.args[0]))
+        self.assertEqual((self.work / "tree/src/main.c").read_bytes(), b"int main;\n")
+
+    def curl(self, script):
+        """Put a curl on PATH that logs its arguments. $out is the file it should write."""
+        path = self.write("bin/curl", f"""#!/bin/sh
+echo "$@" >> "{self.work}/log"
+while [ "$1" != -o ]; do shift; done
+out=$2
+{script}
+""")
+        path.chmod(0o755)
+        environment = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        environment["PATH"] = f"{path.parent}{os.pathsep}{environment['PATH']}"
+        return environment
 
     def test_download_falls_back_from_a_refusing_proxy(self):
-        calls = []
-
-        def curl(command, **kwargs):
-            calls.append(command)
-            direct = "--noproxy" in command
-            return subprocess.CompletedProcess(command, 0 if direct else 22, stderr="curl: (22) 403")
-
-        url, output = inputs.HOST + "demo", self.work / "file"
-        with patch("subprocess.run", side_effect=curl), contextlib.redirect_stdout(io.StringIO()) as notice:
+        environment = self.curl('case "$*" in *--noproxy*) echo data > "$out";; '
+                                '*) printf 12345 > "$out"; echo "curl: (22) 403" >&2; exit 22;; esac')
+        url, output, budget = inputs.HOST + "demo", self.work / "file", inputs.budgets()[0]
+        with patch.dict(os.environ, environment, clear=True), contextlib.redirect_stdout(io.StringIO()) as notice:
             with patch.dict(os.environ, HTTPS_PROXY="http://127.0.0.1:1"):
-                inputs.download(url, output)
-                inputs.download(url, output)
-            command = ["curl", "-fLsS", "--proto", "=https", "--retry", "3", "-o", str(output), url]
-            self.assertEqual(calls, [command, [*command, "--noproxy", "*"]] * 2)
+                inputs.download(url, output, budget)
+                inputs.download(url, output, budget)
+            # A failed attempt does not count.
+            self.assertEqual((output.read_text(), budget.used), ("data\n", 10))
+            command = f"-fLsS --proto =https --retry 3 -o {output} {url}"
+            self.assertEqual((self.work / "log").read_text().splitlines(), [command, f"{command} --noproxy *"] * 2)
             # Without a proxy a failure is final and carries curl's message.
-            environment = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
-            with patch.dict(os.environ, environment, clear=True):
-                with self.assertRaisesRegex(ValueError, f"cannot download {url}\ncurl: .22. 403"):
-                    inputs.download(url, output)
-        self.assertEqual(len(calls), 5)
+            with self.assertRaisesRegex(ValueError, f"cannot download {url}\ncurl: .22. 403"):
+                inputs.download(url, output, budget)
+        self.assertEqual(len((self.work / "log").read_text().splitlines()), 5)
         self.assertEqual(notice.getvalue().count("Retrying without the proxy"), 1)
+
+    def test_endless_download_is_stopped(self):
+        environment = self.curl('exec dd if=/dev/zero of="$out" bs=1048576 count=20000 2> /dev/null')
+        with patch.dict(os.environ, environment, clear=True), patch("inputs.DOWNLOAD_LIMIT", 2**20), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "passed DOWNLOAD_LIMIT, 0.000976562 GiB for one run"):
+                inputs.fetch_tree(self.work / "cache", "external/demo", "0" * 40, "0" * 64, inputs.HOST + "demo")
+        self.assertEqual(list((self.work / "cache").rglob("*")), [self.work / "cache/.tmp"])
+
+    def test_limits_cover_a_whole_run(self):
+        def download(url, output, budget):
+            budget.spend(600)
+            Path(output).write_bytes(base64.b64encode(b"tool"))
+
+        pins = {"trees": {}, "files": {f"bin/{name}": (hashlib.sha256(b"tool").hexdigest(), inputs.HOST)
+                                       for name in ("one", "two")}}
+        with patch("inputs.download", side_effect=download), patch("inputs.DOWNLOAD_LIMIT", 1000), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "DOWNLOAD_LIMIT"):
+            inputs.fetch(self.work / "cache", pins)
+
+    def test_archive_bomb_is_stopped_while_unpacking(self):
+        with tarfile.open(self.work / "a.tar.gz", "w:gz") as tar:
+            info = tarfile.TarInfo("zeros")
+            info.size = 64 * 2**20
+            tar.addfile(info, io.BytesIO(bytes(info.size)))
+        self.assertLess((self.work / "a.tar.gz").stat().st_size, 2**18)
+        (self.work / "tree").mkdir()
+        with self.assertRaisesRegex(ValueError, "UNPACK_LIMIT"):
+            inputs.unpack(self.work / "a.tar.gz", self.work / "tree", inputs.Budget("UNPACK_LIMIT", 4 * 2**20))
+        self.assertLess(sum(p.stat().st_size for p in (self.work / "tree").iterdir()), 5 * 2**20)
+
+    @unittest.skipUnless(GNU_TAR, "needs GNU tar to write a sparse archive")
+    def test_sparse_file_is_refused_before_hashing(self):
+        with open(self.work / "huge", "wb") as f:
+            f.truncate(2**40)
+        subprocess.run(["tar", "--sparse", "-czf", "a.tar.gz", "huge"], cwd=self.work, check=True)
+        (self.work / "tree").mkdir()
+        with self.assertRaisesRegex(ValueError, "larger than itself"):
+            inputs.unpack(self.work / "a.tar.gz", self.work / "tree", inputs.budgets()[1])
+
+    def test_damaged_archive_is_an_error(self):
+        self.archive("", self.work / "a.tar.gz", None)
+        data = (self.work / "a.tar.gz").read_bytes()
+        for name, broken in (("cut", data[:-20]), ("text", b"<html>"), ("bad", gzip.compress(b"not tar" * 2**20))):
+            (self.work / name).write_bytes(broken)
+            (self.work / f"{name}-tree").mkdir()
+            with self.subTest(name=name), self.assertRaises((ValueError, subprocess.CalledProcessError)), \
+                    patch("subprocess.Popen", side_effect=lambda *a, real=subprocess.Popen, **k:
+                          real(*a, stderr=subprocess.DEVNULL, **k)):
+                inputs.unpack(self.work / name, self.work / f"{name}-tree", inputs.budgets()[1])
 
     def test_file_is_decoded_checked_and_made_executable(self):
         root = self.work / "cache"
         digest = hashlib.sha256(b"tool").hexdigest()
 
-        def download(url, output):
+        def download(url, output, budget):
             Path(output).write_bytes(base64.b64encode(b"tool"))
 
         with patch("inputs.download", side_effect=download), contextlib.redirect_stdout(io.StringIO()):

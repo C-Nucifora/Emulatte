@@ -2,6 +2,8 @@
 
 import base64
 import configparser
+import contextlib
+import gzip
 import hashlib
 import os
 import re
@@ -10,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -27,6 +30,10 @@ KINDS = {
 CONNECTION_LIMIT = 4
 CONNECTIONS = threading.BoundedSemaphore(CONNECTION_LIMIT)
 PROXY_REFUSED = threading.Event()
+# What one run may write before the hash checks. The pinned inputs are 2.75 GB of archives and
+# 8.66 GB of tar data.
+DOWNLOAD_LIMIT = 4 * 2**30
+UNPACK_LIMIT = 12 * 2**30
 
 
 def load(path=HERE / "inputs.ini"):
@@ -117,18 +124,94 @@ def tree_ids(path):
     return found
 
 
-def download(url, output):
+class Budget:
+    """Bytes a run may still write before anything has passed its hash check."""
+
+    def __init__(self, name, limit):
+        self.name, self.limit, self.used, self.lock = name, limit, 0, threading.Lock()
+
+    def spend(self, size):
+        with self.lock:
+            self.used += size
+            if self.used > self.limit:
+                raise ValueError(f"the composer inputs passed {self.name}, {self.limit / 2**30:g} GiB for one run\n"
+                                 "The pinned inputs are far smaller, so the server or a proxy sent something else. "
+                                 "If you moved the pins to larger inputs, raise the limit in inputs.py.")
+
+
+def budgets():
+    return Budget("DOWNLOAD_LIMIT", DOWNLOAD_LIMIT), Budget("UNPACK_LIMIT", UNPACK_LIMIT)
+
+
+def curl(command, output, budget):
+    """Run curl and stop it once the run has downloaded too much.
+
+    curl's own --max-filesize ignores a transfer of unknown length before version 8.4.
+    """
+    seen, errors = 0, None
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as process:
+        try:
+            while errors is None:
+                try:
+                    _, errors = process.communicate(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+                size = output.stat().st_size if output.exists() else 0
+                budget.spend(size - seen)
+                seen = size
+        except BaseException:
+            process.kill()
+            raise
+    if process.returncode:
+        budget.spend(-seen)
+    return process.returncode, errors
+
+
+def download(url, output, budget):
     command = ["curl", "-fLsS", "--proto", "=https", "--retry", "3", "-o", str(output), url]
     with CONNECTIONS:
         # curl's messages are kept apart so that parallel downloads cannot interleave them.
-        result = subprocess.run(command, stderr=subprocess.PIPE, text=True)
-        if result.returncode and any(k.lower() in ("https_proxy", "all_proxy") for k in os.environ):
+        code, errors = curl(command, output, budget)
+        if code and any(k.lower() in ("https_proxy", "all_proxy") for k in os.environ):
             if not PROXY_REFUSED.is_set():
                 PROXY_REFUSED.set()
                 print("Download failed. Retrying without the proxy.", flush=True)
-            result = subprocess.run([*command, "--noproxy", "*"], stderr=subprocess.PIPE, text=True)
-    if result.returncode:
-        raise ValueError(f"cannot download {url}\n{result.stderr.strip()}")
+            code, errors = curl([*command, "--noproxy", "*"], output, budget)
+    if code:
+        raise ValueError(f"cannot download {url}\n{errors.strip()}")
+
+
+def unpack(archive, directory, budget):
+    """Unpack a .tar.gz with GNU tar, which sees no more than the budget allows."""
+    # As root, tar would keep set-user-ID and world-writable modes. A tree ID ignores them.
+    command = ["tar", "--no-same-owner", "--no-same-permissions", "-xf", "-", "-C", str(directory)]
+    unpacked = 0
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as tar:
+        try:
+            with gzip.open(archive) as stream:
+                for data in iter(lambda: stream.read(1024 * 1024), b""):
+                    unpacked += len(data)
+                    budget.spend(len(data))
+                    tar.stdin.write(data)
+        except BrokenPipeError:
+            # tar stops at the end mark, or at an error it reports itself.
+            pass
+        except (EOFError, zlib.error, gzip.BadGzipFile) as error:
+            tar.kill()
+            raise ValueError(f"damaged archive: {error}") from error
+        except BaseException:
+            tar.kill()
+            raise
+        finally:
+            # Closing writes what is still buffered, which fails again if tar is gone.
+            with contextlib.suppress(BrokenPipeError):
+                tar.stdin.close()
+    if tar.returncode:
+        raise subprocess.CalledProcessError(tar.returncode, command)
+    # A sparse file can claim any size in a few bytes. Hashing it would never end.
+    if sum(os.lstat(os.path.join(folder, name)).st_size
+           for folder, _, names in os.walk(directory) for name in names) > unpacked:
+        raise ValueError("the archive unpacks to files larger than itself")
 
 
 def install_checked(path, unpacked, name, actual, expected):
@@ -141,7 +224,7 @@ def install_checked(path, unpacked, name, actual, expected):
         unpacked.rename(path)
 
 
-def fetch_tree(root, name, *pin):
+def fetch_tree(root, name, *pin, limits=None):
     """Unpack an archive beside the cache and move it in only once its tree IDs match."""
     path, (*expected, url) = root / name, pin
 
@@ -150,27 +233,27 @@ def fetch_tree(root, name, *pin):
 
     if path.exists():
         return install_checked(path, None, "git tree", ids(path), expected)
+    downloads, unpacks = limits or budgets()
     print(f"Downloading {url}", flush=True)
     (root / ".tmp").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root / ".tmp") as tmp:
         archive, unpacked = Path(tmp, "archive.tar.gz"), Path(tmp, "tree")
-        download(url, archive)
+        download(url, archive, downloads)
         unpacked.mkdir()
-        # As root, tar would keep set-user-ID and world-writable modes. A tree ID ignores them.
-        subprocess.run(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", unpacked],
-                       check=True)
+        unpack(archive, unpacked, unpacks)
         install_checked(path, unpacked, "git tree", ids(unpacked), expected)
 
 
-def fetch_file(root, name, *pin):
+def fetch_file(root, name, *pin, limits=None):
     path, (expected, url) = root / name, pin
     if path.exists():
         return install_checked(path, None, "SHA-256", [sha256(path)], [expected])
+    downloads, _ = limits or budgets()
     print(f"Downloading {url}", flush=True)
     (root / ".tmp").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root / ".tmp") as tmp:
         encoded, decoded = Path(tmp, "base64"), Path(tmp, "file")
-        download(url, encoded)
+        download(url, encoded, downloads)
         decoded.write_bytes(base64.b64decode(encoded.read_bytes(), validate=True))
         decoded.chmod(0o755 if "/bin/" in name else 0o644)
         install_checked(path, decoded, "SHA-256", [sha256(decoded)], [expected])
@@ -206,7 +289,8 @@ def fetch(root, pins, jobs=4):
     if missing:
         print(f"Fetching {missing} of {len(work)} composer inputs over at most {CONNECTION_LIMIT} connections. "
               "All of them are about 2.7 GB to download and 8 GB on disk.", flush=True)
+    limits = budgets()
     with ThreadPoolExecutor(jobs) as pool:
-        list(pool.map(lambda item: item[0](root, *item[1:]), work))
+        list(pool.map(lambda item: item[0](root, *item[1:], limits=limits), work))
     shutil.rmtree(root / ".tmp", ignore_errors=True)
     refuse_unpinned(root, pins)
