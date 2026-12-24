@@ -5,6 +5,7 @@ import contextlib
 import gzip
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -77,14 +78,26 @@ class Pins(Scratch):
         tracked = {p.suffix for p in TOOL.iterdir() if p.is_file()}
         self.assertLessEqual(tracked, {".py", ".ini", ".md"})
 
+    def test_expected_results_are_for_the_patches_in_the_checkout(self):
+        payload = json.loads((IMAGE / "remix/payload.json").read_text())
+        default = [ROOT / path for path in payload["composer"]["patches"]]
+        self.assertEqual(default, build.arguments([str(ROOT.parent), "--stock-apex", "a", "--otatools", "b"]).patches)
+        expected = {build.patch_set(patches) for patches in (default, [*default, IMAGE / "goldfish-external-display.patch"])}
+        self.assertEqual(
+            set(inputs.load()["patched"]), expected,
+            "a composer patch changed. Build it from an empty base and patched folder with --unpinned, then update "
+            "[patched] in Android/Image/composer/inputs.ini. The composer README has the steps")
+
     def test_malformed_pins(self):
         text = (TOOL / "inputs.ini").read_text()
         goldfish = re.search(r"^device/generic/goldfish = (\w+) (\w+) (\S+)$", text, re.M)
+        patched = re.search(r"^(\w+) = (\w+) (\w+)$", text, re.M)
         for old, new in ((goldfish[1], goldfish[1][:-1]), ("https://", "http://"),
                          ("android.googlesource.com", "example.org"), ("[files]", "[other]"),
                          ("bin/aidl =", "bin/other ="), ("apex =", "image ="),
                          (goldfish[0], goldfish[0] + f"\ndevice/generic/goldfish/hals = {goldfish[1]} {goldfish[2]} {goldfish[3]}"),
-                         (f"{goldfish[1]} {goldfish[2]}", goldfish[1]),
+                         (f"{goldfish[1]} {goldfish[2]}", goldfish[1]), ("[patched]", "[expected]"),
+                         (patched[0], f"{patched[1]} = {patched[2]}"), (patched[0], f"x{patched[0]}"),
                          (goldfish[0], goldfish[0].replace("device/generic/goldfish", "device/../goldfish"))):
             self.assertIn(old, text)
             with self.subTest(new=new), self.assertRaises(ValueError):
@@ -650,7 +663,7 @@ class Cache(Scratch):
 
     def test_results_are_built_once_and_checked_on_reuse(self):
         stock, change = self.write("stock.apex", "stock"), self.write("change.patch", "1")
-        pins = {"stock": {"apex": hashlib.sha256(b"stock").hexdigest()}}
+        pins = {"stock": {"apex": hashlib.sha256(b"stock").hexdigest()}, "patched": {}}
         cache, output, calls = self.work / "cache", self.work / "out.apex", []
 
         def base(args, pins, aosp, path):
@@ -668,7 +681,7 @@ class Cache(Scratch):
                 f"{inputs.sha256(result / name)}  {name}\n" for name in (apex.NAME, build.MODULE)))
 
         argv = [str(cache), "--stock-apex", str(stock), "--otatools", str(self.work), "--patch", str(change),
-                "--apex", str(output)]
+                "--apex", str(output), "--unpinned"]
         with patch("inputs.load", return_value=pins), patch("build.build_base", side_effect=base), \
                 patch("inputs.fetch", side_effect=lambda *args: calls.append("check")), \
                 patch("build.build_patched", side_effect=patched), contextlib.redirect_stdout(io.StringIO()):
@@ -699,7 +712,7 @@ class Cache(Scratch):
         self.assertEqual(len(calls), 5)
         self.assertTrue((cache / "lock").is_file())
 
-    def run_cached(self, *options):
+    def run_cached(self, *options, patched_pins=None):
         """Run main with a stand-in compiler. Returns the calls it made."""
         stock, change = self.write("stock.apex", "stock"), self.work / "change.patch"
         calls = []
@@ -714,11 +727,12 @@ class Cache(Scratch):
             calls.append("patched")
             result.mkdir(parents=True)
             for name in (apex.NAME, build.MODULE):
-                (result / name).write_bytes(b"built")
+                (result / name).write_bytes(b"built " + name.encode())
             (result / "sha256").write_text("".join(
                 f"{inputs.sha256(result / name)}  {name}\n" for name in (apex.NAME, build.MODULE)))
 
-        pins = {"stock": {"apex": hashlib.sha256(b"stock").hexdigest()}}
+        pins = {"stock": {"apex": hashlib.sha256(b"stock").hexdigest()}, "patched": patched_pins or {}}
+        options = options if patched_pins is not None else ("--unpinned", *options)
         with patch("inputs.load", return_value=pins), patch("inputs.fetch"), \
                 patch("build.build_base", side_effect=base), patch("build.build_patched", side_effect=patched), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -746,6 +760,50 @@ class Cache(Scratch):
         (base / "tree-id").unlink()
         with self.assertRaisesRegex(ValueError, "cached base differs"):
             self.run_cached()
+
+    def test_result_has_to_be_the_one_the_checkout_expects(self):
+        change, output = self.write("change.patch", "1"), self.work / "out.apex"
+        built = tuple(hashlib.sha256(b"built " + name.encode()).hexdigest() for name in (apex.NAME, build.MODULE))
+        pin = {build.patch_set([change]): built}
+        options = ("--apex", str(output))
+        self.assertEqual(self.run_cached(*options, patched_pins=pin), ["base", "patched"])
+        self.assertTrue(output.exists())
+        output.unlink()
+        # Someone rewrites the result together with the hash list beside it.
+        result, = (self.work / "cache/patched").iterdir()
+        for name in (apex.NAME, build.MODULE):
+            original = (result / name).read_bytes(), (result / "sha256").read_text()
+            (result / name).write_bytes(b"planted")
+            (result / "sha256").write_text("".join(
+                f"{inputs.sha256(result / n)}  {n}\n" for n in (apex.NAME, build.MODULE)))
+            for more in ((), ("--unpinned",)):
+                with self.subTest(name=name, more=more), self.assertRaises(ValueError) as caught:
+                    self.run_cached(*options, *more, patched_pins=pin)
+                self.assertIn("is not the one inputs.ini expects", str(caught.exception))
+                self.assertIn(f"do not trust {self.work / 'cache'}", str(caught.exception))
+                self.assertIn(hashlib.sha256(b"planted").hexdigest(), str(caught.exception))
+            (result / name).write_bytes(original[0])
+            (result / "sha256").write_text(original[1])
+        self.assertFalse(output.exists())
+        # Another patch has no expected result until someone adds the line the error prints.
+        change.write_text("2")
+        with self.assertRaises(ValueError) as caught:
+            self.run_cached(*options, patched_pins=pin)
+        self.assertFalse(output.exists())
+        self.assertIn("no expected result for change.patch", str(caught.exception))
+        self.assertIn("delete base and patched", str(caught.exception))
+        patches, _, value = str(caught.exception).splitlines()[-1].partition(" = ")
+        self.assertEqual(self.run_cached(*options, patched_pins={patches: tuple(value.split())}), [])
+        self.assertTrue(output.exists())
+        output.unlink()
+        self.assertEqual(self.run_cached(*options, "--unpinned", patched_pins={}), [])
+        self.assertTrue(output.exists())
+
+    def test_expected_results_do_not_change_the_base(self):
+        change = self.write("change.patch", "1")
+        self.assertEqual(self.run_cached(), ["base", "patched"])
+        built = tuple(hashlib.sha256(b"built " + name.encode()).hexdigest() for name in (apex.NAME, build.MODULE))
+        self.assertEqual(self.run_cached(patched_pins={build.patch_set([change]): built}), [])
 
     def test_result_checked_against_stubs_is_not_reused_for_an_image(self):
         self.write("change.patch", "1")

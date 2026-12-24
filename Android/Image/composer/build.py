@@ -4,6 +4,7 @@
 import argparse
 import fcntl
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -42,6 +43,8 @@ def arguments(argv):
                         help="patch for device/generic/goldfish, in order. Default: goldfish-hwc3.patch")
     parser.add_argument("--system-lib64", type=Path,
                         help="system/lib64 of the stock image, to check imports against the real libraries")
+    parser.add_argument("--unpinned", action="store_true",
+                        help="accept patches that inputs.ini has no expected result for, to try them out")
     parser.add_argument("--apex", type=Path, help="copy the signed APEX here")
     parser.add_argument("--service", type=Path, help="copy the service binary here")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
@@ -194,13 +197,40 @@ def build_patched(args, pins, aosp, base, result):
     partial.rename(result)
 
 
+def patch_set(patches):
+    """The name of a list of patches in the [patched] pins."""
+    return "+".join(inputs.sha256(path) for path in patches)
+
+
+def check_pin(args, pins, built):
+    """Compare a result with the one the checkout expects. The cache cannot vouch for itself."""
+    patches = patch_set(args.patches)
+    expected = pins["patched"].get(patches)
+    if expected == built:
+        return
+    names = ", ".join(path.name for path in args.patches)
+    if not expected and args.unpinned:
+        print(f"No pin covers {names}. Only the cache vouches for this result.")
+        return
+    if expected:
+        problem = (f"the result for {names} is not the one inputs.ini expects\n"
+                   f"expected {' '.join(expected)}\nreceived {' '.join(built)}\n"
+                   f"If no script, pin or tool changed, do not trust {args.cache}.")
+    else:
+        problem = f"inputs.ini has no expected result for {names}. Pass --unpinned to try patches out."
+    raise ValueError(f"{problem}\nTo accept a change you made on purpose, delete base and patched in {args.cache}, "
+                     f"build again, and put the line it prints then under [patched] in inputs.ini:\n"
+                     f"{patches} = {' '.join(built)}")
+
+
 def main(argv):
     args = arguments(argv)
     pins = inputs.load()
     if inputs.sha256(args.stock_apex) != pins["stock"]["apex"]:
         raise ValueError(f"{args.stock_apex} is not the composer APEX of the pinned CI build")
     scripts = sorted(HERE.glob("*.py"))
-    base_key = digest(HERE / "inputs.ini", *scripts)
+    # The expected results judge a build. They do not change one.
+    base_key = digest(json.dumps({**pins, "patched": None}, sort_keys=True), *scripts)
     # A result checked against the stubs only must not stand in for one checked against the image.
     patch_key = digest(base_key, "image" if args.system_lib64 else "stubs", *args.patches)
     aosp = args.cache / "aosp"
@@ -221,13 +251,15 @@ def main(argv):
                 build_base(args, pins, aosp, base)
             build_patched(args, pins, aosp, base, result)
         listed = dict(reversed(line.split()) for line in (result / "sha256").read_text().splitlines())
-        for name, destination in ((apex.NAME, args.apex), (MODULE, args.service)):
-            data = (result / name).read_bytes()
+        built = {name: (result / name).read_bytes() for name in (apex.NAME, MODULE)}
+        for name, data in built.items():
             if hashlib.sha256(data).hexdigest() != listed.get(name):
                 raise ValueError(f"cached build result is damaged: {result / name}")
+        check_pin(args, pins, tuple(listed[name] for name in built))
+        for name, destination in ((apex.NAME, args.apex), (MODULE, args.service)):
             print(f"{listed[name]}  {result / name}")
             if destination:
-                destination.write_bytes(data)
+                destination.write_bytes(built[name])
 
 
 if __name__ == "__main__":

@@ -41,12 +41,17 @@ def load(path=HERE / "inputs.ini"):
     config.optionxform = str
     with path.open() as f:
         config.read_file(f)
-    if set(config.sections()) != {"stock", *KINDS}:
-        raise ValueError(f"expected stock, trees and files sections in {path}")
+    if set(config.sections()) != {"stock", "patched", *KINDS}:
+        raise ValueError(f"expected stock, patched, trees and files sections in {path}")
     pins = {"stock": dict(config["stock"])}
     if set(pins["stock"]) != {"apex", "service"} or not all(
             re.fullmatch(SHA256, value) for value in pins["stock"].values()):
         raise ValueError(f"expected the stock apex and service SHA-256 in {path}")
+    pins["patched"] = {patches: tuple(value.split()) for patches, value in config["patched"].items()}
+    for patches, built in pins["patched"].items():
+        if not re.fullmatch(rf"{SHA256}(\+{SHA256})*", patches) or len(built) != 2 or not all(
+                re.fullmatch(SHA256, value) for value in built):
+            raise ValueError(f"expected patches = apex service, all SHA-256, in {path}")
     names = []
     for kind, (digests, location) in KINDS.items():
         pins[kind] = {}

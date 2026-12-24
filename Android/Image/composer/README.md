@@ -27,6 +27,7 @@ The last two lines of output are the SHA-256 and path of the signed APEX and of 
 | --- | --- |
 | `--patch FILE` | A patch for `device/generic/goldfish`. Repeat it to apply several in order. The default is [goldfish-hwc3.patch](../goldfish-hwc3.patch) |
 | `--system-lib64 DIR` | `system/lib64` of the unpacked stock image. The import check then reads the real libraries. Without it the check uses the APEX's libraries and generated stubs |
+| `--unpinned` | Accept patches that [inputs.ini](inputs.ini) has no expected result for. Use it to try a patch out |
 | `--apex FILE`, `--service FILE` | Copy the signed APEX or the binary here |
 | `--jobs N` | Parallel compile and hash jobs. The default is one per core |
 
@@ -37,14 +38,14 @@ You need Python 3.10 or newer, Git, curl, GNU tar, OpenSSL for `avbtool` and a J
 | Folder | Content | Size |
 | --- | --- | ---: |
 | `aosp/` | The pinned sources and toolchains | 8.0 GB |
-| `base/<key>/` | Generated sources, static libraries, Rust crates and stubs that no patch changes. The key covers [inputs.ini](inputs.ini) and every script here | 0.3 GB |
+| `base/<key>/` | Generated sources, static libraries, Rust crates and stubs that no patch changes. The key covers the inputs in [inputs.ini](inputs.ini) and every script here | 0.3 GB |
 | `patched/<key>/` | The signed APEX, the binary, its unstripped twin, `warnings.txt` and a hash list. The key adds the bytes of each patch and whether `--system-lib64` was given | 13 MB |
 
 The first run downloads about 2.7 GB. The cache needs about 10 GB while the two toolchains unpack.
 
 A changed script or pin starts a new `base` folder and a changed patch a new `patched` folder. The tool never deletes one. Remove those you no longer use. A lock file makes a second run on the same cache wait for the first.
 
-Every run that compiles checks the inputs, refuses anything beside them, and compares an existing `base` with the tree ID recorded when its control builds passed. A run that finds its result checks only that result against its hash list. The recorded IDs and hashes sit in the same cache, so they catch damage and stray edits. They do not stop someone who can write to the cache and updates them too. Keep the cache private. For an image you give to others, delete `base` and `patched` first. Building both again takes two to four minutes.
+Every run that compiles checks the inputs, refuses anything beside them, and compares an existing `base` with the tree ID recorded when its control builds passed. A run that finds its result checks only that result, against its hash list. Those records sit in the same cache, so someone who can write to it could update them too. The check that does not trust the cache comes last. Every run compares the APEX and the binary with [the expected result](#the-expected-result) in the checkout before it copies anything. Only `--unpinned` skips that, and only for patches without one.
 
 ### How long it takes
 
@@ -84,7 +85,20 @@ Downloads use at most four connections, the `sync-j` value in the CI manifest. T
 
 The repository holds no binaries and no keys. The signing keys are AOSP's public test keys in `hardware/interfaces/apexkey`, which arrive with that project. Anyone can sign with them, so the result is for development only.
 
-To move to another CI build, take the revisions from its manifest and pin the new stock APEX and binary. In a clone of a project, `git rev-parse COMMIT^{tree}` prints the tree ID of the whole project and `git rev-parse COMMIT:DIRECTORY` that of one directory. For the SHA-256 ID, copy the files into a repository made with `git init --object-format=sha256`, then run `git add -A` and `git write-tree`. Raise the limits if the new inputs need it. Check the flag tables in [soong.py](soong.py) against the new `build/soong`. The control build below tells you when they are wrong.
+To move to another CI build, take the revisions from its manifest and pin the new stock APEX and binary. In a clone of a project, `git rev-parse COMMIT^{tree}` prints the tree ID of the whole project and `git rev-parse COMMIT:DIRECTORY` that of one directory. For the SHA-256 ID, copy the files into a repository made with `git init --object-format=sha256`, then run `git add -A` and `git write-tree`. Rebuild the expected results and raise the limits if the new inputs need it. Check the flag tables in [soong.py](soong.py) against the new `build/soong`. The control build below tells you when they are wrong.
+
+## The expected result
+
+The `[patched]` section of [inputs.ini](inputs.ini) names the APEX and the binary that a list of patches must give. Its key is the SHA-256 of each patch. A changed patch therefore has no expected result, and [a unit test](../../../Tests/Android/test_composer.py) fails until it has one. The build is reproducible, so the hashes hold on any machine.
+
+When you change a patch, a script or an input on purpose:
+
+1. Delete `base` and `patched` in the cache. The new hashes must not come from old results.
+2. Run the build. It stops and prints the line for `[patched]`.
+3. Replace the old line and name the patches in the comment above it.
+4. Run it again. Changing `[patched]` does not start a new `base`, so this takes under a second.
+
+If the build reports another result and you changed nothing, do not update the line. Look at the cache first.
 
 ## What each run proves
 
