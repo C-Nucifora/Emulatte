@@ -227,5 +227,35 @@ class VerifyTests(ScriptCase):
         self.fails("Info.plist has no LSMinimumSystemVersion[^$]*Gatekeeper")
 
 
+class LicenceTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        make_licences(self.folder)
+
+    def test_a_missing_text_is_found(self):
+        self.assertEqual(check_licenses.check(self.folder, SOURCES)[0], [])
+        for name in (
+            # Each of these holds other projects, whose licences must not count for it.
+            "Renderer/mvk/LICENSE", "Renderer/gfxstream/LICENSE", "Renderer/mvk/External/SPIRV-Tools/LICENSE",
+            "Renderer/gfxstream/third_party/astc-encoder/LICENSE", "Engine/rust/vendor/addr2line-0.1.0/LICENSE-MIT",
+        ):
+            with self.subTest(name):
+                (self.folder / name).unlink(missing_ok=True)
+                problems = check_licenses.check(self.folder, SOURCES)[0]
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(name.rpartition("/")[0], problems[0])
+                write(self.folder / name)
+
+    def test_borrowed_code_matches_the_renderer_build(self):
+        script = (ROOT / "Tools/Engine/build-renderer.sh").read_text()
+        items = script.split("for item in ", 1)[1].split("; do", 1)[0].replace("\\\n", " ")
+        copied = subprocess.check_output(["bash", "-c", "printf '%s\\n' " + items], text=True).split()
+        sources = {line.split()[0] for line in SOURCES.read_text().splitlines()}
+        nested = {item for item in copied if item.rpartition("/")[0] not in sources}
+        self.assertEqual(nested, set(check_licenses.BORROWED))
+
+
 if __name__ == "__main__":
     unittest.main()

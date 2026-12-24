@@ -12,6 +12,11 @@ import sys
 from pathlib import Path
 
 LICENCE_NAMES = ("LICENSE", "LICENCE", "UNLICENSE", "COPYING")
+# Code inside a renderer source that has terms of its own. The index doesn't name it.
+# A test compares this with the list in build-renderer.sh.
+BORROWED = tuple("gfxstream/third_party/%s/LICENSE" % name for name in (
+    "android", "astc-encoder", "drm", "fuchsia", "glm", "opengl", "qnx", "renderdoc", "stb", "vulkan",
+    "vulkan_docs", "x11", "xcb")) + ("mvk/External/cereal/include/cereal/external/rapidxml/license.txt",)
 
 
 def filled(path):
@@ -26,6 +31,13 @@ def has_licence(folder):
         filled(path) and (path.name.upper().startswith(LICENCE_NAMES) or path.parent.name == "LICENSES")
         for path in folder.rglob("*")
     )
+
+
+def has_own_licence(folder):
+    """The same, but not from another project further down."""
+    texts = list(folder.glob("*")) + list(folder.glob("LICENSES/*"))
+    return any(
+        filled(path) and (path.name.upper().startswith(LICENCE_NAMES) or path.parent != folder) for path in texts)
 
 
 def block_after(lines, start):
@@ -69,8 +81,8 @@ def check_engine(folder, problems):
             # The collector writes a sentence here when the toolchain has no vendored sources.
             if " " in name:
                 continue
-            if not (folder / "rust" / "vendor" / name).is_dir():
-                problems.append("Engine/rust/vendor/%s is missing" % name)
+            if not has_licence(folder / "rust" / "vendor" / name):
+                problems.append("Engine/rust/vendor/%s has no licence text" % name)
     return len(crates)
 
 
@@ -87,9 +99,9 @@ def check_renderer(folder, sources, problems):
     for entry in entries:
         directory, pin = entry.split()
         pins[directory.rstrip("/")] = pin
-        if not has_licence(folder / directory):
+        if not has_own_licence(folder / directory):
             problems.append("Renderer/%s has no licence text" % directory)
-    for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
+    for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE") + BORROWED:
         if not filled(folder / name):
             problems.append("Renderer/%s is missing" % name)
 
