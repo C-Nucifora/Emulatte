@@ -28,10 +28,6 @@ import org.json.JSONObject;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.ArrayDeque;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -112,7 +108,7 @@ public final class PublicNotifications extends NotificationListenerService {
             sListener = null;
         }
         for (Watch watch : mWatches) {
-            watch.disconnect();
+            watch.mMirror.disconnect();
         }
     }
 
@@ -123,9 +119,9 @@ public final class PublicNotifications extends NotificationListenerService {
         }
         // Avoid reading extras for a locked or inactive user. An ineligible
         // update must still retract any previously mirrored version.
-        Post post = null;
+        NotificationMirror.Post post = null;
         for (Watch watch : mWatches) {
-            if (watch.accepts(sbn.getPostTime())) {
+            if (watch.mMirror.accepts(sbn.getPostTime())) {
                 if (unlocked(this)) {
                     post = publicPost(sbn, rankings);
                 }
@@ -133,34 +129,32 @@ public final class PublicNotifications extends NotificationListenerService {
             }
         }
         for (Watch watch : mWatches) {
-            watch.update(sbn.getKey(), post);
+            watch.mMirror.update(sbn.getKey(), post);
         }
     }
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankings) {
         for (Watch watch : mWatches) {
-            watch.update(sbn.getKey(), null);
+            watch.mMirror.update(sbn.getKey(), null);
         }
     }
 
     @Override
     public void onNotificationRankingUpdate(RankingMap rankings) {
         for (Watch watch : mWatches) {
-            watch.rankingChanged();
+            watch.mMirror.rankingChanged();
         }
     }
 
-    private record Post(long time, String packageName, String title, String text) {}
-
-    private static Post publicPost(StatusBarNotification sbn, RankingMap rankings) {
+    private static NotificationMirror.Post publicPost(
+            StatusBarNotification sbn, RankingMap rankings) {
         try {
             UserHandle user = Process.myUserHandle();
             Notification n = sbn.getNotification();
             if (!user.equals(sbn.getUser())
                     || !user.equals(UserHandle.getUserHandleForUid(sbn.getUid()))
-                    || n.visibility != Notification.VISIBILITY_PUBLIC
-                    || (n.flags & Notification.FLAG_LOCAL_ONLY) != 0
+                    || !NotificationMirror.shareable(n.visibility, n.flags)
                     || !visible(sbn.getKey(), rankings)) {
                 return null;
             }
@@ -168,7 +162,8 @@ public final class PublicNotifications extends NotificationListenerService {
             String title = plainText(n.extras, Notification.EXTRA_TITLE);
             String text = plainText(n.extras, Notification.EXTRA_TEXT);
             if (!title.isBlank() || !text.isBlank()) {
-                return new Post(sbn.getPostTime(), sbn.getPackageName(), title, text);
+                return new NotificationMirror.Post(
+                        sbn.getPostTime(), sbn.getPackageName(), title, text);
             }
         } catch (RuntimeException ignored) {
             // A malformed parcel can put its contents in the exception message.
@@ -185,23 +180,17 @@ public final class PublicNotifications extends NotificationListenerService {
     private static boolean visible(String key, RankingMap rankings) {
         try {
             Ranking ranking = new Ranking();
-            if (rankings == null || !rankings.getRanking(key, ranking)
-                    || ranking.isSuspended() || ranking.hasSensitiveContent()
-                    || ranking.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            if (rankings == null || !rankings.getRanking(key, ranking)) {
                 return false;
             }
             NotificationChannel channel = ranking.getChannel();
-            return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE
-                    && allowsPublic(channel.getLockscreenVisibility())
-                    && allowsPublic(ranking.getLockscreenVisibilityOverride());
+            return channel != null && NotificationMirror.visible(
+                    ranking.isSuspended(), ranking.hasSensitiveContent(), ranking.getImportance(),
+                    channel.getImportance(), channel.getLockscreenVisibility(),
+                    ranking.getLockscreenVisibilityOverride());
         } catch (RuntimeException ignored) {
             return false;
         }
-    }
-
-    private static boolean allowsPublic(int visibility) {
-        return visibility == Notification.VISIBILITY_PUBLIC
-                || visibility == Ranking.VISIBILITY_NO_OVERRIDE;
     }
 
     private static boolean unlocked(Context context) {
@@ -224,86 +213,25 @@ public final class PublicNotifications extends NotificationListenerService {
 
     /** The connection thread handles package lookups, ranking refreshes and socket I/O. */
     private static final class Watch extends BroadcastReceiver {
-        private long mSince = Long.MAX_VALUE;
-        private final Map<String, Post> mPending = new LinkedHashMap<>();
-        private final Map<String, String> mSent = new HashMap<>();
-        private final ArrayDeque<String> mRemoved = new ArrayDeque<>();
-        private boolean mRankingChanged;
-        private volatile boolean mDisconnected;
+        private final NotificationMirror mMirror = new NotificationMirror();
 
         @Override
         public void onReceive(Context context, Intent intent) {
             // Discard work that straddled a lock or user switch, even between idle checks.
             String action = intent.getAction();
-            reset(Intent.ACTION_USER_PRESENT.equals(action)
+            mMirror.reset(Intent.ACTION_USER_PRESENT.equals(action)
                     || Intent.ACTION_USER_FOREGROUND.equals(action));
         }
 
-        private synchronized void reset(boolean accepting) {
-            mSince = accepting ? System.currentTimeMillis() : Long.MAX_VALUE;
-            mRankingChanged = false;
-            mPending.clear();
-            mRemoved.addAll(mSent.values());
-            mSent.clear();
-            notifyAll();
-        }
-
-        synchronized void disconnect() {
-            mDisconnected = true;
-            mPending.clear();
-            mSent.clear();
-            mRemoved.clear();
-            notifyAll();
-        }
-
-        synchronized boolean accepts(long time) {
-            return !mDisconnected && time >= mSince;
-        }
-
-        synchronized void update(String key, Post post) {
-            if (mDisconnected) {
-                return;
-            }
-            // Move a frequently updated key to the back so it cannot starve other posts.
-            mPending.remove(key);
-            if (post == null || !accepts(post.time())) {
-                retract(key);
-            } else {
-                mPending.put(key, post);
-            }
-            notifyAll();
-        }
-
-        private synchronized void retract(String key) {
-            String id = mSent.remove(key);
-            if (id != null) {
-                mRemoved.add(id);
-            }
-        }
-
-        synchronized void rankingChanged() {
-            if (!mSent.isEmpty() || !mPending.isEmpty()) {
-                mRankingChanged = true;
-                notifyAll();
-            }
-        }
-
         private void refresh(PublicNotifications listener) {
-            String[] keys;
-            synchronized (this) {
-                if (mSince == Long.MAX_VALUE) {
-                    mSince = System.currentTimeMillis();
-                }
-                if (!mRankingChanged) {
-                    return;
-                }
-                mRankingChanged = false;
-                keys = mSent.keySet().toArray(new String[0]);
+            String[] keys = mMirror.refresh();
+            if (keys.length == 0) {
+                return;
             }
             RankingMap rankings = listener.getCurrentRanking();
             for (String key : keys) {
                 if (!visible(key, rankings)) {
-                    retract(key);
+                    mMirror.retract(key);
                 }
             }
         }
@@ -313,7 +241,8 @@ public final class PublicNotifications extends NotificationListenerService {
                 throws IOException, ErrnoException, InterruptedException, JSONException {
             boolean ready = false;
             try {
-                while (!mDisconnected && listener == sListener && access(context, false)) {
+                while (!mMirror.disconnected() && listener == sListener
+                        && access(context, false)) {
                     // The protocol allows no more input, including a half-close.
                     try {
                         if (Os.poll(socket, 0) != 0) {
@@ -327,14 +256,14 @@ public final class PublicNotifications extends NotificationListenerService {
                     }
                     boolean active = unlocked(context);
                     if (!ready) {
-                        reset(active);
+                        mMirror.reset(active);
                         Wire.writeReply(out, event("ready").toString());
                         ready = true;
                     }
                     if (active) {
                         refresh(listener);
                     } else {
-                        reset(false);
+                        mMirror.reset(false);
                     }
                     sendNext(context, listener, out);
                 }
@@ -346,24 +275,12 @@ public final class PublicNotifications extends NotificationListenerService {
 
         private void sendNext(Context context, PublicNotifications listener, OutputStream out)
                 throws InterruptedException, IOException, RequestException, JSONException {
-            String key = null;
-            Post post = null;
-            String id;
-            synchronized (this) {
-                // Drain removals before new posts. Only previously sent IDs can enter this queue.
-                if (!mRemoved.isEmpty()) {
-                    id = mRemoved.remove();
-                } else if (!mPending.isEmpty()) {
-                    key = mPending.keySet().iterator().next();
-                    post = mPending.get(key);
-                    id = mSent.get(key);
-                } else {
-                    if (!mDisconnected && !mRankingChanged) {
-                        wait(1_000);
-                    }
-                    return;
-                }
+            NotificationMirror.Next next = mMirror.next(1_000);
+            if (next == null) {
+                return;
             }
+            String id = next.id();
+            NotificationMirror.Post post = next.post();
             if (post == null) {
                 Wire.writeReply(out, event("removed").put("id", id).toString());
                 return;
@@ -377,19 +294,11 @@ public final class PublicNotifications extends NotificationListenerService {
                     .put("label", label(context, post.packageName()))
                     .put("title", post.title()).put("text", post.text()).toString();
             boolean allowed = access(context, false) && unlocked(context)
-                    && visible(key, listener.getCurrentRanking());
-            synchronized (this) {
-                // A remove, a more recent update or a disconnect can race the lookups above.
-                if (mDisconnected || sListener != listener || mRankingChanged
-                        || mPending.get(key) != post) {
+                    && visible(next.key(), listener.getCurrentRanking());
+            synchronized (mMirror) {
+                if (sListener != listener || !mMirror.commit(next.key(), post, id, allowed)) {
                     return;
                 }
-                if (!allowed) {
-                    update(key, null);
-                    return;
-                }
-                mPending.remove(key);
-                mSent.put(key, id);
             }
             Wire.writeReply(out, message);
         }
