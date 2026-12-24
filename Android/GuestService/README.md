@@ -6,9 +6,9 @@ It lists and launches apps, reports displays and icons, installs APKs, transfers
 
 ## Status
 
-The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes and `clock.set` came later. They have been compiled on x86-64 Linux only and have not run on an Android device.
+The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes, `clock.set` and the display changes came later. They have been compiled on x86-64 Linux only and have not run on an Android device.
 
-The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `Display.getUniqueId()`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
+The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
 
 The service policy compiled on x86-64 Linux with Android 17's `checkpolicy` and `secilc`. `checkseapp` accepted the app-to-domain mapping. This standalone check used [platform policy](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/), [AOSP SELinux tools](https://android.googlesource.com/platform/external/selinux/+/f43d51bda8d1d2e81b20af3d7cf0feb768d57d9f/), the player rules and `cp4a` release flags. The full device policy, permission grants, JNI loading and end-to-end behaviour still need a product build.
 
@@ -54,6 +54,7 @@ File export and folder access use Android's file picker.
 | `START_ACTIVITIES_FROM_BACKGROUND` | Open apps, pickers, prompts and settings. Listed in the privapp allowlist. |
 | `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
+| `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager. Listed in the privapp allowlist. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get`. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
@@ -65,7 +66,7 @@ File export and folder access use Android's file picker.
 - If the vsock listener fails, the service tries to open it again after 5 seconds.
 - It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
 - The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
-- A process restart drops open connections, including the folder share, notification watches and pickers. On startup the service abandons leftover install sessions.
+- A process restart drops open connections, including the folder share, display and notification watches, and pickers. On startup the service abandons leftover install sessions.
 
 ## Networking
 
@@ -94,7 +95,7 @@ There is no client authentication or encryption in the protocol. Any process tha
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `list`, `displays`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `shutdown`, connecting with `text.attach` |
+| Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `shutdown`, connecting with `text.attach` |
 | User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `file.import`, `file.export`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
 
 `GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
@@ -118,7 +119,9 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `op` | Request fields | Success reply fields |
 | --- | --- | --- |
 | `list` | none | `sdk`, `apps` as `{package, activity, label, category, versionName, versionCode}` |
-| `displays` | none | `displays` as `{id, uniqueID, width, height, port}` |
+| `displays` | none | `displays` as `{id, uniqueID, width, height, port, rotation, density}` |
+| `displays.watch` | none | event stream |
+| `display.density` | `display`, `port`, `density` | none |
 | `launch` | `package`, `activity`, `display` | none |
 | `icon` | `package`, optional `size` | `png`, a square PNG in Base64, and `adaptive` |
 | `install` | `package`, `parts` as `{name, size}`, then raw bytes | none |
@@ -150,6 +153,26 @@ Older guests ignore `size`, return 192 pixels, mask adaptive icons and send no `
 `launch` checks the lock state on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` returns true, the error reply includes `"code":"locked"` at the top level. All other failures omit `code`, including failed user checks and lock-state queries.
 
 `displays` returns enabled displays that have a physical port. `width` and `height` are the current mode's panel size and do not change with rotation. `launch` accepts only these IDs and replies once Android accepts `startActivity()`, before the app draws. Android may leave a new external display disabled, or refuse a launch on a mirroring display.
+
+### Display changes
+
+`rotation` is Android's rotation in degrees, one of 0, 90, 180 or 270. `density` is the logical density in dpi from the same `DisplayInfo` snapshot as the mode. Older guests omit both fields. The Mac then skips the watch and density requests.
+
+`displays.watch` sends frames containing `v`, `ok: true` and `event`. Send nothing after the request. Close the connection to stop.
+
+| `event` | Other fields |
+| --- | --- |
+| `displays` | The full `displays` array, first on connection and then whenever the reported values or membership change. |
+
+Match windows by `port`. A missing port means the display is gone. Android can assign a different `id` when it returns.
+
+`display.density` takes the current Android ID as `display` and checks it against `port`. Both must be positive. The service excludes the system display and accepts integer densities from 72 to 640 dpi, the minimum in `wm density` through Android's XXXHIGH density. The request carries no app data and works while locked so moving a window can update its scale before unlock.
+
+The service calls `IWindowManager.setForcedDisplayDensityForUser` for user 0. A reply means WindowManager accepted the call. Watch for the resulting configuration. Android saves the override for the display and clears it when the value matches the initial density. The Mac checks it again when a new app uses the port.
+
+On Android 17, [WindowManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#6775) checks `WRITE_SECURE_SETTINGS`. [DisplayContent.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#3696) applies the density. [LocalDisplayAdapter.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LocalDisplayAdapter.java#603) can derive the initial value from a density mapping or the internal display's static density.
+
+The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+/refs/tags/android-17.0.0_r2/hals/hwc3/Display.cpp#310) marks each panel internal. [LocalDisplayAdapter.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LocalDisplayAdapter.java#889) sets `FLAG_ROTATES_WITH_CONTENT`. [DisplayRotation.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#1158) ignores the sensor on secondary displays but still checks the app's orientation. [DisplayContent.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#3599) reconfigures the [natural orientation](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#395) after a mode change. Touches stay in panel coordinates. [TouchInputMapper.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/inputflinger/reader/mapper/TouchInputMapper.cpp#811) accounts for viewport rotation.
 
 ### Package installs
 

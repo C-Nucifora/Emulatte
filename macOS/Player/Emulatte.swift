@@ -232,6 +232,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     withTitle: "Actual Size", action: #selector(WindowHost.actualSize(_:)), keyEquivalent: "")
   view.addItem(
     withTitle: "Fit to Screen", action: #selector(WindowHost.fitToScreen(_:)), keyEquivalent: "")
+  if library == nil { view.addItem(WindowHost.interfaceMenu) }
   view.addItem(.separator())
   view.addItem(
     withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),

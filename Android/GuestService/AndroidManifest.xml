@@ -25,6 +25,9 @@
          time and time zone. SET_TIME and SET_TIME_ZONE are for AlarmManager and are not needed. -->
     <uses-permission android:name="android.permission.MANAGE_TIME_AND_ZONE_DETECTION" />
 
+    <!-- WindowManager checks this for per-display density changes. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />

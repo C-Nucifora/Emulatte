@@ -9,6 +9,28 @@ package enum WindowGeometry {
     return visible.isEmpty ? content : visible
   }
 
+  /// Swap only the content. Preserve its area unless the screen requires a smaller window.
+  package static func turnedFrame(
+    _ frame: CGRect, in visible: CGRect, titleHeight: CGFloat, lockedAspect: CGSize?
+  ) -> CGRect {
+    let content = CGSize(width: frame.width, height: frame.height - titleHeight)
+    let aspect = lockedAspect ?? content
+    let scale = sqrt(content.width * content.height / (aspect.width * aspect.height))
+    let size = CGSize(width: aspect.height * scale, height: aspect.width * scale + titleHeight)
+    let fitted = size.width > visible.width || size.height > visible.height
+      ? fit(CGSize(width: aspect.height, height: aspect.width), in: visible,
+            titleHeight: titleHeight).size : size
+    return position(centered(fitted, in: frame), in: visible)
+  }
+
+  /// Leave the Space or Split View tile alone. Fit the opposite orientation inside it.
+  package static func orientedContent(_ rect: CGRect, landscape: Bool?) -> CGRect {
+    guard let landscape, !rect.isEmpty, (rect.width > rect.height) != landscape else {
+      return rect
+    }
+    return fit(CGSize(width: rect.height, height: rect.width), in: rect, titleHeight: 0)
+  }
+
   package static func fit(_ pixels: CGSize, in visible: CGRect, titleHeight: CGFloat) -> CGRect {
     guard pixels.width > 0, pixels.height > 0, visible.height > titleHeight else { return visible }
     let scale = min(visible.width / pixels.width, (visible.height - titleHeight) / pixels.height)
@@ -55,10 +77,15 @@ package struct WindowPlacement: Codable, Equatable {
   let screen: WindowScreen
   package let lockedAspect: CGSize?
 
-  package init(frame: CGRect, screen: WindowScreen, lockedAspect: CGSize?) {
+  package var interfaceSize: InterfaceSize?
+
+  package init(
+    frame: CGRect, screen: WindowScreen, lockedAspect: CGSize?, interfaceSize: InterfaceSize? = nil
+  ) {
     self.frame = frame
     self.screen = screen
     self.lockedAspect = lockedAspect
+    self.interfaceSize = interfaceSize
   }
 
   package func restoredFrame(

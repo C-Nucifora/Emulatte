@@ -24,6 +24,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var lease: DisplayLease?
   private var eventTask: Task<Void, Never>?
   private var launchTask: Task<Void, Never>?
+  private var displayTask: Task<Void, Never>?
+  private var densityTask: Task<Void, Never>?
+  private var displayGuest: GuestClient?
+  private var currentDisplay: GuestDisplayState?
+  private var pendingDensity: Int?
   private var clipboardTask: Task<Void, Never>?
   private var editor: TouchEditor?
   private var bindings: [TouchBinding] = []
@@ -238,13 +243,22 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             try await Task.sleep(for: .seconds(1))
             continue
           }
-          let devices = try await guest.displays().filter { $0.port == index }
+          let devices = try await guest.displayStates().filter { $0.port == index }
           if devices.count > 1 {
             throw PlayerError("Android assigned the same port to two displays.")
           }
           if let display = devices.first, display.id > 0 {
             try Task.checkCancellation()
             guard self?.paused == false else { continue }
+            if initial != nil, display.supportsChanges, let density = self?.density,
+              display.density != density
+            {
+              // Give the activity its target size on its first layout. The watch
+              // reconciles a screen change or a failed write after launch.
+              try? await guest.setDensity(density, for: display)
+              try Task.checkCancellation()
+              guard self?.paused == false else { continue }
+            }
             do {
               try await guest.launch(app, display: display.id)
             } catch GuestError.locked {
@@ -261,6 +275,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             try Task.checkCancellation()
             self?.waitingForUnlock = false
             self?.launched = true
+            if display.supportsChanges { self?.watchDisplays(guest) }
             self?.updateMessage()
             self?.resize()
             return
@@ -289,6 +304,84 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 
+  private func watchDisplays(_ guest: GuestClient) {
+    guard displayTask == nil else { return }
+    displayGuest = guest
+    displayTask = Task { [weak self] in
+      while !Task.isCancelled {
+        do {
+          try await guest.watchDisplays { [weak self] states in
+            await self?.receiveDisplays(states)
+          }
+        } catch GuestError.rejected {
+          return
+        } catch GuestError.invalidReply {
+          return
+        } catch {
+          self?.forgetDisplay()
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
+      }
+    }
+  }
+
+  private func forgetDisplay() {
+    // A reconnect can change the logical ID or lose a density acknowledgement.
+    // The pending rotation belongs to the leased port, which hasn't changed.
+    currentDisplay = nil
+    pendingDensity = nil
+    window.onInterfaceSizeChange = nil
+  }
+
+  private func receiveDisplays(_ states: [GuestDisplayState]) {
+    guard !closing else { return }
+    let matches = states.filter { $0.port == index }
+    guard matches.count == 1, let display = matches.first, display.id > 0,
+      let degrees = display.rotation, let mode = window.resizeState.last
+    else {
+      forgetDisplay()
+      return
+    }
+    guard currentDisplay != display || pendingDensity != nil else { return }
+    if currentDisplay?.id != display.id {
+      pendingDensity = nil
+      window.onInterfaceSizeChange = { [weak self] in self?.updateDensity() }
+    }
+    currentDisplay = display
+    if display.density == pendingDensity { pendingDensity = nil }
+    window.rotation.observe(
+      degrees: degrees, pixels: CGSize(width: display.width, height: display.height),
+      requested: mode)
+    resize()
+  }
+
+  private var density: Int { window.interfaceSize.density(scale: window.backingScaleFactor) }
+
+  private func updateDensity() {
+    guard !closing, !paused, launched, densityTask == nil,
+      let guest = displayGuest, let display = currentDisplay else { return }
+    let target = density
+    guard pendingDensity != target, pendingDensity != nil || display.density != target else {
+      return
+    }
+    // Finish one write before sending the next, even if the window crossed
+    // back to the first screen while Android was applying the previous scale.
+    pendingDensity = target
+    densityTask = Task { [weak self] in
+      do {
+        try await guest.setDensity(target, for: display)
+      } catch {
+        if self?.currentDisplay?.id == display.id {
+          self?.pendingDensity = nil
+          self?.showError(error, title: "Cannot change interface size")
+        }
+      }
+      guard let self else { return }
+      self.densityTask = nil
+      if self.density != target || self.currentDisplay?.id != display.id { self.updateDensity() }
+    }
+  }
+
   private var launched = false
   private var hasFrame = false
   private var paused = false
@@ -296,6 +389,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func setPaused(_ value: Bool) {
     paused = value
     updateMessage()
+    if !value, currentDisplay != nil { resize() }
   }
 
   private func updateMessage() {
@@ -389,8 +483,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   }
 
   private func mode() -> DisplayMode {
-    // Keeping Android UI at the same size in points would also require the
-    // guest to update densityDpi per logical display when the scale changes.
     let hz = refreshRate ?? window.screen?.maximumFramesPerSecond ?? 60
     return DisplayMode(points: input.bounds.size, scale: window.backingScaleFactor, rate: hz)
   }
@@ -400,8 +492,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func resize() {
     guard !closing else { return }
     input.frame = window.displayRect
+    if currentDisplay != nil, launched, !paused, !window.inLiveResize, window.screen != nil,
+      window.rotation.takeTurn(mode: mode(), resize: window.resizeState)
+    {
+      if window.resizeState.phase == .windowed { window.turnWindow() }
+      input.frame = window.displayRect
+    }
     editor?.frame = input.frame
     window.rememberFrame()
+    updateDensity()
     guard launched, !window.inLiveResize, let next = window.resizeState.request(mode()) else {
       return
     }
@@ -437,6 +536,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   private func finishTransition(_ phase: DisplayResize.Phase) {
     window.resizeState.phase = phase
+    if phase == .windowed { window.rotation.exitFullScreen() }
     window.applyAspect()
     resize()
   }
@@ -466,6 +566,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     editor?.removeFromSuperview()
     editor = nil
     launchTask?.cancel()
+    displayTask?.cancel()
+    densityTask?.cancel()
+    window.onInterfaceSizeChange = nil
     clipboardTask?.cancel()
     input.isInputEnabled = false
     eventTask?.cancel()

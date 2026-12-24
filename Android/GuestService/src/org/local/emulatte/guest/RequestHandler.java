@@ -44,6 +44,13 @@ final class RequestHandler {
         switch (op) {
             case "list" -> mApps.list(reply);
             case "displays" -> mDisplays.list(reply);
+            case "displays.watch" -> {
+                DisplayWatch.stream(mContext, mDisplays, in, out);
+                return true;
+            }
+            case "display.density" -> DisplayDensity.set(mContext,
+                    requireInteger(request, "display"), requireInteger(request, "port"),
+                    requireInteger(request, "density"));
             case "launch" -> mApps.launch(
                     requireString(request, "package"),
                     requireString(request, "activity"),

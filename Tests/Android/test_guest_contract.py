@@ -26,6 +26,7 @@ PRIVILEGED = {
     "android.permission.START_ACTIVITIES_FROM_BACKGROUND": True,
     "android.permission.REBOOT": True,
     "android.permission.MANAGE_TIME_AND_ZONE_DETECTION": True,
+    "android.permission.WRITE_SECURE_SETTINGS": True,
     "android.permission.REQUEST_INSTALL_PACKAGES": False,
     "android.permission.READ_CLIPBOARD_IN_BACKGROUND": False,
     "android.permission.ACCESS_WIFI_STATE": False,

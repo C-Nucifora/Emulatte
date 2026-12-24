@@ -1,0 +1,172 @@
+import CoreGraphics
+import Foundation
+import Testing
+
+@testable import PlayerWindows
+
+@Suite("Android display orientation")
+struct DisplayRotationTests {
+  private let portrait = CGSize(width: 400, height: 720)
+  private let landscape = CGSize(width: 720, height: 400)
+
+  private func mode(_ pixels: CGSize) -> DisplayMode {
+    DisplayMode(points: pixels, scale: 1, rate: 60)
+  }
+
+  @Test func appFlipsBothWaysWithoutFollowingRepeatedQuarterTurns() {
+    var rotation = DisplayRotation()
+    let resize = DisplayResize()
+    for (from, to, degrees) in [(portrait, landscape, 90), (landscape, portrait, 270)] {
+      rotation.observe(degrees: degrees, pixels: from, requested: mode(from))
+      #expect(rotation.takeTurn(mode: mode(from), resize: resize) == true)
+      // The old mode can still appear in a density change or a delayed snapshot.
+      rotation.observe(degrees: 0, pixels: from, requested: mode(to))
+      for repeated in [degrees, 90, 270] {
+        rotation.observe(degrees: repeated, pixels: to, requested: mode(to))
+        #expect(rotation.takeTurn(mode: mode(to), resize: resize) == false)
+      }
+      rotation.observe(degrees: 0, pixels: to, requested: mode(to))
+      #expect(rotation.takeTurn(mode: mode(to), resize: resize) == false)
+    }
+  }
+
+  @Test func dragSupersedesOldModeAndResizeDuringTurnDoesNotRearmIt() {
+    var rotation = DisplayRotation()
+    var resize = DisplayResize()
+    resize.live = true
+    rotation.observe(degrees: 90, pixels: portrait, requested: mode(portrait))
+    #expect(rotation.takeTurn(mode: mode(portrait), resize: resize) == false)
+    let dragged = CGSize(width: 470, height: 790)
+    resize.live = false
+    #expect(rotation.takeTurn(mode: mode(dragged), resize: resize) == false)
+    rotation.observe(degrees: 90, pixels: portrait, requested: mode(dragged))
+    #expect(rotation.takeTurn(mode: mode(dragged), resize: resize) == false)
+    rotation.observe(degrees: 90, pixels: dragged, requested: mode(dragged))
+    #expect(rotation.takeTurn(mode: mode(dragged), resize: resize) == true)
+    let wider = CGSize(width: 950, height: 470)
+    rotation.observe(degrees: 90, pixels: wider, requested: mode(wider))
+    #expect(rotation.takeTurn(mode: mode(wider), resize: resize) == false)
+    rotation.observe(degrees: 0, pixels: wider, requested: mode(wider))
+    rotation.observe(degrees: 270, pixels: wider, requested: mode(wider))
+    #expect(rotation.takeTurn(mode: mode(wider), resize: resize) == true)
+  }
+
+  @Test func halfTurnsKeepTheAxesAndCancelDeferredTurns() {
+    var rotation = DisplayRotation()
+    rotation.observe(degrees: 270, pixels: portrait, requested: mode(portrait))
+    rotation.observe(degrees: 180, pixels: portrait, requested: mode(portrait))
+    #expect(rotation.takeTurn(mode: mode(portrait), resize: DisplayResize()) == false)
+    let square = CGSize(width: 400, height: 400)
+    rotation.observe(degrees: 90, pixels: square, requested: mode(square))
+    #expect(rotation.takeTurn(mode: mode(square), resize: DisplayResize()) == false)
+  }
+
+  @Test func fullScreenTurnsInsideTileAndRestoresWindowedGeometry() {
+    var rotation = DisplayRotation()
+    var resize = DisplayResize()
+    resize.phase = .entering
+    rotation.observe(degrees: 270, pixels: landscape, requested: mode(landscape))
+    #expect(rotation.takeTurn(mode: mode(landscape), resize: resize) == false)
+    resize.phase = .fullScreen
+    #expect(rotation.takeTurn(mode: mode(landscape), resize: resize) == true)
+    let tile = CGRect(x: 50, y: 20, width: 1200, height: 800)
+    let fitted = WindowGeometry.orientedContent(tile, landscape: rotation.fullScreenLandscape)
+    #expect(fitted == CGRect(x: 384, y: 20, width: 533, height: 800))
+    #expect(!resize.canSaveFrame)
+    rotation.observe(degrees: 0, pixels: fitted.size, requested: mode(fitted.size))
+    rotation.observe(degrees: 90, pixels: fitted.size, requested: mode(fitted.size))
+    #expect(rotation.takeTurn(mode: mode(fitted.size), resize: resize) == true)
+    #expect(WindowGeometry.orientedContent(tile, landscape: rotation.fullScreenLandscape) == tile)
+    resize.phase = .exiting
+    #expect(rotation.takeTurn(mode: mode(landscape), resize: resize) == false)
+    rotation.exitFullScreen()
+    #expect(rotation.fullScreenLandscape == nil)
+  }
+
+  @Test func swapPreservesContentAreaAndFitsLockedAspectOnSmallScreens() {
+    let screen = CGRect(x: -1500, y: 0, width: 1500, height: 1000)
+    let original = CGRect(x: -950, y: 120, width: 400, height: 750)
+    let turned = WindowGeometry.turnedFrame(original, in: screen, titleHeight: 30, lockedAspect: nil)
+    #expect(turned == CGRect(x: -1110, y: 280, width: 720, height: 430))
+    let small = CGRect(x: -540, y: 20, width: 540, height: 800)
+    let fitted = WindowGeometry.turnedFrame(
+      original, in: small, titleHeight: 30, lockedAspect: portrait)
+    #expect(small.contains(fitted))
+    #expect(fitted.size == CGSize(width: 540, height: 330))
+  }
+}
+
+@Suite("Interface size and touch coordinates")
+struct InterfaceSizeTests {
+  @Test func onePointPerDpByDefaultAndConsistentChoicesAcrossScreens() {
+    for (choice, dpi) in [(InterfaceSize.smaller, 140), (.standard, 160), (.larger, 180)] {
+      #expect(choice.density(scale: 1) == dpi)
+      #expect(choice.density(scale: 2) == dpi * 2)
+    }
+    #expect(InterfaceSize.standard.density(scale: 1.5) == 240)
+  }
+
+  @Test func placementAcceptsOldPreferencesAndSavesSizeWithFrame() throws {
+    let frame = CGRect(x: 10, y: 30, width: 420, height: 780)
+    let screen = WindowScreen(id: "main", visible: frame)
+    var placement = WindowPlacement(frame: frame, screen: screen, lockedAspect: nil)
+    let legacy = try JSONEncoder().encode(placement)
+    #expect(!String(decoding: legacy, as: UTF8.self).contains("interfaceSize"))
+    let decoded = try JSONDecoder().decode(WindowPlacement.self, from: legacy)
+    #expect((decoded.interfaceSize ?? .standard) == .standard)
+    placement.interfaceSize = .larger
+    let data = try JSONEncoder().encode(placement)
+    #expect(try JSONDecoder().decode(WindowPlacement.self, from: data) == placement)
+  }
+
+  @Test func oldAndNewFramesUseTheirOwnLetterboxInsets() {
+    // Both FrameDisplayView and InputView aspect-fit the last presented layout.
+    // In the new window the portrait frame stays centered until landscape arrives.
+    let before = CGRect(x: 0, y: 0, width: 400, height: 830)
+    let after = WindowGeometry.turnedFrame(
+      before, in: CGRect(x: 0, y: 0, width: 1200, height: 1000),
+      titleHeight: 30, lockedAspect: nil)
+    let bounds = CGRect(x: 0, y: 0, width: after.width, height: after.height - 30)
+    func panelPixel(_ point: CGPoint, source: CGSize) -> CGPoint? {
+      guard source != .zero else { return nil }
+      let video = WindowGeometry.fit(source, in: bounds, titleHeight: 0)
+      guard video.contains(point) else { return nil }
+      return CGPoint(
+        x: (point.x - video.minX) / video.width * source.width,
+        y: (video.maxY - point.y) / video.height * source.height)
+    }
+    let old = CGSize(width: 800, height: 1600)
+    let new = CGSize(width: 1600, height: 800)
+    let point = CGPoint(x: 350, y: 300)
+    let edge = CGPoint(x: 100, y: 300)
+    #expect(panelPixel(point, source: old) == CGPoint(x: 200, y: 400))
+    #expect(panelPixel(edge, source: old) == nil)
+    #expect(panelPixel(point, source: .zero) == nil)
+    #expect(panelPixel(point, source: new) == CGPoint(x: 700, y: 200))
+    #expect(panelPixel(edge, source: new) == CGPoint(x: 200, y: 200))
+  }
+
+  @Test func touchTracksTheDisplayedPanelThroughTurnAndScaleChange() {
+    let tile = CGRect(x: 20, y: 40, width: 1000, height: 800)
+    for landscape in [false, true] {
+      let view = WindowGeometry.orientedContent(tile, landscape: landscape)
+      for scale: CGFloat in [1, 2] {
+        let mode = DisplayMode(points: view.size, scale: scale, rate: 60)
+        let pixels = CGSize(width: mode.width, height: mode.height)
+        // InputView uses the last presented panel, with a top-left origin.
+        // A point one quarter across and three quarters down must reach the
+        // same pixel fraction before and after the density write.
+        let point = CGPoint(x: view.minX + view.width / 4, y: view.minY + view.height / 4)
+        let x = (point.x - view.minX) / view.width
+        let y = (view.maxY - point.y) / view.height
+        #expect(x * pixels.width == view.width * scale / 4)
+        #expect(y * pixels.height == view.height * scale * 3 / 4)
+        for size in InterfaceSize.allCases {
+          let dpi = CGFloat(size.density(scale: scale))
+          let widthDp = pixels.width * 160 / dpi
+          #expect(abs(x * widthDp - view.width / 4 * 160 / CGFloat(size.density(scale: 1))) < 0.001)
+        }
+      }
+    }
+  }
+}
