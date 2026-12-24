@@ -74,6 +74,9 @@ public struct ImageStore: Sendable {
         progress?.yield(ImageProgress(step: step, bytesDone: done, bytesTotal: total))
       }
       try storage.prepare()
+      // Once publication starts, Staging may contain the previous installation.
+      var publishing = false
+      defer { if !publishing { try? storage.remove(storage.stage) } }
       try checkpoint(.prepared)
       report(.manifest)
       let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
@@ -129,6 +132,7 @@ public struct ImageStore: Sendable {
       try checkpoint(.recorded)
       try Task.checkCancellation()
       report(.publishing)
+      publishing = true
       try storage.publish(replacing: old != nil, rootFD: fd)
       try checkpoint(.published)
       // A crash or cleanup failure here leaves the old set in Staging.

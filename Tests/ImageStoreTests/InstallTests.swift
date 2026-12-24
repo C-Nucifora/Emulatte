@@ -69,6 +69,7 @@ struct InstallTests {
     await #expect(throws: ImageStoreError.imageMismatch("boot.img")) {
       try await store.install(from: base)
     }
+    #expect(!FileManager.default.fileExists(atPath: fixture.storeRoot.appending(path: "Staging").path))
     try fixture.check(store, sequence: 1)
   }
 
@@ -103,6 +104,7 @@ struct InstallTests {
     task.cancel()
     await #expect(throws: ImageStoreError.cancelled) { try await task.value }
     #expect(try store.installed() == nil)
+    #expect(!FileManager.default.fileExists(atPath: fixture.storeRoot.appending(path: "Staging").path))
     server.pause = nil
     server.ignoreRange = ignoreRange
     let reopened = fixture.store(server)
@@ -123,6 +125,8 @@ struct InstallTests {
       update.checkpoint = { if $0 == step { throw CancellationError() } }
       let interrupted = update
       await #expect(throws: ImageStoreError.cancelled) { try await interrupted.install(from: base) }
+      let stage = fixture.storeRoot.appending(path: "Staging")
+      #expect(FileManager.default.fileExists(atPath: stage.path) == (step == .published))
       let reopened = fixture.store(next)
       try fixture.check(reopened, sequence: step == .published ? 2 : 1)
       _ = try await reopened.install(from: base)

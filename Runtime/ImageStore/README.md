@@ -43,8 +43,10 @@ in use and finish the import before installing another release.
   flushes and verifies every image, flushes the record and directory, then
   renames the directory or swaps it with `Images/` in one operation. Use a
   volume that supports atomic swaps and sparse files, such as APFS. Cancellation
-  stops at the rename. After a swap the old set occupies `Staging/`. The next
-  install removes stale staging data. Success removes the cache and old set.
+  stops at the rename. Before that, cancellation or failure removes the staged
+  images and keeps the chunks for a retry. After a swap the old set occupies
+  `Staging/`. The next install removes anything left there after a crash.
+  Success removes the cache and old set.
 
 Space estimates count disk blocks for missing chunks, nonzero extents and
 the record. They exclude filesystem metadata. Identical installed images share
