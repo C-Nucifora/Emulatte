@@ -68,6 +68,9 @@ public final class CameraSharing: ObservableObject {
   private var bootCamera: EngineCamera?
   private var stream: EngineCameraFormat?
   private var running = false
+  /// Capture failed. Wait for Android or the user to do something new, or a
+  /// camera that never works would be tried again with every update.
+  private var halted = false
   private var active: CameraRequest?
   private var generation = 0
   private var permission: Task<Void, Never>?
@@ -84,14 +87,16 @@ public final class CameraSharing: ObservableObject {
     self.instance = instance
     self.controlPath = controlPath
     bootCamera = camera
+    halted = false
     settings = .load(instance, defaults: defaults)
     refresh()
   }
 
   public func setRunning(_ value: Bool) {
     running = value
-    if !value { cancelPermission() }
-    refresh()
+    halted = false
+    // The macOS prompt can outlast a pause. Its answer still counts.
+    if requesting { update() } else { refresh() }
   }
 
   public func disconnect() {
@@ -108,29 +113,34 @@ public final class CameraSharing: ObservableObject {
   public func streaming(_ camera: EngineCamera, format: EngineCameraFormat?) {
     guard camera == bootCamera else { return }
     stream = format
+    halted = false
     update()
   }
 
   public func subscriptionLost() {
     stream = nil
+    halted = false
     update()
   }
 
   public func select(deviceID: String) {
     guard devices.contains(where: { $0.id == deviceID }) else { return }
     settings.deviceID = deviceID
+    halted = false
     save()
     update()
   }
 
   public func select(facing: EngineCamera) {
     settings.facing = facing
+    halted = false
     save()
     update()
   }
 
   public func setEnabled(_ enabled: Bool) {
     cancelPermission()
+    halted = false
     guard enabled else {
       settings.enabled = false
       save()
@@ -207,6 +217,9 @@ public final class CameraSharing: ObservableObject {
     guard let stream else {
       return stop("Waiting for an Android app to open the \(settings.facing.rawValue) camera.")
     }
+    guard !halted else {
+      return stop("Camera sharing stopped. Open the camera in Android again to retry.")
+    }
     let request = CameraRequest(
       deviceID: deviceID, facing: settings.facing, format: stream, controlPath: controlPath)
     guard request != active else { return }
@@ -215,9 +228,10 @@ public final class CameraSharing: ObservableObject {
     let token = generation
     source.start(request) { [weak self] in
       guard let self, self.generation == token else { return }
-      self.settings.enabled = false
-      self.save()
-      self.stop("Camera sharing stopped. Check the camera and turn sharing on again.")
+      // Keep the user's choice. A crash or a busy camera is no reason to need a
+      // new one, and `refresh` drops it if macOS has withdrawn permission.
+      self.halted = true
+      self.refresh()
     }
   }
 

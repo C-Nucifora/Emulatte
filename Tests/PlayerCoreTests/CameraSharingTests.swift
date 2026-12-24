@@ -17,12 +17,17 @@ private final class FakeCamera: CameraCaptureSource {
   var starts: [CameraRequest] = []
   var stops = 0
   var prompts = 0
+  var answer = CameraAccess.denied
+  /// Holds the macOS prompt open until the test answers it.
+  var prompt: CheckedContinuation<Void, Never>?
+  var holdsPrompt = false
   var failed: (@MainActor @Sendable () -> Void)?
 
   func requestAccess() async -> Bool {
     prompts += 1
-    access = .denied
-    return false
+    if holdsPrompt { await withCheckedContinuation { prompt = $0 } }
+    access = answer
+    return answer == .authorized
   }
 
   func start(_ request: CameraRequest, failed: @escaping @MainActor @Sendable () -> Void) {
@@ -123,7 +128,43 @@ struct CameraSharingTests {
       #expect(source.starts.map(\.deviceID) == ["built-in", "phone", "phone"])
       source.failed?()
       #expect(source.stops == 3)
+      #expect(camera.settings.enabled)
+    }
+  }
+
+  @Test func aFailureKeepsTheChoiceAndWaitsForAndroid() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      source.failed?()
+      #expect(source.stops == 1)
+      camera.refresh()
+      #expect(source.starts.count == 1)
+      #expect(camera.settings.bootCamera(authorized: true) == .front)
+      camera.streaming(.front, format: nil)
+      camera.streaming(.front, format: format)
+      #expect(source.starts.count == 2)
+      source.access = .denied
+      source.failed?()
       #expect(!camera.settings.enabled)
+    }
+  }
+
+  @Test func aPauseDoesNotDiscardTheAnswerToThePrompt() async {
+    await withCamera { camera in
+      source.access = .undetermined
+      source.answer = .authorized
+      source.holdsPrompt = true
+      camera.setEnabled(true)
+      while source.prompt == nil { await Task.yield() }
+      camera.setRunning(false)
+      #expect(camera.requesting)
+      #expect(camera.status == "Resume Android to share the camera.")
+      source.prompt?.resume()
+      while camera.requesting { await Task.yield() }
+      #expect(camera.settings.enabled)
+      #expect(source.starts.isEmpty)
     }
   }
 
