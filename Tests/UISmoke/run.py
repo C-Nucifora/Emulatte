@@ -205,7 +205,9 @@ def exercise(driver, output, home, stack):
         bundles[label] = open_app(label, launch_services=label == "Plum")
         wait(f"{label} opened", lambda: any(e.get("launched") == label for e in events()))
     first, second = (row["corner"] for row in inspect(*bundles))
-    check(second == [first[0] + 28, first[1] + 28], f"No cascade from {first} to {second}")
+    # Both are centred before the step, and their sizes can differ by a few points.
+    check(all(24 <= b - a <= 32 for a, b in zip(first, second)),
+          f"No cascade from {first} to {second}")
     # Separate them so Metal can present both rings.
     places = {"Lime": [40, 70], "Plum": [490, 70]}
     for label, place in places.items():

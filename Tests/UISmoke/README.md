@@ -44,7 +44,7 @@ window and accepts density changes, like a current guest. No VM boots.
   Closing the library then pauses it.
 * The manager is a regular app with a Dock icon while Android System is open,
   alone or after the library has closed. With both closed it is not.
-* A second window opens 28 points down and to the right of the first. After
+* A second window opens about 28 points down and to the right of the first. After
   both have moved and closed, each opens again where it was.
 * A window fully covered by Android System stops its frame stream and keeps its
   picture and its text. Uncovered, it subscribes again.
