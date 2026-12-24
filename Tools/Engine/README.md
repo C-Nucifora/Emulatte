@@ -24,7 +24,7 @@ CARGO_NET_OFFLINE=true Tools/Engine/build-avo-vmm.sh /path/to/avo.tar.gz
 
 ### Build the developer engine
 
-Use the developer engine to bring up a `userdebug` image. It keeps the serial console and the debug ramdisk overrides that the normal engine removes.
+Use the developer engine to bring up a `userdebug` image, or one that is unsigned or signed with a test key. It keeps the serial console and the debug ramdisk overrides that the normal engine removes, and starts images without [checking them](#verified-boot).
 
 ```sh
 Tools/Engine/build-avo-vmm.sh --dev
@@ -82,6 +82,23 @@ Run the tests with a short `TMPDIR`, because five of them open Unix sockets. To 
 mkdir -p /tmp/avo
 AVO_VMM_MUTE=1 TMPDIR=/tmp/avo cargo test --locked
 ```
+
+#### Tests that need the hypervisor
+
+Five tests run a small guest. They need Hypervisor.framework, which virtual Macs such as hosted CI runners may not give them. All five are in modules named `hypervisor_tests`, and no other test needs it. Leave them out like this.
+
+```sh
+AVO_VMM_MUTE=1 TMPDIR=/tmp/avo cargo test --locked -- --skip hypervisor_tests
+```
+
+Don't add `--exact`. The filter would then match nothing, and all five would run. Put a new test that makes a VM in a `hypervisor_tests` module too.
+
+| Module | Tests | What they check |
+| --- | --- | --- |
+| `machine::hypervisor_tests` in `avo-vmm` | 4 | Pausing virtual CPUs, their clusters, and memory that goes back to the Mac |
+| `hypervisor_tests` in `probe/tests/tiny_guest.rs` | 1 | MMIO and PSCI exits |
+
+The three ignored tests are a separate matter. See [Test status](#test-status).
 
 Then go back to the `engine` branch and write the patches from the project root.
 
@@ -277,7 +294,7 @@ Build the app with `Tools/build-macos.sh`. Open **Android Runtime**, keep the co
 
 | App setting | Choose |
 | --- | --- |
-| Engine | `build/Engine/avo-vmm`, or `avo-vmm-dev` for development images |
+| Engine | `build/Engine/avo-vmm`, or `avo-vmm-dev` for development images. The app does not pass `--avb-key` yet, and `avo-vmm` starts nothing without it |
 | GPU renderer | The `build/Renderer` folder, or nothing for software rendering |
 | Android images | Your own image folder |
 
@@ -311,6 +328,7 @@ Both engines have these changes.
 - With a GPU renderer, a window can get its frames in IOSurfaces instead of the shared memory ring. See [Frames in IOSurfaces](#frames-in-iosurfaces).
 - Turning the microphone on opens it for a recording that is already running.
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
+- An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one. See [Exit codes](#exit-codes).
 - `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New disk files get mode 0600.
 - The first log line and `--version` name the variant.
 
@@ -320,15 +338,65 @@ The `harden` patches make these changes. The developer engine doesn't have them.
 | --- | --- | --- |
 | `--version` | `avo-vmm 0.1.0 release` | `avo-vmm 0.1.0 developer` |
 | First log line | `[vmm] avo-vmm 0.1.0 release` | `[vmm] avo-vmm 0.1.0 developer` |
+| Images | Only signed ones. See [Verified boot](#verified-boot) | Any |
+| Boot state Android sees | Green and locked | Orange and unlocked |
+| `super` and `vbmeta` in the guest | Read-only | Writable |
 | SELinux in the boot configuration | Enforcing | Permissive |
 | Serial console | Off | On, through `console.sock` and `console.log` |
 | Shutdown after parent exit or `SIGTERM` | Guest service | Guest service and `su 0 reboot -p` on the console |
 | `--properties` | Rejected | Added to the ramdisk as `adb_debug.prop` with `force_debuggable` |
 | EGL and shader cache settings with a GPU renderer | From the image | Added to the ramdisk the same way |
 
-Both engines report an unlocked orange boot state and write the kernel log to `kernel.log`.
+Both engines write the kernel log to `kernel.log`.
 
 The vsock shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
+
+### Verified boot
+
+`avo-vmm` starts an image only if everything leads back to one public key. It does a bootloader's half of Android Verified Boot, in `avb.rs`. Pass the key with `--avb-key FILE`, in the format that `avbtool extract_public_key` writes. There is no built-in key and no way to turn the check off. Without the flag the engine refuses to start.
+
+| Image | Who checks it |
+| --- | --- |
+| `vbmeta` | The engine, against the key. Its flags must be zero |
+| `vbmeta_system`, `vbmeta_system_dlkm`, `vbmeta_vendor_dlkm`, and the ones inside `boot` and `init_boot` | The engine, against the key that `vbmeta` names for each |
+| `boot`, `init_boot`, `vendor_boot` | The engine, against their signed hashes. It runs the bytes it checked and drops anything after them |
+| `system_other`, which is slot B's system in `super` | The engine, against the key and its signed hash tree, at every start |
+| All other partitions in `super` | Android's dm-verity, as it reads them |
+
+Every signature must be RSA with 2048, 4096 or 8192 bits and SHA-256 or SHA-512. The engine refuses a chained image that is missing, and `boot`, `init_boot` or `vendor_boot` if no signature covers it.
+
+Android copies compiled app code out of `system_other` on its first boot and mounts it without dm-verity. The stock image leaves it unsigned, so `avo-vmm` refuses stock, also with the published test key. [release.py](../../Android/Image/release/README.md) signs it. An image without a `system_other` can start.
+
+The engine keeps the highest rollback index of each image in `avb.rollback` under `--instance`, which the guest can't reach. It raises them once Android's userspace runs, and refuses an image with a lower one.
+
+Android gets `verifiedbootstate=green`, `vbmeta.device_state=locked`, `vbmeta.public_key_digest`, the vbmeta size and digest, and `veritymode=enforcing`. When dm-verity finds a changed block, Android restarts. The engine then exits instead of starting it again, because the block would still be changed.
+
+Three things have no check. The partition table in `super` is unsigned, as on any Android device. So is the `userdata.img` template, which `--data-size-gib` avoids. And whoever can write to `--instance` can delete `avb.rollback`.
+
+An Android image has not booted this way yet.
+
+### Exit codes
+
+These two are ours. The last line on standard error starts with `error:`.
+
+| Code | Line | Meaning |
+| --- | --- | --- |
+| 78 | `error: verified boot: <partition>: <word>: <reason>` | The image did not pass. Only `avo-vmm` does this. Nothing ran, except when dm-verity found the damage |
+| 79 | `error: <instance>: <reason>` | The disks were made in another boot state or with another key. They are unchanged. The same code covers a `bootconfig.txt` the engine cannot read. Start with a new instance, or with the engine and image they were made with |
+
+The word is for programs and stays the same. The reason is for people and can change.
+
+| Word | Meaning |
+| --- | --- |
+| `no-key` | `--avb-key` is missing, or its file is not a public key |
+| `missing` | An image is not there, or holds no verified boot data |
+| `malformed` | The verified boot data makes no sense, or needs a newer version |
+| `unsigned` | No signature covers the image |
+| `key` | Another key signed it |
+| `signature` | The signed data changed |
+| `flags` | The image turns verification off |
+| `hash` | The contents changed |
+| `rollback` | It is older than an image this instance ran, or `avb.rollback` is damaged |
 
 ### Access to the Mac's own servers
 
@@ -342,6 +410,7 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 
 | Flag | Default | Effect |
 | --- | --- | --- |
+| `--avb-key FILE` | None. `avo-vmm` needs it, and `avo-vmm-dev` doesn't know it | The public key that must have signed the images. See [Verified boot](#verified-boot) |
 | `--data-size-gib N` | The image's `userdata.img` | Creates a blank data disk of `N` GiB on first use |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
@@ -404,8 +473,9 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `stats` | The `stats` command |
 | `subscribe-displays` | `subscribe` takes display numbers or `none` |
 | `surfaces` | The `surface-` commands. The engine refuses `surface-enable` with software rendering, or with a renderer that has no surface copies |
+| `verified-boot` | Only in `avo-vmm`. It needs `--avb-key` and starts only images signed with that key |
 
-Both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
+Apart from `verified-boot`, both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
 
 ### Frames in IOSurfaces
 
@@ -471,7 +541,7 @@ Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB
 
 Emulatte keeps a private snapshot of the nine images and identifies the set by file contents. Selecting a new folder with identical files reopens the same instance. Selecting changed images creates another instance. Normal restarts use the snapshot even if the original folder moves.
 
-The engine keeps `super.img`, `userdata.img`, `vbmeta.img`, `metadata.img`, `misc.img` and `frp.img` under `--instance`. It refuses separate `--userdata` or `--disks` paths. The `disks.manifest` file records the six sizes. A missing or inconsistent set stops startup. Stop the VM before backing up the complete instance. Restore the whole directory together.
+The engine keeps `super.img`, `userdata.img`, `vbmeta.img`, `metadata.img`, `misc.img` and `frp.img` under `--instance`. It refuses separate `--userdata` or `--disks` paths. The `disks.manifest` file records the six sizes, `bootconfig.txt` the boot state and `avb.rollback` the [rollback indexes](#verified-boot). A missing or inconsistent set stops startup. Stop the VM before backing up the complete instance. Restore the whole directory together.
 
 You can cancel the first start at any point. The engine prepares new disks in a `.emulatte-preparing-N` folder under `--instance`. If it stops before it writes `disks.manifest`, nothing has booted from those disks, and the next start clears them and begins again. It never clears anything next to a `disks.manifest` or `bootconfig.txt`, or a disk it did not make.
 
@@ -503,11 +573,13 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 246 passed and 3 ignored each. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0018 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
+The engine's own tests pass for both engines, with 257 passed and 4 ignored for `avo-vmm`, and 247 passed and 3 ignored for `avo-vmm-dev`. Three ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. The fourth takes the stock Android 17 images in the folder `EMULATTE_STOCK_IMAGES`. It accepts them with the published test key up to `system_other`, refuses another key, a flipped bit in each image and a lower rollback index, and passes. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0020, 0025 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
-The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero.
+The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero. [check.py](../../Tests/KernelGuest/README.md#check-the-cameras-and-returned-memory) repeats both checks.
+
+The same guest, signed with a key made for the test, started twice with the built `avo-vmm`. The engine refused it without the key, unsigned, with one changed byte in `vbmeta`, `boot`, `init_boot`, `vendor_boot` or `vbmeta_system`, and with a changed `system_other` in the instance.
 
 ## Before sharing anything
 

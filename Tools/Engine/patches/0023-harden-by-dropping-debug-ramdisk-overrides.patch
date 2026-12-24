@@ -48,12 +48,12 @@ index 51d3837d7e27df4265d2b136101b670c669a9e02..0fff8a2250301c4bfe9817092a2e2df6
  /// initrd: text, NUL padding to 4 bytes, size, checksum, "#BOOTCONFIG\n".
  pub fn append_bootconfig(initrd: &mut Vec<u8>, text: &str) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 3e9fd7bb7c36077d38feb275020b95307061be26..f73104e4e4d74e7fda03793f06bfe294d0c50886 100644
+index 0cdb375b16a0e17b87cc2aaa6187c2a7c905ec95..9082a99f6dfa83938f0b05c343b4a70b5be5b999 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -958,13 +958,10 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
-     let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
-     std::fs::write(options.instance.join("bootconfig.txt"), &bootconfig).map_err(|e| e.to_string())?;
+@@ -994,13 +994,10 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+         exit(EXIT_OTHER_BOOT_STATE);
+     }
      let mut initrd = images.ramdisk;
 -    // GPU mode's properties first: the device profile's replace them.
 -    let mut properties = crate::virtio::gpu::guest::graphics_properties(&options.gpu).to_string();

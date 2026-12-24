@@ -11,10 +11,10 @@ the guest service as the only shutdown path.
  1 file changed, 7 insertions(+), 16 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index b03b550c01e87de0022ec150c1ec3e412a9c7650..3e9fd7bb7c36077d38feb275020b95307061be26 100644
+index cfce25280d9bdba01dba674ea012ec575f25e0fa..0cdb375b16a0e17b87cc2aaa6187c2a7c905ec95 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -349,8 +349,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+@@ -378,8 +378,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
      set("androidboot.vbmeta.digest", &vbmeta_digest);
      set("androidboot.vbmeta.invalidate_on_error", "yes");
      set("androidboot.selinux", "enforcing");
@@ -24,7 +24,7 @@ index b03b550c01e87de0022ec150c1ec3e412a9c7650..3e9fd7bb7c36077d38feb275020b9530
      set("androidboot.fstab_suffix", "cf.f2fs.hctr2");
      set("androidboot.ddr_size", &format!("{}MB", options.memory_mib));
      set("androidboot.lcd_density", &options.density.to_string());
-@@ -538,14 +537,11 @@ impl Write for Tee {
+@@ -567,14 +566,11 @@ impl Write for Tee {
      }
  }
  
@@ -41,7 +41,7 @@ index b03b550c01e87de0022ec150c1ec3e412a9c7650..3e9fd7bb7c36077d38feb275020b9530
  static ANDROID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
  
  /// SIGTERM (the Mac shutting down, a `kill`) powers Android off cleanly, as
-@@ -632,9 +628,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
+@@ -661,9 +657,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
          std::thread::spawn(move || {
              // A paused Android would never read it.
              gate.resume_for_shutdown();
@@ -51,7 +51,7 @@ index b03b550c01e87de0022ec150c1ec3e412a9c7650..3e9fd7bb7c36077d38feb275020b9530
              if let Some(path) = path
                  && let Err(error) = request_shutdown(&path, wait)
              {
-@@ -654,14 +647,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
+@@ -683,14 +676,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
      exit(1);
  }
  
@@ -69,7 +69,7 @@ index b03b550c01e87de0022ec150c1ec3e412a9c7650..3e9fd7bb7c36077d38feb275020b9530
      GUEST_SOCKET.get_or_init(|| runtime.join("vsock.sock"));
      WATCH.call_once(|| {
          let parent = unsafe { getppid() };
-@@ -1034,7 +1025,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+@@ -1070,7 +1061,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
          match index {
              1 => {
                  serve_console(&options.runtime.join("console.sock"), console.input(), console_clients.clone())?;
