@@ -150,7 +150,10 @@ struct RuntimeView: View {
           Text("Background activity")
         } footer: {
           Text(
-            "Pausing keeps Android in memory and stops background work, including notifications. Opening an app resumes Android. Transfers and active folder sharing keep Android awake."
+            "Android pauses 10 seconds after the last app closes, once the library and Android System are closed too. Pausing keeps Android in memory and stops background work, including notifications. Opening an app resumes Android."
+          )
+          Text(
+            "Installs, transfers and folder sharing keep Android awake. So does showing Android notifications on this Mac, for as long as it is on."
           )
         }
       }

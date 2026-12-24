@@ -95,7 +95,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
     let keep = add("Keep Android ready", #selector(toggleReady), target: self)
     keep.isEnabled = state.local || state.keepReady
     keep.state = state.keepReady ? .on : .off
-    note(state.local ? "Paused Android delivers no notifications." : "Requires a local engine.")
+    if !state.local {
+      note("Requires a local engine.")
+    } else if state.mirrorsNotifications {
+      note("Mirrored notifications keep Android running.")
+    } else {
+      note("Pauses 10 seconds after the last window closes.")
+    }
     let login = add("Open at login", #selector(toggleLogin(_:)), target: self)
     login.state = BackgroundLogin.enabled ? .on : .off
     login.isEnabled = !changingLogin

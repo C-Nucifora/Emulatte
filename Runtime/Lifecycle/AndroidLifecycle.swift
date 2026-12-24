@@ -16,11 +16,15 @@ public struct AndroidLifecycle {
     public var hasApps: Bool
     public var hasSystemWindow: Bool
     public var hasLibraryWindow: Bool
+    /// An install, a transfer or other work that a pause or a stop would cut off.
     public var busy: Bool
+    /// Notifications appear on the Mac, which only a running Android can send.
+    public var mirrorsNotifications: Bool
 
     public init(
       phase: Phase, local: Bool, configured: Bool, keepReady: Bool, pauseAfterLastApp: Bool,
-      hasApps: Bool, hasSystemWindow: Bool, hasLibraryWindow: Bool, busy: Bool
+      hasApps: Bool, hasSystemWindow: Bool, hasLibraryWindow: Bool, busy: Bool,
+      mirrorsNotifications: Bool
     ) {
       self.phase = phase
       self.local = local
@@ -31,14 +35,18 @@ public struct AndroidLifecycle {
       self.hasSystemWindow = hasSystemWindow
       self.hasLibraryWindow = hasLibraryWindow
       self.busy = busy
+      self.mirrorsNotifications = mirrorsNotifications
     }
 
     public var confirmQuit: Bool {
       local && hasApps && (phase == .running || phase == .paused)
     }
 
+    /// A running Android counts too. Mirrored notifications can keep an idle
+    /// one from ever pausing.
     public func offerStop(underPressure: Bool) -> Bool {
-      underPressure && local && phase == .paused && !hasApps && !hasSystemWindow
+      underPressure && local && !hasApps && !hasSystemWindow
+        && (phase == .paused || (phase == .running && !busy))
     }
   }
 
@@ -92,7 +100,8 @@ public struct AndroidLifecycle {
     if !state.pauseAfterLastApp { closedApp = false }
     guard state.local, state.phase == .running,
       (state.keepReady && !resumedByUser) || closedApp,
-      !state.hasApps, !state.hasSystemWindow, !state.hasLibraryWindow, !state.busy
+      !state.hasApps, !state.hasSystemWindow, !state.hasLibraryWindow, !state.busy,
+      !state.mirrorsNotifications
     else {
       guard scheduled else { return .none }
       scheduled = false

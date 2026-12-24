@@ -60,6 +60,9 @@ struct SharingView: View {
           "After you allow access on both systems, this Mac can show the app name, title and text of new public notifications. Android grants the listener broad access. The guest filters out private, sensitive and local-only notifications before sending anything to your Mac."
         )
         Text(
+          "While this is on, Android does not pause by itself. That uses more battery and memory."
+        )
+        Text(
           "Turning this off stops mirroring. To revoke Android’s permission too, open Android System and change notification access for Emulatte Guest Service."
         )
       }

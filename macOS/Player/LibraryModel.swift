@@ -68,9 +68,9 @@ final class LibraryModel: ObservableObject {
       guard let self else { return false }
       return self.installing == nil && self.refreshTask == nil
         && self.opening.isEmpty && !self.transfers.busy && !self.sharedFolder.active
-        && self.syncTask == nil && !self.notifications.enabled
-        && self.appManagement.tasks.isEmpty
+        && self.syncTask == nil && self.appManagement.tasks.isEmpty
     }
+    session.mirrorsNotifications = { [weak self] in self?.notifications.enabled == true }
     notificationWatch = notifications.$enabled.removeDuplicates().sink { [weak self] _ in
       // Published sends the new value before the property changes.
       Task { @MainActor in self?.session.pauseIfIdle() }

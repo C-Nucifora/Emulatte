@@ -105,6 +105,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   var hasSystemWindow: (() -> Bool)?
   var hasLibraryWindow: (() -> Bool)?
   var canPauseWhenIdle: (() -> Bool)?
+  var mirrorsNotifications: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
   var onPause: ((Bool) -> Void)?
   var onRejectedLauncher: ((NSRunningApplication, URL) -> Void)?
@@ -293,7 +294,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       phase: phase, local: settings.mode == .managed, configured: settings.isConfigured,
       keepReady: background.keepReady, pauseAfterLastApp: pauseAfterLastApp, hasApps: hasApps,
       hasSystemWindow: hasSystemWindow?() == true, hasLibraryWindow: hasLibraryWindow?() == true,
-      busy: pauseRequested || canPauseWhenIdle?() != true)
+      busy: pauseRequested || canPauseWhenIdle?() != true,
+      mirrorsNotifications: mirrorsNotifications?() == true)
   }
 
   func pauseIfIdle() { background.handle(.activityChanged, session: self) }

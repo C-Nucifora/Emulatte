@@ -5,7 +5,8 @@ import Testing
 struct AndroidLifecycleTests {
   private var state = AndroidLifecycle.State(
     phase: .stopped, local: true, configured: true, keepReady: false, pauseAfterLastApp: false,
-    hasApps: false, hasSystemWindow: false, hasLibraryWindow: false, busy: false)
+    hasApps: false, hasSystemWindow: false, hasLibraryWindow: false, busy: false,
+    mirrorsNotifications: false)
   private var policy = AndroidLifecycle()
 
   @Test mutating func warmStartWaitsForGuestAndHonoursStop() {
@@ -73,6 +74,7 @@ struct AndroidLifecycleTests {
     state.keepReady = true
     for flag in [
       \AndroidLifecycle.State.hasApps, \.hasSystemWindow, \.hasLibraryWindow, \.busy,
+      \.mirrorsNotifications,
     ] {
       #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
       state[keyPath: flag] = true
@@ -120,8 +122,18 @@ struct AndroidLifecycleTests {
   }
 
   @Test mutating func pressureOnlyOffersStopAndClickRechecksWindows() {
+    for phase in [AndroidLifecycle.Phase.stopped, .starting, .waitingForAndroid, .stopping] {
+      state.phase = phase
+      #expect(!state.offerStop(underPressure: true))
+    }
     state.phase = .running
+    state.mirrorsNotifications = true
+    #expect(state.offerStop(underPressure: true))
+    #expect(policy.handle(.freeMemory(underPressure: true), in: state) == .stop)
+    state.busy = true
     #expect(!state.offerStop(underPressure: true))
+    state.busy = false
+    state.mirrorsNotifications = false
     state.phase = .paused
     #expect(!state.offerStop(underPressure: false))
     #expect(state.offerStop(underPressure: true))
