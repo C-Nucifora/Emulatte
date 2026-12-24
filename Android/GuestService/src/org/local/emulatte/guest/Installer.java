@@ -39,12 +39,6 @@ final class Installer {
     private static final String TAG = "EmulatteGuestService";
     private static final String ACTION_STATUS = "org.local.emulatte.guest.INSTALL_STATUS.";
 
-    // PackageInstallerService silently drops an expected package name it considers malformed, and
-    // the package check with it, so malformed names must be rejected here.
-    private static final Pattern PACKAGE_NAME =
-            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
-    private static final int MAX_PACKAGE_NAME_LENGTH = 255;
-
     // Requiring .apk also keeps out names the installer treats specially, such as *.removed.
     private static final Pattern PART_NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9._-]*\\.apk");
 
@@ -69,10 +63,7 @@ final class Installer {
     /** Returns only once the package is installed. */
     void install(JSONObject request, FileInputStream body) throws RequestException, IOException {
         String packageName = RequestHandler.requireString(request, "package");
-        if (packageName.length() > MAX_PACKAGE_NAME_LENGTH
-                || !PACKAGE_NAME.matcher(packageName).matches()) {
-            throw new RequestException("package is not a valid package name");
-        }
+        Arguments.packageName(packageName);
         List<Part> parts = parseParts(request);
 
         int sessionId = mPackageInstaller.createSession(sessionParams(packageName, parts));

@@ -1,0 +1,110 @@
+package org.local.emulatte.guest;
+
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+/** Exercises the same file operations as the service in an empty host directory. */
+final class ObbFilesTest {
+    private static final Wire.AccessCheck ALLOW = () -> {};
+    private static final String NAME = "main.12.org.example.game.obb";
+
+    public static void main(String[] args) throws Exception {
+        Path directory = Files.createTempDirectory(Path.of(args[0]), "obb");
+        Path target = ObbFiles.destination(directory, NAME);
+        Arguments.packageName("org.example.game");
+        for (String name : List.of("", ".", "..", "/game.obb", "../game.obb", "a/b.obb",
+                "a\\b.obb", "bad\0.obb", "main.apk", ".obb")) {
+            expect(RequestException.class, () -> ObbFiles.destination(directory, name));
+        }
+        for (String pkg : List.of(".", "..", "org.example/game", "org..example", "/org.game")) {
+            expect(RequestException.class, () -> Arguments.packageName(pkg));
+        }
+        System.out.println("ok   OBB names and packages");
+
+        Files.writeString(target, "old");
+        ObbFiles.receive(target, bytes(), 3, ALLOW, () -> {
+            try {
+                check(Files.readString(target).equals("old"));
+                check(directory.toFile().list().length == 2);
+                check(ObbFiles.list(directory).equals(List.of(new ObbFiles.Entry(NAME, 3))));
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        });
+        checkPublished(target);
+        System.out.println("ok   OBB replacement publishes only after the full stream");
+
+        expect(EOFException.class, () -> ObbFiles.receive(target, bytes(), 4, ALLOW, ALLOW));
+        checkPublished(target);
+        InputStream broken = new InputStream() {
+            @Override public int read() throws IOException {
+                throw new IOException("disconnected");
+            }
+        };
+        expect(IOException.class, () -> ObbFiles.receive(target, broken, 3, ALLOW, ALLOW));
+        checkPublished(target);
+        Wire.AccessCheck denied = () -> { throw new RequestException("locked"); };
+        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, denied));
+        checkPublished(target);
+        System.out.println("ok   short, failed and cancelled streams preserve the old OBB");
+
+        InputStream unread = bytes();
+        expect(RequestException.class, () ->
+                ObbFiles.receive(target, unread, Long.MAX_VALUE, ALLOW, ALLOW));
+        expect(RequestException.class, () -> ObbFiles.receive(target, unread, -1, ALLOW, ALLOW));
+        check(unread.available() == 3);
+        checkPublished(target);
+        System.out.println("ok   OBB space and size checks precede the first read");
+
+        Path folder = Files.createDirectory(directory.resolve("folder.obb"));
+        Path link = Files.createSymbolicLink(directory.resolve("link.obb"), target);
+        check(ObbFiles.list(directory).equals(List.of(new ObbFiles.Entry(NAME, 3))));
+        expect(RequestException.class, () -> ObbFiles.remove(folder));
+        expect(RequestException.class, () -> ObbFiles.remove(link));
+        expect(IOException.class, () -> ObbFiles.receive(folder, bytes(), 3, ALLOW, ALLOW));
+        Files.delete(folder);
+        Files.delete(link);
+        checkPublished(target);
+        ObbFiles.remove(target);
+        check(ObbFiles.list(directory).isEmpty());
+        ObbFiles.receive(target, bytes(), 0, ALLOW, ALLOW);
+        check(Files.size(target) == 0);
+        System.out.println("ok   list and remove skip links and directories and rename failures clean up");
+    }
+
+    private static ByteArrayInputStream bytes() {
+        return new ByteArrayInputStream(new byte[] {'n', 'e', 'w'});
+    }
+
+    private static void checkPublished(Path target) throws IOException {
+        check(Files.readString(target).equals("new"));
+        check(target.getParent().toFile().list().length == 1);
+    }
+
+    private static void check(boolean condition) {
+        if (!condition) {
+            throw new AssertionError();
+        }
+    }
+
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    private static void expect(Class<? extends Exception> type, Body body) throws Exception {
+        try {
+            body.run();
+        } catch (Exception e) {
+            if (type.isInstance(e)) {
+                return;
+            }
+            throw e;
+        }
+        throw new AssertionError("Expected " + type.getSimpleName());
+    }
+}

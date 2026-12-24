@@ -51,6 +51,7 @@ final class RequestHandler {
         String op = requireString(request, "op");
         switch (op) {
             case "list" -> mApps.list(reply);
+            case "image.info" -> reply.put("image", ImageInfo.read());
             case "displays" -> mDisplays.list(reply);
             case "displays.watch" -> {
                 DisplayWatch.stream(mContext, mDisplays, in, out);
@@ -78,6 +79,9 @@ final class RequestHandler {
             case "settings.open" -> mSettingsPages.openPage(
                     requireString(request, "page"), requireInteger(request, "display"));
             case "location.set" -> mLocation.set(request.opt("enabled"));
+            case "obb.list" -> reply.put("files", Obb.list(mContext, request));
+            case "obb.import" -> Obb.receive(mContext, request, in);
+            case "obb.remove" -> Obb.remove(mContext, request);
             case "clipboard.get" -> reply.put("text", mClipboard.read());
             case "clipboard.set" -> mClipboard.write(requireString(request, "text"));
             case "clipboard.watch" -> {

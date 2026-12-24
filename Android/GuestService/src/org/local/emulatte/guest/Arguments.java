@@ -2,6 +2,7 @@ package org.local.emulatte.guest;
 
 import java.util.Arrays;
 import java.util.TimeZone;
+import java.util.regex.Pattern;
 
 /** Request argument checks that use no Android classes, so the host tests can run them. */
 final class Arguments {
@@ -20,7 +21,20 @@ final class Arguments {
     static final long MIN_CLOCK_MILLIS = 1_767_225_600_000L;
     static final long END_CLOCK_MILLIS = 4_102_444_800_000L;
 
+    // PackageInstallerService silently drops an expected package name it considers malformed, and
+    // the package check with it, so malformed names must be rejected here.
+    private static final Pattern PACKAGE_NAME =
+            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
+    private static final int MAX_PACKAGE_NAME_LENGTH = 255;
+
     private Arguments() {}
+
+    static void packageName(String packageName) throws RequestException {
+        if (packageName.length() > MAX_PACKAGE_NAME_LENGTH
+                || !PACKAGE_NAME.matcher(packageName).matches()) {
+            throw new RequestException("package is not a valid package name");
+        }
+    }
 
     /** Takes the raw JSON value, or null if the request has no size. */
     static int iconPixels(Object size) throws RequestException {

@@ -74,6 +74,17 @@ public struct GuestIcon: Sendable {
   public let adaptive: Bool
 }
 
+public struct GuestImageInfo: Decodable, Equatable, Sendable {
+  public let revision: String
+  public let payloadSHA256: String
+  public let stockBuild: String
+  public let fingerprint: String
+  public let release: String
+  public let sdk: String
+  public let type: String
+  public let securityPatch: String
+}
+
 public struct GuestDisplay: Decodable, Sendable {
   public let id: Int
   public let uniqueID: String
@@ -93,6 +104,13 @@ public struct GuestClient: Sendable {
     let reply = try await call(Request(op: "list"))
     guard let sdk = reply.sdk, sdk > 0, let apps = reply.apps else { throw GuestError.invalidReply }
     return (sdk, apps)
+  }
+
+  public func imageInfo() async throws -> GuestImageInfo {
+    guard let image = try await call(Request(op: "image.info")).image else {
+      throw GuestError.invalidReply
+    }
+    return image
   }
 
   public func displays() async throws -> [GuestDisplay] {
@@ -160,36 +178,39 @@ public struct GuestClient: Sendable {
       Request(op: "install", package: summary.packageName, parts: parts), archive: archive)
   }
 
-  private struct Part: Encodable, Sendable {
+  struct Part: Encodable, Sendable {
     let name: String
     let size: UInt64
   }
 
-  private struct Request: Encodable, Sendable {
+  struct Request: Encodable, Sendable {
     let v = 1
     let op: String
     var package: String?
     var size: Int?
+    var name: String?
     var activity: String?
     var display: Int?
     var parts: [Part]?
     var text: String?
   }
 
-  private struct Reply: Decodable, Sendable {
+  struct Reply: Decodable, Sendable {
     let v: Int
     let ok: Bool
     let error: String?
     let code: String?
     let sdk: Int?
     let apps: [GuestApp]?
+    let image: GuestImageInfo?
+    let files: [GuestObbFile]?
     let displays: [GuestDisplay]?
     let png: Data?
     let adaptive: Bool?
     let text: String?
   }
 
-  private func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
+  func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
     let body = try await exchange(JSONEncoder().encode(request), archive: archive)
     return try Self.decodeReply(body, launching: request.op == "launch")
   }

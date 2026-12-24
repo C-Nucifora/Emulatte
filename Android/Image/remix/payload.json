@@ -46,6 +46,7 @@
     },
     "policy": [
         "Android/GuestService/sepolicy/private/player_guest_app.te",
+        "Android/GuestService/sepolicy/private/property_contexts",
         "Android/GuestService/sepolicy/private/seapp_contexts"
     ],
     "remove_files": [

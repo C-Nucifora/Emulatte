@@ -1,0 +1,3 @@
+ro.emulatte.revision       u:object_r:build_prop:s0 exact string
+ro.emulatte.payload_sha256 u:object_r:build_prop:s0 exact string
+ro.emulatte.stock_build    u:object_r:build_prop:s0 exact string

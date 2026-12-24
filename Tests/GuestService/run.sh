@@ -15,11 +15,11 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
-    "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" \
+    "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" "$source/ObbFiles.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
     "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \
     "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java" \
-    "$tests/HostStateRulesTest.java" "$tests/ManageRulesTest.java"
+    "$tests/HostStateRulesTest.java" "$tests/ManageRulesTest.java" "$tests/ObbFilesTest.java"
 java -cp "$work" org.local.emulatte.guest.WireTest
 java -cp "$work" org.local.emulatte.guest.ArgumentsTest
 java -cp "$work" org.local.emulatte.guest.NotificationMirrorTest
@@ -29,3 +29,4 @@ java -cp "$work" org.local.emulatte.guest.ClipboardFilterTest
 java -cp "$work" org.local.emulatte.guest.ContentOfferPlanTest
 java -cp "$work" org.local.emulatte.guest.HostStateRulesTest
 java -cp "$work" org.local.emulatte.guest.ManageRulesTest
+java -cp "$work" org.local.emulatte.guest.ObbFilesTest "$work"

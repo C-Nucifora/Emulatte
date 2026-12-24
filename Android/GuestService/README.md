@@ -60,7 +60,7 @@ File export and folder access use Android's file picker.
 | `MODIFY_DAY_NIGHT_MODE` | Set light or dark for `host.state`. Listed in the privapp allowlist. |
 | `CHANGE_CONFIGURATION` | Set the system languages for `host.state`. Listed in the privapp allowlist. |
 | `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
-| `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
+| `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. The allowed app-op gives the service its OBB mount at startup. See [expansion file access](#expansion-file-access). |
 | `REQUEST_DELETE_PACKAGES` | Request a user-confirmed uninstall. The app does not ask for `DELETE_PACKAGES`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get` and background `clipboard.watch`. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
@@ -105,8 +105,8 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
+| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
+| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
 
 `GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
 
@@ -129,6 +129,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `op` | Request fields | Success reply fields |
 | --- | --- | --- |
 | `list` | none | `sdk`, `apps` as `{package, activity, label, category, versionName, versionCode}` |
+| `image.info` | none | `image` with the eight strings below |
 | `displays` | none | `displays` as `{id, uniqueID, width, height, port, rotation, density}` |
 | `displays.watch` | none | event stream |
 | `display.density` | `display`, `port`, `density` | none |
@@ -141,6 +142,9 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `app.settings` | `package`, `display` | none |
 | `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
 | `settings.open` | `page`, `display` | none |
+| `obb.list` | `package` | `files` as `{name, size}` |
+| `obb.import` | `package`, `name`, `size`, then raw bytes | none |
+| `obb.remove` | `package`, `name` | none |
 | `clipboard.get` | none | `text` |
 | `clipboard.set` | `text` | none |
 | `clipboard.watch` | none | event stream |
@@ -193,6 +197,23 @@ The service calls `IWindowManager.setForcedDisplayDensityForUser` for user 0. A 
 On Android 17, [WindowManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#6775) checks `WRITE_SECURE_SETTINGS`. [DisplayContent.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#3696) applies the density. [LocalDisplayAdapter.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LocalDisplayAdapter.java#603) can derive the initial value from a density mapping or the internal display's static density.
 
 The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+/refs/tags/android-17.0.0_r2/hals/hwc3/Display.cpp#310) marks each panel internal. [LocalDisplayAdapter.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LocalDisplayAdapter.java#889) sets `FLAG_ROTATES_WITH_CONTENT`. [DisplayRotation.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#1158) ignores the sensor on secondary displays but still checks the app's orientation. [DisplayContent.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#3599) reconfigures the [natural orientation](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#395) after a mode change. Touches stay in panel coordinates. [TouchInputMapper.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/inputflinger/reader/mapper/TouchInputMapper.cpp#811) accounts for viewport rotation.
+
+### Image identity
+
+`image.info` takes no arguments. The Mac calls `GuestClient.imageInfo()`. The reply's `image` object contains only build metadata, so the service can return it while locked. All fields are strings, including `sdk`. A missing property gives an empty string.
+
+| Field | Android property |
+| --- | --- |
+| `revision` | `ro.emulatte.revision` |
+| `payloadSHA256` | `ro.emulatte.payload_sha256` |
+| `stockBuild` | `ro.emulatte.stock_build` |
+| `fingerprint` | `ro.build.fingerprint` |
+| `release` | `ro.build.version.release` |
+| `sdk` | `ro.build.version.sdk` |
+| `type` | `ro.build.type` |
+| `securityPatch` | `ro.build.version.security_patch` |
+
+[SystemProperties.get](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/os/SystemProperties.java#138) reads each key. The [system_ext mappings](sepolicy/private/property_contexts) label just the three Emulatte keys as `build_prop`. [Android init](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/property_service.cpp#1292) loads this file. [Platform policy](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/private/domain.te#528) already allows all domains to read `build_prop` and `fingerprint_prop`.
 
 ### Package installs
 
@@ -292,6 +313,57 @@ The app stays stopped, without its alarms and notifications, until something sta
 Android has no confirmation that another app can request for clearing one package. The calls that clear directly need `CLEAR_APP_USER_DATA` or `INTERNAL_DELETE_CACHE_FILES`, and the service holds neither. So `ok` means only that the page opened. If `app.info` reports `storage`, call it afterwards to see the new sizes.
 
 Clear storage asks the user to confirm. Clear cache does not. Android can disable either button, for example for a system app or a device admin, and an app can replace Clear storage with its own screen. The guest refuses its own package with `"code":"refused"`.
+
+### Expansion file access
+
+All three OBB operations use the primary shared volume and require an installed package visible to the service. They follow the same lock rule as `file.import`. Listing can reveal private file names. Import and removal can change game data without another Android prompt.
+
+Before first use, open **Settings > Apps > Special app access > Install unknown apps**. Allow Emulatte Guest Service as a source on an ongoing basis, then restart Android. This lets the service write other packages' OBB directories. The service still asks for confirmation for each APK install. If the OBB root is not writable, the request fails with setup instructions.
+
+Android 17 makes these checks:
+
+- The [manifest permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/res/AndroidManifest.xml#7163) is `signature|appop`. [StorageManagerService](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#4662) selects `MOUNT_MODE_EXTERNAL_INSTALLER` for `INSTALL_PACKAGES` or an allowed `OP_REQUEST_INSTALL_PACKAGES` for the UID. The service uses the latter. [Settings](https://android.googlesource.com/platform/packages/apps/Settings/+/android-17.0.0_r2/src/com/android/settings/applications/appinfo/ExternalSourcesDetails.java#148) sets that mode. [One-session consent](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/pm/PackageInstallerSession.java#5731) changes only the session. [Granting the app-op](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#5081) does not restart a running process.
+- [ProcessList](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/am/ProcessList.java#1770) adds `EXT_OBB_RW_GID` and [skips the private storage mount](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/am/ProcessList.java#2486). [Zygote](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/jni/com_android_internal_os_Zygote.cpp#896) binds the installer view at `/storage`. [vold](https://android.googlesource.com/platform/system/vold/+/android-17.0.0_r2/model/EmulatedVolume.cpp#190) gives installers writable OBB directories. [MediaProvider](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/MediaProvider.java#13188) confines installer access to OBB paths among private directories.
+- For a directory created after installation, [StorageManagerService.fixupAppDir](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#3515) asks [vold](https://android.googlesource.com/platform/system/vold/+/android-17.0.0_r2/Utils.cpp#367) to assign the game's UID and set its default access control list. New files need to inherit that access for the game to read them.
+- [player_guest_app](sepolicy/private/player_guest_app.te) uses [app_domain](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/public/te_macros#188). [Platform app rules](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/private/app.te#148) already grant directory and file creation on visible shared storage, including `media_rw_data_file`. [Those permissions](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/public/global_macros#35) include rename and unlink. OBB access needs no new SELinux allow rule.
+
+### List expansion files
+
+`obb.list` takes `package`. It returns `files`, an array of regular `.obb` files directly in `Android/obb/<package>/`. Each entry has a `name` and a 64-bit byte `size`. A missing package directory gives an empty array. The guest skips links, subdirectories and unfinished transfers.
+
+### Import an expansion file
+
+Send the frame followed immediately by exactly `size` raw bytes.
+
+```json
+{"v":1,"op":"obb.import","package":"org.example.game","name":"main.12.org.example.game.obb","size":5368709120}
+```
+
+Use a single file name with a nonempty stem and the suffix `.obb`. Slash, backslash and NUL are invalid. The size is a non-negative signed 64-bit integer. There is no separate transfer limit. The guest checks usable space for the entire new file, even when replacing one. This check does not reserve space.
+
+The guest streams to a temporary file in the same directory. It checks the lock before and after each read. After syncing the file it rechecks the package, connection and lock, then renames the file over the destination. A failed stream or rename removes the temporary file and preserves the old expansion. If the reply is lost after rename, use `obb.list` to check the result.
+
+### Remove an expansion file
+
+`obb.remove` takes `package` and `name` with the same rules as import. It deletes one regular file. A missing file, link or directory gives an error. Success carries no extra fields.
+
+### XAPK installer integration
+
+Use `archive.summary.obbFiles`. In `manifest.json`, each `expansions[].file` names the zip entry. Its destination is `install_path` if present, otherwise `file`. Without declared expansions, use direct `.obb` entries in `Android/obb/<package>/`. Only accept destinations directly under that exact package directory. Use the destination leaf for `name` and the uncompressed byte count for `size`.
+
+The current installer still rejects archives with expansions. Once the inspector can stream an `OBBFile`, remove the OBB checks in the installability test and `GuestClient.install`. After the APK install succeeds, send each expansion before launching the game. The stream overload below is the part the inspector still needs.
+
+```swift
+for file in archive.summary.obbFiles {
+  let name = (file.destination as NSString).lastPathComponent
+  try await client.importObb(package: archive.summary.packageName, name: name, size: file.size,
+                             progress: reportBytes) { write in
+    try archive.stream(file, write)
+  }
+}
+```
+
+Progress counts bytes sent for this file. The call returns after Android confirms the rename. If an import fails, the APKs and earlier expansions stay installed.
 
 ### Clipboard
 
@@ -599,7 +671,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They need no Android device or VM.
+It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. The OBB file tests cover names, replacement, free space, cleanup and removal on the host filesystem. They need no Android device or VM. Check the installer mount, ownership, game access, lock changes and image properties on a running guest.
 
 ## Checking a running VM
 

@@ -47,26 +47,53 @@ public struct GuestFiles: Sendable {
         return (input, info.st_size)
       }
 
-      // Read concurrently so a rejection can interrupt a blocked write.
-      async let receipt = Self.io {
-        defer { socket.cancel() }
-        guard case .name(let name, _) = try Self.reply(socket) else { throw GuestError.invalidReply }
-        return name
+      let reply = try await Self.upload(socket) {
+        try Self.stream(input, size: size, to: socket)
       }
-      do {
-        try await Self.io { try Self.stream(input, size: size, to: socket) }
-      } catch {
-        try Task.checkCancellation()
-        if error is GuestError || socket.isCancelled {
-          // A broken pipe may arrive before the reader finishes decoding the rejection.
-          _ = try await receipt
-          throw GuestError.invalidReply
-        }
-        socket.cancel()
-        throw error
-      }
-      return try await receipt
+      guard case .name(let name, _) = reply else { throw GuestError.invalidReply }
+      return name
     }
+  }
+
+  func sendExpansion(
+    package: String, name: String, size: Int64,
+    write: @escaping @Sendable (GuestSocket) throws -> Void
+  ) async throws {
+    try await withSocket { socket in
+      try await Self.io {
+        // With an empty entry the header alone can publish the file.
+        if size == 0 { try write(socket) }
+        try socket.connect(path: socketPath)
+        try Request(op: "obb.import", package: package, name: name, size: size).write(to: socket)
+      }
+      let reply = try await Self.upload(socket) {
+        if size > 0 { try write(socket) }
+      }
+      guard case .complete = reply else { throw GuestError.invalidReply }
+    }
+  }
+
+  private static func upload(
+    _ socket: GuestSocket, write: @escaping @Sendable () throws -> Void
+  ) async throws -> Reply {
+    // Read concurrently so a rejection can interrupt a blocked write.
+    async let receipt = io {
+      defer { socket.cancel() }
+      return try reply(socket)
+    }
+    do {
+      try await io(write)
+    } catch {
+      try Task.checkCancellation()
+      if error is GuestError || socket.isCancelled {
+        // A broken pipe may arrive before the reader finishes decoding the rejection.
+        _ = try await receipt
+        throw GuestError.invalidReply
+      }
+      socket.cancel()
+      throw error
+    }
+    return try await receipt
   }
 
   /// Either picker can cancel. The guest supplies a suggestion only, never a Mac path.
@@ -229,6 +256,7 @@ public struct GuestFiles: Sendable {
   private struct Request: Encodable {
     let v = 1
     let op: String
+    var package: String?
     var name: String?
     var size: Int64?
     var limit: Int64?

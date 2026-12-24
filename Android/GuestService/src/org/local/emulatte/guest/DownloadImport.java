@@ -116,7 +116,7 @@ final class DownloadImport {
         return stem;
     }
 
-    private static void requireUnlocked(Context context) throws RequestException {
+    static void requireUnlocked(Context context) throws RequestException {
         if (!GuestApplication.sharingAllowed(context)) {
             throw new RequestException("Unlock Android to transfer files.");
         }
@@ -138,10 +138,13 @@ final class DownloadImport {
         }
     }
 
-    private static void requireConnected(FileInputStream in)
-            throws RequestException, IOException, ErrnoException {
+    static void requireConnected(FileInputStream in) throws RequestException {
         StructPollfd socket = new StructPollfd();
-        socket.fd = in.getFD();
+        try {
+            socket.fd = in.getFD();
+        } catch (IOException e) {
+            throw new RequestException("Could not check the file transfer.");
+        }
         socket.events = (short) OsConstants.POLLIN;
         StructPollfd[] sockets = {socket};
         while (true) {
@@ -153,7 +156,7 @@ final class DownloadImport {
                 return;
             } catch (ErrnoException e) {
                 if (e.errno != OsConstants.EINTR) {
-                    throw e;
+                    throw new RequestException("Could not check the file transfer.");
                 }
             }
         }

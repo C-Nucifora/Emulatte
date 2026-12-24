@@ -180,5 +180,13 @@ def install(data):
             path = write(f"{part}/etc/permissions/privapp-permissions-{package}.xml")
             current = path.read_bytes() if path.exists() else b""
             path.write_bytes(merge_allowlist(current, app["allowlist"].read_bytes(), package))
-    policy.compile_policy(Path("fs"), data["policy"])
+    rules = []
+    for source in data["policy"]:
+        if source.name == "property_contexts":
+            path = write("system_ext/etc/selinux/system_ext_property_contexts")
+            with path.open("a") as out:
+                out.write("\n" + source.read_text())
+        else:
+            rules.append(source)
+    policy.compile_policy(Path("fs"), rules)
     return changed

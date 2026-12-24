@@ -146,6 +146,24 @@ class Payload(Scratch):
         self.assertIn(ROOT / "Android/Image/input/input-port-associations.xml",
                       [f["source"] for f in data["files"]])
 
+    def test_image_properties_keep_stock_contexts(self):
+        data = payload.load(TOOL / "payload.json")
+        contexts = ROOT / "Android/GuestService/sepolicy/private/property_contexts"
+        self.assertIn(contexts, data["policy"])
+        with contextlib.chdir(self.work):
+            target = Path("fs/system_ext/etc/selinux/system_ext_property_contexts")
+            target.parent.mkdir(parents=True)
+            target.write_text("stock")
+            Path("META").mkdir()
+            with patch("policy.compile_policy") as compile_policy:
+                payload.install(dict(files=[], properties={}, overlays=[], apps=[],
+                                     policy=[contexts]))
+                compile_policy.assert_called_once_with(Path("fs"), [])
+            self.assertEqual(target.read_text(), "stock\n" + contexts.read_text())
+            self.assertEqual([line.split() for line in contexts.read_text().splitlines()],
+                             [[f"ro.emulatte.{key}", "u:object_r:build_prop:s0", "exact", "string"]
+                              for key in ("revision", "payload_sha256", "stock_build")])
+
     def test_reject_unsafe_destination(self):
         for name in ("/product/file", "product/../escape", "vendor//bad", "system/etc/a", "vendor/*"):
             with self.assertRaises(ValueError):

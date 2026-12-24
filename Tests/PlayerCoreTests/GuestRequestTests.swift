@@ -29,6 +29,25 @@
         })
     }
 
+    @Test func imageInfoPreservesBuildStringsAndMissingStamps() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "image.info"])
+          try guest.reply(
+            #"{"v":1,"ok":true,"image":{"revision":"123abc","payloadSHA256":"","stockBuild":"17174557","#
+              + #""fingerprint":"aosp/test","release":"17","sdk":"37","type":"userdebug","#
+              + #""securityPatch":"2026-09-05"}}"#)
+        },
+        test: { client in
+          let info = try await client.imageInfo()
+          let expected = GuestImageInfo(
+            revision: "123abc", payloadSHA256: "", stockBuild: "17174557",
+            fingerprint: "aosp/test", release: "17", sdk: "37", type: "userdebug",
+            securityPatch: "2026-09-05")
+          #expect(info == expected)
+        })
+    }
+
     @Test func displaysReturnsEveryField() async throws {
       try await withGuest(
         script: { guest in
