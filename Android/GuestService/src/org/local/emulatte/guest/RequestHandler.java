@@ -21,6 +21,7 @@ final class RequestHandler {
     private final Installer mInstaller;
     private final PowerManager mPower;
     private final TextClipboard mClipboard;
+    private final ContentOffer mContentOffer;
     private final Clock mClock;
 
     RequestHandler(Context context) {
@@ -30,6 +31,7 @@ final class RequestHandler {
         mInstaller = new Installer(context);
         mPower = context.getSystemService(PowerManager.class);
         mClipboard = new TextClipboard(context);
+        mContentOffer = new ContentOffer(context, mDisplays);
         mClock = new Clock(context);
     }
 
@@ -60,6 +62,11 @@ final class RequestHandler {
             case "install" -> mInstaller.install(request, in);
             case "clipboard.get" -> reply.put("text", mClipboard.read());
             case "clipboard.set" -> mClipboard.write(requireString(request, "text"));
+            case "clipboard.watch" -> {
+                ClipboardWatch.watch(mContext, in, out);
+                return true;
+            }
+            case "content.offer" -> mContentOffer.offer(request);
             case "clock.set" -> mClock.set(request);
             case "file.import" -> reply.put("name", DownloadImport.receive(mContext, request, in));
             case "file.export" -> {

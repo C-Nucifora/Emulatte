@@ -13,7 +13,7 @@
          The host protocol exposes shutdown only. -->
     <uses-permission android:name="android.permission.REBOOT" />
 
-    <!-- Platform signature permission for an explicit clipboard transfer. -->
+    <!-- Platform signature permission for clipboard.get and background clipboard.watch. -->
     <uses-permission android:name="android.permission.READ_CLIPBOARD_IN_BACKGROUND" />
 
     <!-- Let the service turn Wi-Fi on and join the VM's access point. Android also accepts the
@@ -37,6 +37,18 @@
             <action android:name="android.intent.action.OPEN_DOCUMENT" />
             <category android:name="android.intent.category.OPENABLE" />
             <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="*/*" />
         </intent>
     </queries>
 

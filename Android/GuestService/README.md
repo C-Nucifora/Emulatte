@@ -2,7 +2,7 @@
 
 `EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
 
-It lists and launches apps, reports displays and icons, installs APKs, transfers clipboard text and files, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
+It lists and launches apps, reports displays and icons, installs APKs, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
 
 ## Status
 
@@ -56,7 +56,7 @@ File export and folder access use Android's file picker.
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
 | `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager. Listed in the privapp allowlist. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
-| `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get`. |
+| `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get` and background `clipboard.watch`. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
 
 ### Persistent app conditions
@@ -66,7 +66,7 @@ File export and folder access use Android's file picker.
 - If the vsock listener fails, the service tries to open it again after 5 seconds.
 - It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
 - The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
-- A process restart drops open connections, including the folder share, display and notification watches, and pickers. On startup the service abandons leftover install sessions.
+- A process restart drops open connections, including the folder share, display, clipboard and notification watches, and pickers. On startup the service abandons leftover install sessions.
 
 ## Networking
 
@@ -91,12 +91,16 @@ The service itself still has no `INTERNET` permission and no IP sockets. This ha
 
 There is no client authentication or encryption in the protocol. Any process that can open the engine's `<runtime>/vsock.sock` can use every operation below, subject to Android's prompts and lock checks. The Mac creates a managed runtime folder with mode `0700`. In attach mode it checks the folder mode and the ownership of the folder and sockets. Treat every process running as the same macOS user as trusted.
 
+While a `clipboard.watch` connection is open, the guest sends newly copied plain-text clips to the Mac without a per-transfer user action. That happens only while user 0 is in the foreground and unlocked with no keyguard showing, and only for a single non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked `EXTRA_IS_SENSITIVE`, and at most 1,048,576 UTF-8 bytes. Nothing copied before the watch started or while Android was locked is sent, and clips written by `clipboard.set` carry `EXTRA_IS_SENSITIVE` so they are never echoed back.
+
+`content.offer` grants the target package read access only to published, non-trashed files in `Downloads` owned by `org.local.emulatte.guest`. The service uses `<queries>` intent filters to resolve share and view targets and holds no permission to inspect other apps' running tasks.
+
 ### Lock state
 
 | Requirement | Operations |
 | --- | --- |
 | Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `file.import`, `file.export`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
+| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
 
 `GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
 
@@ -127,8 +131,10 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `install` | `package`, `parts` as `{name, size}`, then raw bytes | none |
 | `clipboard.get` | none | `text` |
 | `clipboard.set` | `text` | none |
+| `clipboard.watch` | none | event stream |
 | `file.import` | `name`, `size`, then raw bytes | `name` |
 | `file.export` | none, then `file.accept` | see below |
+| `content.offer` | `display`, `package`, and either `files` or `text` | none |
 | `notifications.status` | none | `allowed` |
 | `notifications.request` | none | `allowed` |
 | `notifications.watch` | none | event stream |
@@ -190,9 +196,29 @@ These checks cannot rule out a race. The connection can close just after a check
 
 ### Clipboard
 
-Each transfer is one explicit request. The service registers no clipboard listener.
+`clipboard.get` and `clipboard.set` are one-shot transfers. `clipboard.watch` is an opt-in event stream for automatic Android-to-Mac sync.
 
-`clipboard.get` requires a single, non-empty `text/plain` item with no URI, intent or HTML, not marked sensitive. `clipboard.set` marks the new clip sensitive and confirms the write through its description without reading the text back. As a result, `clipboard.get` will not export text that the Mac set.
+`clipboard.get` requires a single, non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked sensitive. `clipboard.set` marks the new clip sensitive (`ClipDescription.EXTRA_IS_SENSITIVE`) and confirms the write through its description without reading the text back. As a result, neither `clipboard.get` nor `clipboard.watch` exports text that the Mac set.
+
+`clipboard.watch` registers a `ClipboardManager.OnPrimaryClipChangedListener`, which Android 17's `ClipboardService` delivers in the background because the app holds `READ_CLIPBOARD_IN_BACKGROUND`. The listener exists only while a watch connection is open. Send nothing after the request; close the connection to stop.
+
+| `event` | Other fields |
+| --- | --- |
+| `ready` | none |
+| `changed` | `seq`, `text` |
+| `disconnected` | none. The watch is over. |
+
+`seq` starts at 1 for each watch connection and increases by 1 for each `changed` event sent.
+
+A clip produces a `changed` event only if all of these hold:
+
+- User 0 is in the foreground and unlocked, with no keyguard showing, both before and after reading the clip. Locking discards pending work. Unlocking snapshots the current clip's timestamp so nothing copied before the watch started or while locked is sent.
+- `ClipDescription` has exactly one MIME type (`text/plain`) and does not set `EXTRA_IS_SENSITIVE`. The watch checks `getPrimaryClipDescription()` first, so Mac writes, sensitive clips and non-text clips are skipped without calling `getPrimaryClip()`.
+- The clip has one item with non-empty text and no URI, intent, intent sender or HTML.
+- The text is at most 1,048,576 UTF-8 bytes (1 MiB). Longer clips are skipped silently without advancing `seq` and without ending the watch; explicit `clipboard.get` can still pull them up to the Mac's 16 MiB reply frame cap.
+- Its `ClipDescription.getTimestamp()` differs from the last seen timestamp (when non-zero), which suppresses the duplicate callback Android's text classifier fires after classifying a clip.
+
+Only one `clipboard.watch` can run at a time. A second request gets an error reply with `"code":"busy"` and leaves the active watch untouched. The socket sets a 5-second send timeout so a stalled host cannot hold the slot.
 
 ### File import
 
@@ -222,6 +248,29 @@ The picker and the Mac's save panel have no deadline. The temporary activity mov
 The reply in step 3 also has `size` if the app that supplies the file gave one. That app can leave it out or get it wrong. `limit` is the most bytes the Mac will take: the free space on the destination disk less 2 GiB, or half of the free space if that is more. The guest stops at a chunk boundary and reports an error rather than go past it. The Mac counts the bytes too. Without `limit`, the guest sends the whole file.
 
 The app that supplies the file can stall any call into it. The guest makes those calls on a separate thread and checks the connection twice a second, so a cancelled export releases its connection and read grant even if the app never answers. The separate thread ends when the app answers or dies.
+
+### Content offer
+
+`content.offer` delivers files just imported with `file.import`, or a piece of plain text, to the package the Mac launched on a given display.
+
+```json
+{"v":1,"op":"content.offer","display":2,"package":"com.example.notes","files":["notes.pdf"]}
+{"v":1,"op":"content.offer","display":2,"package":"com.example.notes","text":"https://example.com"}
+```
+
+`display` must be an available physical display ID from `displays`. `package` must be a valid Android package name of at most 255 characters that is installed. Pass either a non-empty `files` array of single file names returned by `file.import`, or a non-empty `text` string, never both.
+
+The operation requires the same unlocked user-0 state as `file.import`, checked on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` is true, the error reply includes `"code":"locked"`.
+
+For `files`, the guest looks up each name in `MediaStore.Downloads` under `Downloads/`, restricted to published (`IS_PENDING = 0`), non-trashed (`IS_TRASHED = 0`) rows owned by `org.local.emulatte.guest`. It reads each row's MIME type, falls back to the file extension when unknown, and normalizes malformed or wildcard values to `application/octet-stream`.
+
+The guest resolves exported `CATEGORY_DEFAULT` activities in `package` using `<queries>` entries for `ACTION_SEND`, `ACTION_SEND_MULTIPLE` and `ACTION_VIEW` (`content` scheme), then starts the matching intent on `display` with `ActivityOptions.setLaunchDisplayId()` and `FLAG_ACTIVITY_NEW_TASK`:
+
+- `text`: `ACTION_SEND` with type `text/plain` and `EXTRA_TEXT`.
+- One file: `ACTION_SEND` with `EXTRA_STREAM`, `ClipData` and `FLAG_GRANT_READ_URI_PERMISSION` first. If `package` has no exported activity for `ACTION_SEND`, the guest falls back to `ACTION_VIEW` with the content URI as data, the file's MIME type and `FLAG_GRANT_READ_URI_PERMISSION`.
+- Multiple files: `ACTION_SEND_MULTIPLE` with `EXTRA_STREAM`, `ClipData` containing every URI and `FLAG_GRANT_READ_URI_PERMISSION`. The intent type is the exact MIME type when all files match, `type/*` when they share a primary type, or `*/*` when mixed. When the common type has a wildcard, the guest checks that the chosen activity matches every distinct file MIME type in the drop.
+
+If `package` has no exported activity that accepts the content, the guest replies with `"code":"unsupported"` so the Mac can tell the user the files remain in Downloads. All other failures omit `code`.
 
 ### Notifications
 
@@ -400,7 +449,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times and time zones, the notification rules, the folder limits per app and how an export is cut off or cancelled. They need no Android device or VM.
+It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times and time zones, the notification rules, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They need no Android device or VM.
 
 ## Checking a running VM
 

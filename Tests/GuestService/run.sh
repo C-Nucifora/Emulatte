@@ -15,10 +15,14 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
     "$source/ExportStream.java" \
+    "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
-    "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java"
+    "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \
+    "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java"
 java -cp "$work" org.local.emulatte.guest.WireTest
 java -cp "$work" org.local.emulatte.guest.ArgumentsTest
 java -cp "$work" org.local.emulatte.guest.NotificationMirrorTest
 java -cp "$work" org.local.emulatte.guest.MacFolderUsageTest
 java -cp "$work" org.local.emulatte.guest.ExportStreamTest
+java -cp "$work" org.local.emulatte.guest.ClipboardFilterTest
+java -cp "$work" org.local.emulatte.guest.ContentOfferPlanTest
