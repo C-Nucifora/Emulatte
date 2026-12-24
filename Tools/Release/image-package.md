@@ -95,7 +95,9 @@ An old package keeps its valid signature. A server, or anyone who controls it, c
 
 **What this doesn't stop.** A server can go on offering the installed version and hide a newer one. A Mac with no images yet has no record, so it accepts any validly signed package. The format has no expiry date, because a date nobody renews would stop downloads for everyone.
 
-To add one later, put an optional `expires` field in the manifest, with a UTC time such as `2027-06-30T00:00:00Z`. It is covered by the signature. Readers written before then ignore it and keep working, so `format` stays `1`. Newer readers refuse a package whose time has passed. Re-sign the current manifest with a later time before it runs out. The chunks don't change. If old readers must obey the date too, raise `format` instead, which stops them from reading the package at all.
+**Plan.** Two later changes close these gaps, and neither changes this format. First, the app ships with a minimum image `sequence`, raised in each app release. It refuses a package below it, so a server can't give a new install an image older than the app expects. Later, the signed [update feed](updates.md) also carries the newest image `sequence`. The app can then tell when an image server offers less than that. The feed has its own key and its own host, or a server that hides one could hide both.
+
+To add an expiry date later, put an optional `expires` field in the manifest, with a UTC time such as `2027-06-30T00:00:00Z`. It is covered by the signature. Readers written before then ignore it and keep working, so `format` stays `1`. Newer readers refuse a package whose time has passed. Re-sign the current manifest with a later time before it runs out. The chunks don't change. If old readers must obey the date too, raise `format` instead, which stops them from reading the package at all.
 
 ## Hosting
 
