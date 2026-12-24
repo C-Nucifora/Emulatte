@@ -139,7 +139,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - The exact entitlements in the table above, the hardened runtime, and with Developer ID a timestamp and one team.
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.
-- No path into the builder's home folder, and no `LSFileQuarantineEnabled`.
+- No path into the builder's home folder in any file, and no `LSFileQuarantineEnabled`.
 - Every crate and source named in the two licence indexes has its texts, and the renderer's pins match [renderer.sources](../Engine/renderer.sources).
 - Gatekeeper's verdict.
 

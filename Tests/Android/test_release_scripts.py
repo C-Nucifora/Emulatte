@@ -203,6 +203,13 @@ class VerifyTests(ScriptCase):
         (self.stubs / "stapled").unlink()
         self.fails("no stapled ticket", "--notarized")
 
+    def test_finds_the_home_folder_in_any_file(self):
+        write(self.app / "Contents/Resources/Renderer/source.properties", "from %s/src" % self.home)
+        self.fails("source.properties: contains a path into this user")
+        write(self.app / "Contents/Resources/Renderer/source.properties")
+        write(self.app / "Contents/Helpers/avo-vmm", bytes.fromhex("cffaedfe") + str(self.home).encode() + b"/src")
+        self.fails("avo-vmm: contains a path into this user")
+
 
 if __name__ == "__main__":
     unittest.main()

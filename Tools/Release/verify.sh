@@ -154,7 +154,6 @@ for key, value in sorted(plistlib.loads(data).items() if data else []):
             *) within "$(expand "$file" "$path")" || fail "$relative: search path $path is outside the bundle" ;;
         esac
     done < <(rpaths "$file")
-    if grep -qaF -- "$HOME/" "$file"; then fail "$relative: contains a path into this user's home folder"; fi
 
     if (( failures == before )); then
         ok "$relative  id=$identifier  entitlements: ${found:-none}"
@@ -178,6 +177,9 @@ while IFS= read -r -d '' link; do
         fail "${link#"$app/"} -> $target is not a relative link inside the bundle"
     fi
 done < <(find "$app" -type l -print0)
+while IFS= read -r -d '' file; do
+    if grep -qaF -- "$HOME/" "$file"; then fail "${file#"$app/"}: contains a path into this user's home folder"; fi
+done < <(find "$app" -type f -print0)
 for key in NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
     [[ -n $(plist_value "$contents/Info.plist" "$key") ]] || fail "Info.plist has no $key"
 done
