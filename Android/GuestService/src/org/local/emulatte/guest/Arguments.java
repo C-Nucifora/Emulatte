@@ -36,6 +36,19 @@ final class Arguments {
         }
     }
 
+    static int density(long id, long port, long dpi, int enabledPort) throws RequestException {
+        if (id <= 0 || id > Integer.MAX_VALUE || port <= 0) {
+            throw new RequestException("expected a secondary display and port");
+        }
+        if (dpi < 72 || dpi > 640) {
+            throw new RequestException("density must be between 72 and 640 dpi");
+        }
+        if (enabledPort != port) {
+            throw new RequestException("display is no longer available on that port");
+        }
+        return (int) dpi;
+    }
+
     /** Takes the raw JSON value, or null if the request has no size. */
     static int iconPixels(Object size) throws RequestException {
         if (size == null) {

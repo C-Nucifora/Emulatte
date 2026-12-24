@@ -46,17 +46,22 @@ final class Displays {
 
     /** Returns the display ID if it names a display that {@link #list} would report. */
     int require(long id) throws RequestException {
-        if (id >= 0 && id <= Integer.MAX_VALUE) {
-            Display display = mDisplayManager.getDisplay((int) id);
-            if (display != null && physicalPort(display) != DisplayAddress.INVALID_PORT) {
-                return (int) id;
-            }
+        if (enabledPort(id) != DisplayAddress.INVALID_PORT) {
+            return (int) id;
         }
         throw new RequestException("display " + id + " is not an available physical display");
     }
 
-    private static int physicalPort(Display display) {
-        DisplayAddress address = display.getAddress();
-        return address == null ? DisplayAddress.INVALID_PORT : address.getPort();
+    int enabledPort(long id) {
+        // getDisplay(id) can still find a disabled panel. Use the same set as list().
+        for (Display display : mDisplayManager.getDisplays()) {
+            if (display.getDisplayId() == id) {
+                DisplayInfo info = new DisplayInfo();
+                if (display.getDisplayInfo(info) && info.address != null) {
+                    return info.address.getPort();
+                }
+            }
+        }
+        return DisplayAddress.INVALID_PORT;
     }
 }

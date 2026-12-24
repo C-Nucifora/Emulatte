@@ -8,6 +8,19 @@ final class ArgumentsTest {
     private static int sFailed;
 
     public static void main(String[] args) {
+        test("density: only the observed secondary port can change", () -> {
+            equal(72, Arguments.density(2, 3, 72, 3));
+            equal(640, Arguments.density(2, 3, 640, 3));
+            rejected("secondary", () -> Arguments.density(0, 3, 160, 3));
+            rejected("secondary", () -> Arguments.density(2, 0, 160, 0));
+            rejected("secondary", () -> Arguments.density((1L << 32) + 2, 3, 160, 3));
+            rejected("available", () -> Arguments.density(2, 3, 160, -1));
+            rejected("available", () -> Arguments.density(2, 3, 160, 4));
+            rejected("available", () -> Arguments.density(2, (1L << 32) + 3, 160, 3));
+            for (long dpi : new long[] {71, 641, (1L << 32) + 160}) {
+                rejected("density", () -> Arguments.density(2, 3, dpi, 3));
+            }
+        });
         test("icon: a missing size keeps the original 192 px", () ->
                 equal(192, Arguments.iconPixels(null)));
         test("icon: both limits and either JSON integer type are accepted", () -> {
