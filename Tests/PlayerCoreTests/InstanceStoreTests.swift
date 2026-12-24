@@ -15,6 +15,37 @@
       #expect(!settings.isConfigured)
     }
 
+    @Test func availableSpaceDoesNotCreateAnInstance() throws {
+      try withImages { images in
+        let free = try #require(images.store.availableSpaceGiB)
+        #expect(free >= 0)
+        #expect(!files.fileExists(atPath: images.support.path))
+      }
+    }
+
+    @Test func publishedDiskMustExistAndMatchItsOriginalCapacity() throws {
+      try withImages { images in
+        let selection = try images.resolve(size: 1)
+        let instance = images.store.directory(for: selection)
+        let disk = instance.appending(path: "userdata.img")
+        try Data("published".utf8).write(to: instance.appending(path: "disks.manifest"))
+        #expect(throws: PlayerError.self) { try images.resolve(selection) }
+        try userdata.write(to: disk)
+        #expect(throws: PlayerError.self) { try images.resolve(size: 2) }
+        #expect(try Data(contentsOf: disk) == userdata)
+
+        let file = try FileHandle(forWritingTo: disk)
+        try file.truncate(atOffset: 1 << 30)
+        try file.close()
+        #expect(try images.resolve(selection) == selection)
+        #expect(try images.resolve(size: 2) == selection)
+        let moved = instance.appending(path: "moved.img")
+        try files.moveItem(at: disk, to: moved)
+        try files.createSymbolicLink(at: disk, withDestinationURL: moved)
+        #expect(throws: PlayerError.self) { try images.resolve(selection) }
+      }
+    }
+
     @Test func choosingImagesAgainRestoresTheRequestedSizeForANewDisk() throws {
       try withImages { images in
         let existing = try images.resolve(size: 32)

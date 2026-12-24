@@ -109,6 +109,24 @@ struct InstanceStore: Sendable {
       return Stamp(info)
     }
 
+    func reopenDirectory(at url: URL, flags: Int32 = 0) throws -> File {
+      let current = try File(url, O_RDONLY | O_DIRECTORY | flags)
+      let before = try status()
+      let after = try current.status()
+      guard before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
+        throw PlayerError("The folder at \(url.path) changed while checking the images. Try again.")
+      }
+      return current
+    }
+
+    func verifyImages(_ images: [Manifest.Image]) throws {
+      for image in images {
+        guard try File(image.name, in: self).imageStamp() == image.stamp else {
+          throw PlayerError("\(image.name) changed while checking the snapshot. Try again.")
+        }
+      }
+    }
+
     func sync() throws {
       guard fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0 else {
         throw InstanceStore.failure("Could not save \(name).")
@@ -145,6 +163,20 @@ struct InstanceStore: Sendable {
 
   init(support: URL) {
     self.support = support
+  }
+
+  var availableSpaceGiB: Int? {
+    // Setup can run before the first instance directory exists.
+    var folder = root
+    while !FileManager.default.fileExists(atPath: folder.path) {
+      let parent = folder.deletingLastPathComponent()
+      guard parent.path != folder.path else { return nil }
+      folder = parent
+    }
+    guard let volume = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
+      let bytes = volume.volumeAvailableCapacity, bytes >= 0
+    else { return nil }
+    return bytes >> 30
   }
 
   static func validateDataSize(_ sizeGiB: Int) throws {
@@ -184,18 +216,21 @@ struct InstanceStore: Sendable {
     let snapshot = try folder.createPrivateFolder("Images")
     var stamps: [Stamp] = []
     for name in names { stamps.append(try Self.copy(name, from: original, to: snapshot)) }
-    // A build that is still running could otherwise leave a mix of old and new images.
+    var recorded: [Manifest.Image] = []
+    for name in names {
+      let file = try File(name, in: snapshot)
+      let stamp = try file.imageStamp()
+      recorded.append(.init(name: name, sha256: try file.sha256(), stamp: stamp))
+    }
+    // A build can replace the whole folder while we copy or hash its images.
+    let current = try original.reopenDirectory(at: source)
     for (name, stamp) in zip(names, stamps) {
-      guard try File(name, in: original).imageStamp() == stamp else {
+      guard try File(name, in: current).imageStamp() == stamp else {
         throw PlayerError(
           "\(name) changed during the import. Wait for the build to finish and try again.")
       }
     }
-    var recorded: [Manifest.Image] = []
-    for name in names {
-      let file = try File(name, in: snapshot)
-      recorded.append(.init(name: name, sha256: try file.sha256(), stamp: try file.imageStamp()))
-    }
+    try folder.privateFolder("Images").verifyImages(recorded)
     let manifest = Manifest(id: UUID(), dataSizeGiB: dataSizeGiB, images: recorded)
     if let existing = try instance(matching: manifest.digest, in: instances) {
       return try reopen(existing, in: instances, digest: manifest.digest, names: names)
@@ -218,6 +253,23 @@ struct InstanceStore: Sendable {
     root.appending(path: id.uuidString, directoryHint: .isDirectory)
   }
 
+  // The engine publishes disks.manifest last. Its size option only applies on first boot.
+  private func dataDiskStamp(in folder: URL, sizeGiB: Int) throws -> Stamp? {
+    var info = stat()
+    guard lstat(folder.appending(path: "disks.manifest").path, &info) == 0 else {
+      if errno == ENOENT { return nil }
+      throw Self.failure("Could not check disks.manifest.")
+    }
+    guard lstat(folder.appending(path: "userdata.img").path, &info) == 0 else {
+      throw Self.failure("Could not check userdata.img.")
+    }
+    guard info.st_mode & S_IFMT == S_IFREG, info.st_size == (Int64(sizeGiB) << 30) else {
+      throw PlayerError(
+        "This instance needs a \(sizeGiB) GiB userdata.img. Restore all its disks together.")
+    }
+    return Stamp(info)
+  }
+
   /// Compares stamps on a normal launch. Moving to another Mac or restoring a
   /// backup changes them, so a mismatch falls back to the recorded SHA-256.
   private func reopen(
@@ -227,6 +279,7 @@ struct InstanceStore: Sendable {
     let folder = directory(id)
     do {
       let instance = try instances.privateFolder(id.uuidString)
+      let saved = try File(Self.manifestName, in: instance).imageStamp()
       var manifest = try readManifest(Manifest.self, in: instance)
       try Self.validateDataSize(manifest.dataSizeGiB)
       guard manifest.id == id, manifest.digest == digest, manifest.images.map(\.name) == names,
@@ -234,6 +287,7 @@ struct InstanceStore: Sendable {
       else {
         throw PlayerError("The manifest does not match this instance.")
       }
+      let disk = try dataDiskStamp(in: folder, sizeGiB: manifest.dataSizeGiB)
       let snapshot = try instance.privateFolder("Images")
       var restamped = false
       for index in manifest.images.indices {
@@ -251,7 +305,14 @@ struct InstanceStore: Sendable {
         manifest.images[index].stamp = stamp
         restamped = true
       }
-      if restamped { try write(manifest, in: instance) }
+      // Hashing can take minutes. Check the current paths before saving stamps or launching.
+      let current = try instance.reopenDirectory(at: folder, flags: O_NOFOLLOW)
+      guard try File(Self.manifestName, in: current).imageStamp() == saved,
+        try dataDiskStamp(in: folder, sizeGiB: manifest.dataSizeGiB) == disk
+      else { throw PlayerError("The instance changed while checking its disks. Try again.") }
+      try current.privateFolder("Images").verifyImages(manifest.images)
+      try Task.checkCancellation()
+      if restamped { try write(manifest, in: current) }
       return manifest.selection
     } catch let error as CancellationError {
       throw error

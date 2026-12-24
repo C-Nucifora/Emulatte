@@ -26,6 +26,7 @@ private let instanceStore = InstanceStore(support: PlayerPaths.support)
 
 public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public enum Mode: String, Codable, Sendable { case managed, attach }
+  public static let suggestedDataSizeGiB = 64
   public var mode: Mode = .managed
   public var executable: URL?
   /// Explicitly selecting a folder imports its current contents on the next start.
@@ -36,7 +37,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public var selection: InstanceSelection?
   private var requestedSizeGiB: Int?
   public var dataSizeGiB: Int {
-    get { selection?.dataSizeGiB ?? requestedSizeGiB ?? 64 }
+    get { selection?.dataSizeGiB ?? requestedSizeGiB ?? Self.suggestedDataSizeGiB }
     set { if selection == nil { requestedSizeGiB = newValue } }
   }
   public var renderer: URL?
@@ -49,6 +50,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public var refreshRate = 60
 
   public init() {}
+
+  public static var availableInstanceSpaceGiB: Int? { instanceStore.availableSpaceGiB }
 
   public static var maximumCPUs: Int? {
     #if arch(arm64)

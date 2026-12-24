@@ -5,6 +5,7 @@ import SwiftUI
 struct RuntimeView: View {
   @ObservedObject var model: LibraryModel
   @ObservedObject var session: RuntimeManager
+  @State private var availableGiB: Int?
 
   var body: some View {
     Form {
@@ -70,8 +71,21 @@ struct RuntimeView: View {
         if session.settings.mode == .managed {
           if session.settings.selection == nil {
             Text(
-              "The disk grows as Android writes data. You can choose its capacity only when creating an instance. Matching images reopen their existing disk."
-            )
+              "The suggested capacity is \(RuntimeConfiguration.suggestedDataSizeGiB) GiB. The disk grows as Android writes data. Matching images keep their existing disk and capacity."
+            ).task(id: session.phase) {
+              availableGiB =
+                session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceGiB : nil
+            }
+            if let availableGiB {
+              Text(
+                availableGiB == 0
+                  ? "Less than 1 GiB is free on the volume for Android data."
+                  : "\(availableGiB) GiB is free on the volume for Android data."
+              )
+              if session.settings.dataSizeGiB > availableGiB {
+                Text("You can choose a larger disk. Android waits if the volume fills up.")
+              }
+            }
           } else {
             Text(
               "Emulatte starts from a private copy. Choose the image folder again to import a new build. A different build starts with its own data disk."
@@ -117,6 +131,7 @@ struct RuntimeView: View {
   }
 
   private var statusDetail: String {
+    if let warning = session.diskWarning { return warning }
     if let gpu = session.graphics, session.phase != .stopping, session.phase != .paused {
       return session.gpuHasFrame
         ? "Rendering on \(gpu)" : "\(gpu) · Waiting for the first GPU frame"
@@ -182,15 +197,26 @@ struct RuntimeView: View {
               panel.directoryURL = engine
             }
           }
-          if panel.runModal() == .OK { value.wrappedValue = panel.url }
+          if panel.runModal() == .OK, session.phase == .stopped { value.wrappedValue = panel.url }
         }
       }
     }
   }
 
   private func numeric(_ name: String, value: Binding<Int>, unit: String) -> some View {
-    LabeledContent(name) {
-      TextField(name, value: value, format: .number.grouping(.never))
+    let text = Binding(
+      get: { session.invalidNumbers[name] ?? String(value.wrappedValue) },
+      set: { input in
+        guard session.phase == .stopped else { return }
+        guard let number = Int(input), number > 0 else {
+          session.invalidNumbers[name] = input
+          return
+        }
+        session.invalidNumbers[name] = nil
+        value.wrappedValue = number
+      })
+    return LabeledContent(name) {
+      TextField(name, text: text)
         .labelsHidden().multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
         .frame(width: 88)
       Text(unit).foregroundStyle(.secondary).frame(width: 35, alignment: .leading)

@@ -60,6 +60,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  // Keep unfinished edits out of defaults. Menu and Dock starts must see them too.
+  @Published var invalidNumbers: [String: String] = [:]
   @Published var settings: RuntimeConfiguration {
     didSet {
       if let data = try? JSONEncoder().encode(settings) {
@@ -82,6 +84,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var bootTime: Duration?
   @Published private(set) var record: SessionRecord?
   @Published private(set) var hasControl = false
+  @Published private(set) var diskWarning: String?
   @Published var error: String?
   var onStop: (() -> Void)?
   var onReady: ((SessionRecord) -> Void)?
@@ -111,6 +114,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   // that VM for its lifetime, including retries already in the event queue.
   private var launcherSessions: [pid_t: UUID] = [:]
   private var identifier = UUID()
+  private var latestRefresh = UUID()
   private var started = ContinuousClock.now
 
   var runtime: URL? { plan?.runtime }
@@ -287,6 +291,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     gpuHasFrame = false
     gpuStallMilliseconds = nil
     do {
+      if settings.mode == .managed, let field = invalidNumbers.keys.sorted().first {
+        throw PlayerError("Enter a positive whole number for \(field).")
+      }
       sessionLock = try SessionLock()
     } catch {
       self.error = error.localizedDescription
@@ -329,7 +336,9 @@ final class RuntimeManager: NSObject, ObservableObject {
         } catch is CancellationError {
           return
         } catch {
-          guard let self, self.identifier == token else { return }
+          guard let self, self.identifier == token, !Task.isCancelled else { return }
+          // Let the termination handler report the engine's exit status.
+          if let process = plan.process, !process.isRunning { return }
           self.error = error.localizedDescription
           self.stop()
         }
@@ -393,7 +402,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       do {
         let result = try await initialLibrary(session.guest)
         try Task.checkCancellation()
-        guard identifier == token else { return }
+        guard identifier == token, plan.process?.isRunning != false else { return }
         try session.publish()
         record = session
         replaceLibrary(result)
@@ -438,11 +447,16 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   func refresh() async throws {
-    guard let record, ready else { throw PlayerError("Start Android to refresh your apps.") }
-    let result = try await record.guest.list()
     try Task.checkCancellation()
-    guard record.id == self.record?.id else { return }
-    replaceLibrary(result)
+    guard let record, ready else { throw PlayerError("Start Android to refresh your apps.") }
+    // An install and a manual refresh can request the list at the same time.
+    let request = UUID()
+    latestRefresh = request
+    let result: Result<(sdk: Int, apps: [GuestApp]), Error>
+    do { result = .success(try await record.guest.list()) } catch { result = .failure(error) }
+    try Task.checkCancellation()
+    guard record.id == self.record?.id, request == latestRefresh else { throw CancellationError() }
+    replaceLibrary(try result.get())
   }
 
   private func receive(_ event: EngineEvent) {
@@ -475,10 +489,22 @@ final class RuntimeManager: NSObject, ObservableObject {
       gpuHasFrame = true
     case .other(let line) where line.hasPrefix("gpu stalled "):
       gpuStallMilliseconds = Int(line.dropFirst("gpu stalled ".count))
-    case .other("disk full on"):
-      error = "Android has stopped writing to disk. Free space on the Mac to continue."
+    case .other("disk full on") where diskWarning == nil:
+      let message =
+        "Android is waiting to write to disk. Free space on the Mac volume that holds this instance."
+      diskWarning = message
+      if error == nil { error = message }
+      onShowLibrary?()
+    case .other("disk full off"):
+      clearDiskWarning()
     default: break
     }
+  }
+
+  private func clearDiskWarning() {
+    guard let diskWarning else { return }
+    if error == diskWarning { error = nil }
+    self.diskWarning = nil
   }
 
   private func applyPause(_ paused: Bool) {
@@ -501,41 +527,41 @@ final class RuntimeManager: NSObject, ObservableObject {
       notify(Self.willPause)
     }
     let token = identifier
-    Task {
-      defer {
-        if identifier == token {
-          pauseRequested = false
-          let shouldWake = resumeAfterPause && !resuming && phase == .paused
-          resumeAfterPause = false
-          if shouldWake {
-            togglePause()
-          } else {
-            answerWaitingLaunchers()
-            pauseIfIdle()
-          }
-        }
+    // Enqueue now so stop() cannot send its resume ahead of this pause.
+    control.post(resuming ? .resume : .pause) { [weak self] result in
+      Task { @MainActor in
+        guard let self, self.identifier == token, self.phase != .stopping else { return }
+        self.pauseCompleted(result, resuming: resuming)
       }
-      do {
-        try await control.perform(resuming ? .resume : .pause)
-        if identifier == token, phase != .stopping {
-          applyPause(!resuming)
-          if resuming {
-            // A willPause notification can arrive after the socket's resume.
-            notify(Self.pauseCancelled)
-            control.wakeDisplay()
-          }
-        }
-      } catch {
-        if identifier == token, phase != .stopping {
-          onPause?(phase == .paused)
-          if phase != .paused { notify(Self.pauseCancelled) }
-          self.error = error.localizedDescription
-          if resuming && !waiting.isEmpty {
-            onShowLibrary?()
-            failWaitingLaunchers()
-          }
-        }
+    }
+  }
+
+  private func pauseCompleted(_ result: Result<Void, EngineError>, resuming: Bool) {
+    switch result {
+    case .success:
+      applyPause(!resuming)
+      if resuming {
+        // A willPause notification can arrive after the socket's resume.
+        notify(Self.pauseCancelled)
+        control?.wakeDisplay()
       }
+    case .failure(let failure):
+      onPause?(phase == .paused)
+      if phase != .paused { notify(Self.pauseCancelled) }
+      error = failure.localizedDescription
+      if resuming && !waiting.isEmpty {
+        onShowLibrary?()
+        failWaitingLaunchers()
+      }
+    }
+    pauseRequested = false
+    let shouldWake = resumeAfterPause && !resuming && phase == .paused
+    resumeAfterPause = false
+    if shouldWake {
+      togglePause()
+    } else {
+      answerWaitingLaunchers()
+      pauseIfIdle()
     }
   }
 
@@ -635,6 +661,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func disconnect() {
     connection?.cancel()
     subscription?.cancel()
+    clearDiskWarning()
     connection = nil
     subscription = nil
     record?.withdraw()
@@ -651,8 +678,12 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func engineExited(token: UUID, status: Int32) {
     guard identifier == token else { return }
     let restart = status == 77 && record != nil && phase != .stopping && onTermination == nil
-    if !restart, phase != .stopping, status != 0 {
+    if !restart, phase != .stopping, status != 0 || record == nil {
       switch status {
+      case 0:
+        error = "The engine stopped before Android was ready. Check the engine logs."
+      case 77:
+        error = "Android requested a restart. Start Android again."
       case 75:
         error =
           "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
