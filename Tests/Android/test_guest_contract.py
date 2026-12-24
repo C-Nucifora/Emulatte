@@ -69,6 +69,21 @@ class GuestPackageTests(unittest.TestCase):
                      "DELETE_CACHE_FILES", "INTERNAL_DELETE_CACHE_FILES"):
             self.assertNotIn("android.permission." + name, requested)
 
+    def test_locked_image_reply_uses_only_build_properties(self):
+        source = self.source(self.application).with_name("ImageInfo.java").read_text()
+        fields = re.findall(r'\.put\("([^"]+)", SystemProperties\.get\("([^"]+)"\)\)', source)
+        self.assertEqual(len(fields), source.count(".put("))
+        self.assertCountEqual(fields, [
+            ("revision", "ro.emulatte.revision"),
+            ("payloadSHA256", "ro.emulatte.payload_sha256"),
+            ("stockBuild", "ro.emulatte.stock_build"),
+            ("fingerprint", "ro.build.fingerprint"),
+            ("release", "ro.build.version.release"),
+            ("sdk", "ro.build.version.sdk"),
+            ("type", "ro.build.type"),
+            ("securityPatch", "ro.build.version.security_patch"),
+        ])
+
     def test_selinux_selects_the_guest_domain(self):
         # Otherwise the service runs as platform_app, which cannot listen on vsock.
         policy = GUEST / "sepolicy/private"

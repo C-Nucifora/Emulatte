@@ -48,7 +48,7 @@ adb shell getprop ro.emulatte.stock_build
 
 The revision is the full Git commit. A `-dirty` suffix means the checkout had staged, unstaged or untracked changes. The hash covers the bytes of [payload.json](payload.json). Use the commit to recover the referenced makefiles, resources and guest code. A dirty build cannot be reconstructed from the stamp alone. The stock build is the Android CI number, such as `17174557`. An APK update leaves the image stamp alone.
 
-The guest protocol has no image query. A proposed `{"v":1,"op":"image.info"}` could return `revision`, `payloadSha256` and `stockBuild`. The source build still records the checkout in `out/dist/player-revision.txt` when you follow the [build instructions](../README.md#build-and-record-the-inputs).
+Send `{"v":1,"op":"image.info"}` to read the [image metadata](../../GuestService/README.md#image-identity). The reply's `image` object includes `revision`, `payloadSHA256` and `stockBuild`. Missing stamps are empty strings. The source build still records the checkout in `out/dist/player-revision.txt` when you follow the [build instructions](../README.md#build-and-record-the-inputs).
 
 ## Update the guest service
 
