@@ -30,6 +30,16 @@ import inputs
 import soong
 
 
+def tree_pin(files):
+    """The two git tree IDs of a flat directory of {name: bytes}, computed apart from the tool."""
+    pin = []
+    for new in (hashlib.sha1, hashlib.sha256):
+        body = b"".join(b"100644 " + name.encode() + b"\0" + new(b"blob %d\0" % len(data) + data).digest()
+                        for name, data in sorted(files.items()))
+        pin.append(new(b"tree %d\0" % len(body) + body).hexdigest())
+    return tuple(pin)
+
+
 class Scratch(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -50,7 +60,7 @@ class Pins(Scratch):
         for project, tree in (("device/generic/goldfish", "device/generic/goldfish"),
                               ("platform/build/soong", "build/soong")):
             commit = re.search(rf"`{project}` \| `([0-9a-f]{{40}})`", readme)[1]
-            self.assertIn(f"/{project}/+archive/{commit}.tar.gz", pins["trees"][tree][1])
+            self.assertIn(f"/{project}/+archive/{commit}.tar.gz", pins["trees"][tree][-1])
         self.assertIn("prebuilts/clang/host/linux-x86/clang-r596125", pins["trees"])
         self.assertIn("prebuilts/rust-toolchain/linux-x86/1.96.0", pins["trees"])
         self.assertEqual(set(pins["stock"]), {"apex", "service"})
@@ -65,11 +75,12 @@ class Pins(Scratch):
 
     def test_malformed_pins(self):
         text = (TOOL / "inputs.ini").read_text()
-        goldfish = re.search(r"^device/generic/goldfish = (\w+) (\S+)$", text, re.M)
+        goldfish = re.search(r"^device/generic/goldfish = (\w+) (\w+) (\S+)$", text, re.M)
         for old, new in ((goldfish[1], goldfish[1][:-1]), ("https://", "http://"),
                          ("android.googlesource.com", "example.org"), ("[files]", "[other]"),
                          ("bin/aidl =", "bin/other ="), ("apex =", "image ="),
-                         (goldfish[0], goldfish[0] + f"\ndevice/generic/goldfish/hals = {goldfish[1]} {goldfish[2]}"),
+                         (goldfish[0], goldfish[0] + f"\ndevice/generic/goldfish/hals = {goldfish[1]} {goldfish[2]} {goldfish[3]}"),
+                         (f"{goldfish[1]} {goldfish[2]}", goldfish[1]),
                          (goldfish[0], goldfish[0].replace("device/generic/goldfish", "device/../goldfish"))):
             self.assertIn(old, text)
             with self.subTest(new=new), self.assertRaises(ValueError):
@@ -84,12 +95,14 @@ class Pins(Scratch):
         (tree / "empty").mkdir()
         (tree / "link").symlink_to("dir/tool")
         environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-        for command in (["init", "-q"], ["add", "-A"]):
-            subprocess.run(["git", *command], cwd=tree, check=True, env=environment)
-        expected = subprocess.check_output(["git", "write-tree"], cwd=tree, text=True, env=environment).strip()
-        shutil.rmtree(tree / ".git")
-        self.assertEqual(inputs.tree_id(tree).hex(), expected)
-        self.assertIsNone(inputs.tree_id(tree / "empty"))
+        expected = []
+        for form in ("sha1", "sha256"):
+            for command in (["init", "-q", f"--object-format={form}"], ["add", "-A"]):
+                subprocess.run(["git", *command], cwd=tree, check=True, env=environment)
+            expected.append(subprocess.check_output(["git", "write-tree"], cwd=tree, text=True, env=environment).strip())
+            shutil.rmtree(tree / ".git")
+        self.assertEqual([digest.hex() for digest in inputs.tree_ids(tree)], expected)
+        self.assertIsNone(inputs.tree_ids(tree / "empty"))
 
     def archive(self, url, output):
         with tarfile.open(output, "w:gz") as tar:
@@ -100,19 +113,23 @@ class Pins(Scratch):
 
     def test_tree_is_installed_only_when_its_hash_matches(self):
         root = self.work / "cache"
-        blob = [hashlib.sha1(b"blob %d\0" % len(d) + d).digest() for d in (b"", b"int main;\n")]
-        src = b"100644 main.c\0" + blob[1]
-        src = hashlib.sha1(b"tree %d\0" % len(src) + src).digest()
-        body = b"100644 Android.bp\0" + blob[0] + b"40000 src\0" + src
-        expected = hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest()
+        good = []
+        for new in (hashlib.sha1, hashlib.sha256):
+            blob = [new(b"blob %d\0" % len(d) + d).digest() for d in (b"", b"int main;\n")]
+            src = b"100644 main.c\0" + blob[1]
+            src = new(b"tree %d\0" % len(src) + src).digest()
+            body = b"100644 Android.bp\0" + blob[0] + b"40000 src\0" + src
+            good.append(new(b"tree %d\0" % len(body) + body).hexdigest())
         with patch("inputs.download", side_effect=self.archive) as download, \
                 contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, "git tree mismatch"):
-                inputs.fetch_tree(root, "external/demo", "0" * 40, inputs.HOST + "demo")
-            self.assertFalse((root / "external/demo").exists())
-            inputs.fetch_tree(root, "external/demo", expected, inputs.HOST + "demo")
-            inputs.fetch_tree(root, "external/demo", expected, inputs.HOST + "demo")
-            self.assertEqual(download.call_count, 2)
+            # Both IDs have to match. Finding one more tree for a SHA-1 is no longer enough.
+            for pin in (("0" * 40, good[1]), (good[0], "0" * 64)):
+                with self.subTest(pin=pin), self.assertRaisesRegex(ValueError, "git tree mismatch"):
+                    inputs.fetch_tree(root, "external/demo", *pin, inputs.HOST + "demo")
+                self.assertFalse((root / "external/demo").exists())
+            inputs.fetch_tree(root, "external/demo", *good, inputs.HOST + "demo")
+            inputs.fetch_tree(root, "external/demo", *good, inputs.HOST + "demo")
+            self.assertEqual(download.call_count, 3)
         self.assertEqual((root / "external/demo/src/main.c").read_bytes(), b"int main;\n")
         self.assertEqual(list((root / ".tmp").iterdir()), [])
 
@@ -122,7 +139,7 @@ class Pins(Scratch):
         self.write("cache/bin/tool", "changed")
         with patch("inputs.download") as download:
             with self.assertRaisesRegex(ValueError, "git tree mismatch"):
-                inputs.fetch_tree(root, "external/demo", "0" * 40, inputs.HOST + "demo")
+                inputs.fetch_tree(root, "external/demo", "0" * 40, "0" * 64, inputs.HOST + "demo")
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 inputs.fetch_file(root, "bin/tool", "0" * 64, inputs.HOST + "tool")
         download.assert_not_called()
@@ -133,9 +150,7 @@ class Pins(Scratch):
         self.write("cache/.tmp/killed/archive.tar.gz", "partial")
         self.write("cache/bin/tool", "tool")
         self.write("cache/external/demo/a.c", "")
-        blob = hashlib.sha1(b"blob 0\0").digest()
-        body = b"100644 a.c\0" + blob
-        pins = {"trees": {"external/demo": (hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest(), "")},
+        pins = {"trees": {"external/demo": (*tree_pin({"a.c": b""}), "")},
                 "files": {"bin/tool": (hashlib.sha256(b"tool").hexdigest(), "")}}
         with patch("inputs.download") as download:
             inputs.fetch(root, pins)
@@ -149,8 +164,7 @@ class Pins(Scratch):
         root = self.work / "cache"
         self.write("cache/external/demo/a.c", "")
         self.write("cache/prebuilts/bin/tool", "tool")
-        body = b"100644 a.c\0" + hashlib.sha1(b"blob 0\0").digest()
-        pins = {"trees": {"external/demo": (hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest(), "")},
+        pins = {"trees": {"external/demo": (*tree_pin({"a.c": b""}), "")},
                 "files": {"prebuilts/bin/tool": (hashlib.sha256(b"tool").hexdigest(), "")}}
         inputs.fetch(root, pins)
         # A second module of the same name, a library beside a tool, a new top folder.
@@ -190,7 +204,7 @@ class Pins(Scratch):
 
         with patch("inputs.download"), patch("subprocess.run", side_effect=unpack), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "git tree mismatch"):
-            inputs.fetch_tree(self.work, "external/demo", "0" * 40, inputs.HOST + "demo")
+            inputs.fetch_tree(self.work, "external/demo", "0" * 40, "0" * 64, inputs.HOST + "demo")
         # Only root sees the difference, so check the command.
         self.assertLessEqual({"--no-same-owner", "--no-same-permissions"}, set(commands[0]))
 
@@ -585,7 +599,7 @@ class Cache(Scratch):
             calls.append("base")
             (path / "out/lib").mkdir(parents=True)
             (path / "out/lib/libyuv_static.a").write_bytes(b"proven")
-            (path / "tree-id").write_text(inputs.tree_id(path / "out").hex() + "\n")
+            (path / "tree-id").write_text(build.base_id(path) + "\n")
 
         def patched(args, pins, aosp, base, result):
             calls.append("patched")
@@ -636,7 +650,7 @@ class Cache(Scratch):
             calls.append("base")
             (path / "out/lib").mkdir(parents=True)
             (path / "out/lib/libyuv_static.a").write_bytes(b"proven")
-            (path / "tree-id").write_text(inputs.tree_id(path / "out").hex() + "\n")
+            (path / "tree-id").write_text(build.base_id(path) + "\n")
 
         def patched(args, pins, aosp, base, result):
             calls.append("patched")

@@ -16,9 +16,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOST = "https://android.googlesource.com/"
 REVISION = "[0-9a-f]{40}"
+SHA256 = "[0-9a-f]{64}"
+TREE_HASHES = (hashlib.sha1, hashlib.sha256)
+# Each kind of input: its digests, then where it comes from.
 KINDS = {
-    "trees": (REVISION, rf"[\w./-]+/\+archive/{REVISION}(/[\w.+/-]+)?\.tar\.gz"),
-    "files": ("[0-9a-f]{64}", rf"[\w./-]+/\+/{REVISION}/[\w.+/-]+\?format=TEXT"),
+    "trees": ([REVISION, SHA256], rf"[\w./-]+/\+archive/{REVISION}(/[\w.+/-]+)?\.tar\.gz"),
+    "files": ([SHA256], rf"[\w./-]+/\+/{REVISION}/[\w.+/-]+\?format=TEXT"),
 }
 # The CI build's manifest syncs from this host with four connections (sync-j).
 CONNECTION_LIMIT = 4
@@ -35,20 +38,21 @@ def load(path=HERE / "inputs.ini"):
         raise ValueError(f"expected stock, trees and files sections in {path}")
     pins = {"stock": dict(config["stock"])}
     if set(pins["stock"]) != {"apex", "service"} or not all(
-            re.fullmatch("[0-9a-f]{64}", value) for value in pins["stock"].values()):
+            re.fullmatch(SHA256, value) for value in pins["stock"].values()):
         raise ValueError(f"expected the stock apex and service SHA-256 in {path}")
     names = []
-    for kind, (digest, location) in KINDS.items():
+    for kind, (digests, location) in KINDS.items():
         pins[kind] = {}
         for name, value in config[kind].items():
             pin = value.split()
             parts = name.split("/")
-            if (len(pin) != 2 or not re.fullmatch(digest, pin[0]) or not pin[1].startswith(HOST)
-                    or not re.fullmatch(location, pin[1].removeprefix(HOST))
+            if (len(pin) != len(digests) + 1 or not all(map(re.fullmatch, digests, pin))
+                    or not pin[-1].startswith(HOST)
+                    or not re.fullmatch(location, pin[-1].removeprefix(HOST))
                     or any(p in ("", ".", "..") or not re.fullmatch(r"[\w.+@-]+", p) for p in parts)):
                 raise ValueError(f"missing or invalid pin for {name} in {path}")
             # An archive of a subdirectory, or a single file, must land under the same name.
-            inside = re.split(rf"/\+(?:archive)?/{REVISION}", pin[1])[1]
+            inside = re.split(rf"/\+(?:archive)?/{REVISION}", pin[-1])[1]
             inside = inside.removesuffix(".tar.gz").removesuffix("?format=TEXT")
             if not name.endswith(inside):
                 raise ValueError(f"pin {name} does not match its URL in {path}")
@@ -69,35 +73,48 @@ def sha256(path):
     return h.hexdigest()
 
 
-def tree_id(path):
-    """The git tree ID of a directory: blobs, executable bits and symlinks, as git hashes them."""
+def tree_ids(path):
+    """The git tree ID of a directory with SHA-1 and with SHA-256, from one read of its files.
+
+    Both cover blobs, executable bits and symlinks, as git hashes them in a repository of either
+    object format. An empty directory has none.
+    """
+    def blob(size):
+        return [new(b"blob %d\0" % size) for new in TREE_HASHES]
+
     entries = []
     with os.scandir(path) as children:
         for child in children:
             mode = child.stat(follow_symlinks=False).st_mode
             if stat.S_ISDIR(mode):
-                digest = tree_id(child.path)
-                if digest:
-                    entries.append((child.name.encode() + b"/", b"40000", digest))
+                found = tree_ids(child.path)
+                if found:
+                    entries.append((child.name.encode() + b"/", b"40000", found))
                 continue
             if stat.S_ISLNK(mode):
                 data = os.fsencode(os.readlink(child.path))
-                h = hashlib.sha1(b"blob %d\0" % len(data) + data)
+                hashes = blob(len(data))
+                for h in hashes:
+                    h.update(data)
             elif stat.S_ISREG(mode):
-                h = hashlib.sha1(b"blob %d\0" % child.stat(follow_symlinks=False).st_size)
+                hashes = blob(child.stat(follow_symlinks=False).st_size)
                 with open(child.path, "rb") as f:
                     for data in iter(lambda: f.read(1024 * 1024), b""):
-                        h.update(data)
+                        for h in hashes:
+                            h.update(data)
             else:
                 raise ValueError(f"unexpected file type: {child.path}")
             kind = b"120000" if stat.S_ISLNK(mode) else b"100755" if mode & 0o100 else b"100644"
-            entries.append((child.name.encode(), kind, h.digest()))
+            entries.append((child.name.encode(), kind, [h.digest() for h in hashes]))
     if not entries:
         return None
-    # Git orders a directory as if its name ended in a slash.
-    body = b"".join(kind + b" " + name.rstrip(b"/") + b"\0" + digest
-                    for name, kind, digest in sorted(entries))
-    return hashlib.sha1(b"tree %d\0" % len(body) + body).digest()
+    found = []
+    for i, new in enumerate(TREE_HASHES):
+        # Git orders a directory as if its name ended in a slash.
+        body = b"".join(kind + b" " + name.rstrip(b"/") + b"\0" + hashes[i]
+                        for name, kind, hashes in sorted(entries))
+        found.append(new(b"tree %d\0" % len(body) + body).digest())
+    return found
 
 
 def download(url, output):
@@ -114,48 +131,49 @@ def download(url, output):
         raise ValueError(f"cannot download {url}\n{result.stderr.strip()}")
 
 
-def fetch_tree(root, name, expected, url):
-    """Unpack an archive beside the cache and move it in only once its tree ID matches."""
-    path = root / name
-    if path.exists():
-        actual = tree_id(path)
-    else:
-        print(f"Downloading {url}", flush=True)
-        (root / ".tmp").mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root / ".tmp") as tmp:
-            archive, unpacked = Path(tmp, "archive.tar.gz"), Path(tmp, "tree")
-            download(url, archive)
-            unpacked.mkdir()
-            # As root, tar would keep set-user-ID and world-writable modes. A tree ID ignores them.
-            subprocess.run(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", unpacked],
-                           check=True)
-            actual = tree_id(unpacked)
-            if actual and actual.hex() == expected:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                unpacked.rename(path)
-    if not actual or actual.hex() != expected:
-        raise ValueError(f"git tree mismatch for {path}\nexpected {expected}\n"
-                         f"received {actual.hex() if actual else 'an empty directory'}")
-
-
-def fetch_file(root, name, expected, url):
-    path = root / name
-    if path.exists():
-        actual = sha256(path)
-    else:
-        print(f"Downloading {url}", flush=True)
-        (root / ".tmp").mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root / ".tmp") as tmp:
-            encoded, decoded = Path(tmp, "base64"), Path(tmp, "file")
-            download(url, encoded)
-            decoded.write_bytes(base64.b64decode(encoded.read_bytes(), validate=True))
-            decoded.chmod(0o755 if "/bin/" in name else 0o644)
-            actual = sha256(decoded)
-            if actual == expected:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                decoded.rename(path)
+def install_checked(path, unpacked, name, actual, expected):
+    """Move a new input into the cache if its digests match. Refuse it otherwise, cached or new."""
     if actual != expected:
-        raise ValueError(f"SHA-256 mismatch for {path}\nexpected {expected}\nreceived {actual}")
+        raise ValueError(f"{name} mismatch for {path}\nexpected {' '.join(expected)}\n"
+                         f"received {' '.join(actual) or 'an empty directory'}")
+    if unpacked:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        unpacked.rename(path)
+
+
+def fetch_tree(root, name, *pin):
+    """Unpack an archive beside the cache and move it in only once its tree IDs match."""
+    path, (*expected, url) = root / name, pin
+
+    def ids(directory):
+        return [digest.hex() for digest in tree_ids(directory) or ()]
+
+    if path.exists():
+        return install_checked(path, None, "git tree", ids(path), expected)
+    print(f"Downloading {url}", flush=True)
+    (root / ".tmp").mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root / ".tmp") as tmp:
+        archive, unpacked = Path(tmp, "archive.tar.gz"), Path(tmp, "tree")
+        download(url, archive)
+        unpacked.mkdir()
+        # As root, tar would keep set-user-ID and world-writable modes. A tree ID ignores them.
+        subprocess.run(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", unpacked],
+                       check=True)
+        install_checked(path, unpacked, "git tree", ids(unpacked), expected)
+
+
+def fetch_file(root, name, *pin):
+    path, (expected, url) = root / name, pin
+    if path.exists():
+        return install_checked(path, None, "SHA-256", [sha256(path)], [expected])
+    print(f"Downloading {url}", flush=True)
+    (root / ".tmp").mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root / ".tmp") as tmp:
+        encoded, decoded = Path(tmp, "base64"), Path(tmp, "file")
+        download(url, encoded)
+        decoded.write_bytes(base64.b64decode(encoded.read_bytes(), validate=True))
+        decoded.chmod(0o755 if "/bin/" in name else 0o644)
+        install_checked(path, decoded, "SHA-256", [sha256(decoded)], [expected])
 
 
 def refuse_unpinned(root, pins):

@@ -31,6 +31,7 @@ READELF = f"{soong.CLANG}/bin/llvm-readelf"
 SHARED = ("gen", "lib", "rust", "llndk", "stock")
 
 
+
 def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cache", type=Path, help="folder for the pinned inputs and build results")
@@ -146,7 +147,7 @@ def build_base(args, pins, aosp, base):
 
 
 def base_id(base):
-    return (inputs.tree_id(base / soong.OUT) or b"").hex()
+    return "".join(digest.hex() for digest in (inputs.tree_ids(base / soong.OUT) or ())[1:])
 
 
 def check_base(base):
