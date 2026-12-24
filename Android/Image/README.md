@@ -103,6 +103,23 @@ Nobody should need Android's own screen before opening an app. The product sets 
 - **USB.** The same absent-hardware file withdraws USB host mode, since the engine has no USB controller. Cuttlefish declares no USB accessory feature either, so Android does not start its USB service and apps get `null` for `UsbManager`.
 - **Keyboard.** [Two files](keyboard/README.md) make Emulatte Keyboard, the guest service's input method, the only one Android finds and put it on whichever display has the editor. `emulatte-keyboard.xml` turns off the input method in AOSP's keyboard package. `display_settings.xml` gives every app display a local IME policy, which is how the service learns which Mac window an editor belongs to. Typing then follows the Mac's layout and input methods. Without them Android keeps its own keyboard and the Mac sends raw keys.
 
+### Return free memory to the Mac
+
+CI build 17174557 ships `virtio_balloon.ko` in `/system_dlkm/lib/modules`, accessible through `/system/lib/modules`. [First-stage init](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/init/first_stage_init.cpp#226) loads modules from the ramdisk, which lacks this driver. At [early-init](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/shared/config/init.vendor.rc#7), Cuttlefish's [loader](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/guest/commands/dlkm_loader/dlkm_loader.cpp#24) reads `/vendor/lib/modules/modules.load`. That list omits the balloon. Adding it there would require rebuilding `vendor_dlkm`. The system load list is empty and the loader skips it.
+
+Both images install [init.emulatte.rc](init/init.emulatte.rc) in [`/vendor/etc/init`](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/init/init.cpp#347). It starts a [one-shot process](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/init/builtins.cpp#286) in the same [modprobe domain as zram](https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/shared/config/init.vendor.rc#112). [Stock policy](https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r2/private/modprobe.te#5) lets it load system modules. No boot step waits for the balloon.
+
+The stock kernel has [`CONFIG_VIRTIO_BALLOON=m` and `CONFIG_PAGE_REPORTING=y`](https://android.googlesource.com/kernel/common/+/7db742ad9d16/drivers/virtio/Kconfig#112). [The driver](https://android.googlesource.com/kernel/common/+/7db742ad9d16/drivers/virtio/virtio_balloon.c#1092) registers for free page reporting only if the host negotiates it. Boot with `--return-free-memory` and check the development guest.
+
+```sh
+adb shell lsmod | grep virtio_balloon
+adb shell 'ls -l /sys/bus/virtio/drivers/virtio_balloon/virtio*'
+adb shell getenforce
+adb logcat -b all -d | grep 'avc: denied'
+```
+
+Expect a loaded module, a bound virtio device and enforcing SELinux with no related denials. Compare the engine's `stats` before and after allocating, touching and freeing memory in the guest. Check that `memory.reports` rises.
+
 ### Camera sharing
 
 Both images install [the camera configuration](camera/external_camera_config.xml) at `/vendor/etc/external_camera_config.xml`. Sharing stays off by default. Without `--cameras`, [the engine](https://github.com/nizwar/avo/blob/8758854f168bcc1f13e9988e3177d2f03407994a/engine/hvf/vmm/src/cuttlefish.rs#L266-L272) selects the emulated provider and [creates no virtio-media cameras](https://github.com/nizwar/avo/blob/8758854f168bcc1f13e9988e3177d2f03407994a/engine/hvf/vmm/src/cuttlefish.rs#L954-L964). The [emulated provider](https://android.googlesource.com/platform/hardware/google/camera/+/refs/tags/android-17.0.0_r2/devices/EmulatedCamera/hwl/ConfigUtils.cpp#467) reads its own JSON configuration. The XML has no effect on that path.

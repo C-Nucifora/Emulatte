@@ -172,6 +172,16 @@ class RepackParity(unittest.TestCase):
         self.assertCountEqual([(f["source"], f["destination"]) for f in self.data["files"]], expected)
         self.assertCountEqual(self.data["remove_files"], [p for _, paths in OMITTED.values() for p in paths])
 
+    def test_balloon_module(self):
+        source = IMAGE / "init/init.emulatte.rc"
+        destination = "vendor/etc/init/init.emulatte.rc"
+        self.assertIn(f"vendor/emulatte/Image/init/{source.name}:{destination}",
+                      self.product["PRODUCT_COPY_FILES"].split())
+        self.assertIn({"source": source, "destination": destination}, self.data["files"])
+        self.assertRegex(source.read_text(),
+                         r"(?m)^on early-init\n\s+exec_background u:r:modprobe:s0 root root -- "
+                         r"/system/bin/modprobe -d /system/lib/modules virtio_balloon\.ko$")
+
     def test_external_camera_config(self):
         destination = "vendor/etc/external_camera_config.xml"
         source = IMAGE / "camera/external_camera_config.xml"
