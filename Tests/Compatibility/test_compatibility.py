@@ -27,6 +27,7 @@ if str(COMPAT_DIR) not in sys.path:
     sys.path.insert(0, str(COMPAT_DIR))
 
 import fetch  # noqa: E402
+import inspect_apk  # noqa: E402
 
 
 REQUIRED_EXERCISES = {
@@ -56,14 +57,33 @@ REQUIRED_EXERCISES = {
     "large_assets",
     "network_access",
     "gms_check",
+    "gamepad",
+    "hardware_keyboard",
+    "non_latin_input",
+    "share",
+    "tablet_layout",
+    "documents",
 }
 
+MULTI_APP_EXERCISES = {
+    "gamepad",
+    "hardware_keyboard",
+    "non_latin_input",
+    "share",
+    "tablet_layout",
+    "documents",
+}
+
+# Open-source licences that allow fetching and installing an unmodified APK for testing.
 ALLOWED_LICENSES = {
+    "AGPL-3.0-only",
     "AGPL-3.0-or-later",
     "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "GPL-2.0-only",
     "GPL-2.0-or-later",
+    "GPL-3.0-only",
     "GPL-3.0-or-later",
     "ISC",
     "LGPL-2.1-or-later",
@@ -144,11 +164,61 @@ class TestAppsManifest(unittest.TestCase):
             self.assertIn(entry.get("native_code"), ("arm64-v8a", "none"))
             self.assertIn(entry.get("format"), ("apk", "apks", "xapk"))
 
+            if "version_code" in entry:
+                vc = entry["version_code"]
+                self.assertIsInstance(vc, int, f"bad version_code for {app_id}")
+                self.assertNotIsInstance(vc, bool, f"bool version_code for {app_id}")
+                self.assertGreaterEqual(vc, 1, f"non-positive version_code for {app_id}")
+
+            if "target_sdk" in entry:
+                tsdk = entry["target_sdk"]
+                self.assertIsInstance(tsdk, int, f"bad target_sdk for {app_id}")
+                self.assertNotIsInstance(tsdk, bool, f"bool target_sdk for {app_id}")
+                self.assertGreaterEqual(tsdk, 1)
+                self.assertLessEqual(tsdk, 40)
+
+            if "abis" in entry:
+                abis = entry["abis"]
+                self.assertIsInstance(abis, list, f"bad abis for {app_id}")
+                for abi in abis:
+                    self.assertIsInstance(abi, str)
+                    self.assertTrue(abi.strip())
+                self.assertEqual(abis, sorted(set(abis)), f"unsorted or duplicate abis for {app_id}")
+                if entry["native_code"] == "none":
+                    self.assertEqual(abis, [], f"expected empty abis for pure app {app_id}")
+                else:
+                    self.assertIn("arm64-v8a", abis, f"missing arm64-v8a in abis for {app_id}")
+
+            if "orientation" in entry:
+                ori = entry["orientation"]
+                self.assertIn(ori, inspect_apk.VALID_ORIENTATIONS, f"bad orientation for {app_id}: {ori}")
+
+            if "required_features" in entry:
+                feats = entry["required_features"]
+                self.assertIsInstance(feats, list, f"bad required_features for {app_id}")
+                for feat in feats:
+                    self.assertIsInstance(feat, str)
+                    self.assertTrue(feat.strip())
+                self.assertEqual(feats, sorted(set(feats)), f"unsorted or duplicate required_features for {app_id}")
+
             exercises = entry.get("exercises")
             self.assertIsInstance(exercises, list)
             self.assertTrue(exercises, f"empty exercises for {app_id}")
             for tag in exercises:
                 self.assertIn(tag, REQUIRED_EXERCISES, f"unknown exercise tag '{tag}' on {app_id}")
+
+            if "orientation" in entry:
+                ori = entry["orientation"]
+                self.assertEqual(
+                    "landscape_only" in exercises,
+                    ori in inspect_apk.LANDSCAPE_ORIENTATIONS,
+                    f"landscape_only tag disagrees with orientation '{ori}' on {app_id}",
+                )
+                self.assertEqual(
+                    "portrait_only" in exercises,
+                    ori in inspect_apk.PORTRAIT_ORIENTATIONS,
+                    f"portrait_only tag disagrees with orientation '{ori}' on {app_id}",
+                )
 
             gms = entry.get("gms_check")
             self.assertIsInstance(gms, dict, f"missing gms_check on {app_id}")
@@ -185,6 +255,9 @@ class TestAppsManifest(unittest.TestCase):
 
         missing = REQUIRED_EXERCISES - covered
         self.assertFalse(missing, f"uncovered exercise areas: {sorted(missing)}")
+        for tag in sorted(MULTI_APP_EXERCISES):
+            count = sum(1 for entry in self.apps if tag in entry["exercises"])
+            self.assertGreaterEqual(count, 2, f"expected at least 2 apps tagged '{tag}', found {count}")
         self.assertGreaterEqual(len(gms_apps), 3, "expected at least 3 apps that check for GMS")
         self.assertTrue(split_formats, "expected at least one apks or xapk split bundle")
 

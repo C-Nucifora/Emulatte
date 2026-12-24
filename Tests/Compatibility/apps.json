@@ -7,6 +7,7 @@
       "name": "Markor",
       "package_name": "net.gsantner.markor",
       "version": "2026.10.0",
+      "version_code": 164,
       "url": "https://github.com/gsantner/markor/releases/download/v2026.10.0/net.gsantner.markor-v164-2026.10.0-flavorDefault-release.apk",
       "sha256": "c105bf5cc9530f7486b984323a185c17086b459a56ec936a5990ceb8da3d8440",
       "size": 11861047,
@@ -14,12 +15,17 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 21,
+      "target_sdk": 35,
       "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
         "saf_file_picker",
-        "multi_window"
+        "multi_window",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -38,6 +44,7 @@
       "name": "Cromite",
       "package_name": "org.cromite.cromite",
       "version": "153.0.8010.37",
+      "version_code": 801003702,
       "url": "https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk",
       "sha256": "9db12af1af021f42b4371e76d0e9fe476a7085bbbbc76bc410a538d028bf6071",
       "size": 323809949,
@@ -45,13 +52,20 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 29,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "full_browser",
         "network_access",
         "multi_window",
-        "large_assets"
+        "large_assets",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -70,6 +84,7 @@
       "name": "SuperTuxKart",
       "package_name": "org.supertuxkart.stk",
       "version": "1.5",
+      "version_code": 328,
       "url": "https://github.com/supertuxkart/stk-code/releases/download/1.5/SuperTuxKart-1.5.apk",
       "sha256": "e1f2f49152abfb8f3ed0ced47981e84096758bff9758563aa3b917111a2a3cbd",
       "size": 183727403,
@@ -77,7 +92,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "sensorLandscape",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -86,7 +110,8 @@
         "sensors_tilt",
         "landscape_only",
         "large_assets",
-        "audio_output"
+        "audio_output",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -105,6 +130,7 @@
       "name": "mpv-android",
       "package_name": "is.xyz.mpv",
       "version": "2026-09-17-release",
+      "version_code": 2048,
       "url": "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-arm64-v8a-release.apk",
       "sha256": "0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d",
       "size": 34290346,
@@ -112,7 +138,13 @@
       "verified_date": "2026-12-24",
       "license": "MIT",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "video_decode",
@@ -136,6 +168,7 @@
       "name": "Luanti",
       "package_name": "net.minetest.minetest",
       "version": "5.18.1",
+      "version_code": 5180100,
       "url": "https://github.com/luanti-org/luanti/releases/download/5.18.1/luanti-5.18.1-arm64-v8a.apk",
       "sha256": "c421f0afa5ff25c0473c5df764ec1b38dc76090de58e4a490c633eaa6c1dfdc1",
       "size": 17820933,
@@ -143,13 +176,20 @@
       "verified_date": "2026-12-24",
       "license": "LGPL-2.1-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "sensorLandscape",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "heavy_3d_game",
         "landscape_only",
-        "network_access"
+        "network_access",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -168,6 +208,7 @@
       "name": "PPSSPP",
       "package_name": "org.ppsspp.ppsspp",
       "version": "v2.0.2",
+      "version_code": 200020000,
       "url": "https://www.ppsspp.org/files/2_0_2/ppsspp.apk",
       "sha256": "ffe8d642fcdfc0e3e5cbeb121ec8fa9874b5060f636600f3b0fc5f32b14e194a",
       "size": 47405076,
@@ -175,14 +216,23 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "vulkan",
         "opengl_es",
         "emulator_jit",
         "audio_output",
-        "saf_file_picker"
+        "saf_file_picker",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -201,6 +251,7 @@
       "name": "Flycast",
       "package_name": "com.flycast.emulator",
       "version": "v2.7-1-g44e4c7b50",
+      "version_code": 3302,
       "url": "https://github.com/flyinghead/flycast/releases/download/v2.7/flycast-2.7.apk",
       "sha256": "1ac54d77b8283f6d58d077396d0916ec12c15b7e4ada9d957836a64590756c00",
       "size": 36280670,
@@ -208,13 +259,24 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "sensorLandscape",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "vulkan",
         "opengl_es",
         "emulator_jit",
-        "audio_output"
+        "audio_output",
+        "landscape_only",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -233,6 +295,7 @@
       "name": "Shattered Pixel Dungeon",
       "package_name": "com.shatteredpixel.shatteredpixeldungeon",
       "version": "4.0.4",
+      "version_code": 937,
       "url": "https://github.com/00-Evan/shattered-pixel-dungeon/releases/download/v4.0.4/ShatteredPD-v4.0.4-Android.apk",
       "sha256": "04660408c27e9bcb8d30f209d08c18d830aea172b63a382ad48647658c2e7eba",
       "size": 30575830,
@@ -240,7 +303,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -264,6 +336,7 @@
       "name": "Mindustry",
       "package_name": "io.anuke.mindustry",
       "version": "8-fdroid-160.8",
+      "version_code": 1116,
       "url": "https://f-droid.org/repo/io.anuke.mindustry_1116.apk",
       "sha256": "fca4c9d9d2218eb6f9d0a810abb0f8bf66863abcc5362319882e5a7c3cee0290",
       "size": 78190876,
@@ -271,7 +344,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "user",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -297,6 +379,7 @@
       "name": "Unciv",
       "package_name": "com.unciv.app",
       "version": "5.0.9",
+      "version_code": 1294,
       "url": "https://github.com/yairm210/Unciv/releases/download/5.0.9/Unciv-signed.apk",
       "sha256": "122e2ad99d38523ff5aaff9cfe3ccc1bdc6d1192e1bf6c4d9d55a0364734ce73",
       "size": 27683105,
@@ -304,7 +387,16 @@
       "verified_date": "2026-12-24",
       "license": "MPL-2.0",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -328,6 +420,7 @@
       "name": "SuperTux",
       "package_name": "org.supertux.supertux2",
       "version": "0.7.0",
+      "version_code": 7,
       "url": "https://github.com/SuperTux/supertux/releases/download/v0.7.0.1/SuperTux-0.7.0.1-arm64-v8a.apk",
       "sha256": "7a1d87b8796bfa046f6040c5d47075748d906cf54772be2ae9186b87412cb6f0",
       "size": 295749589,
@@ -335,14 +428,21 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "landscape",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "2d_game",
         "landscape_only",
         "large_assets",
-        "audio_output"
+        "audio_output",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -361,6 +461,7 @@
       "name": "Anuto TD",
       "package_name": "ch.logixisland.anuto",
       "version": "0.13",
+      "version_code": 34,
       "url": "https://f-droid.org/repo/ch.logixisland.anuto_34.apk",
       "sha256": "3b57a70201d631d081ff480e8b958a6a7dd6fdc116d611bd1b66e76e3f06ccd9",
       "size": 6297049,
@@ -368,7 +469,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 35,
       "native_code": "none",
+      "abis": [],
+      "orientation": "portrait",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "2d_game",
@@ -391,6 +496,7 @@
       "name": "Simon Tatham's Puzzles",
       "package_name": "name.boyle.chris.sgtpuzzles",
       "version": "2025-09-12-1919-23762278",
+      "version_code": 149,
       "url": "https://github.com/chrisboyle/sgtpuzzles/releases/download/2025-09-12-1919-23762278/SGTPuzzles-2025-09-12-1919-23762278.apk",
       "sha256": "f37590d8ef6cc4953ac5133b4649b3fa6a58a82ed0d85ecea888acef0b4b478c",
       "size": 10811960,
@@ -398,7 +504,16 @@
       "verified_date": "2026-12-24",
       "license": "MIT",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "2d_game"
@@ -420,6 +535,7 @@
       "name": "VLC for Android",
       "package_name": "org.videolan.vlc",
       "version": "3.7.2",
+      "version_code": 13070206,
       "url": "https://f-droid.org/repo/org.videolan.vlc_13070206.apk",
       "sha256": "e748c3e0bb9ec447f3e49f71d5c73e0b48c2c0309faa7fb79806d3afb5601b66",
       "size": 49645764,
@@ -427,14 +543,21 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 17,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "video_decode",
         "audio_output",
         "background_service",
         "notifications",
-        "saf_file_picker"
+        "saf_file_picker",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -453,6 +576,7 @@
       "name": "NewPipe",
       "package_name": "org.schabi.newpipe",
       "version": "0.29.3",
+      "version_code": 1017,
       "url": "https://github.com/TeamNewPipe/NewPipe/releases/download/v0.29.3/NewPipe_v0.29.3.apk",
       "sha256": "0ab2b9b5103bd3173cb4540f9a2fe660d93a44ac17254e7d13b26d1d8f012192",
       "size": 16980865,
@@ -460,7 +584,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "video_decode",
@@ -486,6 +619,7 @@
       "name": "AntennaPod",
       "package_name": "de.danoeh.antennapod",
       "version": "3.13.0",
+      "version_code": 3130095,
       "url": "https://f-droid.org/repo/de.danoeh.antennapod_3130095.apk",
       "sha256": "61ebc5e7fba80c671e227363dd43b62ee0a1b572a5dcb66593877a9131765b95",
       "size": 16592245,
@@ -493,7 +627,16 @@
       "verified_date": "2026-12-24",
       "license": "MIT",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "audio_output",
@@ -518,6 +661,7 @@
       "name": "Accordion",
       "package_name": "org.billthefarmer.accordion",
       "version": "1.22",
+      "version_code": 122,
       "url": "https://f-droid.org/repo/org.billthefarmer.accordion_122.apk",
       "sha256": "015f1adcfad79fd858de7f666634d9811714ab251f65868ce1282ed0a0340624",
       "size": 7339861,
@@ -525,7 +669,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 28,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "portrait",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "low_latency_audio",
@@ -549,6 +702,7 @@
       "name": "Signal Generator",
       "package_name": "org.billthefarmer.siggen",
       "version": "1.37",
+      "version_code": 137,
       "url": "https://f-droid.org/repo/org.billthefarmer.siggen_137.apk",
       "sha256": "e2cad1884047d80856141432169baaf9313722188ef5881e9c2a15d78b1d3601",
       "size": 93505,
@@ -556,7 +710,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 35,
       "native_code": "none",
+      "abis": [],
+      "orientation": "userLandscape",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "low_latency_audio",
@@ -580,6 +738,7 @@
       "name": "Tuner",
       "package_name": "de.moekadu.tuner",
       "version": "10.1.0",
+      "version_code": 53,
       "url": "https://f-droid.org/repo/de.moekadu.tuner_53.apk",
       "sha256": "5d0b33603c31e057fec0a7e20d4123599ef9fdee7ca56e0e246e04e9cbc71bf6",
       "size": 22408727,
@@ -587,7 +746,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "microphone",
@@ -610,6 +778,7 @@
       "name": "Metronome",
       "package_name": "de.moekadu.metronome",
       "version": "4.14.0",
+      "version_code": 62,
       "url": "https://f-droid.org/repo/de.moekadu.metronome_62.apk",
       "sha256": "7078e7b32477c3dc6bbe2792a4b65e999410514f4d7b3a83f62c79f8a08bae8f",
       "size": 7075471,
@@ -617,7 +786,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "low_latency_audio",
@@ -641,6 +814,7 @@
       "name": "Fossify Voice Recorder",
       "package_name": "org.fossify.voicerecorder",
       "version": "1.7.5",
+      "version_code": 22,
       "url": "https://github.com/FossifyOrg/Voice-Recorder/releases/download/1.7.5/voicerecorder-22-foss-release.apk",
       "sha256": "4327681aa24a272d85b900344009ea9f4c04f2414e18eb2686c7ebf332a22d78",
       "size": 7309028,
@@ -648,7 +822,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 26,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "microphone",
@@ -673,6 +856,7 @@
       "name": "Fossify Clock",
       "package_name": "org.fossify.clock",
       "version": "1.6.0",
+      "version_code": 10,
       "url": "https://github.com/FossifyOrg/Clock/releases/download/1.6.0/clock-10-foss-release.apk",
       "sha256": "43cf9f0ec45f1f1ff2df47286622e5b8f3acedaeb07b7f7641b5243dbedca079",
       "size": 9110265,
@@ -680,7 +864,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 26,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "notifications",
@@ -703,6 +896,7 @@
       "name": "Fossify Calculator",
       "package_name": "org.fossify.math",
       "version": "1.4.0",
+      "version_code": 10,
       "url": "https://github.com/FossifyOrg/Calculator/releases/download/1.4.0/calculator-10-foss-release.apk",
       "sha256": "7c5443c22d6d62c67dfe80df33ea9161ff0fa440f92590bcb45d7008b57613ed",
       "size": 7047681,
@@ -710,7 +904,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 26,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "multi_window"
@@ -732,6 +935,7 @@
       "name": "Open Camera",
       "package_name": "net.sourceforge.opencamera",
       "version": "1.57",
+      "version_code": 97,
       "url": "https://f-droid.org/repo/net.sourceforge.opencamera_97.apk",
       "sha256": "4a9c6d8c98d536e8858bb15c15aa405124e4190a23fe641e6e53cbeb35a930d9",
       "size": 5187066,
@@ -739,7 +943,14 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [
+        "android.hardware.camera",
+        "android.hardware.microphone"
+      ],
       "format": "apk",
       "exercises": [
         "camera",
@@ -764,6 +975,7 @@
       "name": "GrapheneOS Camera",
       "package_name": "app.grapheneos.camera",
       "version": "95",
+      "version_code": 95,
       "url": "https://github.com/GrapheneOS/Camera/releases/download/95/Camera-95.apk",
       "sha256": "7fe4c474a1ce162f0d508191d359e77ec7d18fa435fd6976f65363343e3611ef",
       "size": 3940191,
@@ -771,7 +983,18 @@
       "verified_date": "2026-12-24",
       "license": "MIT",
       "min_sdk": 29,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "nosensor",
+      "required_features": [
+        "android.hardware.camera.any"
+      ],
       "format": "apk",
       "exercises": [
         "camera",
@@ -794,6 +1017,7 @@
       "name": "Binary Eye",
       "package_name": "de.markusfisch.android.binaryeye",
       "version": "1.77.4",
+      "version_code": 189,
       "url": "https://github.com/markusfisch/BinaryEye/releases/download/1.77.4/app-release.apk",
       "sha256": "0f7f77b6a04154180ccfe35b72cd926edb4f271ee3a987810bf70fcd847d36c2",
       "size": 7610560,
@@ -801,7 +1025,18 @@
       "verified_date": "2026-12-24",
       "license": "Unlicense",
       "min_sdk": 21,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [
+        "android.hardware.camera"
+      ],
       "format": "apk",
       "exercises": [
         "camera",
@@ -824,6 +1059,7 @@
       "name": "Organic Maps",
       "package_name": "app.organicmaps.web",
       "version": "2026.12.23-1-Web",
+      "version_code": 26122301,
       "url": "https://github.com/organicmaps/organicmaps/releases/download/2026.12.23-1-android/OrganicMaps-26122301-web-release.apk",
       "sha256": "716cc28bc92280e435220d2fd2f29346950e9d29dbd34c5c4afce7a4193534b0",
       "size": 66138937,
@@ -831,7 +1067,16 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "fullUser",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -859,6 +1104,7 @@
       "name": "OsmAnd~",
       "package_name": "net.osmand.plus",
       "version": "5.4.11",
+      "version_code": 541103,
       "url": "https://f-droid.org/repo/net.osmand.plus_541103.apk",
       "sha256": "c61ea6c3caf89e866249812fd72b52fc22dabc46f4addf1d76c96fb097b7f037",
       "size": 161859709,
@@ -866,7 +1112,13 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -893,6 +1145,7 @@
       "name": "GPSTest",
       "package_name": "com.android.gpstest",
       "version": "3.11.0",
+      "version_code": 24101,
       "url": "https://github.com/barbeau/gpstest/releases/download/v3.11.0/googleRelease-v3.11.0.apk",
       "sha256": "d58e10d903e1cbf82375ef4383ec05ebb7867481d1c9f76e8002cc8c64545e8e",
       "size": 3747376,
@@ -900,7 +1153,11 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "location",
@@ -924,6 +1181,7 @@
       "name": "phyphox",
       "package_name": "de.rwth_aachen.phyphox",
       "version": "1.3.0",
+      "version_code": 1030003,
       "url": "https://f-droid.org/repo/de.rwth_aachen.phyphox_1030003.apk",
       "sha256": "715e4c6536796825587d3f96c4d723733e3cf1bffc128946d68c1b8e1bfccf15",
       "size": 7991171,
@@ -931,7 +1189,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "sensors_tilt",
@@ -956,6 +1223,7 @@
       "name": "Trail Sense",
       "package_name": "com.kylecorry.trail_sense",
       "version": "8.3.1",
+      "version_code": 150,
       "url": "https://github.com/kylecorry31/Trail-Sense/releases/download/8.3.1/Trail-Sense-8.3.1-release.apk",
       "sha256": "64d7baee1d5ada510f47fd910a143a9a63ba26a2fcfdbbd9a50c3fbdb4e4b367",
       "size": 13410273,
@@ -963,7 +1231,16 @@
       "verified_date": "2026-12-24",
       "license": "MIT",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "portrait",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "sensors_tilt",
@@ -989,6 +1266,7 @@
       "name": "Joplin",
       "package_name": "net.cozic.joplin",
       "version": "3.7.14",
+      "version_code": 2097823,
       "url": "https://f-droid.org/repo/net.cozic.joplin_2097823.apk",
       "sha256": "e5139520d9d7d735389f2c85fc0f527ac2b9f2c7e9abfa59a66b1021cccb8e1f",
       "size": 155073833,
@@ -996,14 +1274,25 @@
       "verified_date": "2026-12-24",
       "license": "AGPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
         "webview",
         "saf_file_picker",
         "network_access",
-        "large_assets"
+        "large_assets",
+        "hardware_keyboard",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1022,6 +1311,7 @@
       "name": "Quillpad",
       "package_name": "io.github.quillpad",
       "version": "1.5.17",
+      "version_code": 60,
       "url": "https://github.com/quillpad/quillpad/releases/download/v1.5.17/quillpad-1.5.17.apk",
       "sha256": "77c678a7d3a4633da2d0d5c986b1bcddb5721fd3b794520605f1aca2da47e461",
       "size": 4560591,
@@ -1029,7 +1319,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
@@ -1052,6 +1351,7 @@
       "name": "Fennec F-Droid",
       "package_name": "org.mozilla.fennec_fdroid",
       "version": "162.0.1",
+      "version_code": 1620120,
       "url": "https://f-droid.org/repo/org.mozilla.fennec_fdroid_1620120.apk",
       "sha256": "5d1bdc02b568f6532473331f21c4f7a7a0d0902fbdf8057fd2237fb9e1c02d51",
       "size": 133514124,
@@ -1059,13 +1359,20 @@
       "verified_date": "2026-12-24",
       "license": "MPL-2.0",
       "min_sdk": 26,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "full_browser",
         "network_access",
         "multi_window",
-        "large_assets"
+        "large_assets",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1084,6 +1391,7 @@
       "name": "Privacy Browser",
       "package_name": "com.stoutner.privacybrowser.standard",
       "version": "3.20.1",
+      "version_code": 81,
       "url": "https://f-droid.org/repo/com.stoutner.privacybrowser.standard_81.apk",
       "sha256": "209e0670cb44a959dd628737eaa5b8df05bfb605e4706de49ea2b72684cf72e3",
       "size": 17083571,
@@ -1091,7 +1399,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 26,
+      "target_sdk": 36,
       "native_code": "none",
+      "abis": [],
+      "orientation": "fullUser",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "webview",
@@ -1115,6 +1427,7 @@
       "name": "Kiwix",
       "package_name": "org.kiwix.kiwixmobile.standalone",
       "version": "4.0.1",
+      "version_code": 6231955,
       "url": "https://github.com/kiwix/kiwix-android/releases/download/4.0.1/app-arm64-v8a-standalone.apk",
       "sha256": "aaf9ed22d7f57fb71c38d12ed22ae5bad43ca8f70c50f68a1a7764feac4635c2",
       "size": 33112485,
@@ -1122,12 +1435,19 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 25,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "webview",
         "saf_file_picker",
-        "network_access"
+        "network_access",
+        "documents"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1146,6 +1466,7 @@
       "name": "Wikipedia",
       "package_name": "org.wikipedia",
       "version": "r/50625-r-2026-12-14",
+      "version_code": 50625,
       "url": "https://f-droid.org/repo/org.wikipedia_50625.apk",
       "sha256": "6a616834514bd524392398f6bc10439307bae4a5698ee6fb16034e5562e6f596",
       "size": 108973522,
@@ -1153,7 +1474,16 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "webview",
@@ -1178,6 +1508,7 @@
       "name": "Material Files",
       "package_name": "me.zhanghai.android.files",
       "version": "1.7.5",
+      "version_code": 40,
       "url": "https://github.com/zhanghai/MaterialFiles/releases/download/v1.7.5/app-release-fdroid.apk",
       "sha256": "2fe900bf43d725b655008d438f5ca46d0da0f301e3784403b5b96c3fc2df6e8a",
       "size": 10944578,
@@ -1185,13 +1516,23 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
         "multi_window",
         "background_service",
-        "notifications"
+        "notifications",
+        "share"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1210,6 +1551,7 @@
       "name": "KeePassDX",
       "package_name": "com.kunzisoft.keepass.libre",
       "version": "4.6.2",
+      "version_code": 46200,
       "url": "https://github.com/Kunzisoft/KeePassDX/releases/download/4.6.2/KeePassDX-4.6.2-libre.apk",
       "sha256": "cd63cd41cb9aabc35099bdfa19b1f89c54839227e037e7251ef32609513fa4af",
       "size": 16359011,
@@ -1217,7 +1559,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 19,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
@@ -1240,6 +1591,7 @@
       "name": "Amaze File Manager",
       "package_name": "com.amaze.filemanager",
       "version": "3.11.5",
+      "version_code": 127,
       "url": "https://github.com/TeamAmaze/AmazeFileManager/releases/download/v3.11.5/app-fdroid-release.apk",
       "sha256": "5c533403116d46c413a591e7ebfdabab5f9c1f889f2b644c2c475b6f8c64ebc1",
       "size": 11996097,
@@ -1247,12 +1599,22 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
         "background_service",
-        "notifications"
+        "notifications",
+        "share"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1271,6 +1633,7 @@
       "name": "ntfy",
       "package_name": "io.heckel.ntfy",
       "version": "1.26.0",
+      "version_code": 64,
       "url": "https://github.com/binwiederhier/ntfy-android/releases/download/v1.26.0/ntfy-1.26.0-play-release.apk",
       "sha256": "205a09057c046f8c6bc469cc41b201695827cbeea23f7b56788c05d5f036c8f5",
       "size": 10929168,
@@ -1278,7 +1641,16 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 26,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "notifications",
@@ -1303,6 +1675,7 @@
       "name": "Syncthing-Fork",
       "package_name": "com.github.catfriend1.syncthingfork",
       "version": "2.2.1.0",
+      "version_code": 2020100,
       "url": "https://github.com/researchxxl/syncthing-android/releases/download/v2.2.1.0-rc.1/com.github.catfriend1.syncthingfork_release_v2.2.1.0_arm64-v8a.apk",
       "sha256": "ad7684d931f8423e24ecc2583667ae0495b725d1a09b96b385166dcc0ff78b16",
       "size": 19319025,
@@ -1310,7 +1683,13 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "background_service",
@@ -1335,6 +1714,7 @@
       "name": "Feeder",
       "package_name": "com.nononsenseapps.feeder",
       "version": "2.26.0",
+      "version_code": 4243,
       "url": "https://f-droid.org/repo/com.nononsenseapps.feeder_4243.apk",
       "sha256": "56524056e4888c3bdb8baca4933d241bd3a96b090c7fd712f9d71d34a89ed5b7",
       "size": 65057689,
@@ -1342,7 +1722,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 29,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "background_service",
@@ -1367,6 +1756,7 @@
       "name": "Breezy Weather",
       "package_name": "org.breezyweather",
       "version": "6.2.3",
+      "version_code": 60203,
       "url": "https://github.com/breezy-weather/breezy-weather/releases/download/v6.2.3/breezy-weather-arm64-v8a-v6.2.3_standard.apk",
       "sha256": "3487aa8388eb344e3c95df59cf10729357c4bf6d8a4be8b98b7219df1a3994fb",
       "size": 15850727,
@@ -1374,7 +1764,13 @@
       "verified_date": "2026-12-24",
       "license": "LGPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "notifications",
@@ -1399,6 +1795,7 @@
       "name": "Thunderbird for Android",
       "package_name": "net.thunderbird.android",
       "version": "26.1",
+      "version_code": 36,
       "url": "https://github.com/thunderbird/thunderbird-android/releases/download/THUNDERBIRD_26_1/thunderbird-26.1.apk",
       "sha256": "d1c5e82481cfb1b3506c64da61c8788a94d2549ab6af5e007b8409322743d866",
       "size": 11754721,
@@ -1406,7 +1803,16 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "notifications",
@@ -1432,6 +1838,7 @@
       "name": "KDE Connect",
       "package_name": "org.kde.kdeconnect_tp",
       "version": "1.37.6",
+      "version_code": 13706,
       "url": "https://f-droid.org/repo/org.kde.kdeconnect_tp_13706.apk",
       "sha256": "a92205901130f86ca66aaad1d01efe410f2b866282125a560ae2ea224c05df54",
       "size": 7352414,
@@ -1439,13 +1846,23 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "background_service",
         "network_access",
         "notifications",
-        "saf_file_picker"
+        "saf_file_picker",
+        "share"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1464,6 +1881,7 @@
       "name": "F-Droid",
       "package_name": "org.fdroid.fdroid",
       "version": "2.0.3",
+      "version_code": 2000053,
       "url": "https://f-droid.org/repo/org.fdroid.fdroid_2000053.apk",
       "sha256": "dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959",
       "size": 12774751,
@@ -1471,12 +1889,22 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "network_access",
         "background_service",
-        "notifications"
+        "notifications",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1495,6 +1923,7 @@
       "name": "Termux",
       "package_name": "com.termux",
       "version": "0.119.0-beta.3",
+      "version_code": 1022,
       "url": "https://github.com/termux/termux-app/releases/download/v0.119.0-beta.3/termux-app_v0.119.0-beta.3%2Bapt-android-7-github-debug_arm64-v8a.apk",
       "sha256": "3bb969df2400d884ccb929b7d79cc76861f291c98942c401e12408d734a460f3",
       "size": 35738948,
@@ -1502,14 +1931,21 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 28,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "terminal_emulator",
         "multi_window",
         "background_service",
         "notifications",
-        "network_access"
+        "network_access",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1528,6 +1964,7 @@
       "name": "Home Assistant",
       "package_name": "io.homeassistant.companion.android",
       "version": "2026.12.4-full",
+      "version_code": 27180,
       "url": "https://github.com/home-assistant/android/releases/download/2026.12.4/app-full-release.apk",
       "sha256": "3f11da1d53807dce94aaa954af8eb454e27218f47f9ab5788b3941cd39700b53",
       "size": 45108801,
@@ -1535,7 +1972,16 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "webview",
@@ -1561,6 +2007,7 @@
       "name": "Element",
       "package_name": "im.vector.app",
       "version": "1.6.68",
+      "version_code": 40106682,
       "url": "https://github.com/element-hq/element-android/releases/download/v1.6.68/vector-gplay-arm64-v8a-release-signed.apk",
       "sha256": "2266567fdcfe0afca99e7a189a96c89b6698550ab06172cf843cc53daff96bc9",
       "size": 72418659,
@@ -1568,7 +2015,13 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "network_access",
@@ -1593,6 +2046,7 @@
       "name": "App Manager",
       "package_name": "io.github.muntashirakon.AppManager",
       "version": "4.1.1",
+      "version_code": 451,
       "url": "https://github.com/MuntashirAkon/AppManager/releases/download/v4.1.1/AppManager_v4.1.1.apks",
       "sha256": "390cd6d35ca8429bd4c7f77727ee909b2c99e4f830237cd5c1940195b7b189f2",
       "size": 24500001,
@@ -1600,7 +2054,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apks",
       "exercises": [
         "split_apk",
@@ -1624,6 +2087,7 @@
       "name": "Aegis Authenticator",
       "package_name": "com.beemdevelopment.aegis",
       "version": "3.4.3",
+      "version_code": 82,
       "url": "https://github.com/beemdevelopment/Aegis/releases/download/v3.4.3/aegis-v3.4.3.apk",
       "sha256": "fa091c91912c0d56ec3553394fac4158f9a9d178e93bcbb35419601d788cb528",
       "size": 6881897,
@@ -1631,7 +2095,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "camera",
@@ -1654,6 +2127,7 @@
       "name": "Catima",
       "package_name": "me.hackerchick.catima",
       "version": "2.46.1",
+      "version_code": 1010,
       "url": "https://github.com/CatimaLoyalty/Android/releases/download/v2.46.1/app-foss-release.apk",
       "sha256": "51fc905c91fcd9ffa17ded84925355e9f2e79cf077f95890cb5055d5539ab3f5",
       "size": 5332178,
@@ -1661,7 +2135,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "camera",
@@ -1684,6 +2167,7 @@
       "name": "jSlide2",
       "package_name": "fdr.ioi.jslide2",
       "version": "1.0.11000_FDroid",
+      "version_code": 1001111,
       "url": "https://f-droid.org/repo/fdr.ioi.jslide2_1001111.apk",
       "sha256": "d6a79bc496302bf3ca78c1b4a558c86766bbe6e84b81b56a0c2f1e247b63b25b",
       "size": 28610292,
@@ -1691,7 +2175,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "landscape",
+      "required_features": [
+        "android.hardware.vulkan.level",
+        "android.hardware.vulkan.version"
+      ],
       "format": "apk",
       "exercises": [
         "vulkan",
@@ -1717,6 +2210,7 @@
       "name": "Collective Club Maze",
       "package_name": "com.qwde.ccm",
       "version": "first",
+      "version_code": 5,
       "url": "https://f-droid.org/repo/com.qwde.ccm_5.apk",
       "sha256": "dd57ead2dc7671e4a658864ba48003e5bd434d2719703ebdd870a8c0b5217edb",
       "size": 56290801,
@@ -1724,7 +2218,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "portrait",
+      "required_features": [
+        "android.hardware.vulkan.level",
+        "android.hardware.vulkan.version"
+      ],
       "format": "apk",
       "exercises": [
         "vulkan",
@@ -1750,6 +2253,7 @@
       "name": "Ball2Box",
       "package_name": "com.simondalvai.ball2box",
       "version": "4.1.9",
+      "version_code": 69,
       "url": "https://f-droid.org/repo/com.simondalvai.ball2box_69.apk",
       "sha256": "aef33b17a0ae3c90cd3f73c19ab280b8ef34debe602066b55fa1aebab0de316a",
       "size": 46623765,
@@ -1757,7 +2261,14 @@
       "verified_date": "2026-12-24",
       "license": "AGPL-3.0-or-later",
       "min_sdk": 19,
+      "target_sdk": 34,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a"
+      ],
+      "orientation": "userPortrait",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -1782,6 +2293,7 @@
       "name": "Pixel Wheels",
       "package_name": "com.agateau.tinywheels.android",
       "version": "1.0.1",
+      "version_code": 33,
       "url": "https://f-droid.org/repo/com.agateau.tinywheels.android_33.apk",
       "sha256": "61a50936e728518ce90e7191f8454a98ff24a80b866fa58292a0b474d2dabcd1",
       "size": 29443763,
@@ -1789,13 +2301,24 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 19,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "landscape",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "2d_game",
         "landscape_only",
-        "audio_output"
+        "audio_output",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1814,6 +2337,7 @@
       "name": "Destination Sol",
       "package_name": "com.miloshpetrov.sol2.android",
       "version": "2.1.0",
+      "version_code": 14,
       "url": "https://f-droid.org/repo/com.miloshpetrov.sol2.android_14.apk",
       "sha256": "19b1ebec56effd43f20485986a20d5c95d8a29479735b9b50d45699f26fc0723",
       "size": 73017749,
@@ -1821,7 +2345,17 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 33,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "landscape",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -1847,6 +2381,7 @@
       "name": "Open Surge",
       "package_name": "org.opensurge2d.surgeengine",
       "version": "6.1.3.0-fdroid",
+      "version_code": 30650,
       "url": "https://f-droid.org/repo/org.opensurge2d.surgeengine_30650.apk",
       "sha256": "c1020c5a1e594b2189816ac39f657e827b9a4d22d199d72228ed7e276d70be77",
       "size": 45065524,
@@ -1854,14 +2389,25 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a"
+      ],
+      "orientation": "landscape",
+      "required_features": [
+        "android.hardware.audio.output",
+        "android.hardware.screen.landscape"
+      ],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "2d_game",
         "landscape_only",
         "large_assets",
-        "audio_output"
+        "audio_output",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1880,6 +2426,7 @@
       "name": "The Battle for Wesnoth",
       "package_name": "org.wesnoth.Wesnoth",
       "version": "1.19.29",
+      "version_code": 1192900002,
       "url": "https://f-droid.org/repo/org.wesnoth.Wesnoth_1192900002.apk",
       "sha256": "d03ce7bcc7180f1705753bb700b7aa174a002439f97cf87c688998e7f88129de",
       "size": 59066972,
@@ -1887,7 +2434,15 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "landscape",
+      "required_features": [
+        "android.hardware.touchscreen"
+      ],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -1914,6 +2469,7 @@
       "name": "OpenTTD",
       "package_name": "org.openttd.fdroid",
       "version": "14.1.rev128",
+      "version_code": 1410128,
       "url": "https://f-droid.org/repo/org.openttd.fdroid_1410128.apk",
       "sha256": "355cc302a892fa8c62459b6ae6d0f2940868b9fea5221f784f36f90677b34610",
       "size": 75972249,
@@ -1921,14 +2477,24 @@
       "verified_date": "2026-12-24",
       "license": "LGPL-2.1-or-later",
       "min_sdk": 24,
+      "target_sdk": 33,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "2d_game",
         "large_assets",
         "audio_output",
-        "network_access"
+        "network_access",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1947,6 +2513,7 @@
       "name": "Dungeon Crawl Stone Soup",
       "package_name": "org.develz.crawl",
       "version": "0.35.0-2-g68a83ab4c3",
+      "version_code": 41,
       "url": "https://f-droid.org/repo/org.develz.crawl_41.apk",
       "sha256": "c24c4b27f7135fcd126c8204d498d7918f0f5009cee6a6040d10b7ffff2c0636",
       "size": 61729531,
@@ -1954,12 +2521,22 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "2d_game",
-        "large_assets"
+        "large_assets",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -1978,6 +2555,7 @@
       "name": "2048 (Privacy Friendly)",
       "package_name": "org.secuso.privacyfriendly2048",
       "version": "1.4.2",
+      "version_code": 100,
       "url": "https://f-droid.org/repo/org.secuso.privacyfriendly2048_100.apk",
       "sha256": "02c799d3d582669daf2acf920093c68d2933f60aa937bb72fa2a805557233fe8",
       "size": 9294779,
@@ -1985,7 +2563,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 34,
       "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "2d_game"
@@ -2007,6 +2589,7 @@
       "name": "Dolphin Emulator",
       "package_name": "org.dolphinemu.dolphinemu",
       "version": "2603a",
+      "version_code": 42460,
       "url": "https://f-droid.org/repo/org.dolphinemu.dolphinemu_42460.apk",
       "sha256": "5279425e01c552ba6cde1adc7f08f1c1f5b8f9271c2418a4ad849ee4106ee719",
       "size": 20588646,
@@ -2014,14 +2597,22 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "vulkan",
         "opengl_es",
         "emulator_jit",
         "audio_output",
-        "saf_file_picker"
+        "saf_file_picker",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2040,6 +2631,7 @@
       "name": "Vita3K",
       "package_name": "org.vita3k.emulator",
       "version": "0.2.0-12",
+      "version_code": 12,
       "url": "https://github.com/Vita3K/Vita3K-Android/releases/download/v12/vita3k-android-release-12.apk",
       "sha256": "59709b929ba2c3d73fc01920827f3bd901bef8db3b4ab653812260befc8914fe",
       "size": 14823479,
@@ -2047,14 +2639,23 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 34,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [
+        "android.hardware.vulkan.version"
+      ],
       "format": "apk",
       "exercises": [
         "vulkan",
         "emulator_jit",
         "audio_output",
         "saf_file_picker",
-        "gms_check"
+        "gms_check",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": true,
@@ -2073,6 +2674,7 @@
       "name": "melonDS",
       "package_name": "me.magnum.melonds",
       "version": "2.0.1 GH",
+      "version_code": 40,
       "url": "https://github.com/rafaelvcaetano/melonDS-android/releases/download/2.0.1/app-gitHub-prod-release.apk",
       "sha256": "646eb4564c71b0817ace6474e92c169da16630d58826c43e0fe648896311ec94",
       "size": 21061910,
@@ -2080,14 +2682,25 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [
+        "android.hardware.camera.any"
+      ],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "emulator_jit",
         "audio_output",
         "saf_file_picker",
-        "notifications"
+        "notifications",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2106,6 +2719,7 @@
       "name": "Lemuroid",
       "package_name": "com.swordfish.lemuroid",
       "version": "1.17.0",
+      "version_code": 252,
       "url": "https://f-droid.org/repo/com.swordfish.lemuroid_252.apk",
       "sha256": "f83912a5c276f3616833fcf1b44a8e40c61d5a20f76db3f4297d6c1f63805c42",
       "size": 11970354,
@@ -2113,14 +2727,24 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "emulator_jit",
         "audio_output",
         "saf_file_picker",
-        "notifications"
+        "notifications",
+        "gamepad"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2139,6 +2763,7 @@
       "name": "8-Bit Wonders",
       "package_name": "de.rainerhock.eightbitwonders",
       "version": "0.8.11",
+      "version_code": 100100,
       "url": "https://f-droid.org/repo/de.rainerhock.eightbitwonders_100100.apk",
       "sha256": "4a3b1eed59f49cc8df43f995143afeafd4586c39f1fdfea6f853007899700987",
       "size": 38141850,
@@ -2146,13 +2771,24 @@
       "verified_date": "2026-12-24",
       "license": "GPL-2.0-or-later",
       "min_sdk": 19,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
         "emulator_jit",
         "audio_output",
-        "notifications"
+        "notifications",
+        "gamepad",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2171,6 +2807,7 @@
       "name": "Moonlight",
       "package_name": "com.limelight",
       "version": "12.2",
+      "version_code": 315,
       "url": "https://f-droid.org/repo/com.limelight_315.apk",
       "sha256": "f8b3312f9ab09df0d882564ffc84aa39f65f4b406ae73f7f595e3debe2963f48",
       "size": 11147826,
@@ -2178,12 +2815,23 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "video_decode",
         "audio_output",
-        "network_access"
+        "network_access",
+        "gamepad",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2202,6 +2850,7 @@
       "name": "NOVA Video Player",
       "package_name": "org.courville.nova",
       "version": "6.4.3",
+      "version_code": 6040003,
       "url": "https://f-droid.org/repo/org.courville.nova_6040003.apk",
       "sha256": "c8b06c2d5a97c3ea7b1309e57365ef9d921244baf36023b637a1ff48e4804e5c",
       "size": 82934945,
@@ -2209,14 +2858,24 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 23,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "video_decode",
         "audio_output",
         "multi_window",
         "notifications",
-        "network_access"
+        "network_access",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2235,6 +2894,7 @@
       "name": "LibreTube",
       "package_name": "com.github.libretube",
       "version": "32.1",
+      "version_code": 72,
       "url": "https://f-droid.org/repo/com.github.libretube_72.apk",
       "sha256": "792b1e37e7bd6a26d8da1c826a68677465c333633cb2198224cc96c84257d615",
       "size": 9253519,
@@ -2242,7 +2902,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 26,
+      "target_sdk": 36,
       "native_code": "none",
+      "abis": [],
+      "orientation": "locked",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "video_decode",
@@ -2268,6 +2932,7 @@
       "name": "Phocid",
       "package_name": "org.sunsetware.phocid",
       "version": "20261214",
+      "version_code": 20261214,
       "url": "https://f-droid.org/repo/org.sunsetware.phocid_20261214.apk",
       "sha256": "c9288f49158b95a65a0ab59bce7270adb94315fe35172f26cd7fc35af43f4a21",
       "size": 22233034,
@@ -2275,7 +2940,16 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 30,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "audio_output",
@@ -2300,6 +2974,7 @@
       "name": "phiola",
       "package_name": "com.github.stsaz.phiola",
       "version": "2.16",
+      "version_code": 21600,
       "url": "https://f-droid.org/repo/com.github.stsaz.phiola_21600.apk",
       "sha256": "8cd278b08b21ad2b9f1404e880027e18ad538ce92179e770b98ed8f74754dada",
       "size": 10619385,
@@ -2307,7 +2982,13 @@
       "verified_date": "2026-12-24",
       "license": "BSD-2-Clause",
       "min_sdk": 26,
+      "target_sdk": 33,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "audio_output",
@@ -2332,6 +3013,7 @@
       "name": "Audio Recorder",
       "package_name": "com.dimowner.audiorecorder",
       "version": "2.6.0",
+      "version_code": 953,
       "url": "https://f-droid.org/repo/com.dimowner.audiorecorder_953.apk",
       "sha256": "44ea7d12ac1048d32c9c87f79d7144b7dd2cd031f5ca587d311a4f4463a85bca",
       "size": 4585680,
@@ -2339,14 +3021,26 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 26,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "portrait",
+      "required_features": [
+        "android.hardware.microphone"
+      ],
       "format": "apk",
       "exercises": [
         "microphone",
         "audio_output",
         "background_service",
         "notifications",
-        "portrait_only"
+        "portrait_only",
+        "share"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2365,6 +3059,7 @@
       "name": "Libre Camera",
       "package_name": "com.iakmds.librecamera",
       "version": "2.0.2",
+      "version_code": 172,
       "url": "https://f-droid.org/repo/com.iakmds.librecamera_172.apk",
       "sha256": "90e140bf19b3414cec8e8de33bb1487aff12b79ecf370b0a7b7606cf26d0b913",
       "size": 20848411,
@@ -2372,7 +3067,17 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [
+        "android.hardware.camera",
+        "android.hardware.camera.any",
+        "android.hardware.microphone"
+      ],
       "format": "apk",
       "exercises": [
         "camera",
@@ -2396,6 +3101,7 @@
       "name": "CoMaps",
       "package_name": "app.comaps.fdroid",
       "version": "2026.11.07-16-FDroid",
+      "version_code": 26110716,
       "url": "https://f-droid.org/repo/app.comaps.fdroid_26110716.apk",
       "sha256": "17264ca1f3de0092e17e6e2a66dd9f8d2d89ea93ff66769ce27c1f3d5cdb8069",
       "size": 72105446,
@@ -2403,7 +3109,15 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "fullUser",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "opengl_es",
@@ -2431,6 +3145,7 @@
       "name": "AAT Another Activity Tracker",
       "package_name": "ch.bailu.aat",
       "version": "v1.30.1",
+      "version_code": 45,
       "url": "https://f-droid.org/repo/ch.bailu.aat_45.apk",
       "sha256": "f10bae02e75b884c6e92e165e41c9cc92bff51d85c25aa01feddf68471080491",
       "size": 4065198,
@@ -2438,7 +3153,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 22,
+      "target_sdk": 33,
       "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "location",
@@ -2463,6 +3182,7 @@
       "name": "GNU Emacs",
       "package_name": "org.gnu.emacs",
       "version": "31.1",
+      "version_code": 310100003,
       "url": "https://f-droid.org/repo/org.gnu.emacs_310100003.apk",
       "sha256": "f955cfc5ed39547a0af684cf7d9454efd4d657babf09a8334c30fa63c8bd2160",
       "size": 62088086,
@@ -2470,13 +3190,21 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 22,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
         "large_assets",
         "multi_window",
-        "notifications"
+        "notifications",
+        "hardware_keyboard",
+        "non_latin_input"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2495,6 +3223,7 @@
       "name": "Squircle CE",
       "package_name": "com.blacksquircle.ui",
       "version": "2025.1.3",
+      "version_code": 10028,
       "url": "https://f-droid.org/repo/com.blacksquircle.ui_10028.apk",
       "sha256": "50f2912896b03f12d3a62f7f6532a718a566be8e04cc9046aec6d1f21e9b20bc",
       "size": 19605334,
@@ -2502,13 +3231,23 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 35,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
         "saf_file_picker",
         "multi_window",
-        "notifications"
+        "notifications",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2527,6 +3266,7 @@
       "name": "Orgzly Revived",
       "package_name": "com.orgzlyrevived",
       "version": "1.26.0",
+      "version_code": 299,
       "url": "https://f-droid.org/repo/com.orgzlyrevived_299.apk",
       "sha256": "784dbc823a0adc69e334246dfb0a755e808339bdc706220018a32e10a31fd210",
       "size": 6929299,
@@ -2534,13 +3274,24 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
         "saf_file_picker",
         "notifications",
-        "multi_window"
+        "multi_window",
+        "hardware_keyboard",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2559,6 +3310,7 @@
       "name": "AnkiDroid",
       "package_name": "com.ichi2.anki",
       "version": "2.25.3",
+      "version_code": 225033003,
       "url": "https://f-droid.org/repo/com.ichi2.anki_225033003.apk",
       "sha256": "55410a07397a0e15e7096e61dde41ca03ab88ebf38754cff0cdf00ad91b7b258",
       "size": 41336958,
@@ -2566,14 +3318,23 @@
       "verified_date": "2026-12-24",
       "license": "AGPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
         "webview",
         "notifications",
         "saf_file_picker",
-        "multi_window"
+        "multi_window",
+        "hardware_keyboard",
+        "non_latin_input",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2592,6 +3353,7 @@
       "name": "Trime",
       "package_name": "com.osfans.trime",
       "version": "3.3.13",
+      "version_code": 20261101,
       "url": "https://github.com/osfans/trime/releases/download/v3.3.13/com.osfans.trime-v3.3.13-0-gb5cad1a4-arm64-v8a-release.apk",
       "sha256": "e7535ea421a25962eb2ea37c46ff867838e69d33ba6d935876ab84d108de5020",
       "size": 9252039,
@@ -2599,12 +3361,19 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "rich_text_editor",
         "saf_file_picker",
-        "notifications"
+        "notifications",
+        "non_latin_input"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2623,6 +3392,7 @@
       "name": "Kakugo",
       "package_name": "org.kaqui",
       "version": "1.46.1",
+      "version_code": 106,
       "url": "https://f-droid.org/repo/org.kaqui_106.apk",
       "sha256": "d325b9ed93ece265ff644398be8b73f1edb089efa8c03aeff349825c7084961f",
       "size": 16363998,
@@ -2630,10 +3400,20 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 23,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
-        "rich_text_editor"
+        "rich_text_editor",
+        "non_latin_input"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2652,6 +3432,7 @@
       "name": "Iceraven",
       "package_name": "io.github.forkmaintainers.iceraven",
       "version": "iceraven-2.55.0",
+      "version_code": 2016202042,
       "url": "https://github.com/fork-maintainers/iceraven-browser/releases/download/iceraven-2.55.0/iceraven-2.55.0-arm64-v8a.apk",
       "sha256": "4cc2a95711e71c2cc3f7472fdf1e32fb0ae03275dd2f47d65c4bdc9d979f84d3",
       "size": 137978555,
@@ -2659,7 +3440,13 @@
       "verified_date": "2026-12-24",
       "license": "MPL-2.0",
       "min_sdk": 26,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "full_browser",
@@ -2667,7 +3454,8 @@
         "multi_window",
         "large_assets",
         "notifications",
-        "gms_check"
+        "gms_check",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": true,
@@ -2686,6 +3474,7 @@
       "name": "EinkBro",
       "package_name": "info.plateaukao.einkbro",
       "version": "16.7.1",
+      "version_code": 160701,
       "url": "https://github.com/plateaukao/einkbro/releases/download/v16.7.1/app-arm64-v8a-release.apk",
       "sha256": "95f75e7d77004ff63d1dc6d02fbd889a0fb4e5a3ccd5accdb19fb5138feda1fc",
       "size": 4109883,
@@ -2693,13 +3482,21 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "webview",
         "network_access",
         "multi_window",
-        "saf_file_picker"
+        "saf_file_picker",
+        "hardware_keyboard",
+        "tablet_layout"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2718,6 +3515,7 @@
       "name": "Amaze File Utilities",
       "package_name": "com.amaze.fileutilities",
       "version": "1.94",
+      "version_code": 144,
       "url": "https://f-droid.org/repo/com.amaze.fileutilities_144.apk",
       "sha256": "13e362193c526c23a902392687fa2d9424e0982e6353cbf5c49e3168a0004c85",
       "size": 38975776,
@@ -2725,13 +3523,20 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 33,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "portrait",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
         "background_service",
         "notifications",
-        "portrait_only"
+        "portrait_only",
+        "share"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2750,6 +3555,7 @@
       "name": "Teyin",
       "package_name": "com.rama.teyin",
       "version": "2026.8",
+      "version_code": 8,
       "url": "https://f-droid.org/repo/com.rama.teyin_8.apk",
       "sha256": "5f27bd3775a30955ad1f2a000e3d77cca1851cca28b6fa6a9bc8f2ef26198b8f",
       "size": 1047874,
@@ -2757,7 +3563,11 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 37,
       "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
@@ -2780,6 +3590,7 @@
       "name": "ConnectBot",
       "package_name": "org.connectbot",
       "version": "v1.12.2",
+      "version_code": 11202000,
       "url": "https://github.com/connectbot/connectbot/releases/download/v1.12.2/ConnectBot-v1.12.2-oss.apk",
       "sha256": "750f84dc3793faaa1046e331ad5875f0ce0fc1e471ec84a79bbee707ea3959a8",
       "size": 16323685,
@@ -2787,14 +3598,24 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "terminal_emulator",
         "network_access",
         "background_service",
         "notifications",
-        "multi_window"
+        "multi_window",
+        "hardware_keyboard"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2813,6 +3634,7 @@
       "name": "MuPDF viewer",
       "package_name": "com.artifex.mupdf.viewer.app",
       "version": "1.28.5a",
+      "version_code": 270,
       "url": "https://f-droid.org/repo/com.artifex.mupdf.viewer.app_270.apk",
       "sha256": "18c1f0b47d89870ddbf3b93d4f4d444e479c686377c696ef54dbe0e73a7b0a0e",
       "size": 17128961,
@@ -2820,11 +3642,20 @@
       "verified_date": "2026-12-24",
       "license": "AGPL-3.0-or-later",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
-        "multi_window"
+        "multi_window",
+        "documents"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2843,6 +3674,7 @@
       "name": "Librera Reader",
       "package_name": "com.foobnix.pro.pdf.reader",
       "version": "10.3.1-fdroid",
+      "version_code": 7912,
       "url": "https://github.com/foobnix/LibreraReader/releases/download/10.3.1/Librera.Fdroid-10.3.1-mupdf-arm64.apk",
       "sha256": "366cf9dc9817d3aadeed2ef6e86574ff3329de0db01dbdc91af824ea082f94e5",
       "size": 37976880,
@@ -2850,12 +3682,21 @@
       "verified_date": "2026-12-24",
       "license": "GPL-3.0-or-later",
       "min_sdk": 24,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
         "multi_window",
-        "notifications"
+        "notifications",
+        "share",
+        "tablet_layout",
+        "documents"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2874,6 +3715,7 @@
       "name": "LibreOffice Viewer",
       "package_name": "org.documentfoundation.libreoffice",
       "version": "26.2.7.3",
+      "version_code": 135,
       "url": "https://f-droid.org/repo/org.documentfoundation.libreoffice_135.apk",
       "sha256": "e921bfb14170824572eb1e33643538803681226427948c245084f5e6356c3775",
       "size": 87531289,
@@ -2881,12 +3723,20 @@
       "verified_date": "2026-12-24",
       "license": "MPL-2.0",
       "min_sdk": 21,
+      "target_sdk": 36,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "saf_file_picker",
         "large_assets",
-        "multi_window"
+        "multi_window",
+        "tablet_layout",
+        "documents"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2905,6 +3755,7 @@
       "name": "LocalSend",
       "package_name": "org.localsend.localsend_app",
       "version": "1.19.1",
+      "version_code": 663,
       "url": "https://f-droid.org/repo/org.localsend.localsend_app_663.apk",
       "sha256": "9e392521bab55d38a893b506da66700a5712b874fea63182932ed0b8aa8ccf2d",
       "size": 46890169,
@@ -2912,13 +3763,20 @@
       "verified_date": "2026-12-24",
       "license": "Apache-2.0",
       "min_sdk": 24,
+      "target_sdk": 37,
       "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
       "format": "apk",
       "exercises": [
         "network_access",
         "saf_file_picker",
         "notifications",
-        "multi_window"
+        "multi_window",
+        "share"
       ],
       "gms_check": {
         "checks_gms": false,
@@ -2929,6 +3787,206 @@
         "checks": [
           "Receive and Send tabs launch cleanly without requiring an account",
           "Selecting a file prepares a LAN transfer and registers Android share intents"
+        ]
+      }
+    },
+    {
+      "id": "vector-pinball",
+      "name": "Vector Pinball",
+      "package_name": "com.dozingcatsoftware.bouncy",
+      "version": "1.16.0",
+      "version_code": 43,
+      "url": "https://f-droid.org/repo/com.dozingcatsoftware.bouncy_43.apk",
+      "sha256": "ffda0d9cb0b1b2aa58be9559dda891c4fa24391bc481d297a8e3d96c31f62721",
+      "size": 3233743,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-only",
+      "min_sdk": 4,
+      "target_sdk": 37,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "portrait",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "portrait_only",
+        "audio_output",
+        "gamepad"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.dozingcatsoftware.bouncy.BouncyActivity",
+        "checks": [
+          "Pinball table renders cleanly in portrait orientation with OpenGL ES",
+          "Launching the ball and actuating left and right flippers responds smoothly"
+        ]
+      }
+    },
+    {
+      "id": "koreader",
+      "name": "KOReader",
+      "package_name": "org.koreader.launcher",
+      "version": "v2026.07.1",
+      "version_code": 119462,
+      "url": "https://github.com/koreader/koreader/releases/download/v2026.07.1/koreader-android-arm64-v2026.07.1.apk",
+      "sha256": "89cecbe06eacd2ff7d91e37152d6beeb52809f2ca38060b6515ed8b00d152412",
+      "size": 30084751,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "AGPL-3.0-only",
+      "min_sdk": 18,
+      "target_sdk": 30,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "nosensor",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "documents",
+        "saf_file_picker",
+        "hardware_keyboard",
+        "tablet_layout",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.koreader.launcher.MainActivity",
+        "checks": [
+          "File browser launches cleanly on ARM64 and opens local EPUB or PDF files",
+          "Page turning and reader menus respond to touch and hardware keyboard keys"
+        ]
+      }
+    },
+    {
+      "id": "ghost-commander",
+      "name": "Ghost Commander",
+      "package_name": "com.ghostsq.commander",
+      "version": "1.64.2b5",
+      "version_code": 480,
+      "url": "https://f-droid.org/repo/com.ghostsq.commander_480.apk",
+      "sha256": "d4b112de4bfe595b60cbacc821156406a502a10274de185bb1b8ba62d79b9775",
+      "size": 4992191,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-only",
+      "min_sdk": 21,
+      "target_sdk": 34,
+      "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "share",
+        "tablet_layout",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.ghostsq.commander.FileCommander",
+        "checks": [
+          "Dual-pane file manager opens with side-by-side panels on wide screens",
+          "Browsing local storage and sharing a selected file invokes the Android share sheet"
+        ]
+      }
+    },
+    {
+      "id": "loop-habit-tracker",
+      "name": "Loop Habit Tracker",
+      "package_name": "org.isoron.uhabits",
+      "version": "2.3.2",
+      "version_code": 20302,
+      "url": "https://f-droid.org/repo/org.isoron.uhabits_20302.apk",
+      "sha256": "8a702f85afe83385d5fb61cbcf40536411376f64bbb1712910d4ed00182b8303",
+      "size": 10757869,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-only",
+      "min_sdk": 28,
+      "target_sdk": 36,
+      "native_code": "none",
+      "abis": [],
+      "orientation": "unspecified",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "notifications",
+        "background_service",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.isoron.uhabits.MainActivity",
+        "checks": [
+          "Habit list opens cleanly without native libraries",
+          "Creating a habit with a reminder schedules a notification and records checkmarks"
+        ]
+      }
+    },
+    {
+      "id": "tasks-org",
+      "name": "Tasks.org",
+      "package_name": "org.tasks",
+      "version": "15.14.2",
+      "version_code": 151414,
+      "url": "https://f-droid.org/repo/org.tasks_151414.apk",
+      "sha256": "fdd4218676647140275706018a5e8f7ef94047d73bd40a25c4db75cfc0a11611",
+      "size": 25790505,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-only",
+      "min_sdk": 26,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "notifications",
+        "background_service",
+        "share",
+        "tablet_layout",
+        "rich_text_editor",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "F-Droid build omits Google Play Services."
+      },
+      "smoke_test": {
+        "activity": "com.todoroo.astrid.activity.TaskListActivity",
+        "checks": [
+          "Task list launches cleanly without requiring an account and adapts to two-pane width",
+          "Creating a task with a due reminder saves and accepts shared text from other apps"
         ]
       }
     }
