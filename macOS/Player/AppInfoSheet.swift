@@ -1,0 +1,169 @@
+import PlayerCore
+import SwiftUI
+
+struct AppInfoSheet: View {
+  @State var selection: AppManagement.Selection
+  @ObservedObject var model: LibraryModel
+  @ObservedObject var session: RuntimeManager
+  @State private var info: GuestAppInfo?
+  @State private var failure: String?
+
+  private var app: GuestApp { selection.app }
+  private var label: String { info?.label ?? app.label }
+  private var pending: Task<Void, Never>? { model.appManagement.tasks[selection.id] }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      HStack(spacing: 12) {
+        if let icon = model.icons[app.package] {
+          Image(decorative: icon, scale: 2)
+        } else {
+          Image(systemName: "app.dashed").font(.largeTitle).foregroundStyle(.secondary)
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          if selection.action == .info { Text("App info").font(.caption).foregroundStyle(.secondary) }
+          Text(label).font(.title2.weight(.semibold))
+          Text(app.package).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        Spacer()
+        if selection.action == .info {
+          Button("Open") {
+            model.appManagement.sheet = nil
+            model.launch(app)
+          }
+          .disabled(!session.ready || model.opening.contains(app.id))
+        }
+      }
+      Divider()
+      if let pending {
+        waiting(pending)
+      } else if selection.action == .info {
+        details
+      } else {
+        confirmation
+      }
+    }
+    .frame(width: 520)
+    .padding(20)
+    .interactiveDismissDisabled(pending != nil)
+    .onDisappear { pending?.cancel() }
+    .task {
+      guard selection.action == .info else { return }
+      do {
+        info = try await selection.record.guest.appInfo(package: app.package)
+      } catch {
+        guard !Task.isCancelled, selection.record.id == session.record?.id else { return }
+        if case GuestAppError.unsupported = error {
+          model.appManagement.supported = false
+        }
+        failure = error.localizedDescription
+      }
+    }
+  }
+
+  @ViewBuilder private var details: some View {
+    if let info {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          LabeledContent("Version", value: version(info))
+          LabeledContent("Installed", value: info.installed.formatted())
+          LabeledContent("Updated", value: info.updated.formatted())
+          LabeledContent("Target SDK", value: String(info.targetSdk))
+          if let storage = info.storage {
+            Divider()
+            Text("Storage").font(.headline)
+            LabeledContent("App", value: bytes(storage.appBytes))
+            LabeledContent("Data including cache", value: bytes(storage.dataBytes))
+            LabeledContent("Cache", value: bytes(storage.cacheBytes))
+          }
+          Divider()
+          Text("Granted permissions").font(.headline)
+          let granted = info.permissions.filter(\.granted)
+          if granted.isEmpty {
+            Text("None").foregroundStyle(.secondary)
+          }
+          ForEach(granted, id: \.name) { permission in
+            Text(permission.name).textSelection(.enabled)
+          }
+        }
+        .padding(.trailing, 12)
+      }
+      .frame(height: 300)
+      Divider()
+      HStack {
+        Button("Android App Settings") { show(.app(app.package)) }
+        Button("Clear Data…") { show(.storage(app.package)) }
+      }
+      .disabled(!session.ready)
+      Text("Clear Data opens Android storage settings. Choose Clear storage or Clear cache there.")
+        .font(.callout).foregroundStyle(.secondary)
+    } else if let failure {
+      Text(failure)
+    } else {
+      ProgressView("Loading app info…")
+    }
+    HStack {
+      if info != nil {
+        Button("Force Stop…") { selection.action = .forceStop }
+          .disabled(!session.ready)
+        Button("Uninstall…", role: .destructive) { selection.action = .uninstall }
+          .disabled(!session.ready || info?.system == true)
+      }
+      Spacer()
+      Button("Done") { model.appManagement.sheet = nil }.keyboardShortcut(.cancelAction)
+    }
+  }
+
+  private var confirmation: some View {
+    let uninstall = selection.action == .uninstall
+    return VStack(alignment: .leading, spacing: 12) {
+      Text(uninstall ? "Uninstall \(label)?" : "Force stop \(label)?").font(.headline)
+      if uninstall {
+        Text(
+          "Android will ask you to confirm in the Android System window. Uninstalling can delete the app's data."
+        )
+      } else {
+        Text(
+          "You may lose unsaved changes. Alarms and notifications stop until the app starts again."
+        )
+      }
+      HStack {
+        Spacer()
+        Button("Cancel") {
+          if info == nil { model.appManagement.sheet = nil } else { selection.action = .info }
+        }.keyboardShortcut(.cancelAction)
+        Button(uninstall ? "Continue" : "Force Stop", role: .destructive) {
+          model.confirmAppAction(selection)
+        }
+        .disabled(!session.ready)
+      }
+    }
+  }
+
+  private func waiting(_ task: Task<Void, Never>) -> some View {
+    HStack {
+      if selection.action == .uninstall {
+        ProgressView("Waiting for confirmation in the Android System window…")
+        Spacer()
+        Button("Cancel") { task.cancel() }.keyboardShortcut(.cancelAction)
+      } else {
+        ProgressView("Stopping \(label)…")
+        Spacer()
+        Button("Stop Waiting") { task.cancel() }.keyboardShortcut(.cancelAction)
+      }
+    }
+  }
+
+  private func show(_ page: LibraryModel.AndroidPage) {
+    model.appManagement.sheet = nil
+    model.showAndroidPage(page)
+  }
+
+  private func version(_ info: GuestAppInfo) -> String {
+    info.versionName.isEmpty ? String(info.versionCode) : "\(info.versionName) (\(info.versionCode))"
+  }
+
+  private func bytes(_ count: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+  }
+}

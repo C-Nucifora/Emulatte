@@ -54,6 +54,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
     if session.hasControl {
       add("Show Android System", #selector(LibraryDelegate.systemWindow))
     }
+    if session.ready, library.model.appManagement.supported {
+      menu.addItem(library.androidSettingsMenu())
+    }
     let apps = session.runningApps.sorted {
       ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending
     }

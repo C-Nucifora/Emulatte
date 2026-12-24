@@ -38,6 +38,7 @@ final class LibraryModel: ObservableObject {
   let notifications = NotificationRelay()
   let transfers = FileTransfers()
   let sharedFolder = SharedFolder()
+  @Published var appManagement = AppManagement()
   @Published var page: LibraryPage? = .apps
   @Published var packages: [PackageItem] = []
   @Published var selectedPackage: UUID?
@@ -65,6 +66,7 @@ final class LibraryModel: ObservableObject {
       return self.installing == nil && self.refreshTask == nil
         && self.opening.isEmpty && !self.transfers.busy && !self.sharedFolder.active
         && self.syncTask == nil && !self.notifications.enabled
+        && self.appManagement.tasks.isEmpty
     }
     notificationWatch = notifications.$enabled.removeDuplicates().sink { [weak self] _ in
       // Published sends the new value before the property changes.
@@ -77,6 +79,10 @@ final class LibraryModel: ObservableObject {
     session.onPause = { [weak self] paused in
       self?.systemDisplay?.setPaused(paused)
       self?.notifications.setPaused(paused)
+      if !paused, let self, self.appManagement.refreshOnResume {
+        self.appManagement.refreshOnResume = false
+        self.refresh()
+      }
     }
     session.onReady = { [weak self] record in
       guard let self else { return }
@@ -85,6 +91,7 @@ final class LibraryModel: ObservableObject {
       self.notifications.connect(record, instance: self.session.instance)
     }
     session.onStop = { [weak self] in
+      self?.appManagement.disconnect()
       self?.notifications.disconnect()
       self?.transfers.disconnect()
       self?.sharedFolder.disconnect()

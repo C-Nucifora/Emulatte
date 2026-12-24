@@ -25,7 +25,7 @@ public enum GuestError: LocalizedError, Sendable {
     case .unavailable: "Android hasn't opened the guest service on port 5701."
     case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
     case .invalidReply: "Android sent an invalid response. Check the guest service version."
-    case .locked: "Unlock Android System to open this app."
+    case .locked: "Unlock Android in the Android System window, then try again."
     case .rejected(let reason): reason
     }
   }
@@ -189,11 +189,14 @@ public struct GuestClient: Sendable {
     let text: String?
   }
 
-  /// Blocking socket and archive work belongs off Swift's cooperative pool.
-  /// The installer may wait for a user, so cancellation closes its connection
-  /// instead of treating the time spent at a confirmation sheet as a timeout.
   private func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
-    let payload = try JSONEncoder().encode(request)
+    let body = try await exchange(JSONEncoder().encode(request), archive: archive)
+    return try Self.decodeReply(body, launching: request.op == "launch")
+  }
+
+  /// Keep blocking I/O off Swift's cooperative pool. Prompts have no deadline.
+  /// Cancelling the task closes the connection Android is waiting on.
+  func exchange(_ payload: Data, archive: PackageArchive? = nil) async throws -> Data {
     guard payload.count <= 1 << 20 else {
       throw PlayerError("The request exceeds the guest's 1 MiB limit.")
     }
@@ -214,7 +217,7 @@ public struct GuestClient: Sendable {
                     throw PlayerError("An APK changed during installation.")
                   }
                   if socket.replyAvailable {
-                    _ = try Self.receive(socket)
+                    _ = try Self.decodeReply(Self.readFrame(socket))
                     throw GuestError.invalidReply
                   }
                   do {
@@ -222,7 +225,7 @@ public struct GuestClient: Sendable {
                   } catch {
                     // A rejection can arrive between the peek and a blocked write.
                     if !socket.isCancelled && socket.replyAvailable {
-                      _ = try Self.receive(socket)
+                      _ = try Self.decodeReply(Self.readFrame(socket))
                       throw GuestError.invalidReply
                     }
                     throw error
@@ -234,7 +237,7 @@ public struct GuestClient: Sendable {
                 }
               }
             }
-            continuation.resume(returning: try Self.receive(socket, launching: request.op == "launch"))
+            continuation.resume(returning: try Self.readFrame(socket))
           } catch {
             continuation.resume(throwing: socket.isCancelled ? CancellationError() : error)
           }
@@ -245,10 +248,13 @@ public struct GuestClient: Sendable {
     }
   }
 
-  private static func receive(_ socket: GuestSocket, launching: Bool = false) throws -> Reply {
+  private static func readFrame(_ socket: GuestSocket) throws -> Data {
     let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
     guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
-    let body = try socket.read(count)
+    return try socket.read(count)
+  }
+
+  private static func decodeReply(_ body: Data, launching: Bool = false) throws -> Reply {
     guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
       throw GuestError.invalidReply
     }

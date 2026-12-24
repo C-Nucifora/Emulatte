@@ -56,6 +56,7 @@ struct LibraryView: View {
       .navigationTitle((model.page ?? .apps).rawValue)
       .toolbar {
         if model.page == .apps, session.ready {
+          if model.appManagement.supported { AndroidSettingsMenu(model: model) }
           Button(action: model.refresh) { Label("Refresh", systemImage: "arrow.clockwise") }
             .help("Refresh applications")
           Toggle(isOn: $grouped) {
@@ -101,6 +102,9 @@ struct LibraryView: View {
       dropping = $0
     }
     .frame(minWidth: 720, minHeight: 470)
+    .sheet(item: $model.appManagement.sheet) { selection in
+      AppInfoSheet(selection: selection, model: model, session: session)
+    }
     .onChange(of: [session.error, model.error], initial: true) { updateAlert() }
     .onChange(of: showingError) { if !showingError { alertClosed() } }
     .alert("Emulatte", isPresented: $showingError) {
@@ -276,6 +280,7 @@ struct LibraryView: View {
     }
     .buttonStyle(.plain)
     .help(details(app))
+    .contextMenu { AppContextMenu(model: model, app: app) }
     .disabled(model.opening.contains(app.id))
     .task(id: app) { _ = await model.icon(for: app) }
   }

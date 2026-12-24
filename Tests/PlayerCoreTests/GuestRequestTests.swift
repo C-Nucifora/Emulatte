@@ -12,14 +12,17 @@
           try guest.expectRequest(["v": 1, "op": "list"])
           try guest.reply(
             #"{"v":1,"ok":true,"sdk":37,"apps":["#
-              + #"{"package":"com.example.notes","activity":".Main","label":"Notes"},"#
+              + #"{"package":"com.example.notes","activity":".Main","label":"Notes","#
+              + #""category":7,"versionName":"2.1","versionCode":4294967297},"#
               + #"{"package":"com.example.notes","activity":".Scan","label":"Scan"}]}"#)
         },
         test: { client in
           let (sdk, apps) = try await client.list()
           #expect(sdk == 37)
           let expected = [
-            GuestApp(package: "com.example.notes", activity: ".Main", label: "Notes"),
+            GuestApp(
+              package: "com.example.notes", activity: ".Main", label: "Notes",
+              category: 7, versionName: "2.1", versionCode: 4_294_967_297),
             GuestApp(package: "com.example.notes", activity: ".Scan", label: "Scan"),
           ]
           #expect(apps == expected)
@@ -55,6 +58,21 @@
         test: { client in
           let png = try await client.icon(package: "com.example.notes")
           #expect(png == Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]))
+        })
+    }
+
+    @Test func sizedIconDecodesTheAdaptiveFlag() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest([
+            "v": 1, "op": "icon", "package": "com.example.notes", "size": 512,
+          ])
+          try guest.reply(#"{"v":1,"ok":true,"png":"iVBORw==","adaptive":true}"#)
+        },
+        test: { client in
+          let icon = try await client.icon(package: "com.example.notes", size: 512)
+          #expect(icon.png == Data([0x89, 0x50, 0x4e, 0x47]))
+          #expect(icon.adaptive)
         })
     }
 

@@ -1,0 +1,178 @@
+import AppKit
+import PlayerCore
+import SwiftUI
+
+struct AppManagement {
+  struct Selection: Identifiable {
+    enum Action { case info, forceStop, uninstall }
+
+    let app: GuestApp
+    var action: Action
+    let record: SessionRecord
+    let id = UUID()
+  }
+
+  var sheet: Selection?
+  var supported = true
+  var refreshOnResume = false
+  var tasks: [UUID: Task<Void, Never>] = [:]
+
+  mutating func disconnect() {
+    for task in tasks.values { task.cancel() }
+    self = AppManagement()
+  }
+}
+
+extension LibraryModel {
+  func present(_ action: AppManagement.Selection.Action, for app: GuestApp) {
+    guard session.ready, let record = session.record, appManagement.supported else { return }
+    appManagement.sheet = .init(app: app, action: action, record: record)
+  }
+
+  func reportAppError(_ failure: any Error) {
+    if case GuestAppError.unsupported = failure { appManagement.supported = false }
+    error = failure.localizedDescription
+    bringForward?()
+  }
+
+  enum AndroidPage {
+    case settings(GuestSettingsPage)
+    case app(String)
+    case storage(String)
+  }
+
+  func showAndroidPage(_ page: AndroidPage) {
+    guard session.ready, let record = session.record, appManagement.supported else { return }
+    do { try showSystem() } catch {
+      reportAppError(error)
+      return
+    }
+    let id = UUID()
+    appManagement.tasks[id] = Task {
+      defer {
+        appManagement.tasks[id] = nil
+        session.pauseIfIdle()
+      }
+      do {
+        try Task.checkCancellation()
+        switch page {
+        case .settings(let page):
+          try await record.guest.openSettings(page, display: 0)
+        case .app(let package):
+          try await record.guest.openAppSettings(package: package, display: 0)
+        case .storage(let package):
+          try await record.guest.requestClearData(package: package, display: 0)
+        }
+      } catch {
+        if !Task.isCancelled, session.record?.id == record.id { reportAppError(error) }
+      }
+    }
+  }
+
+  func confirmAppAction(_ selection: AppManagement.Selection) {
+    guard selection.action != .info, session.ready, session.record?.id == selection.record.id,
+      appManagement.sheet?.id == selection.id, appManagement.supported,
+      appManagement.tasks[selection.id] == nil
+    else { return }
+    let uninstall = selection.action == .uninstall
+    if uninstall {
+      do { try showSystem() } catch {
+        appManagement.sheet = nil
+        reportAppError(error)
+        return
+      }
+    }
+    appManagement.tasks[selection.id] = Task {
+      let guest = selection.record.guest
+      var failure: (any Error)?
+      do {
+        try Task.checkCancellation()
+        if uninstall {
+          try await guest.uninstall(package: selection.app.package)
+        } else {
+          try await guest.forceStop(package: selection.app.package)
+        }
+      } catch is CancellationError {
+        // Cancel on the Mac.
+      } catch GuestAppError.cancelled {
+        // Cancel or Back in Android.
+      } catch {
+        failure = error
+      }
+      guard session.record?.id == selection.record.id else { return }
+      appManagement.tasks[selection.id] = nil
+      if appManagement.sheet?.id == selection.id { appManagement.sheet = nil }
+      if uninstall {
+        // A confirmation may have won the race with Cancel. Refresh in a fresh task.
+        if session.ready { refresh() } else { appManagement.refreshOnResume = true }
+      }
+      if let failure { reportAppError(failure) }
+      session.pauseIfIdle()
+    }
+  }
+}
+
+struct AppContextMenu: View {
+  @ObservedObject var model: LibraryModel
+  let app: GuestApp
+
+  var body: some View {
+    if model.appManagement.supported {
+      Button("Get Info") { model.present(.info, for: app) }
+      Button("Show in Android Settings") { model.showAndroidPage(.app(app.package)) }
+      Divider()
+      Button("Force Stop…") { model.present(.forceStop, for: app) }
+      Button("Uninstall…", role: .destructive) { model.present(.uninstall, for: app) }
+    }
+  }
+}
+
+struct AndroidSettingsMenu: View {
+  let model: LibraryModel
+
+  var body: some View {
+    Menu("Android Settings", systemImage: "gearshape") {
+      ForEach(GuestSettingsPage.allCases, id: \.self) { page in
+        Button(page.title) { model.showAndroidPage(.settings(page)) }
+      }
+    }
+    .help("Open Android settings")
+  }
+}
+
+extension LibraryDelegate {
+  func androidSettingsMenu() -> NSMenuItem {
+    let pages = NSMenu(title: "Android Settings")
+    let item = NSMenuItem(title: pages.title, action: nil, keyEquivalent: "")
+    for page in GuestSettingsPage.allCases {
+      let entry = pages.addItem(
+        withTitle: page.title, action: #selector(openAndroidSettings(_:)), keyEquivalent: "")
+      entry.representedObject = page.rawValue
+      entry.target = self
+    }
+    item.submenu = pages
+    return item
+  }
+
+  @objc private func openAndroidSettings(_ sender: NSMenuItem) {
+    guard let name = sender.representedObject as? String, let page = GuestSettingsPage(rawValue: name)
+    else { return }
+    model.showAndroidPage(.settings(page))
+  }
+}
+
+private extension GuestSettingsPage {
+  var title: String {
+    switch self {
+    case .wifi: "Wi-Fi"
+    case .apps: "Apps"
+    case .notifications: "Notifications"
+    case .display: "Display"
+    case .languages: "Languages"
+    case .datetime: "Date & Time"
+    case .storage: "Storage"
+    case .accessibility: "Accessibility"
+    case .about: "About"
+    }
+  }
+}
