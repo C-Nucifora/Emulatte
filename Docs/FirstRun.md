@@ -20,16 +20,18 @@ Choose the private **Socket folder** containing `control.sock` and `vsock.sock`.
 
 ### Unlock Android
 
-**Running** means the guest service returned the app list. Android's keyguard may still be visible on display 0. Click **Show Android System** and dismiss even a swipe-only lock screen before launching apps or sharing data. Use the same button to check for prompts if **Waiting for Android** persists. From an app window, choose **Window > Show Android System**.
+**Running** means the guest service returned the app list. Android may still show its lock screen. If you launch an app while Android is locked, Emulatte opens **Android System** and keeps the app window waiting. Unlock Android to continue or close the waiting window to cancel. This also works when you start an app from the Dock.
+
+Before sharing data, dismiss even a swipe-only lock screen. Choose **Window > Show Android System** from an app window, or **Show Android System** in **Android Runtime**. Use the same command to check for prompts if **Waiting for Android** persists.
 
 ## Install an app
 
 1. Drop a trusted APK, APKS, APKM or XAPK into **Installer**. Check the package ID, version, **Requested permissions** and **Selected APKs**. Android verifies signatures. The installer cannot transfer OBB files.
-2. Click **Install…**. Emulatte opens **Android System** and transfers the selected APKs. If you close the window, click **Show Android System** in **Installer**.
+2. Click **Install…**. Emulatte opens **Android System** and transfers the selected APKs. If you close the window, click **Show Android System** in **Installer**. If another app covers the prompt, right-click inside Android System to go back.
 3. After the transfer, Android 17 may ask you to approve Emulatte Guest Service as the source. Choose the one-time option if offered. Confirm each installation in **Android System**.
 4. When **Installed** appears, click **Show Applications** and find the app.
 
-Start installing another new app. After the transfer, click **Cancel** in **Installer** while Android awaits confirmation. Click **Refresh** in **Applications** and check that the app is absent. Retry with **Install…** and check for a fresh prompt. Android may finish an installation you already confirmed.
+Start installing another new app. Click **Cancel** in **Installer** while Android awaits confirmation. Emulatte refreshes **Applications** after cancellation. Check that the app is absent and retry with **Install…** to check for a fresh prompt. If you already confirmed the install, Android may finish it after that refresh. Click **Refresh** again before retrying.
 
 ## Check two windows
 
@@ -37,6 +39,8 @@ Start installing another new app. After the transfer, click **Cancel** in **Inst
 2. Save `https://example.org/` in Markor. Open it in Cromite from the note preview. Record which window shows the URL. Markor's window keeps its Dock icon even if it shows Cromite.
 3. Switch away and back with Cmd-Tab. Click inside before typing because Android shares one keyboard. Copy the URL with Cmd-C, choose **File > Back** and record where you land. Paste in Markor with Cmd-V. Verify that the URL appears in the note and the Mac clipboard stays unchanged.
 4. Copy plain text in Markor. Choose **Edit > Copy Android Text to Mac Clipboard** and paste on the Mac. Copy different text on the Mac, click inside Markor, choose **Edit > Copy Mac Text to Android Clipboard** and paste.
+
+5. Use **File > Back** until Android closes the first screen. If the window goes blank, choose **File > Reopen App**. The launcher asks Android to open the app on the same display. Clicking its Dock icon only focuses the window. Emulatte needs no access to the list of running Android tasks.
 
 Each launcher gets an ad hoc signature for this Mac and one of 15 app displays. Closing a window releases its display. Android may keep the app alive.
 

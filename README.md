@@ -39,10 +39,10 @@ On the Mac, run the Swift tests with warnings treated as errors.
 swift test -Xswiftc -warnings-as-errors
 ```
 
-On Linux or macOS, run the image verifier tests with Python 3 and the guest transfer tests with JDK 17 or later.
+On Linux or macOS, run the image verifier tests with Bash and Python 3.8 or later. On Linux the same command also checks the build host preflight script. The guest transfer tests require JDK 17 or later.
 
 ```sh
-python3 -B Tests/Android/test_verify_images.py
+python3 -B -m unittest discover -s Tests/Android
 Tests/GuestService/run.sh
 ```
 
