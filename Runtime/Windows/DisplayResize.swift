@@ -17,16 +17,45 @@ package struct DisplayMode: Equatable {
 /// or Space transition. Only the settled content size goes to Android.
 package struct DisplayResize {
   package enum Phase { case windowed, entering, fullScreen, exiting }
-  package var phase = Phase.windowed
-  package var live = false
+  package var phase = Phase.windowed {
+    didSet { if phase != oldValue { stopSettling() } }
+  }
+  package var live = false {
+    didSet { if live != oldValue { stopSettling() } }
+  }
   package private(set) var last: DisplayMode?
 
+  /// How long the frame must hold still outside a live resize before Android gets
+  /// its size. Zoom and window tiling can animate the frame in steps of about 17 ms
+  /// at 60 Hz, so this rides out several late steps and still feels immediate.
+  package static let settleDelay = Duration.milliseconds(120)
+  private var step = 0
+  private var settling = false
+
   package init() {}
+
+  /// Holds requests back until `settle` receives the token of the newest step.
+  package mutating func beginStep() -> Int {
+    step += 1
+    settling = true
+    return step
+  }
+
+  /// Call `settleDelay` after the step. False if a later change replaced it.
+  package mutating func settle(_ token: Int) -> Bool {
+    guard settling, token == step else { return false }
+    settling = false
+    return true
+  }
+
+  /// The current frame is final, so the next request goes out at once.
+  package mutating func stopSettling() { settling = false }
 
   package var canSaveFrame: Bool { phase == .windowed && !live }
 
   package mutating func request(_ mode: DisplayMode) -> DisplayMode? {
-    guard !live, phase == .windowed || phase == .fullScreen, last != mode else { return nil }
+    guard !live, !settling, phase == .windowed || phase == .fullScreen, last != mode
+    else { return nil }
     last = mode
     return mode
   }

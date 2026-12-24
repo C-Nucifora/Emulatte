@@ -129,6 +129,50 @@ struct DisplayResizeTests {
     #expect(state.request(before) == before)
   }
 
+  @Test func animatedFramesSendOnlyTheSettledSize() {
+    var state = DisplayResize()
+    let start = DisplayMode(points: points, scale: 2, rate: 60)
+    #expect(state.request(start) == start)
+
+    var sent: [DisplayMode] = []
+    var steps: [Int] = []
+    var size = points
+    for _ in 1...20 {
+      size.width += 10
+      size.height += 15
+      steps.append(state.beginStep())
+      if let mode = state.request(DisplayMode(points: size, scale: 2, rate: 60)) { sent.append(mode) }
+    }
+    let end = DisplayMode(points: size, scale: 2, rate: 60)
+    for step in steps where state.settle(step) {
+      if let mode = state.request(end) { sent.append(mode) }
+    }
+    #expect(sent == [end])
+    #expect(state.settle(steps[19]) == false)
+  }
+
+  @Test func dragsAndSpaceTransitionsDoNotWaitForAnEarlierStep() {
+    let end = DisplayMode(points: CGSize(width: 512, height: 780), scale: 2, rate: 60)
+    var dragged = DisplayResize()
+    let beforeDrag = dragged.beginStep()
+    dragged.live = true
+    dragged.live = false
+    #expect(dragged.request(end) == end)
+    #expect(dragged.settle(beforeDrag) == false)
+
+    var full = DisplayResize()
+    full.phase = .entering
+    let during = full.beginStep()
+    full.phase = .fullScreen
+    #expect(full.request(end) == end)
+    #expect(full.settle(during) == false)
+
+    var turned = DisplayResize()
+    _ = turned.beginStep()
+    turned.stopSettling()
+    #expect(turned.request(end) == end)
+  }
+
   @Test func refreshOnlyChangesAndProtocolBounds() {
     var state = DisplayResize()
     let low = DisplayMode(points: CGSize(width: 12, height: 9000), scale: 1, rate: 1)

@@ -215,6 +215,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard lease != nil, !requestedDisplay else { return }
     window.prepare(for: app.id)
     show()
+    window.resizeState.stopSettling()
     let initial = mode()
     _ = window.resizeState.request(initial)
     requestedDisplay = true
@@ -495,7 +496,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     if currentDisplay != nil, launched, !paused, !window.inLiveResize, window.screen != nil,
       window.rotation.takeTurn(mode: mode(), resize: window.resizeState)
     {
-      if window.resizeState.phase == .windowed { window.turnWindow() }
+      if window.resizeState.phase == .windowed {
+        window.turnWindow()
+        window.resizeState.stopSettling()
+      }
       input.frame = window.displayRect
     }
     editor?.frame = input.frame
@@ -516,7 +520,16 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func windowDidMove(_ notification: Notification) { window.rememberFrame() }
   func windowWillStartLiveResize(_ notification: Notification) { window.resizeState.live = true }
-  func windowDidResize(_ notification: Notification) { resize() }
+  func windowDidResize(_ notification: Notification) {
+    if !window.inLiveResize {
+      let step = window.resizeState.beginStep()
+      Task { [weak self] in
+        try? await Task.sleep(for: DisplayResize.settleDelay)
+        if let self, self.window.resizeState.settle(step) { self.resize() }
+      }
+    }
+    resize()
+  }
   func windowDidEndLiveResize(_ notification: Notification) {
     window.resizeState.live = false
     resize()
