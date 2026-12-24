@@ -7,6 +7,32 @@ import Testing
 @MainActor
 @Suite("Accessibility streams", .timeLimit(.minutes(1)))
 struct StreamTests {
+  @Test func reopensAfterGuestDisconnectAndCancelsWhenBothFeaturesStop() async {
+    let (events, sink) = AsyncStream.makeStream(of: String.self)
+    var first = true
+    let stream = AccessibilityStream {
+      sink.yield("opened")
+      if first {
+        first = false
+        // GuestClient returns normally on a session disconnected event.
+        return
+      }
+      let (idle, _) = AsyncStream.makeStream(of: Void.self)
+      for await _ in idle {}
+      if Task.isCancelled { sink.yield("cancelled") }
+    }
+    defer { stream.stop() }
+    var iterator = events.makeAsyncIterator()
+    stream.update(voiceOver: false, switchControl: true)
+    let opened = await iterator.next()
+    let reopened = await iterator.next()
+    #expect(opened == "opened")
+    #expect(reopened == "opened")
+    stream.update(voiceOver: false, switchControl: false)
+    let cancelled = await iterator.next()
+    #expect(cancelled == "cancelled")
+  }
+
   @Test func runsOneStreamWhileEitherSettingIsEnabled() async {
     let (events, sink) = AsyncStream.makeStream(of: Bool.self)
     let stream = AccessibilityStream {

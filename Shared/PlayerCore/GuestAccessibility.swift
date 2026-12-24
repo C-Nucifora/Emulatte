@@ -93,7 +93,8 @@ public enum GuestAccessibilityEvent: Sendable {
 }
 
 extension GuestClient {
-  /// The manager keeps this connection open for the life of the service.
+  /// Returns when Android disconnects the service in Settings. The manager
+  /// reopens it while a Mac accessibility feature still needs it.
   public func accessibilitySession(
     onReady: @escaping @Sendable () async -> Void = {}
   ) async throws {

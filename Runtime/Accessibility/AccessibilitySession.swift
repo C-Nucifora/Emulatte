@@ -83,6 +83,8 @@ final class AccessibilityStream {
     task = Task { [run, reset] in
       while !Task.isCancelled {
         do {
+          // A clean return means Android sent disconnected. Reopen the session
+          // or watch just as we would after losing its socket.
           try await run()
         } catch GuestAccessibilityError.unsupported, GuestAccessibilityError.rejected,
           GuestError.invalidReply

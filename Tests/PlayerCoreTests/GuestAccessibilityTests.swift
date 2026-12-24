@@ -6,6 +6,26 @@
 
   @Suite("Guest accessibility", .timeLimit(.minutes(1)))
   struct GuestAccessibilityTests {
+    @Test func endsTheSessionWhenAndroidDisconnectsTheService() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "a11y.session"])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"disconnected"}"#)
+          try guest.waitForClose()
+        },
+        test: { client in
+          let (events, ready) = AsyncStream.makeStream(of: Bool.self)
+          try await client.accessibilitySession { ready.yield(true) }
+          ready.finish()
+          var iterator = events.makeAsyncIterator()
+          let first = await iterator.next()
+          let end = await iterator.next()
+          #expect(first == true)
+          #expect(end == nil)
+        })
+    }
+
     @Test func cancellationReleasesTheService() async throws {
       try await withGuest(
         script: { guest in
