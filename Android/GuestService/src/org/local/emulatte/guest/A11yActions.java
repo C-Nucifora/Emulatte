@@ -39,6 +39,14 @@ final class A11yActions {
         return names;
     }
 
+    /**
+     * False for text with a bullet in it on its way into a password field. The Mac only ever saw
+     * bullets there, so a Mac app that edits what it read would replace the password with them.
+     */
+    static boolean canWrite(String text, boolean secret) {
+        return !secret || text.indexOf('\u2022') < 0;
+    }
+
     /** One twentieth of the range, which is the step Android's own SeekBar takes. */
     static float step(float min, float max, float current, boolean whole, boolean up) {
         float step = (max - min) / 20;

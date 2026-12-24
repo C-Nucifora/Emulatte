@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
-import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.Map;
 import java.util.Set;
@@ -123,8 +122,8 @@ public final class A11yBridge extends AccessibilityService {
     @Override
     public void onInterrupt() {}
 
-    /** Returns the node behind an ID the Mac has seen on this display. Null for a window. */
-    AccessibilityNodeInfo find(long display, long id) throws RequestException {
+    /** Returns the node behind an ID the Mac has seen on this display. */
+    A11yNode find(long display, long id) throws RequestException {
         A11yNode node = null;
         if (display == (int) display && id == (int) id) {
             node = nodes.getOrDefault((int) display, Map.of()).get((int) id);
@@ -132,7 +131,7 @@ public final class A11yBridge extends AccessibilityService {
         if (node == null) {
             throw stale();
         }
-        return (AccessibilityNodeInfo) node.handle;
+        return node;
     }
 
     static RequestException stale() {

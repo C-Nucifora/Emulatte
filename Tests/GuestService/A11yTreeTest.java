@@ -366,6 +366,11 @@ final class A11yTreeTest {
             equal(100f, A11yActions.step(0, 100, 98, true, true));
             equal(0f, A11yActions.step(0, 100, 2, true, false));
         });
+        test("actions: bullets never go back into a password field", () -> {
+            check(!A11yActions.canWrite(BULLETS + "x", true));
+            check(A11yActions.canWrite("hunter2", true));
+            check(A11yActions.canWrite(BULLETS, false));
+        });
         test("actions: only labelled actions from apps are custom", () -> {
             check(A11yActions.isCustom(0x7f0a0001, "Archive"));
             check(A11yActions.isCustom(0x10000000, "Share"));

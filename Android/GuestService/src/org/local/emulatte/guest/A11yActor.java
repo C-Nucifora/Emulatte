@@ -23,15 +23,16 @@ final class A11yActor {
         if (!GuestApplication.sharingAllowed(context)) {
             throw new RequestException("Unlock Android first.", "locked");
         }
-        AccessibilityNodeInfo shown = bridge.find(display, id);
+        A11yNode shown = bridge.find(display, id);
         boolean done;
         try {
             // Windows have no actions. A copy leaves the snapshot's own node as it was sent.
-            AccessibilityNodeInfo node = shown == null ? null : new AccessibilityNodeInfo(shown);
+            AccessibilityNodeInfo node = shown.handle instanceof AccessibilityNodeInfo info
+                    ? new AccessibilityNodeInfo(info) : null;
             if (node != null && (!node.refresh() || !isOn(node, display))) {
                 throw A11yBridge.stale();
             }
-            done = node != null && perform(node, action, request);
+            done = node != null && perform(node, shown.isSecret(), action, request);
         } catch (RuntimeException e) {
             // An exception from Android can contain text from an app.
             throw refused();
@@ -47,8 +48,8 @@ final class A11yActor {
         return window != null && window.getDisplayId() == display;
     }
 
-    private static boolean perform(AccessibilityNodeInfo node, Object action, JSONObject request)
-            throws RequestException {
+    private static boolean perform(AccessibilityNodeInfo node, boolean secret, Object action,
+            JSONObject request) throws RequestException {
         if (action instanceof JSONObject custom) {
             long id = RequestHandler.requireInteger(custom, "id");
             for (AccessibilityAction offered : node.getActionList()) {
@@ -77,7 +78,8 @@ final class A11yActor {
                 Bundle arguments = new Bundle();
                 arguments.putCharSequence(
                         AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-                yield performOffered(node, AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
+                yield A11yActions.canWrite(text, secret)
+                        && performOffered(node, AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
             }
             case "setSelection" -> {
                 if (!(request.opt("selection") instanceof JSONArray selection)

@@ -686,7 +686,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Service disconnection | 5 seconds | The longest wait before another session may start. |
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. |
 
-`truncated` is true if any of the first six cut something. Do not write a cut `value` back with `setText`. That would lose the rest.
+`truncated` is true if any of the first six cut something. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
 
 #### Android 17 sources
 
