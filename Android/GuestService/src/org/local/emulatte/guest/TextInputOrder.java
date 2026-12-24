@@ -22,8 +22,15 @@ final class TextInputOrder {
     /**
      * How long an operation waits for a key that the Mac named and the input method has not
      * seen. Android does not show it every key: the system and the app may take one first.
+     * The wait starts over with each key that passes meanwhile, because Android gives the app
+     * the next key only when it has finished with the one before.
      */
     static final long KEY_WAIT_MILLIS = 100;
+    /**
+     * An app that takes this long over the last look was busy. Android gives it the next key only
+     * now, so the wait for that key starts over.
+     */
+    static final long BUSY_MILLIS = 10;
     /** How long operations wait for the next editor after the app closed the connection. */
     static final long EDITOR_WAIT_MILLIS = 250;
     /**
@@ -51,21 +58,33 @@ final class TextInputOrder {
     private static final class Waiting {
         final int[] keys;
         final int skipped;
-        final long deadline;
+        long deadline;
+        /** How often the wait may still start over. No more keys than this are due. */
+        int extensions;
         boolean passed;
         /** The confirm that takes a last look for missing keys, or 0 if none is needed yet. */
         long look;
+        long lookedAt;
 
         Waiting(int[] keys, int skipped, long deadline) {
             this.keys = keys;
             this.skipped = skipped;
             this.deadline = deadline;
+            this.extensions = keys.length + Math.min(skipped, MAX_SEEN);
             this.passed = keys.length == 0;
+        }
+
+        void waitAgain(long now) {
+            extensions--;
+            deadline = now + KEY_WAIT_MILLIS;
+            look = 0;
         }
     }
 
     /** Keys that passed, oldest first, up to the last one an operation named. */
     private final ArrayDeque<Integer> mSeen = new ArrayDeque<>();
+    /** Keys that passed after that one and no longer fit in the list. */
+    private long mForgotten;
     private final ArrayDeque<Waiting> mWaiting = new ArrayDeque<>();
     /** For each operation that went to the editor, the confirm that shows the app ran it. */
     private final ArrayDeque<Long> mUnconfirmed = new ArrayDeque<>();
@@ -86,12 +105,17 @@ final class TextInputOrder {
     }
 
     /** The input method saw a key and is about to answer the app. */
-    void keySeen(int key) {
+    void keySeen(int key, long now) {
         if (mSeen.size() == MAX_SEEN) {
             mSeen.removeFirst();
+            mForgotten++;
         }
         mSeen.addLast(key);
         mSettleAt = Math.max(mSettleAt, mStarted + SETTLES);
+        Waiting head = mWaiting.peekFirst();
+        if (head != null && !head.passed && head.extensions > 0) {
+            head.waitAgain(now);
+        }
     }
 
     /** What to do now. Call again after APPLY and CONFIRM, and after every event. */
@@ -99,12 +123,21 @@ final class TextInputOrder {
         Waiting head = mWaiting.peekFirst();
         if (head != null) {
             if (!head.passed) {
-                // After the last look a key that never passed is given up.
-                head.passed = match(head) || (head.look > 0 && mDone >= head.look);
+                head.passed = match(head);
+                if (!head.passed && head.look > 0 && mDone >= head.look) {
+                    if (head.extensions > 0 && now - head.lookedAt >= BUSY_MILLIS) {
+                        head.waitAgain(now);
+                    } else {
+                        // A key that has not passed by now never will.
+                        giveUp(head);
+                        head.passed = true;
+                    }
+                }
             }
             if (!head.passed && head.look == 0 && now >= head.deadline) {
                 // The key may sit in a busy app, which will hand it over before it answers.
                 head.look = mStarted + 1;
+                head.lookedAt = now;
             }
             if (head.passed && mDone >= mSettleAt && now >= mStaleUntil) {
                 mWaiting.removeFirst();
@@ -164,6 +197,7 @@ final class TextInputOrder {
     /** Forgets everything, including a confirm that is under way. */
     void reset() {
         mSeen.clear();
+        mForgotten = 0;
         mWaiting.clear();
         mUnconfirmed.clear();
         mStarted = 0;
@@ -185,18 +219,45 @@ final class TextInputOrder {
     private boolean match(Waiting head) {
         Integer[] seen = mSeen.toArray(new Integer[0]);
         int length = head.keys.length;
-        for (int at = Math.min(head.skipped, MAX_SEEN - length); at + length <= seen.length; at++) {
+        // The forgotten keys are the oldest ones that the Mac left out.
+        long first = Math.max(0, head.skipped - mForgotten);
+        for (long from = first; from + length <= seen.length; from++) {
+            int at = (int) from;
             boolean same = true;
             for (int i = 0; i < length && same; i++) {
                 same = seen[at + i] == head.keys[i];
             }
             if (same) {
-                for (int i = 0; i < at + length; i++) {
-                    mSeen.removeFirst();
-                }
+                forget(at + length);
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Forgets those of the operation's keys that did pass. Left in the list, they would stand in
+     * for the same keys pressed again, and the next operation would overtake those.
+     */
+    private void giveUp(Waiting head) {
+        Integer[] seen = mSeen.toArray(new Integer[0]);
+        int past = 0;
+        for (int key : head.keys) {
+            for (int i = past; i < seen.length; i++) {
+                if (seen[i] == key) {
+                    past = i + 1;
+                    break;
+                }
+            }
+        }
+        forget(past);
+    }
+
+    /** Forgets the oldest keys that passed. The next operation counts from here. */
+    private void forget(int count) {
+        for (int i = 0; i < count; i++) {
+            mSeen.removeFirst();
+        }
+        mForgotten = 0;
     }
 }

@@ -60,11 +60,11 @@ final class TextInputOrderTest {
             order.add(new int[] {BACKSPACE, -BACKSPACE}, 0, 0);
             equal(TextInputOrder.Step.WAIT, order.next(1));
             equal(TextInputOrder.KEY_WAIT_MILLIS, order.wake(1));
-            order.keySeen(BACKSPACE);
+            order.keySeen(BACKSPACE, 0);
             // Only the press has passed. The app settles it meanwhile.
             equal(TextInputOrder.SETTLES, confirms(order, 2));
             equal(TextInputOrder.Step.WAIT, sThen);
-            order.keySeen(-BACKSPACE);
+            order.keySeen(-BACKSPACE, 0);
             for (int i = 0; i < TextInputOrder.SETTLES; i++) {
                 equal(TextInputOrder.Step.CONFIRM, order.next(3));
                 equal(TextInputOrder.Step.WAIT, order.next(3));
@@ -74,8 +74,8 @@ final class TextInputOrderTest {
         });
         test("order: a key that passed long ago has settled already", () -> {
             TextInputOrder order = new TextInputOrder();
-            order.keySeen(BACKSPACE);
-            order.keySeen(-BACKSPACE);
+            order.keySeen(BACKSPACE, 0);
+            order.keySeen(-BACKSPACE, 0);
             equal(TextInputOrder.SETTLES, confirms(order, 0));
             order.add(new int[] {BACKSPACE, -BACKSPACE}, 0, 50);
             equal(TextInputOrder.Step.APPLY, order.next(50));
@@ -85,7 +85,7 @@ final class TextInputOrderTest {
             order.add(NONE, 0, 0);
             equal(TextInputOrder.Step.APPLY, order.next(0));
             equal(TextInputOrder.Step.CONFIRM, order.next(0));
-            order.keySeen(TAB);
+            order.keySeen(TAB, 0);
             order.add(new int[] {TAB}, 0, 0);
             equal(1, order.confirmed(true, 1));
             equal(TextInputOrder.SETTLES, confirms(order, 1));
@@ -94,23 +94,46 @@ final class TextInputOrderTest {
         test("order: a key that never passes is given up after one last look", () -> {
             TextInputOrder order = new TextInputOrder();
             order.add(new int[] {TAB, -TAB}, 0, 0);
-            order.keySeen(-TAB);
+            order.keySeen(-TAB, 0);
             long late = TextInputOrder.KEY_WAIT_MILLIS;
             equal(TextInputOrder.SETTLES, confirms(order, 1));
             equal(TextInputOrder.Step.WAIT, order.next(late - 1));
             // A busy app hands a waiting key over before it answers the confirm.
             equal(TextInputOrder.Step.CONFIRM, order.next(late));
-            equal(TextInputOrder.Step.WAIT, order.next(late + 500));
-            equal(TextInputOrder.NEVER, order.wake(late + 500));
-            equal(0, order.confirmed(true, late + 500));
-            equal(TextInputOrder.Step.APPLY, order.next(late + 500));
+            equal(TextInputOrder.Step.WAIT, order.next(late + 5));
+            equal(TextInputOrder.NEVER, order.wake(late + 5));
+            equal(0, order.confirmed(true, late + 5));
+            equal(TextInputOrder.Step.APPLY, order.next(late + 5));
+        });
+        test("order: an app that was busy during the last look gets the wait again", () -> {
+            TextInputOrder order = new TextInputOrder();
+            order.add(new int[] {TAB}, 0, 0);
+            long late = TextInputOrder.KEY_WAIT_MILLIS;
+            equal(TextInputOrder.Step.CONFIRM, order.next(late));
+            long free = late + 300;
+            equal(0, order.confirmed(true, free));
+            equal(TextInputOrder.Step.WAIT, order.next(free));
+            equal(free + late, order.wake(free));
+            order.keySeen(TAB, free + 1);
+            confirms(order, free + 1);
+            equal(TextInputOrder.Step.APPLY, sThen);
+
+            // An app that is always slow still gets its text. One key is due, so one more wait.
+            order.add(new int[] {-TAB}, 0, 1_000);
+            confirms(order, 1_000);
+            equal(TextInputOrder.Step.CONFIRM, order.next(1_000 + late));
+            order.confirmed(true, 1_300);
+            equal(TextInputOrder.Step.WAIT, order.next(1_300));
+            equal(TextInputOrder.Step.CONFIRM, order.next(1_300 + late));
+            order.confirmed(true, 1_600);
+            equal(TextInputOrder.Step.APPLY, order.next(1_600));
         });
         test("order: a key that arrives during the last look still goes first", () -> {
             TextInputOrder order = new TextInputOrder();
             order.add(new int[] {TAB}, 0, 0);
             long late = TextInputOrder.KEY_WAIT_MILLIS;
             equal(TextInputOrder.Step.CONFIRM, order.next(late));
-            order.keySeen(TAB);
+            order.keySeen(TAB, 0);
             equal(0, order.confirmed(true, late + 300));
             equal(TextInputOrder.SETTLES, confirms(order, late + 300));
             equal(TextInputOrder.Step.APPLY, sThen);
@@ -119,9 +142,9 @@ final class TextInputOrderTest {
             TextInputOrder order = new TextInputOrder();
             int[] press = {BACKSPACE, -BACKSPACE};
             // A key the Mac did not name, then the press it did.
-            order.keySeen(TAB);
-            order.keySeen(BACKSPACE);
-            order.keySeen(-BACKSPACE);
+            order.keySeen(TAB, 0);
+            order.keySeen(BACKSPACE, 0);
+            order.keySeen(-BACKSPACE, 0);
             confirms(order, 0);
             order.add(press, 0, 0);
             equal(TextInputOrder.Step.APPLY, order.next(0));
@@ -129,18 +152,18 @@ final class TextInputOrderTest {
             // Nothing is left over, so the next press is awaited in full.
             order.add(press, 0, 10);
             equal(TextInputOrder.Step.WAIT, order.next(10));
-            order.keySeen(BACKSPACE);
+            order.keySeen(BACKSPACE, 0);
             confirms(order, 10);
             equal(TextInputOrder.Step.WAIT, sThen);
-            order.keySeen(-BACKSPACE);
+            order.keySeen(-BACKSPACE, 0);
             confirms(order, 10);
             equal(TextInputOrder.Step.APPLY, sThen);
         });
         test("order: a key that passed after the named ones stays for the next operation", () -> {
             TextInputOrder order = new TextInputOrder();
-            order.keySeen(BACKSPACE);
-            order.keySeen(-BACKSPACE);
-            order.keySeen(TAB);
+            order.keySeen(BACKSPACE, 0);
+            order.keySeen(-BACKSPACE, 0);
+            order.keySeen(TAB, 0);
             confirms(order, 0);
             order.add(new int[] {BACKSPACE, -BACKSPACE}, 0, 0);
             order.add(new int[] {TAB}, 0, 0);
@@ -152,16 +175,16 @@ final class TextInputOrderTest {
             int[] named = {BACKSPACE, -BACKSPACE};
             // Three presses were sent. The Mac names the last and counts the four events before.
             order.add(named, 4, 0);
-            order.keySeen(BACKSPACE);
-            order.keySeen(-BACKSPACE);
+            order.keySeen(BACKSPACE, 0);
+            order.keySeen(-BACKSPACE, 0);
             confirms(order, 1);
             equal(TextInputOrder.Step.WAIT, sThen);
-            order.keySeen(BACKSPACE);
-            order.keySeen(-BACKSPACE);
+            order.keySeen(BACKSPACE, 0);
+            order.keySeen(-BACKSPACE, 0);
             confirms(order, 2);
             equal(TextInputOrder.Step.WAIT, sThen);
-            order.keySeen(BACKSPACE);
-            order.keySeen(-BACKSPACE);
+            order.keySeen(BACKSPACE, 0);
+            order.keySeen(-BACKSPACE, 0);
             confirms(order, 3);
             equal(TextInputOrder.Step.APPLY, sThen);
         });
@@ -188,11 +211,81 @@ final class TextInputOrderTest {
             // No editor came. The operation goes on and finds none.
             equal(TextInputOrder.Step.APPLY, order.next(8 + TextInputOrder.EDITOR_WAIT_MILLIS));
         });
+        test("order: a key that passes starts the wait for the next one over", () -> {
+            TextInputOrder order = new TextInputOrder();
+            // Android keeps the release back until a busy app has finished with the press.
+            order.add(new int[] {BACKSPACE, -BACKSPACE, BACKSPACE, -BACKSPACE}, 0, 0);
+            long late = TextInputOrder.KEY_WAIT_MILLIS;
+            equal(TextInputOrder.Step.CONFIRM, order.next(late));
+            order.keySeen(BACKSPACE, late + 50);
+            equal(0, order.confirmed(true, late + 50));
+            equal(TextInputOrder.SETTLES, confirms(order, late + 51));
+            equal(TextInputOrder.Step.WAIT, sThen);
+            equal(2 * late + 50, order.wake(late + 51));
+            order.keySeen(-BACKSPACE, late + 60);
+            order.keySeen(BACKSPACE, late + 61);
+            order.keySeen(-BACKSPACE, late + 62);
+            equal(TextInputOrder.SETTLES, confirms(order, late + 63));
+            equal(TextInputOrder.Step.APPLY, sThen);
+        });
+        test("order: keys that keep passing cannot hold an operation for ever", () -> {
+            TextInputOrder order = new TextInputOrder();
+            order.add(new int[] {TAB}, 0, 0);
+            long now = 0;
+            int waits = 0;
+            while (true) {
+                order.keySeen(BACKSPACE, now);
+                now += TextInputOrder.KEY_WAIT_MILLIS;
+                confirms(order, now);
+                if (sThen == TextInputOrder.Step.APPLY) {
+                    break;
+                }
+                waits++;
+                check(waits < 10, "the operation never went");
+            }
+        });
+        test("order: keys of an operation that gave up do not stand in for later ones", () -> {
+            TextInputOrder order = new TextInputOrder();
+            int[] press = {BACKSPACE, -BACKSPACE};
+            // The app takes Tab before the input method sees it. Backspace passes.
+            order.add(new int[] {TAB, -TAB, BACKSPACE, -BACKSPACE}, 0, 0);
+            order.keySeen(BACKSPACE, 0);
+            order.keySeen(-BACKSPACE, 0);
+            confirms(order, TextInputOrder.KEY_WAIT_MILLIS);
+            equal(TextInputOrder.Step.APPLY, sThen);
+            confirms(order, 200);
+            // The next Backspace has not passed yet, so the text behind it waits.
+            order.add(press, 0, 200);
+            equal(TextInputOrder.Step.WAIT, order.next(200));
+            order.keySeen(BACKSPACE, 201);
+            order.keySeen(-BACKSPACE, 201);
+            confirms(order, 202);
+            equal(TextInputOrder.Step.APPLY, sThen);
+        });
+        test("order: a full list does not hide that the last press is missing", () -> {
+            TextInputOrder order = new TextInputOrder();
+            int presses = 40;
+            int[] named = new int[TextInputOrder.MAX_KEYS];
+            for (int i = 0; i < named.length; i++) {
+                named[i] = i % 2 == 0 ? BACKSPACE : -BACKSPACE;
+            }
+            for (int i = 0; i < presses - 1; i++) {
+                order.keySeen(BACKSPACE, 0);
+                order.keySeen(-BACKSPACE, 0);
+            }
+            confirms(order, 0);
+            order.add(named, 2 * presses - named.length, 0);
+            equal(TextInputOrder.Step.WAIT, order.next(0));
+            order.keySeen(BACKSPACE, 1);
+            order.keySeen(-BACKSPACE, 1);
+            confirms(order, 1);
+            equal(TextInputOrder.Step.APPLY, sThen);
+        });
         test("order: only so many passed keys are remembered", () -> {
             TextInputOrder order = new TextInputOrder();
-            order.keySeen(TAB);
+            order.keySeen(TAB, 0);
             for (int i = 0; i < TextInputOrder.MAX_SEEN; i++) {
-                order.keySeen(BACKSPACE);
+                order.keySeen(BACKSPACE, 0);
             }
             order.add(new int[] {TAB}, 0, 0);
             confirms(order, 0);
@@ -200,7 +293,7 @@ final class TextInputOrderTest {
             // The newest are kept, also when the Mac counts more than fit.
             order.reset();
             for (int i = 0; i < TextInputOrder.MAX_SEEN + 10; i++) {
-                order.keySeen(BACKSPACE);
+                order.keySeen(BACKSPACE, 0);
             }
             confirms(order, 0);
             order.add(new int[] {BACKSPACE, BACKSPACE}, TextInputOrder.MAX_SEEN + 8, 0);
@@ -208,7 +301,7 @@ final class TextInputOrderTest {
         });
         test("order: reset forgets operations, keys and confirms", () -> {
             TextInputOrder order = new TextInputOrder();
-            order.keySeen(TAB);
+            order.keySeen(TAB, 0);
             order.add(new int[] {-TAB}, 0, 0);
             equal(TextInputOrder.Step.CONFIRM, order.next(0));
             order.reset();
@@ -262,6 +355,10 @@ final class TextInputOrderTest {
      * descriptors, which is where keys and the input method's answers to them arrive. Then it
      * takes one message, which is where InputConnection calls arrive. Another thread can run
      * between the two steps, and a message can keep the thread busy for a long time.
+     *
+     * Keys go through Android's input dispatcher. It gives the app one key at a time. The next
+     * leaves once the app has finished with the one before, or after half a second. See
+     * InputDispatcher::shouldWaitToSendKeyLocked.
      */
     private static final class Model {
         private record Event(long time, long serial, Runnable action) {}
@@ -354,6 +451,13 @@ final class TextInputOrderTest {
         final Path replies = new Path(70, 400);
         final Path system = new Path(100, 2_000);
         final Path applied = new Path(200, 3_000);
+        final Path input = new Path(50, 500);
+        final Path finished = new Path(50, 500);
+
+        // The input dispatcher.
+        final ArrayDeque<Item> undelivered = new ArrayDeque<>();
+        int unfinished;
+        long dispatchAt = TextInputOrder.NEVER;
 
         // The Mac. It sends a key only once Android has dealt with the text before it, and
         // sends text behind a waiting key only after that key.
@@ -454,7 +558,10 @@ final class TextInputOrderTest {
                     }
                     held.removeFirst();
                     keysSinceText.add(item.key());
-                    keyboard.carry(() -> app.descriptor(() -> keyArrived(item)));
+                    keyboard.carry(() -> {
+                        undelivered.addLast(item);
+                        dispatch();
+                    });
                 } else {
                     held.removeFirst();
                     int[] keys = keysSinceText.stream().mapToInt(Integer::intValue).toArray();
@@ -462,6 +569,26 @@ final class TextInputOrderTest {
                     textSent++;
                     stream.carry(() -> method.message(() -> operation(item, keys)));
                 }
+            }
+        }
+
+        // The input dispatcher
+
+        private void dispatch() {
+            while (!undelivered.isEmpty()) {
+                if (unfinished > 0) {
+                    if (dispatchAt == TextInputOrder.NEVER) {
+                        dispatchAt = now + 500_000;
+                        at(dispatchAt, this::dispatch);
+                    }
+                    if (now < dispatchAt) {
+                        return;
+                    }
+                }
+                dispatchAt = TextInputOrder.NEVER;
+                unfinished++;
+                Item item = undelivered.removeFirst();
+                input.carry(() -> app.descriptor(() -> keyArrived(item)));
             }
         }
 
@@ -484,6 +611,10 @@ final class TextInputOrderTest {
                     system.carry(() -> method.message(() -> editorStarted(opened)));
                 });
             }
+            finished.carry(() -> {
+                unfinished--;
+                dispatch();
+            });
         }
 
         private void commit(Item item, int target) {
@@ -501,7 +632,7 @@ final class TextInputOrderTest {
 
         private void keyPassing(Item item) {
             if (ordered) {
-                order.keySeen(item.key());
+                order.keySeen(item.key(), now / 1_000);
             }
             app.descriptor(() -> keyAnswered(item));
             method.message(this::pump);

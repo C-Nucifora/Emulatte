@@ -333,7 +333,7 @@ public final class TextInputService extends InputMethodService {
                 || !serves(mPort)) {
             return;
         }
-        sOrder.keySeen(down ? code : -code);
+        sOrder.keySeen(down ? code : -code, SystemClock.uptimeMillis());
         // Only after the answer may anything follow the key.
         sMain.post(sPump);
     }

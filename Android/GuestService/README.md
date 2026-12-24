@@ -645,7 +645,7 @@ Sending the keys through `key` instead would not work. `BaseInputConnection.send
 
 Limits:
 
-- The guest waits 100 ms for a named key it has not seen. Android does not show the input method every key. The system takes some, and an app can take a key in `onKeyPreIme`. The guest then asks the editor once more, which a busy app answers only after it has handed over a waiting key, and goes on.
+- The guest waits 100 ms for a named key it has not seen. Android does not show the input method every key. The system takes some, and an app can take a key in `onKeyPreIme`. The guest then asks the editor once more, which a busy app answers only after it has handed over a waiting key, and goes on. Android gives an app one key at a time and holds the next until the app has finished with the last (`InputDispatcher::shouldWaitToSendKeyLocked`). So the 100 ms start over when another key passes, and when the app took 10 ms or longer over that last answer. They start over at most once for each key that is due.
 - The guest waits 250 ms for the next editor after a closed connection.
 - The Mac stops holding a key after 150 ms without `applied`. The order can break then. It takes an app that is stuck for that long.
 - The wait for an answer is Android's, two seconds. It happens on a thread of its own, so a stuck app delays `applied` and not the rest of the guest service.
