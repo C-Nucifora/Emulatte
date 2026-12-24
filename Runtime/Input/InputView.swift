@@ -385,23 +385,13 @@ public final class InputView: NSView, NSMenuItemValidation {
     sendBack()
   }
 
-  /// Where the display appears: aspect fitted and centered.
-  private var videoRect: CGRect {
-    guard sourceSize.width > 0, sourceSize.height > 0 else { return .zero }
-    let scale = min(bounds.width / sourceSize.width, bounds.height / sourceSize.height)
-    let size = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
-    return CGRect(
-      x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-      width: size.width, height: size.height)
-  }
+  private var mapping: TouchMapping { TouchMapping(source: sourceSize, bounds: bounds) }
+  private var videoRect: CGRect { mapping.video }
 
-  /// Puts the finger at a point in view coordinates, or moves it there. The
-  /// engine command moves points outside the display to its nearest edge.
+  /// Puts the finger at a point in view coordinates, or moves it there.
   private func touch(_ point: CGPoint) {
-    let video = videoRect
-    guard !video.isEmpty else { return }
-    pointerTouch = TouchContact(
-      id: 1, x: (point.x - video.minX) / video.width, y: (video.maxY - point.y) / video.height)
+    guard let contact = mapping.contact(id: 1, at: point) else { return }
+    pointerTouch = contact
     postTouches()
   }
 

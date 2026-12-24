@@ -48,7 +48,7 @@
         }
 
         let wrongName = try makeExecutable(named: "avo-vmm-debug", in: folder)
-        #expect(throws: PlayerError.self) { try validate(wrongName) }
+        expectRejection(engineName) { try validate(wrongName) }
 
         let nonExecutable = folder.appending(path: "nonexec/avo-vmm-dev")
         try FileManager.default.createDirectory(
@@ -56,18 +56,20 @@
         try Data("#!/bin/sh\n".utf8).write(to: nonExecutable)
         try FileManager.default.setAttributes(
           [.posixPermissions: 0o644], ofItemAtPath: nonExecutable.path)
-        #expect(throws: PlayerError.self) { try validate(nonExecutable) }
+        expectRejection(engineName) { try validate(nonExecutable) }
 
         let directory = folder.appending(path: "dir/avo-vmm-dev", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        #expect(throws: PlayerError.self) { try validate(directory) }
+        expectRejection(engineName) { try validate(directory) }
 
         let target = try makeExecutable(named: "avo-vmm", in: folder)
         let linkDir = folder.appending(path: "link", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: linkDir, withIntermediateDirectories: true)
         let link = linkDir.appending(path: "avo-vmm-dev")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        #expect(throws: PlayerError.self) { try validate(link) }
+        expectRejection(engineName) { try validate(link) }
+        // The same settings pass with a good engine, so nothing else was rejected.
+        try validate(target)
       }
     }
 
@@ -79,27 +81,46 @@
 
         var missingImages = RuntimeConfiguration()
         missingImages.executable = developer
-        #expect(throws: PlayerError.self) { try missingImages.validate() }
+        expectRejection("Choose the folder containing the Android images.") {
+          try missingImages.validate()
+        }
 
         var badCPUs = RuntimeConfiguration()
         badCPUs.executable = developer
         badCPUs.images = images
         badCPUs.cpus = 0
-        #expect(throws: PlayerError.self) { try badCPUs.validate() }
+        let maximum = try #require(RuntimeConfiguration.maximumCPUs)
+        expectRejection(
+          "The hypervisor supports between 1 and \(maximum) virtual CPUs on this Mac."
+        ) { try badCPUs.validate() }
 
         var badRefresh = RuntimeConfiguration()
         badRefresh.executable = developer
         badRefresh.images = images
         badRefresh.refreshRate = 10
-        #expect(throws: PlayerError.self) { try badRefresh.validate() }
+        expectRejection("The engine accepts 64 to 8192 pixels per side and 24 to 240 Hz.") {
+          try badRefresh.validate()
+        }
 
         var badDataSize = RuntimeConfiguration()
         badDataSize.executable = developer
         badDataSize.images = images
         badDataSize.dataSizeGiB = 0
-        #expect(throws: PlayerError.self) { try badDataSize.validate() }
+        expectRejection(
+          "Choose a positive whole number of GiB that fits a 64-bit file size."
+        ) { try badDataSize.validate() }
       }
     }
+  }
+
+  private let engineName = "Choose a trusted, executable copy of avo-vmm or avo-vmm-dev."
+
+  /// Several checks run in order, so match the message to prove which one failed.
+  private func expectRejection(
+    _ message: String, sourceLocation: SourceLocation = #_sourceLocation, from work: () throws -> Void
+  ) {
+    let error = #expect(throws: PlayerError.self, sourceLocation: sourceLocation) { try work() }
+    #expect(error?.message == message, sourceLocation: sourceLocation)
   }
 
   private func makeExecutable(named name: String, in folder: URL) throws -> URL {
