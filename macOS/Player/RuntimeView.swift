@@ -50,6 +50,17 @@ struct RuntimeView: View {
         }.pickerStyle(.segmented)
         if session.settings.mode == .managed {
           path("Engine", value: $session.settings.executable, folder: false)
+          if session.settings.isDeveloperEngine {
+            VStack(alignment: .leading, spacing: 4) {
+              Label("Developer engine", systemImage: "exclamationmark.triangle.fill")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.orange)
+              Text("This build is for development images and relaxes SELinux.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
           path("Android images", value: $session.settings.images)
           if session.settings.selection != nil {
             LabeledContent("Data disk", value: "\(session.settings.dataSizeGiB) GiB")

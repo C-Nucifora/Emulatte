@@ -27,6 +27,9 @@ private let instanceStore = InstanceStore(support: PlayerPaths.support)
 public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public enum Mode: String, Codable, Sendable { case managed, attach }
   public static let suggestedDataSizeGiB = 64
+  public static let standardEngineName = "avo-vmm"
+  public static let developerEngineName = "avo-vmm-dev"
+  public static let acceptedEngineNames: Set<String> = [standardEngineName, developerEngineName]
   public var mode: Mode = .managed
   public var executable: URL?
   /// Explicitly selecting a folder imports its current contents on the next start.
@@ -65,6 +68,10 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     mode == .managed ? executable != nil && images != nil : activeRuntime != nil
   }
 
+  public var isDeveloperEngine: Bool {
+    mode == .managed && executable?.lastPathComponent == Self.developerEngineName
+  }
+
   public func validate() throws {
     let files = FileManager.default
     if mode == .attach {
@@ -81,10 +88,11 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       }
       return
     }
-    guard let executable, executable.isFileURL, executable.lastPathComponent == "avo-vmm",
+    guard let executable, executable.isFileURL,
+      Self.acceptedEngineNames.contains(executable.lastPathComponent),
       files.isExecutableFile(atPath: executable.path),
       try executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
-    else { throw PlayerError("Choose a trusted, executable copy of avo-vmm.") }
+    else { throw PlayerError("Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.") }
     guard let images else { throw PlayerError("Choose the folder containing the Android images.") }
     guard images.isFileURL else { throw PlayerError("Choose an image folder on this Mac.") }
     try InstanceStore.validateDataSize(dataSizeGiB)
