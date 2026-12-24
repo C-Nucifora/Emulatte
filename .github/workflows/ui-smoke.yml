@@ -5,7 +5,23 @@ on:
     branches:
       - main
       - 'work/**'
+    paths:
+      - 'macOS/**'
+      - 'Runtime/**'
+      - 'Shared/**'
+      - 'Package.swift'
+      - 'Tools/build-macos.sh'
+      - 'Tests/UISmoke/**'
+      - '.github/workflows/ui-smoke.yml'
   pull_request:
+    paths:
+      - 'macOS/**'
+      - 'Runtime/**'
+      - 'Shared/**'
+      - 'Package.swift'
+      - 'Tools/build-macos.sh'
+      - 'Tests/UISmoke/**'
+      - '.github/workflows/ui-smoke.yml'
 
 permissions:
   contents: read
