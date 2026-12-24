@@ -82,7 +82,7 @@ player_patches() (
 player_patches apply
 ```
 
-- [cuttlefish.patch](cuttlefish.patch) removes `set_adb`, unauthenticated adb and fixed adb listeners for the player product. It also removes the preproduction remote provisioning settings and Google's location flag. The board configuration checks for development adb defaults during the build.
+- [cuttlefish.patch](cuttlefish.patch) removes `set_adb`, unauthenticated adb and fixed adb listeners for the player product. It also removes the preproduction remote provisioning settings and Google's location flag, and keeps the Bluetooth feature declared. The board configuration checks for development adb defaults during the build.
 - [goldfish-hwc3.patch](goldfish-hwc3.patch) lets the composer resize a scanout without detaching it. It serialises hotplug callbacks and allocates any new software buffers before committing the plane and mode changes together. If allocation or the atomic commit fails, the previous mode stays active and the next hotplug event can retry. The common DRM flush path skips frames of the wrong size. The composer also respects software buffer stride, omits DPI when the physical size is zero, frees old mode blobs and reports the current vsync period until the new one takes effect.
 - [The product](aosp_player_cf_arm64.mk) disables local display mirroring and sets Android's multi-file EGL cache to 128 MiB. [The touchscreen map](input/README.md) ties each touchscreen to a physical port. The guest service resolves each port to the current logical display ID.
 - `PRODUCT_BUILD_PVMFW_IMAGE := false` omits firmware for nested protected VMs. The engine has no `pvmfw` partition. Keep Android Verified Boot checks enabled.
@@ -100,12 +100,47 @@ Nobody should need Android's own screen before opening an app. The product sets 
 [The repack payload](remix/payload.json) reads properties and file destinations from the product makefiles. It applies the same defaults to a stock image without an AOSP build. A repacked image still starts adb.
 
 - **Lock screen.** [EmulatteFrameworkOverlay](overlay/EmulatteFrameworkOverlay/res/values/config.xml) turns the swipe lock screen off. A PIN, pattern or password set in Android still locks it. Choosing **Swipe** in Settings has no effect.
-- **Radios.** The product leaves out Cuttlefish's Bluetooth, UWB and Thread HALs and tells `apexd` to skip the NFC one. [emulatte-absent-hardware.xml](permissions/emulatte-absent-hardware.xml) also withdraws their features, so Android does not start the services that would wait for them. The repack removes the same three vendor HALs and skips NFC. See the [partition inventory](remix/README.md#product-parity).
+- **Radios.** The product leaves out Cuttlefish's Bluetooth, UWB and Thread HALs and tells `apexd` to skip the NFC one. [emulatte-absent-hardware.xml](permissions/emulatte-absent-hardware.xml) also withdraws the UWB, Thread, NFC and Bluetooth LE features, so Android does not start the services that would wait for them. The plain Bluetooth feature stays, and [Bluetooth stays off](#bluetooth). The repack removes the same three vendor HALs and skips NFC. See the [partition inventory](remix/README.md#product-parity).
 - **Bug report shortcut.** Cuttlefish starts a bug report when A and B are held together. `init` acts on key chords only while `adbd` runs, so it already did nothing in this product but works in a repacked image. [init.emulatte.rc](init/init.emulatte.rc) removes it from both. `init` rejects the override from any other partition except `odm`.
 - **One user.** The same overlay APK allows one user and hides the user switcher, because the guest service only works for user 0. Cuttlefish's phone overlay on `vendor` allows four. Android applies static overlays partition by partition and `system_ext` comes last, so ours wins whatever its priority number.
 - **Audio.** [primary_audio_policy_configuration.xml](audio/primary_audio_policy_configuration.xml) is Cuttlefish's file without the MMAP and compressed offload ports. Its audio HAL accepts those streams and discards the sound, so low-latency AAudio and Oboe games would be silent. The HAL works out its MMAP policy from this file. With this HAL Android ignores `aaudio.mmap_policy`, which the product still sets to 1, never. The HAL also reports a fixed 85 ms latency for ordinary output, compiled into `ModulePrimary::getNominalLatencyMs`. This product leaves that alone.
 - **USB.** The same absent-hardware file withdraws USB host mode, since the engine has no USB controller. Cuttlefish declares no USB accessory feature either, so Android does not start its USB service and apps get `null` for `UsbManager`.
 - **Keyboard.** [Two files](keyboard/README.md) make Emulatte Keyboard, the guest service's input method, the only one Android finds and put it on whichever display has the editor. `emulatte-keyboard.xml` turns off the input method in AOSP's keyboard package. `display_settings.xml` gives every app display a local IME policy, which is how the service learns which Mac window an editor belongs to. Typing then follows the Mac's layout and input methods. Without them Android keeps its own keyboard and the Mac sends raw keys.
+
+### Bluetooth
+
+The engine gives Android no Bluetooth controller. Android gets an adapter that is always off.
+
+The adapter has to exist. Without the Bluetooth feature [Android starts no Bluetooth service](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/java/com/android/server/SystemServer.java#1826) and [`getDefaultAdapter()` returns null](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/tags/android-17.0.0_r2/framework/java/android/bluetooth/BluetoothAdapter.java#976). Android's Settings then crashes. [Connected devices](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsLib/src/com/android/settingslib/bluetooth/BluetoothUtils.java#819) calls the null adapter. [Sound](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsLib/src/com/android/settingslib/media/LocalMediaManager.java#151) uses a media manager that is only created when there is an adapter. No setting avoids either call.
+
+The native stack must never start. It [aborts when the controller does not answer](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/tags/android-17.0.0_r2/system/gd/hci/hci_layer.cc#100), and also [when the HAL reports an error](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/tags/android-17.0.0_r2/system/gd/hal/hci_backend_aidl.cc#47), so a stub HAL would not help. Two defaults keep it off.
+
+- [EmulatteFrameworkOverlay](overlay/EmulatteFrameworkOverlay/res/values/config.xml) adds `no_bluetooth` to the [restrictions Android sets when it creates user 0](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/pm/UserTypeFactory.java#548). The system service then [refuses every request to turn Bluetooth on](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/tags/android-17.0.0_r2/service/src/PermissionChecker.kt#138), scanning requests included. If the Bluetooth process is started some other way, it [returns before it loads the native stack](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/tags/android-17.0.0_r2/android/app/src/com/android/bluetooth/btservice/AdapterService.java#849).
+- [`def_bluetooth_on`](overlay/frameworks/base/packages/SettingsProvider/res/values/defaults.xml) is false. Otherwise [leaving airplane mode](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/tags/android-17.0.0_r2/service/src/com/android/server/bluetooth/BluetoothManagerService.java#478) starts the Bluetooth process without checking the restriction.
+
+Two more defaults hide things that could not work. [Quick Settings](overlay/frameworks/base/packages/SystemUI/res/values/config.xml) has no Bluetooth tile, because its switch [waits for a state change](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/bluetooth/qsdialog/BluetoothDetailsContentManager.kt#477) that never comes. Two properties stop Settings from offering LE audio sharing.
+
+On the Bluetooth page the [switch is off and greyed out](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/restriction/PreferenceRestrictionMixin.kt#52). Settings gives no reason. An app that asks to turn Bluetooth on still gets Android's question. Allow and Deny both [return a cancelled result](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/bluetooth/RequestPermissionHelper.kt#41).
+
+Android applies both defaults only when it first creates its data. The Mac app starts a new instance for a changed image, so this covers every instance. Data kept from an older image by other means still has Bluetooth on and will crash. Start with a new instance.
+
+A controller in the engine would need the Cuttlefish HAL back and both defaults removed.
+
+On a booted guest, check the state first. Expect `1`, `0`, `no_bluetooth` under user 0, `State: OFF` with no crashes, and no `com.android.bluetooth` process.
+
+```sh
+adb shell pm list features | grep -c '^feature:android.hardware.bluetooth$'
+adb shell settings get global bluetooth_on
+adb shell dumpsys user | grep no_bluetooth
+adb shell dumpsys bluetooth_manager | head -40
+adb shell pidof com.android.bluetooth
+```
+
+Open **Settings**, **Sound & vibration** and **Settings**, **Connected devices**, then its Bluetooth and pairing pages. Turn airplane mode on and off. Run `adb shell svc bluetooth enable`. Repeat the state checks, then look for crashes. Expect no output.
+
+```sh
+adb logcat -b all -d | grep -E 'FATAL EXCEPTION|Fatal signal|Loading JNI Library|HCI HAL backend'
+```
 
 ### Return free memory to the Mac
 
