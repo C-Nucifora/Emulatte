@@ -124,6 +124,25 @@
       }
     }
 
+    /// The files in Android can come from another archive, so a matching size proves nothing.
+    @Test func aNewInstallReplacesGameDataOfTheSameSize() async throws {
+      try await withGame(
+        files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data("good".utf8))],
+        listing: #"{"v":1,"ok":true,"files":[{"name":"main.obb","size":4}]}"#,
+        imports: [
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage, "name": "main.obb", "size": 4,
+            ])
+            guard try guest.read(4) == Data("good".utf8) else {
+              throw GuestPeerError("The game data changed.")
+            }
+            try guest.reply(#"{"v":1,"ok":true}"#)
+          }
+        ]
+      ) { client, archive in try await client.install(archive) }
+    }
+
     @Test func olderGuestKeepsTheInstalledApp() async throws {
       try await withGame(
         files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 1))],
