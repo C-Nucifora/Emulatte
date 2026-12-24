@@ -65,6 +65,18 @@ final class Fixture: Sendable {
     return Server(files: files)
   }
 
+  func renumber(_ server: Server, to sequence: Int) throws -> Server {
+    var copy = server
+    copy.requests = Requests()
+    let bytes = try #require(server.files["manifest.json"])
+    var manifest = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+    manifest["sequence"] = sequence
+    let updated = try JSONSerialization.data(withJSONObject: manifest)
+    copy.files["manifest.json"] = updated
+    copy.files["manifest.json.sig"] = try signature(updated)
+    return copy
+  }
+
   func store(_ server: Server, at folder: URL? = nil) -> ImageStore {
     var store = ImageStore(
       root: folder ?? storeRoot, keys: [key.publicKey], appVersion: "1.2.0", transport: server)

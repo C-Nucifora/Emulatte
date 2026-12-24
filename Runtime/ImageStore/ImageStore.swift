@@ -50,10 +50,23 @@ public struct ImageStore: Sendable {
     Downloader(base: base, transport: transport, backoff: backoff)
   }
 
+  private func checkedManifest(_ downloader: Downloader, allowDowngrade: Bool) async throws
+    -> (manifest: Manifest, installed: ImageRelease?)
+  {
+    let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
+    let installed = try storage.installed()
+    if let installed, manifest.release.sequence < installed.sequence, !allowDowngrade {
+      throw ImageStoreError.downgrade
+    }
+    return (manifest, installed)
+  }
+
   /// Compare the identity with an existing Android instance before downloading images.
-  public func release(at base: URL) async throws(ImageStoreError) -> ImageRelease {
+  public func release(at base: URL, allowDowngrade: Bool = false) async throws(ImageStoreError)
+    -> ImageRelease
+  {
     do {
-      return try await downloader(base).manifest(keys: keys, appVersion: appVersion).release
+      return try await checkedManifest(downloader(base), allowDowngrade: allowDowngrade).manifest.release
     } catch {
       throw Self.failure(error)
     }
@@ -79,12 +92,8 @@ public struct ImageStore: Sendable {
       defer { if !published { try? storage.remove(storage.stage) } }
       try checkpoint(.prepared)
       report(.manifest)
-      let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
-      let old = try storage.installed()
+      let (manifest, old) = try await checkedManifest(downloader, allowDowngrade: allowDowngrade)
       let release = manifest.release
-      if let old, old.sequence > release.sequence, !allowDowngrade {
-        throw ImageStoreError.downgrade
-      }
       let record = try JSONEncoder().encode(release)
       let total = manifest.images.reduce(0) { $0 + $1.size }
       var rebuilding = manifest.images

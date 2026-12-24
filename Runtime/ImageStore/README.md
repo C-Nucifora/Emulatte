@@ -25,10 +25,14 @@ so a slow display does not queue every write. Show `ImageStoreError.localizedDes
 The space error includes required and available bytes.
 
 `try store.installed()` returns the local record or nil before the first install.
-`try await store.release(at: packageURL)` checks the signed manifest and app
-version without fetching chunks. Compare its identity with the active instance
-to skip an import. Installation checks again and refuses a lower sequence
-unless the caller passes `allowDowngrade: true`. Sequence is the build number.
+`try await store.release(at: packageURL)` checks the signed manifest, app
+version and installed sequence without fetching chunks. Installation repeats
+the checks under the folder lock. Both calls refuse a lower sequence unless
+the caller passes `allowDowngrade: true`. The display version has no effect
+on this decision. The sequence runs from 1 to 2^53.
+
+Compare the identity with the active instance to skip an import. Call
+`install` to record a newer sequence even when the image files are unchanged.
 Pass the published folder to the instance importer. Keep it read-only while
 in use and finish the import before installing another release.
 

@@ -48,6 +48,27 @@ struct InstallTests {
     try fixture.check(store, sequence: 1)
   }
 
+  @Test func sequenceAdvancesEvenWhenAllImagesAreReused() async throws {
+    let fixture = try Fixture()
+    let original = try fixture.make()
+    let first = try await fixture.store(original).install(from: base)
+    let latest = try fixture.renumber(original, to: 1 << 53)
+    let update = try await fixture.store(latest).install(from: base)
+    #expect(update.identity == first.identity)
+    #expect(update.version == first.version)
+    #expect(update.sequence == 1 << 53)
+    #expect(await latest.requests.chunks.isEmpty)
+
+    let reopened = fixture.store(original)
+    #expect(try reopened.installed() == update)
+    await #expect(throws: ImageStoreError.downgrade) { try await reopened.release(at: base) }
+    await #expect(throws: ImageStoreError.downgrade) { try await reopened.install(from: base) }
+    #expect(try await reopened.release(at: base, allowDowngrade: true) == first)
+    #expect(try reopened.installed() == update)
+    #expect(try await reopened.install(from: base, allowDowngrade: true) == first)
+    #expect(try reopened.installed() == first)
+  }
+
   @Test func badSignatureAndEditedManifest() async throws {
     let fixture = try Fixture()
     var server = try fixture.make()
