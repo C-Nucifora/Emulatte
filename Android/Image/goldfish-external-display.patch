@@ -1,0 +1,22 @@
+--- a/hals/hwc3/Display.cpp
++++ b/hals/hwc3/Display.cpp
+@@ -17,6 +17,7 @@
+ #include "Display.h"
+ 
+ #include <android-base/parseint.h>
++#include <android-base/properties.h>
+ #include <android-base/unique_fd.h>
+ #include <pthread.h>
+ #include <sched.h>
+@@ -324,8 +325,10 @@
+ }
+ 
+ HWC3::Error Display::getDisplayConnectionType(DisplayConnectionType* outType) {
+-    *outType = DisplayConnectionType::INTERNAL;
++    const bool external = mId != 0 &&
++        ::android::base::GetProperty("ro.product.device", "") == "player_arm64";
++    *outType = external ? DisplayConnectionType::EXTERNAL : DisplayConnectionType::INTERNAL;
+     return HWC3::Error::None;
+ }
+ 
+ HWC3::Error Display::getDisplayIdentificationData(DisplayIdentification* outIdentification) {

@@ -5,7 +5,7 @@ include device/google/cuttlefish/vsoc_arm64_only/BoardConfig.mk
 ifneq ($(filter set_adb,$(PRODUCT_PACKAGES)),)
 $(error Remove set_adb from this product by applying Android/Image/cuttlefish.patch)
 endif
-ifneq ($(filter ro.adb.secure=0 persist.adb.tcp.port=5555 service.adb.listen_addrs=%,$(PRODUCT_PRODUCT_PROPERTIES) $(PRODUCT_SYSTEM_PROPERTIES)),)
+ifneq ($(filter ro.adb.secure=0 persist.adb.tcp.port=5555 service.adb.listen_addrs=%,$(subst ?=,=,$(PRODUCT_PRODUCT_PROPERTIES) $(PRODUCT_SYSTEM_PROPERTIES))),)
 $(error The player image must not enable development ADB defaults)
 endif
 

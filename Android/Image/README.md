@@ -81,9 +81,13 @@ player_patches apply
 ```
 
 - [cuttlefish.patch](cuttlefish.patch) removes `set_adb`, unauthenticated adb and fixed adb listeners for the player product. It also removes the preproduction remote provisioning settings and Google's location flag. The board configuration checks for development adb defaults during the build.
-- [goldfish-hwc3.patch](goldfish-hwc3.patch) changes the composer for the checkout. A mode change on an existing scanout updates its configuration without first detaching it. The patch also handles software buffer stride, restores the previous mode on failure and permits a retry.
+- [goldfish-hwc3.patch](goldfish-hwc3.patch) lets the composer resize a scanout without detaching it. It serialises hotplug callbacks and allocates any new software buffers before committing the plane and mode changes together. If allocation or the atomic commit fails, the previous mode stays active and the next hotplug event can retry. The common DRM flush path skips frames of the wrong size. The composer also respects software buffer stride, omits DPI when the physical size is zero, frees old mode blobs and reports the current vsync period until the new one takes effect.
 - [The product](aosp_player_cf_arm64.mk) disables local display mirroring and sets Android's multi-file EGL cache to 128 MiB. [The touchscreen map](input/README.md) ties each touchscreen to a physical port. The guest service resolves each port to the current logical display ID.
 - `PRODUCT_BUILD_PVMFW_IMAGE := false` omits firmware for nested protected VMs. The engine has no `pvmfw` partition. Keep Android Verified Boot checks enabled.
+
+[goldfish-external-display.patch](goldfish-external-display.patch) makes Android treat the player's secondary scanouts as external displays. Android 17 may keep a new external display disabled until the user gives consent. This patch stays opt-in until tested on a booted guest. To try it, apply it to `device/generic/goldfish` after `player_patches apply` and reverse it before `player_patches remove`.
+
+Before changing source revisions, running another `repo sync` or building a different product, run `player_patches remove` against the same two patch files. Check both repositories with `git status --short`. Preserve unrelated edits. To update the player sources, compare the old overlay with the new checkout and replace only the files from this project.
 
 ### Defaults for a new instance
 
@@ -97,8 +101,6 @@ Nobody should need Android's own screen before opening an app. The product sets 
 - **One user.** The same overlay APK allows one user and hides the user switcher, because the guest service only works for user 0. Cuttlefish's phone overlay on `vendor` allows four. Android applies static overlays partition by partition and `system_ext` comes last, so ours wins whatever its priority number.
 - **Audio.** [primary_audio_policy_configuration.xml](audio/primary_audio_policy_configuration.xml) is Cuttlefish's file without the MMAP and compressed offload ports. Its audio HAL accepts those streams and discards the sound, so low-latency AAudio and Oboe games would be silent. The HAL works out its MMAP policy from this file. With this HAL Android ignores `aaudio.mmap_policy`, which the product still sets to 1, never. The HAL also reports a fixed 85 ms latency for ordinary output, compiled into `ModulePrimary::getNominalLatencyMs`. This product leaves that alone.
 - **USB.** The same absent-hardware file withdraws USB host mode, since the engine has no USB controller. Cuttlefish declares no USB accessory feature either, so Android does not start its USB service and apps get `null` for `UsbManager`.
-
-Before changing source revisions, running another `repo sync` or building a different product, run `player_patches remove` against the same two patch files. Check both repositories with `git status --short`. Preserve unrelated edits. To update the player sources, compare the old overlay with the new checkout and replace only the files from this project.
 
 ## Build and record the inputs
 
