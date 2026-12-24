@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The Avo pin, for build-avo-vmm.sh and engine-source.sh to source.
 avo_revision=8758854f168bcc1f13e9988e3177d2f03407994a
 avo_sha256=2e0ab75cfeb6eef371c528679b4b14bed79a3a5e1cac2a521588462519a2915d

@@ -4,11 +4,11 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 source "$root/Tools/Engine/avo-source.sh"
 
-engine=avo-vmm
+engine='avo-vmm'
 licenses=licenses
 if [[ ${1-} == --dev ]]; then
-    engine=avo-vmm-dev
-    licenses=licenses-dev
+    engine='avo-vmm-dev'
+    licenses='licenses-dev'
     shift
 fi
 crates=
