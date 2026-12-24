@@ -200,10 +200,16 @@ extension DiagnosticsBundle {
       for name in names {
         line = line.replacingOccurrences(of: name, with: "~", options: .caseInsensitive)
       }
-      return line
+      return address.replacing(line, with: "<address>")
     }.joined(separator: "\n")
   }
 
+  /// IPv4, IPv6 and MAC addresses.
+  private static let address = try! NSRegularExpression(
+    pattern: #"(?i)(?<![0-9])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])|"#
+      + #"(?<![0-9a-z:-])[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}(?![0-9a-z:-])|"#
+      + #"(?<![0-9a-z:])(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}|"#
+      + #"(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?![0-9a-z:]|\.[0-9])"#)
   private static let path = try! NSRegularExpression(
     pattern: #"(?:^|[\s"'=:~(\[{])/[^/\s]|file://|\\/"#)
   private static let privateLine = try! NSRegularExpression(
@@ -248,6 +254,10 @@ extension DiagnosticsBundle {
 }
 
 private extension NSRegularExpression {
+  func replacing(_ text: String, with template: String) -> String {
+    stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+  }
+
   func matches(_ text: String) -> Bool {
     firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
   }

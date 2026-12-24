@@ -30,6 +30,22 @@ struct DiagnosticsBundleTests {
     #expect(DiagnosticsBundle.redact(path, includeApps: true, excludePaths: true).isEmpty)
   }
 
+  @Test func redactsNetworkAddresses() {
+    let input = """
+      lease 192.168.1.20 from 10.0.2.2:53
+      route fe80::1c2b:3dff:fe4e:5f60 via 2001:db8:1:2:3:4:5:6
+      peer ::ffff:10.0.0.1 ether 3c:22:fb:12:34:56
+      """
+    #expect(
+      DiagnosticsBundle.redact(input, includeApps: true) == """
+        lease <address> from <address>:53
+        route <address> via <address>
+        peer ::ffff:<address> ether <address>
+        """)
+    let kept = "12-24 10:31:31.123 kernel 6.18.32 at 0000:00:01.0 std::add a::b::c"
+    #expect(DiagnosticsBundle.redact(kept, includeApps: true) == kept)
+  }
+
   private struct Manifest: Decodable {
     let files: [String: Int]
     let logTailBytes: Int
