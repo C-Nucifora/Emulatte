@@ -8,18 +8,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
-import android.system.StructTimeval;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.OutputStream;
+import java.util.function.BooleanSupplier;
 
 /**
  * Streams new non-sensitive plain-text clips while the host holds an open clipboard.watch.
@@ -29,14 +29,14 @@ import java.io.OutputStream;
  */
 final class ClipboardWatch {
     private static final long IDLE_POLL_MS = 1_000;
-    private static final long WRITE_TIMEOUT_MS = 5_000;
+    private static final int WRITE_TIMEOUT_MS = 5_000;
 
     private static final Object sLock = new Object();
     private static boolean sActive;
 
     private ClipboardWatch() {}
 
-    static void watch(Context context, FileInputStream in, OutputStream out)
+    static void watch(Context context, FileInputStream in)
             throws IOException, RequestException, JSONException {
         ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
         if (clipboard == null) {
@@ -46,13 +46,6 @@ final class ClipboardWatch {
         StructPollfd socket = new StructPollfd();
         socket.fd = in.getFD();
         socket.events = (short) OsConstants.POLLIN;
-        try {
-            // Bound stalled writes without O_NONBLOCK so frames up to MAX_TEXT_BYTES write whole.
-            Os.setsockoptTimeval(socket.fd, OsConstants.SOL_SOCKET, OsConstants.SO_SNDTIMEO,
-                    StructTimeval.fromMillis(WRITE_TIMEOUT_MS));
-        } catch (ErrnoException e) {
-            throw new RequestException("Could not prepare the clipboard connection.");
-        }
 
         synchronized (sLock) {
             if (sActive) {
@@ -95,19 +88,24 @@ final class ClipboardWatch {
                 baseline(context, clipboard, filter, filter.beginPoll());
             }
 
+            int flags = Os.fcntlInt(socket.fd, OsConstants.F_GETFL, 0);
+            Os.fcntlInt(socket.fd, OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
             readySent = true;
-            Wire.writeReply(out, event("ready").toString());
-            stream(context, clipboard, filter, new StructPollfd[] {socket}, out);
+            send(socket, event("ready"), () -> true);
+            stream(context, clipboard, filter, new StructPollfd[] {socket});
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (IOException | ErrnoException ignored) {
+            if (!readySent) {
+                throw new RequestException("Could not prepare the clipboard connection.");
+            }
             // A closed or timed-out socket may hold a partial frame. Never append an error reply.
         } catch (RuntimeException e) {
             if (!readySent) {
                 throw new RequestException("Android could not start the clipboard watch.");
             }
             try {
-                Wire.writeReply(out, event("disconnected").toString());
+                send(socket, event("disconnected"), () -> true);
             } catch (IOException | JSONException ignored) {
                 // Best effort before closing.
             }
@@ -134,7 +132,7 @@ final class ClipboardWatch {
     }
 
     private static void stream(Context context, ClipboardManager clipboard,
-            ClipboardFilter filter, StructPollfd[] socket, OutputStream out)
+            ClipboardFilter filter, StructPollfd[] socket)
             throws IOException, ErrnoException, InterruptedException, JSONException {
         while (!filter.closed()) {
             // The protocol allows no more host input, including a half-close.
@@ -152,7 +150,7 @@ final class ClipboardWatch {
                 if (poll.needsBaseline()) {
                     baseline(context, clipboard, filter, poll);
                 } else if (poll.dirty()) {
-                    handleChange(context, clipboard, filter, poll, out);
+                    handleChange(context, clipboard, filter, poll, socket[0]);
                 }
             }
             filter.awaitWork(IDLE_POLL_MS);
@@ -172,7 +170,7 @@ final class ClipboardWatch {
     }
 
     private static void handleChange(Context context, ClipboardManager clipboard,
-            ClipboardFilter filter, ClipboardFilter.Poll poll, OutputStream out)
+            ClipboardFilter filter, ClipboardFilter.Poll poll, StructPollfd socket)
             throws IOException, JSONException {
         ClipDescription description;
         try {
@@ -220,11 +218,34 @@ final class ClipboardWatch {
         boolean stillAllowed = GuestApplication.sharingAllowed(context);
         long seq = filter.commit(poll.generation(), clipTimestamp, stillAllowed);
         if (seq > 0) {
-            Wire.writeReply(out, event("changed")
-                    .put("seq", seq)
-                    .put("text", text)
-                    .toString());
+            send(socket, event("changed").put("seq", seq).put("text", text),
+                    () -> GuestApplication.sharingAllowed(context)
+                            && filter.canSend(poll.generation()));
         }
+    }
+
+    private static void send(StructPollfd socket, JSONObject event, BooleanSupplier allowed)
+            throws IOException {
+        StructPollfd write = new StructPollfd();
+        write.fd = socket.fd;
+        write.events = (short) (OsConstants.POLLIN | OsConstants.POLLOUT);
+        StructPollfd[] pending = {write};
+        Wire.writeTimedReply(event.toString(), WRITE_TIMEOUT_MS, SystemClock::elapsedRealtime,
+                (data, offset, remaining) -> {
+                    try {
+                        if (Os.poll(pending, remaining) == 0
+                                || write.revents != OsConstants.POLLOUT
+                                || !allowed.getAsBoolean()) {
+                            throw new IOException("clipboard watch ended");
+                        }
+                        return Os.write(write.fd, data, offset, data.length - offset);
+                    } catch (ErrnoException e) {
+                        if (e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN) {
+                            return 0;
+                        }
+                        throw new IOException(e);
+                    }
+                });
     }
 
     private static void baseline(Context context, ClipboardManager clipboard,

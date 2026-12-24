@@ -65,7 +65,7 @@ final class RequestHandler {
             case "clipboard.get" -> reply.put("text", mClipboard.read());
             case "clipboard.set" -> mClipboard.write(requireString(request, "text"));
             case "clipboard.watch" -> {
-                ClipboardWatch.watch(mContext, in, out);
+                ClipboardWatch.watch(mContext, in);
                 return true;
             }
             case "content.offer" -> mContentOffer.offer(request);

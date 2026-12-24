@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.function.LongSupplier;
 
 /** Wire format v1: a big-endian uint32 length, then that many bytes of UTF-8 JSON. */
 final class Wire {
@@ -35,13 +36,35 @@ final class Wire {
     }
 
     static void writeReply(OutputStream out, String json) throws IOException {
+        out.write(frame(json));
+        out.flush();
+    }
+
+    private static byte[] frame(String json) {
         byte[] payload = json.getBytes(StandardCharsets.UTF_8);
-        byte[] frame = ByteBuffer.allocate(Integer.BYTES + payload.length)
+        return ByteBuffer.allocate(Integer.BYTES + payload.length)
                 .putInt(payload.length)
                 .put(payload)
                 .array();
-        out.write(frame);
-        out.flush();
+    }
+
+    @FunctionalInterface
+    interface TimedWrite {
+        int write(byte[] frame, int offset, int remainingMillis) throws IOException;
+    }
+
+    static void writeTimedReply(String json, int timeoutMillis, LongSupplier elapsedMillis,
+            TimedWrite writer) throws IOException {
+        byte[] frame = frame(json);
+        long deadline = elapsedMillis.getAsLong() + timeoutMillis;
+        int offset = 0;
+        while (offset < frame.length) {
+            long remaining = deadline - elapsedMillis.getAsLong();
+            if (remaining <= 0) {
+                throw new IOException("watch write timed out");
+            }
+            offset += writer.write(frame, offset, (int) remaining);
+        }
     }
 
     @FunctionalInterface

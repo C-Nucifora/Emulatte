@@ -141,6 +141,10 @@ final class ClipboardFilter {
         return mClosed;
     }
 
+    synchronized boolean canSend(long generation) {
+        return !mClosed && mUnlocked && !mNeedsBaseline && mGeneration == generation;
+    }
+
     synchronized boolean awaitWork(long idleMillis) throws InterruptedException {
         boolean hasWork = mUnlocked && (mDirty || mNeedsBaseline);
         if (!mClosed && !hasWork) {
@@ -174,8 +178,7 @@ final class ClipboardFilter {
             setLocked();
             return 0;
         }
-        if (mClosed || mGeneration != generation || !mUnlocked || mNeedsBaseline
-                || isDuplicateTimestamp(timestamp, mLastTimestamp)) {
+        if (!canSend(generation) || isDuplicateTimestamp(timestamp, mLastTimestamp)) {
             return 0;
         }
         mLastTimestamp = timestamp;
