@@ -108,9 +108,11 @@ def observe(engine, start, before, row):
             when, fields = engine.event(end)
         except TimeoutError:
             break
+        if when >= end:
+            break
         if fields[0] != "frame" or when < start or not engine.ring:
             continue
-        rgb = engine.ring.snapshot(int(fields[2]))
+        rgb = engine.ring.snapshot(int(fields[2]), exact=True)
         if rgb is None:
             continue
         if row["first_change_ms"] is None:

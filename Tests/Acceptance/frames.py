@@ -94,10 +94,16 @@ class Ring:
     def sequence(self):
         return struct.unpack_from("<Q", self.data, 48)[0]
 
-    def snapshot(self, minimum=1):
+    def snapshot(self, minimum=1, *, exact=False):
         seq = self.sequence
         if seq < minimum or not seq:
             return None
+        if exact:
+            # Keep the event timestamp paired with its own slot. The producer
+            # can already be writing over a frame two publications behind.
+            if seq - minimum > 1:
+                return None
+            seq = minimum
         layout = self.layout
         start = PAGE + seq % BUFFERS * layout.slot_size
         raw = self.data[start:start + layout.stride * layout.height]

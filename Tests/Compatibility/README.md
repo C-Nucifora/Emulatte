@@ -94,6 +94,9 @@ force-stops the package and uninstalls it after a confirmed install.
   checks for display changes every 150 ms, as the Mac window does.
 - The runner observes frames for 20 seconds from the launch request.
   It uses the final 2 seconds to distinguish ongoing changes from startup.
+  Each timestamp belongs to the frame event received by the Mac. If the
+  three-slot ring has already reused its slot, the runner skips that event.
+  A slow reader can miss the first change.
 
 ### Read the reports
 

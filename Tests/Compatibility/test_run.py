@@ -12,7 +12,42 @@ from unittest.mock import patch
 import zipfile
 
 import run
+from frames import Layout, Ring
 from sim import Screen, Simulator
+
+
+class ObservationTests(unittest.TestCase):
+    def observe(self, events, ring):
+        class Display:
+            layout = None
+
+            def event(self, deadline):
+                if not events:
+                    raise TimeoutError
+                when, sequence = events.pop(0)
+                return when, ["frame", "1", str(sequence)]
+
+        display = Display()
+        display.ring = ring
+        row = {"first_change_ms": None}
+        with patch.object(run.time, "monotonic", return_value=1):
+            run.observe(display, 1, None, row)
+        return row
+
+    def test_delayed_event_cannot_backdate_a_new_picture(self):
+        try:
+            screen = Screen(1, 1, 64, 64, 60)
+        except run.Unavailable as error:
+            self.skipTest(str(error))
+        self.addCleanup(screen.close)
+        ring = Ring(Layout.parse(screen.layout.split()))
+        self.addCleanup(ring.close)
+        screen.paint()
+        screen.paint()
+        screen.pattern = True
+        screen.paint()
+        row = self.observe([(1.01, 1), (1.02, 2), (1.09, 3)], ring)
+        self.assertEqual(row["first_change_ms"], 90)
 
 
 class RunnerTests(unittest.TestCase):
