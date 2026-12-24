@@ -119,6 +119,18 @@
       }
     }
 
+    @Test func droppedUninstallReplyLeavesTheResultUnknown() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "uninstall", "package": "com.example.notes"])
+        },
+        test: { client in
+          await expectError(GuestAppError.uninstallUnconfirmed) {
+            try await client.uninstall(package: "com.example.notes")
+          }
+        })
+    }
+
     @Test func cancellingUninstallClosesThePromptConnection() async throws {
       let (received, signal) = AsyncStream.makeStream(of: Void.self)
       try await withGuest(

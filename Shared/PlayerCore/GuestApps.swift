@@ -40,6 +40,7 @@ public enum GuestAppError: LocalizedError, Sendable {
   case notInstalled
   case refused(String)
   case cancelled
+  case uninstallUnconfirmed
   case unsupported
 
   public var errorDescription: String? {
@@ -47,7 +48,9 @@ public enum GuestAppError: LocalizedError, Sendable {
     case .notInstalled: "Android could not find this app. Refresh the library and try again."
     case .refused(let reason): reason
     case .cancelled: "You cancelled the uninstall in Android."
-    case .unsupported: "This Android guest does not support app management."
+    case .uninstallUnconfirmed:
+      "The connection closed before Android reported the result. Reconnect and refresh the library before trying to uninstall again."
+    case .unsupported: "Update the Android guest image to manage apps from the library."
     }
   }
 }
@@ -70,7 +73,11 @@ extension GuestClient {
   /// Cancel the task to dismiss the prompt. A confirmation can race with cancellation.
   /// Refresh the library after any result, including errors.
   public func uninstall(package: String) async throws {
-    _ = try await appRequest(AppRequest(op: "uninstall", package: package))
+    do {
+      _ = try await appRequest(AppRequest(op: "uninstall", package: package))
+    } catch GuestError.transport {
+      throw GuestAppError.uninstallUnconfirmed
+    }
   }
 
   public func openAppSettings(package: String, display: Int) async throws {
