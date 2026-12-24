@@ -47,7 +47,7 @@ private final class GamepadSession {
   private let control: EngineControl
   private var observers: [NSObjectProtocol] = []
   private var gamepad: GCExtendedGamepad?
-  private var last = GamepadReport()
+  private var last: GamepadReport?
 
   init(control: EngineControl) {
     self.control = control
@@ -63,6 +63,8 @@ private final class GamepadSession {
         MainActor.assumeIsolated { self?.selectController(excluding: removed) }
       }
     }
+    // The engine keeps the last report of a process that was killed.
+    send(GamepadReport())
     selectController()
   }
 

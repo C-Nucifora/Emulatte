@@ -66,15 +66,13 @@ public final class InputView: NSView, NSMenuItemValidation {
   private var keysDown: Set<UInt16> = []
   private var modifiersDown: Set<UInt16> = []
   private var isCapsLockOn = false
-  private var functionDown = false
 
   private var bindingsByKey: [UInt16: TouchBinding] = [:]
   private var keyTouches: [KeyTouch] = []
   private var releaseCheck: Task<Void, Never>?
   private var pointerTouch: TouchContact?
-  private var isMouseDown: Bool { pointerTouch != nil && scrollFinger == nil }
-  /// Where the finger that stands in for scrolling is, in view coordinates.
-  private var scrollFinger: CGPoint?
+  private var isMouseDown: Bool { pointerTouch != nil && !isScrolling }
+  private var isScrolling = false
   /// Scrolling not yet sent because no finger is down.
   private var scrollTravel = CGVector.zero
   private var wheelEnd: Task<Void, Never>?
@@ -100,7 +98,6 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   private func releaseHeldInput() {
-    functionDown = false
     releaseKeys()
     setModifiers([])
     setCapsLock(false)
@@ -235,8 +232,11 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// Every key event carries the full modifier state, which corrects changes
   /// made while another window had the keyboard.
   private func syncModifiers(with event: NSEvent) {
-    let function = event.modifierFlags.contains(.function)
-    if functionDown && !function {
+    // Navigation keys set the Function flag themselves, even without Fn. Only
+    // an event from the Fn key shows that it was released.
+    if event.type == .flagsChanged, event.keyCode == KeyMap.macFunctionKey,
+      !event.modifierFlags.contains(.function)
+    {
       // A remapped key may be released with a different key code after Fn.
       for code in keysDown.intersection(KeyMap.functionRemaps) {
         keysDown.remove(code)
@@ -247,7 +247,6 @@ public final class InputView: NSView, NSMenuItemValidation {
         return KeyMap.functionRemaps.contains(code)
       }
     }
-    functionDown = function
     // The key up of a key still held now would never arrive.
     if event.modifierFlags.contains(.command) {
       releaseKeys()
@@ -410,7 +409,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     wheelEnd?.cancel()
     wheelEnd = nil
     scrollTravel = .zero
-    scrollFinger = nil
+    isScrolling = false
   }
 
   private func liftPointer() {
@@ -455,10 +454,12 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   private func scroll(by delta: CGVector, at pointer: CGPoint, isWheel: Bool) {
     let video = videoRect
-    if let finger = scrollFinger {
+    if isScrolling, let contact = pointerTouch {
+      // The picture may have moved or scaled since the last delta.
+      let finger = CGPoint(
+        x: video.minX + contact.x * video.width, y: video.maxY - contact.y * video.height)
       let next = CGPoint(x: finger.x + delta.dx, y: finger.y + delta.dy)
       if video.contains(next) {
-        scrollFinger = next
         return touch(next)
       }
       // Out of room, so start another stroke.
@@ -489,7 +490,7 @@ public final class InputView: NSView, NSMenuItemValidation {
       x: min(max(start.x + scrollTravel.dx, video.minX), video.maxX),
       y: min(max(start.y + scrollTravel.dy, video.minY), video.maxY))
     scrollTravel = .zero
-    scrollFinger = next
+    isScrolling = true
     touch(start)
     touch(next)
   }

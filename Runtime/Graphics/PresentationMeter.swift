@@ -4,15 +4,24 @@ import Synchronization
 /// Measures one display. Metal can record presentations while the UI samples.
 public final class PresentationMeter: Sendable {
   private struct Window {
-    let start = CACurrentMediaTime()
+    let start: TimeInterval
     var previous: TimeInterval?
     var latest: TimeInterval?
     var times: Set<TimeInterval> = []
   }
 
-  private let window = Mutex(Window())
+  private let now: @Sendable () -> TimeInterval
+  private let window: Mutex<Window>
 
-  public init() {}
+  public convenience init() {
+    self.init(now: { CACurrentMediaTime() })
+  }
+
+  /// Tests supply their own clock.
+  init(now: @escaping @Sendable () -> TimeInterval) {
+    self.now = now
+    window = Mutex(Window(start: now()))
+  }
 
   /// Records a drawable's host time in seconds. Callbacks can arrive out of
   /// order within a sample. Count each distinct presentation time once.
@@ -32,7 +41,7 @@ public final class PresentationMeter: Sendable {
   /// spent idle doesn't count as a slow frame. No gaps means a nil percentile.
   public func sample() -> (fps: Double, p95Milliseconds: Double?) {
     let (batch, elapsed) = window.withLock { current in
-      let next = Window(previous: current.latest)
+      let next = Window(start: now(), previous: current.latest)
       defer { current = next }
       return (current, next.start - current.start)
     }

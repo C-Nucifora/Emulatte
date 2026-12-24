@@ -153,8 +153,10 @@ public final class FrameDisplayView: NSView {
       }
     }
     let report = observation?.report
-    renderQueue.async {
-      presenter.render(force: force, onPresented: first, reportTime: report)
+    // The view owns the presenter. A draw still queued when it is replaced
+    // must not wait for a drawable or copy a frame nobody will see.
+    renderQueue.async { [weak presenter] in
+      presenter?.render(force: force, onPresented: first, reportTime: report)
     }
   }
 

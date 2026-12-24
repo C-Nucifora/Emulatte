@@ -89,7 +89,8 @@ extension EngineEvent {
   }
 
   private static func frame(_ fields: [Substring]) -> EngineEvent? {
-    guard let display = display(fields, count: 3), let sequence = UInt64(fields[2]), sequence > 0 else {
+    guard let display = display(fields, count: 3), let sequence = UInt64(fields[2]), sequence > 0
+    else {
       return nil
     }
     return .frame(display: display, sequence: sequence)
