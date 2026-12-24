@@ -5,7 +5,15 @@ on:
     branches:
       - main
       - 'work/**'
+    paths:
+      - 'Tools/Engine/**'
+      - 'ThirdParty/**'
+      - '.github/workflows/engine.yml'
   pull_request:
+    paths:
+      - 'Tools/Engine/**'
+      - 'ThirdParty/**'
+      - '.github/workflows/engine.yml'
 
 permissions:
   contents: read
@@ -18,8 +26,6 @@ jobs:
   engine:
     name: Engine build (macOS)
     runs-on: xcode-27
-    # Tools/Engine is being restructured on another branch. Keep this check non-blocking for now.
-    continue-on-error: true
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
