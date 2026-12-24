@@ -557,7 +557,7 @@ Events carry `v`, `ok: true` and `event`.
 | `applied` | `seq` |
 | `moved` | `seq`, `composing` |
 
-Operations carry `v`, `op` and `seq`, a number that grows with every operation on the connection.
+Operations carry `v`, `op` and `seq`, a number that grows with every operation on the connection. Any of them may also carry `keys` and `skipped`, which [Order](#order-of-keys-and-text) explains.
 
 | `op` | Other fields | Effect |
 | --- | --- | --- |
@@ -568,7 +568,7 @@ Operations carry `v`, `op` and `seq`, a number that grows with every operation o
 | `action` | `id` | `performEditorAction` |
 | `key` | `code`, optional `meta` | `sendKeyEvent`, down then up, as a virtual keyboard |
 
-Offsets and lengths are UTF-16 units. `text` holds at most 16,384 of them and may be empty. The guest answers each operation with `applied` once it has dealt with it, including one it dropped because the editor had gone or Android was locked. There are no error replies after `ready`. A frame the guest cannot read ends the session.
+Offsets and lengths are UTF-16 units. `text` holds at most 16,384 of them and may be empty. The guest answers each operation with `applied` once the app has run it. It also answers for one it dropped because the editor had gone or Android was locked. There are no error replies after `ready`. A frame the guest cannot read ends the session.
 
 **Editors.** `editor` says that an editor on the session's display took input. `display` is Android's ID for the display. `inputType` and `imeOptions` are the raw `EditorInfo` values. `password` is true for the four password input types, including the visible one. `action` appears only when the editor labels its own Return key, and holds that action's ID. `restart` means the same editor started over because the app changed its text. The composing text is then ordinary text. A session that attaches while an editor has input gets `editor` straight away, and otherwise `idle`.
 
@@ -587,9 +587,30 @@ The guest knows an editor's display only because Android puts the input method o
 
 **Composing.** In `compose`, `selection` is the part of the text that the Mac's input method has selected. A range becomes a highlight on that clause. A caret inside the text is placed with `setSelection` when the guest knows where the text starts. The default is a caret after the text. When the session that left composing text in the editor ends, the guest finishes that text. Otherwise the next commit from any session would replace it.
 
-**Keys.** `key` takes an Android key code and `KeyEvent` meta state bits for Shift, Alt, Control and Meta. The Mac uses it only for commands that arrive without a key press, such as dictation's "new line". Keys the user presses still travel through the engine's keyboard. That keyboard and this connection can overtake each other, so the Mac holds a key back until `applied` covers the text typed before it, for at most 150 ms.
+**Keys.** `key` takes an Android key code and `KeyEvent` meta state bits for Shift, Alt, Control and Meta. The Mac uses it only for commands that arrive without a key press, such as dictation's "new line". Keys the user presses still travel through the engine's keyboard.
 
-**What the Mac receives.** The guest sends the editor's package, input type, IME options and action ID, the display ID, the caret rectangle, `seq` numbers and the two flags above. It never reads or sends an editor's text. It does not call `getTextBeforeCursor`, `getSurroundingText`, `getExtractedText` or `getSelectedText`, and it ignores the text in `EditorInfo` and `CursorAnchorInfo`. It does not send selection offsets or the hint text either. This holds for every field, so nothing about the content of a password field leaves Android. The caret rectangle of a password field does show how far along the field the caret is, which the dots on screen show too.
+#### Order of keys and text
+
+Text reaches the app through its `InputConnection` and a pressed key through the engine's keyboard. Left alone, either can overtake the other. Backspace then a letter could delete the letter.
+
+Android shows every key from a keyboard to the input method before the app's views get it, and holds the key until the input method answers (`ViewRootImpl.ImeInputStage`, `InputMethodManager.dispatchInputEvent`). So the input method sees both kinds pass, and it keeps them in order. The Mac's `KeyGate` and the guest's `TextInputOrder` do it together.
+
+- **Text, then a key.** The Mac holds the key until `applied` covers the text before it. The guest sends `applied` only after a call to the editor that waits for its answer. The app runs calls in the order they were made, so by then it has run the text.
+- **A key, then text.** The operation names the keys that the Mac sent since its last operation. `keys` holds the engine's key codes, oldest first and negative for a release, at most 32. `skipped` counts older ones left out. The guest holds the operation until it has seen those keys pass and answered them. It then waits for three more answers from the editor before it types. After the first the app has handed the key to its views. After the third it has also acted on a change of editor that the key caused, as Tab does. If the answer shows that the app closed the connection, the guest waits for the next editor.
+- **Modifiers.** Control, Shift, Alt, Caps Lock and Meta change nothing about what an operation types. They wait for nothing and are not named.
+
+Sending the keys through `key` instead would not work. `BaseInputConnection.sendKeyEvent` posts the key to the app as a separate message (`ViewRootImpl.dispatchKeyFromIme`), so a commit that was already queued would run before it.
+
+Limits:
+
+- The guest waits 100 ms for a named key it has not seen. Android does not show the input method every key. The system takes some, and an app can take a key in `onKeyPreIme`. The guest then asks the editor once more, which a busy app answers only after it has handed over a waiting key, and goes on.
+- The guest waits 250 ms for the next editor after a closed connection.
+- The Mac stops holding a key after 150 ms without `applied`. The order can break then. It takes an app that is stuck for that long.
+- The wait for an answer is Android's, two seconds. It happens on a thread of its own, so a stuck app delays `applied` and not the rest of the guest service.
+- An editor that runs its `InputConnection` on a thread of its own decides the order behind that thread itself. Chromium does that. It answers `getCursorCapsMode` only after its UI thread and the page have caught up (`ThreadedInputConnection.requestAndWaitForTextInputState`), which is why the guest waits with that call. Whether a web page then sees keys and text in order needs a device.
+- A key that goes out in the moment an editor takes or loses input may not be named.
+
+**What the Mac receives.** The guest sends the editor's package, input type, IME options and action ID, the display ID, the caret rectangle, `seq` numbers and the two flags above. It never reads or sends an editor's text. It does not call `getTextBeforeCursor`, `getSurroundingText`, `getExtractedText` or `getSelectedText`. It calls `getCursorCapsMode` with no mode asked for, which answers 0 whatever the text is, only to wait until the app has caught up. It ignores the text in `EditorInfo` and `CursorAnchorInfo`. It does not send selection offsets or the hint text either. This holds for every field, so nothing about the content of a password field leaves Android. The caret rectangle of a password field does show how far along the field the caret is, which the dots on screen show too.
 
 **Passwords on the Mac.** While `password` is true the Mac allows Latin keyboard layouts only, so no input method converts the text, shows it in a candidate window or learns it. The Mac also stops answering the text system's requests for what was typed. Dictation and the emoji picker still work there. The Mac does not turn on secure event input, so the field has the same protection from other Mac apps as raw keys have.
 

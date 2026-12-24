@@ -28,6 +28,7 @@ import android.view.inputmethod.InputConnection;
 
 import org.json.JSONArray;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +50,65 @@ public final class TextInputService extends InputMethodService {
 
     private static final ArrayList<TextInputSession> sSessions = new ArrayList<>();
     private static TextInputService sService;
+
+    /** An operation and the session it came from. */
+    private record Pending(TextInputSession session, TextInputSession.Operation operation) {}
+
+    /**
+     * An editor's connection, and what the thread that waits on it knows about it. Only that
+     * thread calls the two methods.
+     */
+    private static final class EditorLink {
+        final InputConnection connection;
+        /** The editor took the request for caret updates, so a later refusal means it is closed. */
+        private boolean mMonitors;
+
+        EditorLink(InputConnection connection) {
+            this.connection = connection;
+        }
+
+        /**
+         * Not every editor can report its caret. The Mac then places its panels by the last
+         * click. The form that also takes a filter would ask for less, but an editor that only
+         * implements this one refuses it. Android answers only if the editor is on the input
+         * method's display. The call waits for the app, for up to two seconds.
+         */
+        void watchCaret() {
+            try {
+                mMonitors = connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE
+                        | InputConnection.CURSOR_UPDATE_MONITOR);
+            } catch (RuntimeException e) {
+                mMonitors = false;
+            }
+        }
+
+        /**
+         * Returns once the app has run every call made before this one. The answer is false if
+         * the app has closed the connection. With no mode asked for, the first call answers 0
+         * whatever the text is.
+         */
+        boolean confirm() {
+            try {
+                connection.getCursorCapsMode(0);
+                return !mMonitors
+                        || connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR);
+            } catch (RuntimeException e) {
+                return true;
+            }
+        }
+    }
+
+    // Operations wait here until the raw keys the Mac sent before them have passed.
+    // See TextInputOrder. All of it belongs to the main thread.
+    private static final Handler sMain = new Handler(Looper.getMainLooper());
+    private static final TextInputOrder sOrder = new TextInputOrder();
+    private static final ArrayDeque<Pending> sPending = new ArrayDeque<>();
+    /** Operations that went to the editor and that the app has yet to confirm. */
+    private static final ArrayDeque<Pending> sUnconfirmed = new ArrayDeque<>();
+    private static final Runnable sPump = TextInputService::pump;
+    private static final Runnable sTimer = TextInputService::pump;
+    /** Goes up when the queue is emptied. A confirm from before that is ignored. */
+    private static int sRound;
     private static final ExecutorService sConfirms = Executors.newSingleThreadExecutor(work -> {
         Thread thread = new Thread(work, "text-input-confirm");
         thread.setDaemon(true);
@@ -67,6 +127,8 @@ public final class TextInputService extends InputMethodService {
     private String mCaret;
     /** The session whose composing text the editor holds, or null. */
     private TextInputSession mComposer;
+    /** The editor's connection, or null while no editor has input. */
+    private EditorLink mLink;
 
     /**
      * The editor under the lock screen can start input before Android counts as unlocked. It
@@ -107,8 +169,97 @@ public final class TextInputService extends InputMethodService {
         }
     }
 
+    /**
+     * Takes an operation from the Mac. It reaches the editor once the raw keys that the Mac
+     * sent before it have passed. The Mac hears "applied" once the app has run it.
+     */
+    static void submit(TextInputSession session, TextInputSession.Operation operation) {
+        TextInputService service = sService;
+        int port = session.port();
+        if (service == null || (service.mPort != port && service.mIdlePort != port)) {
+            // No editor on this display, so there is nothing to put in order.
+            session.taken(operation);
+            session.applied(operation);
+            return;
+        }
+        sPending.addLast(new Pending(session, operation));
+        sOrder.add(operation.keys(), operation.skipped(), SystemClock.uptimeMillis());
+        pump();
+    }
+
+    private static void pump() {
+        long now = SystemClock.uptimeMillis();
+        while (true) {
+            switch (sOrder.next(now)) {
+                case APPLY -> {
+                    Pending next = sPending.removeFirst();
+                    next.session().taken(next.operation());
+                    apply(next.session(), next.operation());
+                    sUnconfirmed.addLast(next);
+                }
+                case CONFIRM -> confirm();
+                case WAIT -> {
+                    long wake = sOrder.wake(now);
+                    sMain.removeCallbacks(sTimer);
+                    if (wake != TextInputOrder.NEVER) {
+                        sMain.postAtTime(sTimer, wake);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Asks the editor to confirm, on the other thread. */
+    private static void confirm() {
+        TextInputService service = sService;
+        EditorLink link = service == null ? null : service.mLink;
+        int round = sRound;
+        if (link == null) {
+            // No editor to ask, and so nothing that could be out of order.
+            sMain.post(() -> confirmed(round, null, true));
+            return;
+        }
+        sConfirms.execute(() -> {
+            boolean open = link.confirm();
+            sMain.post(() -> confirmed(round, link, open));
+        });
+    }
+
+    private static void confirmed(int round, EditorLink link, boolean open) {
+        if (round != sRound) {
+            return;
+        }
+        TextInputService service = sService;
+        // An answer from a connection that has been replaced says nothing about the new one.
+        boolean current = (service == null ? null : service.mLink) == link;
+        long now = SystemClock.uptimeMillis();
+        for (int ran = sOrder.confirmed(open || !current, now); ran > 0; ran--) {
+            Pending done = sUnconfirmed.removeFirst();
+            done.session().applied(done.operation());
+        }
+        // In a later message. A key that the app handed over before it answered is seen first.
+        sMain.post(sPump);
+    }
+
+    /** Lets go of everything that waits. The editor it was meant for is gone. */
+    private static void flush() {
+        sRound++;
+        sMain.removeCallbacks(sTimer);
+        for (Pending waiting : sPending) {
+            waiting.session().taken(waiting.operation());
+            waiting.session().applied(waiting.operation());
+        }
+        for (Pending done : sUnconfirmed) {
+            done.session().applied(done.operation());
+        }
+        sPending.clear();
+        sUnconfirmed.clear();
+        sOrder.reset();
+    }
+
     /** Does nothing unless the session's display has the editor and Android is unlocked. */
-    static void apply(TextInputSession session, TextInputSession.Operation operation) {
+    private static void apply(TextInputSession session, TextInputSession.Operation operation) {
         TextInputService service = sService;
         if (service == null || service.mPort != session.port()) {
             return;
@@ -153,6 +304,43 @@ public final class TextInputService extends InputMethodService {
 
     @Override
     public boolean onEvaluateFullscreenMode() {
+        return false;
+    }
+
+    /**
+     * Android shows the input method every key from the engine's keyboard before the app's
+     * views get it, and waits for the answer. The answer goes out when this returns.
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        keyPassed(event, true);
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        keyPassed(event, false);
+        return super.onKeyUp(keyCode, event);
+    }
+
+    /** Android repeats a held key itself. The Mac names a key once, when it is pressed. */
+    private void keyPassed(KeyEvent event, boolean down) {
+        int code = event.getScanCode();
+        if (mPort == NONE || event.getRepeatCount() != 0 || !TextInputRules.isOrderedKey(code)
+                || !serves(mPort)) {
+            return;
+        }
+        sOrder.keySeen(down ? code : -code);
+        // Only after the answer may anything follow the key.
+        sMain.post(sPump);
+    }
+
+    private static boolean serves(int port) {
+        for (TextInputSession session : sSessions) {
+            if (session.port() == port) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -234,6 +422,7 @@ public final class TextInputService extends InputMethodService {
         mIdlePort = NONE;
         if (mPort != NONE && mPort != port) {
             send(mPort, TextInputSession.IDLE);
+            flush();
         }
         boolean same = restarting && mPort == port;
         boolean moved = same && mTracker.restart(info.initialSelStart, info.initialSelEnd);
@@ -249,18 +438,12 @@ public final class TextInputService extends InputMethodService {
         if (moved) {
             moved(false);
         }
-        // Not every editor can report its caret. The Mac then places its panels by the last
-        // click. The form that also takes a filter would ask for less, but an editor that only
-        // implements this one refuses it. Android answers only if the editor is on this
-        // instance's display. The call waits for the app, for up to two seconds.
-        sConfirms.execute(() -> {
-            try {
-                connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE
-                        | InputConnection.CURSOR_UPDATE_MONITOR);
-            } catch (RuntimeException e) {
-                // The editor went away meanwhile.
-            }
-        });
+        EditorLink link = new EditorLink(connection);
+        mLink = link;
+        sConfirms.execute(link::watchCaret);
+        // What waited for this editor can go to it now.
+        sOrder.editorChanged();
+        pump();
     }
 
     /** Waits a turn of the main thread before telling the Mac, in case another editor starts. */
@@ -272,6 +455,7 @@ public final class TextInputService extends InputMethodService {
         mPort = NONE;
         mEditor = null;
         mCaret = null;
+        mLink = null;
         // Finishing input already turned the composing text into ordinary text.
         mComposer = null;
         mMain.post(mSendIdle);
@@ -281,6 +465,8 @@ public final class TextInputService extends InputMethodService {
         if (mIdlePort != NONE) {
             send(mIdlePort, TextInputSession.IDLE);
             mIdlePort = NONE;
+            // No other editor took over, so what still waits has nowhere to go.
+            flush();
         }
     }
 

@@ -28,10 +28,12 @@ final class TextInputSession {
     /**
      * One thing for the input method to do. {@code replace} counts the UTF-16 units before the
      * caret to delete first. The selection lies within {@code text}. Fields a kind does not use
-     * are empty or zero.
+     * are empty or zero. {@code keys} are the raw keys the Mac sent before this operation and
+     * after its last one, as the engine's key codes, negative for a release. {@code skipped}
+     * counts older ones that it left out.
      */
     record Operation(Kind kind, long seq, String text, int replace,
-            int selectionStart, int selectionEnd, int code, int meta) {}
+            int selectionStart, int selectionEnd, int code, int meta, int[] keys, int skipped) {}
 
     static final String IDLE = frame("idle");
 
@@ -47,7 +49,7 @@ final class TextInputSession {
     private final OutputStream mOut;
     private final ArrayBlockingQueue<String> mEvents = new ArrayBlockingQueue<>(MAX_EVENTS);
     private final Semaphore mRoom = new Semaphore(MAX_OPERATIONS);
-    /** The last operation the main thread took up. Main thread only. */
+    /** The last operation that went to the editor or was dropped. Main thread only. */
     private long mApplied;
 
     private TextInputSession(int port, FileInputStream in, OutputStream out) {
@@ -112,18 +114,22 @@ final class TextInputSession {
             Operation operation = parse(Wire.readRequest(mIn), last);
             last = operation.seq();
             mRoom.acquireUninterruptibly();
-            sMain.post(() -> {
-                try {
-                    mApplied = operation.seq();
-                    TextInputService.apply(this, operation);
-                } finally {
-                    mRoom.release();
-                    // Sent even for an operation that found no editor. The Mac holds keys back
-                    // until the text before them has been dealt with.
-                    send(frame("applied", "seq", operation.seq()));
-                }
-            });
+            sMain.post(() -> TextInputService.submit(this, operation));
         }
+    }
+
+    /** Main thread. The operation goes to the editor now, or is dropped. */
+    void taken(Operation operation) {
+        mApplied = operation.seq();
+        mRoom.release();
+    }
+
+    /**
+     * Main thread. The app has run the operation, or there was no editor for it. The Mac holds
+     * keys back until it hears this, so it is sent for every operation.
+     */
+    void applied(Operation operation) {
+        send(frame("applied", "seq", operation.seq()));
     }
 
     private void write() {
@@ -162,9 +168,12 @@ final class TextInputSession {
         if (seq <= last) {
             throw new RequestException("seq must increase");
         }
+        int[] keys = keys(frame);
+        int skipped = frame.has("skipped")
+                ? (int) count(frame.opt("skipped"), 0, Integer.MAX_VALUE, "skipped") : 0;
         return switch (RequestHandler.requireString(frame, "op")) {
             case "commit" -> new Operation(Kind.COMMIT, seq, text(frame), replace(frame),
-                    0, 0, 0, 0);
+                    0, 0, 0, 0, keys, skipped);
             case "compose" -> {
                 String composing = text(frame);
                 int start = composing.length();
@@ -176,24 +185,49 @@ final class TextInputSession {
                     throw new RequestException("selection must be an array");
                 }
                 yield new Operation(Kind.COMPOSE, seq, composing, replace(frame),
-                        start, end, 0, 0);
+                        start, end, 0, 0, keys, skipped);
             }
-            case "finish" -> new Operation(Kind.FINISH, seq, "", 0, 0, 0, 0, 0);
+            case "finish" -> new Operation(Kind.FINISH, seq, "", 0, 0, 0, 0, 0, keys, skipped);
             case "delete" -> new Operation(Kind.DELETE, seq, "",
                     (int) count(frame.opt("before"), 1, TextInputRules.MAX_TEXT, "before"),
-                    0, 0, 0, 0);
+                    0, 0, 0, 0, keys, skipped);
             case "action" -> new Operation(Kind.ACTION, seq, "", 0, 0, 0,
-                    (int) count(frame.opt("id"), Integer.MIN_VALUE, Integer.MAX_VALUE, "id"), 0);
+                    (int) count(frame.opt("id"), Integer.MIN_VALUE, Integer.MAX_VALUE, "id"), 0,
+                    keys, skipped);
             case "key" -> {
                 long code = RequestHandler.requireInteger(frame, "code");
                 long meta = frame.has("meta") ? RequestHandler.requireInteger(frame, "meta") : 0;
                 if (!TextInputRules.isKey(code, meta, KeyEvent.getMaxKeyCode())) {
                     throw new RequestException("code or meta is not a key");
                 }
-                yield new Operation(Kind.KEY, seq, "", 0, 0, 0, (int) code, (int) meta);
+                yield new Operation(Kind.KEY, seq, "", 0, 0, 0, (int) code, (int) meta,
+                        keys, skipped);
             }
             default -> throw new RequestException("unknown operation");
         };
+    }
+
+    private static final int[] NO_KEYS = {};
+
+    private static int[] keys(JSONObject frame) throws RequestException {
+        if (!frame.has("keys")) {
+            return NO_KEYS;
+        }
+        if (!(frame.opt("keys") instanceof JSONArray named)
+                || named.length() > TextInputOrder.MAX_KEYS) {
+            throw new RequestException("keys must be an array of at most "
+                    + TextInputOrder.MAX_KEYS + " key codes");
+        }
+        int[] keys = new int[named.length()];
+        for (int i = 0; i < keys.length; i++) {
+            long key = count(named.opt(i), -TextInputRules.MAX_KEY_CODE,
+                    TextInputRules.MAX_KEY_CODE, "keys");
+            if (!TextInputRules.isOrderedKey((int) Math.abs(key))) {
+                throw new RequestException("keys must name keys that are not modifiers");
+            }
+            keys[i] = (int) key;
+        }
+        return keys;
     }
 
     /** Unlike other request strings, typed text may be empty. That clears the composing text. */

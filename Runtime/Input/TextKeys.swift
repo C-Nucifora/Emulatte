@@ -98,51 +98,104 @@ enum TextKeyRouter {
   ]
 }
 
-/// Holds key presses back until Android has dealt with the text typed before them.
+/// Puts key presses and text operations in one order, and lets each go to Android only when
+/// what came before it has been dealt with.
 ///
 /// Text reaches Android through the guest service and keys through the engine's keyboard. The
-/// two can overtake each other. That matters most when one key press does both: with a Korean
-/// syllable open, Return first commits the syllable and then has to act as Return.
+/// two can overtake each other. So a key waits here until Android reports the text before it
+/// as applied, and text waits behind a key that waits. Each operation leaves with the keys
+/// that went since the operation before it. The guest holds the operation back until it has
+/// seen those keys pass. `TextInputOrder.java` in the guest service is the other half.
+///
+/// Everything a window types goes through one of these. Nothing else may send a key to the
+/// engine or an operation to the guest, or the order is lost.
 struct KeyGate {
   struct Key: Equatable {
     var code: UInt16
     var isDown: Bool
   }
 
+  enum Item: Equatable {
+    case key(Key)
+    /// `closes` marks the last operation of one change to the composer.
+    case operation(TextOperation, closes: Bool)
+  }
+
+  /// Something that may go now.
+  struct Release: Equatable {
+    var item: Item
+    /// For an operation: the keys that went since the last operation, oldest first. Each is
+    /// the engine's key code, negative for a release.
+    var keys: [Int] = []
+    /// Older keys that `keys` leaves out.
+    var skipped = 0
+  }
+
   /// A key waits this long at most. The session may have died with the text.
   static let patience = Duration.milliseconds(150)
+  /// An operation names this many keys at most. `TextInputOrder.MAX_KEYS` is the guest's copy.
+  static let maxKeys = 32
+  /// Control, Shift, Option, Caps Lock and Meta, as the engine's key codes. They do not
+  /// change what an operation types, so they wait for no text and are not named.
+  /// `TextInputRules.isOrderedKey` is the guest's copy.
+  static let modifiers: Set<UInt16> = [29, 97, 42, 54, 56, 100, 58, 125, 126]
 
-  private var held: [(key: Key, after: UInt64)] = []
+  private var queue: [Item] = []
   /// The last operation sent, and the last one the guest reports as dealt with.
   private var lastSent: UInt64 = 0
   private var lastApplied: UInt64 = 0
+  private var keys: [Int] = []
+  private var skipped = 0
 
-  var isHolding: Bool { !held.isEmpty }
+  /// Something waits. After `next` returned nil it is a key behind text.
+  var isHolding: Bool { !queue.isEmpty }
 
+  mutating func add(_ item: Item) {
+    queue.append(item)
+  }
+
+  /// The oldest item if it may go now. Things leave in the order they came, so one waiting
+  /// key holds up all that is behind it. Pass `namingKeys` while an Android editor has
+  /// input. Only then does the guest see keys pass.
+  mutating func next(namingKeys: Bool) -> Release? {
+    guard let item = queue.first else { return nil }
+    switch item {
+    case .key(let key):
+      let isModifier = Self.modifiers.contains(key.code)
+      guard isModifier || lastSent <= lastApplied else { return nil }
+      queue.removeFirst()
+      if namingKeys && !isModifier {
+        keys.append(key.isDown ? Int(key.code) : -Int(key.code))
+        if keys.count > Self.maxKeys {
+          keys.removeFirst()
+          skipped += 1
+        }
+      }
+      return Release(item: item)
+    case .operation:
+      queue.removeFirst()
+      defer { forgetKeys() }
+      return Release(item: item, keys: keys, skipped: skipped)
+    }
+  }
+
+  /// The operation that `next` released went out with this number.
   mutating func sent(_ sequence: UInt64) {
     lastSent = max(lastSent, sequence)
   }
 
-  /// True if the key may go to the engine now. Otherwise the gate keeps it. Keys leave in the
-  /// order they came, so one waiting key holds up those behind it.
-  mutating func admit(_ key: Key) -> Bool {
-    guard !held.isEmpty || lastSent > lastApplied else { return true }
-    held.append((key, lastSent))
-    return false
-  }
-
-  /// Returns the keys that may go now, in order.
-  mutating func applied(through sequence: UInt64) -> [Key] {
+  mutating func applied(through sequence: UInt64) {
     lastApplied = max(lastApplied, sequence)
-    let count = held.prefix { $0.after <= lastApplied }.count
-    defer { held.removeFirst(count) }
-    return held.prefix(count).map(\.key)
   }
 
-  /// Gives up waiting. Returns every held key and stops holding for the text sent so far.
-  mutating func releaseAll() -> [Key] {
+  /// Stops waiting for the text sent so far. It may never be reported.
+  mutating func giveUp() {
     lastApplied = max(lastApplied, lastSent)
-    defer { held = [] }
-    return held.map(\.key)
+  }
+
+  /// The editor is gone, and with it the reason to name the keys that went so far.
+  mutating func forgetKeys() {
+    keys = []
+    skipped = 0
   }
 }

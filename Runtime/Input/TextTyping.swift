@@ -68,6 +68,7 @@ final class TextTyping {
     editor = nil
     caret = nil
     releaseKeys()
+    gate.forgetKeys()
     editorPresenceChanged()
   }
 
@@ -79,11 +80,11 @@ final class TextTyping {
 
   /// Android has dealt with the operations up to `sequence`.
   func applied(through sequence: UInt64) {
-    gate.applied(through: sequence).forEach(postKey)
-    if !gate.isHolding {
-      deadline?.cancel()
-      deadline = nil
-    }
+    gate.applied(through: sequence)
+    // The wait starts over for whatever is held next.
+    deadline?.cancel()
+    deadline = nil
+    drain()
   }
 
   /// Something other than these operations moved the Android caret. `composing` says whether
@@ -99,7 +100,7 @@ final class TextTyping {
   // MARK: - From the text system
 
   func insert(_ text: String, replacing range: NSRange) {
-    guard let editor, let channel, !isDiscarding else { return }
+    guard let editor, channel != nil, !isDiscarding else { return }
     if press != nil, !text.isEmpty,
       text.unicodeScalars.allSatisfy({ (0xF700...0xF8FF).contains($0.value) })
     {
@@ -111,9 +112,9 @@ final class TextTyping {
       // Return that arrives as text, as dictation's "new line" does.
       interrupt()
       if let action = editor.returnAction {
-        record(channel.performEditorAction(action))
+        emit([.action(action)])
       } else {
-        record(channel.sendKey(AndroidText.enter, metaState: 0))
+        emit([.key(AndroidText.enter, meta: 0)])
       }
       return
     }
@@ -133,7 +134,7 @@ final class TextTyping {
 
   func command(_ selector: Selector) {
     guard !isDiscarding else { return }
-    guard let editor, let channel else {
+    guard let editor, channel != nil else {
       press?.wantsKey = true
       return
     }
@@ -142,10 +143,10 @@ final class TextTyping {
       press?.wantsKey = true
     case .editorAction(let action):
       interrupt()
-      record(channel.performEditorAction(action))
+      emit([.action(action)])
     case .androidKey(let code):
       interrupt()
-      record(channel.sendKey(code, metaState: 0))
+      emit([.key(code, meta: 0)])
     case .ignore:
       break
     }
@@ -173,55 +174,104 @@ final class TextTyping {
 
   /// Sends a key to the engine once Android has dealt with the text typed before it.
   func post(_ key: KeyGate.Key) {
-    if gate.admit(key) { return postKey(key) }
-    guard deadline == nil else { return }
-    deadline = Task { [weak self] in
-      try? await Task.sleep(for: KeyGate.patience)
-      guard !Task.isCancelled, let self else { return }
-      self.deadline = nil
-      self.releaseKeys()
-    }
+    gate.add(.key(key))
+    drain()
   }
 
-  /// Stops waiting for Android and sends the held keys.
+  /// Stops waiting for Android and sends everything that is held, in order.
   func releaseKeys() {
+    while gate.isHolding {
+      gate.giveUp()
+      release()
+    }
     deadline?.cancel()
     deadline = nil
-    gate.releaseAll().forEach(postKey)
   }
 
   // MARK: - Sending
 
   private func send(_ edits: [TextComposer.Edit]) {
-    guard let channel else { return }
-    var last: UInt64 = 0
+    var operations: [TextOperation] = []
     for edit in edits {
       switch edit {
       case .commit(let text, let replacing):
         var replacing = replacing
         for piece in Self.pieces(of: text) {
-          last = channel.commit(piece, replacing: replacing)
+          operations.append(.commit(piece, replacing: replacing))
           replacing = 0
         }
       case .compose(let text, let selection, let replacing):
-        last = channel.compose(text, selection: selection, replacing: replacing)
+        operations.append(.compose(text, selection: selection, replacing: replacing))
       case .finish:
-        last = channel.finishComposing()
+        operations.append(.finish)
       case .delete(let units):
-        last = channel.delete(before: units)
-      }
-      guard last != 0 else {
-        // The guest is gone, so none of this reached Android.
-        composer = TextComposer()
-        return
+        operations.append(.delete(units))
       }
     }
-    composer.sent(through: last)
-    record(last)
+    emit(operations)
   }
 
-  private func record(_ sequence: UInt64) {
-    if sequence != 0 { gate.sent(sequence) }
+  /// Every operation leaves through here, so that `KeyGate` can keep it in order with keys.
+  private func emit(_ operations: [TextOperation]) {
+    for (index, operation) in operations.enumerated() {
+      gate.add(.operation(operation, closes: index == operations.count - 1))
+    }
+    drain()
+  }
+
+  private func drain() {
+    release()
+    guard gate.isHolding else {
+      deadline?.cancel()
+      deadline = nil
+      return
+    }
+    guard deadline == nil else { return }
+    deadline = Task { [weak self] in
+      try? await Task.sleep(for: KeyGate.patience)
+      guard !Task.isCancelled, let self else { return }
+      self.deadline = nil
+      self.gate.giveUp()
+      self.drain()
+    }
+  }
+
+  /// Sends what the gate lets go: keys to the engine, operations to the guest.
+  private func release() {
+    while let next = gate.next(namingKeys: hasEditor) {
+      switch next.item {
+      case .key(let key):
+        postKey(key)
+      case .operation(let operation, let closes):
+        let sequence = perform(operation, after: next)
+        guard sequence != 0 else {
+          // The guest is gone, so none of this reached Android.
+          composer = TextComposer()
+          continue
+        }
+        gate.sent(sequence)
+        if closes { composer.sent(through: sequence) }
+      }
+    }
+  }
+
+  private func perform(_ operation: TextOperation, after release: KeyGate.Release) -> UInt64 {
+    guard let channel else { return 0 }
+    if !release.keys.isEmpty { channel.keysSent(release.keys, skipped: release.skipped) }
+    switch operation {
+    case .commit(let text, let replacing):
+      return channel.commit(text, replacing: replacing)
+    case .compose(let text, let selection, let replacing):
+      return channel.compose(text, selection: selection, replacing: replacing)
+    case .finish:
+      return channel.finishComposing()
+    case .delete(let units):
+      return channel.delete(before: units)
+    case .action(let action):
+      return channel.performEditorAction(action)
+    case .key(let code, let meta):
+      return channel.sendKey(code, metaState: meta)
+    }
   }
 
   /// Splits text so that each piece fits in one operation, without cutting a character.

@@ -446,58 +446,146 @@
     }
   }
 
-  @Suite("Keys behind text")
+  @Suite("Keys and text in one order")
   struct KeyGateTests {
-    private func key(_ code: UInt16, _ isDown: Bool = true) -> KeyGate.Key {
-      KeyGate.Key(code: code, isDown: isDown)
+    private func key(_ code: UInt16, _ isDown: Bool = true) -> KeyGate.Item {
+      .key(KeyGate.Key(code: code, isDown: isDown))
+    }
+    private func text(_ text: String) -> KeyGate.Item {
+      .operation(.commit(text, replacing: 0), closes: true)
     }
 
     @Test func keysPassWhileNoTextIsOutstanding() {
       let gate = Gate()
-      #expect(gate.admit(key(28)))
-      gate.sent(3)
-      #expect(gate.applied(through: 3).isEmpty)
-      #expect(gate.admit(key(28, false)))
+      gate.add(key(28))
+      #expect(gate.drain() == [key(28)])
+      gate.add(text("a"))
+      #expect(gate.drain() == [text("a")])
+      gate.applied(through: 1)
+      gate.add(key(28, false))
+      #expect(gate.drain() == [key(28, false)])
       #expect(!gate.isHolding)
     }
 
     @Test func aKeyWaitsForTheTextBeforeIt() {
       let gate = Gate()
-      gate.sent(7)
-      #expect(!gate.admit(key(28)))
-      #expect(gate.isHolding)
+      gate.add(text("a"))
+      gate.add(text("b"))
+      gate.add(key(28))
       // Keys leave in order, so the release waits behind the press.
-      #expect(!gate.admit(key(28, false)))
-      #expect(gate.applied(through: 6).isEmpty)
-      #expect(gate.applied(through: 7) == [key(28), key(28, false)])
+      gate.add(key(28, false))
+      #expect(gate.drain() == [text("a"), text("b")])
+      #expect(gate.isHolding)
+      gate.applied(through: 1)
+      #expect(gate.drain().isEmpty)
+      gate.applied(through: 2)
+      #expect(gate.drain() == [key(28), key(28, false)])
       #expect(!gate.isHolding)
-      #expect(gate.admit(key(1)))
+    }
+
+    @Test func textWaitsBehindAKeyThatWaits() {
+      let gate = Gate()
+      gate.add(text("요"))
+      // Return, then the next letter. The letter must not reach Android first.
+      gate.add(key(28))
+      gate.add(key(28, false))
+      gate.add(text("a"))
+      #expect(gate.drain() == [text("요")])
+      gate.applied(through: 1)
+      #expect(gate.drain() == [key(28), key(28, false), text("a")])
+      // The letter names the keys that went before it.
+      #expect(gate.named == [[], [28, -28]])
     }
 
     @Test func eachKeyWaitsOnlyForTextSentBeforeIt() {
       let gate = Gate()
-      gate.sent(1)
-      #expect(!gate.admit(key(28)))
-      gate.sent(2)
-      #expect(!gate.admit(key(15)))
-      #expect(gate.applied(through: 1) == [key(28)])
+      gate.add(text("a"))
+      gate.add(key(28))
+      gate.add(text("b"))
+      gate.add(key(15))
+      #expect(gate.drain() == [text("a")])
+      gate.applied(through: 1)
+      #expect(gate.drain() == [key(28), text("b")])
       #expect(gate.isHolding)
-      #expect(gate.applied(through: 2) == [key(15)])
       // A late or repeated report changes nothing.
-      #expect(gate.applied(through: 1).isEmpty)
-      #expect(gate.admit(key(1)))
+      gate.applied(through: 1)
+      #expect(gate.drain().isEmpty)
+      gate.applied(through: 2)
+      #expect(gate.drain() == [key(15)])
     }
 
-    @Test func givingUpSendsEverythingAndStopsWaiting() {
+    @Test func modifiersNeitherWaitNorGetNamed() {
       let gate = Gate()
-      gate.sent(9)
-      #expect(!gate.admit(key(28)))
-      #expect(!gate.admit(key(28, false)))
-      #expect(gate.releaseAll() == [key(28), key(28, false)])
+      gate.add(text("a"))
+      // Shift, Option and Caps Lock do not change what text types.
+      for code: UInt16 in [42, 54, 56, 100, 29, 97, 58, 125, 126] {
+        gate.add(key(code))
+        gate.add(key(code, false))
+      }
+      gate.add(text("A"))
+      #expect(gate.drain().count == 20)
+      #expect(gate.named == [[], []])
+      // Behind a key that waits they keep their place, as keys do among themselves.
+      gate.add(key(105))
+      gate.add(key(42))
+      #expect(gate.drain().isEmpty)
+      gate.applied(through: 2)
+      #expect(gate.drain() == [key(105), key(42)])
+    }
+
+    @Test func keysAreNamedOnlyWhileAnEditorHasInput() {
+      let gate = Gate()
+      gate.namingKeys = false
+      gate.add(key(30))
+      gate.add(key(30, false))
+      _ = gate.drain()
+      gate.namingKeys = true
+      gate.add(key(14))
+      gate.add(text("a"))
+      _ = gate.drain()
+      #expect(gate.named == [[14]])
+      gate.applied(through: 1)
+      // An editor that is gone takes the keys named for it along.
+      gate.add(key(14, false))
+      _ = gate.drain()
+      gate.forgetKeys()
+      gate.add(text("b"))
+      _ = gate.drain()
+      #expect(gate.named == [[14], []])
+    }
+
+    @Test func onlyTheNewestKeysAreNamedAndTheRestCounted() {
+      let gate = Gate()
+      for _ in 0..<20 {
+        gate.add(key(14))
+        gate.add(key(14, false))
+      }
+      gate.add(text("a"))
+      _ = gate.drain()
+      #expect(gate.named.last?.count == KeyGate.maxKeys)
+      #expect(gate.named.last?.suffix(2) == [14, -14])
+      #expect(gate.skipped == [40 - KeyGate.maxKeys])
+      // The count starts over with each operation.
+      gate.add(text("b"))
+      _ = gate.drain()
+      #expect(gate.skipped.last == 0)
+    }
+
+    @Test func givingUpSendsWhatWaitsAndStopsWaitingForThatText() {
+      let gate = Gate()
+      gate.add(text("a"))
+      gate.add(key(28))
+      gate.add(key(28, false))
+      #expect(gate.drain() == [text("a")])
+      gate.giveUp()
+      #expect(gate.drain() == [key(28), key(28, false)])
       // The text may never be reported, so later keys must not wait for it.
-      #expect(gate.admit(key(1)))
-      gate.sent(10)
-      #expect(!gate.admit(key(1, false)))
+      gate.add(key(1))
+      #expect(gate.drain() == [key(1)])
+      gate.add(text("b"))
+      gate.add(key(1, false))
+      #expect(gate.drain() == [text("b")])
+      #expect(gate.isHolding)
     }
   }
 
@@ -531,6 +619,10 @@
     func delete(before units: Int) -> UInt64 { record(.delete(units)) }
     func performEditorAction(_ action: Int) -> UInt64 { record(.action(action)) }
     func sendKey(_ keyCode: Int, metaState: Int) -> UInt64 { record(.key(keyCode, metaState)) }
+
+    /// The keys named for each operation that had some, by the operation's number.
+    var keysBefore: [UInt64: [Int]] = [:]
+    func keysSent(_ keys: [Int], skipped: Int) { keysBefore[sequence + 1] = keys }
   }
 
   @Suite("Typing into an Android editor")
@@ -615,6 +707,61 @@
       // And the next key does not wait for the same text again.
       typing.post(enterUp)
       #expect(keys.values == [enterDown, enterUp])
+    }
+
+    @Test func textTypedBehindAWaitingKeyGoesAfterItAndNamesIt() {
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("a", replacing: noRange)
+      typing.post(enterDown)
+      typing.post(enterUp)
+      // The next letter must not reach Android before Return does.
+      typing.insert("b", replacing: noRange)
+      #expect(channel.calls == [.commit("a", 0)])
+      #expect(keys.values.isEmpty)
+      typing.applied(through: 1)
+      #expect(keys.values == [enterDown, enterUp])
+      #expect(channel.calls == [.commit("a", 0), .commit("b", 0)])
+      // The guest lets Return pass before it types the letter.
+      #expect(channel.keysBefore == [2: [28, -28]])
+      // Both letters still count as typed, for a later replacement.
+      #expect(typing.composer.selectedRange.location == 2)
+    }
+
+    @Test func aKeyThatWentWithoutAnEditorIsNotNamed() {
+      typing.post(KeyGate.Key(code: 30, isDown: true))
+      typing.editorChanged(notes, restarted: false)
+      typing.post(KeyGate.Key(code: 30, isDown: false))
+      // Shift is a modifier and waits for nothing.
+      typing.post(KeyGate.Key(code: 42, isDown: true))
+      typing.insert("A", replacing: noRange)
+      typing.post(KeyGate.Key(code: 42, isDown: false))
+      #expect(channel.keysBefore == [1: [-30]])
+      #expect(keys.values.count == 4)
+      // A new editor in the same window keeps the keys, as after Tab. Losing the editor
+      // drops them.
+      typing.applied(through: 1)
+      typing.post(KeyGate.Key(code: 15, isDown: true))
+      typing.editorChanged(search, restarted: false)
+      typing.insert("b", replacing: noRange)
+      typing.applied(through: 2)
+      typing.post(KeyGate.Key(code: 15, isDown: false))
+      typing.editorLost()
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("c", replacing: noRange)
+      #expect(channel.keysBefore == [1: [-30], 2: [15]])
+    }
+
+    @Test func givingUpOnTextSendsTheKeyAndThenTheTextBehindIt() async throws {
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("a", replacing: noRange)
+      typing.post(enterDown)
+      typing.insert("b", replacing: noRange)
+      typing.post(enterUp)
+      #expect(keys.values.isEmpty)
+      // Android never answers. Each wait ends by itself.
+      try await Task.sleep(for: KeyGate.patience * 6)
+      #expect(keys.values == [enterDown, enterUp])
+      #expect(channel.calls == [.commit("a", 0), .commit("b", 0)])
     }
 
     @Test func returnSearchesWhereTheEditorSaysSo() {
@@ -1147,12 +1294,34 @@
 
   private final class Gate {
     private var gate = KeyGate()
+    var namingKeys = true
+    /// The keys and the count that each released operation carried.
+    var named: [[Int]] = []
+    var skipped: [Int] = []
+
+    /// Operations get the numbers 1, 2, 3 as they leave, as a session would give them.
+    private var sequence: UInt64 = 0
 
     var isHolding: Bool { gate.isHolding }
-    func sent(_ sequence: UInt64) { gate.sent(sequence) }
-    func admit(_ key: KeyGate.Key) -> Bool { gate.admit(key) }
-    func applied(through sequence: UInt64) -> [KeyGate.Key] { gate.applied(through: sequence) }
-    func releaseAll() -> [KeyGate.Key] { gate.releaseAll() }
+    func add(_ item: KeyGate.Item) { gate.add(item) }
+    func applied(through sequence: UInt64) { gate.applied(through: sequence) }
+    func giveUp() { gate.giveUp() }
+    func forgetKeys() { gate.forgetKeys() }
+
+    /// Everything that may go now, in order.
+    func drain() -> [KeyGate.Item] {
+      var items: [KeyGate.Item] = []
+      while let next = gate.next(namingKeys: namingKeys) {
+        items.append(next.item)
+        if case .operation = next.item {
+          named.append(next.keys)
+          skipped.append(next.skipped)
+          sequence += 1
+          gate.sent(sequence)
+        }
+      }
+      return items
+    }
   }
 
   /// Listens where the engine would and collects the lines the view sends.

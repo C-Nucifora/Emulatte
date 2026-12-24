@@ -38,6 +38,21 @@ final class TextInputRules {
         return (int) port;
     }
 
+    /** Linux's KEY_MAX. The engine's keyboard sends Linux key codes. */
+    static final int MAX_KEY_CODE = 0x2ff;
+
+    /**
+     * Whether text has to keep its place relative to this key, given as the engine's key code.
+     * Control, Shift, Alt, Caps Lock and Meta do not change what an operation types, so the Mac
+     * does not name them and they need no place. Runtime/Input/TextKeys.swift has the same list.
+     */
+    static boolean isOrderedKey(int code) {
+        return switch (code) {
+            case 29, 97, 42, 54, 56, 100, 58, 125, 126 -> false;
+            default -> code > 0 && code <= MAX_KEY_CODE;
+        };
+    }
+
     /** Includes passwords that the editor shows in clear text. */
     static boolean isPassword(int inputType) {
         int kind = inputType & (TYPE_MASK_CLASS | TYPE_MASK_VARIATION);

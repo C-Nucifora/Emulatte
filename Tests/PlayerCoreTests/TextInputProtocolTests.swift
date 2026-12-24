@@ -67,6 +67,18 @@
       #expect(other["selection"] as? [Int] == [1, 1])
     }
 
+    @Test func anOperationNamesTheKeysSentBeforeIt() throws {
+      let body = try TextInputOperation.commit(text: "a", replacing: 0)
+        .frame(sequence: 4, keys: [14, -14], skipped: 3)
+      let frame = try #require(try JSONSerialization.jsonObject(with: body) as? NSDictionary)
+      #expect(
+        frame == ["v": 1, "op": "commit", "seq": 4, "text": "a", "keys": [14, -14], "skipped": 3])
+      // Without keys the frame is as before.
+      let plain = try TextInputOperation.finish.frame(sequence: 5, keys: [], skipped: 0)
+      let other = try #require(try JSONSerialization.jsonObject(with: plain) as? NSDictionary)
+      #expect(other == ["v": 1, "op": "finish", "seq": 5])
+    }
+
     @Test func deliversWhatTheGuestSaysAboutTheEditor() async throws {
       try await withGuest(
         script: { guest in

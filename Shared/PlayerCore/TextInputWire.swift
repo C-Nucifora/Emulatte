@@ -14,9 +14,13 @@ enum TextInputOperation: Equatable, Sendable {
   case action(id: Int)
   case key(code: Int, meta: Int)
 
-  /// The body of the frame. Fields at their default are left out.
-  func frame(sequence: UInt64) throws -> Data {
+  /// The body of the frame. Fields at their default are left out. `keys` are the raw keys
+  /// sent since the last operation, as the engine's key codes, negative for a release, and
+  /// `skipped` counts older ones that are not named.
+  func frame(sequence: UInt64, keys: [Int] = [], skipped: Int = 0) throws -> Data {
     var body = Body(op: "", seq: sequence)
+    body.keys = keys.isEmpty ? nil : keys
+    body.skipped = skipped > 0 ? skipped : nil
     switch self {
     case .commit(let text, let replacing):
       body.op = "commit"
@@ -57,6 +61,8 @@ enum TextInputOperation: Equatable, Sendable {
     var id: Int?
     var code: Int?
     var meta: Int?
+    var keys: [Int]?
+    var skipped: Int?
   }
 }
 

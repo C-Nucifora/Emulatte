@@ -46,6 +46,9 @@ public final class TextInputSession {
   private var watchdog: Task<Void, Never>?
   private var sequence: UInt64 = 0
   private var applied: UInt64 = 0
+  /// Raw keys the next operation names. See `keysSent`.
+  private var keys: [Int] = []
+  private var skippedKeys = 0
 
   /// `port` is the display's physical port, which is the engine's display index.
   public init(guest: GuestClient, port: Int) {
@@ -132,10 +135,23 @@ public final class TextInputSession {
     send(.key(code: keyCode, meta: metaState))
   }
 
+  /// Names the raw keys that went to the engine's keyboard since the last operation, oldest
+  /// first, as the engine's key codes, negative for a release. `skipped` counts older ones
+  /// that are left out. The next operation carries them. The guest then types only after it
+  /// has seen those keys pass, so text cannot overtake a key pressed before it.
+  public func keysSent(_ keys: [Int], skipped: Int) {
+    self.keys = keys
+    skippedKeys = skipped
+  }
+
   private func send(_ operation: TextInputOperation) -> UInt64 {
-    guard let connection, let body = try? operation.frame(sequence: sequence + 1) else {
-      return 0
+    defer {
+      keys = []
+      skippedKeys = 0
     }
+    guard let connection,
+      let body = try? operation.frame(sequence: sequence + 1, keys: keys, skipped: skippedKeys)
+    else { return 0 }
     sequence += 1
     connection.send(body)
     watch()

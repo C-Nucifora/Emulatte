@@ -18,7 +18,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
     "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" "$source/ObbFiles.java" \
-    "$source/TextInputTracker.java" "$source/TextInputRules.java" \
+    "$source/TextInputTracker.java" "$source/TextInputRules.java" "$source/TextInputOrder.java" \
     "$source/A11yActions.java" "$source/A11yAnnouncements.java" "$source/A11yIds.java" \
     "$source/A11yJson.java" "$source/A11yNode.java" "$source/A11yOrder.java" \
     "$source/A11yRole.java" "$source/A11ySchedule.java" "$source/A11yServiceList.java" \
@@ -27,7 +27,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \
     "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java" \
     "$tests/HostStateRulesTest.java" "$tests/ManageRulesTest.java" "$tests/ObbFilesTest.java" \
-    "$tests/TextInputTest.java"
+    "$tests/TextInputTest.java" "$tests/TextInputOrderTest.java"
 java -cp "$work" org.local.emulatte.guest.WireTest
 java -cp "$work" org.local.emulatte.guest.WifiRetryTest
 java -cp "$work" org.local.emulatte.guest.ArgumentsTest
@@ -40,5 +40,6 @@ java -cp "$work" org.local.emulatte.guest.HostStateRulesTest
 java -cp "$work" org.local.emulatte.guest.ManageRulesTest
 java -cp "$work" org.local.emulatte.guest.ObbFilesTest "$work"
 java -cp "$work" org.local.emulatte.guest.TextInputTest
+java -cp "$work" org.local.emulatte.guest.TextInputOrderTest
 java -cp "$work" org.local.emulatte.guest.A11yTreeTest
 java -cp "$work" org.local.emulatte.guest.A11yStreamTest

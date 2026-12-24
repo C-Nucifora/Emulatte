@@ -26,6 +26,21 @@ public protocol TextInputChannel: AnyObject {
   func performEditorAction(_ action: Int) -> UInt64
   /// Presses and releases an Android key in the editor, in step with the text around it.
   func sendKey(_ keyCode: Int, metaState: Int) -> UInt64
+  /// Names the raw keys that went to the engine's keyboard since the last operation, oldest
+  /// first. Each is the engine's key code, negative for a release. `skipped` counts older
+  /// ones that are left out. The next operation carries them, and the guest lets those keys
+  /// pass before it types.
+  func keysSent(_ keys: [Int], skipped: Int)
+}
+
+/// One thing to send over a `TextInputChannel`.
+enum TextOperation: Equatable {
+  case commit(String, replacing: Int)
+  case compose(String, selection: Range<Int>, replacing: Int)
+  case finish
+  case delete(Int)
+  case action(Int)
+  case key(Int, meta: Int)
 }
 
 /// The Android editor that has input on this view's display.
