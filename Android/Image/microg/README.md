@@ -57,6 +57,15 @@ Some system code still sees Google's certificate. System code that looks up a si
 
 An app can tell microG from Google's version. `checkSignatures`, `hasSigningCertificate`, `getPackageArchiveInfo` and the APK file itself all give the real key.
 
+## Bluetooth
+
+Android has [an adapter that is always off](../README.md#bluetooth) and refuses to turn on. This is what the pinned GmsCore does with it, from its source. Nothing retries in a loop. One tap in microG Settings can crash that screen. No device has run any of it.
+
+- **Location** never turns Bluetooth on. Its network provider scans Wi-Fi and cells only. An app can ask whether the settings allow a Bluetooth LE scan. The image declares no Bluetooth LE, so microG [answers](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-location/core/src/main/kotlin/org/microg/gms/location/manager/LocationManagerInstance.kt#L239) that no change of settings would help. The app gets no prompt.
+- **Exposure notifications** are off by default. An app cannot finish switching them on, because [the confirm button](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-nearby/core/src/main/kotlin/org/microg/gms/nearby/exposurenotification/ui/ExposureNotificationsConfirmActivity.kt#L109) waits for Bluetooth. Each tap on the Bluetooth button waits up to [five seconds](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-nearby/core/src/main/kotlin/org/microg/gms/nearby/exposurenotification/Extensions.kt#L33), then shows Android's own question, which returns a cancelled result. The switch in microG Settings does work. The [scanner](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-nearby/core/src/main/kotlin/org/microg/gms/nearby/exposurenotification/ScannerService.kt#L122) and advertiser then find no Bluetooth LE and stay idle without setting a timer. A notification says that Bluetooth is off until the switch goes off again. Tapping the Bluetooth row on that screen [opens Android's question](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-nearby/core/src/main/kotlin/org/microg/gms/nearby/exposurenotification/ui/ExposureNotificationsFragment.kt#L90) without handling errors. Android [requires the nearby devices permission](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/AndroidManifest.xml#3829) for it, so the screen crashes if microG does not hold that. The same happens on any phone with Bluetooth off.
+- **Signing in with a passkey on another phone** fails. microG offers the choice because an adapter exists. It shows a QR code, [asks Bluetooth to turn on](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-fido/core/src/main/kotlin/org/microg/gms/fido/core/hybrid/ble/HybridClientScan.kt#L74), is refused and [ends the whole request](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-fido/core/src/main/kotlin/org/microg/gms/fido/core/ui/AuthenticatorActivity.kt#L394) with `Unable to enable Bluetooth`. The app has to start again with another choice.
+- **Using this guest as the phone** in such a sign-in does not work either. microG [skips the Bluetooth message](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-fido/core/src/main/kotlin/org/microg/gms/fido/core/hybrid/ble/HybridBleAdvertiser.kt#L65) without an error, so the sheet waits until the connection drops or someone closes it.
+
 ## In a source build
 
 [frameworks-base-microg.patch](frameworks-base-microg.patch) adds `MicrogSigning.java` and changes one line of `PackageInfoUtils.java`. `player_patches apply microg` in the [build guide](../README.md#optional-microg-image) applies it.
@@ -84,27 +93,37 @@ The stock `services.jar` holds three dex files in one container with a shared st
 
 The boot image and its profile do not contain `services.jar`, so they stay as they are.
 
-[Boot waits](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/rootdir/init.rc#1027) while `odrefresh` compiles. Android sets [three limits](https://android.googlesource.com/platform/art/+/refs/tags/android-17.0.0_r2/odrefresh/odrefresh.cc#120) on that step, and this image leaves them alone. Each jar gets 120 seconds, all of them together get 480 seconds, and the data partition needs 48 MiB free. If one is exceeded, Android boots without compiled code for the jars that are left. It then [waits 24 hours](https://android.googlesource.com/platform/art/+/refs/tags/android-17.0.0_r2/odrefresh/odr_compilation_log.cc#182) before a restart tries again.
+[Boot waits](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/rootdir/init.rc#1027) while `odrefresh` compiles. Android sets [three limits](https://android.googlesource.com/platform/art/+/refs/tags/android-17.0.0_r2/odrefresh/odrefresh.cc#120) on that step, and this image leaves them alone. Each jar gets 120 seconds, all of them together get 480 seconds, and the data partition needs 48 MiB free. Android keeps every jar that finished and boots without compiled code for the others. It then [waits 24 hours](https://android.googlesource.com/platform/art/+/refs/tags/android-17.0.0_r2/odrefresh/odr_compilation_log.cc#182) before a restart tries again. The wait doubles after each further failure.
 
-The repacker rebuilds and signs the system partition too. It then reads everything back from `super.img`. On top of the default checks it confirms that the stock container is unchanged, that `dexdump` accepts the new dex, that the changed call is there once, that no stale compiled code is left and that both apps carry microG's signature.
+The limits leave plenty of room. Under QEMU the 27 jars took 156 seconds in total and the slowest, `services.jar`, took 27. In a small benchmark QEMU ran arm64 code 12 times slower than the host ran its own. That points to well under a minute on a real guest. The estimate leaves out the app images, which QEMU could not write, and nobody has timed a guest yet. If a guest does run out of time, these are the options.
+
+- Start a fresh instance, or run `adb root`, delete `/data/misc/odrefresh/compilation-log.txt` and restart. Without that file `odrefresh` tries again at once and compiles only what is missing. This worked under QEMU after the stalled jar described below.
+- Set `dalvik.vm.systemservercompilerfilter=verify` in the image. Under QEMU this took 85 seconds in place of 156. System server then runs slower until Android has compiled its busy methods.
+- Use the source build, which compiles these jars on the builder.
+
+The repacker rebuilds and signs the system partition too. It then reads everything back from `super.img`. On top of the default checks it confirms that the stock container is unchanged, that `dexdump` accepts the new dex, that the changed call is there once, that `ro.emulatte.microg=true` is in the packed `build.prop`, that no stale compiled code is left and that both apps carry microG's signature.
 
 ### What has been checked off the device
 
-These ran on CI build 17174557 with the image's own arm64 tools under QEMU. They ran before `MicrogSigning` gained its checks for the caller and the image property. Run the `dex2oat64`, `profman` and `odrefresh` steps again before relying on them.
+These ran at commit `36123ef` on an image repacked from CI build 17174557, with the image's own arm64 tools under QEMU. Run them again after any change to `MicrogSigning`, `RedirectSigning.java` or `repack.py`.
 
-- Packing the untouched system tree with the repacker's arguments gives Google's filesystem back byte for byte.
-- Owners, modes, capabilities and SELinux labels match stock for every file left on the system partition.
-- `dex2oat64` verifies both new classes. The only stock class with a different result is the replaced `PackageInfoUtils`, which it skips as a duplicate.
-- `profman` resolves the same 5,159 profile entries as stock. Without step 4 it resolves none.
-- `odrefresh` finds the stock boot image usable, compiles all 27 jars and accepts its own output on the next check.
-- The changed jar, run against the real framework, reports Google's certificate for the two names with microG's key and the real signer in every other case tried.
+- The repacker's own checks pass, including AVB, SELinux, signatures and both slots.
+- Next to the default repack of the same base, only the system and system_ext partitions differ. On system_ext the image adds the two apps and their settings, drops one stale compiled jar and adds `microg` and `ro.emulatte.microg` to `build.prop`.
+- Owners, modes, capabilities and SELinux labels match stock for every file left on the system partition. Two files there changed and 118 are gone.
+- `dex2oat64` verifies both new classes. The only stock class with a different result is the replaced `PackageInfoUtils`, which it skips as a duplicate. The same run on the stock jar gives Google's own `services.vdex` byte for byte.
+- `profman` resolves the same 5,159 profile entries as stock.
+- `odrefresh` finds the stock boot image usable, compiles all 27 jars against it and accepts its own output on the next check.
+- The jar ran in the image's own runtime with the real framework. Twelve combinations of package and key were each tried for 14 caller UIDs. Google's certificate came back only for the two names, with microG's key alone, for UIDs that belong to apps. A second Android user gave the same answers. Every other row matched stock.
+- With `ro.emulatte.microg` missing or `false`, all 168 rows matched stock.
 
-The current class has had these checks.
+These ran on an earlier build whose system partition was the same byte for byte.
 
-- `RedirectSigning.java` accepts the stock `services.jar` from that build. A disassembly shows one changed instruction in `PackageInfoUtils`.
-- The new class, run on a desktop JVM with the real `Signature`, `SigningDetails` and `SigningInfo`, reports Google's certificate to an app and microG's to the system. A package with two signers, or one that has moved to a newer key, keeps its real signer.
+- Packing the untouched system tree with `rebuild_system` gives back Google's filesystem, hash tree and footer byte for byte. Only the zero padding before the footer is gone.
+- A second build from a separate clone of the same commit gave the same nine hashes.
+- Without step 4 `profman` resolves no profile entries.
+- When one jar was made to stall, `odrefresh` stopped it at 120 seconds, kept the other 26 and skipped the retry on the next run. Retries came back after 24, 48 and 96 hours for one, two and three failures.
 
-QEMU has no `userfaultfd`. The compiler therefore ran without the boot image and wrote no app images, unlike a real guest. SELinux, odsign, system server and boot did not run at all.
+The caller's UID was a stub in the package and key test, because QEMU has no binder driver. QEMU has no `userfaultfd` either. `odrefresh` was told that it exists, and the compiler could not write app images. SELinux enforcement, odsign, system server and boot did not run at all.
 
 Ten methods of `PackageInfoUtils` lose their compiled code because the profile still points at the replaced copy. Android compiles them at run time.
 
@@ -113,16 +132,18 @@ The property has no SELinux label of its own. [System server and the adb shell m
 ## Device checklist
 
 1. Boot a fresh instance and time it to the home screen. Do the same with the default repack. Expect a longer first boot while `odrefresh` compiles. Then restart both and compare again. The second boot should be close to the default image.
-2. Run `adb shell getprop odsign.verification.success`. Expect `1`. Any other value means Android ignores the new compiled code and system server runs slowly.
+2. Run `adb shell getprop odsign.verification.success`. Expect `1`. Any other value means Android ignores the new compiled code and system server runs slowly. The value is also `1` when only some jars compiled, so do the next two steps as well.
 3. Run `adb logcat -d -s odrefresh odsign dex2oat64` after the first boot. Look for compile errors.
-4. Run `adb root`, then `adb shell ls /data/misc/apexdata/com.android.art/dalvik-cache/arm64`. Expect `system@framework@services.jar@classes.odex`.
+4. Run `adb root`, then `adb shell ls /data/misc/apexdata/com.android.art/dalvik-cache/arm64`. Expect 27 files that end in `.odex`, with `system@framework@services.jar@classes.odex` among them.
 5. Check that `adb shell getenforce` prints `Enforcing` and that system server has not crashed.
 6. Open microG Settings and run Self-Check. The row for system signature spoofing and the two rows for the correct signature of Play Services and Play Store must pass. The row for Google Services Framework stays unchecked because the image does not include it.
 7. Open an app that checks for Play Services before it starts. It should no longer say that Play Services is missing or invalid. Then try push, maps and sign-in from the [build guide](../README.md#optional-microg-image).
 8. Install an APK named `com.google.android.gms` with another key. Android must refuse it as an update.
 9. Boot the default repack and confirm that `adb shell pm path com.google.android.gms` prints nothing.
-10. Run `adb shell getprop ro.emulatte.microg` on both images. Expect `true` on this one and nothing on the default. Then run `adb logcat -d | grep 'avc: denied' | grep default_prop`. Expect nothing from `system_server`.
+10. Run `adb shell getprop ro.emulatte.microg` on both images. Expect `true` on this one and nothing on the default. `adb shell getprop ro.emulatte.features` must end in `microg` only on this one. Then run `adb logcat -d | grep 'avc: denied' | grep default_prop`. Expect nothing from `system_server`.
 11. From a test app, read the signer of both microG packages with `GET_SIGNATURES` and `GET_SIGNING_CERTIFICATES`. Expect Google's certificate from both. In the same app, `hasSigningCertificate` must accept microG's key and refuse Google's.
 12. Run `adb shell dumpsys package com.google.android.gms`, then the same for `com.android.vending`. The `signatures` line holds the SHA-256 digest that the system uses. Expect `9BD06727...` for both. The granted permissions must match [the allowlist](privapp-permissions-microg.xml) and [the defaults](default-permissions-microg.xml).
 13. Install an update of microG that carries microG's key. It must install, and the test app must still see Google's certificate. Remove the update and check again.
 14. Restart and run `adb logcat -d -s odrefresh odsign`. Expect `system_server artifacts on /data OK` and no new compilation. If the log says `Compilation skipped because it was attempted recently`, the first boot did not finish compiling.
+15. Run the [Bluetooth checks](../README.md#bluetooth) from the build guide. Then open Maps or another app that uses location, leave the guest alone for ten minutes and run `adb logcat -d | grep -c 'Not allowed for enable'`. Android [logs that line](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/tags/android-17.0.0_r2/service/src/ServerBinder.kt#136) for each refusal. Expect `0`. A number that keeps growing means something keeps asking.
+16. On a site that offers passkeys, choose to use another phone. microG must show an error instead of crashing, and `adb logcat -d -b crash` must stay empty.
