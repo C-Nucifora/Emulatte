@@ -1,0 +1,46 @@
+import Darwin
+import Foundation
+
+/// Everything that can go wrong while talking to the engine.
+public enum EngineError: Error, Equatable, Sendable {
+  /// The command was not sent because the engine would misread it.
+  case invalidCommand(String)
+  /// macOS limits a Unix socket path to 103 bytes.
+  case socketPathTooLong(String)
+  /// Nobody answers at `path`. While the engine starts, `code` is `ENOENT`
+  /// (no socket yet) or `ECONNREFUSED` (a socket left by an earlier run).
+  case cannotConnect(path: String, code: Int32)
+  /// The engine understood the connection but refused this command.
+  case rejected(command: String, reason: String)
+  /// The engine broke the protocol, so the connection was closed.
+  case protocolViolation(line: String)
+  /// The engine closed the connection, usually because it exited.
+  case disconnected
+  /// Reading or writing failed with this `errno`.
+  case transport(code: Int32)
+  /// `close()` was called on this side.
+  case closed
+}
+
+extension EngineError: LocalizedError {
+  public var errorDescription: String? {
+    switch self {
+    case .invalidCommand(let reason):
+      "Invalid engine command: \(reason)"
+    case .socketPathTooLong(let path):
+      "The engine socket path is longer than 103 bytes: \(path)"
+    case .cannotConnect(let path, let code):
+      "Cannot connect to the engine at \(path): \(String(cString: strerror(code)))"
+    case .rejected(let command, let reason):
+      "The engine refused \"\(command)\": \(reason)"
+    case .protocolViolation(let line):
+      "The engine sent an unexpected line: \"\(line)\""
+    case .disconnected:
+      "The engine closed the connection."
+    case .transport(let code):
+      "The engine connection failed: \(String(cString: strerror(code)))"
+    case .closed:
+      "The engine connection is closed."
+    }
+  }
+}

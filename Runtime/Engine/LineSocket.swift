@@ -1,0 +1,142 @@
+import Darwin
+import Dispatch
+import Synchronization
+
+/// A connected Unix stream socket that carries lines of text.
+///
+/// The owner must call `close()`. Until the connection ends, its dispatch
+/// source keeps this object alive.
+final class LineSocket: Sendable {
+  typealias LineHandler = @Sendable (String) throws(EngineError) -> Void
+  typealias EndHandler = @Sendable (EngineError) -> Void
+
+  private let descriptor: Int32
+  private let source: any DispatchSourceRead
+  private let writes = DispatchQueue(label: "EngineClient.write", qos: .userInteractive)
+  /// Why the connection ended, or nil while it is open.
+  private let end = Mutex<EngineError?>(nil)
+  /// Bytes of a line whose ending has not arrived. Used on the read queue only.
+  private let partial = Mutex<[UInt8]>([])
+
+  /// Connects, then calls the handlers on a private queue. An error thrown by
+  /// `onLine` ends the connection. `onEnd` is called once, after the last line.
+  init(path: String, onLine: @escaping LineHandler, onEnd: @escaping EndHandler) throws(EngineError)
+  {
+    descriptor = try Self.connect(to: path)
+    let reads = DispatchQueue(label: "EngineClient.read", qos: .userInteractive)
+    source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: reads)
+    source.setEventHandler { self.receive(onLine) }
+    source.setCancelHandler {
+      onEnd(self.end.withLock { $0 } ?? .closed)
+      // Nothing can queue a write any more, so this runs after the last one.
+      self.writes.async { Darwin.close(self.descriptor) }
+    }
+    source.activate()
+  }
+
+  /// Queues a line without waiting. Lines go out in the order of the calls.
+  /// Does nothing once the connection has ended.
+  func send(_ line: String) {
+    end.withLock { end in
+      guard end == nil else { return }
+      writes.async { self.write(Array("\(line)\n".utf8)) }
+    }
+  }
+
+  func close() {
+    finish(.closed)
+  }
+
+  private func finish(_ reason: EngineError) {
+    end.withLock { end in
+      guard end == nil else { return }
+      end = reason
+      // Wakes a blocked write. The descriptor stays open until the
+      // cancel handler has run.
+      shutdown(descriptor, SHUT_RDWR)
+      source.cancel()
+    }
+  }
+
+  private func receive(_ onLine: LineHandler) {
+    let (count, code, bytes) = withUnsafeTemporaryAllocation(byteCount: 65536, alignment: 1) {
+      buffer in
+      let count = recv(descriptor, buffer.baseAddress, buffer.count, MSG_DONTWAIT)
+      return (count, errno, count > 0 ? Array(buffer[..<count]) : [])
+    }
+    if count < 0 {
+      if code == EAGAIN || code == EINTR { return }
+      return finish(code == ECONNRESET ? .disconnected : .transport(code: code))
+    }
+    if count == 0 { return finish(.disconnected) }
+
+    let lines = partial.withLock { partial in
+      partial += bytes
+      var pieces = partial.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+      let rest = pieces.removeLast()
+      let lines = pieces.map { String(decoding: $0, as: UTF8.self) }
+      partial = Array(rest)
+      return lines
+    }
+    do throws(EngineError) {
+      for line in lines {
+        guard end.withLock({ $0 == nil }) else { return }
+        try onLine(line)
+      }
+    } catch {
+      finish(error)
+    }
+  }
+
+  private func write(_ bytes: [UInt8]) {
+    var sent = 0
+    while sent < bytes.count, end.withLock({ $0 == nil }) {
+      let count = bytes.withUnsafeBytes {
+        Darwin.send(descriptor, $0.baseAddress! + sent, $0.count - sent, 0)
+      }
+      if count >= 0 {
+        sent += count
+        continue
+      }
+      switch errno {
+      case EINTR: continue
+      // macOS is briefly out of socket buffers.
+      case ENOBUFS: usleep(1000)
+      // The reader reports this, after any lines that are still unread.
+      case EPIPE, ECONNRESET: return
+      case let code: return finish(.transport(code: code))
+      }
+    }
+  }
+
+  private static func connect(to path: String) throws(EngineError) -> Int32 {
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8)
+    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+      throw .socketPathTooLong(path)
+    }
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+
+    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard descriptor >= 0 else { throw .cannotConnect(path: path, code: errno) }
+    // Child processes must not inherit the connection, and a write after
+    // the engine exits must fail instead of raising SIGPIPE.
+    var enabled: Int32 = 1
+    let connected =
+      fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0
+      && setsockopt(
+        descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0
+      && withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+      } == 0
+    guard connected else {
+      let code = errno
+      Darwin.close(descriptor)
+      throw .cannotConnect(path: path, code: code)
+    }
+    return descriptor
+  }
+}
