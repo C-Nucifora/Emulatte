@@ -114,6 +114,12 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       }
     }
     input.onCopyText = { [weak self] in self?.copyText(to: $0) }
+    // Text input: Android's input method types for this window while one of its editors has
+    // input. See Runtime/Input/TextInput.swift.
+    let typing = TextInputSession(guest: GuestClient(runtime: runtime), port: index)
+    typing.delegate = input
+    input.textInput = typing
+    typing.start()
     input.addSubview(frames)
     message.textColor = .white
     message.drawsBackground = true
@@ -621,6 +627,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window.onInterfaceSizeChange = nil
     clipboardTask?.cancel()
     input.isInputEnabled = false
+    input.textInput = nil  // Text input: ends the guest session.
     eventTask?.cancel()
     events.close()
     frames.releaseLayout()
@@ -646,3 +653,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 }
+
+// Text input: PlayerCore and PlayerInput do not import each other, so the two ends meet here.
+// The session has the channel's methods and the view has the delegate's.
+extension TextInputSession: TextInputChannel {}
+extension InputView: TextInputSessionDelegate {}

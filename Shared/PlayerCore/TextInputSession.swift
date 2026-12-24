@@ -1,0 +1,280 @@
+import CoreGraphics
+import Foundation
+import Synchronization
+
+/// Hears about the Android editor on one display. `InputView` in PlayerInput has these methods.
+@MainActor
+public protocol TextInputSessionDelegate: AnyObject {
+  /// An editor on the display took Android's input. `restarted` means the same editor started
+  /// over because the app changed its text. `action` is set only for an editor that names its
+  /// own Return action.
+  func textInputEditorChanged(
+    package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
+    restarted: Bool)
+  /// No editor on the display has input, or the guest is not connected.
+  func textInputEditorLost()
+  /// `caret` is in pixels of the unrotated display, with y running down. It is nil if the
+  /// editor cannot say where its caret is.
+  func textInputCaretMoved(to caret: CGRect?, displaySize: CGSize)
+  /// Android has dealt with every operation up to `sequence`.
+  func textInputApplied(through sequence: UInt64)
+  /// Something else moved the Android caret. What operations up to `sequence` typed may no
+  /// longer sit before it. `composing` says whether the editor still has composing text.
+  func textInputDisplaced(through sequence: UInt64, composing: Bool)
+}
+
+/// Types into Android through the guest's input method, for the display on one port.
+///
+/// It keeps one `text.attach` connection open and connects again if the guest goes away. Each
+/// operation returns its number, which only ever grows, or 0 if the guest is not connected and
+/// nothing was sent. Counts and offsets are UTF-16 units.
+///
+/// The session never receives an editor's text. See the guest service's README for what the
+/// guest does send.
+@MainActor
+public final class TextInputSession {
+  public weak var delegate: (any TextInputSessionDelegate)?
+
+  /// A guest that leaves an operation unanswered this long is taken to be stuck.
+  var patience = Duration.seconds(5)
+  var retryDelay = Duration.seconds(2)
+
+  private let guest: GuestClient
+  private let port: Int
+  private var task: Task<Void, Never>?
+  private var connection: TextInputConnection?
+  private var watchdog: Task<Void, Never>?
+  private var sequence: UInt64 = 0
+  private var applied: UInt64 = 0
+
+  /// `port` is the display's physical port, which is the engine's display index.
+  public init(guest: GuestClient, port: Int) {
+    self.guest = guest
+    self.port = port
+  }
+
+  deinit {
+    task?.cancel()
+    watchdog?.cancel()
+  }
+
+  /// Connects, and keeps connecting until `stop`. Android may still be starting.
+  public func start() {
+    guard task == nil else { return }
+    task = Task { [weak self, guest, port] in
+      while !Task.isCancelled {
+        do {
+          let connection = try await TextInputConnection.open(guest, port: port)
+          // Hold the session only while handling an event, so that dropping it ends this.
+          if Task.isCancelled || self == nil { return connection.close() }
+          self?.connection = connection
+          while true {
+            let event = try await connection.next()
+            guard let self else { return connection.close() }
+            self.receive(event)
+          }
+        } catch is CancellationError {
+          return
+        } catch GuestError.rejected {
+          // An older guest service does not know the operation. Asking again cannot help.
+          self?.disconnected()
+          return
+        } catch {
+          // The guest service may be starting or restarting.
+        }
+        self?.disconnected()
+        guard let delay = self?.retryDelay else { return }
+        do { try await Task.sleep(for: delay) } catch { return }
+      }
+    }
+  }
+
+  public func stop() {
+    task?.cancel()
+    task = nil
+    disconnected()
+  }
+
+  /// Replaces the composing text if there is some, and otherwise `units` before the caret
+  /// that this session typed. Leaves the caret after the new text.
+  @discardableResult
+  public func commit(_ text: String, replacing units: Int) -> UInt64 {
+    send(.commit(text: text, replacing: units))
+  }
+
+  /// As `commit`, but the text stays open for more changes. `selection` lies within it.
+  @discardableResult
+  public func compose(_ text: String, selection: Range<Int>, replacing units: Int) -> UInt64 {
+    send(.compose(text: text, selection: selection, replacing: units))
+  }
+
+  /// Makes the composing text ordinary text.
+  @discardableResult
+  public func finishComposing() -> UInt64 {
+    send(.finish)
+  }
+
+  /// Deletes text before the caret that this session typed.
+  @discardableResult
+  public func delete(before units: Int) -> UInt64 {
+    send(.delete(before: units))
+  }
+
+  /// Performs an editor action, such as `EditorInfo.IME_ACTION_SEARCH`.
+  @discardableResult
+  public func performEditorAction(_ action: Int) -> UInt64 {
+    send(.action(id: action))
+  }
+
+  /// Presses and releases an Android key, given as a `KeyEvent` key code and meta state.
+  @discardableResult
+  public func sendKey(_ keyCode: Int, metaState: Int) -> UInt64 {
+    send(.key(code: keyCode, meta: metaState))
+  }
+
+  private func send(_ operation: TextInputOperation) -> UInt64 {
+    guard let connection, let body = try? operation.frame(sequence: sequence + 1) else {
+      return 0
+    }
+    sequence += 1
+    connection.send(body)
+    watch()
+    return sequence
+  }
+
+  private func receive(_ event: TextInputEvent?) {
+    switch event {
+    case .editor(let editor, let restarted):
+      delegate?.textInputEditorChanged(
+        package: editor.package, inputType: editor.inputType, imeOptions: editor.imeOptions,
+        action: editor.action, isPassword: editor.isPassword, restarted: restarted)
+    case .idle:
+      delegate?.textInputEditorLost()
+    case .caret(let caret):
+      delegate?.textInputCaretMoved(to: caret?.rect, displaySize: caret?.displaySize ?? .zero)
+    case .applied(let sequence):
+      applied = max(applied, sequence)
+      delegate?.textInputApplied(through: sequence)
+    case .moved(let sequence, let composing):
+      delegate?.textInputDisplaced(through: sequence, composing: composing)
+    case .ready, nil:
+      break
+    }
+  }
+
+  private func disconnected() {
+    watchdog?.cancel()
+    watchdog = nil
+    connection?.close()
+    connection = nil
+    // Nothing more will be heard about what was sent on that connection.
+    applied = sequence
+    delegate?.textInputEditorLost()
+  }
+
+  /// Closes a connection whose guest has stopped answering, so that typing falls back to raw
+  /// keys and the session connects again.
+  private func watch() {
+    guard watchdog == nil else { return }
+    watchdog = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let newest = self?.sequence, let patience = self?.patience else { return }
+        do { try await Task.sleep(for: patience) } catch { return }
+        guard let self, !Task.isCancelled else { return }
+        if self.applied >= self.sequence {
+          self.watchdog = nil
+          return
+        }
+        if self.applied < newest {
+          self.watchdog = nil
+          self.connection?.close()
+          return
+        }
+      }
+    }
+  }
+}
+
+/// One `text.attach` connection. Reads block a private queue. Writes go out in order on
+/// another, so sending never holds up the main thread.
+final class TextInputConnection: Sendable {
+  /// Queued frames beyond this mean the guest has stopped reading.
+  private static let maxQueued = 1_024
+
+  private let socket: GuestSocket
+  private let reads = DispatchQueue(label: "PlayerCore.TextInput.read", qos: .userInteractive)
+  private let writes = DispatchQueue(label: "PlayerCore.TextInput.write", qos: .userInteractive)
+  private let queued = Atomic(0)
+
+  private init(socket: GuestSocket) {
+    self.socket = socket
+  }
+
+  /// Connects and attaches to the display on `port`. Returns once the guest says it is ready.
+  static func open(_ guest: GuestClient, port: Int) async throws -> TextInputConnection {
+    let connection = TextInputConnection(socket: try GuestSocket())
+    let request = try JSONEncoder().encode(Attach(port: port))
+    let first = try await connection.io { [socketPath = guest.socketPath] socket in
+      try socket.connect(path: socketPath)
+      try socket.write(Self.framed(request))
+      return try Self.receive(from: socket)
+    }
+    guard first == .ready else { throw GuestError.invalidReply }
+    return connection
+  }
+
+  /// Queues the body of one operation.
+  func send(_ body: Data) {
+    guard queued.add(1, ordering: .relaxed).newValue <= Self.maxQueued else {
+      return socket.cancel()
+    }
+    writes.async { [self] in
+      defer { queued.subtract(1, ordering: .relaxed) }
+      // A failed write also ends the read, which is where the session notices.
+      do { try socket.write(Self.framed(body)) } catch { socket.cancel() }
+    }
+  }
+
+  /// The next event. Nil stands for one that this version does not know.
+  func next() async throws -> TextInputEvent? {
+    try await io { try Self.receive(from: $0) }
+  }
+
+  func close() {
+    socket.cancel()
+  }
+
+  private struct Attach: Encodable {
+    let v = 1
+    let op = "text.attach"
+    let port: Int
+  }
+
+  private static func framed(_ body: Data) -> Data {
+    var size = UInt32(body.count).bigEndian
+    return withUnsafeBytes(of: &size) { Data($0) } + body
+  }
+
+  private static func receive(from socket: GuestSocket) throws -> TextInputEvent? {
+    let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
+    guard (1...1 << 20).contains(count) else { throw GuestError.invalidReply }
+    return try TextInputEvent.read(try socket.read(count))
+  }
+
+  /// Keeps blocking socket work off the cooperative pool. Cancellation can make a blocked
+  /// read fail with a transport error, so it is checked before the result is unwrapped.
+  private func io<T: Sendable>(_ work: @escaping @Sendable (GuestSocket) throws -> T)
+    async throws -> T
+  {
+    try await withTaskCancellationHandler {
+      try Task.checkCancellation()
+      let result = await withCheckedContinuation { continuation in
+        reads.async { [socket] in continuation.resume(returning: Result { try work(socket) }) }
+      }
+      try Task.checkCancellation()
+      return try result.get()
+    } onCancel: {
+      socket.cancel()
+    }
+  }
+}

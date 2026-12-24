@@ -10,6 +10,11 @@ import EngineClient
 ///
 /// Keys and touches are released when the window stops being key, when the view
 /// stops being first responder and when it leaves its window.
+///
+/// While an Android editor has input on this display, the view is also a text input client.
+/// Typing then goes through macOS's text input system to Android's input method, so the Mac's
+/// keyboard layout, dead keys, input methods, emoji picker and dictation all work. Set
+/// `textInput` to turn that on. Without it, or without an editor, every key is a raw key.
 @MainActor
 public final class InputView: NSView, NSMenuItemValidation {
   /// A paused guest buffers input, including key presses. Do not enqueue it.
@@ -35,21 +40,39 @@ public final class InputView: NSView, NSMenuItemValidation {
   public var onCopyText: ((ClipboardDestination) -> Void)?
   private var clickedContent = false
 
+  /// The guest's text session for this display, or nil to send raw keys only.
+  public var textInput: (any TextInputChannel)? {
+    get { typing.channel }
+    set { typing.channel = newValue }
+  }
+  let typing = TextTyping()
+  /// Where panels go when the Android editor cannot say where its caret is.
+  private var lastClick: CGPoint?
+
   public var isFocusedForTyping: Bool {
     isInputEnabled && clickedContent && window?.isKeyWindow == true
       && window?.firstResponder === self
   }
 
   /// The engine has one keyboard. Making a Mac window key does not select
-  /// Android's focused display. A content click is required on each switch.
+  /// Android's focused display. A content click is required on each switch,
+  /// unless Android's keyboard focus is known to be here still.
   private func canType() -> Bool {
     guard isInputEnabled, window?.isKeyWindow == true else { return false }
-    guard clickedContent else {
+    guard hasAndroidFocus else {
       onKeyboardFocusNeeded?()
       return false
     }
     return true
   }
+
+  /// The user clicked the content since the window became key, or the Android editor that
+  /// took input while they were typing here still has it. Android gives input only to an
+  /// editor on the display that has its keyboard focus.
+  private var hasAndroidFocus: Bool {
+    clickedContent || (keptEditor && typing.hasEditor)
+  }
+  private var keptEditor = false
 
   /// The display's size in pixels. Touches are ignored until this is set.
   public var sourceSize = CGSize.zero {
@@ -82,6 +105,14 @@ public final class InputView: NSView, NSMenuItemValidation {
     self.control = control
     self.gamepad = GamepadInput(control: control)
     super.init(frame: frame)
+    typing.postKey = { [control] key in control.post(.key(code: key.code, isDown: key.isDown)) }
+    typing.discardMarkedText = { [weak self] in self?.textContext?.discardMarkedText() }
+    typing.caretChanged = { [weak self] in self?.textContext?.invalidateCharacterCoordinates() }
+    typing.editorPresenceChanged = { [weak self] in
+      // AppKit asks for the input context again, which is how the input method learns that
+      // typing here started or stopped.
+      if let self, self.window?.firstResponder === self { NSApp.updateWindows() }
+    }
   }
 
   @available(*, unavailable)
@@ -89,10 +120,13 @@ public final class InputView: NSView, NSMenuItemValidation {
     fatalError("InputView needs a display and an engine connection")
   }
 
-  /// Releases every key and touch this view holds down in the guest.
+  /// Releases every key and touch this view holds down in the guest. Text that the Mac's
+  /// input method has open stays in the Android editor as it is.
   public func releaseInput() {
     clickedContent = false
     gamepad.setActive(false)
+    typing.interrupt()
+    typing.textKeys = []
     releaseHeldInput()
     onFocusLost?()
   }
@@ -101,12 +135,15 @@ public final class InputView: NSView, NSMenuItemValidation {
     releaseKeys()
     setModifiers([])
     setCapsLock(false)
+    // The releases above must not wait behind text that Android may never acknowledge.
+    typing.releaseKeys()
     liftAllTouches()
   }
 
   /// Presses and releases Android's back key.
   public func sendBack() {
     guard canType() else { return }
+    typing.interrupt()
     setModifiers([])
     tap(KeyMap.back)
   }
@@ -136,6 +173,7 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   private func edit(_ letter: String) {
     guard canType(), let code = KeyMap.controlShortcuts[letter] else { return }
+    typing.interrupt()
     let held = modifiersDown
     setModifiers([KeyMap.leftControl])
     tap(code)
@@ -192,7 +230,11 @@ public final class InputView: NSView, NSMenuItemValidation {
       if isFocusedForTyping && !event.isARepeat && !videoRect.isEmpty { pressTouch(binding) }
       return
     }
+    if typeText(with: event) { return }
     guard let code = KeyMap.code(for: event.keyCode) else { return super.keyDown(with: event) }
+    // A repeat of a press that the text system took, in an editor that has since lost input.
+    if event.isARepeat && typing.textKeys.contains(event.keyCode) { return }
+    typing.interrupt()
     if event.modifierFlags.contains(.option), KeyMap.wordEditing.contains(code) {
       // In Android text fields Alt-Backspace deletes the entire line.
       let held = modifiersDown
@@ -205,14 +247,37 @@ public final class InputView: NSView, NSMenuItemValidation {
     if keysDown.insert(code).inserted { send(code, isDown: true) }
   }
 
+  /// Offers a key press to macOS's text input system if an Android editor has input. Returns
+  /// false if Android should get the press as a key: there is no editor, the press is a
+  /// shortcut, or the text system handed it back as a command such as an arrow or Return.
+  func typeText(with event: NSEvent) -> Bool {
+    let press = TextKeyRouter.Press(
+      keyCode: event.keyCode, modifiers: event.modifierFlags, isRepeat: event.isARepeat)
+    let state = TextKeyRouter.State(
+      hasEditor: typing.hasEditor, isComposing: typing.isComposing,
+      isHeldAsKey: KeyMap.code(for: event.keyCode).map(keysDown.contains) ?? false,
+      isHeldAsText: typing.textKeys.contains(event.keyCode))
+    guard TextKeyRouter.route(press, state) == .text else { return false }
+    typing.press = TextTyping.Press(modifiers: event.modifierFlags)
+    // Calls insertText, setMarkedText or doCommand below. It calls none of them when the
+    // input method keeps the key for itself, and then Android must not see the key either.
+    interpretKeyEvents([event])
+    let wantsKey = typing.press?.wantsKey ?? false
+    typing.press = nil
+    if wantsKey { return false }
+    typing.textKeys.insert(event.keyCode)
+    return true
+  }
+
   public override func keyUp(with event: NSEvent) {
+    typing.textKeys.remove(event.keyCode)
     liftKeyTouches { $0.keyCode == event.keyCode }
     guard let code = KeyMap.code(for: event.keyCode), keysDown.remove(code) != nil else { return }
     send(code, isDown: false)
   }
 
   public override func flagsChanged(with event: NSEvent) {
-    guard isInputEnabled, clickedContent, window?.isKeyWindow == true else { return }
+    guard isInputEnabled, hasAndroidFocus, window?.isKeyWindow == true else { return }
     syncModifiers(with: event)
   }
 
@@ -221,6 +286,7 @@ public final class InputView: NSView, NSMenuItemValidation {
       window?.firstResponder === self, let shortcut = KeyMap.shortcut(for: event)
     else { return super.performKeyEquivalent(with: event) }
     guard canType() else { return true }
+    typing.interrupt()
     syncModifiers(with: event)
     // Pressed and released at once: AppKit sends no key up while Command is held.
     if let modifier = shortcut.modifier { send(modifier, isDown: true) }
@@ -280,8 +346,9 @@ public final class InputView: NSView, NSMenuItemValidation {
     send(code, isDown: false)
   }
 
+  /// Goes out after any text that Android has yet to deal with. See `KeyGate`.
   private func send(_ code: UInt16, isDown: Bool) {
-    control.post(.key(code: code, isDown: isDown))
+    typing.post(KeyGate.Key(code: code, isDown: isDown))
   }
 
   // MARK: - Touches
@@ -365,6 +432,8 @@ public final class InputView: NSView, NSMenuItemValidation {
     syncModifiers(with: event)
     guard canStartTouch else { return }
     clickedContent = true
+    lastClick = point
+    typing.interrupt()
     touch(point)
     gamepad.setActive(true)
     onContentClick?()
@@ -483,5 +552,108 @@ public final class InputView: NSView, NSMenuItemValidation {
     isScrolling = true
     touch(start)
     touch(next)
+  }
+}
+
+// MARK: - Text input
+
+extension InputView {
+  /// AppKit's own context for this view. `inputContext` hides it while no editor has input.
+  fileprivate var textContext: NSTextInputContext? { super.inputContext }
+
+  /// Without an Android editor this is nil, as it is for a Mac view that takes no text. macOS
+  /// then keeps its input methods, emoji picker and dictation away, and games get plain keys.
+  public override var inputContext: NSTextInputContext? {
+    typing.hasEditor ? super.inputContext : nil
+  }
+
+  // The methods below have the names and types of PlayerCore's TextInputSessionDelegate.
+
+  /// An editor on this display took Android's input, or started over with its text changed.
+  public func textInputEditorChanged(
+    package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
+    restarted: Bool
+  ) {
+    // A report that arrives while another window is being typed in says less. If the image
+    // lacks its display settings, the guest reports every editor on the system display.
+    // Moving from one field to the next in the same window keeps the focus.
+    keptEditor = isFocusedForTyping || (keptEditor && typing.hasEditor)
+    typing.editorChanged(
+      TextInputEditor(
+        package: package, inputType: inputType, imeOptions: imeOptions, customAction: action,
+        isPassword: isPassword), restarted: restarted)
+  }
+
+  /// No editor on this display has Android's input now, or the guest is not connected.
+  public func textInputEditorLost() {
+    keptEditor = false
+    typing.editorLost()
+  }
+
+  /// `caret` is in pixels of the display, with y running down. Pass nil if the editor cannot say.
+  public func textInputCaretMoved(to caret: CGRect?, displaySize: CGSize) {
+    typing.caretMoved(to: caret.map { TextCaret(rect: $0, displaySize: displaySize) })
+  }
+
+  public func textInputApplied(through sequence: UInt64) {
+    typing.applied(through: sequence)
+  }
+
+  public func textInputDisplaced(through sequence: UInt64, composing: Bool) {
+    typing.displaced(through: sequence, composing: composing)
+  }
+
+  /// The Android caret in this view, or the nearest thing to it.
+  fileprivate var caretRect: CGRect {
+    let video = videoRect
+    return typing.caret?.rect(in: video) ?? TextCaret.fallback(in: video, near: lastClick)
+  }
+}
+
+extension InputView: @preconcurrency NSTextInputClient {
+  public func insertText(_ string: Any, replacementRange: NSRange) {
+    typing.insert(Self.plain(string), replacing: replacementRange)
+  }
+
+  public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+    typing.mark(Self.plain(string), selection: selectedRange, replacing: replacementRange)
+  }
+
+  public func unmarkText() {
+    typing.unmark()
+  }
+
+  /// A command from the text system: a key that types no text, such as an arrow or Return, or
+  /// something dictation asked for. AppKit sends `noop:` for keys that mean nothing to it.
+  public override func doCommand(by selector: Selector) {
+    typing.command(selector)
+  }
+
+  public func selectedRange() -> NSRange { typing.composer.selectedRange }
+  public func markedRange() -> NSRange { typing.composer.markedRange }
+  public func hasMarkedText() -> Bool { typing.composer.hasMarkedText }
+
+  public func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?)
+    -> NSAttributedString?
+  {
+    guard let found = typing.composer.substring(in: range) else { return nil }
+    actualRange?.pointee = found.range
+    return NSAttributedString(string: found.text)
+  }
+
+  public func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+  /// Where macOS puts candidate windows, the accent panel and the emoji picker. Android only
+  /// reports its caret, so every range gets the caret's rectangle.
+  public func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+    actualRange?.pointee = range
+    guard let window else { return .zero }
+    return window.convertToScreen(convert(caretRect, to: nil))
+  }
+
+  public func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+  private static func plain(_ string: Any) -> String {
+    (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
   }
 }

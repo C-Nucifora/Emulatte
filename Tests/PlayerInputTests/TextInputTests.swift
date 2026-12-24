@@ -1,0 +1,1173 @@
+#if os(macOS)
+  import AppKit
+  import Carbon.HIToolbox
+  import Darwin
+  import EngineClient
+  import Foundation
+  import Testing
+
+  @testable import PlayerInput
+
+  private let noRange = NSRange(location: NSNotFound, length: 0)
+  /// What AppKit sends for a key press that no key binding claims.
+  private let noop = NSSelectorFromString("noop:")
+
+  /// A plain text field, the kind where Return makes a new line.
+  private let notes = TextInputEditor(
+    package: "com.example.notes", inputType: 0x20001, imeOptions: 0x4000_0000, customAction: nil,
+    isPassword: false)
+  /// A single-line field whose Return key searches.
+  private let search = TextInputEditor(
+    package: "com.example.browser", inputType: 0x1, imeOptions: 0x3, customAction: nil,
+    isPassword: false)
+
+  @Suite("Which key presses become text")
+  struct TextKeyRoutingTests {
+    private typealias Press = TextKeyRouter.Press
+    private typealias State = TextKeyRouter.State
+
+    private let editing = State(hasEditor: true)
+    private let composing = State(hasEditor: true, isComposing: true)
+
+    @Test(arguments: [
+      kVK_ANSI_A, kVK_Space, kVK_Return, kVK_LeftArrow, kVK_Delete, kVK_Tab, kVK_Escape, kVK_F5,
+    ])
+    func withoutAnEditorEveryPressIsAKey(keyCode: Int) {
+      for modifiers: NSEvent.ModifierFlags in [[], .shift, .option, .control] {
+        let press = Press(keyCode: UInt16(keyCode), modifiers: modifiers)
+        #expect(TextKeyRouter.route(press, State()) == .key)
+        // Marked text cannot exist without an editor, but the guest may drop the editor first.
+        #expect(TextKeyRouter.route(press, State(isComposing: true)) == .key)
+      }
+    }
+
+    @Test(arguments: [
+      kVK_ANSI_A, kVK_ANSI_1, kVK_ANSI_Semicolon, kVK_Space, kVK_ANSI_Keypad5, kVK_JIS_Yen,
+      kVK_ISO_Section,
+    ])
+    func keysThatTypeGoToTheTextSystem(keyCode: Int) {
+      // Option is how a Mac types é, ß and ¥. Caps Lock and the Fn flag ride along with keys.
+      for modifiers: NSEvent.ModifierFlags in [
+        [], .shift, .option, [.shift, .option], .capsLock, .numericPad,
+      ] {
+        let press = Press(keyCode: UInt16(keyCode), modifiers: modifiers)
+        #expect(TextKeyRouter.route(press, editing) == .text)
+      }
+    }
+
+    /// These come back as commands. They are offered first because the accent panel of a held
+    /// key takes arrows, Return and Escape while no text is marked.
+    @Test(arguments: [
+      kVK_Return, kVK_ANSI_KeypadEnter, kVK_Tab, kVK_Escape, kVK_Delete, kVK_ForwardDelete,
+      kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_Home, kVK_End, kVK_PageUp,
+      kVK_PageDown,
+    ])
+    func keysThatTypeNothingAreStillOffered(keyCode: Int) {
+      let press = Press(keyCode: UInt16(keyCode), modifiers: [.function, .numericPad])
+      #expect(TextKeyRouter.route(press, editing) == .text)
+    }
+
+    @Test func shortcutsAndFunctionKeysStayKeys() {
+      for modifiers: NSEvent.ModifierFlags in [.control, .command, [.control, .shift]] {
+        let press = Press(keyCode: UInt16(kVK_ANSI_A), modifiers: modifiers)
+        #expect(TextKeyRouter.route(press, editing) == .key)
+      }
+      for keyCode in [kVK_F1, kVK_F5, kVK_F12, kVK_F13, kVK_F20] {
+        let press = Press(keyCode: UInt16(keyCode), modifiers: .function)
+        #expect(TextKeyRouter.route(press, editing) == .key)
+      }
+    }
+
+    @Test func anInputMethodThatIsComposingGetsEveryKey() {
+      // Japanese uses F6 to F10 and Control with letters on the text it has open.
+      let presses = [
+        Press(keyCode: UInt16(kVK_F7), modifiers: .function),
+        Press(keyCode: UInt16(kVK_ANSI_K), modifiers: .control),
+        Press(keyCode: UInt16(kVK_LeftArrow), modifiers: [.function, .numericPad]),
+        Press(keyCode: UInt16(kVK_Return), modifiers: []),
+        Press(keyCode: UInt16(kVK_Escape), modifiers: []),
+        Press(keyCode: UInt16(kVK_Space), modifiers: [], isRepeat: true),
+      ]
+      for press in presses { #expect(TextKeyRouter.route(press, composing) == .text) }
+    }
+
+    @Test func aHeldKeyKeepsTheRouteOfItsPress() {
+      let letter = Press(keyCode: UInt16(kVK_ANSI_W), modifiers: [], isRepeat: true)
+      // Held since before the editor took input, as when a game opens its chat.
+      var state = State(hasEditor: true, isHeldAsKey: true)
+      #expect(TextKeyRouter.route(letter, state) == .key)
+      state.isComposing = true
+      #expect(TextKeyRouter.route(letter, state) == .key)
+      // Pressed elsewhere: neither Android nor the text system saw it go down.
+      #expect(TextKeyRouter.route(letter, editing) == .key)
+      // Repeats of a typed letter keep typing, or open the accent panel.
+      #expect(TextKeyRouter.route(letter, State(hasEditor: true, isHeldAsText: true)) == .text)
+    }
+
+    @Test func returnPerformsTheEditorsActionOnlyWhenPressedAlone() {
+      let newline = #selector(NSResponder.insertNewline(_:))
+      #expect(TextKeyRouter.command(newline, modifiers: [], editor: search) == .editorAction(3))
+      #expect(
+        TextKeyRouter.command(newline, modifiers: [.capsLock, .numericPad], editor: search)
+          == .editorAction(3))
+      for modifiers: NSEvent.ModifierFlags in [.shift, .option, .control] {
+        #expect(TextKeyRouter.command(newline, modifiers: modifiers, editor: search) == .key)
+      }
+      // "Return where the editor wants a key."
+      #expect(TextKeyRouter.command(newline, modifiers: [], editor: notes) == .key)
+    }
+
+    @Test(arguments: [
+      #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveWordRight(_:)),
+      #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.insertTab(_:)),
+      #selector(NSResponder.cancelOperation(_:)), noop,
+      #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)),
+    ])
+    func otherCommandsFromAKeyPressSendTheKey(selector: Selector) {
+      #expect(TextKeyRouter.command(selector, modifiers: [], editor: search) == .key)
+      #expect(TextKeyRouter.command(selector, modifiers: .option, editor: notes) == .key)
+    }
+
+    @Test func commandsWithoutAKeyPressBecomeAndroidKeys() {
+      let newline = #selector(NSResponder.insertNewline(_:))
+      #expect(TextKeyRouter.command(newline, modifiers: nil, editor: search) == .editorAction(3))
+      #expect(TextKeyRouter.command(newline, modifiers: nil, editor: notes) == .androidKey(66))
+      let expected: [(Selector, Int)] = [
+        (#selector(NSResponder.deleteBackward(_:)), 67),
+        (#selector(NSResponder.deleteForward(_:)), 112),
+        (#selector(NSResponder.insertTab(_:)), 61),
+        (#selector(NSResponder.cancelOperation(_:)), 111),
+        (#selector(NSResponder.moveUp(_:)), 19), (#selector(NSResponder.moveDown(_:)), 20),
+        (#selector(NSResponder.moveLeft(_:)), 21), (#selector(NSResponder.moveRight(_:)), 22),
+        (#selector(NSResponder.moveToBeginningOfLine(_:)), 122),
+        (#selector(NSResponder.moveToEndOfLine(_:)), 123),
+      ]
+      for (selector, code) in expected {
+        #expect(TextKeyRouter.command(selector, modifiers: nil, editor: notes) == .androidKey(code))
+      }
+      // Nothing to press for these, and nothing to send.
+      for selector in [noop, #selector(NSResponder.selectAll(_:))] {
+        #expect(TextKeyRouter.command(selector, modifiers: nil, editor: notes) == .ignore)
+      }
+    }
+
+    @Test func theEditorDecidesWhatReturnDoes() {
+      func action(_ options: Int, custom: Int? = nil) -> Int? {
+        TextInputEditor(
+          package: "", inputType: 1, imeOptions: options, customAction: custom, isPassword: false
+        ).returnAction
+      }
+      // Go, search, send, next, done and previous.
+      for id in 2...7 { #expect(action(id) == id) }
+      // Unspecified and none: the app expects the key.
+      #expect(action(0) == nil)
+      #expect(action(1) == nil)
+      // Other option bits, such as "no fullscreen", do not change the action.
+      #expect(action(0x0200_0000 | 4) == 4)
+      // Multi-line editors ask for no action, even if they also name one.
+      #expect(action(0x4000_0000 | 4) == nil)
+      #expect(action(0x4000_0000, custom: 99) == nil)
+      // An editor that labels its own Return key.
+      #expect(action(0, custom: 99) == 99)
+      #expect(action(6, custom: 0x1000) == 0x1000)
+    }
+  }
+
+  @Suite("Marked text")
+  struct TextComposerTests {
+    private typealias Edit = TextComposer.Edit
+
+    private func range(_ location: Int, _ length: Int) -> NSRange {
+      NSRange(location: location, length: length)
+    }
+
+    @Test func plainTypingAppendsAtTheCaret() {
+      let composer = Document()
+      #expect(composer.selectedRange == range(0, 0))
+      #expect(composer.markedRange == noRange)
+      #expect(!composer.hasMarkedText)
+      #expect(composer.insert("h", replacing: noRange) == [.commit("h", replacing: 0)])
+      #expect(composer.insert("i", replacing: noRange) == [.commit("i", replacing: 0)])
+      #expect(composer.selectedRange == range(2, 0))
+      #expect(composer.substring(in: range(0, 2))?.text == "hi")
+      #expect(composer.insert("", replacing: noRange).isEmpty)
+    }
+
+    @Test func aDeadKeyMarksTheAccentThenCommitsTheLetter() {
+      let composer = Document()
+      #expect(
+        composer.mark("´", selection: range(1, 0), replacing: noRange)
+          == [.compose("´", selection: 1..<1, replacing: 0)])
+      #expect(composer.hasMarkedText)
+      #expect(composer.markedRange == range(0, 1))
+      #expect(composer.selectedRange == range(1, 0))
+      #expect(composer.insert("é", replacing: noRange) == [.commit("é", replacing: 0)])
+      #expect(!composer.hasMarkedText)
+      #expect(composer.selectedRange == range(1, 0))
+    }
+
+    @Test func pressAndHoldReplacesTheLetterJustTyped() {
+      let composer = Document()
+      _ = composer.insert("caf", replacing: noRange)
+      _ = composer.insert("e", replacing: noRange)
+      // The accent panel replaces the character before the caret.
+      #expect(composer.insert("é", replacing: range(3, 1)) == [.commit("é", replacing: 1)])
+      #expect(composer.substring(in: range(0, 10))?.text == "café")
+      #expect(composer.selectedRange == range(4, 0))
+    }
+
+    @Test func aCompositionGrowsInPlaceAndCommits() {
+      let composer = Document()
+      _ = composer.insert("我", replacing: noRange)
+      #expect(
+        composer.mark("n", selection: range(1, 0), replacing: noRange)
+          == [.compose("n", selection: 1..<1, replacing: 0)])
+      #expect(
+        composer.mark("ni hao", selection: range(6, 0), replacing: noRange)
+          == [.compose("ni hao", selection: 6..<6, replacing: 0)])
+      #expect(composer.markedRange == range(1, 6))
+      #expect(composer.selectedRange == range(7, 0))
+      // Input methods read back what they marked.
+      #expect(composer.substring(in: range(1, 6))?.text == "ni hao")
+      // Committing by its own range is the same as committing in place.
+      let committed = composer.insert("你好", replacing: range(1, 6))
+      #expect(committed == [.commit("你好", replacing: 0)])
+      #expect(composer.substring(in: range(0, 3))?.text == "我你好")
+      #expect(composer.markedRange == noRange)
+    }
+
+    @Test func theSelectedClauseAndACaretInsideAreKept() {
+      let composer = Document()
+      // Japanese marks the clause it is converting.
+      #expect(
+        composer.mark("にほんご", selection: range(0, 2), replacing: noRange)
+          == [.compose("にほんご", selection: 0..<2, replacing: 0)])
+      #expect(composer.selectedRange == range(0, 2))
+      // Pinyin lets the caret move back into the letters.
+      #expect(
+        composer.mark("nihao", selection: range(2, 0), replacing: noRange)
+          == [.compose("nihao", selection: 2..<2, replacing: 0)])
+      #expect(composer.selectedRange == range(2, 0))
+      // A selection outside the text is cut down to it.
+      #expect(
+        composer.mark("ab", selection: range(1, 9), replacing: noRange)
+          == [.compose("ab", selection: 1..<2, replacing: 0)])
+      #expect(
+        composer.mark("ab", selection: noRange, replacing: noRange)
+          == [.compose("ab", selection: 2..<2, replacing: 0)])
+    }
+
+    @Test func emptyMarkedTextCancelsTheComposition() {
+      let composer = Document()
+      _ = composer.insert("a", replacing: noRange)
+      _ = composer.mark("xyz", selection: range(3, 0), replacing: noRange)
+      #expect(
+        composer.mark("", selection: range(0, 0), replacing: noRange)
+          == [.commit("", replacing: 0)])
+      #expect(!composer.hasMarkedText)
+      #expect(composer.selectedRange == range(1, 0))
+      // Inserting nothing over the marked text does the same.
+      _ = composer.mark("xyz", selection: range(3, 0), replacing: noRange)
+      #expect(composer.insert("", replacing: noRange) == [.commit("", replacing: 0)])
+      #expect(composer.substring(in: range(0, 9))?.text == "a")
+    }
+
+    @Test func unmarkingKeepsTheText() {
+      let composer = Document()
+      _ = composer.mark("ni", selection: range(2, 0), replacing: noRange)
+      #expect(composer.unmark() == [.finish])
+      #expect(!composer.hasMarkedText)
+      #expect(composer.selectedRange == range(2, 0))
+      #expect(composer.unmark().isEmpty)
+
+      // With the caret inside, only the part before it stays before the caret.
+      _ = composer.mark("hao", selection: range(1, 0), replacing: noRange)
+      #expect(composer.unmark() == [.finish])
+      #expect(composer.selectedRange == range(3, 0))
+      #expect(composer.substring(in: range(0, 9))?.text == "nih")
+    }
+
+    @Test func anEditorThatStartsOverKeepsTheTextItself() {
+      let composer = Document()
+      _ = composer.mark("ni", selection: range(2, 0), replacing: noRange)
+      #expect(composer.abandonMarkedText().isEmpty)
+      #expect(!composer.hasMarkedText)
+      #expect(composer.substring(in: range(0, 9))?.text == "ni")
+    }
+
+    @Test func anInputMethodCanReopenWhatItJustCommitted() {
+      let composer = Document()
+      _ = composer.insert("가", replacing: noRange)
+      _ = composer.insert("한", replacing: noRange)
+      // Korean takes the last syllable apart again when you delete into it.
+      #expect(
+        composer.mark("하", selection: range(1, 0), replacing: range(1, 1))
+          == [.compose("하", selection: 1..<1, replacing: 1)])
+      #expect(composer.markedRange == range(1, 1))
+      #expect(composer.insert("하", replacing: noRange) == [.commit("하", replacing: 0)])
+      #expect(composer.substring(in: range(0, 9))?.text == "가하")
+    }
+
+    @Test func replacingEarlierTypingRewritesWhatFollows() {
+      let composer = Document()
+      _ = composer.insert("their cat", replacing: noRange)
+      // Dictation corrects a word it heard earlier. Android can only delete back from the caret.
+      #expect(
+        composer.insert("there", replacing: range(0, 5))
+          == [.commit("there cat", replacing: 9)])
+      #expect(composer.substring(in: range(0, 20))?.text == "there cat")
+      #expect(composer.selectedRange == range(9, 0))
+      // Deleting is replacing with nothing.
+      #expect(composer.insert("", replacing: range(5, 4)) == [.delete(4)])
+      #expect(composer.insert("", replacing: range(0, 2)) == [.commit("ere", replacing: 5)])
+      #expect(composer.substring(in: range(0, 20))?.text == "ere")
+    }
+
+    @Test func aCompositionInsideTheTypingPutsTheRestBackAfterwards() {
+      let composer = Document()
+      _ = composer.insert("abcd", replacing: noRange)
+      #expect(
+        composer.mark("X", selection: range(1, 0), replacing: range(1, 1))
+          == [.compose("X", selection: 1..<1, replacing: 3)])
+      // macOS still sees the rest of the document after the marked text.
+      #expect(composer.substring(in: range(0, 9))?.text == "aXcd")
+      #expect(composer.markedRange == range(1, 1))
+      #expect(composer.insert("Y", replacing: noRange) == [.commit("Ycd", replacing: 0)])
+      #expect(composer.substring(in: range(0, 9))?.text == "aYcd")
+      #expect(composer.selectedRange == range(4, 0))
+
+      // Unmarking puts the caret at the end first, so the rest goes after the whole text.
+      _ = composer.mark("pq", selection: range(1, 0), replacing: range(1, 1))
+      #expect(
+        composer.unmark() == [
+          .compose("pq", selection: 2..<2, replacing: 0), .finish, .commit("cd", replacing: 0),
+        ])
+      #expect(composer.substring(in: range(0, 9))?.text == "apqcd")
+    }
+
+    @Test func aDifferentRangeEndsTheOpenCompositionFirst() {
+      let composer = Document()
+      _ = composer.insert("ab", replacing: noRange)
+      _ = composer.mark("cd", selection: range(2, 0), replacing: noRange)
+      #expect(
+        composer.insert("X", replacing: range(0, 1))
+          == [.finish, .commit("Xbcd", replacing: 4)])
+      #expect(composer.substring(in: range(0, 9))?.text == "Xbcd")
+      _ = composer.mark("e", selection: range(1, 0), replacing: noRange)
+      #expect(
+        composer.mark("f", selection: range(1, 0), replacing: range(3, 1))
+          == [.finish, .compose("f", selection: 1..<1, replacing: 2)])
+      #expect(composer.substring(in: range(0, 9))?.text == "Xbcfe")
+    }
+
+    @Test func rangesBeyondWhatWasTypedTouchNothingElse() {
+      let composer = Document()
+      _ = composer.insert("ab", replacing: noRange)
+      // Text that was in the Android editor before is not in the document.
+      #expect(composer.insert("c", replacing: range(7, 3)) == [.commit("c", replacing: 0)])
+      #expect(composer.insert("d", replacing: range(1, 99)) == [.commit("d", replacing: 2)])
+      #expect(composer.substring(in: range(0, 9))?.text == "ad")
+      #expect(composer.insert("e", replacing: range(2, 0)) == [.commit("e", replacing: 0)])
+      #expect(
+        composer.insert("f", replacing: NSRange(location: 1, length: .max))
+          == [.commit("f", replacing: 2)])
+    }
+
+    @Test func surrogatePairsStayWhole() {
+      let composer = Document()
+      _ = composer.insert("a👍b", replacing: noRange)
+      #expect(composer.selectedRange == range(4, 0))
+      // Half an emoji cannot be replaced. The other half goes with it.
+      #expect(composer.insert("x", replacing: range(2, 1)) == [.commit("xb", replacing: 3)])
+      #expect(composer.substring(in: range(0, 9))?.text == "axb")
+      _ = composer.insert("👍", replacing: noRange)
+      let half = composer.substring(in: range(3, 1))
+      #expect(half?.text == "👍")
+      #expect(half?.range == range(3, 2))
+    }
+
+    @Test func substringsStayInsideTheDocument() {
+      let composer = Document()
+      _ = composer.insert("abc", replacing: noRange)
+      #expect(composer.substring(in: range(1, 1))?.text == "b")
+      #expect(composer.substring(in: range(1, 99))?.range == range(1, 2))
+      #expect(composer.substring(in: range(3, 0))?.text == "")
+      #expect(composer.substring(in: range(4, 1)) == nil)
+      #expect(composer.substring(in: noRange) == nil)
+      #expect(composer.substring(in: NSRange(location: 0, length: .max))?.text == "abc")
+    }
+
+    @Test func aMovedCaretDropsOnlyWhatWasTypedBeforeIt() {
+      let composer = Document()
+      _ = composer.insert("ab", replacing: noRange)
+      composer.sent(through: 4)
+      _ = composer.insert("cd", replacing: noRange)
+      composer.sent(through: 5)
+      // Android reports the move after operation 4. Operation 5 went in at the new caret.
+      composer.displaced(through: 4)
+      #expect(composer.selectedRange == range(2, 0))
+      #expect(composer.substring(in: range(0, 9))?.text == "cd")
+      #expect(composer.insert("X", replacing: range(0, 1)) == [.commit("Xd", replacing: 2)])
+      composer.sent(through: 6)
+      composer.displaced(through: 9)
+      #expect(composer.selectedRange == range(0, 0))
+      // An old report changes nothing.
+      _ = composer.insert("e", replacing: noRange)
+      composer.sent(through: 12)
+      composer.displaced(through: 11)
+      #expect(composer.substring(in: range(0, 9))?.text == "e")
+    }
+
+    @Test func typingNotYetSentIsNeverDropped() {
+      let composer = Document()
+      _ = composer.insert("ab", replacing: noRange)
+      composer.displaced(through: .max)
+      #expect(composer.substring(in: range(0, 9))?.text == "ab")
+    }
+
+    @Test func forgettingLeavesNothingToReplace() {
+      let composer = Document()
+      _ = composer.insert("e", replacing: noRange)
+      composer.forget()
+      #expect(composer.selectedRange == range(0, 0))
+      // The accent panel still asks for the old range. Nothing may be deleted for it.
+      #expect(composer.insert("é", replacing: range(0, 1)) == [.commit("é", replacing: 0)])
+    }
+
+    @Test func oldTypingIsDroppedInWholeOperations() {
+      let composer = Document()
+      let line = String(repeating: "x", count: 1_000)
+      for number in 1...6 {
+        _ = composer.insert(line, replacing: noRange)
+        composer.sent(through: UInt64(number))
+      }
+      #expect(composer.selectedRange == range(4_000, 0))
+      #expect(TextComposer.limit == 4_096)
+    }
+  }
+
+  @Suite("Keys behind text")
+  struct KeyGateTests {
+    private func key(_ code: UInt16, _ isDown: Bool = true) -> KeyGate.Key {
+      KeyGate.Key(code: code, isDown: isDown)
+    }
+
+    @Test func keysPassWhileNoTextIsOutstanding() {
+      let gate = Gate()
+      #expect(gate.admit(key(28)))
+      gate.sent(3)
+      #expect(gate.applied(through: 3).isEmpty)
+      #expect(gate.admit(key(28, false)))
+      #expect(!gate.isHolding)
+    }
+
+    @Test func aKeyWaitsForTheTextBeforeIt() {
+      let gate = Gate()
+      gate.sent(7)
+      #expect(!gate.admit(key(28)))
+      #expect(gate.isHolding)
+      // Keys leave in order, so the release waits behind the press.
+      #expect(!gate.admit(key(28, false)))
+      #expect(gate.applied(through: 6).isEmpty)
+      #expect(gate.applied(through: 7) == [key(28), key(28, false)])
+      #expect(!gate.isHolding)
+      #expect(gate.admit(key(1)))
+    }
+
+    @Test func eachKeyWaitsOnlyForTextSentBeforeIt() {
+      let gate = Gate()
+      gate.sent(1)
+      #expect(!gate.admit(key(28)))
+      gate.sent(2)
+      #expect(!gate.admit(key(15)))
+      #expect(gate.applied(through: 1) == [key(28)])
+      #expect(gate.isHolding)
+      #expect(gate.applied(through: 2) == [key(15)])
+      // A late or repeated report changes nothing.
+      #expect(gate.applied(through: 1).isEmpty)
+      #expect(gate.admit(key(1)))
+    }
+
+    @Test func givingUpSendsEverythingAndStopsWaiting() {
+      let gate = Gate()
+      gate.sent(9)
+      #expect(!gate.admit(key(28)))
+      #expect(!gate.admit(key(28, false)))
+      #expect(gate.releaseAll() == [key(28), key(28, false)])
+      // The text may never be reported, so later keys must not wait for it.
+      #expect(gate.admit(key(1)))
+      gate.sent(10)
+      #expect(!gate.admit(key(1, false)))
+    }
+  }
+
+  @MainActor
+  private final class RecordingChannel: TextInputChannel {
+    enum Call: Equatable {
+      case commit(String, Int)
+      case compose(String, Range<Int>, Int)
+      case finish
+      case delete(Int)
+      case action(Int)
+      case key(Int, Int)
+    }
+
+    var calls: [Call] = []
+    var sequence: UInt64 = 0
+    var isConnected = true
+
+    private func record(_ call: Call) -> UInt64 {
+      guard isConnected else { return 0 }
+      calls.append(call)
+      sequence += 1
+      return sequence
+    }
+
+    func commit(_ text: String, replacing units: Int) -> UInt64 { record(.commit(text, units)) }
+    func compose(_ text: String, selection: Range<Int>, replacing units: Int) -> UInt64 {
+      record(.compose(text, selection, units))
+    }
+    func finishComposing() -> UInt64 { record(.finish) }
+    func delete(before units: Int) -> UInt64 { record(.delete(units)) }
+    func performEditorAction(_ action: Int) -> UInt64 { record(.action(action)) }
+    func sendKey(_ keyCode: Int, metaState: Int) -> UInt64 { record(.key(keyCode, metaState)) }
+  }
+
+  @Suite("Typing into an Android editor")
+  @MainActor
+  struct TextTypingTests {
+    private let channel = RecordingChannel()
+    private let typing = TextTyping()
+    private let keys = Recorder<KeyGate.Key>()
+    private let discards = Recorder<Bool>()
+
+    init() {
+      typing.channel = channel
+      typing.postKey = { [keys] in keys.values.append($0) }
+      typing.discardMarkedText = { [discards] in discards.values.append(true) }
+    }
+
+    private let enterDown = KeyGate.Key(code: 28, isDown: true)
+    private let enterUp = KeyGate.Key(code: 28, isDown: false)
+
+    @Test func withoutAnEditorNothingIsTypedAndCommandsStayKeys() {
+      #expect(!typing.hasEditor)
+      typing.insert("a", replacing: noRange)
+      typing.mark("b", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      typing.press = TextTyping.Press(modifiers: [])
+      typing.command(#selector(NSResponder.insertNewline(_:)))
+      #expect(typing.press?.wantsKey == true)
+      #expect(channel.calls.isEmpty)
+      // Keys go straight to the engine.
+      typing.post(enterDown)
+      #expect(keys.values == [enterDown])
+    }
+
+    @Test func anEditorAloneIsNotEnoughWithoutTheGuest() {
+      typing.channel = nil
+      typing.editorChanged(notes, restarted: false)
+      #expect(!typing.hasEditor)
+    }
+
+    @Test func typingADeadKeyAndAHeldAccent() {
+      typing.editorChanged(notes, restarted: false)
+      #expect(typing.hasEditor)
+      typing.insert("caf", replacing: noRange)
+      typing.mark("´", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      #expect(typing.isComposing)
+      typing.insert("é", replacing: noRange)
+      typing.insert("e", replacing: noRange)
+      typing.insert("ë", replacing: NSRange(location: 4, length: 1))
+      #expect(
+        channel.calls == [
+          .commit("caf", 0), .compose("´", 1..<1, 0), .commit("é", 0), .commit("e", 0),
+          .commit("ë", 1),
+        ])
+      #expect(!typing.isComposing)
+    }
+
+    @Test func returnAfterAnOpenSyllableWaitsForTheSyllable() {
+      typing.editorChanged(notes, restarted: false)
+      typing.mark("요", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      // One press of Return: the input method commits, then hands the key back.
+      typing.press = TextTyping.Press(modifiers: [])
+      typing.insert("요", replacing: noRange)
+      typing.command(#selector(NSResponder.insertNewline(_:)))
+      #expect(typing.press?.wantsKey == true)
+      typing.press = nil
+      typing.post(enterDown)
+      typing.post(enterUp)
+      #expect(keys.values.isEmpty)
+      typing.applied(through: 1)
+      #expect(keys.values.isEmpty)
+      typing.applied(through: 2)
+      #expect(keys.values == [enterDown, enterUp])
+      #expect(channel.calls == [.compose("요", 1..<1, 0), .commit("요", 0)])
+    }
+
+    @Test func aKeyStopsWaitingWhenAndroidDoesNotAnswer() async throws {
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("a", replacing: noRange)
+      typing.post(enterDown)
+      #expect(keys.values.isEmpty)
+      try await Task.sleep(for: KeyGate.patience * 4)
+      #expect(keys.values == [enterDown])
+      // And the next key does not wait for the same text again.
+      typing.post(enterUp)
+      #expect(keys.values == [enterDown, enterUp])
+    }
+
+    @Test func returnSearchesWhereTheEditorSaysSo() {
+      typing.editorChanged(search, restarted: false)
+      typing.insert("cats", replacing: noRange)
+      typing.press = TextTyping.Press(modifiers: [])
+      typing.command(#selector(NSResponder.insertNewline(_:)))
+      #expect(typing.press?.wantsKey == false)
+      #expect(channel.calls == [.commit("cats", 0), .action(3)])
+      // The action may have cleared the field, so the typing no longer counts.
+      #expect(typing.composer.selectedRange.location == 0)
+    }
+
+    @Test func aCommandEndsTheCompositionBeforeItActs() {
+      typing.editorChanged(search, restarted: false)
+      typing.mark("ne", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.press = TextTyping.Press(modifiers: [])
+      typing.command(#selector(NSResponder.insertNewline(_:)))
+      #expect(channel.calls == [.compose("ne", 2..<2, 0), .finish, .action(3)])
+      #expect(discards.values.count == 1)
+      #expect(!typing.isComposing)
+    }
+
+    @Test func dictationsNewLineAndDeleteArriveWithoutAKeyPress() {
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("Hello", replacing: noRange)
+      typing.insert("\n", replacing: noRange)
+      typing.command(#selector(NSResponder.deleteBackward(_:)))
+      typing.command(noop)
+      #expect(channel.calls == [.commit("Hello", 0), .key(66, 0), .key(67, 0)])
+
+      typing.editorChanged(search, restarted: false)
+      typing.insert("\r", replacing: noRange)
+      #expect(channel.calls.last == .action(3))
+      // Several lines at once are text.
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("a\nb", replacing: noRange)
+      #expect(channel.calls.last == .commit("a\nb", 0))
+    }
+
+    @Test func appKitsPrivateKeyCodesAreKeysNotText() {
+      typing.editorChanged(notes, restarted: false)
+      typing.press = TextTyping.Press(modifiers: [])
+      typing.insert("\u{F727}", replacing: noRange)
+      #expect(typing.press?.wantsKey == true)
+      #expect(channel.calls.isEmpty)
+    }
+
+    @Test func aClickKeepsTheOpenTextAndForgetsTheTyping() {
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("a", replacing: noRange)
+      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.interrupt()
+      #expect(channel.calls == [.commit("a", 0), .compose("ni", 2..<2, 0), .finish])
+      #expect(discards.values.count == 1)
+      #expect(typing.composer.selectedRange == NSRange(location: 0, length: 0))
+      // Nothing more to end or forget.
+      typing.interrupt()
+      #expect(channel.calls.count == 3)
+    }
+
+    @Test func anInputMethodThatCommitsWhenToldToDropItsTextIsIgnored() {
+      typing.editorChanged(notes, restarted: false)
+      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      // Some input methods answer by committing. A new editor may have input by then.
+      typing.discardMarkedText = { [typing] in
+        typing.insert("你", replacing: noRange)
+        typing.unmark()
+        typing.command(#selector(NSResponder.insertNewline(_:)))
+      }
+      typing.editorChanged(search, restarted: false)
+      #expect(channel.calls == [.compose("ni", 2..<2, 0)])
+      #expect(!typing.isComposing)
+      #expect(typing.composer.selectedRange.location == 0)
+
+      // After a click the open text stays in Android as it was last composed.
+      typing.mark("ha", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.interrupt()
+      #expect(channel.calls.suffix(2) == [.compose("ha", 2..<2, 0), .finish])
+    }
+
+    @Test func losingTheEditorDropsEverythingAndSendsHeldKeys() {
+      var changes = 0
+      typing.editorPresenceChanged = { changes += 1 }
+      typing.editorChanged(notes, restarted: false)
+      #expect(changes == 1)
+      typing.caretMoved(to: TextCaret(rect: .zero, displaySize: CGSize(width: 1, height: 1)))
+      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.post(enterDown)
+      #expect(keys.values.isEmpty)
+      typing.editorLost()
+      #expect(changes == 2)
+      #expect(!typing.hasEditor)
+      #expect(!typing.isComposing)
+      #expect(typing.caret == nil)
+      #expect(discards.values.count == 1)
+      #expect(keys.values == [enterDown])
+      // Android ends the composition itself when its editor loses input.
+      #expect(channel.calls == [.compose("ni", 2..<2, 0)])
+      typing.editorLost()
+      #expect(changes == 2)
+    }
+
+    @Test func removingTheChannelCountsAsLosingTheEditor() {
+      typing.editorChanged(notes, restarted: false)
+      typing.channel = nil
+      #expect(typing.editor == nil)
+    }
+
+    @Test func aNewEditorStartsCleanAndARestartKeepsTheTyping() {
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("ab", replacing: noRange)
+      typing.mark("c", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      let caret = TextCaret(
+        rect: CGRect(x: 1, y: 2, width: 0, height: 3), displaySize: CGSize(width: 9, height: 9))
+      typing.caretMoved(to: caret)
+
+      typing.editorChanged(notes, restarted: true)
+      #expect(discards.values.count == 1)
+      #expect(!typing.isComposing)
+      #expect(typing.composer.substring(in: NSRange(location: 0, length: 9))?.text == "abc")
+      #expect(typing.caret == caret)
+
+      typing.editorChanged(search, restarted: false)
+      #expect(typing.composer.selectedRange.location == 0)
+      #expect(typing.caret == nil)
+      #expect(typing.editor == search)
+      // The first report for a display is never a restart of anything.
+      let fresh = TextTyping()
+      fresh.channel = channel
+      fresh.editorChanged(notes, restarted: true)
+      #expect(fresh.hasEditor)
+    }
+
+    @Test func aCaretThatAndroidMovedDropsEarlierTyping() {
+      typing.editorChanged(notes, restarted: false)
+      typing.insert("ab", replacing: noRange)
+      typing.insert("cd", replacing: noRange)
+      typing.displaced(through: 1, composing: false)
+      #expect(typing.composer.substring(in: NSRange(location: 0, length: 9))?.text == "cd")
+      #expect(discards.values.isEmpty)
+    }
+
+    @Test func aCompositionEndsOnlyIfAndroidLostItsText() {
+      typing.editorChanged(notes, restarted: false)
+      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.displaced(through: 1, composing: true)
+      #expect(typing.isComposing)
+      typing.displaced(through: 1, composing: false)
+      #expect(!typing.isComposing)
+      #expect(discards.values.count == 1)
+      #expect(channel.calls == [.compose("ni", 2..<2, 0), .finish])
+      #expect(typing.composer.selectedRange.location == 0)
+    }
+
+    @Test func aGuestThatHasGoneAwayLeavesNothingBehind() {
+      typing.editorChanged(notes, restarted: false)
+      channel.isConnected = false
+      typing.insert("a", replacing: noRange)
+      #expect(typing.composer.selectedRange.location == 0)
+      // No text went out, so no key waits.
+      typing.post(enterDown)
+      #expect(keys.values == [enterDown])
+    }
+
+    @Test func longTextIsSentInPiecesThatKeepCharactersWhole() {
+      #expect(TextTyping.pieces(of: "abc") == ["abc"])
+      #expect(TextTyping.pieces(of: "") == [""])
+      #expect(TextTyping.pieces(of: "abcde", limit: 2) == ["ab", "cd", "e"])
+      // The flag is four UTF-16 units and the family eleven. Neither is cut.
+      #expect(TextTyping.pieces(of: "a🇦🇺b", limit: 4) == ["a", "🇦🇺", "b"])
+      #expect(TextTyping.pieces(of: "👨‍👩‍👧x", limit: 4) == ["👨‍👩‍👧", "x"])
+
+      typing.editorChanged(notes, restarted: false)
+      let long = String(repeating: "é", count: AndroidText.maxText + 5)
+      typing.insert("e", replacing: noRange)
+      typing.insert(long, replacing: NSRange(location: 0, length: 1))
+      #expect(
+        channel.calls == [
+          .commit("e", 0),
+          .commit(String(repeating: "é", count: AndroidText.maxText), 1),
+          .commit("ééééé", 0),
+        ])
+      typing.mark(long, selection: noRange, replacing: noRange)
+      #expect(
+        channel.calls.last
+          == .compose(
+            String(repeating: "é", count: AndroidText.maxText),
+            AndroidText.maxText..<AndroidText.maxText, 0))
+    }
+
+    @Test func aPasswordFieldTypesTheSameWayAndReadsNothing() {
+      let password = TextInputEditor(
+        package: "com.example.bank", inputType: 0x81, imeOptions: 6, customAction: nil,
+        isPassword: true)
+      typing.editorChanged(password, restarted: false)
+      typing.mark("¨", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      typing.insert("ü", replacing: noRange)
+      #expect(channel.calls == [.compose("¨", 1..<1, 0), .commit("ü", 0)])
+      // The document holds only what the Mac typed here.
+      #expect(typing.composer.substring(in: NSRange(location: 0, length: 99))?.text == "ü")
+    }
+  }
+
+  @Suite("Where the caret is")
+  struct TextCaretTests {
+    private let video = CGRect(x: 10, y: 20, width: 100, height: 200)
+    private let display = CGSize(width: 1_000, height: 2_000)
+
+    @Test func theCaretScalesAndFlipsIntoTheView() {
+      let caret = TextCaret(
+        rect: CGRect(x: 500, y: 1_000, width: 0, height: 40), displaySize: display)
+      // Android counts down from the top. AppKit counts up from the bottom.
+      #expect(caret.rect(in: video) == CGRect(x: 60, y: 116, width: 0, height: 4))
+      let corner = TextCaret(rect: CGRect(x: 0, y: 0, width: 10, height: 20), displaySize: display)
+      #expect(corner.rect(in: video) == CGRect(x: 10, y: 218, width: 1, height: 2))
+    }
+
+    @Test func aCaretOutOfSightStaysAtTheNearestEdge() {
+      let below = TextCaret(
+        rect: CGRect(x: 2_000, y: 3_000, width: 0, height: 40), displaySize: display)
+      #expect(below.rect(in: video) == CGRect(x: 110, y: 20, width: 0, height: 0))
+      let above = TextCaret(
+        rect: CGRect(x: -50, y: -100, width: 0, height: 40), displaySize: display)
+      #expect(above.rect(in: video) == CGRect(x: 10, y: 220, width: 0, height: 0))
+    }
+
+    @Test func aCaretThatCannotBePlacedIsNoCaret() {
+      let rect = CGRect(x: 1, y: 1, width: 0, height: 1)
+      #expect(TextCaret(rect: rect, displaySize: .zero).rect(in: video) == nil)
+      #expect(TextCaret(rect: rect, displaySize: display).rect(in: .zero) == nil)
+      let wild = CGRect(x: CGFloat.nan, y: 1, width: 0, height: 1)
+      #expect(TextCaret(rect: wild, displaySize: display).rect(in: video) == nil)
+    }
+
+    @Test func withoutACaretPanelsGoByTheLastClick() {
+      #expect(
+        TextCaret.fallback(in: video, near: CGPoint(x: 50, y: 100))
+          == CGRect(x: 50, y: 91, width: 0, height: 18))
+      // No click yet, or one outside the picture.
+      let corner = CGRect(x: 26, y: 36, width: 0, height: 18)
+      #expect(TextCaret.fallback(in: video, near: nil) == corner)
+      #expect(TextCaret.fallback(in: video, near: CGPoint(x: 500, y: 500)) == corner)
+    }
+  }
+
+  @Suite("The view as a text input client")
+  @MainActor
+  struct InputViewTextTests {
+    private let engine: StandInEngine
+    private let view: InputView
+    private let channel = RecordingChannel()
+
+    init() throws {
+      engine = try StandInEngine()
+      view = InputView(
+        frame: NSRect(x: 0, y: 0, width: 100, height: 200), display: 3,
+        control: try EngineControl(socketPath: engine.path))
+      view.textInput = channel
+    }
+
+    private func focusEditor(_ editor: TextInputEditor = notes) {
+      view.textInputEditorChanged(
+        package: editor.package, inputType: editor.inputType, imeOptions: editor.imeOptions,
+        action: editor.customAction, isPassword: editor.isPassword, restarted: false)
+    }
+
+    @Test func macOSSeesATextViewOnlyWhileAnAndroidEditorHasInput() {
+      #expect(view.inputContext == nil)
+      focusEditor()
+      #expect(view.inputContext != nil)
+      view.textInputEditorLost()
+      #expect(view.inputContext == nil)
+      focusEditor()
+      view.textInput = nil
+      #expect(view.inputContext == nil)
+    }
+
+    @Test func textFromTheInputSystemGoesToAndroid() {
+      focusEditor()
+      view.setMarkedText(
+        NSAttributedString(string: "ni"), selectedRange: NSRange(location: 2, length: 0),
+        replacementRange: noRange)
+      #expect(view.hasMarkedText())
+      #expect(view.markedRange() == NSRange(location: 0, length: 2))
+      #expect(view.selectedRange() == NSRange(location: 2, length: 0))
+      view.insertText("你", replacementRange: noRange)
+      view.insertText(NSAttributedString(string: "😀"), replacementRange: noRange)
+      #expect(!view.hasMarkedText())
+      #expect(channel.calls == [.compose("ni", 2..<2, 0), .commit("你", 0), .commit("😀", 0)])
+
+      var actual = NSRange()
+      let text = view.attributedSubstring(
+        forProposedRange: NSRange(location: 0, length: 99), actualRange: &actual)
+      #expect(text?.string == "你😀")
+      #expect(actual == NSRange(location: 0, length: 3))
+      #expect(view.validAttributesForMarkedText().isEmpty)
+      #expect(view.characterIndex(for: .zero) == NSNotFound)
+
+      view.setMarkedText(
+        "x", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange)
+      view.unmarkText()
+      #expect(channel.calls.suffix(2) == [.compose("x", 1..<1, 0), .finish])
+    }
+
+    @Test func commandsWithoutAKeyPressReachAndroidThroughTheSession() {
+      focusEditor(search)
+      view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+      view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
+      #expect(channel.calls == [.action(3), .key(21, 0)])
+    }
+
+    @Test func panelsOpenAtTheAndroidCaret() {
+      let window = NSWindow(
+        contentRect: NSRect(x: 300, y: 400, width: 100, height: 200), styleMask: [.borderless],
+        backing: .buffered, defer: true)
+      window.contentView?.addSubview(view)
+      view.sourceSize = CGSize(width: 1_000, height: 2_000)
+      focusEditor()
+
+      // No caret yet: near the bottom left of the picture.
+      var actual = NSRange()
+      let range = NSRange(location: 0, length: 0)
+      #expect(
+        view.firstRect(forCharacterRange: range, actualRange: &actual)
+          == NSRect(x: 316, y: 416, width: 0, height: 18))
+      #expect(actual == range)
+
+      view.textInputCaretMoved(
+        to: CGRect(x: 500, y: 1_000, width: 0, height: 40),
+        displaySize: CGSize(width: 1_000, height: 2_000))
+      #expect(
+        view.firstRect(forCharacterRange: range, actualRange: nil)
+          == NSRect(x: 350, y: 496, width: 0, height: 4))
+
+      // The display's size travels with the caret, so a caret from before a resize still fits.
+      view.textInputCaretMoved(
+        to: CGRect(x: 250, y: 500, width: 0, height: 20),
+        displaySize: CGSize(width: 500, height: 1_000))
+      #expect(
+        view.firstRect(forCharacterRange: range, actualRange: nil)
+          == NSRect(x: 350, y: 496, width: 0, height: 4))
+
+      view.textInputCaretMoved(to: nil, displaySize: .zero)
+      #expect(view.firstRect(forCharacterRange: range, actualRange: nil).minX == 316)
+      view.removeFromSuperview()
+      #expect(view.firstRect(forCharacterRange: range, actualRange: nil) == .zero)
+    }
+
+    @Test func keysReachTheEngineAfterTheTextBeforeThem() async throws {
+      focusEditor()
+      view.insertText("요", replacementRange: noRange)
+      view.typing.post(KeyGate.Key(code: 28, isDown: true))
+      view.typing.post(KeyGate.Key(code: 28, isDown: false))
+      // A key that goes out at once would arrive before this one.
+      view.textInputApplied(through: 1)
+      view.typing.post(KeyGate.Key(code: 1, isDown: true))
+      #expect(try await engine.lines(3) == ["key 28 1", "key 28 0", "key 1 1"])
+    }
+
+    /// A key press as AppKit delivers it. The characters are given, so the Mac's current
+    /// keyboard layout does not matter.
+    private func press(
+      _ keyCode: Int, _ characters: String, _ flags: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+      try #require(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+          context: nil, characters: characters, charactersIgnoringModifiers: characters,
+          isARepeat: false, keyCode: UInt16(keyCode)))
+    }
+
+    // The next four go through AppKit's own text input system, as a real key press does. They
+    // are skipped while an input method such as Pinyin is selected on the Mac that runs them,
+    // because it would take the letters for itself.
+
+    @Test(.enabled("needs a plain keyboard layout", usesKeyboardLayout))
+    func aPressThatTypesBecomesTextAndAndroidGetsNoKey() throws {
+      focusEditor()
+      #expect(view.typeText(with: try press(kVK_ANSI_A, "a")))
+      #expect(view.typeText(with: try press(kVK_ANSI_A, "A", .shift)))
+      #expect(view.typeText(with: try press(kVK_Space, " ")))
+      #expect(view.typeText(with: try press(kVK_ANSI_Keypad5, "5", .numericPad)))
+      #expect(
+        channel.calls == [.commit("a", 0), .commit("A", 0), .commit(" ", 0), .commit("5", 0)])
+    }
+
+    @Test(.enabled("needs a plain keyboard layout", usesKeyboardLayout))
+    func pressesThatTypeNothingStayKeys() throws {
+      focusEditor()
+      let navigation: NSEvent.ModifierFlags = [.function, .numericPad]
+      let presses = [
+        try press(kVK_LeftArrow, "\u{F702}", navigation),
+        try press(kVK_UpArrow, "\u{F700}", navigation),
+        try press(kVK_Home, "\u{F729}", .function),
+        try press(kVK_PageDown, "\u{F72D}", .function),
+        try press(kVK_Help, "\u{F746}", .function),
+        try press(kVK_ForwardDelete, "\u{F728}", .function),
+        try press(kVK_Delete, "\u{7F}"),
+        try press(kVK_Tab, "\t"),
+        try press(kVK_Tab, "\u{19}", .shift),
+        try press(kVK_Escape, "\u{1B}"),
+        // Return makes a new line in this editor, so it wants the key too.
+        try press(kVK_Return, "\r"),
+        try press(kVK_ANSI_KeypadEnter, "\u{3}", .numericPad),
+        try press(kVK_LeftArrow, "\u{F702}", navigation.union(.option)),
+        // Never offered to the text system at all.
+        try press(kVK_ANSI_A, "\u{1}", .control),
+        try press(kVK_F5, "\u{F708}", .function),
+      ]
+      for event in presses {
+        #expect(!view.typeText(with: event), "key code \(event.keyCode)")
+      }
+      #expect(channel.calls.isEmpty)
+    }
+
+    @Test(.enabled("needs a plain keyboard layout", usesKeyboardLayout))
+    func returnActsOnAnEditorThatNamesAnAction() throws {
+      focusEditor(search)
+      #expect(view.typeText(with: try press(kVK_ANSI_C, "c")))
+      #expect(view.typeText(with: try press(kVK_Return, "\r")))
+      #expect(view.typeText(with: try press(kVK_ANSI_KeypadEnter, "\u{3}", .numericPad)))
+      // With Shift it is the app's business, as on any hardware keyboard.
+      #expect(!view.typeText(with: try press(kVK_Return, "\r", .shift)))
+      #expect(channel.calls == [.commit("c", 0), .action(3), .action(3)])
+    }
+
+    @Test(.enabled("needs a plain keyboard layout", usesKeyboardLayout))
+    func withoutAnEditorNoPressIsOfferedToTheTextSystem() throws {
+      #expect(!view.typeText(with: try press(kVK_ANSI_A, "a")))
+      focusEditor()
+      view.textInputEditorLost()
+      #expect(!view.typeText(with: try press(kVK_ANSI_A, "a")))
+      #expect(channel.calls.isEmpty)
+    }
+
+    @Test func androidMovingTheCaretEndsACompositionItNoLongerHas() {
+      focusEditor()
+      view.setMarkedText(
+        "ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
+      view.textInputDisplaced(through: 1, composing: true)
+      #expect(view.hasMarkedText())
+      view.textInputDisplaced(through: 1, composing: false)
+      #expect(!view.hasMarkedText())
+      #expect(channel.calls == [.compose("ni", 2..<2, 0), .finish])
+    }
+  }
+
+  /// Whether the Mac's current input source is a keyboard layout and not an input method.
+  @Sendable private func usesKeyboardLayout() async -> Bool {
+    await MainActor.run {
+      guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+        let type = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
+      else { return false }
+      let kind = Unmanaged<CFString>.fromOpaque(type).takeUnretainedValue()
+      return kind == kTISTypeKeyboardLayout
+    }
+  }
+
+  private final class Recorder<Value> {
+    var values: [Value] = []
+  }
+
+  // Swift Testing cannot call a mutating method inside `#expect`, so the tests reach the two
+  // structs through these.
+
+  private final class Document {
+    private var composer = TextComposer()
+
+    var hasMarkedText: Bool { composer.hasMarkedText }
+    var markedRange: NSRange { composer.markedRange }
+    var selectedRange: NSRange { composer.selectedRange }
+    func substring(in range: NSRange) -> (text: String, range: NSRange)? {
+      composer.substring(in: range)
+    }
+    func insert(_ text: String, replacing range: NSRange) -> [TextComposer.Edit] {
+      composer.insert(text, replacing: range)
+    }
+    func mark(_ text: String, selection: NSRange, replacing range: NSRange)
+      -> [TextComposer.Edit]
+    {
+      composer.mark(text, selection: selection, replacing: range)
+    }
+    func unmark() -> [TextComposer.Edit] { composer.unmark() }
+    func abandonMarkedText() -> [TextComposer.Edit] { composer.abandonMarkedText() }
+    func sent(through sequence: UInt64) { composer.sent(through: sequence) }
+    func displaced(through sequence: UInt64) { composer.displaced(through: sequence) }
+    func forget() { composer.forget() }
+  }
+
+  private final class Gate {
+    private var gate = KeyGate()
+
+    var isHolding: Bool { gate.isHolding }
+    func sent(_ sequence: UInt64) { gate.sent(sequence) }
+    func admit(_ key: KeyGate.Key) -> Bool { gate.admit(key) }
+    func applied(through sequence: UInt64) -> [KeyGate.Key] { gate.applied(through: sequence) }
+    func releaseAll() -> [KeyGate.Key] { gate.releaseAll() }
+  }
+
+  /// Listens where the engine would and collects the lines the view sends.
+  private final class StandInEngine: @unchecked Sendable {
+    let path: String
+    private let folder: URL
+    private let listener: Int32
+
+    init() throws {
+      folder = FileManager.default.temporaryDirectory.appending(
+        path: "engine-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+      path = folder.appending(path: "control.sock").path
+      listener = socket(AF_UNIX, SOCK_STREAM, 0)
+      var address = sockaddr_un()
+      address.sun_family = sa_family_t(AF_UNIX)
+      let bytes = Array(path.utf8)
+      guard listener >= 0, bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+        throw POSIXError(.ENAMETOOLONG)
+      }
+      withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+      let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+      }
+      guard bound == 0, listen(listener, 1) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+    }
+
+    deinit {
+      close(listener)
+      try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// The first `count` lines from the view. The engine answers none of them.
+    func lines(_ count: Int) async throws -> [String] {
+      try await withCheckedThrowingContinuation { continuation in
+        Thread.detachNewThread { [listener] in
+          let connection = accept(listener, nil, nil)
+          defer { close(connection) }
+          var received: [UInt8] = []
+          var buffer = [UInt8](repeating: 0, count: 256)
+          while received.filter({ $0 == 10 }).count < count {
+            let read = recv(connection, &buffer, buffer.count, 0)
+            guard read > 0 else {
+              return continuation.resume(throwing: POSIXError(.ECONNRESET))
+            }
+            received += buffer[..<read]
+          }
+          let text = String(decoding: received, as: UTF8.self)
+          continuation.resume(returning: text.split(separator: "\n").prefix(count).map(String.init))
+        }
+      }
+    }
+  }
+#endif
