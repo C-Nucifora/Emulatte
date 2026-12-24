@@ -39,6 +39,7 @@ struct SharingView: View {
           "Android records silence until you turn this on. Sharing stops while Android is paused and continues when you resume. It is off each time Android starts."
         )
       }
+      LocationSection(feed: session.location, session: session)
       Section {
         HStack {
           VStack(alignment: .leading, spacing: 4) {

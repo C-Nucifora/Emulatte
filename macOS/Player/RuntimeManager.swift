@@ -96,6 +96,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var microphoneBusy = false
   @Published private(set) var microphoneStatus = RuntimeManager.microphoneOffline
   @Published var error: String?
+  let location = LocationFeed()
   var onStop: (() -> Void)?
   var onReady: ((SessionRecord) -> Void)?
   var onShowLibrary: (() -> Void)?
@@ -520,6 +521,9 @@ final class RuntimeManager: NSObject, ObservableObject {
         syncClock()
         hostState.connect(session.guest)
         restoreMicrophoneIfRemembered()
+        if ownsEngine, let control {
+          location.attach(control: control, guest: session.guest, instance: instance)
+        }
         onReady?(session)
         answerWaitingLaunchers()
         pauseIfIdle()
@@ -629,11 +633,13 @@ final class RuntimeManager: NSObject, ObservableObject {
       cancelClockSync()
       hostState.pause()
       turnOffMicrophoneForPause()
+      location.suspend()
     } else {
       needsClockSyncBeforeLaunch = true
       syncClock()
       hostState.resume()
       restoreMicrophoneIfRemembered()
+      location.resume()
     }
     if !paused || !pauseRequested { onPause?(paused) }
   }
@@ -649,6 +655,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       cancelClockSync()
       hostState.pause()
       turnOffMicrophoneForPause()
+      location.suspend()
       onPause?(true)
       notify(Self.willPause)
     }
@@ -677,7 +684,10 @@ final class RuntimeManager: NSObject, ObservableObject {
       if phase != .paused {
         hostState.resume()
         notify(Self.pauseCancelled)
-        if phase == .running { restoreMicrophoneIfRemembered() }
+        if phase == .running {
+          restoreMicrophoneIfRemembered()
+          location.resume()
+        }
       }
       error = failure.localizedDescription
       // The request can come from the menu bar while the library is closed.
@@ -805,6 +815,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     hostState.disconnect()
     needsClockSyncBeforeLaunch = false
     resetMicrophone(status: Self.microphoneOffline)
+    location.detach()
     connection = nil
     record?.withdraw()
     notify(Self.sessionEnded)

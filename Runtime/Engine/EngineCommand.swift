@@ -37,6 +37,11 @@ public enum EngineCommand: Equatable, Sendable {
   case resume
   /// Turns the Mac's microphone on or off for Android audio capture.
   case microphone(Bool)
+  /// Sets the position Android's GPS reports until the next location command.
+  case location(LocationFix)
+  /// Stops answering Android's GPS. Android then repeats the last position it
+  /// read since booting, or its built-in one in Mountain View.
+  case locationOff
   case surface(SurfaceCommand)
 }
 
@@ -70,6 +75,10 @@ extension EngineCommand {
       return "resume"
     case .microphone(let enabled):
       return enabled ? "microphone on" : "microphone off"
+    case .location(let fix):
+      return try fix.encoded()
+    case .locationOff:
+      return "location off"
     }
   }
 
