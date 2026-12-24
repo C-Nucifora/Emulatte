@@ -35,6 +35,8 @@ public enum EngineCommand: Equatable, Sendable {
   case pause
   /// Lets the guest's CPUs run again.
   case resume
+  /// Turns the Mac's microphone on or off for Android audio capture.
+  case microphone(Bool)
   case surface(SurfaceCommand)
 }
 
@@ -66,6 +68,8 @@ extension EngineCommand {
       return try command.encoded()
     case .resume:
       return "resume"
+    case .microphone(let enabled):
+      return enabled ? "microphone on" : "microphone off"
     }
   }
 

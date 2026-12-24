@@ -1,0 +1,99 @@
+#if os(macOS)
+  import Darwin
+  import Foundation
+  import Testing
+
+  @testable import EngineClient
+
+  @Suite("Engine microphone wire format", .timeLimit(.minutes(1)))
+  struct MicrophoneProtocolTests {
+    @Test func encodesOnAndOffLines() throws {
+      #expect(try EngineCommand.microphone(true).encoded() == "microphone on")
+      #expect(try EngineCommand.microphone(false).encoded() == "microphone off")
+    }
+
+    @Test func sendsMicrophoneCommandsOverControlSocket() async throws {
+      let path = FileManager.default.temporaryDirectory
+        .appending(path: "mic-\(UUID().uuidString.prefix(8)).sock").path
+      defer { unlink(path) }
+
+      let listener = try openControlSocket(at: path)
+      defer { Darwin.close(listener) }
+
+      let received: Task<[String], Error> = Task.detached {
+        var accepted: Int32
+        repeat {
+          accepted = accept(listener, nil, nil)
+        } while accepted < 0 && errno == EINTR
+        guard accepted >= 0 else {
+          throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { Darwin.close(accepted) }
+
+        var lines: [String] = []
+        for reply in ["ok\n", "ok\n", "error microphone busy\n"] {
+          lines.append(try readLine(from: accepted))
+          try writeAll(Data(reply.utf8), to: accepted)
+        }
+        return lines
+      }
+
+      let control = try EngineControl(socketPath: path)
+      defer { control.close() }
+
+      try await control.perform(.microphone(true))
+      try await control.perform(.microphone(false))
+      await #expect(throws: EngineError.rejected(command: "microphone on", reason: "microphone busy"))
+      {
+        try await control.perform(.microphone(true))
+      }
+
+      let lines = try await received.value
+      #expect(lines == ["microphone on", "microphone off", "microphone on"])
+    }
+  }
+
+  private func openControlSocket(at path: String) throws -> Int32 {
+    let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    var address = sockaddr_un()
+    let bytes = Array(path.utf8)
+    let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+    address.sun_family = sa_family_t(AF_UNIX)
+    address.sun_len = UInt8(size)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+    let bound = withUnsafePointer(to: &address) { pointer in
+      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, size) }
+    }
+    guard bound == 0, listen(fd, 1) == 0 else {
+      let code = errno
+      Darwin.close(fd)
+      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+    return fd
+  }
+
+  private func readLine(from fd: Int32) throws -> String {
+    var bytes: [UInt8] = []
+    var byte: UInt8 = 0
+    while true {
+      let count = recv(fd, &byte, 1, 0)
+      if count < 0, errno == EINTR { continue }
+      guard count > 0 else { throw POSIXError(.ECONNRESET) }
+      if byte == 10 { return String(decoding: bytes, as: UTF8.self) }
+      bytes.append(byte)
+    }
+  }
+
+  private func writeAll(_ data: Data, to fd: Int32) throws {
+    try data.withUnsafeBytes { buffer in
+      var sent = 0
+      while sent < buffer.count {
+        let count = send(fd, buffer.baseAddress! + sent, buffer.count - sent, 0)
+        if count < 0, errno == EINTR { continue }
+        guard count > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        sent += count
+      }
+    }
+  }
+#endif

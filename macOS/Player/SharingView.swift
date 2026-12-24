@@ -17,6 +17,29 @@ struct SharingView: View {
         )
       }
       Section {
+        Toggle(
+          isOn: Binding(
+            get: { session.microphoneEnabled },
+            set: { session.setMicrophone($0) }
+          )
+        ) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Share Mac microphone")
+            Text(microphoneStatus)
+              .font(.callout)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .disabled(!session.ready || !session.ownsEngine || session.microphoneBusy)
+      } header: {
+        Text("Microphone")
+      } footer: {
+        Text(
+          "Android records silence until you turn this on. Pausing or stopping Android turns microphone sharing off."
+        )
+      }
+      Section {
         HStack {
           VStack(alignment: .leading, spacing: 4) {
             Text("Show public Android notifications")
@@ -46,6 +69,12 @@ struct SharingView: View {
       }
     }
     .formStyle(.grouped)
+  }
+
+  private var microphoneStatus: String {
+    if session.settings.mode == .attach { return "Available with the local engine only." }
+    if session.phase == .paused { return "Resume Android to share the microphone." }
+    return session.microphoneStatus
   }
 
   private var notificationStatus: String {
