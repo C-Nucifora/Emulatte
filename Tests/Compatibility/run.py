@@ -17,6 +17,7 @@ import time
 import zipfile
 
 import fetch
+from inspect_apk import LANDSCAPE_ORIENTATIONS, PORTRAIT_ORIENTATIONS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from emulatte_acceptance import dimensions, elapsed, field
@@ -102,6 +103,20 @@ def launcher(guest, app):
         return pinned
     require(len(activities) == 1, f"Cannot choose a launcher from {activities}")
     return activities[0]
+
+
+def check_orientation(app):
+    orientation = app.get("orientation")
+    if orientation is None:
+        return
+    tags = app.get("exercises", [])
+    landscape_tag, portrait_tag = "landscape_only" in tags, "portrait_only" in tags
+    landscape_ori = orientation in LANDSCAPE_ORIENTATIONS
+    portrait_ori = orientation in PORTRAIT_ORIENTATIONS
+    orient_tags = sorted(t for t in tags if t in ("landscape_only", "portrait_only"))
+    require(landscape_tag == landscape_ori and portrait_tag == portrait_ori,
+            f"Orientation mismatch for {app['package_name']}: "
+            f"orientation={orientation}, exercises={orient_tags}")
 
 
 def displays(guest):
@@ -203,6 +218,7 @@ def run_app(args, guest, port, app):
         row["activity"] = launcher(guest, app)
         engine = Engine(args.runtime, port, args.timeout)
         require(port not in displays(guest), f"Port {port} already in use")
+        check_orientation(app)
         width, height = oriented_size(args.size, package, app)
         row["size"] = (width, height)
         attaching = True

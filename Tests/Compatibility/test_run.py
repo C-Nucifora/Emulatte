@@ -182,8 +182,10 @@ class RunnerTests(unittest.TestCase):
         self.need_ring()
         self.add("portrait")
         self.apps[-1]["exercises"] = ["portrait_only"]
+        self.apps[-1]["orientation"] = "portrait"
         self.add("game", "transition")
         self.apps[-1]["exercises"] = ["landscape_only"]
+        self.apps[-1]["orientation"] = "sensorLandscape"
         rows = self.invoke("--all", "--size", "80x96")
         self.assertEqual(rows["portrait"]["size"], [80, 96])
         self.assertEqual(rows["game"]["size"], [96, 80])
@@ -191,6 +193,22 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(rows["game"]["outcome"], "transition")
         self.assertIsNone(rows["game"]["draw_ms"])
         self.assertIsNotNone(rows["game"]["first_change_ms"])
+
+    def test_orientation_field_mismatch_fails_instead_of_picking_one(self):
+        self.need_ring()
+        self.add("missingtag")
+        self.apps[-1]["exercises"] = []
+        self.apps[-1]["orientation"] = "sensorLandscape"
+        self.add("extratag")
+        self.apps[-1]["exercises"] = ["portrait_only"]
+        self.apps[-1]["orientation"] = "unspecified"
+        rows = self.invoke("--all", "--size", "80x96")
+        for app_id in ("missingtag", "extratag"):
+            row = rows[app_id]
+            self.assertEqual(row["outcome"], "launch_failed")
+            self.assertIn("Orientation mismatch", row["errors"][0])
+            self.assertIsNone(row["size"])
+        self.assertEqual(self.sim.commands, [])
 
     def test_split_install_bytes_and_order(self):
         self.need_ring()
