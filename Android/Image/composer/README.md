@@ -30,7 +30,7 @@ The last two lines of output are the SHA-256 and path of the signed APEX and of 
 | `--apex FILE`, `--service FILE` | Copy the signed APEX or the binary here |
 | `--jobs N` | Parallel compile and hash jobs. The default is one per core |
 
-You need Python 3.10 or newer, Git, curl, GNU tar and a Java runtime for `signapk`. The repacker brings its own JDK. The toolchains are Linux x86-64 binaries.
+You need Python 3.10 or newer, Git, curl, GNU tar, gzip, OpenSSL for `avbtool` and a Java runtime for `signapk`. These come from `PATH` and have no pin. The repacker brings its own JDK. The toolchains are pinned Linux x86-64 binaries. Run alone, the build does not check the OTA tools you pass. The repacker checks their archive.
 
 ### The cache
 
@@ -38,11 +38,13 @@ You need Python 3.10 or newer, Git, curl, GNU tar and a Java runtime for `signap
 | --- | --- | ---: |
 | `aosp/` | The pinned sources and toolchains | 8.0 GB |
 | `base/<key>/` | Generated sources, static libraries, Rust crates and stubs that no patch changes. The key covers [inputs.ini](inputs.ini) and every script here | 0.3 GB |
-| `patched/<key>/` | The signed APEX, the binary, its unstripped twin, `warnings.txt` and a hash list. The key adds the bytes of each patch | 13 MB |
+| `patched/<key>/` | The signed APEX, the binary, its unstripped twin, `warnings.txt` and a hash list. The key adds the bytes of each patch and whether `--system-lib64` was given | 13 MB |
 
 The first run downloads about 2.7 GB. The cache needs about 10 GB while the two toolchains unpack.
 
 A changed script or pin starts a new `base` folder and a changed patch a new `patched` folder. The tool never deletes one. Remove those you no longer use. A lock file makes a second run on the same cache wait for the first.
+
+Every run that compiles checks the inputs, refuses anything beside them, and compares an existing `base` with the tree ID recorded when its control builds passed. A run that finds its result checks only that result against its hash list. The recorded IDs and hashes sit in the same cache, so they catch damage and stray edits. They do not stop someone who can write to the cache and updates them too. Keep the cache private. For an image you give to others, delete `base` and `patched` first. Building both again takes two to four minutes.
 
 ### How long it takes
 
@@ -67,9 +69,9 @@ The first run spent 5 min 24 s fetching and checking the inputs. Every later run
 - `aidl`, `hidl-gen` and `create_minidebuginfo` from `prebuilts/build-tools`.
 - The stock APEX and its service binary, by SHA-256.
 
-The tool downloads each directory as an archive from android.googlesource.com and recomputes its Git tree ID from the unpacked files. A tree ID covers every file's bytes, name and executable bit, so it pins a directory as a commit pins a project. Single files carry a SHA-256. A cached input that fails its check stops the run and stays where it is. Look at it before you delete it.
+The tool downloads each directory as an archive from android.googlesource.com and recomputes its Git tree ID from the unpacked files. A tree ID covers every file's bytes, name and executable bit, so it pins a directory as a commit pins a project. It is a SHA-1 hash. GNU tar unpacks the archive before that check, because the server does not promise the same archive bytes twice. Single files carry a SHA-256. A cached input that fails its check stops the run and stays where it is. Look at it before you delete it.
 
-Downloads use four connections, the `sync-j` value in the CI manifest. If curl fails through a proxy it retries directly over HTTPS.
+Downloads use at most four connections, the `sync-j` value in the CI manifest. The tool prints that limit when it has something to fetch. If curl fails through a proxy it retries directly over HTTPS.
 
 The repository holds no binaries and no keys. The signing keys are AOSP's public test keys in `hardware/interfaces/apexkey`, which arrive with that project. Anyone can sign with them, so the result is for development only.
 
@@ -88,7 +90,7 @@ The patched build then has to pass three checks.
 2. Every imported symbol exists, with its version, in the libraries the image ships. The resize patch raises the count from 291 to 299. The new ones are `AStatus_isOk@LIBBINDER_NDK`, `drmModeDestroyPropertyBlob`, `systemTime` and five members of `std::__shared_mutex_base`.
 3. After signing, the tool extracts the APEX again. Only the service may differ from stock and it must equal the binary just built.
 
-The output does not depend on where the cache is. Every command runs inside the build tree with relative paths, and the compiler records `/proc/self/cwd` as its directory, as Soong does. Two caches in different folders, one filled by the repacker and one by hand, gave the same APEX bytes.
+The output does not depend on where the cache is or on the caller's environment. Compilers and generators get only `PATH`, `HOME` and `TMPDIR` from it. Every command runs inside the build tree with relative paths, and the compiler records `/proc/self/cwd` as its directory, as Soong does. Two caches in different folders, one filled by the repacker and one by hand, gave the same APEX bytes.
 
 Soong adds no blanket `-Werror` under `device/`, and neither do the scripts. Warnings from the service's own sources go to `warnings.txt` beside the result. The unpatched source already warns three times about the deprecated `onHotplug` in ComposerClient.cpp. The resize patch adds no warning.
 
@@ -121,7 +123,8 @@ The patched APEX is 4,096 bytes larger than stock. The repacker installs it unde
 Read from apexd at `system/apex` 2e7861ee, the revision in the CI manifest. None of it has run against this APEX.
 
 - apexd reads `apex_payload.img`, `apex_manifest.pb` and `apex_pubkey` from the container, in `ApexFile::Open` at `apexd/apex_file.cpp:134`.
-- It verifies the payload's vbmeta signature against the `apex_pubkey` inside the same file, at `apexd/apexd.cpp:563`. It consults no other key on the partition. On a mismatch it logs `public key doesn't match the pre-installed one` and the activation fails.
+- It verifies the payload's vbmeta signature against the `apex_pubkey` inside the same file, at `apexd/apexd.cpp:563`. It consults no other key on the partition. On a mismatch it reports `Failed to verify Apex Verity data` and the activation fails.
+- An update in `/data` must carry the same `apex_pubkey` as the pre-installed APEX, at `apexd/apexd.cpp:1185`. In a development image that is the public test key, so this check stops nobody.
 - It mounts a pre-installed APEX without dm-verity, at `apexd/apexd.cpp:527`. The vendor partition's own hashtree covers the file, which is why the repacker rebuilds that hashtree and the vbmeta.
 - The ranchu and drm_hwcomposer APEXes share the module name `com.android.hardware.graphics.composer`. If their public keys differ apexd installs neither and logs `Multi-install APEXes for com.android.hardware.graphics.composer have different public keys.`, at `apexd/apex_file_repository.cpp:96`. Signing with another key means signing both again.
 - apexd picks one of the two by file name through `ro.boot.vendor.apex.com.android.hardware.graphics.composer`, at `apexd/apex_file_repository.cpp:81`. The replacement keeps the stock file name for that reason.
