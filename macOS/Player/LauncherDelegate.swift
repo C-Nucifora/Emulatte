@@ -1,0 +1,272 @@
+import AppKit
+import PlayerCore
+
+/// Runs in the process of an Android app's own bundle. It owns its window,
+/// Dock tile and display lease. The library alone owns the VM.
+@MainActor
+final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
+  NSMenuItemValidation
+{
+  private let app: GuestApp
+  private var controller: DisplayWindow?
+  private var pending: Task<Void, Never>?
+  private var waiting: NSWindow?
+  private var terminating = false
+  private var wakeReply: AsyncStream<Bool>.Continuation?
+  private var manager: NSRunningApplication?
+  private var sessionID: UUID?
+  private var reopenAfterClose = false
+
+  init(app: GuestApp) { self.app = app }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    installMenus(name: app.label)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(managerExited(_:)),
+      name: NSWorkspace.didTerminateApplicationNotification,
+      object: nil)
+    let args = CommandLine.arguments
+    if let flag = args.firstIndex(of: "--session") {
+      guard flag + 1 < args.count, let expected = UUID(uuidString: args[flag + 1]),
+        SessionRecord.current()?.id == expected
+      else {
+        NSApp.terminate(nil)
+        return
+      }
+      sessionID = expected
+    }
+    beginLaunch()
+  }
+
+  private func beginLaunch() {
+    let center = DistributedNotificationCenter.default()
+    center.removeObserver(self)
+    let request = RuntimeManager.WakeRequest(session: sessionID)
+    // Keep validation cancellable even if the app list or display query stalls.
+    let spinner = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+      guard let self, self.controller == nil, !self.terminating else { return }
+      self.showWaiting()
+    }
+    pending = Task { [self] in
+      defer { spinner.cancel() }
+      do {
+        let record = try await findSession(request)
+        sessionID = record.id
+        center.addObserver(
+          self, selector: #selector(ended(_:)), name: RuntimeManager.sessionEnded,
+          object: record.id.uuidString)
+        center.addObserver(
+          self, selector: #selector(willPause(_:)), name: RuntimeManager.willPause,
+          object: record.id.uuidString)
+        center.addObserver(
+          self, selector: #selector(pauseCancelled(_:)), name: RuntimeManager.pauseCancelled,
+          object: record.id.uuidString)
+        let apps = try await record.guest.list().apps
+        guard apps.contains(where: { $0.id == app.id }) else {
+          throw PlayerError("\(app.label) is no longer installed in this Android image.")
+        }
+        let ports = Set(try await record.guest.displays().map(\.port))
+        try Task.checkCancellation()
+        guard SessionRecord.current()?.id == record.id else {
+          throw PlayerError("The Android session ended.")
+        }
+        let lease = try DisplayLease(session: record.id, occupiedPorts: ports)
+        let display = try DisplayWindow(
+          runtime: record.runtime, title: app.label, lease: lease, refreshRate: record.refreshRate)
+        display.onClose = { [weak self] in self?.finished() }
+        controller = display
+        dismissWaiting()
+        display.open(app, guest: record.guest)
+        NSApp.activate()
+      } catch is CancellationError {
+        return
+      } catch {
+        spinner.cancel()
+        if Task.isCancelled || terminating { return }
+        dismissWaiting()
+        let alert = NSAlert()
+        alert.messageText = "Cannot open \(app.label)"
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+        finished()
+      }
+    }
+  }
+
+  private func findSession(_ request: RuntimeManager.WakeRequest) async throws -> SessionRecord {
+    let workspace = NSWorkspace.shared
+    let id = PlayerPaths.identifier
+    if let current = SessionRecord.current(),
+      let existing = NSRunningApplication(processIdentifier: current.manager),
+      existing.bundleIdentifier == id
+    {
+      manager = existing
+    } else if request.session != nil {
+      throw PlayerError("The Android session ended.")
+    } else if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+      .first
+    {
+      manager = existing
+    } else {
+      guard let url = workspace.urlForApplication(withBundleIdentifier: id) else {
+        throw PlayerError("Open Emulatte once before using this launcher.")
+      }
+      let configuration = NSWorkspace.OpenConfiguration()
+      configuration.activates = false
+      configuration.arguments = ["--wake"]
+      manager = try await workspace.openApplication(at: url, configuration: configuration)
+    }
+    guard let manager, manager.bundleIdentifier == id else {
+      throw PlayerError("Cannot locate Emulatte.")
+    }
+    try Task.checkCancellation()
+    let center = DistributedNotificationCenter.default()
+    let (replies, reply) = AsyncStream<Bool>.makeStream()
+    wakeReply = reply
+    for name in [RuntimeManager.wakeReady, RuntimeManager.startFailed] {
+      center.addObserver(
+        self, selector: #selector(receivedWake(_:)), name: name, object: request.token.uuidString)
+    }
+    // Retry dropped notifications without delaying a successful warm launch.
+    let retry = Task {
+      defer { reply.finish() }
+      while !Task.isCancelled && !manager.isTerminated {
+        if manager.isFinishedLaunching { post(RuntimeManager.requestWake, request) }
+        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+      }
+    }
+    defer {
+      retry.cancel()
+      wakeReply = nil
+      center.removeObserver(self)
+    }
+    var iterator = replies.makeAsyncIterator()
+    let ready = await iterator.next()
+    try Task.checkCancellation()
+    guard let ready else { throw PlayerError("Emulatte closed before Android was ready.") }
+    guard ready else {
+      // The manager owns the startup error or configuration screen.
+      NSApp.terminate(nil)
+      throw CancellationError()
+    }
+    guard let record = SessionRecord.current(), record.manager == manager.processIdentifier,
+      request.session == nil || request.session == record.id
+    else { throw PlayerError("The Android session ended.") }
+    return record
+  }
+
+  private func showWaiting() {
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 350, height: 165),
+      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.title = app.label
+    let progress = NSProgressIndicator()
+    progress.style = .spinning
+    progress.startAnimation(nil)
+    let system = NSButton(
+      title: "Show Android System", target: self, action: #selector(openSystem(_:)))
+    let stack = NSStackView(views: [
+      progress, NSTextField(labelWithString: "Waiting for Emulatte…"),
+      NSTextField(labelWithString: "Open Android System if you need to unlock."), system,
+    ])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.frame = window.contentView!.bounds.insetBy(dx: 16, dy: 16)
+    window.contentView?.addSubview(stack)
+    window.delegate = self
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    waiting = window
+  }
+
+  private func dismissWaiting() {
+    waiting?.delegate = nil
+    waiting?.close()
+    waiting = nil
+  }
+
+  @objc func openSystem(_ sender: Any?) {
+    if let manager { NSApp.yieldActivation(to: manager) }
+    post(RuntimeManager.requestSystem, RuntimeManager.WakeRequest(session: sessionID))
+  }
+
+  private func post(_ name: Notification.Name, _ request: RuntimeManager.WakeRequest) {
+    DistributedNotificationCenter.default().postNotificationName(
+      name, object: request.payload, userInfo: nil, deliverImmediately: true)
+  }
+
+  @objc func editGameControls(_ sender: Any?) { controller?.editGameControls() }
+  @objc func toggleGameControls(_ sender: Any?) { controller?.toggleGameControls() }
+  @objc func toggleMetrics(_ sender: Any?) { controller?.toggleMetrics() }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    switch item.action {
+    case #selector(editGameControls(_:)): return controller?.canEditGameControls == true
+    case #selector(toggleGameControls(_:)):
+      item.state = controller?.usesGameControls == true ? .on : .off
+      return controller?.canToggleGameControls == true
+    case #selector(toggleMetrics(_:)):
+      item.state = controller?.showsMetrics == true ? .on : .off
+      return controller != nil
+    default: return true
+    }
+  }
+
+  @objc private func receivedWake(_ note: Notification) {
+    wakeReply?.yield(note.name == RuntimeManager.wakeReady)
+    wakeReply?.finish()
+  }
+  @objc private func managerExited(_ note: Notification) {
+    guard let manager,
+      let exited = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+      manager == exited
+    else { return }
+    NSApp.terminate(nil)
+  }
+  @objc private func willPause(_ note: Notification) { controller?.setPaused(true) }
+  @objc private func pauseCancelled(_ note: Notification) { controller?.setPaused(false) }
+  @objc private func ended(_ note: Notification) { NSApp.terminate(nil) }
+  func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+    if let controller {
+      guard !terminating, let sessionID, SessionRecord.current()?.id == sessionID else {
+        NSApp.terminate(nil)
+        return false
+      }
+      if controller.isClosing {
+        reopenAfterClose = true
+      } else {
+        post(RuntimeManager.requestWake, RuntimeManager.WakeRequest(session: sessionID))
+        controller.show()
+      }
+    } else {
+      waiting?.makeKeyAndOrderFront(nil)
+    }
+    return true
+  }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard !terminating else { return .terminateLater }
+    pending?.cancel()
+    guard let controller else { return .terminateNow }
+    terminating = true
+    controller.close()
+    return .terminateLater
+  }
+
+  private func finished() {
+    controller = nil
+    if terminating {
+      terminating = false
+      NSApp.reply(toApplicationShouldTerminate: true)
+    } else if reopenAfterClose {
+      reopenAfterClose = false
+      beginLaunch()
+    } else {
+      NSApp.terminate(nil)
+    }
+  }
+}

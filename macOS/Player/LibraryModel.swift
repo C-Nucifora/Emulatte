@@ -1,0 +1,266 @@
+import APKInspector
+import AppKit
+import AppLaunchers
+import PlayerCore
+import UniformTypeIdentifiers
+
+enum LibraryPage: String, CaseIterable, Identifiable {
+  case apps = "Applications"
+  case packages = "Installer"
+  case sharing = "Sharing"
+  case runtime = "Android Runtime"
+
+  var id: String { rawValue }
+  var symbol: String {
+    switch self {
+    case .apps: "square.grid.2x2"
+    case .packages: "shippingbox"
+    case .sharing: "square.and.arrow.up.on.square"
+    case .runtime: "cpu"
+    }
+  }
+}
+
+struct PackageItem: Identifiable {
+  let id = UUID()
+  let url: URL
+  var archive: PackageArchive?
+  var failure: String?
+  var installed = false
+}
+
+@MainActor
+final class LibraryModel: ObservableObject {
+  let session = RuntimeManager()
+  let notifications = NotificationRelay()
+  let transfers = FileTransfers()
+  let sharedFolder = SharedFolder()
+  @Published var page: LibraryPage? = .apps
+  @Published var packages: [PackageItem] = []
+  @Published var selectedPackage: UUID?
+  @Published private(set) var installing: UUID?
+  @Published private(set) var opening: Set<String> = []
+  @Published private(set) var icons: [String: Data] = [:]
+  @Published var error: String?
+  var bringForward: (() -> Void)?
+  private var systemDisplay: DisplayWindow?
+  private var installTask: Task<Void, Never>?
+  private var refreshTask: Task<Void, Never>?
+  private var launchTasks: [String: Task<Void, Never>] = [:]
+
+  init() {
+    session.canPauseWhenIdle = { [weak self] in
+      guard let self else { return false }
+      return self.systemDisplay == nil && self.installing == nil && self.opening.isEmpty
+        && !self.transfers.busy && !self.sharedFolder.active
+    }
+    session.onShowSystem = { [weak self] in
+      self?.openSystem()
+      NSApp.activate()
+    }
+    session.onPause = { [weak self] paused in
+      self?.systemDisplay?.setPaused(paused)
+      self?.notifications.setPaused(paused)
+    }
+    session.onReady = { [weak self] record in
+      guard let self, self.session.ownsEngine else { return }
+      self.notifications.connect(record, instance: self.session.instance)
+    }
+    session.onStop = { [weak self] in
+      self?.notifications.disconnect()
+      self?.transfers.disconnect()
+      self?.sharedFolder.disconnect()
+      self?.systemDisplay?.close()
+      self?.systemDisplay = nil
+      self?.installTask?.cancel()
+      self?.refreshTask?.cancel()
+      if let self {
+        for task in self.launchTasks.values { task.cancel() }
+      }
+      self?.launchTasks.removeAll()
+      self?.opening.removeAll()
+      self?.icons.removeAll()
+      if let self {
+        for i in self.packages.indices { self.packages[i].installed = false }
+      }
+    }
+    session.onShowLibrary = { [weak self] in self?.configure() }
+  }
+
+  func configure() {
+    page = .runtime
+    bringForward?()
+  }
+
+  func choosePackages() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = ["apk", "apks", "apkm", "xapk"].compactMap {
+      UTType(filenameExtension: $0)
+    }
+    panel.allowsMultipleSelection = true
+    panel.canChooseDirectories = false
+    panel.prompt = "Inspect"
+    panel.begin { [weak self] result in
+      if result == .OK { self?.inspect(panel.urls) }
+    }
+  }
+
+  func inspect(_ urls: [URL]) {
+    let files = urls.filter(\.isFileURL)
+    guard let url = files.first else { return }
+    let pending = PackageItem(url: url)
+    packages.append(pending)
+    selectedPackage = pending.id
+    page = .packages
+    bringForward?()
+    let sdk = session.sdk
+    Task {
+      let results = await Task.detached(priority: .userInitiated) {
+        PackageArchive.inspectBatch(files, guestSDK: sdk)
+      }.value
+      guard let index = packages.firstIndex(where: { $0.id == pending.id }) else { return }
+      let items = results.map { url, result in
+        var item = PackageItem(url: url)
+        switch result {
+        case .success(let archive): item.archive = archive
+        case .failure(let error): item.failure = error.localizedDescription
+        }
+        return item
+      }
+      packages.replaceSubrange(index...index, with: items)
+      if selectedPackage == pending.id { selectedPackage = items.first?.id ?? packages.first?.id }
+    }
+  }
+
+  func remove(_ id: UUID) {
+    guard installing != id else { return }
+    packages.removeAll { $0.id == id }
+    if selectedPackage == id { selectedPackage = packages.first?.id }
+  }
+
+  func start() {
+    if session.phase == .paused {
+      session.togglePause()
+    } else if session.settings.isConfigured {
+      session.start()
+    } else {
+      configure()
+    }
+  }
+
+  func showSystem() throws {
+    guard let runtime = session.runtime, session.hasControl else {
+      throw PlayerError("The engine hasn't opened its control socket yet.")
+    }
+    if let systemDisplay, !systemDisplay.isClosing {
+      systemDisplay.show()
+      return
+    }
+    let controller = try DisplayWindow(runtime: runtime, title: "Android System")
+    controller.onClose = { [weak self, weak controller] in
+      guard let self, self.systemDisplay === controller else { return }
+      self.systemDisplay = nil
+      self.session.pauseIfIdle()
+    }
+    systemDisplay = controller
+    controller.setPaused(session.phase == .paused)
+    controller.show()
+  }
+
+  func openSystem() {
+    do { try showSystem() } catch { self.error = error.localizedDescription }
+  }
+
+  func install(_ item: PackageItem) {
+    guard let archive = item.archive, installing == nil, let record = session.record, session.ready
+    else { return }
+    if let issue = archive.summary.compatibility(forSDK: session.sdk).first(where: \.isBlocking) {
+      error = issue.message
+      return
+    }
+    let alreadyVisible = systemDisplay?.isClosing == false
+    do { try showSystem() } catch {
+      self.error = error.localizedDescription
+      return
+    }
+    installing = item.id
+    installTask = Task {
+      let prompt = systemDisplay
+      defer {
+        installing = nil
+        installTask = nil
+        if !alreadyVisible && systemDisplay === prompt { prompt?.close() }
+        session.pauseIfIdle()
+      }
+      do {
+        try await record.guest.install(archive, guestSDK: session.sdk)
+        try Task.checkCancellation()
+        guard record.id == session.record?.id else { return }
+        if let index = packages.firstIndex(where: { $0.id == item.id }) {
+          packages[index].installed = true
+        }
+        icons[archive.summary.packageName] = nil
+        try await session.refresh()
+      } catch is CancellationError {
+        return
+      } catch {
+        if !Task.isCancelled { self.error = error.localizedDescription }
+      }
+    }
+  }
+
+  func cancelInstall() { installTask?.cancel() }
+
+  func refresh() {
+    refreshTask?.cancel()
+    refreshTask = Task {
+      do {
+        try await session.refresh()
+        try Task.checkCancellation()
+        icons.removeAll()
+      } catch is CancellationError {
+        return
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+
+  func loadIcon(_ package: String) async {
+    guard icons[package] == nil, let record = session.record, session.ready else { return }
+    if let png = try? await record.guest.icon(package: package),
+      !Task.isCancelled, record.id == session.record?.id
+    {
+      icons[package] = png
+    }
+  }
+
+  func launch(_ app: GuestApp) {
+    guard let record = session.record, session.ready, let program = Bundle.main.executableURL,
+      opening.insert(app.id).inserted
+    else { return }
+    launchTasks[app.id] = Task {
+      defer {
+        if !Task.isCancelled {
+          opening.remove(app.id)
+          launchTasks[app.id] = nil
+          session.pauseIfIdle()
+        }
+      }
+      do {
+        await loadIcon(app.package)
+        guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+        let icon = icons[app.package]
+        let url = try await Task.detached(priority: .userInitiated) {
+          try AppLauncher.make(
+            in: PlayerPaths.launchers, executable: program, package: app.package,
+            activity: app.activity, label: app.label, iconPNG: icon)
+        }.value
+        guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+        let launch = NSWorkspace.OpenConfiguration()
+        // A launch already submitted to Launch Services cannot be cancelled
+        // when the user stops Android. Bind this launch to the original VM.
+        launch.arguments = ["--session", record.id.uuidString]
+        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: launch)
+      } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+  }
+}

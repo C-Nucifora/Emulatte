@@ -1,0 +1,373 @@
+import AppKit
+import PlayerCore
+import UserNotifications
+
+/// Shows new Android notifications on the Mac after the user turns this on.
+/// Alerts carry text only. They have no actions, links or attachments, and
+/// clicking one just opens Emulatte.
+@MainActor
+final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+  private struct Content: Equatable {
+    let package: String
+    let app: String
+    let title: String
+    let text: String
+  }
+
+  /// One Android notification. Its macOS identifier is never reused, so work
+  /// left over from a removed alert cannot withdraw a newer one.
+  private final class Alert {
+    let identifier = NotificationRelay.prefix + UUID().uuidString
+    var latest: Content
+    var shown: Content?
+    var delivering = false
+
+    init(_ content: Content) { latest = content }
+  }
+
+  private static let instancesKey = "notificationInstances"
+  private nonisolated static let prefix = "org.local.emulatte.relay."
+  private static let offline = "Start Android to use notifications."
+  private static let off = "Android notifications are off."
+  private static let resume = "Resume Android to receive notifications."
+  private static let on = "New Android notifications appear on this Mac."
+  private static let macAccess =
+    "Allow notifications for Emulatte in System Settings, then turn this on again."
+  private static let androidAccess =
+    "In Android System, allow notification access for Emulatte Guest Service. Then turn this on again."
+
+  @Published private(set) var status = NotificationRelay.offline
+  @Published private(set) var enabled = false
+
+  private var session: SessionRecord?
+  private var instance: String?
+  private var task: Task<Void, Never>?
+  /// Changes whenever work stops, so a late reply cannot act for a new run.
+  private var run = UUID()
+  private var listening = false
+  private var paused = false
+  private var alerts: [String: Alert] = [:]
+
+  override init() {
+    super.init()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(becameActive), name: NSApplication.didBecomeActiveNotification,
+      object: nil)
+  }
+
+  /// UNUserNotificationCenter raises an exception outside an app bundle.
+  private var isMainApp: Bool {
+    Bundle.main.bundleIdentifier == PlayerPaths.identifier
+      && Bundle.main.bundleURL.pathExtension == "app"
+  }
+
+  /// Pass the managed instance's folder to remember the choice for that VM.
+  /// Without it the user opts in again each session.
+  func connect(_ record: SessionRecord, instance folder: URL? = nil) {
+    guard session?.id != record.id else { return }
+    halt()
+    session = record
+    instance = folder.flatMap { UUID(uuidString: $0.lastPathComponent)?.uuidString }
+    paused = false
+    enabled = false
+    status = Self.off
+    guard isMainApp else { return }
+    Task { await removeLeftovers() }
+    if let instance, remembered.contains(instance) { follow(record.guest) }
+  }
+
+  func disconnect() {
+    halt()
+    session = nil
+    instance = nil
+    enabled = false
+    status = Self.offline
+  }
+
+  /// Call with true before the VM pauses and with false once it runs again or
+  /// the pause fails. The choice survives a pause, but the alerts do not. A
+  /// paused Android cannot take them back.
+  func setPaused(_ value: Bool) {
+    guard let session, paused != value else { return }
+    paused = value
+    if !value {
+      if enabled { follow(session.guest) }
+    } else if enabled || task != nil {
+      // This also abandons a Turn On request that is still waiting for access.
+      halt()
+      status = enabled ? Self.resume : Self.off
+    }
+  }
+
+  /// Call only from a user's click. This can show the macOS permission prompt.
+  func enable(showAndroid: @escaping @MainActor () throws -> Void) {
+    guard !enabled, task == nil else { return }
+    guard let guest = session?.guest else {
+      status = Self.offline
+      return
+    }
+    guard !paused else {
+      status = Self.resume
+      return
+    }
+    guard isMainApp else {
+      status = "Open the Emulatte app to use notifications."
+      return
+    }
+    status = "Checking notification access…"
+    let run = run
+    task = Task {
+      do {
+        guard try await Self.requestAuthorization() else {
+          if run == self.run { turnOff(Self.macAccess) }
+          return
+        }
+        guard run == self.run else { return }
+        var allowed = try await guest.notificationAccess(request: false)
+        guard run == self.run else { return }
+        if !allowed {
+          try showAndroid()
+          status = Self.androidAccess
+          allowed = try await guest.notificationAccess(request: true)
+          guard run == self.run else { return }
+        }
+        guard allowed else {
+          turnOff(Self.androidAccess)
+          return
+        }
+        if let instance { remembered.insert(instance) }
+        follow(guest)
+      } catch {
+        guard run == self.run else { return }
+        let denied = (error as? UNError)?.code == .notificationsNotAllowed
+        turnOff(
+          denied ? Self.macAccess : "Could not turn on notifications. \(error.localizedDescription)"
+        )
+      }
+    }
+  }
+
+  func disable() {
+    turnOff(session == nil ? Self.offline : Self.off)
+  }
+
+  private var remembered: Set<String> {
+    get { Set(UserDefaults.standard.stringArray(forKey: Self.instancesKey) ?? []) }
+    set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.instancesKey) }
+  }
+
+  /// A lost permission also forgets the choice. Restoring it later must not
+  /// start showing alerts until the user turns this on again.
+  private func turnOff(_ reason: String) {
+    halt()
+    if let instance { remembered.remove(instance) }
+    enabled = false
+    status = reason
+  }
+
+  private func halt() {
+    run = UUID()
+    task?.cancel()
+    task = nil
+    clear()
+  }
+
+  private func clear() {
+    listening = false
+    Self.withdraw(alerts.values.map(\.identifier))
+    alerts.removeAll()
+  }
+
+  private func follow(_ guest: GuestClient, after delay: Duration = .zero) {
+    halt()
+    enabled = true
+    status = "Connecting to Android notifications…"
+    UNUserNotificationCenter.current().delegate = self
+    let run = run
+    task = Task { [weak self] in
+      do {
+        try await Task.sleep(for: delay)
+        while true {
+          do {
+            guard try await self?.checkAccess(guest, run: run) == true else { return }
+            try await guest.watchNotifications { [weak self] event in
+              await self?.receive(event, from: guest, run: run)
+            }
+          } catch GuestError.rejected(let reason) {
+            // Losing access between the check and the watch also lands here.
+            if (try? await self?.checkAccess(guest, run: run)) != false {
+              self?.reject(reason, run: run)
+            }
+            return
+          } catch {
+            // The guest service may be restarting. Check access again below.
+          }
+          try Task.checkCancellation()
+          self?.connectionLost(run: run)
+          try await Task.sleep(for: .seconds(2))
+        }
+      } catch { return }
+    }
+  }
+
+  private func checkAccess(_ guest: GuestClient, run: UUID) async throws -> Bool {
+    let mac = await Self.isAuthorized()
+    guard run == self.run else { return false }
+    guard mac else {
+      turnOff(Self.macAccess)
+      return false
+    }
+    let android = try await guest.notificationAccess(request: false)
+    guard run == self.run else { return false }
+    guard android else {
+      turnOff(Self.androidAccess)
+      return false
+    }
+    return true
+  }
+
+  /// The user may have just changed access in System Settings. A pause or
+  /// reconnect overtaking this check is fine, as both check again.
+  @objc private func becameActive() {
+    guard enabled else { return }
+    let run = run
+    Task {
+      let authorized = await Self.isAuthorized()
+      if run == self.run, !authorized { turnOff(Self.macAccess) }
+    }
+  }
+
+  private func connectionLost(run: UUID) {
+    guard run == self.run else { return }
+    clear()
+    status = "Reconnecting to Android notifications…"
+  }
+
+  /// Retrying cannot fix a refused request, such as one an older guest service
+  /// does not know. Keep the choice for the next session.
+  private func reject(_ reason: String, run: UUID) {
+    guard run == self.run else { return }
+    halt()
+    enabled = false
+    status = reason
+  }
+
+  /// Must not wait for macOS. The next event may take back this one.
+  private func receive(_ event: GuestNotification, from guest: GuestClient, run: UUID) {
+    guard run == self.run else { return }
+    switch event {
+    case .ready:
+      listening = true
+      status = Self.on
+    case .posted(let id, let package, let label, let title, let text):
+      // Anything before ready was already in Android's shade.
+      guard listening else { return }
+      let lines = [label, title, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      show(
+        Content(
+          package: package, app: lines[0].isEmpty ? package : lines[0], title: lines[1],
+          text: lines[2]), id: id)
+    case .removed(let id):
+      if let alert = alerts.removeValue(forKey: id) { Self.withdraw([alert.identifier]) }
+    case .disconnected:
+      // Android also sends this after the user revokes access.
+      follow(guest, after: .seconds(2))
+    }
+  }
+
+  private func show(_ content: Content, id: String) {
+    let alert = alerts[id] ?? Alert(content)
+    alerts[id] = alert
+    alert.latest = content
+    guard !alert.delivering, alert.shown != content else { return }
+    alert.delivering = true
+    Task { await deliver(alert, id: id) }
+  }
+
+  /// Sends one version at a time so an older one cannot land last. An update
+  /// that arrives meanwhile goes out on the next pass. Anything that clears
+  /// `alerts` ends this work.
+  private func deliver(_ alert: Alert, id: String) async {
+    defer { alert.delivering = false }
+    while alert.shown != alert.latest {
+      let authorized = await Self.isAuthorized()
+      guard alerts[id] === alert else { return }
+      guard authorized else {
+        turnOff(Self.macAccess)
+        return
+      }
+      let content = alert.latest
+      do {
+        try await Self.add(content, identifier: alert.identifier, isUpdate: alert.shown != nil)
+      } catch {
+        guard alerts[id] === alert else { return }
+        if alert.latest != content { continue }
+        // Forget the failed version so that Android can post it again.
+        if let shown = alert.shown { alert.latest = shown } else { alerts[id] = nil }
+        status = "macOS could not show an Android notification."
+        return
+      }
+      // A removal can overtake an add that is still on its way to macOS.
+      guard alerts[id] === alert else {
+        Self.withdraw([alert.identifier])
+        return
+      }
+      alert.shown = content
+      status = Self.on
+    }
+  }
+
+  /// A crash leaves alerts behind in Notification Center.
+  private func removeLeftovers() async {
+    let found = await Self.delivered()
+    let current = Set(alerts.values.map(\.identifier))
+    Self.withdraw(found.filter { !current.contains($0) })
+  }
+
+  private func isCurrent(_ identifier: String) -> Bool {
+    alerts.values.contains { $0.identifier == identifier }
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+  ) async -> UNNotificationPresentationOptions {
+    let quiet = notification.request.content.interruptionLevel == .passive
+    guard await isCurrent(notification.request.identifier) else { return [] }
+    return quiet ? .list : [.banner, .list, .sound]
+  }
+
+  private nonisolated static func requestAuthorization() async throws -> Bool {
+    try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+  }
+
+  private nonisolated static func isAuthorized() async -> Bool {
+    await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+      == .authorized
+  }
+
+  private nonisolated static func delivered() async -> [String] {
+    await UNUserNotificationCenter.current().deliveredNotifications()
+      .map(\.request.identifier).filter { $0.hasPrefix(prefix) }
+  }
+
+  private nonisolated static func add(
+    _ alert: Content, identifier: String, isUpdate: Bool
+  ) async throws {
+    let content = UNMutableNotificationContent()
+    content.title = alert.app
+    content.subtitle = alert.title
+    content.body = alert.title.isEmpty && alert.text.isEmpty ? "New notification" : alert.text
+    content.threadIdentifier = alert.package
+    // Android reposts the same notification for progress and other changes.
+    if isUpdate { content.interruptionLevel = .passive } else { content.sound = .default }
+    try await UNUserNotificationCenter.current().add(
+      UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+  }
+
+  private nonisolated static func withdraw(_ identifiers: [String]) {
+    guard !identifiers.isEmpty else { return }
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    center.removeDeliveredNotifications(withIdentifiers: identifiers)
+  }
+}

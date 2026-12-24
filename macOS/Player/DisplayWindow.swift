@@ -1,0 +1,409 @@
+import AppKit
+import EngineClient
+import FrameDisplay
+import PlayerCore
+import PlayerInput
+
+@MainActor
+final class DisplayWindow: NSObject, NSWindowDelegate {
+  private let window: NSWindow
+  private let input: InputView
+  private let frames: FrameDisplayView
+  private let control: EngineControl
+  private let events: EngineEvents
+  private let index: Int
+  private let runtime: URL
+  private let refreshRate: Int?
+  private var lease: DisplayLease?
+  private var eventTask: Task<Void, Never>?
+  private var launchTask: Task<Void, Never>?
+  private var clipboardTask: Task<Void, Never>?
+  private var editor: TouchEditor?
+  private var bindings: [TouchBinding] = []
+  private var metricsTask: Task<Void, Never>?
+  private(set) var usesGameControls = false
+  var canEditGameControls: Bool {
+    launched && !closing && !paused && editor == nil && input.sourceSize != .zero
+  }
+  var canToggleGameControls: Bool { canEditGameControls && !bindings.isEmpty }
+  var showsMetrics: Bool { metricsTask != nil }
+  private var needsKeyboardFocus = false
+  private var waitingForPort = false
+  private var lastMode: Mode?
+  private var requestedDisplay = false
+  private var closing = false
+  var isClosing: Bool { closing }
+  private var showingError = false
+  private let message = NSTextField(labelWithString: "Waiting for the first frame…")
+  var onClose: (() -> Void)?
+
+  private struct Mode: Equatable {
+    let width: Int
+    let height: Int
+    let rate: Int
+    func command(_ index: Int) -> EngineCommand {
+      .display(index, width: width, height: height, refreshRate: rate)
+    }
+  }
+
+  /// A nil lease shows the existing primary display. Never unplug or resize it.
+  init(runtime: URL, title: String, lease: DisplayLease? = nil, refreshRate: Int? = nil) throws {
+    self.runtime = runtime
+    self.refreshRate = refreshRate
+    self.lease = lease
+    index = lease?.index ?? 0
+    let path = runtime.appending(path: "control.sock").path
+    control = try EngineControl(socketPath: path)
+    events = try EngineEvents(socketPath: path)
+    let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 800)
+    let height = min(760, available.height * 0.8)
+    let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
+    input = InputView(frame: box, display: index, control: control)
+    frames = FrameDisplayView(frame: box)
+    window = NSWindow(
+      contentRect: box, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered, defer: false)
+    super.init()
+    window.title = title
+    window.isReleasedWhenClosed = false
+    window.collectionBehavior = [.fullScreenPrimary]
+    window.backgroundColor = .black
+    let content = NSView(frame: box)
+    window.contentView = content
+    input.autoresizingMask = [.width, .height]
+    content.addSubview(input)
+    window.delegate = self
+    window.tabbingMode = .disallowed
+    window.center()
+    if let lease {
+      window.setFrameAutosaveName("Display-\(Bundle.main.bundleIdentifier ?? String(lease.index))")
+      // Each launcher has its own bundle identifier and defaults domain.
+      if let data = UserDefaults.standard.data(forKey: "touchBindings"),
+        let stored = try? JSONDecoder().decode([TouchBinding].self, from: data)
+      {
+        bindings = stored
+        usesGameControls =
+          !bindings.isEmpty && UserDefaults.standard.bool(forKey: "usesGameControls")
+        if usesGameControls { input.touchBindings = bindings }
+      }
+    }
+    frames.frame = input.bounds
+    frames.autoresizingMask = [.width, .height]
+    input.isInputEnabled = false
+    input.onKeyboardFocusNeeded = { [weak self] in
+      self?.needsKeyboardFocus = true
+      self?.updateMessage()
+    }
+    input.onContentClick = { [weak self] in
+      self?.needsKeyboardFocus = false
+      self?.updateMessage()
+    }
+    input.onFocusLost = { [weak self] in
+      self?.clipboardTask?.cancel()
+      if self?.needsKeyboardFocus == true {
+        self?.needsKeyboardFocus = false
+        self?.updateMessage()
+      }
+    }
+    input.onCopyText = { [weak self] in self?.copyText(to: $0) }
+    input.addSubview(frames)
+    message.textColor = .white
+    message.drawsBackground = true
+    message.backgroundColor = .black.withAlphaComponent(0.75)
+    message.alignment = .center
+    message.maximumNumberOfLines = 0
+    message.lineBreakMode = .byWordWrapping
+    message.translatesAutoresizingMaskIntoConstraints = false
+    input.addSubview(message)
+    NSLayoutConstraint.activate([
+      message.centerXAnchor.constraint(equalTo: input.centerXAnchor),
+      message.centerYAnchor.constraint(equalTo: input.centerYAnchor),
+      message.widthAnchor.constraint(lessThanOrEqualTo: input.widthAnchor, multiplier: 0.85),
+    ])
+  }
+
+  func show() {
+    guard !closing else { return }
+    if !paused { control.wakeDisplay() }
+    window.makeKeyAndOrderFront(nil)
+    focusContent()
+    if eventTask == nil {
+      control.post(.touch(display: index, contacts: []))
+      eventTask = Task { [weak self, events] in
+        do {
+          for try await event in events { try self?.handle(event) }
+        } catch { self?.present(error) }
+      }
+    }
+  }
+
+  private func focusContent() {
+    if let editor { window.makeFirstResponder(editor) } else { window.makeFirstResponder(input) }
+  }
+
+  func editGameControls() {
+    guard canEditGameControls, let content = window.contentView else { return }
+    let overlay = TouchEditor(frame: input.frame, sourceSize: input.sourceSize, bindings: bindings)
+    {
+      [weak self] result in
+      guard let self, !self.closing else { return }
+      if let result, let data = try? JSONEncoder().encode(result) {
+        self.bindings = result
+        UserDefaults.standard.set(data, forKey: "touchBindings")
+        self.setGameControls(!result.isEmpty)
+      }
+      self.editor?.removeFromSuperview()
+      self.editor = nil
+      self.updateMessage()
+      self.focusContent()
+    }
+    overlay.autoresizingMask = [.width, .height]
+    editor = overlay
+    updateMessage()
+    content.addSubview(overlay)
+    focusContent()
+  }
+
+  func toggleGameControls() {
+    if canToggleGameControls { setGameControls(!usesGameControls) }
+  }
+
+  private func setGameControls(_ enabled: Bool) {
+    usesGameControls = enabled
+    UserDefaults.standard.set(enabled, forKey: "usesGameControls")
+    input.touchBindings = enabled ? bindings : []
+  }
+
+  func toggleMetrics() {
+    if showsMetrics {
+      stopMetrics()
+      return
+    }
+    guard !closing else { return }
+    let meter = PresentationMeter()
+    frames.onPresentation = { meter.record($0) }
+    window.subtitle = "Measuring presentations…"
+    metricsTask = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        guard let self, !self.closing, !Task.isCancelled else { return }
+        let sample = meter.sample()
+        var text = String(format: "%.0f fps", sample.fps)
+        if let p95 = sample.p95Milliseconds { text += String(format: " · %.1f ms p95", p95) }
+        self.window.subtitle = text
+      }
+    }
+  }
+
+  private func stopMetrics() {
+    metricsTask?.cancel()
+    metricsTask = nil
+    frames.onPresentation = nil
+    window.subtitle = ""
+  }
+
+  func open(_ app: GuestApp, guest: GuestClient) {
+    guard lease != nil, !requestedDisplay else { return }
+    show()
+    let initial = mode()
+    lastMode = initial
+    requestedDisplay = true
+    updateMessage()
+    launchTask = Task { [weak self, control, index] in
+      do {
+        try await control.perform(initial.command(index))
+        while true {
+          try Task.checkCancellation()
+          let devices = try await guest.displays().filter { $0.port == index }
+          if devices.count > 1 {
+            throw PlayerError("Android assigned the same port to two displays.")
+          }
+          if let display = devices.first, display.id > 0 {
+            try Task.checkCancellation()
+            try await guest.launch(app, display: display.id)
+            try Task.checkCancellation()
+            self?.launched = true
+            self?.updateMessage()
+            self?.resize()
+            return
+          }
+          if self?.waitingForPort == false {
+            self?.waitingForPort = true
+            self?.updateMessage()
+          }
+          try await Task.sleep(for: .milliseconds(150))
+        }
+      } catch is CancellationError {
+        return
+      } catch { self?.present(error) }
+    }
+  }
+
+  private var launched = false
+  private var hasFrame = false
+  private var paused = false
+
+  func setPaused(_ value: Bool) {
+    paused = value
+    updateMessage()
+  }
+
+  private func updateMessage() {
+    guard !closing else { return }
+    let active = !paused && hasFrame && (index == 0 || launched)
+    input.isInputEnabled = active && editor == nil
+    if paused {
+      message.stringValue = "Android is paused"
+    } else if !launched && waitingForPort {
+      message.stringValue =
+        "Waiting for Android display \(index)…\nCheck Android System for prompts."
+    } else if index != 0 && !launched {
+      message.stringValue = "Opening \(window.title)…"
+    } else if !hasFrame {
+      message.stringValue = "Waiting for Android display \(index)…"
+    } else if needsKeyboardFocus {
+      message.stringValue = "Click inside this window to type"
+    }
+    message.isHidden = active && !needsKeyboardFocus
+  }
+
+  private func copyText(to destination: InputView.ClipboardDestination) {
+    guard clipboardTask == nil, input.isFocusedForTyping, !closing else { return }
+    guard let record = SessionRecord.current(), record.runtime == runtime else {
+      showTransferError(PlayerError("Wait until Android is connected and unlocked."))
+      return
+    }
+    clipboardTask = Task { [weak self] in
+      defer { self?.clipboardTask = nil }
+      do {
+        try await TextTransfer.copy(to: destination, using: record.guest, board: .general) {
+          [weak self] in
+          self?.input.isFocusedForTyping == true && SessionRecord.current()?.id == record.id
+        }
+      } catch is CancellationError {
+        return
+      } catch {
+        if !Task.isCancelled { self?.showTransferError(error) }
+      }
+    }
+  }
+
+  private func showTransferError(_ error: Error) {
+    guard !closing, window.attachedSheet == nil else { return }
+    let alert = NSAlert()
+    alert.messageText = "Cannot copy text"
+    alert.informativeText = error.localizedDescription
+    alert.beginSheetModal(for: window)
+  }
+
+  private func handle(_ event: EngineEvent) throws {
+    guard !closing else { return }
+    switch event {
+    case .layout(let info) where info.display == index:
+      let layout = FrameLayout(
+        generation: info.generation, width: info.width, height: info.height,
+        bytesPerRow: info.bytesPerRow, pixelFormat: info.pixelFormat == .rgba ? .rgba : .bgra)
+      do {
+        try frames.map(sharedMemoryName: info.sharedMemoryName, layout: layout)
+      } catch FrameDisplayError.openFailed(errno: ENOENT) {
+        return
+      }
+      // Do not send touches using a mode the user has not seen yet.
+      input.sourceSize = .zero
+      editor?.sourceSize = .zero
+      frames.onFirstFrame = { [weak self] in
+        guard let self, !self.closing else { return }
+        self.input.sourceSize = CGSize(width: info.width, height: info.height)
+        self.editor?.sourceSize = self.input.sourceSize
+        self.hasFrame = true
+        self.updateMessage()
+      }
+    case .frame(let display, _) where display == index:
+      if window.occlusionState.contains(.visible) { frames.signalNewFrame() }
+    case .framesOff(let display) where display == index:
+      input.releaseInput()
+      input.sourceSize = .zero
+      editor?.sourceSize = .zero
+      frames.releaseLayout()
+      hasFrame = false
+      updateMessage()
+    case .paused: setPaused(true)
+    case .resumed: setPaused(false)
+    default: break
+    }
+  }
+
+  private func mode() -> Mode {
+    let size = input.convertToBacking(input.bounds).size
+    let width = max(64, min(8192, Int(size.width.rounded())))
+    let height = max(64, min(8192, Int(size.height.rounded())))
+    let hz = refreshRate ?? window.screen?.maximumFramesPerSecond ?? 60
+    return Mode(width: width, height: height, rate: max(24, min(240, hz)))
+  }
+
+  /// During a live drag Core Animation scales the current drawable. Change
+  /// Android's mode when the drag ends so activities need only one relayout.
+  private func resize() {
+    guard launched, !closing, !window.inLiveResize else { return }
+    let next = mode()
+    guard next != lastMode else { return }
+    lastMode = next
+    control.post(next.command(index)) { [weak self] result in
+      guard case .failure(let error) = result else { return }
+      Task { @MainActor in self?.present(error) }
+    }
+  }
+
+  func windowDidResize(_ notification: Notification) { resize() }
+  func windowDidEndLiveResize(_ notification: Notification) { resize() }
+  func windowDidChangeBackingProperties(_ notification: Notification) { resize() }
+  func windowDidChangeScreen(_ notification: Notification) { resize() }
+  func windowDidEnterFullScreen(_ notification: Notification) { resize() }
+  func windowDidExitFullScreen(_ notification: Notification) { resize() }
+  func windowDidBecomeKey(_ notification: Notification) { focusContent() }
+
+  func close() { if !closing { window.close() } }
+
+  private func present(_ error: Error) {
+    guard !closing, !showingError, !(error is CancellationError) else { return }
+    showingError = true
+    let alert = NSAlert()
+    alert.messageText = "Cannot display \(window.title)"
+    alert.informativeText = error.localizedDescription
+    alert.beginSheetModal(for: window) { [weak self] _ in self?.close() }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    guard !closing else { return }
+    closing = true
+    stopMetrics()
+    editor?.removeFromSuperview()
+    editor = nil
+    launchTask?.cancel()
+    clipboardTask?.cancel()
+    input.isInputEnabled = false
+    eventTask?.cancel()
+    events.close()
+    frames.releaseLayout()
+    Task { [self] in
+      // Closing a dead control connection releases pending calls. Leave the
+      // lease marked for the manager if the display-off reply never arrived.
+      let deadline = Task { [control] in
+        do { try await Task.sleep(for: .seconds(10)) } catch { return }
+        control.close()
+      }
+      defer { deadline.cancel() }
+      // Keep the lock until the engine has processed the final input and off.
+      try? await control.perform(.touch(display: index, contacts: []))
+      do {
+        if requestedDisplay { try await control.perform(.displayOff(index)) }
+        lease?.markDisconnected()
+      } catch {
+        // The manager retries with its own connection when this launcher exits.
+      }
+      control.close()
+      lease = nil
+      onClose?()
+    }
+  }
+}

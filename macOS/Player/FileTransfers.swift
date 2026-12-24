@@ -1,0 +1,245 @@
+import AppKit
+import PlayerCore
+import SwiftUI
+
+/// Moves only the files a person picks or drops. One transfer runs at a time.
+@MainActor
+final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
+  @Published private(set) var busy = false
+  @Published private(set) var status: String?
+
+  private var task: Task<Void, Never>?
+  private var panel: NSSavePanel?
+  private var chosen: URL?
+  private var disconnected = false
+
+  func cancel() {
+    task?.cancel()
+    panel?.cancel(nil)
+  }
+
+  /// Call when the Android session ends. A running transfer keeps its final
+  /// status, because a file may have reached the other side.
+  func disconnect() {
+    guard busy else {
+      status = nil
+      return
+    }
+    disconnected = true
+    cancel()
+  }
+
+  func send(_ urls: [URL], model: LibraryModel) {
+    guard !urls.isEmpty else { return }
+    start(model) { record in await self.upload(urls, record: record, model: model) }
+  }
+
+  func choose(model: LibraryModel) {
+    start(model) { record in
+      let panel = NSOpenPanel()
+      panel.title = "Send to Android"
+      panel.prompt = "Send"
+      panel.canChooseFiles = true
+      panel.canChooseDirectories = false
+      panel.allowsMultipleSelection = true
+      self.status = "Choosing files…"
+      guard await self.present(panel) else {
+        self.status = nil
+        return
+      }
+      await self.upload(panel.urls, record: record, model: model)
+    }
+  }
+
+  func receive(model: LibraryModel) {
+    start(model) { record in await self.download(record: record, model: model) }
+  }
+
+  private func start(
+    _ model: LibraryModel, operation: @escaping @MainActor (SessionRecord) async -> Void
+  ) {
+    guard !busy else {
+      // Leave the running transfer's status in place.
+      model.error = "Wait for the current file transfer to finish, or cancel it."
+      model.bringForward?()
+      return
+    }
+    guard let record = model.session.record, model.session.ready else {
+      fail("Start or resume Android before transferring files.", model: model)
+      return
+    }
+    busy = true
+    disconnected = false
+    chosen = nil
+    task = Task {
+      await operation(record)
+      task = nil
+      busy = false
+      model.session.pauseIfIdle()
+    }
+  }
+
+  private func upload(_ urls: [URL], record: SessionRecord, model: LibraryModel) async {
+    for url in urls {
+      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isAliasFileKey])
+      guard url.isFileURL, values?.isRegularFile == true, values?.isAliasFile != true else {
+        fail(
+          "Nothing was sent. “\(url.lastPathComponent)” is not a readable, ordinary file. Folders, packages, links and aliases cannot be sent.",
+          model: model)
+        return
+      }
+    }
+    let files = GuestFiles(socketPath: socketPath(record))
+    var saved: [String] = []
+    for url in urls {
+      let progress =
+        urls.count > 1 ? " \(saved.count) of \(urls.count) files were confirmed saved." : ""
+      guard !Task.isCancelled, isCurrent(record, model: model) else {
+        let reason =
+          disconnected
+          ? "Android disconnected." : Task.isCancelled ? "Cancelled." : "Android stopped or paused."
+        status = reason + progress
+        return
+      }
+      let name = url.lastPathComponent
+      status =
+        urls.count == 1
+        ? "Sending “\(name)”…" : "Sending “\(name)”, \(saved.count + 1) of \(urls.count)…"
+      do {
+        saved.append(try await files.send(url))
+      } catch {
+        // The reply can be lost, or cancelled, after Android has every byte.
+        let check = "Check Android Downloads for “\(name)” before sending it again."
+        if Task.isCancelled || error is CancellationError {
+          let reason = disconnected ? "Android disconnected." : "Cancelled."
+          status = "\(reason)\(progress) Android may have saved the current file. \(check)"
+        } else {
+          fail(
+            "Could not confirm that “\(name)” was saved. \(error.localizedDescription)\(progress) \(check)",
+            model: model)
+        }
+        return
+      }
+    }
+    status =
+      saved.count == 1
+      ? "Saved “\(saved[0])” to Android Downloads."
+      : "Saved \(saved.count) files to Android Downloads."
+  }
+
+  private func download(record: SessionRecord, model: LibraryModel) async {
+    guard !Task.isCancelled, isCurrent(record, model: model) else {
+      status = nil
+      return
+    }
+    do {
+      try model.showSystem()
+      status = "Choose a file in Android System…"
+      let files = GuestFiles(socketPath: socketPath(record))
+      let saved = try await files.receive { name in
+        await self.destination(name, record: record, model: model)
+      }
+      status = saved.map { "Saved “\($0.lastPathComponent)” on this Mac." } ?? "No file was saved."
+    } catch {
+      if Task.isCancelled || error is CancellationError {
+        let reason = disconnected ? "Android disconnected." : "Cancelled."
+        // Cancellation can arrive just after the finished file was put in place.
+        status =
+          chosen.map { "\(reason) Check whether “\($0.lastPathComponent)” was saved on this Mac." }
+          ?? "\(reason) Close the Android file picker if it is still open."
+      } else {
+        fail("Could not save the file from Android. \(error.localizedDescription)", model: model)
+      }
+    }
+  }
+
+  private func destination(_ name: String, record: SessionRecord, model: LibraryModel) async -> URL?
+  {
+    guard isCurrent(record, model: model) else { return nil }
+    let panel = NSSavePanel()
+    panel.title = "Save from Android"
+    panel.nameFieldStringValue = name
+    panel.canCreateDirectories = true
+    panel.isExtensionHidden = false
+    panel.showsTagField = false
+    panel.delegate = self
+    status = "Choose where to save “\(name)”…"
+    guard await present(panel), isCurrent(record, model: model), let url = panel.url else {
+      return nil
+    }
+    status = "Saving “\(url.lastPathComponent)”…"
+    chosen = url
+    return url
+  }
+
+  /// The transfer never overwrites, so keep the save panel open on a used name.
+  func panel(_ sender: Any, validate url: URL) throws {
+    if (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil {
+      throw PlayerError(
+        "Emulatte does not replace files. Choose a name that is not already used.")
+    }
+  }
+
+  /// `cancel()` dismisses the panel, which also completes this wait.
+  private func present(_ panel: NSSavePanel) async -> Bool {
+    guard task?.isCancelled == false else { return false }
+    self.panel = panel
+    defer { self.panel = nil }
+    let response = await withCheckedContinuation { continuation in
+      panel.begin { continuation.resume(returning: $0) }
+      NSApp.activate()
+    }
+    return response == .OK && task?.isCancelled == false
+  }
+
+  private func isCurrent(_ record: SessionRecord, model: LibraryModel) -> Bool {
+    model.session.record?.id == record.id && model.session.ready
+  }
+
+  private func socketPath(_ record: SessionRecord) -> String {
+    record.runtime.appending(path: "vsock.sock").path
+  }
+
+  private func fail(_ message: String, model: LibraryModel) {
+    status = message
+    model.error = message
+    model.bringForward?()
+  }
+}
+
+struct FileTransferSection: View {
+  @ObservedObject var transfers: FileTransfers
+  @ObservedObject var model: LibraryModel
+  @ObservedObject var session: RuntimeManager
+
+  var body: some View {
+    Section {
+      LabeledContent("Mac to Android") {
+        Button("Send Files…") { transfers.choose(model: model) }
+          .disabled(!session.ready || transfers.busy)
+      }
+      LabeledContent("Android to Mac") {
+        Button("Receive a File…") { transfers.receive(model: model) }
+          .disabled(!session.ready || transfers.busy)
+      }
+      if transfers.busy {
+        HStack {
+          ProgressView().controlSize(.small)
+          Text(transfers.status ?? "Transferring…").lineLimit(3)
+          Spacer()
+          Button("Cancel", action: transfers.cancel)
+        }
+      } else if let status = transfers.status {
+        Text(status).foregroundStyle(.secondary).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    } header: {
+      Text("Files")
+    } footer: {
+      Text(
+        session.ready
+          ? "Sent files are saved in Android Downloads. To receive a file, choose it in Android, then choose where to save it on this Mac. Existing Mac files are not replaced."
+          : "Start or resume Android to transfer files.")
+    }
+  }
+}

@@ -1,0 +1,207 @@
+import AppKit
+import PlayerCore
+import SwiftUI
+
+/// Lets Android work in one Mac folder that a person picks. Nothing is
+/// remembered, so every session and every reconnect needs a new choice.
+@MainActor
+final class SharedFolder: ObservableObject {
+  enum State: Equatable {
+    case off, choosing
+    case connecting(URL)
+    case sharing(URL)
+    case stopping(URL)
+  }
+
+  @Published private(set) var state = State.off
+  @Published private(set) var status: String?
+
+  private var task: Task<Void, Never>?
+  private var panel: NSOpenPanel?
+  private var run = UUID()
+  private var disconnected = false
+
+  /// True from opening the chooser until the folder is closed again. Stopping
+  /// still counts, because Android's last file operation may be finishing.
+  var active: Bool { state != .off }
+
+  func choose(session: RuntimeManager) {
+    guard !active else { return }
+    guard let record = session.record, session.ready, session.ownsEngine else {
+      status = "Start or resume the local engine before sharing a folder."
+      return
+    }
+    let run = UUID()
+    self.run = run
+    disconnected = false
+    status = nil
+    state = .choosing
+    task = Task {
+      status = await share(record, session: session, run: run)
+      task = nil
+      state = .off
+      session.pauseIfIdle()
+    }
+  }
+
+  func stop() {
+    task?.cancel()
+    panel?.cancel(nil)
+    switch state {
+    case .connecting(let folder), .sharing(let folder): state = .stopping(folder)
+    case .off, .choosing, .stopping: break
+    }
+  }
+
+  /// Call when the Android session ends.
+  func disconnect() {
+    guard active else {
+      status = nil
+      return
+    }
+    disconnected = true
+    stop()
+  }
+
+  /// Returns the message to leave behind once the folder is closed.
+  private func share(_ record: SessionRecord, session: RuntimeManager, run: UUID) async -> String? {
+    guard let folder = await pick() else {
+      return disconnected ? "Android disconnected. Nothing was shared." : nil
+    }
+    guard session.record?.id == record.id, session.ready, session.ownsEngine else {
+      return "Nothing was shared. Android stopped or paused while you were choosing."
+    }
+    let scoped = folder.startAccessingSecurityScopedResource()
+    defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+
+    let name = folder.lastPathComponent
+    let values = try? folder.resourceValues(forKeys: [
+      .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey,
+    ])
+    guard folder.isFileURL, values?.isDirectory == true, values?.isPackage != true,
+      values?.isSymbolicLink != true
+    else {
+      return "Nothing was shared. “\(name)” is not a readable, ordinary folder."
+    }
+
+    state = .connecting(folder)
+    do {
+      try await record.guest.shareFolder(
+        folder, connected: { @MainActor [weak self] in self?.connected(run) })
+    } catch {
+      if !Task.isCancelled, !(error is CancellationError) {
+        if case .connecting = state {
+          return "Could not share “\(name)”. \(error.localizedDescription)"
+        }
+        return "“\(name)” is no longer shared. \(error.localizedDescription)"
+      }
+    }
+    if disconnected { return "Android disconnected. “\(name)” is no longer shared." }
+    if Task.isCancelled { return "“\(name)” is no longer shared." }
+    return "Android closed the connection. “\(name)” is no longer shared."
+  }
+
+  /// A late callback must not revive a folder that is stopping.
+  private func connected(_ run: UUID) {
+    guard run == self.run, case .connecting(let folder) = state else { return }
+    state = .sharing(folder)
+  }
+
+  /// `stop()` dismisses the panel, which also completes this wait.
+  private func pick() async -> URL? {
+    guard !Task.isCancelled else { return nil }
+    let panel = NSOpenPanel()
+    panel.title = "Share a Folder with Android"
+    panel.message =
+      "Android can read, change and add files in this folder and its subfolders until you stop sharing. Changes affect the originals on your Mac and cannot be undone here."
+    panel.prompt = "Share Folder"
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.canCreateDirectories = true
+    panel.allowsMultipleSelection = false
+    self.panel = panel
+    defer { self.panel = nil }
+    let response = await withCheckedContinuation { continuation in
+      panel.begin { continuation.resume(returning: $0) }
+      NSApp.activate()
+    }
+    guard response == .OK, !Task.isCancelled else { return nil }
+    return panel.url
+  }
+}
+
+struct SharedFolderSection: View {
+  @ObservedObject var folder: SharedFolder
+  @ObservedObject var session: RuntimeManager
+
+  var body: some View {
+    Section {
+      switch folder.state {
+      case .off:
+        LabeledContent("Mac folder") {
+          Button("Choose Folder…") { folder.choose(session: session) }
+            .disabled(!session.ready || !session.ownsEngine)
+        }
+        if let status = folder.status {
+          Text(status).foregroundStyle(.secondary).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      case .choosing:
+        HStack {
+          ProgressView().controlSize(.small)
+          Text("Choosing a folder…")
+          Spacer()
+          Button("Cancel", action: folder.stop)
+        }
+      case .connecting(let url):
+        row("Connecting to Android…", url: url, busy: true) {
+          Button("Cancel", action: folder.stop)
+        }
+      case .sharing(let url):
+        row(
+          session.phase == .paused ? "Shared, Android is paused" : "Shared with Android", url: url
+        ) {
+          Button("Stop Sharing", action: folder.stop)
+        }
+      case .stopping(let url):
+        row("Stopping…", url: url, busy: true) { EmptyView() }
+      }
+    } header: {
+      Text("Shared folder")
+    } footer: {
+      Text(availability)
+      Text(
+        "While shared, Android can read, change and add files in the folder and its subfolders. Edits change the originals on your Mac, and stopping does not undo them. Let Android finish saving before you stop."
+      )
+      Text(
+        "Android cannot delete or rename anything. Hidden files, links, executables and packages are not shared. Sharing ends with the Android session, and the player does not remember the folder."
+      )
+    }
+  }
+
+  private var availability: String {
+    if session.settings.mode == .attach { return "Available with the local engine only." }
+    if folder.active { return "Open the folder from the file picker in an Android app." }
+    return session.ready
+      ? "Choose one folder to use from Android’s file picker."
+      : "Start or resume Android to share a folder."
+  }
+
+  private func row(
+    _ title: String, url: URL, busy: Bool = false, @ViewBuilder action: () -> some View
+  ) -> some View {
+    HStack {
+      if busy { ProgressView().controlSize(.small) }
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+        Text(url.path)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer()
+      action()
+    }
+  }
+}

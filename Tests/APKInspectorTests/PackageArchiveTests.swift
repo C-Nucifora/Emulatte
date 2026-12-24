@@ -1,0 +1,337 @@
+#if os(macOS)
+  import Foundation
+  import Testing
+
+  @testable import APKInspector
+
+  @Suite("Package inspection")
+  struct PackageArchiveTests {
+    // MARK: Valid packages
+
+    @Test func readsAndStreamsAStandaloneAPK() throws {
+      let internet = "android.permission.INTERNET"
+      let apk = try makeAPK(
+        version: 42,
+        attributes: [("versionCodeMajor", .int(1)), ("versionName", .string("1.2.3"))],
+        children: [
+          Node("uses-sdk", [("minSdkVersion", .int(26)), ("targetSdkVersion", .int(35))]),
+          Node("uses-permission", [("name", .string(internet))]),
+          Node("uses-permission-sdk-23", [("name", .string(internet))]),
+          Node("application", [("label", .string("Café"))]),
+        ], abis: ["arm64-v8a"], deflated: true)
+      try withFiles([("player.apk", apk)]) { urls in
+        let archive = try PackageArchive(url: urls[0])
+        let summary = archive.summary
+        #expect(summary.format == .apk)
+        #expect(summary.packageName == playerPackage)
+        #expect(summary.label == "Café")
+        #expect(summary.versionName == "1.2.3")
+        #expect(summary.versionCode == 1 << 32 | 42)
+        #expect(summary.minSdk == 26)
+        #expect(summary.targetSdk == 35)
+        #expect(summary.permissions == [internet])
+        #expect(summary.nativeABIs == ["arm64-v8a"])
+        #expect(summary.installBytes == UInt64(apk.count))
+        #expect(summary.isInstallable)
+
+        let part = try #require(summary.parts.first)
+        #expect(summary.parts.count == 1)
+        #expect(part.installName == "base.apk")
+        #expect(try bytes(of: part, in: archive) == apk)
+      }
+    }
+
+    @Test func bundleUsesItsSplitsAndTheirTranslations() throws {
+      let base = try makeAPK(
+        children: [Node("application", [("label", .reference(labelID))])],
+        files: [ZipFile("resources.arsc", resourceTable(label: "Player"))])
+      let french = try makeAPK(
+        split: "config.fr",
+        files: [ZipFile("resources.arsc", resourceTable(label: "Lecteur", language: "fr"))])
+      let arm64 = try makeAPK(split: "config.arm64_v8a", abis: ["arm64-v8a"])
+      let bundle = try zip([
+        ZipFile("standalones/standalone-x86.apk", try makeAPK(abis: ["x86"])),
+        ZipFile("splits/base-fr.apk", french),
+        ZipFile("splits/base-x86.apk", try makeAPK(split: "config.x86", abis: ["x86"])),
+        ZipFile("splits/base-arm64_v8a.apk", arm64, deflated: true),
+        ZipFile("splits/base-master.apk", base),
+      ])
+      try withFiles([("player.apks", bundle)]) { urls in
+        let archive = try PackageArchive(url: urls[0], languages: ["fr-FR"])
+        let summary = archive.summary
+        #expect(summary.format == .apks)
+        #expect(summary.label == "Lecteur")
+        #expect(
+          summary.parts.map(\.entryPath) == [
+            "splits/base-master.apk", "splits/base-arm64_v8a.apk", "splits/base-fr.apk",
+          ])
+        #expect(summary.skippedSplits == ["config.x86"])
+        #expect(summary.isInstallable)
+        #expect(try summary.parts.map { try bytes(of: $0, in: archive) } == [base, arm64, french])
+
+        #expect(try PackageArchive(url: urls[0], languages: ["de"]).summary.label == "Player")
+      }
+    }
+
+    @Test func xapkInstallsDeclaredAPKsAndExpansions() throws {
+      let destination = "Android/obb/\(playerPackage)/main.7.\(playerPackage).obb"
+      try withFiles([("player.xapk", try xapk(expansionPath: destination))]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.format == .xapk)
+        #expect(summary.parts.map(\.entryPath) == ["player.apk"])
+        #expect(
+          summary.obbFiles == [OBBFile(entryPath: "main.obb", destination: destination, size: 5)])
+        #expect(summary.obbBytes == 5)
+      }
+    }
+
+    // MARK: Split selection
+
+    @Test func batchGroupsLooseSplitsWithTheirBase() throws {
+      let arm64 = try makeAPK(split: "config.arm64_v8a", abis: ["arm64-v8a"])
+      let base = try makeAPK()
+      // Some configuration splits have no version code of their own.
+      let x86 = try makeAPK(split: "config.x86", version: nil, abis: ["x86"])
+      let files = [
+        ("arm64.apk", arm64), ("player.apk", base), ("x86.apk", x86),
+        ("other.apk", try makeAPK("com.example.other")),
+      ]
+      try withFiles(files) { urls in
+        let results = PackageArchive.inspectBatch(urls)
+        #expect(results.map { $0.url } == [urls[1], urls[3]])
+        let archive = try #require(results.first).result.get()
+        let summary = archive.summary
+        #expect(
+          summary.parts.map(\.installName) == ["base.apk", "split_config.arm64_v8a.apk"])
+        #expect(summary.skippedSplits == ["config.x86"])
+        #expect(summary.nativeABIs == ["arm64-v8a", "x86"])
+        #expect(summary.isInstallable)
+        #expect(try summary.parts.map { try bytes(of: $0, in: archive) } == [base, arm64])
+
+        let skipped = APKPart(entryPath: nil, splitName: "config.x86", size: UInt64(x86.count))
+        #expect(throws: PackageError.unselectedPart) { try bytes(of: skipped, in: archive) }
+      }
+    }
+
+    @Test func batchRejectsSplitsWithoutAMatchingBase() throws {
+      let files = [
+        ("base.apk", try makeAPK(version: 7)),
+        ("split.apk", try makeAPK(split: "config.arm64_v8a", version: 8, abis: ["arm64-v8a"])),
+      ]
+      try withFiles(files) { urls in
+        let mixed = PackageArchive.inspectBatch(urls)
+        #expect(mixed.map { $0.url } == urls)
+        for item in mixed { expectMalformed { try item.result.get() } }
+
+        let orphan = try #require(PackageArchive.inspectBatch([urls[1]]).first)
+        #expect(throws: PackageError.noBaseAPK) { try orphan.result.get() }
+      }
+    }
+
+    @Test func requiredSplitTypesMustComeFromAnInstalledSplit() throws {
+      let files = [
+        (
+          "base.apk",
+          try makeAPK(attributes: [
+            ("isSplitRequired", .bool(true)), ("requiredSplitTypes", .string("base__abi")),
+          ])
+        ),
+        ("arm64.apk", try abiSplit("arm64-v8a")),
+        ("x86.apk", try abiSplit("x86")),
+      ]
+      try withFiles(files) { urls in
+        let baseOnly = try issues([urls[0]])
+        let withArm64 = try issues([urls[0], urls[1]])
+        let withX86 = try issues([urls[0], urls[2]])
+        #expect(baseOnly == [.missingRequiredSplits])
+        #expect(withArm64.isEmpty)
+        #expect(withX86 == [.noArm64Code(abis: ["x86"]), .missingRequiredSplits])
+      }
+    }
+
+    // MARK: Guest compatibility
+
+    @Test(
+      arguments: [
+        ([], true), (["arm64-v8a", "x86_64"], true), (["armeabi-v7a", "x86_64"], false),
+      ] as [([String], Bool)])
+    func nativeCodeNeedsAnArm64Library(abis: [String], runs: Bool) throws {
+      try withFiles([("player.apk", try makeAPK(abis: abis))]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.compatibility == (runs ? [] : [.noArm64Code(abis: abis)]))
+        #expect(summary.isInstallable == runs)
+      }
+    }
+
+    @Test func featureModulesNeedTheirOwnArm64Libraries() throws {
+      let files = [
+        ("base.apk", try makeAPK(abis: ["arm64-v8a"])),
+        (
+          "camera.apk",
+          try makeAPK(
+            split: "camera", attributes: [("isFeatureSplit", .bool(true))], abis: ["x86"])
+        ),
+        (
+          "camera-arm64.apk",
+          try makeAPK(
+            split: "camera.config.arm64_v8a",
+            attributes: [("configForSplit", .string("camera"))], abis: ["arm64-v8a"])
+        ),
+      ]
+      try withFiles(files) { urls in
+        let withX86 = try issues(Array(urls.prefix(2)))
+        let withArm64 = try issues(urls)
+        #expect(withX86 == [.noArm64Code(abis: ["x86"])])
+        #expect(withArm64.isEmpty)
+      }
+    }
+
+    @Test func recheckingTheGuestVersionKeepsOtherIssues() throws {
+      let apk = try makeAPK(
+        attributes: [("isSplitRequired", .bool(true))],
+        children: [Node("uses-sdk", [("minSdkVersion", .int(38))])])
+      try withFiles([("player.apk", apk)]) { urls in
+        let summary = try PackageArchive(url: urls[0], guestSDK: 37).summary
+        #expect(
+          summary.compatibility == [
+            .missingRequiredSplits, .requiresNewerAndroid(minSdk: 38, available: 37),
+          ])
+        #expect(summary.compatibility(forSDK: 38) == [.missingRequiredSplits])
+      }
+    }
+
+    // MARK: Malformed input
+
+    enum Damage: CaseIterable {
+      case plainText, truncated, noManifest, changedManifest, encrypted, unknownCompression
+    }
+
+    @Test(arguments: Damage.allCases)
+    func damagedArchivesReportTheirCause(damage: Damage) throws {
+      var apk = try makeAPK()
+      let manifest = try #require(apk.range(of: Data("AndroidManifest.xml".utf8))).upperBound
+      let directory = try #require(apk.range(of: Data([0x50, 0x4B, 0x01, 0x02]))).lowerBound
+      let expected: PackageError
+      switch damage {
+      case .plainText:
+        apk = Data("This is a web page, saved with the wrong extension.".utf8)
+        expected = .unknownFormat
+      case .truncated:
+        apk.removeLast()
+        expected = .unknownFormat
+      case .noManifest:
+        apk = try zip([ZipFile("classes.dex", Data())])
+        expected = .unknownFormat
+      case .changedManifest:
+        apk[manifest + 20] ^= 1
+        expected = .checksumMismatch("AndroidManifest.xml")
+      case .encrypted:
+        apk[directory + 8] |= 1
+        expected = .encrypted
+      case .unknownCompression:
+        apk[directory + 10] = 12
+        expected = .unsupportedCompression(12)
+      }
+      try withFiles([("player.apk", apk)]) { urls in
+        #expect(throws: expected) { try PackageArchive(url: urls[0]) }
+      }
+    }
+
+    @Test(arguments: [["../evil"], ["/evil"], ["lib\\evil"], ["classes.dex", "classes.dex"]])
+    func unsafeOrDuplicateZIPPathsAreRejected(paths: [String]) throws {
+      let apk = try makeAPK(files: paths.map { ZipFile($0, Data()) })
+      try withFiles([("player.apk", apk)]) { urls in
+        expectMalformed { try PackageArchive(url: urls[0]) }
+      }
+    }
+
+    @Test func invalidManifestIdentitiesAreRejected() throws {
+      let files = [
+        ("package.apk", try makeAPK("player")),
+        ("path.apk", try makeAPK("com.example/../player")),
+        ("split.apk", try makeAPK(split: "../config.x86")),
+        ("version.apk", try makeAPK(version: -1)),
+      ]
+      try withFiles(files) { urls in
+        for url in urls { expectMalformed { try PackageArchive(url: url) } }
+      }
+    }
+
+    @Test(arguments: [
+      "Android/obb/com.example.other/main.obb",
+      "Android/obb/\(playerPackage)/../main.obb",
+      "/Android/obb/\(playerPackage)/main.obb",
+    ])
+    func expansionsCannotLeaveTheirPackageDirectory(path: String) throws {
+      try withFiles([("player.xapk", try xapk(expansionPath: path))]) { urls in
+        expectMalformed { try PackageArchive(url: urls[0]) }
+      }
+    }
+
+    @Test func truncatedBinaryXMLNeverParses() throws {
+      let document = binaryXML(
+        Node("manifest", [("versionCode", .int(7))], [Node("application")]))
+      #expect(try BinaryXML.parse(document).children.map(\.name) == ["application"])
+      for count in 8..<document.count {
+        // Correct the declared length so parsing reaches the damaged chunk.
+        var length = Data()
+        length.append32(count)
+        var truncated = Data(document.prefix(count))
+        truncated.replaceSubrange(4..<8, with: length)
+        #expect(throws: PackageError.self, "\(count) bytes") { try BinaryXML.parse(truncated) }
+      }
+    }
+
+    /// The ZIP fixtures use the parser's CRC-32, so check it against the standard test vector.
+    @Test func checksumMatchesTheStandardVector() {
+      #expect(CRC32.checksum(Data("123456789".utf8)) == 0xCBF4_3926)
+    }
+  }
+
+  private func abiSplit(_ abi: String) throws -> Data {
+    try makeAPK(
+      split: "config.\(abi.replacingOccurrences(of: "-", with: "_"))",
+      attributes: [("splitTypes", .string("base__abi"))], abis: [abi])
+  }
+
+  /// Includes a second base APK that the XAPK manifest leaves out.
+  private func xapk(expansionPath: String) throws -> Data {
+    let manifest = """
+      {
+        "package_name": "\(playerPackage)",
+        "split_apks": [{"id": "base", "file": "player.apk"}],
+        "expansions": [{"file": "main.obb", "install_path": "\(expansionPath)"}]
+      }
+      """
+    return try zip([
+      ZipFile("manifest.json", Data(manifest.utf8)),
+      ZipFile("player.apk", try makeAPK()),
+      ZipFile("undeclared.apk", try makeAPK()),
+      ZipFile("main.obb", Data("scene".utf8)),
+    ])
+  }
+
+  private func issues(_ urls: [URL]) throws -> [CompatibilityIssue] {
+    let results = PackageArchive.inspectBatch(urls)
+    #expect(results.count == 1)
+    return try #require(results.first).result.get().summary.compatibility
+  }
+
+  private func bytes(of part: APKPart, in archive: PackageArchive) throws -> Data {
+    var data = Data()
+    try archive.stream(part) { data.append($0) }
+    return data
+  }
+
+  private func expectMalformed<T>(
+    sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T
+  ) {
+    do {
+      _ = try body()
+      Issue.record("Expected a malformed package error.", sourceLocation: sourceLocation)
+    } catch PackageError.malformed {
+    } catch {
+      Issue.record(error, sourceLocation: sourceLocation)
+    }
+  }
+#endif

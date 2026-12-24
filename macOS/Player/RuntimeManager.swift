@@ -1,0 +1,701 @@
+import AppKit
+import EngineClient
+import Foundation
+import PlayerCore
+
+@MainActor
+final class RuntimeManager: NSObject, ObservableObject {
+  enum Phase: Equatable {
+    case stopped, starting, waitingForAndroid, running, paused, stopping
+
+    var label: String {
+      switch self {
+      case .stopped: "Offline"
+      case .starting: "Starting engine"
+      case .waitingForAndroid: "Waiting for Android"
+      case .running: "Running"
+      case .paused: "Paused"
+      case .stopping: "Stopping"
+      }
+    }
+  }
+
+  private static let configKey = "runtimeConfiguration"
+  private static let pauseKey = "pauseAfterLastApp"
+  static let requestWake = Notification.Name("org.local.emulatte.wake")
+  static let requestSystem = Notification.Name("org.local.emulatte.showSystem")
+  static let wakeReady = Notification.Name("org.local.emulatte.wakeReady")
+  static let startFailed = Notification.Name("org.local.emulatte.startFailed")
+  static let sessionEnded = Notification.Name("org.local.emulatte.sessionEnded")
+  static let willPause = Notification.Name("org.local.emulatte.willPause")
+  static let pauseCancelled = Notification.Name("org.local.emulatte.pauseCancelled")
+
+  /// Only public identifiers travel over distributed notifications. A request
+  /// never supplies an executable, engine path or package to the manager.
+  struct WakeRequest: Equatable {
+    let pid: pid_t
+    let token: UUID
+    let session: UUID?
+
+    init(session: UUID?) {
+      pid = getpid()
+      token = UUID()
+      self.session = session
+    }
+
+    var payload: String {
+      "\(pid):\(token.uuidString):\(session?.uuidString ?? "")"
+    }
+
+    init?(_ notification: Notification) {
+      guard let text = notification.object as? String else { return nil }
+      let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+      guard parts.count == 3, let pid = Int32(parts[0]), pid > 1,
+        let token = UUID(uuidString: String(parts[1]))
+      else { return nil }
+      self.pid = pid
+      self.token = token
+      session = UUID(uuidString: String(parts[2]))
+      if !parts[2].isEmpty && session == nil { return nil }
+    }
+  }
+
+  @Published var settings: RuntimeConfiguration {
+    didSet {
+      if let data = try? JSONEncoder().encode(settings) {
+        UserDefaults.standard.set(data, forKey: Self.configKey)
+      }
+    }
+  }
+  @Published var pauseAfterLastApp = UserDefaults.standard.bool(forKey: RuntimeManager.pauseKey) {
+    didSet {
+      UserDefaults.standard.set(pauseAfterLastApp, forKey: Self.pauseKey)
+      if !pauseAfterLastApp { idlePausePending = false }
+    }
+  }
+  @Published private(set) var phase: Phase = .stopped
+  @Published private(set) var library: [GuestApp] = []
+  @Published private(set) var sdk = 37
+  @Published private(set) var graphics: String?
+  @Published private(set) var gpuHasFrame = false
+  @Published private(set) var gpuStallMilliseconds: Int?
+  @Published private(set) var bootTime: Duration?
+  @Published private(set) var record: SessionRecord?
+  @Published private(set) var hasControl = false
+  @Published var error: String?
+  var onStop: (() -> Void)?
+  var onReady: ((SessionRecord) -> Void)?
+  var onShowLibrary: (() -> Void)?
+  var onShowSystem: (() -> Void)?
+  var canPauseWhenIdle: (() -> Bool)?
+  var onTermination: ((Bool) -> Void)?
+  var onPause: ((Bool) -> Void)?
+
+  private var plan: RuntimePlan?
+  private var preparing: Task<RuntimePlan, Error>?
+  private var systemRequestedBy: pid_t?
+  private var sessionLock: SessionLock?
+  private var frameNames = Set<String>()
+  private var attachedPrimaryGeneration: UInt32?
+  private var control: EngineControl?
+  private var connection: Task<Void, Never>?
+  private var subscription: Task<Void, Never>?
+  private var stopping: Task<Void, Never>?
+  private var pauseRequested = false
+  private var resumeAfterPause = false
+  private var idlePausePending = false
+  private var launchers: [pid_t: NSRunningApplication] = [:]
+  private var waiting: [pid_t: WakeRequest] = [:]
+  private var failed: [pid_t: UUID] = [:]
+  // A Dock launcher starts without a session. Once answered it belongs to
+  // that VM for its lifetime, including retries already in the event queue.
+  private var launcherSessions: [pid_t: UUID] = [:]
+  private var identifier = UUID()
+  private var started = ContinuousClock.now
+
+  var runtime: URL? { plan?.runtime }
+  var instance: URL? { plan?.instance }
+  var ownsEngine: Bool { plan?.process != nil }
+  var enginePID: pid_t? {
+    guard let process = plan?.process, process.isRunning else { return nil }
+    return process.processIdentifier
+  }
+  var ready: Bool { phase == .running }
+
+  override init() {
+    settings =
+      UserDefaults.standard.data(forKey: Self.configKey).flatMap {
+        try? JSONDecoder().decode(RuntimeConfiguration.self, from: $0)
+      }
+      ?? {
+        var initial = RuntimeConfiguration()
+        if let hz = NSScreen.screens.map(\.maximumFramesPerSecond).max(), hz > 0 {
+          initial.refreshRate = min(240, max(24, hz))
+        }
+        return initial
+      }()
+    super.init()
+    DistributedNotificationCenter.default().addObserver(
+      self, selector: #selector(wake(_:)), name: Self.requestWake, object: nil)
+    DistributedNotificationCenter.default().addObserver(
+      self, selector: #selector(wake(_:)), name: Self.requestSystem, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(launcherExited(_:)),
+      name: NSWorkspace.didTerminateApplicationNotification,
+      object: nil)
+  }
+
+  private func isLauncher(_ app: NSRunningApplication) -> Bool {
+    guard app.bundleIdentifier?.hasPrefix(PlayerPaths.identifier + ".launcher.") == true,
+      let folder = app.bundleURL?.deletingLastPathComponent().deletingLastPathComponent()
+    else { return false }
+    return folder.standardizedFileURL.path == PlayerPaths.launchers.standardizedFileURL.path
+  }
+
+  @objc private func launcherExited(_ note: Notification) {
+    guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+    else { return }
+    let pid = app.processIdentifier
+    if let launcher = launchers[pid] {
+      guard launcher == app else { return }
+    } else if !isLauncher(app) {
+      return
+    }
+    let session = launcherSessions[pid]
+    launchers[pid] = nil
+    if systemRequestedBy == pid { systemRequestedBy = nil }
+    waiting[pid] = nil
+    failed[pid] = nil
+    launcherSessions[pid] = nil
+    // Android may already be booting a new session after a guest reboot.
+    guard session == nil || session == record?.id else { return }
+    if ownsEngine && pauseAfterLastApp && phase != .stopping {
+      idlePausePending = true
+    }
+    guard let record, let control else { return }
+    for lease in DisplayLease.abandoned(session: record.id, pid: app.processIdentifier) {
+      control.post(.touch(display: lease.index, contacts: []))
+      control.post(.displayOff(lease.index)) { [weak self, lease] result in
+        switch result {
+        case .success: lease.markDisconnected()
+        case .failure(let failure):
+          Task { @MainActor in
+            guard let self, self.record?.id == record.id else { return }
+            self.error =
+              "Could not close Android display \(lease.index). \(failure.localizedDescription)"
+          }
+        }
+      }
+    }
+    pauseIfIdle(excluding: app.processIdentifier)
+  }
+
+  /// Closing a launcher can race with an installer prompt or another launch.
+  /// Recheck after either finishes, without polling the process list.
+  func pauseIfIdle(excluding pid: pid_t? = nil) {
+    guard idlePausePending, ready, ownsEngine, pauseAfterLastApp, !pauseRequested, waiting.isEmpty,
+      canPauseWhenIdle?() == true
+    else { return }
+    if NSWorkspace.shared.runningApplications.contains(where: { app in
+      if let session = launcherSessions[app.processIdentifier], session != record?.id {
+        return false
+      }
+      return app.processIdentifier != pid && !app.isTerminated && isLauncher(app)
+    }) {
+      return
+    }
+    idlePausePending = false
+    togglePause()
+  }
+
+  @objc private func wake(_ note: Notification) {
+    guard let request = WakeRequest(note),
+      let source = NSRunningApplication(processIdentifier: request.pid), isLauncher(source)
+    else { return }
+    if let previous = launchers[request.pid], previous != source {
+      // The old process exited and its termination notice is still queued.
+      waiting[request.pid] = nil
+      failed[request.pid] = nil
+      launcherSessions[request.pid] = nil
+    }
+    launchers[request.pid] = source
+    if let expected = request.session ?? launcherSessions[request.pid], record?.id != expected {
+      answer(request, success: false)
+      return
+    }
+    if note.name == Self.requestSystem {
+      guard hasControl else {
+        if phase == .starting || phase == .stopped { systemRequestedBy = request.pid }
+        return
+      }
+      onShowSystem?()
+      if phase == .paused || (phase == .waitingForAndroid && !ownsEngine) { togglePause() }
+      return
+    }
+    guard failed[request.pid] != request.token, phase != .stopping else {
+      if phase == .stopping && failed[request.pid] != request.token { onShowLibrary?() }
+      answer(request, success: false)
+      return
+    }
+    idlePausePending = false
+    let first = waiting[request.pid] != request
+    waiting[request.pid] = request
+    if pauseRequested {
+      resumeAfterPause = true
+    } else if phase == .paused {
+      togglePause()
+    } else if phase == .waitingForAndroid && !ownsEngine && first {
+      togglePause()
+    } else if ready {
+      answerWaitingLaunchers()
+    } else if phase == .stopped {
+      if settings.isConfigured {
+        start()
+      } else {
+        onShowLibrary?()
+        failWaitingLaunchers()
+      }
+    }
+  }
+
+  private func answer(_ request: WakeRequest, success: Bool) {
+    if waiting[request.pid] == request { waiting[request.pid] = nil }
+    if success {
+      launcherSessions[request.pid] = record?.id
+    } else {
+      failed[request.pid] = request.token
+    }
+    DistributedNotificationCenter.default().postNotificationName(
+      success ? Self.wakeReady : Self.startFailed, object: request.token.uuidString,
+      userInfo: nil, deliverImmediately: true)
+  }
+
+  private func answerWaitingLaunchers() {
+    guard ready, !pauseRequested else { return }
+    for request in waiting.values { answer(request, success: true) }
+  }
+
+  func start() {
+    guard phase == .stopped else { return }
+    let token = UUID()
+    identifier = token
+    started = .now
+    phase = .starting
+    error = nil
+    bootTime = nil
+    graphics = nil
+    gpuHasFrame = false
+    gpuStallMilliseconds = nil
+    do {
+      sessionLock = try SessionLock()
+    } catch {
+      self.error = error.localizedDescription
+      finish()
+      return
+    }
+    // Initial image import can cross volumes. Keep the UI responsive and
+    // retain the session lock until even a cancelled import has cleaned up.
+    let worker = Task.detached(priority: .userInitiated) { [settings] in
+      try settings.prepare()
+    }
+    preparing = worker
+    Task {
+      let result = await worker.result
+      preparing = nil
+      guard identifier == token, phase == .starting else {
+        if case .success(let plan) = result { plan.cleanUp() }
+        if identifier == token { finish() }
+        return
+      }
+      launch(result, token: token)
+    }
+  }
+
+  private func launch(_ result: Result<RuntimePlan, Error>, token: UUID) {
+    do {
+      let plan = try result.get()
+      self.plan = plan
+      if let selection = plan.selection { settings.selection = selection }
+      if let process = plan.process {
+        process.terminationHandler = { [weak self] finished in
+          let status = finished.terminationStatus
+          Task { @MainActor in self?.engineExited(token: token, status: status) }
+        }
+        try process.run()
+      }
+      connection = Task { [weak self] in
+        do {
+          try await self?.connect(plan, token: token)
+        } catch is CancellationError {
+          return
+        } catch {
+          guard let self, self.identifier == token else { return }
+          self.error = error.localizedDescription
+          self.stop()
+        }
+      }
+    } catch {
+      self.error = error.localizedDescription
+      finish()
+    }
+  }
+
+  private func connect(_ plan: RuntimePlan, token: UUID) async throws {
+    while true {
+      try Task.checkCancellation()
+      do {
+        control = try EngineControl(socketPath: plan.controlPath)
+        break
+      } catch EngineError.cannotConnect(_, let code)
+        where plan.process != nil && (code == ENOENT || code == ECONNREFUSED)
+      {
+        try await Task.sleep(for: .milliseconds(150))
+      }
+    }
+    hasControl = true
+    let initial = try EngineEvents(socketPath: plan.controlPath)
+    subscription = Task { [weak self] in
+      var events = initial
+      do {
+        while !Task.isCancelled {
+          do {
+            for try await event in events {
+              guard let self, self.identifier == token, !Task.isCancelled else { return }
+              self.receive(event)
+            }
+            return
+          } catch EngineError.disconnected where plan.process != nil {
+            // An engine may drop a subscription while remaining alive. A
+            // replacement subscription replays the current frame layouts.
+            guard let process = plan.process, process.isRunning else { return }
+            try await Task.sleep(for: .milliseconds(150))
+            guard process.isRunning, self?.identifier == token else { return }
+            events = try EngineEvents(socketPath: plan.controlPath)
+          }
+        }
+      } catch {
+        guard let self, self.identifier == token, !Task.isCancelled else { return }
+        if let process = plan.process, !process.isRunning { return }
+        self.error = error.localizedDescription
+        self.stop()
+      }
+    }
+    phase = .waitingForAndroid
+    if !ownsEngine && (!waiting.isEmpty || systemRequestedBy != nil) { togglePause() }
+    if let pid = systemRequestedBy {
+      systemRequestedBy = nil
+      if let launcher = launchers[pid], !launcher.isTerminated { onShowSystem?() }
+    }
+    let session = SessionRecord(
+      runtime: plan.runtime, refreshRate: ownsEngine ? settings.refreshRate : nil)
+    while true {
+      try Task.checkCancellation()
+      do {
+        let result = try await initialLibrary(session.guest)
+        try Task.checkCancellation()
+        guard identifier == token else { return }
+        try session.publish()
+        record = session
+        replaceLibrary(result)
+        bootTime = started.duration(to: .now)
+        phase = .running
+        onReady?(session)
+        answerWaitingLaunchers()
+        pauseIfIdle()
+        return
+      } catch GuestError.unavailable {
+        // The guest starts listening after Android unlocks the primary user.
+      } catch GuestError.transport(let code)
+        where [ENOENT, ECONNRESET, ECONNREFUSED, ECONNABORTED, ENOTCONN, EPIPE, ETIMEDOUT, EAGAIN]
+        .contains(code)
+      {
+        // The engine can be reachable before the vsock device is ready.
+      }
+      try await Task.sleep(for: .milliseconds(500))
+    }
+  }
+
+  /// A guest can restart while vsock is connecting. Only repeat the
+  /// read-only startup call, never a user operation such as an install.
+  private func initialLibrary(_ guest: GuestClient) async throws -> (sdk: Int, apps: [GuestApp]) {
+    try await withThrowingTaskGroup(of: (Int, [GuestApp]).self) { group in
+      group.addTask { try await guest.list() }
+      group.addTask {
+        try await Task.sleep(for: .seconds(10))
+        throw GuestError.unavailable
+      }
+      defer { group.cancelAll() }
+      guard let result = try await group.next() else { throw CancellationError() }
+      return result
+    }
+  }
+
+  private func replaceLibrary(_ result: (sdk: Int, apps: [GuestApp])) {
+    sdk = result.sdk
+    var seen = Set<String>()
+    library = result.apps.filter { seen.insert($0.id).inserted }
+      .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+  }
+
+  func refresh() async throws {
+    guard let record, ready else { throw PlayerError("Start Android to refresh your apps.") }
+    let result = try await record.guest.list()
+    guard record.id == self.record?.id else { return }
+    replaceLibrary(result)
+  }
+
+  private func receive(_ event: EngineEvent) {
+    switch event {
+    case .layout(let layout):
+      // With an external engine the same socket survives a guest reboot.
+      // The first primary layout then starts the generation counter over.
+      if !ownsEngine, layout.display == 0 {
+        if let previous = attachedPrimaryGeneration, layout.generation <= previous, record != nil {
+          error = "The external Android guest restarted. Connect again to open its new session."
+          stop()
+          return
+        }
+        attachedPrimaryGeneration = layout.generation
+      }
+      if let pid = plan?.process?.processIdentifier,
+        layout.sharedMemoryName == "/avo.\(pid).\(layout.display).\(layout.generation)"
+      {
+        frameNames.insert(layout.sharedMemoryName)
+      }
+    case .other(let line) where line.hasPrefix("audio playback "):
+      if let pid = plan?.process?.processIdentifier, line.hasSuffix(" shm:/avo.\(pid).audio") {
+        frameNames.insert("/avo.\(pid).audio")
+      }
+    case .paused where record != nil: applyPause(true)
+    case .resumed where record != nil: applyPause(false)
+    case .other(let line) where line.hasPrefix("gpu active "):
+      graphics = String(line.dropFirst("gpu active ".count))
+    case .other(let line) where line.hasPrefix("gpu first-frame "):
+      gpuHasFrame = true
+    case .other(let line) where line.hasPrefix("gpu stalled "):
+      gpuStallMilliseconds = Int(line.dropFirst("gpu stalled ".count))
+    case .other("disk full on"):
+      error = "Android has stopped writing to disk. Free space on the Mac to continue."
+    default: break
+    }
+  }
+
+  private func applyPause(_ paused: Bool) {
+    guard record != nil, phase != .stopping else { return }
+    let next: Phase = paused ? .paused : .running
+    guard phase != next else { return }
+    phase = next
+    if !paused || !pauseRequested { onPause?(paused) }
+  }
+
+  func togglePause() {
+    guard let control, !pauseRequested,
+      phase == .running || phase == .paused || phase == .waitingForAndroid
+    else { return }
+    let resuming = phase != .running
+    idlePausePending = false
+    pauseRequested = true
+    if !resuming {
+      onPause?(true)
+      notify(Self.willPause)
+    }
+    let token = identifier
+    Task {
+      defer {
+        if identifier == token {
+          pauseRequested = false
+          let shouldWake = resumeAfterPause && !resuming && phase == .paused
+          resumeAfterPause = false
+          if shouldWake {
+            togglePause()
+          } else {
+            answerWaitingLaunchers()
+            pauseIfIdle()
+          }
+        }
+      }
+      do {
+        try await control.perform(resuming ? .resume : .pause)
+        if identifier == token, phase != .stopping {
+          applyPause(!resuming)
+          if resuming {
+            // A willPause notification can arrive after the socket's resume.
+            notify(Self.pauseCancelled)
+            control.wakeDisplay()
+          }
+        }
+      } catch {
+        if identifier == token, phase != .stopping {
+          onPause?(phase == .paused)
+          if phase != .paused { notify(Self.pauseCancelled) }
+          self.error = error.localizedDescription
+          if resuming && !waiting.isEmpty {
+            onShowLibrary?()
+            failWaitingLaunchers()
+          }
+        }
+      }
+    }
+  }
+
+  private func notify(_ name: Notification.Name) {
+    guard let record else { return }
+    DistributedNotificationCenter.default().postNotificationName(
+      name, object: record.id.uuidString, userInfo: nil, deliverImmediately: true)
+  }
+
+  /// Ask before interrupting a boot. Until the guest service replies we
+  /// cannot use the ordinary Android power-off request.
+  func requestStop() {
+    if record == nil, let process = plan?.process, process.isRunning, phase != .stopping {
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "Stop Android while it starts?"
+      alert.informativeText =
+        "Android is still starting and may be writing to its disk. If it cannot shut down cleanly, unsaved changes could be lost."
+      alert.addButton(withTitle: "Keep Starting")
+      alert.addButton(withTitle: "Stop Android").hasDestructiveAction = true
+      let token = identifier
+      let choice = alert.runModal()
+      guard identifier == token else { return }
+      guard choice == .alertSecondButtonReturn else {
+        replyToQuit(false)
+        return
+      }
+    }
+    stop()
+  }
+
+  private func stop() {
+    guard phase != .stopped, phase != .stopping else { return }
+    phase = .stopping
+    failWaitingLaunchers()
+    if let preparing {
+      preparing.cancel()
+      return
+    }
+    let client = record?.guest
+    let engine = control
+    disconnect()
+    guard let process = plan?.process, process.isRunning else {
+      engine?.close()
+      finish()
+      return
+    }
+    guard let client else {
+      engine?.close()
+      // The user stopped a boot before the service was ready.
+      process.terminate()
+      return
+    }
+    let token = identifier
+    stopping = Task {
+      defer { engine?.close() }
+      // Also queues behind an in-flight pause. Resume is idempotent.
+      try? await engine?.perform(.resume)
+      do {
+        try Task.checkCancellation()
+        try await client.shutdown()
+      } catch {
+        guard identifier == token, process.isRunning, !Task.isCancelled else { return }
+        self.error =
+          "Android could not confirm shutdown. \(error.localizedDescription) You can wait or force it to stop."
+        replyToQuit(false)
+        onShowLibrary?()
+      }
+    }
+  }
+
+  func forceStop() {
+    guard phase == .stopping, let process = plan?.process, process.isRunning else { return }
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Force Android to stop?"
+    alert.informativeText =
+      "Android may still be saving data. Forcing it to stop can lose changes or damage the Android disk."
+    alert.addButton(withTitle: "Keep Waiting")
+    alert.addButton(withTitle: "Force Stop").hasDestructiveAction = true
+    let result = alert.runModal()
+    guard process.isRunning else { return }
+    if result == .alertSecondButtonReturn {
+      stopping?.cancel()
+      process.terminate()
+    } else {
+      replyToQuit(false)
+    }
+  }
+
+  private func replyToQuit(_ allow: Bool) {
+    let reply = onTermination
+    onTermination = nil
+    reply?(allow)
+  }
+
+  private func disconnect() {
+    connection?.cancel()
+    subscription?.cancel()
+    connection = nil
+    subscription = nil
+    record?.withdraw()
+    notify(Self.sessionEnded)
+    record = nil
+    onStop?()
+    control = nil
+    hasControl = false
+    pauseRequested = false
+    resumeAfterPause = false
+    idlePausePending = false
+  }
+
+  private func engineExited(token: UUID, status: Int32) {
+    guard identifier == token else { return }
+    let restart = status == 77 && record != nil && phase != .stopping && onTermination == nil
+    if !restart, phase != .stopping, status != 0 {
+      switch status {
+      case 75:
+        error =
+          "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
+      case 76:
+        error =
+          "Android requested a factory reset. Emulatte stopped the VM. Check your backup before restarting."
+      case 70:
+        error =
+          "A virtual CPU stopped unexpectedly. Check the engine log before restarting Android."
+      default:
+        error =
+          "The engine exited with status \(status). Check the image, entitlements and engine logs."
+      }
+    }
+    finish()
+    if restart { start() }
+  }
+
+  private func failWaitingLaunchers() {
+    for request in waiting.values { answer(request, success: false) }
+  }
+
+  private func finish() {
+    failWaitingLaunchers()
+    identifier = UUID()
+    stopping?.cancel()
+    stopping = nil
+    if phase != .stopping {
+      control?.close()
+      disconnect()
+    }
+    if let process = plan?.process, !process.isRunning {
+      for name in frameNames { _ = shm_unlink(name) }
+    }
+    frameNames.removeAll()
+    systemRequestedBy = nil
+    attachedPrimaryGeneration = nil
+    plan?.cleanUp()
+    plan = nil
+    sessionLock = nil
+    library.removeAll()
+    graphics = nil
+    phase = .stopped
+    if error != nil, onTermination == nil { onShowLibrary?() }
+    replyToQuit(true)
+  }
+}
