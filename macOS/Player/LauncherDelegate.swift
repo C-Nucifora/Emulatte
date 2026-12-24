@@ -229,17 +229,21 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       let exited = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
       manager == exited
     else { return }
+    quit()
+  }
+  private func quit() {
+    controller?.endSheets()
     NSApp.terminate(nil)
   }
   @objc private func willPause(_ note: Notification) { controller?.setPaused(true) }
   @objc private func pauseCancelled(_ note: Notification) { controller?.setPaused(false) }
-  @objc private func ended(_ note: Notification) { NSApp.terminate(nil) }
+  @objc private func ended(_ note: Notification) { quit() }
   func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
     if let controller {
       guard !terminating, let sessionID, SessionRecord.current()?.id == sessionID else {
-        NSApp.terminate(nil)
+        quit()
         return false
       }
       if controller.isClosing {

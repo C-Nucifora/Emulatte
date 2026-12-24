@@ -547,15 +547,44 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func windowDidFailToExitFullScreen(_ window: NSWindow) { finishTransition(.fullScreen) }
   func windowDidBecomeKey(_ notification: Notification) { focusContent() }
 
-  func close() { if !closing { window.close() } }
+  func close() {
+    guard !closing else { return }
+    endSheets()
+    window.close()
+  }
+
+  /// AppKit refuses to quit while a sheet is open and never asks the delegate.
+  func endSheets() {
+    for sheet in window.sheets { window.endSheet(sheet, returnCode: .abort) }
+  }
+
+  /// Android powers off and restarts by ending the engine, which can close these
+  /// sockets before the manager says that the session is over.
+  private func connectionLost() async {
+    guard !closing else { return }
+    let engineAnswers =
+      (try? await control.perform(.touch(display: index, contacts: []))) != nil
+    if engineAnswers {
+      present(PlayerError("The engine stopped sending updates for this window."))
+    } else {
+      close()
+    }
+  }
 
   private func present(_ error: Error) {
-    guard !closing, !showingError, !(error is CancellationError) else { return }
+    guard !closing, !(error is CancellationError) else { return }
+    if case EngineError.disconnected = error {
+      Task { await connectionLost() }
+      return
+    }
+    guard !showingError else { return }
     showingError = true
     let alert = NSAlert()
     alert.messageText = "Cannot display \(window.title)"
     alert.informativeText = error.localizedDescription
-    alert.beginSheetModal(for: window) { [weak self] _ in self?.close() }
+    alert.beginSheetModal(for: window) { [weak self] response in
+      if response != .abort { self?.close() }
+    }
   }
 
   func windowWillClose(_ notification: Notification) {
