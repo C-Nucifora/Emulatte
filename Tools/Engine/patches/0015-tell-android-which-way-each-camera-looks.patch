@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 21:18:09 +1000
+Subject: [PATCH] tell android which way each camera looks
+
+---
+ engine/hvf/vmm/src/virtio/media.rs | 158 ++++++++++++++++++++++++++++-
+ 1 file changed, 154 insertions(+), 4 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/media.rs b/engine/hvf/vmm/src/virtio/media.rs
+index a2bf04ee1ff9b14b806754bd965a89797d9cc516..8267d899494a3219d24b6d0376426f432a5beb24 100644
+--- a/engine/hvf/vmm/src/virtio/media.rs
++++ b/engine/hvf/vmm/src/virtio/media.rs
+@@ -9,8 +9,9 @@
+ //! The device has what Android's external camera HAL uses: one format,
+ //! Motion-JPEG, in three sizes at 30 or 15 frames a second (ENUM_FMT,
+ //! ENUM_FRAMESIZES, ENUM_FRAMEINTERVALS), G/S/TRY_FMT, G/S_PARM, MMAP
+-//! buffers (REQBUFS, QUERYBUF, QBUF), STREAMON and STREAMOFF, and one
+-//! camera input; no controls. Buffers live in its shared memory region
++//! buffers (REQBUFS, QUERYBUF, QBUF), STREAMON and STREAMOFF, one camera
++//! input, and one control that says which way the camera looks
++//! (LENS_FACING). Buffers live in its shared memory region
+ //! (shmid 0): host memory mapped into the BAR whole, so
+ //! VIRTIO_MEDIA_CMD_MMAP only says where a buffer is. A camera Android does
+ //! not have (`--cameras`) lists no format, and the HAL passes it over.
+@@ -70,6 +71,7 @@ const VIDIOC_G_INPUT: u32 = 38;
+ const VIDIOC_S_INPUT: u32 = 39;
+ const VIDIOC_TRY_FMT: u32 = 64;
+ const VIDIOC_G_EXT_CTRLS: u32 = 71;
++const VIDIOC_S_EXT_CTRLS: u32 = 72;
+ const VIDIOC_TRY_EXT_CTRLS: u32 = 73;
+ const VIDIOC_ENUM_FRAMESIZES: u32 = 74;
+ const VIDIOC_ENUM_FRAMEINTERVALS: u32 = 75;
+@@ -80,6 +82,29 @@ const VIDIOC_S_SELECTION: u32 = 95;
+ const VIDIOC_QUERY_EXT_CTRL: u32 = 103;
+ const BUFFER_SIZE: usize = 88;
+ 
++/// The one control. Android's camera HAL looks for it by name, before it
++/// asks for a format, and crashes on a camera without it
++/// (`LensFacingCtrl` in Cuttlefish's virtio_media HAL). The number is ours:
++/// a driver's own control in the user class.
++const LENS_FACING: u32 = 0x0098_f001;
++/// What it reads, from Android's camera_metadata_tags.h.
++const FACING_FRONT: i64 = 0;
++const FACING_BACK: i64 = 1;
++const CTRL_CLASS_USER: u32 = 0x0098_0000;
++const CTRL_ID_MASK: u32 = 0x0fff_ffff;
++/// Set in the number a query asks for: the next control after it.
++const CTRL_NEXT: u32 = 0x8000_0000;
++const CTRL_NEXT_COMPOUND: u32 = 0x4000_0000;
++const CTRL_TYPE_INTEGER64: u32 = 5;
++const CTRL_FLAG_READ_ONLY: u32 = 0x4;
++const CTRL_WHICH_CUR_VAL: u32 = 0;
++const CTRL_WHICH_DEF_VAL: u32 = 0x0f00_0000;
++const QUERYCTRL_SIZE: usize = 68;
++const QUERY_EXT_CTRL_SIZE: usize = 232;
++/// `struct v4l2_ext_controls`, then as many `struct v4l2_ext_control`.
++const EXT_CONTROLS_SIZE: usize = 32;
++const EXT_CONTROL_SIZE: usize = 20;
++
+ const BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
+ const MEMORY_MMAP: u32 = 1;
+ const FIELD_NONE: u32 = 1;
+@@ -109,6 +134,10 @@ fn put(bytes: &mut [u8], at: usize, value: u32) {
+     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+ }
+ 
++fn put_i64(bytes: &mut [u8], at: usize, value: i64) {
++    bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
++}
++
+ fn put_name(bytes: &mut [u8], at: usize, len: usize, name: &str) {
+     let field = &mut bytes[at..at + len];
+     field.fill(0);
+@@ -131,6 +160,16 @@ fn payload(bytes: &[u8], len: usize) -> Vec<u8> {
+     out
+ }
+ 
++/// Whether a query for control `id` finds LENS_FACING: by its number, or as
++/// the next one.
++fn finds_lens_facing(id: u32) -> bool {
++    match id & (CTRL_NEXT | CTRL_NEXT_COMPOUND) {
++        0 => id == LENS_FACING,
++        CTRL_NEXT_COMPOUND => false,
++        _ => id & CTRL_ID_MASK < LENS_FACING,
++    }
++}
++
+ fn image_size(width: u32, height: u32) -> u32 {
+     width * height * 3 / 2
+ }
+@@ -456,13 +495,58 @@ impl State {
+             }
+             VIDIOC_G_INPUT => Ok(vec![0; 4]),
+             VIDIOC_S_INPUT => if get(data, 0) == 0 { Ok(vec![0; 4]) } else { Err(EINVAL) },
+-            VIDIOC_QUERYCTRL | VIDIOC_QUERY_EXT_CTRL | VIDIOC_QUERYMENU | VIDIOC_G_CTRL | VIDIOC_S_CTRL
+-            | VIDIOC_G_EXT_CTRLS..=VIDIOC_TRY_EXT_CTRLS | VIDIOC_SUBSCRIBE_EVENT | VIDIOC_UNSUBSCRIBE_EVENT
++            // The control is there on a camera Android does not have too:
++            // the HAL reads it before it finds no format. Linux 6.15 and
++            // later send the HAL's QUERYCTRL as QUERY_EXT_CTRL.
++            VIDIOC_QUERYCTRL | VIDIOC_QUERY_EXT_CTRL => {
++                if !finds_lens_facing(get(data, 0)) {
++                    return Err(EINVAL);
++                }
++                let extended = code == VIDIOC_QUERY_EXT_CTRL;
++                let mut out = vec![0; if extended { QUERY_EXT_CTRL_SIZE } else { QUERYCTRL_SIZE }];
++                put(&mut out, 0, LENS_FACING);
++                put(&mut out, 4, CTRL_TYPE_INTEGER64);
++                put_name(&mut out, 8, 32, "LENS_FACING");
++                if extended {
++                    put_i64(&mut out, 40, FACING_FRONT); // minimum
++                    put_i64(&mut out, 48, FACING_BACK); // maximum
++                    put_i64(&mut out, 56, 1); // step
++                    put_i64(&mut out, 64, self.facing()); // default
++                    put(&mut out, 72, CTRL_FLAG_READ_ONLY);
++                    put(&mut out, 76, 8); // bytes in an element
++                    put(&mut out, 80, 1); // elements
++                } else {
++                    // Its 32-bit bounds stay 0, as V4L2 has it for 64-bit controls.
++                    put(&mut out, 56, CTRL_FLAG_READ_ONLY);
++                }
++                Ok(out)
++            }
++            VIDIOC_G_EXT_CTRLS => {
++                let count = get(data, 4) as usize;
++                let sent = data.len().saturating_sub(EXT_CONTROLS_SIZE) / EXT_CONTROL_SIZE;
++                if !matches!(get(data, 0), CTRL_WHICH_CUR_VAL | CTRL_WHICH_DEF_VAL | CTRL_CLASS_USER) || count > sent {
++                    return Err(EINVAL);
++                }
++                let mut out = payload(data, EXT_CONTROLS_SIZE + count * EXT_CONTROL_SIZE);
++                for control in out[EXT_CONTROLS_SIZE..].chunks_exact_mut(EXT_CONTROL_SIZE) {
++                    if get(control, 0) != LENS_FACING {
++                        return Err(EINVAL);
++                    }
++                    put_i64(control, 12, self.facing());
++                }
++                Ok(out)
++            }
++            VIDIOC_QUERYMENU | VIDIOC_G_CTRL | VIDIOC_S_CTRL
++            | VIDIOC_S_EXT_CTRLS | VIDIOC_TRY_EXT_CTRLS | VIDIOC_SUBSCRIBE_EVENT | VIDIOC_UNSUBSCRIBE_EVENT
+             | VIDIOC_G_SELECTION | VIDIOC_S_SELECTION => Err(EINVAL),
+             _ => Err(ENOTTY),
+         }
+     }
+ 
++    fn facing(&self) -> i64 {
++        if self.index == camera::BACK { FACING_BACK } else { FACING_FRONT }
++    }
++
+     /// Where a buffer of `length` fits, besides every session's buffers and `taken`.
+     fn free_offset(&self, length: u64, taken: &[Buffer]) -> Option<u64> {
+         let mut used: Vec<(u64, u64)> = self.sessions.values().flat_map(|s| s.buffers.iter()).chain(taken)
+@@ -911,6 +995,72 @@ mod tests {
+         assert_eq!(ioctl(&mut state, 99, VIDIOC_ENUM_FMT, &[]).0, EINVAL, "no such session");
+     }
+ 
++    /// The HAL's `CtrlId`: asks for one control after another until one has
++    /// the name, or there are no more.
++    fn control_named(state: &mut State, id: u32, query: (u32, usize), name: &[u8]) -> Option<u32> {
++        let mut ask = CTRL_NEXT;
++        for _ in 0..8 {
++            let (status, found) = ioctl(state, id, query.0, &sized(&[ask], query.1));
++            if status != 0 {
++                assert_eq!(status, EINVAL, "any other errno is a failure to the HAL");
++                return None;
++            }
++            assert_eq!(found.len(), query.1);
++            if found[8..40].split(|b| *b == 0).next() == Some(name) {
++                return Some(get(&found, 0));
++            }
++            ask = get(&found, 0) | CTRL_NEXT;
++        }
++        panic!("the controls never end");
++    }
++
++    #[test]
++    fn the_hal_finds_which_way_each_camera_looks() {
++        // Linux before 6.15 passes the HAL's QUERYCTRL on, a later one asks
++        // with QUERY_EXT_CTRL instead.
++        for query in [(VIDIOC_QUERYCTRL, 68), (VIDIOC_QUERY_EXT_CTRL, 232)] {
++            for (index, present, facing) in [(camera::BACK, true, 1), (camera::FRONT, true, 0), (camera::BACK, false, 1), (camera::FRONT, false, 0)] {
++                let mut state = state(present);
++                state.index = index;
++                let id = open(&mut state);
++                let control = control_named(&mut state, id, query, b"LENS_FACING").expect("the HAL crashes without it");
++                assert_eq!(control_named(&mut state, id, query, b"LENS_FACIN"), None, "the end is EINVAL");
++                // The HAL's `CtrlValue`: which 0, one control of size 0, and a
++                // pointer of its own that means nothing here.
++                let mut request = sized(&[CTRL_WHICH_CUR_VAL, 1, 1, 0, 0, 0, 0xdead_beef, 0x7f, control], 52);
++                request[44..52].fill(0xff);
++                let (status, reply) = ioctl(&mut state, id, VIDIOC_G_EXT_CTRLS, &request);
++                assert_eq!((status, reply.len()), (0, 52), "the driver wants the whole of it back");
++                assert_eq!(i64::from_le_bytes(reply[44..52].try_into().unwrap()), facing);
++                assert_eq!(reply[..44], request[..44], "the rest is as it came");
++            }
++        }
++    }
++
++    #[test]
++    fn the_facing_can_only_be_read() {
++        let mut state = state(true);
++        let id = open(&mut state);
++        let (_, control) = ioctl(&mut state, id, VIDIOC_QUERYCTRL, &sized(&[LENS_FACING], 68));
++        assert_eq!((get(&control, 0), get(&control, 4), get(&control, 56)), (LENS_FACING, CTRL_TYPE_INTEGER64, CTRL_FLAG_READ_ONLY));
++        let (_, control) = ioctl(&mut state, id, VIDIOC_QUERY_EXT_CTRL, &sized(&[LENS_FACING], 232));
++        assert_eq!((get(&control, 48), get(&control, 64), get(&control, 72)), (1, 1, CTRL_FLAG_READ_ONLY));
++        for ask in [0, LENS_FACING + 1, LENS_FACING | CTRL_NEXT, CTRL_NEXT_COMPOUND] {
++            for (code, size) in [(VIDIOC_QUERYCTRL, 68), (VIDIOC_QUERY_EXT_CTRL, 232)] {
++                assert_eq!(ioctl(&mut state, id, code, &sized(&[ask], size)).0, EINVAL, "{ask:#x}");
++            }
++        }
++        let one = |which, count, control| sized(&[which, count, 0, 0, 0, 0, 0, 0, control], 52);
++        // Another control, more of them than came, and a value of some request.
++        for request in [one(0, 1, LENS_FACING + 1), one(0, 2, LENS_FACING), one(0, u32::MAX, LENS_FACING), one(0x0f01_0000, 1, LENS_FACING)] {
++            assert_eq!(ioctl(&mut state, id, VIDIOC_G_EXT_CTRLS, &request).0, EINVAL, "{request:?}");
++        }
++        assert_eq!(ioctl(&mut state, id, VIDIOC_G_EXT_CTRLS, &one(0, 0, 0)[..32]).0, 0, "none asked for");
++        for code in [VIDIOC_S_EXT_CTRLS, VIDIOC_TRY_EXT_CTRLS] {
++            assert_eq!(ioctl(&mut state, id, code, &one(0, 1, LENS_FACING)).0, EINVAL);
++        }
++    }
++
+     // A driver's side of the two virtqueues, in guest memory.
+     const RAM: u64 = 0x8000_0000;
+ 

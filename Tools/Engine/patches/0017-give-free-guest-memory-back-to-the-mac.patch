@@ -1,0 +1,860 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 21:26:24 +1000
+Subject: [PATCH] give free guest memory back to the mac
+
+---
+ engine/hvf/hvf/src/lib.rs            |   2 +-
+ engine/hvf/hvf/src/memory.rs         |  62 ++++++-
+ engine/hvf/vmm/src/cuttlefish.rs     |   8 +-
+ engine/hvf/vmm/src/features.rs       |   4 +-
+ engine/hvf/vmm/src/machine.rs        | 118 +++++++++++-
+ engine/hvf/vmm/src/main.rs           |  20 +-
+ engine/hvf/vmm/src/memory.rs         |  34 +++-
+ engine/hvf/vmm/src/stats.rs          |  15 +-
+ engine/hvf/vmm/src/virtio/balloon.rs | 262 +++++++++++++++++++++++++++
+ engine/hvf/vmm/src/virtio/mod.rs     |   3 +
+ 10 files changed, 513 insertions(+), 15 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/virtio/balloon.rs
+
+diff --git a/engine/hvf/hvf/src/lib.rs b/engine/hvf/hvf/src/lib.rs
+index b0d1ee469393fa771a017de24f5b8bc03ce75085..c5d0c6e4b2418cb0c80d4ba8439e21113ff17f67 100644
+--- a/engine/hvf/hvf/src/lib.rs
++++ b/engine/hvf/hvf/src/lib.rs
+@@ -6,7 +6,7 @@ mod exit;
+ mod memory;
+ 
+ pub use exit::{ExceptionClass, Exit, MmioAccess, decode_exception};
+-pub use memory::GuestRegion;
++pub use memory::{CHUNK, GuestRegion};
+ 
+ use hvf_sys as sys;
+ use std::fmt;
+diff --git a/engine/hvf/hvf/src/memory.rs b/engine/hvf/hvf/src/memory.rs
+index f869aeb86c98ba2adcc3d47db16bd506bafc6c88..1ec9b452657cb37223910f3e57ceb7a9535cadae 100644
+--- a/engine/hvf/hvf/src/memory.rs
++++ b/engine/hvf/hvf/src/memory.rs
+@@ -1,3 +1,4 @@
++use crate::{Error, Protection};
+ use std::ptr::NonNull;
+ 
+ /// Anonymous host memory mapped into the guest at `guest_address`.
+@@ -6,6 +7,8 @@ pub struct GuestRegion {
+     ptr: NonNull<u8>,
+     len: usize,
+     guest_address: u64,
++    /// Made `in_chunks`.
++    chunked: bool,
+ }
+ 
+ // The region is plain memory; synchronization is the users' job, as with
+@@ -15,6 +18,10 @@ unsafe impl Sync for GuestRegion {}
+ 
+ pub const PAGE_SIZE: usize = 16 * 1024;
+ 
++/// What `GuestRegion::give_back` works in. arm64 Linux with 4 KiB pages
++/// reports free memory in blocks of 2 or 4 MiB, lined up with their size.
++pub const CHUNK: usize = 2 << 20;
++
+ unsafe extern "C" {
+     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+     fn munmap(addr: *mut u8, len: usize) -> i32;
+@@ -23,6 +30,9 @@ const PROT_READ: i32 = 1;
+ const PROT_WRITE: i32 = 2;
+ const MAP_PRIVATE: i32 = 0x0002;
+ const MAP_ANON: i32 = 0x1000;
++const MAP_FIXED: i32 = 0x0010;
++/// VM_MAKE_TAG(VM_MEMORY_APPLICATION_SPECIFIC_1), and the tag after it.
++const TAGS: [i32; 2] = [(240u32 << 24) as i32, (241u32 << 24) as i32];
+ 
+ impl GuestRegion {
+     pub fn new(guest_address: u64, len: usize) -> std::io::Result<GuestRegion> {
+@@ -31,7 +41,57 @@ impl GuestRegion {
+         if ptr as isize == -1 {
+             return Err(std::io::Error::last_os_error());
+         }
+-        Ok(GuestRegion { ptr: NonNull::new(ptr).unwrap(), len, guest_address })
++        Ok(GuestRegion { ptr: NonNull::new(ptr).unwrap(), len, guest_address, chunked: false })
++    }
++
++    /// A region that can `give_back` memory: each CHUNK of it is memory of
++    /// its own to macOS. In one piece, macOS would keep the pages of a part
++    /// that was replaced until the last of the piece went, while the
++    /// process's footprint already shows them gone.
++    pub fn in_chunks(guest_address: u64, len: usize) -> std::io::Result<GuestRegion> {
++        assert!(guest_address % CHUNK as u64 == 0, "chunks must be aligned");
++        let mut region = GuestRegion::new(guest_address, len)?;
++        region.chunked = true;
++        (0..len).step_by(CHUNK).try_for_each(|offset| region.renew(offset))?;
++        Ok(region)
++    }
++
++    pub fn is_chunked(&self) -> bool {
++        self.chunked
++    }
++
++    /// Puts new, empty memory in place of the chunk at `offset`.
++    fn renew(&self, offset: usize) -> std::io::Result<()> {
++        // Neighbours have different tags, so macOS never joins them.
++        let tag = TAGS[offset / CHUNK % 2];
++        let len = CHUNK.min(self.len - offset);
++        // SAFETY: the range is the region's own, and MAP_FIXED replaces it in
++        // one step, so the host's pointers into it stay valid throughout.
++        let ptr = unsafe {
++            mmap(self.ptr.as_ptr().add(offset), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, tag, 0)
++        };
++        if ptr as isize == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
++    }
++
++    /// Gives the memory of whole chunks back to macOS. The region must be
++    /// `in_chunks` and mapped RWX in the process's VM. The guest and the host
++    /// find zeros there afterwards, and use memory again as they write.
++    ///
++    /// The VM has to let go of the range first: macOS keeps memory that a VM
++    /// maps, whatever the process does with its own mapping (madvise too).
++    /// A vCPU that touches the range meanwhile leaves the guest with a data
++    /// abort, and only has to try again after this returns.
++    pub fn give_back(&self, address: u64, len: usize) -> crate::Result<()> {
++        assert!(self.chunked && self.contains(address, len), "not memory to give back");
++        assert!(address % CHUNK as u64 == 0 && len % CHUNK == 0, "whole chunks only");
++        let offset = (address - self.guest_address) as usize;
++        crate::unmap(address, len)?;
++        let renewed = (offset..offset + len).step_by(CHUNK).try_for_each(|chunk| self.renew(chunk));
++        // SAFETY: the region is mapped for as long as it lives, as before.
++        unsafe { crate::map_host(self.ptr.as_ptr().add(offset), address, len, Protection::RWX) }
++            .expect("the guest cannot go on without its memory");
++        // What was not renewed is still the old memory.
++        renewed.map_err(|_| Error { call: "mmap", code: hvf_sys::HV_NO_RESOURCES })
+     }
+ 
+     pub fn as_ptr(&self) -> *mut u8 {
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 7e2057ae4e55981d86b3e938df19c5516cff8ddc..a64d9fac7b6f6526ca55e07c7af78b4c9f11368d 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -15,6 +15,7 @@ use crate::modem;
+ use crate::net::Network;
+ use crate::sensors::Sensors;
+ use crate::sparse;
++use crate::virtio::balloon::Balloon;
+ use crate::virtio::block::Block;
+ use crate::virtio::console::{Console, ConsoleInput, Sink};
+ use crate::virtio::gpu::render::{self, RenderHost};
+@@ -84,6 +85,8 @@ pub struct Options {
+     pub microphone: bool,
+     /// Whether Android reaches the Mac's 127.0.0.1 at 10.0.2.2 (net.rs).
+     pub host_loopback: bool,
++    /// Memory Android has free goes back to the Mac (virtio/balloon.rs).
++    pub return_free_memory: bool,
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+     /// building a new machine: the daemon starts Android again its own way.
+     pub exit_on_reboot: bool,
+@@ -979,7 +982,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     let kernel_log = || -> Box<dyn Write + Send> {
+         Box::new(Tee { log: kernel_file.clone(), clients: Arc::new(Mutex::new(Vec::new())), echo: options.verbose })
+     };
+-    let mut machine = Machine::new(options.cpus, options.memory_mib, kernel_log())?;
++    let mut machine = Machine::new(options.cpus, options.memory_mib, options.return_free_memory, kernel_log())?;
+     if let Some(clusters) = &options.cpu {
+         machine.present_cpu(clusters.clone())?;
+     }
+@@ -1144,6 +1147,9 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+             .collect();
+         machine.add_virtio_functions(cameras);
+     }
++    if options.return_free_memory {
++        machine.add_virtio(Box::new(Balloon::new()));
++    }
+ 
+     let stop = machine.run(&images.kernel, &initrd, &cmdline, options.timeout)?;
+     eprintln!("[vmm] {stop:?}");
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 5c450baa8a5133065f25a1c4ca2855dcc5dc18f3..25308246b68109f3537e177d14fa46eff9ead36b 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 10] = [
++pub const FEATURES: [&str; 11] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -22,6 +22,8 @@ pub const FEATURES: [&str; 10] = [
+     "motion",
+     // `--instance` and `--runtime` have to be this user's with mode 0700.
+     "private-folders",
++    // `--return-free-memory` (virtio/balloon.rs).
++    "return-free-memory",
+     // `stats` (stats.rs).
+     "stats",
+     // `subscribe` takes the displays to watch, or `none` (control.rs).
+diff --git a/engine/hvf/vmm/src/machine.rs b/engine/hvf/vmm/src/machine.rs
+index a174c65fff4f3084649d88c14796ec66858cd984..e687cb6c60372419775660522e131e54f078de93 100644
+--- a/engine/hvf/vmm/src/machine.rs
++++ b/engine/hvf/vmm/src/machine.rs
+@@ -92,7 +92,9 @@ pub enum Stop {
+ }
+ 
+ impl Machine {
+-    pub fn new(cpus: usize, memory_mib: usize, serial: Box<dyn Write + Send>) -> Result<Machine, String> {
++    /// With `returns_memory`, memory the guest has free can go back to the
++    /// Mac (`GuestMemory::give_back`).
++    pub fn new(cpus: usize, memory_mib: usize, returns_memory: bool, serial: Box<dyn Write + Send>) -> Result<Machine, String> {
+         let vm = Vm::new(None).map_err(|e| e.to_string())?;
+         let (dist_align, redist_align) = Vm::gic_alignment().map_err(|e| e.to_string())?;
+         if GIC_DIST % dist_align != 0 || GIC_REDIST % redist_align != 0 {
+@@ -102,7 +104,8 @@ impl Machine {
+         if GIC_REDIST + gic.redistributor_region_size > 0x1000_0000 {
+             return Err(format!("unexpected GIC redistributor region size {:#x}", gic.redistributor_region_size));
+         }
+-        let ram = GuestRegion::new(RAM_BASE, memory_mib * 1024 * 1024).map_err(|e| e.to_string())?;
++        let ram = if returns_memory { GuestRegion::in_chunks } else { GuestRegion::new };
++        let ram = ram(RAM_BASE, memory_mib * 1024 * 1024).map_err(|e| e.to_string())?;
+         vm.map(&ram, Protection::RWX).map_err(|e| e.to_string())?;
+         let memory = Arc::new(GuestMemory::new(ram));
+ 
+@@ -349,6 +352,7 @@ impl Machine {
+         }
+         let machine = Arc::new(Running {
+             vm: self.vm.clone(),
++            memory: self.memory.clone(),
+             bus,
+             cpus: self.cpus,
+             midr: (0..self.cpus).filter_map(|index| self.clusters.as_ref()?.midr(index)).collect(),
+@@ -433,6 +437,7 @@ struct Power {
+ 
+ struct Running {
+     vm: Arc<Vm>,
++    memory: Arc<GuestMemory>,
+     bus: Bus,
+     cpus: usize,
+     /// Each vCPU's MIDR_EL1 (a phone's CPU); empty: the Mac's.
+@@ -572,6 +577,11 @@ impl Running {
+             let exit = vcpu.run().map_err(|e| e.to_string())?;
+             let exits = &self.exits[index];
+             match exit {
++                // An abort on RAM: Linux leaves the free memory it reports
++                // alone, but a read of a whole word may still run from the
++                // end of a page it uses into it (load_unaligned_zeropad).
++                Exit::Exception { syndrome, physical_address, .. }
++                    if matches!(syndrome >> 26 & 0x3f, 0x20 | 0x24) && self.memory.wait_for(physical_address) => {}
+                 Exit::Exception { syndrome, physical_address, .. } => match decode_exception(syndrome, physical_address) {
+                     ExceptionClass::Mmio(access) => {
+                         exits.count(Reason::Mmio);
+@@ -779,6 +789,104 @@ pub mod pause_tests {
+         }
+     }
+ 
++    /// The pages in the memory behind the host address `at`: what macOS
++    /// keeps for it, mapped or not.
++    fn pages_behind(at: *mut u8) -> u32 {
++        const VM_REGION_TOP_INFO: i32 = 12;
++        unsafe extern "C" {
++            static mach_task_self_: u32;
++            fn vm_region_64(task: u32, address: *mut u64, size: *mut u64, flavor: i32, info: *mut u32, count: *mut u32, object: *mut u32) -> i32;
++        }
++        // struct vm_region_top_info: id, references, pages (private, shared), mode.
++        let (mut address, mut size, mut info, mut count, mut object) = (at as u64, 0, [0u32; 5], 5, 0);
++        let result = unsafe { vm_region_64(mach_task_self_, &mut address, &mut size, VM_REGION_TOP_INFO, info.as_mut_ptr(), &mut count, &mut object) };
++        assert_eq!((result, address <= at as u64), (0, true));
++        info[2] + info[3]
++    }
++
++    #[test]
++    fn memory_given_back_is_the_macs_again() {
++        const CHUNK: u64 = hvf::CHUNK as u64;
++        let pages = (CHUNK / 16384) as u32;
++        let _vm = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
++        let machine = Machine::new(1, 65, true, Box::new(std::io::sink())).unwrap();
++        let memory = &machine.memory;
++        let written = vec![7u8; 8 * CHUNK as usize];
++        memory.write(RAM_BASE, &written);
++        let behind = |chunk: u64| pages_behind(memory.host_ptr(RAM_BASE + chunk * CHUNK, 1).unwrap());
++        assert_eq!((0..8).map(behind).collect::<Vec<_>>(), [pages; 8], "each chunk is on its own");
++
++        // Chunk 1, 3 and 4, and what surrounds them only in part.
++        assert_eq!(memory.give_back(RAM_BASE + CHUNK, CHUNK), Ok(CHUNK));
++        assert_eq!(memory.give_back(RAM_BASE + 3 * CHUNK - 16384, 2 * CHUNK + 32768), Ok(2 * CHUNK));
++        assert_eq!((0..8).map(behind).collect::<Vec<_>>(), [pages, 0, pages, 0, 0, pages, pages, pages]);
++        let mut read = vec![1u8; written.len()];
++        memory.read(RAM_BASE, &mut read);
++        for (chunk, bytes) in read.chunks(CHUNK as usize).enumerate() {
++            let expected = if [1, 3, 4].contains(&chunk) { 0 } else { 7 };
++            assert!(bytes.iter().all(|b| *b == expected), "chunk {chunk}");
++        }
++
++        // Less than a chunk, the odd MiB at the end, and no RAM.
++        assert_eq!(memory.give_back(RAM_BASE + 16384, CHUNK), Ok(0));
++        assert_eq!(memory.give_back(RAM_BASE + 32 * CHUNK, 1 << 20), Ok(0));
++        assert_eq!(memory.give_back(RAM_BASE + 32 * CHUNK, CHUNK), Ok(0));
++        assert_eq!(memory.give_back(u64::MAX - 5, CHUNK), Ok(0));
++        drop(machine);
++        // Without the flag nothing goes.
++        let machine = Machine::new(1, 64, false, Box::new(std::io::sink())).unwrap();
++        assert_eq!(machine.memory.give_back(RAM_BASE, CHUNK), Ok(0));
++        assert!(!machine.memory.wait_for(RAM_BASE));
++    }
++
++    /// Stores a pair to every 16 KiB page of the 16 MiB at 0x8400_0000,
++    /// then to PROBE, over and over. A store pair has no syndrome, so an
++    /// abort on one cannot be taken for a device access.
++    ///
++    /// ```text
++    ///     movz x24, #0x0903, lsl #16; movz x19, #0x8400, lsl #16
++    ///     movz x23, #0x0100, lsl #16; add x22, x19, x23
++    /// again:
++    ///     mov x20, x19
++    /// next:
++    ///     stp x19, x24, [x20]; add x20, x20, #4, lsl #12; cmp x20, x22; b.lo next
++    ///     str x24, [x24]; b again
++    /// ```
++    const WRITER: [u32; 11] = [
++        0xd2a1_2078, 0xd2b0_8013, 0xd2a0_2017, 0x8b17_0276, 0xaa13_03f4, 0xa900_6293, 0x9140_1294, 0xeb16_029f,
++        0x54ff_ffa3, 0xf900_0318, 0x17ff_fffa,
++    ];
++
++    #[test]
++    fn a_vcpu_waits_for_memory_on_its_way_and_goes_on() {
++        const AT: u64 = 0x8400_0000;
++        const LEN: u64 = 16 << 20;
++        let _vm = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
++        let machine = Machine::new(1, 256, true, Box::new(std::io::sink())).unwrap();
++        let memory = machine.memory.clone();
++        let (probe, runner) = start(machine, &WRITER, Duration::from_secs(2));
++        let rounds = || probe.seen.lock().unwrap()[0].0;
++        let round = |after: u64| {
++            while rounds() < after {
++                assert!(!runner.is_finished(), "the guest stopped after {} rounds", rounds());
++                std::thread::yield_now();
++            }
++        };
++        round(1);
++        let started = Instant::now();
++        while started.elapsed() < Duration::from_millis(500) {
++            assert_eq!(memory.give_back(AT, LEN), Ok(LEN));
++            // The host reads and writes as devices do meanwhile.
++            assert_ne!(memory.read_u64(AT + LEN / 2), None);
++        }
++        // The guest and the host still see the same memory.
++        round(rounds() + 2);
++        for page in (AT..AT + LEN).step_by(16384) {
++            assert_eq!((memory.read_u64(page), memory.read_u64(page + 8)), (Some(AT), Some(PROBE)), "{page:#x}");
++        }
++        assert_eq!(runner.join().unwrap(), Ok(Stop::Timeout));
++    }
++
+     fn ms(ticks: u64) -> f64 {
+         ticks as f64 / 24_000.0
+     }
+@@ -802,7 +910,7 @@ pub mod pause_tests {
+     #[test]
+     fn a_pause_stops_the_vcpus_and_their_counter() {
+         let _vm = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
+-        let machine = Machine::new(2, 256, Box::new(std::io::sink())).unwrap();
++        let machine = Machine::new(2, 256, false, Box::new(std::io::sink())).unwrap();
+         let (probe, runner) = start(machine, &GUEST, Duration::from_secs(3));
+ 
+         std::thread::sleep(Duration::from_millis(300));
+@@ -843,7 +951,7 @@ pub mod pause_tests {
+     #[test]
+     fn each_vcpu_reports_its_clusters_core() {
+         let _vm = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
+-        let mut machine = Machine::new(2, 256, Box::new(std::io::sink())).unwrap();
++        let mut machine = Machine::new(2, 256, false, Box::new(std::io::sink())).unwrap();
+         let clusters = Clusters::parse("1x410fd801@300000-2265600,1x410fd821@576000-3302400").unwrap();
+         machine.present_cpu(clusters).unwrap();
+         let mut guest = GUEST;
+@@ -861,7 +969,7 @@ pub mod pause_tests {
+         assert_eq!([more(0, Reason::Mmio), more(1, Reason::Mmio)], [seen[0].0, seen[1].0]);
+         assert_eq!([more(0, Reason::Hvc), more(1, Reason::Hvc)], [1, 0]);
+         // As many cores as vCPUs, or none.
+-        let mut two = Machine::new(2, 256, Box::new(std::io::sink())).unwrap();
++        let mut two = Machine::new(2, 256, false, Box::new(std::io::sink())).unwrap();
+         assert!(two.present_cpu(Clusters::parse("8x410fd801@300000-2265600").unwrap()).is_err());
+     }
+ }
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index af90a64a6154be4a6fc9865d835e0e1e87db4ff2..22073c713a4a34f7c14e05e8f5e990b8b97442c7 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -9,7 +9,7 @@
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+-//!                       [--allow-host-loopback]
++//!                       [--allow-host-loopback] [--return-free-memory]
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -72,6 +72,11 @@
+ //! --allow-host-loopback lets Android apps reach servers that listen on the
+ //! Mac's 127.0.0.1, at 10.0.2.2. Without it the engine refuses them (net.rs).
+ //!
++//! --return-free-memory gives memory Android has free back to the Mac, and
++//! Android takes it again as it needs it (virtio/balloon.rs). The image has
++//! to load the kernel's virtio_balloon module. Without it the engine keeps
++//! every page Android ever used.
++//!
+ //! --cameras gives Android cameras the daemon feeds (`back,front`, `back`,
+ //! `front` or `none`; camera.rs) in place of the image's emulated ones:
+ //! two virtio-media devices and the external camera HAL. Without it Android
+@@ -146,7 +151,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback]";
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -189,6 +194,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut microphone = true;
+     let mut exit_on_reboot = false;
+     let mut host_loopback = false;
++    let mut return_free_memory = false;
+     let mut refresh_rate = virtio::gpu::edid::DEFAULT_RATE;
+     let (mut gpu, mut gfxstream_dir, mut hwc) = (None, None, None);
+     let mut i = 0;
+@@ -256,6 +262,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 i += 1;
+                 continue;
+             }
++            "--return-free-memory" => {
++                return_free_memory = true;
++                i += 1;
++                continue;
++            }
+             "--no-microphone" => {
+                 microphone = false;
+                 i += 1;
+@@ -286,7 +297,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, exit_on_reboot, refresh_rate,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, exit_on_reboot, refresh_rate,
+     })
+ }
+ 
+@@ -409,6 +420,9 @@ mod tests {
+         // Nor the servers on the Mac's loopback.
+         assert!(!options.host_loopback);
+         assert!(parse(&args(&["--allow-host-loopback"])).unwrap().host_loopback);
++        // Android keeps its memory unless told otherwise.
++        assert!(!options.return_free_memory);
++        assert!(parse(&args(&["--return-free-memory"])).unwrap().return_free_memory);
+         assert_eq!(options.cameras, None);
+         let fed = parse(&args(&["--cameras", "back"])).unwrap().cameras;
+         assert_eq!(fed, Some(camera::Present([true, false])));
+diff --git a/engine/hvf/vmm/src/memory.rs b/engine/hvf/vmm/src/memory.rs
+index 0ef6d58ec4aea57a24ca06b488fdc8476c021d62..4fd7727c09f8206c85a2063e479adee87d430636 100644
+--- a/engine/hvf/vmm/src/memory.rs
++++ b/engine/hvf/vmm/src/memory.rs
+@@ -2,15 +2,45 @@
+ //! address. vCPU threads and device threads share it, like crosvm's
+ //! GuestMemory; virtqueue code adds the memory barriers the protocol needs.
+ 
+-use hvf::GuestRegion;
++use hvf::{CHUNK, GuestRegion};
++use std::sync::Mutex;
+ 
+ pub struct GuestMemory {
+     region: GuestRegion,
++    /// Held while a part of it is on its way back to the Mac.
++    away: Mutex<()>,
+ }
+ 
+ impl GuestMemory {
+     pub fn new(region: GuestRegion) -> GuestMemory {
+-        GuestMemory { region }
++        GuestMemory { region, away: Mutex::new(()) }
++    }
++
++    /// Gives the whole chunks inside `len` bytes at `address` back to the Mac
++    /// (hvf's `GuestRegion::give_back`); how many bytes that were. The guest
++    /// must have said that it uses none of them.
++    pub fn give_back(&self, address: u64, len: u64) -> Result<u64, String> {
++        if !self.region.is_chunked() || !self.region.contains(address, len as usize) {
++            return Ok(0);
++        }
++        let chunk = CHUNK as u64;
++        let (start, end) = (address.next_multiple_of(chunk), (address + len) / chunk * chunk);
++        if start >= end {
++            return Ok(0);
++        }
++        let _away = self.away.lock().unwrap();
++        self.region.give_back(start, (end - start) as usize).map_err(|e| e.to_string())?;
++        Ok(end - start)
++    }
++
++    /// Whether a vCPU that found no memory at `address` only has to try
++    /// again, once this returns: it was on its way back to the Mac.
++    pub fn wait_for(&self, address: u64) -> bool {
++        if !self.region.is_chunked() || !self.region.contains(address, 1) {
++            return false;
++        }
++        drop(self.away.lock().unwrap());
++        true
+     }
+ 
+     pub fn base(&self) -> u64 {
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index e1148850f6355d65c7f625741ccdc408f2818f82..67e16c376f486316536412a87a21ee241002dd85 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -25,6 +25,10 @@
+ //! disk.flush_us         microseconds all of them took together
+ //! disk.syncs            partitions they synced
+ //! net.tcp, net.udp      flows open now
++//! memory.reports        times the guest named memory it has free, with
++//!                       `--return-free-memory`; 0: its balloon driver is
++//!                       not loaded, or little is free
++//! memory.returned_mib   how much went back to the Mac, all times together
+ //! ```
+ 
+ use crate::virtio::gpu::MAX_SCANOUTS;
+@@ -98,6 +102,9 @@ pub struct Stats {
+     pub syncs: AtomicU64,
+     pub tcp_flows: AtomicU64,
+     pub udp_flows: AtomicU64,
++    pub reports: AtomicU64,
++    /// In bytes.
++    pub returned: AtomicU64,
+ }
+ 
+ /// One more in `counter`.
+@@ -117,6 +124,8 @@ impl Stats {
+             syncs: ZERO,
+             tcp_flows: ZERO,
+             udp_flows: ZERO,
++            reports: ZERO,
++            returned: ZERO,
+         }
+     }
+ 
+@@ -167,9 +176,11 @@ impl Stats {
+             ("disk.syncs", &self.syncs),
+             ("net.tcp", &self.tcp_flows),
+             ("net.udp", &self.udp_flows),
++            ("memory.reports", &self.reports),
+         ] {
+             put(format_args!("{key}"), count.load(Relaxed));
+         }
++        put(format_args!("memory.returned_mib"), self.returned.load(Relaxed) >> 20);
+         line
+     }
+ }
+@@ -191,12 +202,14 @@ mod tests {
+         count(&stats.displays[3].skipped);
+         stats.flush_us.fetch_add(250, Relaxed);
+         count(&stats.udp_flows);
++        stats.returned.fetch_add(6 << 20, Relaxed);
+         assert_eq!(
+             stats.line(),
+             "cpu0.mmio=0 cpu0.hvc=0 cpu0.wfi=0 cpu0.vtimer=0 cpu0.sysreg=0 cpu0.canceled=0 cpu0.smc=0 cpu0.skipped=0 \
+              cpu1.mmio=0 cpu1.hvc=0 cpu1.wfi=2 cpu1.vtimer=0 cpu1.sysreg=0 cpu1.canceled=0 cpu1.smc=0 cpu1.skipped=0 \
+              mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 display3.unchanged=0 \
+-             disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1"
++             disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1 \
++             memory.reports=0 memory.returned_mib=6"
+         );
+     }
+ 
+diff --git a/engine/hvf/vmm/src/virtio/balloon.rs b/engine/hvf/vmm/src/virtio/balloon.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..60a09066411798a0053d33d851ebb60ff039f56c
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/balloon.rs
+@@ -0,0 +1,262 @@
++//! virtio-balloon (virtio 1.2 §5.5) with one feature: free page reporting.
++//! Linux names the blocks of memory it has free (2 MiB and larger, some
++//! seconds after they became free) and leaves them alone until the device
++//! answers; the device gives them back to the Mac (memory.rs). After the
++//! answer Linux may use them again at any time, without a word: they read
++//! as zeros and take memory from the Mac as they are written.
++//!
++//! The balloon itself never grows, so nothing is taken from Android and its
++//! inflate and deflate queues stay unused. PAGE_POISON is not offered: a
++//! kernel that expects its free pages to keep a pattern then does without
++//! reporting.
++
++use super::queue::Queue;
++use super::{Active, Interrupt, VirtioDevice, TYPE_BALLOON};
++use crate::memory::GuestMemory;
++use crate::stats::{self, STATS};
++use std::sync::atomic::Ordering;
++use std::sync::mpsc::{channel, Receiver, Sender};
++use std::sync::{Arc, Mutex};
++
++const F_REPORTING: u64 = 1 << 5;
++/// Linux numbers the queues it uses without gaps: inflate, deflate, this.
++const REPORTING: usize = 2;
++/// Linux reports up to 32 blocks at once and wants room for as many.
++const QUEUE_SIZE: u16 = 64;
++
++/// Gives a guest range back and says how many bytes of it went.
++type GiveBack = Box<dyn Fn(&GuestMemory, u64, u64) -> Result<u64, String> + Send>;
++
++pub struct Balloon {
++    active: Arc<Mutex<Option<Active>>>,
++    /// Tells the thread that gives memory back about a new report: a large
++    /// one takes milliseconds, which the vCPU does not wait for.
++    reported: Sender<()>,
++}
++
++impl Balloon {
++    pub fn new() -> Balloon {
++        Balloon::giving(Box::new(GuestMemory::give_back))
++    }
++
++    fn giving(give_back: GiveBack) -> Balloon {
++        let active = Arc::default();
++        let (reported, reports) = channel();
++        let shared = Arc::clone(&active);
++        std::thread::Builder::new()
++            .name("balloon".into())
++            .spawn(move || answer(&shared, &reports, &give_back))
++            .unwrap();
++        Balloon { active, reported }
++    }
++}
++
++/// Answers reports until the device goes.
++fn answer(active: &Mutex<Option<Active>>, reports: &Receiver<()>, give_back: &GiveBack) {
++    let mut failed = false;
++    while reports.recv().is_ok() {
++        loop {
++            // Held until the answer is out. A reset waits for it, because
++            // the guest may use the memory again right after one.
++            let mut active = active.lock().unwrap();
++            let Some(active) = active.as_mut() else { break };
++            let Some(chain) = active.queues[REPORTING].pop(&active.memory) else {
++                break;
++            };
++            for block in chain.writable() {
++                match give_back(&active.memory, block.address, block.len as u64) {
++                    Ok(bytes) => _ = STATS.returned.fetch_add(bytes, Ordering::Relaxed),
++                    Err(e) if !failed => {
++                        failed = true;
++                        eprintln!(
++                            "[vmm] free memory at {:#x} stays in use: {e}",
++                            block.address
++                        );
++                    }
++                    Err(_) => {}
++                }
++            }
++            stats::count(&STATS.reports);
++            active.complete(REPORTING, chain.head, 0);
++        }
++    }
++}
++
++impl VirtioDevice for Balloon {
++    fn device_type(&self) -> u16 {
++        TYPE_BALLOON
++    }
++
++    fn features(&self) -> u64 {
++        F_REPORTING
++    }
++
++    fn queue_sizes(&self) -> Vec<u16> {
++        vec![QUEUE_SIZE; 3]
++    }
++
++    /// `struct virtio_balloon_config`: the size the balloon should have and
++    /// the size it has, both 0, and two fields of features not offered.
++    fn config(&self) -> Vec<u8> {
++        vec![0; 16]
++    }
++
++    fn activate(
++        &mut self,
++        memory: Arc<GuestMemory>,
++        queues: Vec<Queue>,
++        interrupt: Interrupt,
++        features: u64,
++    ) {
++        if features & F_REPORTING != 0 {
++            eprintln!("[vmm] free memory of the guest goes back to the Mac");
++        }
++        *self.active.lock().unwrap() = Some(Active {
++            memory,
++            queues,
++            interrupt,
++        });
++    }
++
++    fn notify(&mut self, queue: usize) {
++        if queue == REPORTING {
++            let _ = self.reported.send(());
++        }
++    }
++
++    fn reset(&mut self) {
++        *self.active.lock().unwrap() = None;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use hvf::GuestRegion;
++    use std::sync::atomic::AtomicUsize;
++    use std::time::{Duration, Instant};
++
++    const RAM: u64 = 0x8000_0000;
++    const DESC: u64 = RAM;
++    const AVAIL: u64 = RAM + 0x1000;
++    const USED: u64 = RAM + 0x2000;
++
++    /// A started device, its memory and how often it interrupted.
++    fn started(give_back: GiveBack) -> (Balloon, Arc<GuestMemory>, Arc<AtomicUsize>) {
++        let memory = Arc::new(GuestMemory::new(GuestRegion::new(RAM, 1 << 16).unwrap()));
++        let mut device = Balloon::giving(give_back);
++        let mut queues: Vec<Queue> = device.queue_sizes().into_iter().map(Queue::new).collect();
++        let queue = &mut queues[REPORTING];
++        (
++            queue.ready,
++            queue.desc_table,
++            queue.avail_ring,
++            queue.used_ring,
++        ) = (true, DESC, AVAIL, USED);
++        let interrupts = Arc::new(AtomicUsize::new(0));
++        let line = interrupts.clone();
++        device.activate(
++            memory.clone(),
++            queues,
++            Interrupt::new(move |up| _ = line.fetch_add(up as usize, Ordering::SeqCst)),
++            F_REPORTING,
++        );
++        (device, memory, interrupts)
++    }
++
++    /// Reports `blocks` as Linux does: one chain of device-writable buffers.
++    fn report(memory: &GuestMemory, blocks: &[(u64, u32)]) {
++        for (i, &(address, len)) in blocks.iter().enumerate() {
++            let at = DESC + i as u64 * 16;
++            memory.write(at, &address.to_le_bytes());
++            memory.write_u32(at + 8, len);
++            memory.write_u16(at + 12, 2 | (i + 1 < blocks.len()) as u16);
++            memory.write_u16(at + 14, i as u16 + 1);
++        }
++        memory.write_u16(AVAIL + 4, 0);
++        memory.write_u16(AVAIL + 2, 1);
++    }
++
++    fn answered(memory: &GuestMemory) -> bool {
++        memory.read_u16(USED + 2) == Some(1)
++    }
++
++    fn soon(what: &str, done: impl Fn() -> bool) {
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while !done() {
++            assert!(Instant::now() < deadline, "{what}");
++            std::thread::sleep(Duration::from_millis(1));
++        }
++    }
++
++    #[test]
++    fn a_report_is_answered_once_every_block_went_back() {
++        let given = Arc::new(Mutex::new(Vec::new()));
++        let seen = given.clone();
++        let (mut device, memory, interrupts) = started(Box::new(move |memory, address, len| {
++            assert!(!answered(memory), "the guest does not hear back early");
++            seen.lock().unwrap().push((address, len));
++            if address == 0x9000_0000 {
++                Err("refused".into())
++            } else {
++                Ok(len)
++            }
++        }));
++        let before = STATS.returned.load(Ordering::Relaxed);
++        report(
++            &memory,
++            &[
++                (0x8800_0000, 2 << 20),
++                (0x9000_0000, 4 << 20),
++                (0xa000_0000, 4 << 20),
++            ],
++        );
++        device.notify(REPORTING);
++        soon("no answer", || interrupts.load(Ordering::SeqCst) == 1);
++        assert!(answered(&memory));
++        assert_eq!(
++            *given.lock().unwrap(),
++            [
++                (0x8800_0000, 2 << 20),
++                (0x9000_0000, 4 << 20),
++                (0xa000_0000, 4 << 20)
++            ]
++        );
++        assert_eq!(
++            STATS.returned.load(Ordering::Relaxed) - before,
++            6 << 20,
++            "what was refused is not counted"
++        );
++    }
++
++    #[test]
++    fn a_reset_waits_for_memory_on_its_way() {
++        let (begun, begins) = channel();
++        let (go, goes) = channel();
++        let (mut device, memory, interrupts) = started(Box::new(move |_, _, len| {
++            begun.send(()).unwrap();
++            goes.recv().unwrap();
++            Ok(len)
++        }));
++        report(&memory, &[(0x8800_0000, 2 << 20)]);
++        device.notify(REPORTING);
++        begins.recv_timeout(Duration::from_secs(5)).unwrap();
++        let reset = std::thread::spawn(move || {
++            device.reset();
++            device
++        });
++        std::thread::sleep(Duration::from_millis(100));
++        assert!(
++            !reset.is_finished(),
++            "the guest would use memory that is about to go"
++        );
++        go.send(()).unwrap();
++        let mut device = reset.join().unwrap();
++        assert_eq!(interrupts.load(Ordering::SeqCst), 1);
++
++        // A report the guest made before the reset is not looked at after it.
++        memory.write_u16(AVAIL + 2, 2);
++        device.notify(REPORTING);
++        assert!(begins.recv_timeout(Duration::from_millis(100)).is_err());
++    }
++}
+diff --git a/engine/hvf/vmm/src/virtio/mod.rs b/engine/hvf/vmm/src/virtio/mod.rs
+index 8d46267c22af1ccd2455be73f6098b60b73ad4fd..9bddc3812f82855d3f37f8e0ec0904a1fb8f1e4a 100644
+--- a/engine/hvf/vmm/src/virtio/mod.rs
++++ b/engine/hvf/vmm/src/virtio/mod.rs
+@@ -1,6 +1,7 @@
+ //! Virtio devices over the modern PCI transport (virtio 1.2 §4.1), with
+ //! legacy INTx interrupts routed to GIC SPIs.
+ 
++pub mod balloon;
+ pub mod block;
+ pub mod console;
+ pub mod fs;
+@@ -26,6 +27,7 @@ pub const VIRTIO_RING_F_INDIRECT_DESC: u64 = 1 << 28;
+ pub const TYPE_BLOCK: u16 = 2;
+ pub const TYPE_CONSOLE: u16 = 3;
+ pub const TYPE_RNG: u16 = 4;
++pub const TYPE_BALLOON: u16 = 5;
+ 
+ const STATUS_DRIVER_OK: u8 = 4;
+ const STATUS_FEATURES_OK: u8 = 8;
+@@ -127,6 +129,7 @@ pub fn kind(device_type: u16) -> &'static str {
+         TYPE_BLOCK => "block",
+         TYPE_CONSOLE => "console",
+         TYPE_RNG => "rng",
++        TYPE_BALLOON => "balloon",
+         gpu::TYPE_GPU => "gpu",
+         input::TYPE_INPUT => "input",
+         vsock::TYPE_VSOCK => "vsock",

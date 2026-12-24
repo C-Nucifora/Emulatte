@@ -309,6 +309,7 @@ Both engines have these changes.
 - The engine skips the frames of a display that nobody watches. When a subscriber comes, it publishes the current picture at once.
 - It publishes a frame only if its pixels changed. Android presents every display when any of them draws, so an idle window would otherwise get as many frames as the busiest one. The engine still reads each of them back to compare.
 - Turning the microphone on opens it for a recording that is already running.
+- With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
 - `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New disk files get mode 0600.
 - The first log line and `--version` name the variant.
 
@@ -342,7 +343,9 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | --- | --- | --- |
 | `--data-size-gib N` | The image's `userdata.img` | Creates a blank data disk of `N` GiB on first use |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
+| `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--version` | | Prints the version and the variant, then exits |
+| `--features` | | Prints what the engine supports, then exits. See [Ask what the engine supports](#ask-what-the-engine-supports) |
 
 `control.sock` takes one command per line and answers `ok` or `error <message>`. These are ours.
 
@@ -352,6 +355,7 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | `subscribe none` | The same without any frames. All other events still arrive |
 | `subscribe` | Frames from every display, as before |
 | `stats` | Answers `ok` and one line of counters |
+| `features` | Answers `ok` and what the engine supports, as words on one line |
 | `motion <ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>` | Sets the accelerometer in m/s², the gyroscope in rad/s and the magnetometer in µT |
 | `motion off` | Returns to a phone standing upright and still, the default |
 
@@ -372,8 +376,52 @@ The engine reads back every display while a plain `subscribe` is open. The app u
 | `disk.flushes`, `disk.flush_us` | Flushes the guest asked for and their total time in microseconds |
 | `disk.syncs` | Partitions those flushes synced |
 | `net.tcp`, `net.udp` | Network flows open now |
+| `memory.reports` | Times the guest named free memory, up to 32 blocks each. Stays 0 without `--return-free-memory`, or if the guest has not loaded its balloon driver |
+| `memory.returned_mib` | How much went back to the Mac, all times together |
 
 A display's keys appear once it has had a frame, and an `mmio` key once it has counted something. `console` numbers match `/dev/hvc`, so `console2` is logcat. `isr` counts one read per interrupt. `notify` counts how often Android told a device about new work. The others are `common` for setup, `config`, `memory` for unmapped GPU memory, and `mmio.uart`, `mmio.rtc`, `mmio.cpufreq` and `mmio.pci` outside the virtio devices.
+
+### Ask what the engine supports
+
+Turn an app feature on because the engine lists its word, not because of a version number. Once the engine runs, send `features` on `control.sock`. Before it starts, run `avo-vmm --features`, because an engine exits when it gets a flag it doesn't know. An older engine answers `error unknown command: features`, or prints its usage and exits with status 1. Treat both as an empty list.
+
+| Word | What you can rely on |
+| --- | --- |
+| `camera-facing` | Cameras from `--cameras` tell Android which way they look. Without it, don't pass `--cameras` to an Android 17 image |
+| `changed-frames` | A `frame` event means new pixels. An idle display sends none, so silence is not a stall |
+| `data-size` | `--data-size-gib` |
+| `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
+| `live-microphone` | `microphone on` reaches a recording that is already running |
+| `loopback-guard` | Android can't reach the Mac's `127.0.0.1` unless you pass `--allow-host-loopback` |
+| `motion` | The `motion` command |
+| `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
+| `return-free-memory` | `--return-free-memory` |
+| `stats` | The `stats` command |
+| `subscribe-displays` | `subscribe` takes display numbers or `none` |
+
+Both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
+
+### Free memory
+
+Without `--return-free-memory` the engine keeps every page Android has ever used, also after Android frees it. With it, Linux names its free blocks of 2 MiB and more a few seconds after they become free. The engine gives those to the Mac. Android can use them again at any time and finds zeros in them.
+
+The guest has to load `virtio_balloon.ko`. The module is on the Android 17 image, in `/system_dlkm`, but nothing there loads it, so the flag has no effect until the image does. `memory.reports` in `stats` shows whether it works.
+
+The engine unmaps a block from the VM, puts new memory in its place and maps that, all before it answers Linux. The new memory matters. If the engine only unmaps and maps a block again, or replaces a part of a larger piece of memory, the process's footprint falls but the Mac gets nothing. With the flag, guest memory is therefore made of separate 2 MiB pieces.
+
+This is a 2 GiB test guest with the Android 17 kernel on an M3 Pro. It uses 1,200 MiB, frees it and stays idle for 30 seconds.
+
+| | Flag off | Flag on |
+| --- | --- | --- |
+| Footprint at start | 285 MiB | 285 MiB |
+| 1,200 MiB in use | 1,488 MiB | 1,489 MiB |
+| 10 seconds after freeing it | 1,489 MiB | 326 MiB |
+| 30 seconds after freeing it | 1,489 MiB | 307 MiB |
+| Time to use 1,200 MiB again | 0.12 s | 0.67 to 0.74 s |
+
+The last row is the price. Memory that went back has to come from the Mac again, and this Mac was short of memory at the time. Memory that Android holds as file cache is not free, and stays. Android 17 has not run with the flag yet.
+
+The footprint of the engine, which Activity Monitor shows as its memory, can be larger than what it uses. macOS counts a page twice when both the guest and the engine have touched it, as with data read from the disk. In a test, 512 MiB of guest memory that the process then read counted as 1,026 MiB.
 
 ### Instance storage
 
@@ -413,9 +461,11 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 220 passed and 2 ignored each. The ignored tests need the Mac's audio output and a Bluetooth controller. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0014 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
+The engine's own tests pass for both engines, with 227 passed and 2 ignored each. The ignored tests need the Mac's audio output and a Bluetooth controller. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0017 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
+
+The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero.
 
 ## Before sharing anything
 

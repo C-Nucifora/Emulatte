@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 21:18:40 +1000
+Subject: [PATCH] list what the engine supports
+
+---
+ engine/hvf/vmm/src/control.rs  | 12 ++++++--
+ engine/hvf/vmm/src/features.rs | 52 ++++++++++++++++++++++++++++++++++
+ engine/hvf/vmm/src/main.rs     | 10 +++++++
+ 3 files changed, 72 insertions(+), 2 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/features.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 90c164b92d0067ff9d711f689ad68d4e8076ee7d..fa7e6812b743cc9c1381a782c75b253280edb724 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -44,6 +44,8 @@
+ //! resume                             let them run again (both idempotent)
+ //! stats                              `ok` and the engine's counters on one line
+ //!                                     (stats.rs)
++//! features                           `ok` and a word for each thing this engine
++//!                                     can do that others may not (features.rs)
+ //! subscribe [<index> ...|none]       turn this connection into an event stream
+ //!                                     with the frames of these displays, of
+ //!                                     every display, or of none. The other
+@@ -480,8 +482,8 @@ impl Controls {
+                     self.gnss.set(Some(Fix::parse(&words[1..])?));
+                 }
+             }
+-            // `serve` adds the counters to its answer.
+-            Some("stats") if words.len() == 1 => {}
++            // `serve` adds what they ask for to its answer.
++            Some("stats" | "features") if words.len() == 1 => {}
+             Some("motion") => self.sensors.set_motion(match &words[1..] {
+                 ["off"] => None,
+                 values => Some(Motion::parse(values)?),
+@@ -593,6 +595,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                         };
+                         let reply = match result {
+                             Ok(()) if words == ["stats"] => format!("ok {}\n", crate::stats::STATS.line()),
++                            Ok(()) if words == ["features"] => format!("ok {}\n", crate::features::line()),
+                             Ok(()) => "ok\n".to_string(),
+                             Err(e) => format!("error {e}\n"),
+                         };
+@@ -799,6 +802,11 @@ mod tests {
+         commands.write_all(b"key 30 1\n").unwrap();
+         assert_eq!(line(&mut answers), "ok\n");
+ 
++        commands.write_all(b"features\nfeatures all\n").unwrap();
++        let features = line(&mut answers);
++        let words: Vec<&str> = features.split_whitespace().collect();
++        assert_eq!((words[0], &words[1..]), ("ok", &crate::features::FEATURES[..]));
++        assert_eq!(line(&mut answers), "error unknown command: features all\n");
+         commands.write_all(b"stats\nsubscribe 16\n").unwrap();
+         let stats = line(&mut answers);
+         assert!(stats.starts_with("ok ") && stats.contains(" disk.flushes="), "{stats}");
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c450baa8a5133065f25a1c4ca2855dcc5dc18f3
+--- /dev/null
++++ b/engine/hvf/vmm/src/features.rs
+@@ -0,0 +1,52 @@
++//! What this engine can do that an app has to know before it relies on it,
++//! as words for the control socket's `features` and for
++//! `avo-vmm --features`. A word stays as long as what it names works. One
++//! that goes, or that would mean something else, gets a new word. An engine
++//! from before `features` answers with an error, and has none of them.
++
++/// Every word, in alphabetical order.
++pub const FEATURES: [&str; 10] = [
++    // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
++    "camera-facing",
++    // A frame event means new pixels, so an idle display sends none (frames.rs).
++    "changed-frames",
++    // `--data-size-gib` (cuttlefish.rs).
++    "data-size",
++    // SIGTERM and the end of the parent ask Android's guest service to shut down.
++    "guest-shutdown",
++    // `microphone on` reaches a recording that already runs (virtio/sound.rs).
++    "live-microphone",
++    // Android cannot reach the Mac's 127.0.0.1 without `--allow-host-loopback` (net.rs).
++    "loopback-guard",
++    // `motion` (sensors.rs).
++    "motion",
++    // `--instance` and `--runtime` have to be this user's with mode 0700.
++    "private-folders",
++    // `stats` (stats.rs).
++    "stats",
++    // `subscribe` takes the displays to watch, or `none` (control.rs).
++    "subscribe-displays",
++];
++
++pub fn line() -> String {
++    FEATURES.join(" ")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_word_is_plain_and_there_once() {
++        for word in FEATURES {
++            assert!(
++                word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
++                "{word}"
++            );
++        }
++        assert!(
++            FEATURES.windows(2).all(|pair| pair[0] < pair[1]),
++            "in order, so no word is there twice"
++        );
++    }
++}
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index c938b1bbbfbebb361c712dc123c3874711ecd945..af90a64a6154be4a6fc9865d835e0e1e87db4ff2 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -11,10 +11,15 @@
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback]
+ //!   avo-vmm --version
++//!   avo-vmm --features
+ //!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+ //!
++//! --features prints a word for each thing this engine can do that others may
++//! not (features.rs), on one line, as the control socket's `features` does:
++//! an engine refuses a flag it does not know, so ask before passing one.
++//!
+ //! --properties names a file of key=value lines that replace the image's
+ //! properties (the device profile's identity, e.g. ro.product.model).
+ //!
+@@ -107,6 +112,7 @@ mod cpu;
+ mod cuttlefish;
+ mod disk;
+ mod fdt;
++mod features;
+ mod frames;
+ mod gnss;
+ mod link;
+@@ -341,6 +347,10 @@ fn main() -> ExitCode {
+             println!("{}", version());
+             Ok(())
+         }
++        Some("--features") => {
++            println!("{}", features::line());
++            Ok(())
++        }
+         Some("vbmeta") if args.len() > 1 => android::vbmeta_chain(Path::new(&args[1])).map(|chain| println!("chained: {chain:?}")),
+         _ => Err(USAGE.into()),
+     };
