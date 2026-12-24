@@ -84,15 +84,15 @@ Android 17 [enables per-message checks](https://android.googlesource.com/platfor
 `VirtualWifi` runs each time the service starts:
 
 1. It stops if airplane mode is on.
-2. It turns Wi-Fi on. This also undoes turning Wi-Fi off in Settings. Use airplane mode to stay offline across restarts.
-3. It allows Android about 10 seconds to rejoin by itself, then asks for VirtWifi with `WifiManager.connect()`.
-4. It checks every 5 seconds, 60 times at most. After about 5 minutes it logs a failure and waits for the next start.
+2. It asks Android to turn Wi-Fi on only when disabled. It leaves a state change in progress alone.
+3. It checks at roughly 0, 5, 15 and 35 seconds. On the last two checks, if Wi-Fi is on and Android has yet to rejoin, it requests VirtWifi with `WifiManager.connect()`.
+4. A framework error counts as an attempt. After the fourth check the service stops trying until its next start. Ethernet can still provide internet access while Wi-Fi is unavailable.
 
 The explicit request matters after the first boot too. When Android's internet check fails, for example because the Mac was offline, Android can stop rejoining the network and remembers that across restarts. Connecting by request clears the block.
 
 `WifiManager.connect()` is documented as needing `NETWORK_SETTINGS`. Android 17's [`WifiServiceImpl.isPrivileged`](https://android.googlesource.com/platform/packages/modules/Wifi/+/ad9e09123cdc332e21b4e66186d2b71d9a097f7c/service/java/com/android/server/wifi/WifiServiceImpl.java) also accepts an app signed with the platform key, so the service does not request it. Holding it would mark each join as the user's own choice, and Android could then ask in the guest whether to stay on a network without internet.
 
-The service itself still has no `INTERNET` permission and no IP sockets. This has compiled against Android 17's platform classes. It has not run in a guest.
+The service itself still has no `INTERNET` permission and no IP sockets.
 
 ## Trust boundaries
 
