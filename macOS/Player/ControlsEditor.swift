@@ -1,0 +1,92 @@
+import GameControls
+import SwiftUI
+
+struct ControlsEditorView: View {
+  let model: ControlsEditorModel
+
+  var body: some View {
+    VStack(spacing: 0) {
+      bar
+      Divider()
+      HStack(spacing: 0) {
+        ControlsEditorCanvas(model: model)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Divider()
+        ControlsEditorInspector(model: model)
+          .frame(width: 300)
+      }
+      notices
+    }
+    .frame(minWidth: 760, minHeight: 480)
+    .onDisappear { model.stopCapture() }
+  }
+
+  private var bar: some View {
+    HStack(spacing: 8) {
+      Menu("Add") {
+        ForEach(ControlType.allCases, id: \.self) { type in
+          Button(ControlsEditorNames.type(type)) { model.add(type) }
+            .disabled(!model.canAdd(type))
+        }
+      }
+      .fixedSize()
+      Button(action: model.deleteSelected) { Label("Delete", systemImage: "trash") }
+        .keyboardShortcut(.delete, modifiers: .command)
+        .disabled(model.selection == nil)
+        .help("Delete the selected control (⌘⌫)")
+      Button(action: model.undo) { Label("Undo", systemImage: "arrow.uturn.backward") }
+        .keyboardShortcut("z", modifiers: .command)
+        .disabled(!model.history.canUndo)
+        .help("Undo (⌘Z)")
+      Button(action: model.redo) { Label("Redo", systemImage: "arrow.uturn.forward") }
+        .keyboardShortcut("z", modifiers: [.command, .shift])
+        .disabled(!model.history.canRedo)
+        .help("Redo (⇧⌘Z)")
+      Spacer()
+      Menu("Presets") {
+        ForEach(ControlPresets.all) { preset in
+          Button(preset.title) { model.apply(preset) }
+        }
+      }
+      .fixedSize()
+      .help("Replace the controls with a starting layout")
+      Button("Import…", action: model.importFile)
+      Button("Export…", action: model.exportFile)
+      Button("Revert", action: model.revert)
+        .disabled(!model.hasUnsavedChanges)
+      Button("Save") { model.save() }
+        .keyboardShortcut("s", modifiers: .command)
+        .buttonStyle(.borderedProminent)
+        .disabled(!model.canSave)
+    }
+    .labelStyle(.iconOnly)
+    .padding(10)
+  }
+
+  @ViewBuilder
+  private var notices: some View {
+    let warnings = model.warnings
+    if model.message != nil || !warnings.isEmpty {
+      Divider()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 4) {
+          if let message = model.message { Text(message) }
+          ForEach(warnings, id: \.self) { warning in
+            Button {
+              model.selection = warning.controls.first
+            } label: {
+              Label(
+                ControlsEditorNames.warning(warning, in: model.draft),
+                systemImage: "exclamationmark.triangle")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.red)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+      }
+      .frame(height: 76)
+    }
+  }
+}

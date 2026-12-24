@@ -25,13 +25,13 @@ let package = Package(
       name: "Emulatte",
       dependencies: [
         "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
-        "PlayerWindows", "Lifecycle",
+        "PlayerWindows", "Lifecycle", "GameControls",
       ], path: "macOS/Player"),
     .executableTarget(
       name: "SurfaceProbe",
       dependencies: ["EngineClient", "FrameDisplay", "FrameMemory", "FrameMemoryTestSupport"],
       path: "Tests/SurfaceProbe"),
-    .target(name: "GameControls", path: "Runtime/GameControls"),
+    .target(name: "GameControls", path: "Runtime/GameControls", exclude: ["README.md"]),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
     .testTarget(name: "ImageStoreTests", dependencies: ["ImageStore"]),

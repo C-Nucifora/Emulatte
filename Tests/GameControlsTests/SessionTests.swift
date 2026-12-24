@@ -1,0 +1,298 @@
+import Testing
+
+@testable import GameControls
+
+/// Keeps what the engine would see: the set of contacts at each send.
+@MainActor
+private final class Recorder: ControlsSink {
+  var down: [Int: Spot] = [:]
+  var sent: [[Int: Spot]] = []
+
+  func touchDown(contact id: Int, x: Double, y: Double) {
+    #expect(down[id] == nil)
+    down[id] = Spot(x, y)
+  }
+
+  func touchMove(contact id: Int, x: Double, y: Double) {
+    #expect(down[id] != nil)
+    down[id] = Spot(x, y)
+  }
+
+  func touchUp(contact id: Int, x: Double, y: Double) {
+    #expect(down[id] != nil)
+    down[id] = nil
+  }
+
+  func touchesDidChange() { sent.append(down) }
+}
+
+@MainActor
+@Suite("Controls session")
+struct SessionTests {
+  private let sink = Recorder()
+
+  private var controls: [Control] {
+    [
+      joystick(travelTime: 0, stick: nil),
+      mouseLookControl,
+      fireButton(),
+      tapButton("jump", 0.8, 0.5, .key(Keys.space)),
+      tapButton("wheel", 0.1, 0.1, .scroll(.up)),
+    ]
+  }
+
+  private var mouseLookControl: Control {
+    var look = mouseLook(stick: nil)
+    look.setBindings([.key(48)], for: .main)
+    return look
+  }
+
+  private func makeSession(_ controls: [Control]? = nil) throws -> ControlsSession {
+    try ControlsSession(
+      profile: ControlProfile(name: "n", controls: controls ?? self.controls), width: 1000,
+      height: 500, sink: sink)
+  }
+
+  private func press(_ session: ControlsSession, _ code: UInt16, at time: Double = 0) -> Bool {
+    session.handle(ControlsKeyEvent(code: code, isDown: true, time: time))
+  }
+
+  private func lift(_ session: ControlsSession, _ code: UInt16, at time: Double = 0) -> Bool {
+    session.handle(ControlsKeyEvent(code: code, isDown: false, time: time))
+  }
+
+  private func pointer(
+    _ session: ControlsSession, _ change: ControlsPointerEvent.Change, at time: Double = 0
+  ) -> Bool {
+    session.handle(ControlsPointerEvent(change, time: time))
+  }
+
+  @Test func sendsFractionsOfTheDisplay() throws {
+    let session = try makeSession()
+    #expect(press(session, Keys.space))
+    #expect(sink.sent == [[2: Spot(0.8, 0.5)]])
+    #expect(lift(session, Keys.space))
+    #expect(sink.down.isEmpty)
+    #expect(sink.sent.count == 2)
+  }
+
+  @Test func leavesUnboundKeysToTheWindow() throws {
+    let session = try makeSession()
+    #expect(!press(session, Keys.r))
+    #expect(!lift(session, Keys.r))
+    #expect(sink.sent.isEmpty)
+  }
+
+  @Test func takesRepeatsOfBoundKeysOnly() throws {
+    let session = try makeSession()
+    func repeats(_ code: UInt16) -> Bool {
+      session.handle(ControlsKeyEvent(code: code, isDown: true, isRepeat: true, time: 0))
+    }
+    // A repeat never starts a touch.
+    #expect(repeats(Keys.space))
+    #expect(!repeats(Keys.r))
+    #expect(sink.sent.isEmpty)
+  }
+
+  @Test func toggleKeyTurnsTheMappingOffAndOn() throws {
+    let session = try makeSession()
+    _ = press(session, Keys.space)
+    _ = press(session, 48)
+    #expect(session.isPointerCaptured)
+
+    #expect(press(session, 50))
+    #expect(!session.isEnabled && !session.isPointerCaptured)
+    #expect(sink.down.isEmpty)
+    #expect(lift(session, 50))
+
+    #expect(!press(session, Keys.space))
+    #expect(!pointer(session, .buttonDown(.left)))
+    #expect(!pointer(session, .buttonUp(.left)))
+    #expect(!pointer(session, .scrolled(dx: 0, dy: 1, isPrecise: false)))
+    #expect(!pointer(session, .moved(dx: 5, dy: 5)))
+    #expect(sink.down.isEmpty)
+
+    #expect(press(session, 50))
+    #expect(session.isEnabled)
+    #expect(press(session, Keys.space))
+  }
+
+  @Test func toggleKeyTypesWhenThereAreNoControls() throws {
+    let session = try makeSession([])
+    #expect(!press(session, 50))
+    #expect(session.isEnabled)
+  }
+
+  @Test func escapeFreesThePointerAndIsOtherwiseAKey() throws {
+    let session = try makeSession()
+    #expect(!press(session, 53))
+    #expect(!lift(session, 53))
+    _ = press(session, 48)
+    _ = pointer(session, .buttonDown(.left))
+    #expect(sink.down.count == 1)
+    #expect(press(session, 53))
+    #expect(!session.isPointerCaptured)
+    #expect(sink.down.isEmpty)
+    #expect(lift(session, 53))
+  }
+
+  @Test func clicksReachTheWindowUntilThePointerIsCaptured() throws {
+    let session = try makeSession()
+    #expect(!pointer(session, .buttonDown(.left)))
+    #expect(!pointer(session, .moved(dx: 1, dy: 1)))
+    // Capturing does not strand the finger the window has down.
+    _ = press(session, 48)
+    #expect(!pointer(session, .buttonUp(.left)))
+
+    #expect(pointer(session, .buttonDown(.left)))
+    #expect(sink.down.values.contains(Spot(0.9, 0.8)))
+    #expect(pointer(session, .buttonUp(.left)))
+    #expect(pointer(session, .buttonDown(.middle)))
+    #expect(pointer(session, .buttonUp(.middle)))
+    #expect(pointer(session, .moved(dx: 20, dy: 0)))
+  }
+
+  @Test func scrollingCountsStepsByDevice() throws {
+    let session = try makeSession()
+    // A small wheel notch still counts.
+    #expect(pointer(session, .scrolled(dx: 0, dy: 0.1, isPrecise: false)))
+    #expect(sink.sent.last == [2: Spot(0.1, 0.1)])
+    session.tick(at: 1)
+    #expect(sink.down.isEmpty)
+
+    let before = sink.sent.count
+    #expect(pointer(session, .scrolled(dx: 0, dy: 30, isPrecise: true), at: 2))
+    #expect(sink.sent.count == before)
+    #expect(pointer(session, .scrolled(dx: 0, dy: 10, isPrecise: true), at: 2))
+    #expect(sink.down.count == 1)
+  }
+
+  @Test func losingFocusLiftsEverything() throws {
+    let session = try makeSession()
+    _ = press(session, Keys.w)
+    _ = press(session, Keys.space)
+    _ = press(session, 48)
+    _ = pointer(session, .buttonDown(.left))
+    #expect(sink.down.count == 3)
+    session.focusLost()
+    #expect(sink.down.isEmpty)
+    #expect(sink.sent.last == [:])
+    #expect(!session.isPointerCaptured && !session.needsTicks)
+    #expect(session.heldKeys.isEmpty)
+    // The mapping stays on.
+    #expect(session.isEnabled)
+  }
+
+  @Test func disablingAndChangingTheProfileLiftEverything() throws {
+    let session = try makeSession()
+    _ = press(session, Keys.space)
+    session.setEnabled(false)
+    #expect(sink.sent.last == [:])
+    session.setEnabled(true)
+    _ = press(session, Keys.space)
+    #expect(sink.down.count == 1)
+    try session.load(ControlProfile(name: "other"))
+    #expect(sink.sent.last == [:])
+    #expect(!press(session, Keys.space))
+  }
+
+  @Test func anInvalidProfileChangesNothing() throws {
+    let session = try makeSession()
+    _ = press(session, Keys.space)
+    let bad = ControlProfile(name: "bad", controls: [tapButton("x", 2, 0)])
+    #expect(throws: ProfileError.self) { try session.load(bad) }
+    #expect(sink.down.count == 1)
+    #expect(session.profile.name == "n")
+  }
+
+  @Test func aNewDisplaySizeLiftsAtTheOldPositions() throws {
+    let session = try makeSession()
+    _ = press(session, Keys.space)
+    session.setDisplaySize(width: 0, height: 0)
+    #expect(sink.sent.last == [:])
+    #expect(press(session, 48))
+    session.setDisplaySize(width: 2000, height: 1000)
+    _ = lift(session, Keys.space)
+    _ = press(session, Keys.space)
+    #expect(sink.sent.last == [2: Spot(0.8, 0.5)])
+  }
+
+  @Test func commandReleasesHeldKeysAndPassesThrough() throws {
+    let session = try makeSession()
+    _ = press(session, Keys.space)
+    #expect(!press(session, 55))
+    #expect(sink.down.isEmpty)
+    let shortcut = ControlsKeyEvent(code: Keys.space, isDown: true, hasCommand: true, time: 0)
+    #expect(!session.handle(shortcut))
+    let cycle = ControlsKeyEvent(code: 50, isDown: true, hasCommand: true, time: 0)
+    #expect(!session.handle(cycle))
+    #expect(session.isEnabled)
+  }
+
+  @Test func keepsOneContactForTheWindow() throws {
+    let buttons = (0..<12).map {
+      tapButton("b\($0)", Double($0) / 20, 0.5, .key(UInt16(100 + $0)))
+    }
+    let session = try makeSession(buttons)
+    #expect(session.reservePointerContact())
+    for code in 100..<112 { _ = press(session, UInt16(code)) }
+    #expect(session.contactCount == 9)
+    session.releasePointerContact()
+    _ = lift(session, 111)
+    _ = press(session, 111)
+    #expect(session.contactCount == 10)
+    #expect(!session.reservePointerContact())
+  }
+
+  @Test func turningOffKeepsTheWindowsReservation() throws {
+    let buttons = (0..<12).map {
+      tapButton("b\($0)", Double($0) / 20, 0.5, .key(UInt16(100 + $0)))
+    }
+    let session = try makeSession(buttons)
+    #expect(session.reservePointerContact())
+    session.setEnabled(false)
+    session.setEnabled(true)
+    for code in 100..<112 { _ = press(session, UInt16(code)) }
+    #expect(session.contactCount == 9)
+  }
+
+  @Test func sendsBetweenALiftAndALaterTouch() throws {
+    // A pinch that runs out of room lifts both fingers and starts again.
+    let session = try makeSession([pinchControl()])
+    _ = pointer(session, .magnified(0.01, phase: .began))
+    sink.sent = []
+    _ = pointer(session, .magnified(5, phase: .changed))
+    let restarts = zip(sink.sent, sink.sent.dropFirst()).filter { $0.isEmpty && !$1.isEmpty }
+    #expect(!restarts.isEmpty)
+  }
+
+  @Test func tellsTheHostAboutChanges() throws {
+    let session = try makeSession()
+    var captures: [Bool] = []
+    session.onChange = { captures.append(session.isPointerCaptured) }
+    _ = press(session, 48)
+    session.releasePointerCapture()
+    #expect(captures == [true, false])
+  }
+
+  @Test func ticksWhileSomethingMoves() throws {
+    let session = try makeSession([joystick(travelTime: 0.1, stick: nil)])
+    _ = press(session, Keys.d)
+    #expect(session.needsTicks)
+    session.tick(at: 1)
+    #expect(!session.needsTicks)
+    #expect(sink.down == [2: Spot(0.3, 0.5)])
+  }
+
+  @Test func aControllerWorksOnlyWhileEnabled() throws {
+    let session = try makeSession([tapButton("a", 0.5, 0.5, .controller(.a))])
+    #expect(session.usesController)
+    let pressed = ControllerState(buttons: [.a])
+    #expect(session.handle(pressed, at: 0))
+    #expect(sink.down.count == 1)
+    session.setEnabled(false)
+    #expect(!session.usesController)
+    #expect(!session.handle(pressed, at: 0))
+    #expect(sink.down.isEmpty)
+  }
+}

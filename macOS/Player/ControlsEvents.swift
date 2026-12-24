@@ -1,0 +1,283 @@
+import AppKit
+import Carbon.HIToolbox
+import GameControls
+import IOKit.hidsystem
+import QuartzCore
+
+/// Feeds one window's AppKit events to its `ControlsSession`, holds the cursor
+/// for mouse-look and ticks the session once per refresh.
+///
+/// It reads events through a local monitor, ahead of the view, and passes on
+/// whatever the session does not use. Call `stop()` before letting go of it.
+@MainActor
+final class ControlsEvents: NSObject {
+  /// The key above Tab. ISO keyboards report a different code for it.
+  static var toggleKey: UInt16 {
+    Int(KBGetLayoutType(Int16(LMGetKbdType()))) == kKeyboardISO
+      ? UInt16(kVK_ISO_Section) : ControlsSession.defaultToggleKey
+  }
+
+  private let session: ControlsSession
+  private weak var view: NSView?
+  private var monitor: Any?
+  private var link: CADisplayLink?
+  private var isCursorHeld = false
+  private var hadMouseMoved = false
+  private var skipsNextMove = false
+  /// Held keys the system reported as down when pressed, so that a missed key
+  /// up can be found. Events made by software are not reported.
+  private var watchedKeys: Set<UInt16> = []
+  /// Asked before each press. False while the window must not send input, such
+  /// as while Android is paused.
+  var isAllowed: () -> Bool = { true }
+
+  private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+  /// `view` is the one that shows the picture and has the keyboard.
+  init(session: ControlsSession, view: NSView) {
+    self.session = session
+    self.view = view
+    super.init()
+  }
+
+  func start() {
+    guard monitor == nil else { return }
+    let mask: NSEvent.EventTypeMask = [
+      .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+      .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
+      .otherMouseDragged, .mouseMoved, .scrollWheel, .magnify, .rotate,
+    ]
+    monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+      guard let self else { return event }
+      return self.filter(event)
+    }
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(windowTookOver(_:)), name: NSWindow.didResignKeyNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(windowTookOver(_:)), name: NSWindow.willBeginSheetNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(appTookOver(_:)),
+      name: NSApplication.didResignActiveNotification, object: nil)
+    // AppKit drops key ups while a menu is open.
+    center.addObserver(
+      self, selector: #selector(appTookOver(_:)), name: NSMenu.didBeginTrackingNotification,
+      object: nil)
+    session.onChange = { [weak self] in self?.sync() }
+    sync()
+  }
+
+  /// Releases everything and gives the cursor back.
+  func stop() {
+    guard let monitor else { return }
+    NSEvent.removeMonitor(monitor)
+    self.monitor = nil
+    NotificationCenter.default.removeObserver(self)
+    releaseAll()
+    session.onChange = nil
+    link?.invalidate()
+    link = nil
+    setCursorHeld(false)
+  }
+
+  /// A controller's state, for the host that reads it.
+  func controller(_ state: ControllerState) -> Bool {
+    session.handle(state, at: now)
+  }
+
+  private func releaseAll() {
+    watchedKeys = []
+    session.focusLost()
+  }
+
+  @objc private func windowTookOver(_ note: Notification) {
+    if let window = view?.window, note.object as? NSWindow === window { releaseAll() }
+  }
+
+  @objc private func windowWillClose(_ note: Notification) {
+    if let window = view?.window, note.object as? NSWindow === window { stop() }
+  }
+
+  @objc private func appTookOver(_ note: Notification) { releaseAll() }
+
+  // MARK: - Events
+
+  /// Nil when the session used the event.
+  private func filter(_ event: NSEvent) -> NSEvent? {
+    guard let view, let window = view.window, event.window === window else { return event }
+    // Releases always reach the session, so that nothing stays held.
+    let isRelease =
+      switch event.type {
+      case .keyUp, .leftMouseUp, .rightMouseUp, .otherMouseUp, .flagsChanged: true
+      default: false
+      }
+    let isListening =
+      window.isKeyWindow && window.attachedSheet == nil && window.firstResponder === view
+      && isAllowed()
+    guard isRelease || isListening else { return event }
+    return uses(event, in: view, isListening: isListening) ? nil : event
+  }
+
+  private func uses(_ event: NSEvent, in view: NSView, isListening: Bool) -> Bool {
+    /// A captured cursor is parked over the picture. A free one may be on the
+    /// title bar, which belongs to the window.
+    var isOnPicture: Bool {
+      view.bounds.contains(view.convert(event.locationInWindow, from: nil))
+    }
+    switch event.type {
+    case .keyDown:
+      return key(event.keyCode, isDown: true, isRepeat: event.isARepeat, flags: event.modifierFlags)
+    case .keyUp:
+      return key(event.keyCode, isDown: false, flags: event.modifierFlags)
+    case .flagsChanged:
+      return modifier(event, isListening: isListening)
+    case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+      guard let button = Self.button(of: event), isOnPicture else { return false }
+      return pointer(.buttonDown(button))
+    case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+      guard let button = Self.button(of: event) else { return false }
+      return pointer(.buttonUp(button))
+    case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+      // The first movement after parking the cursor can carry the jump.
+      if skipsNextMove {
+        skipsNextMove = false
+        return session.isPointerCaptured
+      }
+      return pointer(.moved(dx: event.deltaX, dy: event.deltaY))
+    case .scrollWheel:
+      // Momentum must not start gestures of its own.
+      guard event.momentumPhase.isEmpty else { return session.isPointerCaptured }
+      guard isOnPicture else { return false }
+      return pointer(
+        .scrolled(
+          dx: event.scrollingDeltaX, dy: event.scrollingDeltaY,
+          isPrecise: event.hasPreciseScrollingDeltas))
+    case .magnify:
+      return pointer(.magnified(event.magnification, phase: Self.phase(of: event)))
+    case .rotate:
+      return pointer(.rotated(degrees: Double(event.rotation), phase: Self.phase(of: event)))
+    default:
+      return false
+    }
+  }
+
+  private func pointer(_ change: ControlsPointerEvent.Change) -> Bool {
+    session.handle(ControlsPointerEvent(change, time: now))
+  }
+
+  private func key(
+    _ code: UInt16, isDown: Bool, isRepeat: Bool = false, flags: NSEvent.ModifierFlags
+  ) -> Bool {
+    let used = session.handle(
+      ControlsKeyEvent(
+        code: code, isDown: isDown, isRepeat: isRepeat, hasCommand: flags.contains(.command),
+        time: now))
+    if !isDown {
+      watchedKeys.remove(code)
+    } else if used && !isRepeat && CGEventSource.keyState(.combinedSessionState, key: code) {
+      watchedKeys.insert(code)
+    }
+    sync()
+    return used
+  }
+
+  /// Each modifier's own bit, its twin's bit and the flag they share.
+  private static let modifiers: [Int: (own: Int32, twin: Int32, flag: NSEvent.ModifierFlags)] = [
+    kVK_Shift: (NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK, .shift),
+    kVK_RightShift: (NX_DEVICERSHIFTKEYMASK, NX_DEVICELSHIFTKEYMASK, .shift),
+    kVK_Control: (NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, .control),
+    kVK_RightControl: (NX_DEVICERCTLKEYMASK, NX_DEVICELCTLKEYMASK, .control),
+    kVK_Option: (NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, .option),
+    kVK_RightOption: (NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK, .option),
+    kVK_Command: (NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK, .command),
+    kVK_RightCommand: (NX_DEVICERCMDKEYMASK, NX_DEVICELCMDKEYMASK, .command),
+    kVK_Function: (0, 0, .function),
+  ]
+
+  private func modifier(_ event: NSEvent, isListening: Bool) -> Bool {
+    guard let masks = Self.modifiers[Int(event.keyCode)] else { return false }
+    let flags = event.modifierFlags
+    let raw = flags.rawValue
+    // Events made by software may not say which side is down.
+    let isDown =
+      raw & UInt(masks.own) != 0
+      || (raw & UInt(masks.own | masks.twin) == 0 && flags.contains(masks.flag))
+    if isDown && !isListening { return false }
+    let used = key(event.keyCode, isDown: isDown, flags: flags)
+    // The view reads the whole modifier state from a release, so it must see
+    // one even when a control used the key.
+    return isDown && used
+  }
+
+  private static func button(of event: NSEvent) -> MouseButton? {
+    switch event.type {
+    case .leftMouseDown, .leftMouseUp: .left
+    case .rightMouseDown, .rightMouseUp: .right
+    default:
+      switch event.buttonNumber {
+      case 2: .middle
+      case 3: .back
+      case 4: .forward
+      default: nil
+      }
+    }
+  }
+
+  private static func phase(of event: NSEvent) -> GameControls.GesturePhase {
+    if event.phase.contains(.began) { return .began }
+    return event.phase.isDisjoint(with: [.ended, .cancelled]) ? .changed : .ended
+  }
+
+  // MARK: - Ticks and cursor
+
+  private func sync() {
+    setCursorHeld(session.isPointerCaptured)
+    let wantsTicks = session.needsTicks || !watchedKeys.isEmpty
+    if !wantsTicks {
+      link?.invalidate()
+      link = nil
+    } else if link == nil, let view {
+      let next = view.displayLink(target: self, selector: #selector(step(_:)))
+      link = next
+      next.add(to: .main, forMode: .common)
+    }
+  }
+
+  @objc private func step(_ sender: CADisplayLink) {
+    // AppKit can swallow a key up while it tracks something else.
+    for code in watchedKeys where !CGEventSource.keyState(.combinedSessionState, key: code) {
+      _ = key(code, isDown: false, flags: [])
+    }
+    session.tick(at: now)
+  }
+
+  private func setCursorHeld(_ hold: Bool) {
+    guard hold != isCursorHeld else { return }
+    guard hold else {
+      isCursorHeld = false
+      CGAssociateMouseAndMouseCursorPosition(1)
+      NSCursor.unhide()
+      view?.window?.acceptsMouseMovedEvents = hadMouseMoved
+      return
+    }
+    // Never hold the cursor for a window the user is not in.
+    guard let view, let window = view.window, window.isKeyWindow, NSApp.isActive,
+      let primary = NSScreen.screens.first
+    else { return session.releasePointerCapture() }
+    isCursorHeld = true
+    // Clicks go to the window under the cursor, so park it on the picture.
+    let middle = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    let onScreen = window.convertPoint(toScreen: middle)
+    CGWarpMouseCursorPosition(CGPoint(x: onScreen.x, y: primary.frame.maxY - onScreen.y))
+    CGAssociateMouseAndMouseCursorPosition(0)
+    NSCursor.hide()
+    hadMouseMoved = window.acceptsMouseMovedEvents
+    window.acceptsMouseMovedEvents = true
+    skipsNextMove = true
+  }
+}
