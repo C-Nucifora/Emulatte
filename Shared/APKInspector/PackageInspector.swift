@@ -834,7 +834,13 @@ public final class PackageArchive: Sendable {
       guard name.utf8.count <= 255 else {
         throw PackageError.malformed("A game data file name exceeds 255 UTF-8 bytes.")
       }
-      guard entries.insert(entry.path).inserted, names.insert(String(name)).inserted else {
+      guard files.count < PackageLimits.expansionFiles else {
+        throw PackageError.tooLargeToInspect(
+          "It lists more than \(PackageLimits.expansionFiles) game data files.")
+      }
+      // Android's shared storage ignores case, so one of two such files would replace the other.
+      let key = name.uppercased().lowercased()
+      guard entries.insert(entry.path).inserted, names.insert(key).inserted else {
         throw PackageError.malformed("The XAPK lists a game data file twice.")
       }
       files.append(

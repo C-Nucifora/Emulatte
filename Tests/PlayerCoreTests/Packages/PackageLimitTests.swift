@@ -81,7 +81,7 @@
       try expectTooLarge(opening: bundle)
     }
 
-    @Test(arguments: [(1024, true), (1025, false)])
+    @Test(arguments: [(PackageLimits.expansionFiles, true), (PackageLimits.expansionFiles + 1, false)])
     func anXAPKCannotListEndlessGameData(count: Int, opens: Bool) throws {
       let data = (0..<count).map { ZipFile("Android/obb/\(playerPackage)/\($0).obb", Data()) }
       let bundle = try zip([ZipFile("base.apk", try makeAPK())] + data)

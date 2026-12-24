@@ -23,6 +23,9 @@ enum PackageLimits {
   static let directoryBytes: UInt64 = 64 << 20
   /// APKs opened inside a bundle, after bundletool's table has picked a variant.
   static let nestedArchives = 1024
+  /// Game data files in an XAPK. Android's own expansion format has two. Each one is a separate
+  /// transfer, and the guest lists all of them in one reply.
+  static let expansionFiles = 1024
   /// Text decoded from string pools. A pool can point many strings at the same bytes, so this
   /// can exceed the size of the file. Without overlaps, it cannot.
   static let stringBytes = 32 << 20
