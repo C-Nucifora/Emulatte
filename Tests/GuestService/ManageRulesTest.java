@@ -97,6 +97,14 @@ final class ManageRulesTest {
             }
         });
 
+        test("location: report success only when the setting matches", () -> {
+            for (boolean requested : new boolean[] {false, true}) {
+                ManageRules.checkLocation(requested, requested);
+                rejected("location setting", "refused",
+                        () -> ManageRules.checkLocation(requested, !requested));
+            }
+        });
+
         test("boolean: only JSON true and false are accepted", () -> {
             equal(true, ManageRules.requireBoolean(true, "enabled"));
             equal(false, ManageRules.requireBoolean(false, "enabled"));

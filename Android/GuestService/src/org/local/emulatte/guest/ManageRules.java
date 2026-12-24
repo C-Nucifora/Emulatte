@@ -52,6 +52,12 @@ final class ManageRules {
         throw new RequestException(name + " must be true or false");
     }
 
+    static void checkLocation(boolean requested, boolean actual) throws RequestException {
+        if (requested != actual) {
+            throw new RequestException("Android did not apply the location setting", REFUSED);
+        }
+    }
+
     /** The settings pages the Mac may open, as the Android actions that Settings declares. */
     static String settingsAction(String page) throws RequestException {
         return switch (page) {

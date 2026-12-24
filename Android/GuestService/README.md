@@ -776,7 +776,9 @@ These platform calls were read in the `android-17.0.0_r2` sources and compiled a
 {"v":1,"op":"location.set","enabled":false}
 ```
 
-`enabled` must be `true` or `false`. The Mac sends `false` when its location sharing is off, so that apps get no fix. Android still lets privileged requests that ignore location settings, such as emergency ones, through. Android has no prompt for this. It works while Android is locked, so turning location off never waits for an unlock. A user can change the setting back in Android.
+`enabled` must be `true` or `false`. Android writes [LOCATION_MODE](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/location/injector/SystemSettingsHelper.java#127) for user 0. Off is 0 and on is 3. The guest reads the setting back and reports `refused` on a mismatch. This works while locked and needs no prompt. A user can change it again in Android.
+
+The reply does not wait for provider updates. When a provider [observes the change to off](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/location/provider/LocationProviderManager.java#2793), it [clears the ordinary fine and coarse last locations](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/location/provider/LocationProviderManager.java#2956) for that user. This includes the passive provider. Bypass locations survive and can still update. Apps keep positions they already received. A quick off and on can skip the observed off state. The Mac also replaces the engine's real fix with its rough placeholder.
 
 ### Shutdown
 
@@ -790,7 +792,7 @@ These platform calls were read in the `android-17.0.0_r2` sources and compiled a
 | --- | --- |
 | `locked` | Android is locked. |
 | `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
-| `refused` | The guest will not do this to that package. |
+| `refused` | The guest or Android refused the operation. |
 | `cancelled` | The user cancelled the uninstall in Android. |
 
 Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.

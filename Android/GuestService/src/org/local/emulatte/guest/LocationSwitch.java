@@ -4,7 +4,7 @@ import android.content.Context;
 import android.location.LocationManager;
 import android.os.Process;
 
-/** Android's own location setting, which the Mac turns off so that no app gets a fix. */
+/** Changes the user setting. Provider caches update separately. */
 final class LocationSwitch {
     private final LocationManager mLocation;
 
@@ -13,7 +13,9 @@ final class LocationSwitch {
     }
 
     void set(Object enabled) throws RequestException {
-        mLocation.setLocationEnabledForUser(
-                ManageRules.requireBoolean(enabled, "enabled"), Process.myUserHandle());
+        boolean requested = ManageRules.requireBoolean(enabled, "enabled");
+        mLocation.setLocationEnabledForUser(requested, Process.myUserHandle());
+        // SystemSettingsHelper ignores a rejected settings write.
+        ManageRules.checkLocation(requested, mLocation.isLocationEnabled());
     }
 }
