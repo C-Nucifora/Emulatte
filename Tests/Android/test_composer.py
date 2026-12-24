@@ -602,6 +602,11 @@ class Cache(Scratch):
                 (result / apex.NAME).write_bytes(b"damaged")
             with self.assertRaisesRegex(ValueError, "damaged"):
                 build.main(argv)
+            # A list that no longer names the APEX vouches for nothing.
+            for result in (cache / "patched").iterdir():
+                (result / "sha256").write_text("")
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                build.main(argv)
             self.assertEqual(output.read_bytes(), b"apex 2")
             stock.write_text("another build")
             with self.assertRaisesRegex(ValueError, "not the composer APEX"):

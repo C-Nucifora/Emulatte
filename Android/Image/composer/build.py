@@ -217,14 +217,14 @@ def main(argv):
             else:
                 build_base(args, pins, aosp, base)
             build_patched(args, pins, aosp, base, result)
-        for line in (result / "sha256").read_text().splitlines():
-            expected, name = line.split()
-            if inputs.sha256(result / name) != expected:
-                raise ValueError(f"cached build result is damaged: {result / name}")
-            print(f"{expected}  {result / name}")
+        listed = dict(reversed(line.split()) for line in (result / "sha256").read_text().splitlines())
         for name, destination in ((apex.NAME, args.apex), (MODULE, args.service)):
+            data = (result / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != listed.get(name):
+                raise ValueError(f"cached build result is damaged: {result / name}")
+            print(f"{listed[name]}  {result / name}")
             if destination:
-                shutil.copyfile(result / name, destination)
+                destination.write_bytes(data)
 
 
 if __name__ == "__main__":
