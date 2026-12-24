@@ -1,0 +1,102 @@
+# First run on macOS
+
+No Emulatte Android image has been built or run. An ARM64 Linux diagnostic drove two native Mac launcher windows and a system display. Both windows resized, paused, resumed and closed. Android app compatibility and performance remain **unmeasured**.
+
+You'll need an Apple silicon Mac running macOS 15 or later, the [player and engine](../Tools/Engine/README.md) and a self-built [Android 17 arm64 `user` image](../Android/Image/README.md) with Emulatte Guest Service. Google Play is unavailable.
+
+## Start or connect
+
+Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
+
+### Local engine
+
+1. Set **Engine** to `build/Engine/avo-vmm` and **Android images** to the unpacked image folder. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
+2. For a new instance, keep the suggested 64 GiB in **New data disk** or enter another positive whole number of GiB. The sparse disk takes up space on the Mac as Android writes to it.
+3. Click **Start Android**. Emulatte saves a private snapshot of the images. Check that **Data disk** now shows the capacity as read-only.
+
+### Running engine
+
+Choose the private **Socket folder** containing `control.sock` and `vsock.sock`. Click **Connect**. Use one display manager per VM. **Disconnect** leaves Android running.
+
+### Unlock Android
+
+**Running** means the guest service returned the app list. Android's keyguard may still be visible on display 0. Click **Show Android System** and dismiss even a swipe-only lock screen before launching apps or sharing data. Use the same button to check for prompts if **Waiting for Android** persists. From an app window, choose **Window > Show Android System**.
+
+## Install an app
+
+1. Drop a trusted APK, APKS, APKM or XAPK into **Installer**. Check the package ID, version, **Requested permissions** and **Selected APKs**. Android verifies signatures. The installer cannot transfer OBB files.
+2. Click **Install…**. Emulatte opens **Android System** and transfers the selected APKs. If you close the window, click **Show Android System** in **Installer**.
+3. After the transfer, Android 17 may ask you to approve Emulatte Guest Service as the source. Choose the one-time option if offered. Confirm each installation in **Android System**.
+4. When **Installed** appears, click **Show Applications** and find the app.
+
+Start installing another new app. After the transfer, click **Cancel** in **Installer** while Android awaits confirmation. Click **Refresh** in **Applications** and check that the app is absent. Retry with **Install…** and check for a fresh prompt. Android may finish an installation you already confirmed.
+
+## Check two windows
+
+1. Launch [Markor](https://github.com/gsantner/markor/releases) (`net.gsantner.markor`) and [Cromite](https://github.com/uazo/cromite/releases) (`org.cromite.cromite`) from **Applications**. Expect separate Dock icons and windows. Resize one and check click accuracy in both.
+2. Save `https://example.org/` in Markor. Open it in Cromite from the note preview. Record which window shows the URL. Markor's window keeps its Dock icon even if it shows Cromite.
+3. Switch away and back with Cmd-Tab. Click inside before typing because Android shares one keyboard. Copy the URL with Cmd-C, choose **File > Back** and record where you land. Paste in Markor with Cmd-V. Verify that the URL appears in the note and the Mac clipboard stays unchanged.
+4. Copy plain text in Markor. Choose **Edit > Copy Android Text to Mac Clipboard** and paste on the Mac. Copy different text on the Mac, click inside Markor, choose **Edit > Copy Mac Text to Android Clipboard** and paste.
+
+Each launcher gets an ad hoc signature for this Mac and one of 15 app displays. Closing a window releases its display. Android may keep the app alive.
+
+## Transfer a file with either connection
+
+1. Unlock Android. In Emulatte, use **File > Send Files to Android…** or drop a test clip on **Sharing**. Find it in Android **Downloads**. Drops elsewhere in the library inspect packages.
+2. Choose **File > Receive a File from Android…**. Pick the clip in **Android System**. Check that the Mac save dialog rejects existing filenames. Save under a new name and compare the files byte for byte.
+
+If you cancel near the end of a transfer, check the destination before trying again. The file may already be there.
+
+## Choose what to share
+
+Open **Sharing**. On a new **Local engine** instance, expect no shared folder and no mirrored alerts. Enable either independently. With **Running engine**, both controls should be unavailable.
+
+### Shared folder
+
+Choose one Mac folder at a time. Android can read, edit and add files in that folder and its subfolders. Edits change the Mac originals. Android cannot rename or delete them. The picker omits hidden files, links, executables and packages.
+
+1. Click **Choose Folder…**, select a test folder and click **Share Folder**.
+2. Once **Shared with Android** appears, open **Mac** in an Android app's file picker. Save an edit and verify it on the Mac.
+3. Wait for the save to finish, click **Stop Sharing** and reopen the picker. **Mac** should disappear and the edit should remain. Choose the folder again for each new session or reconnection.
+
+### Public notifications
+
+Opting in grants Emulatte Guest Service broad notification access. It filters alerts before sending them to the Mac. The player remembers your choice per VM.
+
+1. Under **Show public Android notifications**, click **Turn On…**. Allow Emulatte notifications on macOS. If **Android System** opens, grant Emulatte Guest Service notification access there and click **Turn On…** again. Denying either permission should leave mirroring off.
+2. With Android unlocked, trigger a new public alert. Check its app name, title and text in Notification Center. Dismissing it in Android should remove it on the Mac. Private, sensitive and local-only alerts should stay in Android.
+3. Trigger another public alert, then click **Pause** in **Android Runtime**. Check that mirrored alerts clear from Notification Center. Locking Android, stopping it or losing the connection should also clear them.
+4. Click **Resume** and unlock Android. Check that a fresh alert appears and old alerts stay cleared. Click **Turn Off** in **Sharing**. The alert should disappear and new ones should stay in Android. Revoke notification access separately in Android Settings.
+
+## Check game controls, media and splits
+
+| App | Repeatable check |
+| --- | --- |
+| [SuperTuxKart](https://supertuxkart.net/Download) (`org.supertuxkart.stk`) | Run a three-lap time trial as Tux on Around the Lighthouse. Compare OpenGL ES and Vulkan if available. Keep quality, resolution and controls fixed. Log steering response and stalls. |
+| [mpv-android](https://github.com/mpv-android/mpv-android/releases) (`is.xyz.mpv`) | Play the transferred clip. Seek, resize, pause and resume. Record dropped frames, audio output and any loss of sync. |
+| [Luanti](https://www.luanti.org/downloads/) (`net.minetest.minetest`) | Select the base APK and matching splits together. Check **Selected APKs** for the base and arm64 split and **Skipped splits** for other ABIs. Install once and launch. A standalone APK leaves this check unmeasured. |
+
+In SuperTuxKart, choose **Game > Edit Game Controls…**. Click a touch control, press a key and click **Save**. Click inside the game and hold the key. The touch should last until you release the key or switch windows. Check that the mapping survives relaunch. Uncheck **Game > Enable Game Controls** to restore normal keys.
+
+## Check a local instance after restart
+
+Click **Stop** and wait for **Offline**. Click **Start Android** without reselecting the images. Emulatte reuses the private snapshot and data disk even if the original folder has changed. Unlock Android and check that Markor still has your note.
+
+To import an updated build, stop Android and click **Choose…** beside **Android images**. Select the folder again, even if its path is unchanged, then click **Start Android**. A new build gets its own data disk. Selecting identical images reopens the existing instance at its original capacity, even if you entered a different size.
+
+## Record each run
+
+Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics backend, app versions, pixel dimensions and refresh rate. Keep raw readings and failures. Leave missing values unmeasured.
+
+| Measurement | Method |
+| --- | --- |
+| VM startup | Record **Android Runtime > Time to app list** separately for the first image import, a cold boot from the saved snapshot with **Start Android** and attachment with **Connect**. |
+| App launch | Time the click in **Applications** to the first usable control after setup. Close the window between runs. Force-stop the app in Android Settings for cold launches only. Report separate medians for three cold and three warm launches. |
+| CPU and memory | Keep **Android Runtime > Engine usage on this Mac** expanded and visible for a local engine. Log **CPU usage** as a percentage and **Physical memory footprint** in MiB. One busy core counts as 100%. Use Activity Monitor for an attached `avo-vmm`, Emulatte and each launcher separately. Name the memory column. |
+| Frame times | Choose **Game > Show Frame Rate**. Keep the game visible and log the title bar each second over the same race segment. **fps** counts Metal presentations per second. **ms p95** shows the 95th percentile of gaps between presentations when available. Log freezes separately because p95 excludes gaps of a second or longer. Use an in-game counter for game FPS. |
+
+For a local engine, leave **Pause Android when the last app closes** off during measurement. Record mean CPU and peak memory for 60 seconds each during play, idle with guest windows closed and paused. **Pause** retains memory and suspends guest work, including notifications. Click **Resume** and reopen the saved note.
+
+To check automatic pause, enable the setting, finish installations and transfers, stop folder sharing and close **Android System**. Closing the last app should change **Running** to **Paused**. Open its launcher under `~/Applications/Emulatte/` to resume Android.
+
+For an optional black-box BlueStacks comparison, run one player at a time on the same Mac. Match workloads, versions, settings and timing endpoints. Use only visible controls, in-game counters and macOS measurements. Report any differences.
