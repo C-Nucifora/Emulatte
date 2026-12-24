@@ -805,6 +805,22 @@ class Cache(Scratch):
         built = tuple(hashlib.sha256(b"built " + name.encode()).hexdigest() for name in (apex.NAME, build.MODULE))
         self.assertEqual(self.run_cached(patched_pins={build.patch_set([change]): built}), [])
 
+    def test_host_tools_are_recorded(self):
+        for name in build.HOST_TOOLS:
+            self.write(f"bin/{name}", f"#!/bin/sh\necho {name} 1.0 \"$1\"\necho more\n").chmod(0o755)
+        self.write("bin/sh", "#!/bin/sh\nexit 2\n")
+        (self.work / "bin/java").unlink()
+        with patch.dict(os.environ, PATH=str(self.work / "bin")):
+            lines = [line.split("\t") for line in build.host_tools().splitlines()]
+        self.assertEqual([line[0] for line in lines], ["python3", *build.HOST_TOOLS])
+        found = {line[0]: line[1:] for line in lines}
+        self.assertEqual(found["python3"][1:], [inputs.sha256(sys.executable), sys.version.split()[0]])
+        self.assertEqual(found["git"], [str(self.work / "bin/git"), inputs.sha256(self.work / "bin/git"),
+                                        "git 1.0 --version"])
+        self.assertEqual(found["openssl"][2], "openssl 1.0 version")
+        self.assertEqual(found["sh"][1:], [inputs.sha256(self.work / "bin/sh"), "reports no version"])
+        self.assertEqual(found["java"], ["-", "-", "not found"])
+
     def test_result_checked_against_stubs_is_not_reused_for_an_image(self):
         self.write("change.patch", "1")
         self.assertEqual(self.run_cached(), ["base", "patched"])

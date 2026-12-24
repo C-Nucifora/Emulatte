@@ -31,7 +31,7 @@ The last two lines of output are the SHA-256 and path of the signed APEX and of 
 | `--apex FILE`, `--service FILE` | Copy the signed APEX or the binary here |
 | `--jobs N` | Parallel compile and hash jobs. The default is one per core |
 
-You need Python 3.10 or newer, Git, curl, GNU tar, OpenSSL for `avbtool` and a Java runtime for `signapk`. These, `sh` and `cp` come from `PATH` and have no pin. The repacker brings its own JDK. The toolchains are pinned Linux x86-64 binaries. Run alone, the build does not check the OTA tools you pass. The repacker checks their archive.
+You need Python 3.10 or newer, Git, curl, GNU tar, OpenSSL for `avbtool` and a Java runtime for `signapk`. These, `sh` and `cp` come from `PATH` and have no pin. Each result [records them](#the-cache). The repacker brings its own JDK. The toolchains are pinned Linux x86-64 binaries. Run alone, the build does not check the OTA tools you pass. The repacker checks their archive.
 
 ### The cache
 
@@ -39,13 +39,15 @@ You need Python 3.10 or newer, Git, curl, GNU tar, OpenSSL for `avbtool` and a J
 | --- | --- | ---: |
 | `aosp/` | The pinned sources and toolchains | 8.0 GB |
 | `base/<key>/` | Generated sources, static libraries, Rust crates and stubs that no patch changes. The key covers the inputs in [inputs.ini](inputs.ini) and every script here | 0.3 GB |
-| `patched/<key>/` | The signed APEX, the binary, its unstripped twin, `warnings.txt` and a hash list. The key adds the bytes of each patch and whether `--system-lib64` was given | 13 MB |
+| `patched/<key>/` | The signed APEX, the binary, its unstripped twin, `warnings.txt`, `tools.txt` and a hash list. The key adds the bytes of each patch and whether `--system-lib64` was given | 13 MB |
 
 The first run downloads about 2.7 GB. The cache needs about 10 GB while the two toolchains unpack.
 
 A changed script or pin starts a new `base` folder and a changed patch a new `patched` folder. The tool never deletes one. Remove those you no longer use. A lock file makes a second run on the same cache wait for the first.
 
 Every run that compiles checks the inputs, refuses anything beside them, and compares an existing `base` with the tree ID recorded when its control builds passed. A run that finds its result checks only that result, against its hash list. Those records sit in the same cache, so someone who can write to it could update them too. The check that does not trust the cache comes last. Every run compares the APEX and the binary with [the expected result](#the-expected-result) in the checkout before it copies anything. Only `--unpinned` skips that, and only for patches without one.
+
+`tools.txt` lists the programs taken from `PATH`, with path, SHA-256 and version. It has one list for the run that built the `base` and one for the run that built the result. If a result cannot be reproduced, compare the two files first.
 
 ### How long it takes
 
@@ -98,7 +100,7 @@ When you change a patch, a script or an input on purpose:
 3. Replace the old line and name the patches in the comment above it.
 4. Run it again. Changing `[patched]` does not start a new `base`, so this takes under a second.
 
-If the build reports another result and you changed nothing, do not update the line. Look at the cache first.
+If the build reports another result and you changed nothing, do not update the line. Look at the cache and compare `tools.txt` with that of a good run.
 
 ## What each run proves
 

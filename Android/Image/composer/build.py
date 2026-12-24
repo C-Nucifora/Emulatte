@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -30,7 +31,10 @@ KEYS = "hardware/interfaces/apexkey/com.android.hardware"
 READELF = f"{soong.CLANG}/bin/llvm-readelf"
 # Build products both variants share. Their paths inside a tree are the same.
 SHARED = ("gen", "lib", "rust", "llndk", "stock")
-
+# Programs taken from PATH, with the arguments that print a version.
+HOST_TOOLS = {"sh": ["--version"], "cp": ["--version"], "git": ["--version"], "curl": ["--version"],
+              "tar": ["--version"], "openssl": ["version"], "java": ["--version"]}
+RECORD = "tools.txt"
 
 
 def arguments(argv):
@@ -72,6 +76,22 @@ def digest(*parts):
         data = part.read_bytes() if isinstance(part, Path) else part.encode()
         h.update(b"%d\0" % len(data) + data)
     return h.hexdigest()
+
+
+def host_tools():
+    """The unpinned programs of this run: name, path, SHA-256 and version, one per line."""
+    lines = [("python3", sys.executable, platform.python_version())]
+    for name, arguments in HOST_TOOLS.items():
+        path = shutil.which(name)
+        version = "not found"
+        if path:
+            result = subprocess.run([path, *arguments], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            # dash is a common sh and has no version option. Its hash still tells two apart.
+            printed = result.stdout.splitlines() if result.returncode == 0 else []
+            version = printed[0] if printed else "reports no version"
+        lines.append((name, path, version))
+    return "".join(f"{name}\t{os.path.realpath(path) if path else '-'}\t{inputs.sha256(path) if path else '-'}"
+                   f"\t{version}\n" for name, path, version in lines)
 
 
 def tree(root, aosp, pins, patches=(), shared=None):
@@ -145,6 +165,7 @@ def build_base(args, pins, aosp, base):
         raise ValueError("repacking the stock service does not reproduce the stock APEX")
     print("Repacking the stock service reproduces the stock APEX byte for byte.")
     (partial / apex.NAME).unlink()
+    (root / soong.OUT / RECORD).write_text(host_tools())
     (partial / "tree-id").write_text(base_id(partial) + "\n")
     partial.rename(base)
 
@@ -192,6 +213,8 @@ def build_patched(args, pins, aosp, base, result):
         print(f"The compiler warned about {len(build.warnings)} of the service's sources. "
               f"See {result / 'warnings.txt'}")
     shutil.rmtree(partial / "tree")
+    (partial / RECORD).write_text(f"# Host tools that built base/{base.name}\n{(base / soong.OUT / RECORD).read_text()}"
+                                  f"# Host tools that built this result on it\n{host_tools()}")
     (partial / "sha256").write_text("".join(
         f"{inputs.sha256(partial / name)}  {name}\n" for name in (apex.NAME, MODULE)))
     partial.rename(result)
@@ -202,7 +225,7 @@ def patch_set(patches):
     return "+".join(inputs.sha256(path) for path in patches)
 
 
-def check_pin(args, pins, built):
+def check_pin(args, pins, built, result):
     """Compare a result with the one the checkout expects. The cache cannot vouch for itself."""
     patches = patch_set(args.patches)
     expected = pins["patched"].get(patches)
@@ -215,7 +238,8 @@ def check_pin(args, pins, built):
     if expected:
         problem = (f"the result for {names} is not the one inputs.ini expects\n"
                    f"expected {' '.join(expected)}\nreceived {' '.join(built)}\n"
-                   f"If no script, pin or tool changed, do not trust {args.cache}.")
+                   f"If no script, pin or tool changed, do not trust {args.cache}. "
+                   f"{result / RECORD} lists the host tools that built it.")
     else:
         problem = f"inputs.ini has no expected result for {names}. Pass --unpinned to try patches out."
     raise ValueError(f"{problem}\nTo accept a change you made on purpose, delete base and patched in {args.cache}, "
@@ -255,7 +279,7 @@ def main(argv):
         for name, data in built.items():
             if hashlib.sha256(data).hexdigest() != listed.get(name):
                 raise ValueError(f"cached build result is damaged: {result / name}")
-        check_pin(args, pins, tuple(listed[name] for name in built))
+        check_pin(args, pins, tuple(listed[name] for name in built), result)
         for name, destination in ((apex.NAME, args.apex), (MODULE, args.service)):
             print(f"{listed[name]}  {result / name}")
             if destination:
