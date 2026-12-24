@@ -4,7 +4,12 @@ import Foundation
 
 public struct PlayerError: LocalizedError, Sendable {
   public let message: String
-  public init(_ message: String) { self.message = message }
+  /// The folder of an Android instance that cannot be opened as it is.
+  public let damagedInstance: URL?
+  public init(_ message: String, damagedInstance: URL? = nil) {
+    self.message = message
+    self.damagedInstance = damagedInstance
+  }
   public var errorDescription: String? { message }
 }
 

@@ -19,11 +19,23 @@ struct RuntimeView: View {
           Spacer()
           controls
         }.padding(.vertical, 4)
+        if session.damagedInstance != nil {
+          VStack(alignment: .leading, spacing: 8) {
+            Label("This Android instance can't start", systemImage: "exclamationmark.triangle.fill")
+              .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+            Text(
+              "Restore its folder from a backup, or set it aside and start with an empty one. Setting it aside keeps your old apps and data in a renamed folder."
+            )
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Set Aside and Start Fresh…", action: session.setAsideAndStartFresh)
+          }
+        }
+        if session.instanceFolder != nil, session.hasControl || session.phase == .stopped {
+          Button("Show in Finder", action: session.showInstanceInFinder)
+            .help("Show the folder that holds this Android instance")
+        }
         if session.hasControl {
           Button("Show Android System", action: model.openSystem)
-          if let instance = session.instance {
-            Button("Show Instance Files") { NSWorkspace.shared.open(instance) }
-          }
           if session.ownsEngine, let runtime = session.runtime {
             LabeledContent("Socket folder") {
               Text(runtime.path).textSelection(.enabled).font(.callout.monospaced())

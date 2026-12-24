@@ -79,6 +79,9 @@ final class RuntimeManager: NSObject, ObservableObject {
       if let data = try? JSONEncoder().encode(settings) {
         UserDefaults.standard.set(data, forKey: Self.configKey)
       }
+      if settings.images != oldValue.images || settings.mode != oldValue.mode {
+        damagedInstance = nil
+      }
     }
   }
   @Published var pauseAfterLastApp = UserDefaults.standard.bool(forKey: RuntimeManager.pauseKey) {
@@ -97,6 +100,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var record: SessionRecord?
   @Published private(set) var hasControl = false
   @Published private(set) var diskWarning: String?
+  /// The instance that stopped the last start. Cleared by the next one.
+  @Published private(set) var damagedInstance: URL?
   /// The user's choice for this session. It outlasts a pause, unlike `microphoneEnabled`.
   @Published private(set) var microphoneChosen = false
   @Published private(set) var microphoneEnabled = false
@@ -144,6 +149,11 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   var runtime: URL? { plan?.runtime }
   var instance: URL? { plan?.instance }
+  /// Also known while Android is stopped, so its files can be found and restored.
+  var instanceFolder: URL? {
+    guard settings.mode == .managed else { return nil }
+    return instance ?? damagedInstance ?? settings.selection?.folder
+  }
   var ownsEngine: Bool { plan?.process != nil }
   var enginePID: pid_t? {
     guard let process = plan?.process, process.isRunning else { return nil }
@@ -346,6 +356,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     started = .now
     phase = .starting
     error = nil
+    damagedInstance = nil
     bootTime = nil
     graphics = nil
     gpuHasFrame = false
@@ -405,7 +416,46 @@ final class RuntimeManager: NSObject, ObservableObject {
       }
     } catch {
       self.error = error.localizedDescription
+      damagedInstance = (error as? PlayerError)?.damagedInstance
       finish()
+    }
+  }
+
+  /// Opens the folder that holds the instance if the instance itself is gone.
+  func showInstanceInFinder() {
+    guard let folder = instanceFolder else { return }
+    if FileManager.default.fileExists(atPath: folder.path) {
+      NSWorkspace.shared.activateFileViewerSelecting([folder])
+    } else {
+      NSWorkspace.shared.open(folder.deletingLastPathComponent())
+    }
+  }
+
+  func setAsideAndStartFresh() {
+    guard phase == .stopped, let folder = damagedInstance else { return }
+    // The new instance comes from this folder, not from the damaged snapshot.
+    guard let images = settings.images, FileManager.default.fileExists(atPath: images.path) else {
+      error = "Choose the Android image folder first. Emulatte needs it to start fresh."
+      return
+    }
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Set this Android instance aside?"
+    alert.informativeText =
+      "Emulatte renames its folder and starts a new Android with an empty data disk. Your apps and data stay in the renamed folder. Nothing is deleted, so both take up space."
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Set Aside and Start Fresh")
+    guard alert.runModal() == .alertSecondButtonReturn, phase == .stopped,
+      damagedInstance == folder
+    else { return }
+    do {
+      _ = try InstanceSelection.setAside(folder)
+      let size = settings.dataSizeGiB
+      settings.selection = nil
+      settings.dataSizeGiB = size
+      start()
+    } catch {
+      self.error = error.localizedDescription
     }
   }
 

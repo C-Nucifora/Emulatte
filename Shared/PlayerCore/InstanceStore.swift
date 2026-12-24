@@ -7,6 +7,17 @@ public struct InstanceSelection: Codable, Equatable, Sendable {
   public let dataSizeGiB: Int
   /// Identifies the image contents, whatever their path or dates.
   let digest: String
+
+  public var folder: URL { InstanceStore(support: PlayerPaths.support).directory(for: self) }
+
+  /// Renames an instance's folder and returns its new place. Nothing is deleted.
+  /// Fails while another copy of Emulatte manages a session.
+  public static func setAside(_ folder: URL) throws -> URL? {
+    let lock = try SessionLock()
+    return try withExtendedLifetime(lock) {
+      try InstanceStore(support: PlayerPaths.support).setAside(folder)
+    }
+  }
 }
 
 /// Keeps a private snapshot of each image set in the folder that holds its disks.
@@ -249,6 +260,30 @@ struct InstanceStore: Sendable {
     return manifest.selection
   }
 
+  /// Imports look for folders named by a UUID alone, so the new name takes this one
+  /// out of use. Returns nil if the folder is already gone.
+  func setAside(_ folder: URL, now: Date = .now) throws -> URL? {
+    let name = folder.lastPathComponent
+    guard UUID(uuidString: name) != nil,
+      folder.standardizedFileURL.path == root.appending(path: name).standardizedFileURL.path
+    else { throw PlayerError("\(name) is not an Android instance.") }
+    let base = try File(support, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    let instances = try base.privateFolder(root.lastPathComponent)
+    // Seconds keep the name unique. RENAME_EXCL protects a folder that has it anyway.
+    let date = DateFormatter()
+    date.locale = Locale(identifier: "en_US_POSIX")
+    date.dateFormat = "yyyy-MM-dd HH.mm.ss"
+    let target = "\(name) set aside \(date.string(from: now))"
+    guard renameatx_np(
+      instances.descriptor, name, instances.descriptor, target, UInt32(RENAME_EXCL)) == 0
+    else {
+      if errno == ENOENT { return nil }
+      throw Self.failure("Could not rename \(name).")
+    }
+    try instances.sync()
+    return root.appending(path: target, directoryHint: .isDirectory)
+  }
+
   private func directory(_ id: UUID) -> URL {
     root.appending(path: id.uuidString, directoryHint: .isDirectory)
   }
@@ -318,8 +353,8 @@ struct InstanceStore: Sendable {
       throw error
     } catch {
       throw PlayerError(
-        "This Android instance is missing or damaged. \(error.localizedDescription) Check \(folder.path)."
-      )
+        "This Android instance is missing or damaged. \(error.localizedDescription) Check \(folder.path).",
+        damagedInstance: folder)
     }
   }
 

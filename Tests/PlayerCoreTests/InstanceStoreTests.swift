@@ -181,6 +181,50 @@
       }
     }
 
+    @Test func settingAsideKeepsEveryFileAndLetsTheSameImagesStartFresh() throws {
+      try withImages { images in
+        let first = try images.resolve(size: 32)
+        let folder = images.store.directory(for: first)
+        let disk = folder.appending(path: "userdata.img")
+        try changedUserdata.write(to: disk)
+        try files.removeItem(at: folder.appending(path: "Images/super.img"))
+        let error = #expect(throws: PlayerError.self) { try images.resolve(size: 96) }
+        #expect(error?.damagedInstance?.lastPathComponent == first.id.uuidString)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let kept = try #require(try images.store.setAside(folder, now: now))
+        #expect(kept.lastPathComponent.hasPrefix("\(first.id.uuidString) set aside 20"))
+        #expect(!files.fileExists(atPath: folder.path))
+        #expect(try Data(contentsOf: kept.appending(path: "userdata.img")) == changedUserdata)
+        #expect(files.fileExists(atPath: kept.appending(path: "Manifest.json").path))
+
+        let fresh = try images.resolve(size: 96)
+        #expect(fresh.id != first.id)
+        #expect(fresh.dataSizeGiB == 96)
+        #expect(try images.resolve(fresh) == fresh)
+        #expect(try Data(contentsOf: kept.appending(path: "userdata.img")) == changedUserdata)
+      }
+    }
+
+    @Test func settingAsideNeverReplacesAFolderOrTouchesOthers() throws {
+      try withImages { images in
+        let first = try images.resolve()
+        let folder = images.store.directory(for: first)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let kept = try #require(try images.store.setAside(folder, now: now))
+        #expect(try images.store.setAside(folder, now: now) == nil)
+
+        try PlayerPaths.privateDirectory(folder)
+        #expect(throws: PlayerError.self) { try images.store.setAside(folder, now: now) }
+        #expect(files.fileExists(atPath: folder.path))
+        #expect(files.fileExists(atPath: kept.path))
+        for other in [images.source, kept, images.root.appending(path: UUID().uuidString)] {
+          #expect(throws: PlayerError.self) { try images.store.setAside(other) }
+        }
+        #expect(files.fileExists(atPath: images.source.path))
+      }
+    }
+
     enum InvalidImage: CaseIterable { case missing, empty, directory, symbolicLink }
 
     @Test(arguments: InvalidImage.allCases)
