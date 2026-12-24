@@ -1,0 +1,55 @@
+package org.local.emulatte.guest;
+
+import java.util.Arrays;
+import java.util.TimeZone;
+
+/** Request argument checks that use no Android classes, so the host tests can run them. */
+final class Arguments {
+    static final int DEFAULT_ICON_PIXELS = 192;
+    static final int MIN_ICON_PIXELS = 48;
+    /**
+     * A 1024 px ARGB bitmap is 4 MiB. Even if PNG cannot compress it, its Base64 stays under 6 MiB,
+     * well inside the 16 MiB reply frame that the Mac accepts.
+     */
+    static final int MAX_ICON_PIXELS = 1024;
+
+    /**
+     * 2026-01-01 and 2100-01-01 UTC. No Android 17 image is older than the first. The range also
+     * catches a time sent in seconds, microseconds or nanoseconds.
+     */
+    static final long MIN_CLOCK_MILLIS = 1_767_225_600_000L;
+    static final long END_CLOCK_MILLIS = 4_102_444_800_000L;
+
+    private Arguments() {}
+
+    /** Takes the raw JSON value, or null if the request has no size. */
+    static int iconPixels(Object size) throws RequestException {
+        if (size == null) {
+            return DEFAULT_ICON_PIXELS;
+        }
+        if (!(size instanceof Integer || size instanceof Long)) {
+            throw new RequestException("size must be an integer");
+        }
+        long pixels = ((Number) size).longValue();
+        if (pixels < MIN_ICON_PIXELS || pixels > MAX_ICON_PIXELS) {
+            throw new RequestException("size " + pixels + " is outside "
+                    + MIN_ICON_PIXELS + ".." + MAX_ICON_PIXELS);
+        }
+        return (int) pixels;
+    }
+
+    static long clockMillis(long millis) throws RequestException {
+        if (millis < MIN_CLOCK_MILLIS || millis >= END_CLOCK_MILLIS) {
+            throw new RequestException("millis " + millis + " is not between 2026 and 2099");
+        }
+        return millis;
+    }
+
+    /** Android would accept an unknown ID here and fall back to GMT. */
+    static String timeZone(String id) throws RequestException {
+        if (!Arrays.asList(TimeZone.getAvailableIDs()).contains(id)) {
+            throw new RequestException("timezone " + id + " is not a known Olson ID");
+        }
+        return id;
+    }
+}

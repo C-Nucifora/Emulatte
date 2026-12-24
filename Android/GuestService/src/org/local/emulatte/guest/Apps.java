@@ -5,10 +5,13 @@ import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.UserManager;
@@ -20,10 +23,10 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.util.List;
+import java.util.Objects;
 
 /** Lists and launches activities that appear in the launcher. */
 final class Apps {
-    private static final int ICON_PIXELS = 192;
     private static final String UNLOCK_REQUIRED = "Unlock Android System to launch apps.";
 
     private final Context mContext;
@@ -39,10 +42,21 @@ final class Apps {
     void list(JSONObject reply) throws JSONException {
         JSONArray apps = new JSONArray();
         for (ResolveInfo info : launcherActivities(null)) {
+            String packageName = info.activityInfo.packageName;
+            PackageInfo version;
+            try {
+                version = mPackageManager.getPackageInfo(
+                        packageName, PackageManager.PackageInfoFlags.of(0));
+            } catch (PackageManager.NameNotFoundException e) {
+                continue; // Uninstalled since the query.
+            }
             apps.put(new JSONObject()
-                    .put("package", info.activityInfo.packageName)
+                    .put("package", packageName)
                     .put("activity", info.activityInfo.name)
-                    .put("label", info.loadLabel(mPackageManager).toString()));
+                    .put("label", info.loadLabel(mPackageManager).toString())
+                    .put("category", info.activityInfo.applicationInfo.category)
+                    .put("versionName", Objects.toString(version.versionName, ""))
+                    .put("versionCode", version.getLongVersionCode()));
         }
         reply.put("sdk", Build.VERSION.SDK_INT).put("apps", apps);
     }
@@ -87,7 +101,10 @@ final class Apps {
         }
     }
 
-    void icon(String packageName, JSONObject reply) throws RequestException, JSONException {
+    /** Takes the request's raw size value, or null for the default. */
+    void icon(String packageName, Object size, JSONObject reply)
+            throws RequestException, JSONException {
+        int pixels = Arguments.iconPixels(size);
         if (launcherActivities(packageName).isEmpty()) {
             throw new RequestException(packageName + " has no launcher activity");
         }
@@ -98,13 +115,37 @@ final class Apps {
             throw new RequestException(packageName + " is not installed");
         }
 
-        Bitmap bitmap = Bitmap.createBitmap(ICON_PIXELS, ICON_PIXELS, Bitmap.Config.ARGB_8888);
-        icon.setBounds(0, 0, ICON_PIXELS, ICON_PIXELS);
-        icon.draw(new Canvas(bitmap));
         ByteArrayOutputStream png = new ByteArrayOutputStream();
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, png);
-        bitmap.recycle();
-        reply.put("png", Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP));
+        Bitmap bitmap = Bitmap.createBitmap(pixels, pixels, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(bitmap);
+            if (icon instanceof AdaptiveIconDrawable adaptive) {
+                drawUnmasked(adaptive, pixels, canvas);
+            } else {
+                icon.setBounds(0, 0, pixels, pixels);
+                icon.draw(canvas);
+            }
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, png);
+        } finally {
+            bitmap.recycle();
+        }
+        reply.put("png", Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP))
+                .put("adaptive", icon instanceof AdaptiveIconDrawable);
+    }
+
+    /**
+     * Fills the square with the part of the layers that a launcher mask is cut from, at the same
+     * scale as a masked icon. Setting bounds on the icon itself would allocate a second bitmap.
+     */
+    private static void drawUnmasked(AdaptiveIconDrawable icon, int pixels, Canvas canvas) {
+        canvas.drawColor(Color.BLACK); // AdaptiveIconDrawable puts black behind its layers too.
+        int inset = Math.round(pixels * AdaptiveIconDrawable.getExtraInsetFraction());
+        for (Drawable layer : new Drawable[] {icon.getBackground(), icon.getForeground()}) {
+            if (layer != null) {
+                layer.setBounds(-inset, -inset, pixels + inset, pixels + inset);
+                layer.draw(canvas);
+            }
+        }
     }
 
     /** Pass null for every package. Activities that are not exported cannot be launched by us. */

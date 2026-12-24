@@ -16,6 +16,10 @@
     <!-- Platform signature permission for an explicit clipboard transfer. -->
     <uses-permission android:name="android.permission.READ_CLIPBOARD_IN_BACKGROUND" />
 
+    <!-- TimeManager checks this one permission to turn off automatic detection and to set the
+         time and time zone. SET_TIME and SET_TIME_ZONE are for AlarmManager and are not needed. -->
+    <uses-permission android:name="android.permission.MANAGE_TIME_AND_ZONE_DETECTION" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />

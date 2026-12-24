@@ -21,6 +21,7 @@ final class RequestHandler {
     private final Installer mInstaller;
     private final PowerManager mPower;
     private final TextClipboard mClipboard;
+    private final Clock mClock;
 
     RequestHandler(Context context) {
         mContext = context;
@@ -29,6 +30,7 @@ final class RequestHandler {
         mInstaller = new Installer(context);
         mPower = context.getSystemService(PowerManager.class);
         mClipboard = new TextClipboard(context);
+        mClock = new Clock(context);
     }
 
     /** Returns true when a streaming operation has already sent its own replies. */
@@ -46,10 +48,12 @@ final class RequestHandler {
                     requireString(request, "package"),
                     requireString(request, "activity"),
                     requireInteger(request, "display"));
-            case "icon" -> mApps.icon(requireString(request, "package"), reply);
+            case "icon" -> mApps.icon(
+                    requireString(request, "package"), request.opt("size"), reply);
             case "install" -> mInstaller.install(request, in);
             case "clipboard.get" -> reply.put("text", mClipboard.read());
             case "clipboard.set" -> mClipboard.write(requireString(request, "text"));
+            case "clock.set" -> mClock.set(request);
             case "file.import" -> reply.put("name", DownloadImport.receive(mContext, request, in));
             case "file.export" -> {
                 FileExport.send(mContext, in, out);

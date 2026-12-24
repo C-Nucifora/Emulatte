@@ -24,6 +24,7 @@ NAME = "{http://schemas.android.com/apk/res/android}name"
 PRIVILEGED = {
     "android.permission.START_ACTIVITIES_FROM_BACKGROUND": True,
     "android.permission.REBOOT": True,
+    "android.permission.MANAGE_TIME_AND_ZONE_DETECTION": True,
     "android.permission.REQUEST_INSTALL_PACKAGES": False,
     "android.permission.READ_CLIPBOARD_IN_BACKGROUND": False,
 }

@@ -2,13 +2,13 @@
 
 `EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
 
-It lists and launches apps, reports displays and icons, installs APKs, transfers clipboard text and files, mirrors some public notifications, shows one Mac folder in Android's file picker and shuts Android down.
+It lists and launches apps, reports displays and icons, installs APKs, transfers clipboard text and files, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock and shuts Android down.
 
 ## Status
 
-The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image.
+The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes and `clock.set` came later. They have been compiled on x86-64 Linux only and have not run on an Android device.
 
-The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `Display.getUniqueId()`, `Ranking.hasSensitiveContent()` and `PowerManager.shutdown(boolean)`. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
+The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `Display.getUniqueId()`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
 
 The service policy compiled on x86-64 Linux with Android 17's `checkpolicy` and `secilc`. `checkseapp` accepted the app-to-domain mapping. This standalone check used [platform policy](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/), [AOSP SELinux tools](https://android.googlesource.com/platform/external/selinux/+/f43d51bda8d1d2e81b20af3d7cf0feb768d57d9f/), the player rules and `cp4a` release flags. The full device policy, permission grants, JNI loading and end-to-end behaviour still need a product build.
 
@@ -52,6 +52,7 @@ File export and folder access use Android's file picker.
 | --- | --- |
 | `START_ACTIVITIES_FROM_BACKGROUND` | Open apps, pickers, prompts and settings. Listed in the privapp allowlist. |
 | `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
+| `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get`. |
 
@@ -74,7 +75,7 @@ There is no client authentication or encryption in the protocol. Any process tha
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `list`, `displays`, `icon`, `install`, `notifications.status`, `notifications.request`, `shutdown` |
+| Service running, with no further lock check | `list`, `displays`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `shutdown` |
 | User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `file.import`, `file.export`, Mac folder access and notification content |
 
 `GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
@@ -95,10 +96,10 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 
 | `op` | Request fields | Success reply fields |
 | --- | --- | --- |
-| `list` | none | `sdk`, `apps` as `{package, activity, label}` |
+| `list` | none | `sdk`, `apps` as `{package, activity, label, category, versionName, versionCode}` |
 | `displays` | none | `displays` as `{id, uniqueID, width, height, port}` |
 | `launch` | `package`, `activity`, `display` | none |
-| `icon` | `package` | `png`, a 192x192 PNG in Base64 |
+| `icon` | `package`, optional `size` | `png`, a square PNG in Base64, and `adaptive` |
 | `install` | `package`, `parts` as `{name, size}`, then raw bytes | none |
 | `clipboard.get` | none | `text` |
 | `clipboard.set` | `text` | none |
@@ -108,11 +109,21 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.request` | none | `allowed` |
 | `notifications.watch` | none | event stream |
 | `folder.attach` | `root` | reverse RPC stream |
+| `clock.set` | `millis`, optional `timezone` | none |
 | `shutdown` | none | none |
 
 ### Apps and displays
 
 `list` returns exported launcher activities, so one package can appear more than once. Pass `activity` back to `launch` unchanged.
+
+`category` is the integer `ApplicationInfo.category`, or -1 if the app does not declare one. `versionName` is a string, empty if the package has none. `versionCode` is the long version code as a JSON integer, so read it as 64 bits.
+
+`icon` takes `size` in pixels, an integer from 48 to 1024. The default is 192. Any other value gets an error reply. `adaptive` says how to treat the image:
+
+- `true` means the app has an adaptive icon. The guest draws the background and foreground layers over black and applies no mask, so the square is opaque to its edges. It shows the area a launcher would cut its shape from, which is the middle two thirds of each layer. Apply your own shape.
+- `false` means any other icon. The guest scales it to the square and keeps its transparency.
+
+Older guests ignore `size`, return 192 pixels, mask adaptive icons and send no `adaptive` field. Android picks bitmap icons for its own display density, so a larger `size` can make those blurry rather than sharper. A 1024 pixel icon needs a 4 MiB bitmap in the guest while it is drawn, and its Base64 stays under 6 MiB even if PNG cannot compress it.
 
 `launch` checks the lock state on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` returns true, the error reply includes `"code":"locked"` at the top level. All other failures omit `code`, including failed user checks and lock-state queries.
 
@@ -218,6 +229,27 @@ For a truncating open, `prepare` leaves the file intact. The pending handle repo
 
 In Android's file picker the root is called "Mac". Apps can browse, read, write and create files and folders, subject to the Mac's permissions. Rename, delete, move and copy operations are not provided. Only one Mac folder can be shared at a time, and it stays shared until the connection closes. Locking hides it and blocks access, apart from closing open handles.
 
+### Clock
+
+`clock.set` sets Android's wall clock, and its time zone if the request has one.
+
+```json
+{"v":1,"op":"clock.set","millis":1798070400000,"timezone":"Australia/Brisbane"}
+```
+
+`millis` is the time in milliseconds since the epoch, from 2026 to 2099 UTC. `timezone` is an Olson ID that Android knows. A bad value in either field is rejected before anything changes. If Android then refuses the time zone, the error says so and the new time stays.
+
+The engine stops guest time while the VM is paused or the Mac sleeps, and a clock that is behind breaks TLS. Send `clock.set` after each resume or wake. It carries no personal data, so it works while Android is locked. That matters because Android may lock before the Mac wakes.
+
+The guest uses `TimeManager`. The operation turns off Android's automatic time setting and leaves it off. A request with `timezone` does the same to the automatic time zone setting. Two things rule out leaving them on:
+
+- `TimeManager.setManualTime()` returns false while automatic time is on.
+- `AlarmManager.setTime()` works, but does not tell the time detector. The detector keeps its last network time relative to elapsed realtime, which also stops during a pause. It can apply that time again when the network changes, and the clock goes back to being behind.
+
+With the setting off, Android no longer corrects the clock from the network. The Mac is the only source. A user can turn the setting back on in Android, and the next `clock.set` turns it off again.
+
+Android does not move a clock that is less than 2 seconds out, but still accepts the request.
+
 ### Shutdown
 
 `shutdown` calls `PowerManager.shutdown(false)` and replies once Android accepts it. The Mac resumes a paused VM before sending it, then waits for the engine to exit.
@@ -241,7 +273,7 @@ After an error on an ordinary request, the guest discards unread input until EOF
 - Import and export handle one file per connection, with no resume.
 - Notification mirroring carries text only, with no actions, replies or images.
 
-## Host wire test
+## Host tests
 
 Run this from the repository root with JDK 17 or newer on `PATH`.
 
@@ -249,7 +281,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles `Wire.java`, `RequestException.java` and `WireTest.java` into a temporary directory, runs the test and removes the directory. It covers the wire format on the host and needs no Android device or VM.
+It compiles `Wire.java`, `Arguments.java`, `RequestException.java` and their two test classes into a temporary directory, runs the tests and removes the directory. They cover the wire format and the checks on icon sizes, clock times and time zones. They need no Android device or VM.
 
 ## Checking a running VM
 
