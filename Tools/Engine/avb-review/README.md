@@ -41,7 +41,7 @@ python3 -B Tools/Engine/avb-review/rig/run.py "$work"
 for script in Tools/Engine/avb-review/findings/0*.py; do python3 -B "$script" "$work"; done
 ```
 
-`run.py` exits 0 when nothing unexpected turned up. It counts what the review already reported under its finding number.
+`run.py` exits 0 when nothing unexpected turned up. It counts what the review already reported under its finding number. Number 7 is the signed changes that the engine leaves to Android on purpose. The report lists them.
 
 To check the fixes, use a second work folder.
 
@@ -51,7 +51,7 @@ Tools/Engine/avb-review/setup.sh "$fixed" --fixes
 python3 -B Tools/Engine/avb-review/rig/run.py "$fixed" --fixed
 ```
 
-With `--fixed`, a known finding fails the run too. The finding scripts print `fine` for every case except the first of `05-rollback.py`, which only the app can close. See the report.
+With `--fixed`, a known finding fails the run too, except number 7. The finding scripts print `fine` for every case except the first of `05-rollback.py`, which only the app can close. See the report.
 
 Once the author folds the diffs into the patch, they no longer apply. Delete `fixes/` then, and run without `--fixes` and with `--fixed`.
 
@@ -69,7 +69,7 @@ If `curl`, `git` or `cargo` cannot reach the network there, unset `HTTPS_PROXY`,
 
 ## What the campaign does
 
-It builds a small signed image set with `avbtool`: `vbmeta` with chains to `boot`, `init_boot` and `vbmeta_system`, a hash for `vendor_boot`, hash trees for `system` and `system_other`, and a `super` with both copies of its table. The whole set is 3.6 MiB.
+It builds a small signed image set with `avbtool`: `vbmeta` with chains to `boot`, `init_boot` and `vbmeta_system`, a hash for `vendor_boot`, hash trees for `system` and `system_other`, and a `super` with both copies of its table. The whole set is about 3.5 MiB.
 
 An attacker's change keeps no signature right. The engine must refuse it, or start exactly what the unchanged set starts. For a changed `super`, the model in `liblp.py` says which bytes Android would map as `system_b`, and those must be the signed ones.
 
@@ -77,13 +77,13 @@ A signer's change is signed again with the test key. If the engine accepts it, `
 
 | Group | Cases |
 | --- | --- |
-| One bit flipped: every byte of the vbmeta images, every byte of each struct behind a footer, each footer, both copies of the tables, and a sample of the rest | about 21,000 |
-| Every number of every header and footer set to limit values, unsigned | about 2,000 |
+| One bit flipped: every byte of the vbmeta images, every byte of each struct behind a footer, each footer, both copies of the tables, and a sample of the rest | about 20,000 |
+| Every number of every header and footer set to limit values, unsigned | about 2,200 |
 | Truncated, extended and missing files | 90 |
 | Structs and files signed by the same key in each other's place | 29 |
-| Every number of the geometry and the tables of `super`, with right checksums, in the first copy alone and with another table in the second | about 1,400 |
-| Every number of every header and descriptor, signed again | about 3,000 |
-| Descriptors added, dropped, doubled and reordered. Other keys and algorithm numbers | about 100 |
+| Every number of the geometry and the tables of `super`, with right checksums, in the first copy alone and with another table in the second | about 1,200 |
+| Every number of every header and descriptor, signed again | about 3,100 |
+| Descriptors added, dropped, doubled and reordered. Other keys and algorithm numbers | about 70 |
 | Two or three of the above at once, chosen by `--seed` | `--random`, 2,000 unless told |
 | A pipe, a folder, a link, a device and a huge hole in place of each image | 27 |
 
@@ -131,10 +131,10 @@ Two parts are cheap and give the same answer every time. Timings are from the re
 
 | Step | Time | What it catches |
 | --- | --- | --- |
-| `setup.sh`, then `cargo test` in the port | TIME_TEST | The patch's own `avb` tests on Linux, on every push |
-| The five finding scripts | TIME_FINDINGS | The findings coming back |
+| `setup.sh`, then `cargo test` in the port | 8 s | The patch's own `avb` tests on Linux, on every push |
+| The five finding scripts | 2 s | The findings coming back |
 | `cargo check --target aarch64-apple-darwin -p avo-vmm --tests` with a stand-in build script | 4 s after the crates download | Type errors in the engine before the Mac job starts |
-| `run.py --kind attacker --random 0 --no-mirror` | TIME_ATTACKER | A change that makes the engine accept a damaged set |
+| `run.py --kind attacker --random 0 --no-mirror` | 80 s | A change that makes the engine accept a damaged set |
 
 To wire the first two, add a step to the Linux job after checkout. The runner image has Rust, a C compiler and `libssl-dev`, so no setting is needed.
 
@@ -144,6 +144,6 @@ Tools/Engine/avb-review/setup.sh "$RUNNER_TEMP/avb"
 for script in Tools/Engine/avb-review/findings/0[1-4]*.py; do python3 -B "$script" "$RUNNER_TEMP/avb"; done
 ```
 
-The scripts exit 1 while the engine has the finding, so wire them after the fixes are in the patch. `setup.sh` downloads the engine archive (TIME_ARCHIVE) and `avbtool.py`. Cache `downloads/` and `tools/` by the pins in `avo-source.sh` and `setup.sh`. The signer campaign and the fuzz targets take minutes and belong in a job that runs on demand.
+The scripts exit 1 while the engine has the finding, so wire them after the fixes are in the patch. `setup.sh` downloads the engine archive (7.6 MB) and `avbtool.py`. Cache `downloads/` and `tools/` by the pins in `avo-source.sh` and `setup.sh`. The signer campaign and the fuzz targets take minutes and belong in a job that runs on demand.
 
 This review did not touch `.github/workflows`.

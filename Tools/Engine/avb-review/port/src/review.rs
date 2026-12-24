@@ -208,19 +208,23 @@ pub fn fuzz_signed(data: &[u8]) {
 /// table descriptors on, then the tables.
 pub fn fuzz_super(data: &[u8]) {
     let (described, tables) = data.split_at(data.len().min(48));
-    let tables = &tables[..tables.len().min(4096)];
+    let tables = &tables[..tables.len().min(4096 - 256)];
     let mut image = vec![0u8; 1 << 16];
     let mut geometry = [&0x616c_4467u32.to_le_bytes()[..], &52u32.to_le_bytes(), &[0; 32], &4096u32.to_le_bytes(), &2u32.to_le_bytes(), &4096u32.to_le_bytes()].concat();
     let sealed = sha256(&geometry);
     geometry[8..40].copy_from_slice(&sealed);
     image[4096..4096 + 52].copy_from_slice(&geometry);
+    image[8192..8192 + 52].copy_from_slice(&geometry);
     let mut header = [&0x414c_5030u32.to_le_bytes()[..], &[10, 0, 2, 0], &256u32.to_le_bytes(), &[0; 32], &(tables.len() as u32).to_le_bytes(), &sha256(tables)].concat();
     header.extend(described);
     header.resize(256, 0);
     let sealed = sha256(&header);
     header[12..44].copy_from_slice(&sealed);
-    image[12288..12288 + 256].copy_from_slice(&header);
-    image[12544..12544 + tables.len()].copy_from_slice(tables);
+    // Both copies, as lpmake writes them: the second after the two slots.
+    for at in [12288, 12288 + 2 * 4096] {
+        image[at..at + 256].copy_from_slice(&header);
+        image[at + 256..at + 256 + tables.len()].copy_from_slice(tables);
+    }
     let path = scratch().join("super.img");
     std::fs::write(&path, &image).unwrap();
     let _ = verify_system_other(&forge().public, &path, &Rollback::default(), &mut Rollback::default());

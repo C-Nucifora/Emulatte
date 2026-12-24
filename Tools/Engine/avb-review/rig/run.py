@@ -14,7 +14,8 @@ engine each get 3 GiB of address space (avbrig.LIMIT), one engine at a time.
 
 The exit status is 0 when nothing unexpected turned up. What the review
 already reported is counted under its finding number and does not fail the
-run. With the fixes applied, pass --fixed: then those cases must be gone too.
+run. With the fixes applied, pass --fixed: then those cases must be gone too,
+but for number 7, which is by design.
 """
 
 import argparse
@@ -43,6 +44,12 @@ def known(label, verdict):
         return 1
     if "maps other bytes" in verdict and "super twice" in label:
         return 2
+    # Signed by the key's owner, and left to Android or ignored on purpose:
+    # hash trees that dm-verity checks, properties, a hash name with bytes
+    # after its end, and the key's metadata, which fix 07 checks.
+    by_design = ("(tag 1).", "(tag 0).", ".tag=0x0", "hash name with tail", "key_metadata")
+    if "avbtool refuses" in verdict and any(part in label for part in by_design):
+        return 7
     return None
 
 
@@ -145,9 +152,10 @@ class Rig:
                 if guest is not None and guest[:self.other_size] != self.base.files["system_other"][:self.other_size]:
                     return "FINDING Android maps other bytes"
             if answer.split(" boot=")[0] != self.good.split(" boot=")[0]:
-                # Bytes of a struct that no signature covers. libavb takes them too.
+                # Padding that no signature covers, or another struct of the
+                # same key in a chained one's place. libavb takes both too.
                 if self.oracles.avbtool_says(folder) is None:
-                    return "accepted, unsigned bytes of a struct changed, as avbtool"
+                    return "accepted with another vbmeta digest, as avbtool"
                 return "FINDING another vbmeta digest"
             return "accepted, unchanged"
         complaint = self.oracles.avbtool_says(folder)
@@ -512,8 +520,8 @@ def main():
             print(f"      {label}")
     unexpected, seen = 0, {}
     for label, verdict, answer in rig.findings:
-        number = None if arguments.fixed else known(label, verdict)
-        if number is None:
+        number = known(label, verdict)
+        if number is None or (arguments.fixed and number != 7):
             unexpected += 1
             print(f"UNEXPECTED {verdict}\n    {label}\n    {answer}")
         else:
@@ -525,7 +533,7 @@ def main():
             seen[4] = seen.get(4, 0) + 1
         print(f"  {'BAD ' if bad else 'fine'} {label}: {answer} ({spent:.1f} s, {peak} MiB)")
     for number, count in sorted(seen.items()):
-        print(f"  finding {number}: {count} cases")
+        print(f"  finding {number}: {count} cases" + (", signed changes the engine leaves to Android (REPORT.md)" if number == 7 else ""))
     print("nothing unexpected" if not unexpected else f"{unexpected} unexpected")
     sys.exit(1 if unexpected else 0)
 
