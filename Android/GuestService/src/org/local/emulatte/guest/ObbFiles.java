@@ -21,6 +21,15 @@ import java.util.UUID;
 final class ObbFiles {
     private static final int NAME_MAX_BYTES = 255;
 
+    // Android can reuse the UID after an uninstall and reinstall.
+    record Owner(int uid, long installed) {
+        void requireSame(Owner current) throws RequestException {
+            if (!equals(current)) {
+                throw new RequestException("The app changed during the request.");
+            }
+        }
+    }
+
     @FunctionalInterface
     interface EntryWriter {
         void write(String name, long size) throws IOException;
@@ -87,10 +96,12 @@ final class ObbFiles {
         }
     }
 
-    static void remove(Path target) throws IOException, RequestException {
+    static void remove(Path target, Wire.AccessCheck beforeDelete)
+            throws IOException, RequestException {
         try (SecureDirectoryStream<Path> dir = open(target.getParent())) {
             Path name = target.getFileName();
             if (attributes(dir, name).isRegularFile()) {
+                beforeDelete.check();
                 dir.deleteFile(name);
                 return;
             }

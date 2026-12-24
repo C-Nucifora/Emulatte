@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Environment;
 import android.os.storage.StorageManager;
@@ -21,62 +22,68 @@ import java.nio.file.Path;
 final class Obb {
     private Obb() {}
 
+    private record Folder(Path path, ObbFiles.Owner owner) {
+        void verify(Context context) throws RequestException {
+            owner.requireSame(requireInstalled(context, path.getFileName().toString()));
+            AppPackages.requireUnlocked(context);
+        }
+    }
+
     static void list(Context context, JSONObject request, JsonWriter json)
             throws RequestException, IOException {
-        Path directory = directory(context, request);
+        Folder expansion = directory(context, request);
         json.name("files").beginArray();
-        ObbFiles.list(directory, (name, size) -> json.beginObject()
+        ObbFiles.list(expansion.path(), (name, size) -> json.beginObject()
                 .name("name").value(name).name("size").value(size).endObject());
         json.endArray();
+        expansion.verify(context);
     }
 
     static void remove(Context context, JSONObject request) throws RequestException, IOException {
-        Path target = ObbFiles.destination(directory(context, request),
+        Folder expansion = directory(context, request);
+        Path target = ObbFiles.destination(expansion.path(),
                 RequestHandler.requireString(request, "name"));
-        AppPackages.requireUnlocked(context);
-        ObbFiles.remove(target);
+        ObbFiles.remove(target, () -> expansion.verify(context));
     }
 
     static void receive(Context context, JSONObject request, FileInputStream in)
             throws RequestException, IOException {
-        Path directory = directory(context, request);
+        Folder expansion = directory(context, request);
+        Path directory = expansion.path();
         Path target = ObbFiles.destination(directory, RequestHandler.requireString(request, "name"));
         long size = RequestHandler.requireInteger(request, "size");
         if (size < 0) {
             throw new RequestException("size must be non-negative");
         }
-        AppPackages.requireUnlocked(context);
+        expansion.verify(context);
         File folder = directory.toFile();
         if (!folder.mkdir() && !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
             throw new RequestException("Android could not open the expansion directory.");
         }
         // A directory created after install needs the game's UID and default ACL.
         // Retry if a previous transfer stopped between mkdir and fixup.
-        String packageName = folder.getName();
-        int uid = requireInstalled(context, packageName);
+        expansion.verify(context);
         try {
             if (Os.lstat(folder.getPath()).st_uid == android.os.Process.myUid()) {
                 context.getSystemService(StorageManager.class).fixupAppDir(folder);
             }
-            if (Os.lstat(folder.getPath()).st_uid != uid) {
+            if (Os.lstat(folder.getPath()).st_uid != expansion.owner().uid()) {
                 throw new RequestException("Android could not assign the expansion directory.");
             }
         } catch (ErrnoException e) {
             throw new RequestException("Android could not check the expansion directory.");
         }
         ObbFiles.receive(target, in, size, () -> AppPackages.requireUnlocked(context), () -> {
-            if (requireInstalled(context, packageName) != uid) {
-                throw new RequestException("The app changed during the transfer.");
-            }
+            expansion.verify(context);
             DownloadImport.requireConnected(in);
         });
     }
 
-    private static Path directory(Context context, JSONObject request) throws RequestException {
+    private static Folder directory(Context context, JSONObject request) throws RequestException {
         AppPackages.requireUnlocked(context);
         String packageName = RequestHandler.requireString(request, "package");
         Arguments.packageName(packageName);
-        requireInstalled(context, packageName);
+        ObbFiles.Owner owner = requireInstalled(context, packageName);
         File[] roots = Environment.buildExternalStorageAndroidObbDirs();
         // A one-session install grant does not give this process the installer mount.
         if (roots.length == 0 || !roots[0].canWrite()) {
@@ -87,14 +94,15 @@ final class Obb {
         if (Files.isSymbolicLink(directory)) {
             throw new RequestException("Invalid expansion directory.");
         }
-        return directory;
+        return new Folder(directory, owner);
     }
 
-    private static int requireInstalled(Context context, String packageName)
+    private static ObbFiles.Owner requireInstalled(Context context, String packageName)
             throws RequestException {
         try {
-            return context.getPackageManager().getPackageUid(packageName,
+            PackageInfo info = context.getPackageManager().getPackageInfo(packageName,
                     PackageManager.PackageInfoFlags.of(0));
+            return new ObbFiles.Owner(info.applicationInfo.uid, info.firstInstallTime);
         } catch (PackageManager.NameNotFoundException ignored) {
             // Hidden packages are unavailable too.
         }

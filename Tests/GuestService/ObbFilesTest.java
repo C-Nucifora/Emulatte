@@ -68,8 +68,8 @@ final class ObbFilesTest {
         Path folder = Files.createDirectory(directory.resolve("folder.obb"));
         Path link = Files.createSymbolicLink(directory.resolve("link.obb"), target);
         check(list(directory).equals(List.of(new Entry(NAME, 3))));
-        expect(RequestException.class, () -> ObbFiles.remove(folder));
-        expect(RequestException.class, () -> ObbFiles.remove(link));
+        expect(RequestException.class, () -> ObbFiles.remove(folder, ALLOW));
+        expect(RequestException.class, () -> ObbFiles.remove(link, ALLOW));
         expect(IOException.class, () -> ObbFiles.receive(folder, bytes(), 3, ALLOW, ALLOW));
         Files.delete(folder);
         Files.delete(link);
@@ -88,7 +88,7 @@ final class ObbFilesTest {
         checkPublished(moved.resolve(NAME));
         Files.writeString(elsewhere.resolve(NAME), "other");
         expect(IOException.class, () -> list(directory));
-        expect(IOException.class, () -> ObbFiles.remove(target));
+        expect(IOException.class, () -> ObbFiles.remove(target, ALLOW));
         expect(IOException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, ALLOW));
         check(Files.readString(elsewhere.resolve(NAME)).equals("other"));
         Files.delete(directory);
@@ -106,7 +106,18 @@ final class ObbFilesTest {
         check(list(directory.resolveSibling("missing")).isEmpty());
         System.out.println("ok   OBB directory and temporary file replacements");
 
-        ObbFiles.remove(target);
+        ObbFiles.Owner owner = new ObbFiles.Owner(10020, 100);
+        owner.requireSame(new ObbFiles.Owner(10020, 100));
+        for (ObbFiles.Owner replacement : List.of(
+                new ObbFiles.Owner(10021, 100), new ObbFiles.Owner(10020, 200))) {
+            Wire.AccessCheck changed = () -> owner.requireSame(replacement);
+            expect(RequestException.class, () -> ObbFiles.remove(target, changed));
+            expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, changed));
+            checkPublished(target);
+        }
+        System.out.println("ok   an app change cancels OBB removal and publication");
+
+        ObbFiles.remove(target, ALLOW);
         check(list(directory).isEmpty());
         ObbFiles.receive(target, bytes(), 0, ALLOW, ALLOW);
         check(Files.size(target) == 0);

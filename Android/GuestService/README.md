@@ -324,7 +324,7 @@ Clear storage asks the user to confirm. Clear cache does not. Android can disabl
 
 ### Expansion file access
 
-All three OBB operations use the primary shared volume and require an installed package visible to the service. They follow the same lock rule as `file.import`. Listing can reveal private file names. Import and removal can change game data without another Android prompt.
+All three OBB operations use the primary shared volume and require an installed package visible to the service. They follow the same lock rule as `file.import`. The guest checks the UID and first install time again before returning a list, publishing a file or deleting one. A hidden or missing package returns `not_installed`. Listing can reveal private file names. Import and removal can change game data without another Android prompt.
 
 Before first use, open **Settings > Apps > Special app access > Install unknown apps**. Allow Emulatte Guest Service as a source on an ongoing basis, then restart Android. This lets the service write other packages' OBB directories. The service still asks for confirmation for each APK install. If the OBB root is not writable, the request fails with setup instructions.
 
