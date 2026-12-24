@@ -90,23 +90,6 @@ final class ClipboardFilter {
         return timestamp != 0 && timestamp == lastTimestamp;
     }
 
-    synchronized void reset(boolean unlocked, long currentTimestamp) {
-        if (mClosed) {
-            return;
-        }
-        mGeneration++;
-        mUnlocked = unlocked;
-        mDirty = false;
-        if (unlocked) {
-            mLastTimestamp = currentTimestamp;
-            mNeedsBaseline = false;
-        } else {
-            mLastTimestamp = 0;
-            mNeedsBaseline = true;
-        }
-        notifyAll();
-    }
-
     synchronized void setLocked() {
         if (mClosed) {
             return;
@@ -122,7 +105,8 @@ final class ClipboardFilter {
     }
 
     synchronized void setUnlockedPendingBaseline() {
-        if (mClosed || mUnlocked) {
+        // An entire lock and unlock can fall between two polls.
+        if (mClosed) {
             return;
         }
         mGeneration++;
@@ -138,7 +122,8 @@ final class ClipboardFilter {
     }
 
     synchronized void clipChanged() {
-        if (mClosed || !mUnlocked || mNeedsBaseline) {
+        // A callback may arrive between sampling the baseline and recording it.
+        if (mClosed || !mUnlocked) {
             return;
         }
         mDirty = true;
@@ -185,7 +170,12 @@ final class ClipboardFilter {
 
     /** Returns the new monotonic sequence number, or 0 if a lock or close overtook the read. */
     synchronized long commit(long generation, long timestamp, boolean allowed) {
-        if (mClosed || mGeneration != generation || !mUnlocked || !allowed) {
+        if (!allowed) {
+            setLocked();
+            return 0;
+        }
+        if (mClosed || mGeneration != generation || !mUnlocked || mNeedsBaseline
+                || isDuplicateTimestamp(timestamp, mLastTimestamp)) {
             return 0;
         }
         mLastTimestamp = timestamp;
