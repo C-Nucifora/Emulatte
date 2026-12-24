@@ -1,0 +1,17 @@
+# EmulatteGuestService. platform_app cannot be used: domain.te forbids app domains from creating or
+# accepting vsock sockets, and exempting platform_app would exempt every platform-signed app.
+type player_guest_app, domain;
+typeattribute player_guest_app coredomain;
+
+# The exemption AOSP provides for domains defined outside system/sepolicy.
+typeattribute player_guest_app unconstrained_vsock_violators;
+
+# No net_domain(), so this domain gets no IP socket access.
+app_domain(player_guest_app)
+
+allow player_guest_app app_api_service:service_manager find;
+
+# Listen for the host. There is no connect permission.
+allow player_guest_app self:vsock_socket {
+    create bind listen accept read write getattr getopt setopt shutdown
+};

@@ -1,0 +1,262 @@
+# EmulatteGuestService
+
+`EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
+
+It lists and launches apps, reports displays and icons, installs APKs, transfers clipboard text and files, mirrors some public notifications, shows one Mac folder in Android's file picker and shuts Android down.
+
+## Status
+
+The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image.
+
+The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `Display.getUniqueId()`, `Ranking.hasSensitiveContent()` and `PowerManager.shutdown(boolean)`. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
+
+The service policy compiled on x86-64 Linux with Android 17's `checkpolicy` and `secilc`. `checkseapp` accepted the app-to-domain mapping. This standalone check used [platform policy](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/), [AOSP SELinux tools](https://android.googlesource.com/platform/external/selinux/+/f43d51bda8d1d2e81b20af3d7cf0feb768d57d9f/), the player rules and `cp4a` release flags. The full device policy, permission grants, JNI loading and end-to-end behaviour still need a product build.
+
+## Setup
+
+### Image integration
+
+Follow the [image guide](../Image/README.md). The overlay in this repository already contains both required lines.
+
+```make
+# Android/Image/aosp_player_cf_arm64.mk
+PRODUCT_PACKAGES += EmulatteGuestService
+
+# Android/Image/player_arm64/BoardConfig.mk
+SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/emulatte/GuestService/sepolicy/private
+```
+
+The package pulls in `libplayerguest_jni` and the privapp allowlist. The app installs to `system_ext` because Soong rejects `platform_apis` on `product`.
+
+The `player_guest_app` SELinux domain is mandatory. As `platform_app`, the service could not open a vsock socket. The policy adds the domain to `unconstrained_vsock_violators`, AOSP's exemption for domains outside `system/sepolicy`. Compliance suites will flag that attribute.
+
+### On first use
+
+Unlock Android after boot.
+
+- On Android 17, installing can ask you to allow Emulatte Guest Service as a source for that one install session. Every install also needs your confirmation. Both happen in Android on display 0.
+- Notifications need notification access for Emulatte Guest Service. `notifications.request` opens that screen on display 0.
+
+File export and folder access use Android's file picker.
+
+## App components and permissions
+
+| Component | Access | Purpose |
+| --- | --- | --- |
+| `GuestApplication` | persistent | Starts the vsock listener. |
+| `ExportPickerActivity` | not exported | Temporary, translucent activity that runs one export's file picker and holds its read grant. |
+| `MacFolderProvider` | exported, requires `MANAGE_DOCUMENTS`, grants URI permissions | Shows the shared Mac folder through the Storage Access Framework. |
+| `PublicNotifications` | not exported, requires `BIND_NOTIFICATION_LISTENER_SERVICE` | Notification listener, bound by Android after the user grants access. |
+
+| Permission | Use |
+| --- | --- |
+| `START_ACTIVITIES_FROM_BACKGROUND` | Open apps, pickers, prompts and settings. Listed in the privapp allowlist. |
+| `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
+| `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
+| `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get`. |
+
+### Persistent app conditions
+
+- Android honours `android:persistent` for system apps only. A sideloaded copy would not get the same lifetime.
+- The service starts after user 0 unlocks, so connections fail during early boot. The Mac gives each startup `list` attempt 10 seconds. After a timeout, an unavailable service or an expected connection error, it waits 500 ms and tries again. Startup has no overall deadline.
+- If the vsock listener fails, the service tries to open it again after 5 seconds.
+- It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
+- The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
+- A process restart drops open connections, including the folder share, notification watches and pickers. On startup the service abandons leftover install sessions.
+
+## Trust boundaries
+
+**Mac to Android.** The guest accepts only vsock peer CID 2, the host. `libplayerguest_jni` reads it with `getpeername()` because `Os.getpeername()` does not support `AF_VSOCK`. The app has no `INTERNET` permission, and its SELinux domain has no IP socket access or vsock `connect` rule.
+
+There is no client authentication or encryption in the protocol. Any process that can open the engine's `<runtime>/vsock.sock` can use every operation below, subject to Android's prompts and lock checks. The Mac creates a managed runtime folder with mode `0700`. In attach mode it checks the folder mode and the ownership of the folder and sockets. Treat every process running as the same macOS user as trusted.
+
+### Lock state
+
+| Requirement | Operations |
+| --- | --- |
+| Service running, with no further lock check | `list`, `displays`, `icon`, `install`, `notifications.status`, `notifications.request`, `shutdown` |
+| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `file.import`, `file.export`, Mac folder access and notification content |
+
+`GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
+
+**Guest apps.** Apps cannot call the vsock protocol through any Android component. They can affect the Mac in two ways. An app can post a public notification, whose label and text the Mac should treat as untrusted. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
+
+**Android to Mac.** The guest never opens a connection. For a folder share, the Mac opens one and then serves requests on it, limited to the folder the user picked. The Mac does the path checks. It skips hidden files, links, aliases, packages, executables, hard-linked files and other volumes. It quarantines files that Android creates or changes, and exported files.
+
+## Protocol v1
+
+Open one connection per request. The guest starts a thread per connection, so a pending install or picker does not block other requests.
+
+A frame is a big-endian `uint32` byte length followed by that many bytes of UTF-8 JSON. Request frames are 1 to 1,048,576 bytes. The Mac accepts ordinary reply frames of 1 to 16,777,216 bytes. The guest does not cap its replies. Raw file bytes are not counted in a frame.
+
+Requests are single JSON objects with integer `v` set to `1` and string `op`. Required strings must be non-empty and required integers must be JSON integers. The guest ignores unknown request fields. Replies carry `v` and boolean `ok`, plus `error` on failure.
+
+Do not half-close a connection during an operation. The guest treats it as a disconnect or an invalid request.
+
+| `op` | Request fields | Success reply fields |
+| --- | --- | --- |
+| `list` | none | `sdk`, `apps` as `{package, activity, label}` |
+| `displays` | none | `displays` as `{id, uniqueID, width, height, port}` |
+| `launch` | `package`, `activity`, `display` | none |
+| `icon` | `package` | `png`, a 192x192 PNG in Base64 |
+| `install` | `package`, `parts` as `{name, size}`, then raw bytes | none |
+| `clipboard.get` | none | `text` |
+| `clipboard.set` | `text` | none |
+| `file.import` | `name`, `size`, then raw bytes | `name` |
+| `file.export` | none, then `file.accept` | see below |
+| `notifications.status` | none | `allowed` |
+| `notifications.request` | none | `allowed` |
+| `notifications.watch` | none | event stream |
+| `folder.attach` | `root` | reverse RPC stream |
+| `shutdown` | none | none |
+
+### Apps and displays
+
+`list` returns exported launcher activities, so one package can appear more than once. Pass `activity` back to `launch` unchanged.
+
+`launch` checks the lock state on arrival and again just before `startActivity()`.
+
+`displays` returns enabled displays that have a physical port. `width` and `height` are the current mode's panel size and do not change with rotation. `launch` accepts only these IDs and replies once Android accepts `startActivity()`, before the app draws. Android may leave a new external display disabled, or refuse a launch on a mirroring display.
+
+### Package installs
+
+`install` takes the complete APK set for one package:
+
+- `package` is a valid Android package name of at most 255 characters.
+- `parts` is non-empty. Each `name` is a unique, plain `.apk` file name matching `[A-Za-z0-9_][A-Za-z0-9._-]*\.apk`. Each `size` is positive.
+- Send each part's bytes in array order, straight after the JSON frame.
+
+The guest uses a full-install session with the expected package name and requires user action. On Android 17, committing the session can first ask the user to allow this source, for this session only. Installation still needs confirmation. The guest opens each prompt Android sends on display 0, in a new task, so a cancelled session's prompt is not reused. It replies after installation finishes. There is no deadline or progress frame.
+
+Close the connection to cancel. `requireConnected` checks the connection before commit, before opening a prompt and about once a second while waiting. If it finds the connection closed, or unexpected bytes after the last APK, the guest abandons the session.
+
+These checks cannot rule out a race. The connection can close just after a check, so a commit or prompt may still go ahead, and a confirmed install may finish. Call `list` afterwards to see whether the app was installed.
+
+### Clipboard
+
+Each transfer is one explicit request. The service registers no clipboard listener.
+
+`clipboard.get` requires a single, non-empty `text/plain` item with no URI, intent or HTML, not marked sensitive. `clipboard.set` marks the new clip sensitive and confirms the write through its description without reading the text back. As a result, `clipboard.get` will not export text that the Mac set.
+
+### File import
+
+`file.import` streams one file into Downloads. Send exactly `size` bytes after the frame. `size` may be zero.
+
+```json
+{"v":1,"op":"file.import","name":"notes.pdf","size":1234}
+```
+
+`name` must be one file name, not `.` or `..`, without `/` or NUL. The guest prefixes `_` to `.nomedia` and to names that look like MediaStore's `.pending-` or `.trashed-` files.
+
+The file stays pending under a random name until it is complete. Import and export recheck access on each chunk, including after a blocking read. The reply's `name` is what MediaStore assigned, which may differ from the request. A failed transfer removes the pending entry. `requireConnected` checks the connection just before publishing, but the Mac can still disconnect or cancel right after that check. A disconnect or confirmation error around publishing can still leave the finished file, so check Downloads before retrying.
+
+### File export
+
+`file.export` sends one document that the user picks in Android:
+
+1. Mac sends `{"v":1,"op":"file.export"}`.
+2. The guest opens the system file picker on display 0 for local documents. It rejects URIs from other Android profiles before looking up the name.
+3. The guest replies `{"v":1,"ok":true,"name":"..."}` or `{"v":1,"ok":true,"cancelled":true}`.
+4. Mac sends a `{"v":1,"op":"file.accept"}` frame, or closes to cancel.
+5. The guest sends chunks as a `uint32` length and up to 1 MiB of data, then a zero length.
+6. A final frame reports `ok: true`, or `ok: false` with `error`.
+
+The picker and the Mac's save panel have no deadline. The temporary activity moves to the back after selection, keeps the read grant and finishes when the connection ends. A lost connection can end the stream without a final frame. Keep the output only after a zero length and `ok: true`.
+
+### Notifications
+
+`notifications.status` reports whether access is granted. `notifications.request` does the same, and also opens the settings screen if it is not. It returns without waiting for the user's choice.
+
+`notifications.watch` fails without access. Otherwise it sends frames containing `v`, `ok: true` and `event`:
+
+| `event` | Other fields |
+| --- | --- |
+| `ready` | none |
+| `posted` | `id`, `package`, `label`, `title`, `text` |
+| `removed` | `id` |
+| `disconnected` | none. The watch is over. |
+
+If access is granted but Android has not bound the listener yet, the only frame is `disconnected`. An update reuses the notification's random `id`. Send nothing after the request. Close the connection to stop.
+
+A notification is mirrored only if all of these hold:
+
+- It belongs to user 0, has `VISIBILITY_PUBLIC` and is not local-only. Android's default visibility is private, so many notifications will not appear.
+- Its channel and any override allow public lock-screen content. It is not suspended, flagged as sensitive or set to no importance.
+- It has a title or text. Only `EXTRA_TITLE` and `EXTRA_TEXT` are read.
+- It was posted after the watch started and after the latest unlock. There is no backlog.
+
+Locking or switching users removes what was mirrored and pauses new posts.
+
+### Mac folder
+
+`folder.attach` reverses the request direction. The Mac connects and describes the root:
+
+```json
+{"v":1,"op":"folder.attach","root":{"id":"...","name":"Projects","directory":true,"size":0,"modified":0,"writable":true}}
+```
+
+After `{"v":1,"ok":true}`, the guest sends request frames with `v` and `op`. The Mac answers each with `v` and `ok: true`, or `ok: false` with `error`, which fails that operation only. One operation is outstanding at a time. Frames in both directions are at most 1 MiB.
+
+| Guest `op` | Request fields | Mac success reply |
+| --- | --- | --- |
+| `stat` | `id` | `entry` |
+| `list` | `id` | one `entry` frame per child, then `done: true` |
+| `child` | `parent`, `id` | boolean `child` |
+| `create` | `parent`, `name`, `directory` | `entry` |
+| `open` | `id`, `mode` of `r`, `rw` or `wa` | `handle` |
+| `prepare` | `id`, `mode` of `w`, `wt` or `rwt` | pending `handle` |
+| `truncate` | pending `handle` | no extra fields |
+| `size` | `handle` | `size` |
+| `read` | `handle`, `offset`, `size` | `size`, followed by that many raw bytes |
+| `write` | `handle`, `offset`, `size`, followed by raw bytes | `size` written |
+| `sync` | `handle` | no extra fields |
+| `close` | `handle` | no extra fields |
+
+An entry is `{id, name, directory, size, modified, writable}`, with `modified` in milliseconds since the epoch. Each read or write chunk is at most 1 MiB.
+
+For a truncating open, `prepare` leaves the file intact. The pending handle reports zero size and accepts no data operations. After Android creates the proxy descriptor and checks access again, it sends `truncate` once. The Mac rechecks the file identity before clearing it. Closing an unconfirmed handle preserves the original contents.
+
+In Android's file picker the root is called "Mac". Apps can browse, read, write and create files and folders, subject to the Mac's permissions. Rename, delete, move and copy operations are not provided. Only one Mac folder can be shared at a time, and it stays shared until the connection closes. Locking hides it and blocks access, apart from closing open handles.
+
+### Shutdown
+
+`shutdown` calls `PowerManager.shutdown(false)` and replies once Android accepts it. The Mac resumes a paused VM before sending it, then waits for the engine to exit.
+
+## Errors and logs
+
+`error` is text for people, not a stable code. Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.
+
+Unexpected request failures return `Android could not complete the request.` and log only the exception class. Malformed JSON is not echoed back. Clipboard, import, export and folder paths also hide provider exception details. Listener failures and a failure to open an install prompt log the full exception.
+
+The Mac replaces Android's notification errors with fixed text, and the guest does not pass on or log the Mac's folder errors.
+
+After an error on an ordinary request, the guest discards unread input until EOF or 5 seconds of silence, so the reply is not lost to a connection reset. Once export or folder streaming has begun, a broken stream may just close.
+
+## Limitations
+
+- User 0 only.
+- No protocol authentication beyond the vsock peer check and the Mac's socket permissions.
+- The service sets no cap on concurrent connections. The listen backlog is 128.
+- Installs, pickers and folder operations have no timeout. A stalled Mac can block Android apps using the shared folder until the connection closes.
+- Import and export handle one file per connection, with no resume.
+- Notification mirroring carries text only, with no actions, replies or images.
+
+## Host wire test
+
+Run this from the repository root with JDK 17 or newer on `PATH`.
+
+```sh
+sh Tests/GuestService/run.sh
+```
+
+It compiles `Wire.java`, `RequestException.java` and `WireTest.java` into a temporary directory, runs the test and removes the directory. It covers the wire format on the host and needs no Android device or VM.
+
+## Checking a running VM
+
+Run the probe from the repository root against the active socket directory.
+
+```sh
+swift run Emulatte --probe "$RUNTIME"
+```
+
+This checks `list` and `displays` only. It does not exercise the other operations or show the image's SELinux mode.

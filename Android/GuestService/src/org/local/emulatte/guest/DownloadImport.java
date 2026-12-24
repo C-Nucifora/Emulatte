@@ -1,0 +1,175 @@
+package org.local.emulatte.guest;
+
+import android.content.ContentProviderOperation;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.OperationApplicationException;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.os.RemoteException;
+import android.provider.MediaStore;
+import android.provider.MediaStore.Downloads;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
+import android.system.StructStat;
+import android.webkit.MimeTypeMap;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.UUID;
+
+/** Streams one host file into Downloads and returns the name Android assigned it. */
+final class DownloadImport {
+    private static final String PENDING = Downloads.IS_PENDING + " = 1";
+
+    private DownloadImport() {}
+
+    static String receive(Context context, JSONObject request, FileInputStream in)
+            throws RequestException, IOException, JSONException {
+        String name = downloadName(RequestHandler.requireString(request, "name"));
+        long size = RequestHandler.requireInteger(request, "size");
+        if (size < 0) {
+            throw new RequestException("size must be non-negative");
+        }
+
+        ContentResolver resolver = context.getContentResolver();
+        Uri pending = null;
+        try {
+            requireUnlocked(context);
+            ContentValues values = new ContentValues();
+            values.put(Downloads.DISPLAY_NAME, pendingName(name));
+            values.put(Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
+            values.put(Downloads.IS_PENDING, 1);
+            pending = resolver.insert(Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    values);
+            if (pending == null) {
+                throw new RequestException("Android could not create a file in Downloads.");
+            }
+
+            write(context, pending, in, size);
+            // MediaProvider starts the batch transaction before choosing a unique destination.
+            // Concurrent imports can stream independently without racing the final rename.
+            ArrayList<ContentProviderOperation> operations = new ArrayList<>();
+            operations.add(ContentProviderOperation.newUpdate(pending)
+                    .withSelection(PENDING, null)
+                    .withValue(Downloads.DISPLAY_NAME, name)
+                    .withValue(Downloads.IS_PENDING, 0)
+                    .withExpectedCount(1)
+                    .build());
+            requireUnlocked(context);
+            requireConnected(in);
+            resolver.applyBatch(MediaStore.AUTHORITY, operations);
+            String savedName = publishedName(resolver, pending);
+            pending = null;
+            return savedName;
+        } catch (IOException | ErrnoException | RemoteException | OperationApplicationException
+                | RuntimeException e) {
+            // Provider errors can contain the file name or path. The server logs uncaught errors.
+            throw new RequestException("Android could not confirm the download.");
+        } finally {
+            if (pending != null) {
+                try {
+                    // A failed query can follow a successful publish.
+                    resolver.delete(pending, PENDING, null);
+                } catch (RuntimeException ignored) {
+                    // MediaStore expires pending rows if the provider is unavailable.
+                }
+            }
+        }
+    }
+
+    private static String downloadName(String name) throws RequestException {
+        if (name.equals(".") || name.equals("..") || name.indexOf('/') >= 0
+                || name.indexOf('\0') >= 0) {
+            throw new RequestException("name must be a single file name");
+        }
+        // MediaProvider removes .nomedia in Downloads and treats expiry names as row state.
+        if (name.equalsIgnoreCase(".nomedia")
+                || name.matches("(?i)\\.(pending|trashed)-[0-9]+-[^/]+")) {
+            return "_" + name;
+        }
+        return name;
+    }
+
+    private static String pendingName(String name) {
+        // MediaProvider can reuse a same-name row before either writer opens it. It also logs
+        // the path on open, so keep only a known extension for Android's MIME detection.
+        String stem = UUID.randomUUID().toString();
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            String extension = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+            if (MimeTypeMap.getSingleton().hasExtension(extension)) {
+                return stem + "." + extension;
+            }
+        }
+        return stem;
+    }
+
+    private static void requireUnlocked(Context context) throws RequestException {
+        if (!GuestApplication.sharingAllowed(context)) {
+            throw new RequestException("Unlock Android to transfer files.");
+        }
+    }
+
+    private static void write(Context context, Uri uri, FileInputStream in, long size)
+            throws RequestException, IOException, ErrnoException {
+        ParcelFileDescriptor file = context.getContentResolver().openFileDescriptor(uri, "rw");
+        if (file == null) {
+            throw new RequestException("Android could not open the new download.");
+        }
+        try (FileOutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(file)) {
+            StructStat stat = Os.fstat(out.getFD());
+            if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != 0) {
+                throw new RequestException("Android did not provide a new regular file.");
+            }
+            Wire.copyExactly(in, out, size, () -> requireUnlocked(context));
+            Os.fsync(out.getFD());
+        }
+    }
+
+    private static void requireConnected(FileInputStream in)
+            throws RequestException, IOException, ErrnoException {
+        StructPollfd socket = new StructPollfd();
+        socket.fd = in.getFD();
+        socket.events = (short) OsConstants.POLLIN;
+        StructPollfd[] sockets = {socket};
+        while (true) {
+            try {
+                // After the declared bytes, readability means EOF or an invalid trailing payload.
+                if (Os.poll(sockets, 0) != 0) {
+                    throw new RequestException("The file transfer ended unexpectedly.");
+                }
+                return;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private static String publishedName(ContentResolver resolver, Uri uri) throws RequestException {
+        String[] columns = {Downloads.DISPLAY_NAME};
+        String published = Downloads.IS_PENDING + " = 0 AND " + Downloads.IS_TRASHED + " = 0";
+        try (Cursor cursor = resolver.query(uri, columns, published, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.isEmpty()) {
+                    return name;
+                }
+            }
+        }
+        throw new RequestException("Android could not confirm the file name in Downloads.");
+    }
+}

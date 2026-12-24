@@ -1,0 +1,102 @@
+package org.local.emulatte.guest;
+
+import android.content.Context;
+import android.os.PowerManager;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+
+/** Reads one request and runs its operation. */
+final class RequestHandler {
+    static final int VERSION = 1;
+
+    private final Context mContext;
+    private final Displays mDisplays;
+    private final Apps mApps;
+    private final Installer mInstaller;
+    private final PowerManager mPower;
+    private final TextClipboard mClipboard;
+
+    RequestHandler(Context context) {
+        mContext = context;
+        mDisplays = new Displays(context);
+        mApps = new Apps(context, mDisplays);
+        mInstaller = new Installer(context);
+        mPower = context.getSystemService(PowerManager.class);
+        mClipboard = new TextClipboard(context);
+    }
+
+    /** Returns true when a streaming operation has already sent its own replies. */
+    boolean handle(FileInputStream in, OutputStream out, JSONObject reply)
+            throws RequestException, IOException, JSONException {
+        JSONObject request = parse(Wire.readRequest(in));
+        if (requireInteger(request, "v") != VERSION) {
+            throw new RequestException("unsupported protocol version");
+        }
+        String op = requireString(request, "op");
+        switch (op) {
+            case "list" -> mApps.list(reply);
+            case "displays" -> mDisplays.list(reply);
+            case "launch" -> mApps.launch(
+                    requireString(request, "package"),
+                    requireString(request, "activity"),
+                    requireInteger(request, "display"));
+            case "icon" -> mApps.icon(requireString(request, "package"), reply);
+            case "install" -> mInstaller.install(request, in);
+            case "clipboard.get" -> reply.put("text", mClipboard.read());
+            case "clipboard.set" -> mClipboard.write(requireString(request, "text"));
+            case "file.import" -> reply.put("name", DownloadImport.receive(mContext, request, in));
+            case "file.export" -> {
+                FileExport.send(mContext, in, out);
+                return true;
+            }
+            case "folder.attach" -> {
+                MacFolderSession.attach(mContext, request, in, out);
+                return true;
+            }
+            case "notifications.status" -> reply.put("allowed", PublicNotifications.access(mContext, false));
+            case "notifications.request" -> reply.put("allowed", PublicNotifications.access(mContext, true));
+            case "notifications.watch" -> {
+                PublicNotifications.watch(mContext, in, out);
+                return true;
+            }
+            // Return as soon as Android accepts the request. The Mac observes VMM exit.
+            case "shutdown" -> mPower.shutdown(false);
+            default -> throw new RequestException("unknown operation");
+        }
+        return false;
+    }
+
+    private static JSONObject parse(String text) throws RequestException {
+        try {
+            JSONTokener tokener = new JSONTokener(text);
+            if (tokener.nextValue() instanceof JSONObject request && tokener.nextClean() == 0) {
+                return request;
+            }
+        } catch (JSONException e) {
+            // JSONTokener errors can include the entire request, including clipboard text.
+            throw new RequestException("request is not valid JSON");
+        }
+        throw new RequestException("request must be a single JSON object");
+    }
+
+    static String requireString(JSONObject object, String name) throws RequestException {
+        if (object.opt(name) instanceof String value && !value.isEmpty()) {
+            return value;
+        }
+        throw new RequestException(name + " must be a non-empty string");
+    }
+
+    static long requireInteger(JSONObject object, String name) throws RequestException {
+        Object value = object.opt(name);
+        if (value instanceof Integer || value instanceof Long) {
+            return ((Number) value).longValue();
+        }
+        throw new RequestException(name + " must be an integer");
+    }
+}

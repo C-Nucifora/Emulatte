@@ -1,0 +1,46 @@
+package {
+    default_applicable_licenses: ["player_guest_service_license"],
+}
+
+license {
+    name: "player_guest_service_license",
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+    license_text: ["LICENSE"],
+}
+
+// Installed on system_ext because the build rejects platform_apis on the product partition.
+android_app {
+    name: "EmulatteGuestService",
+    system_ext_specific: true,
+    privileged: true,
+    certificate: "platform",
+    platform_apis: true,
+    java_version: "17",
+    srcs: ["src/**/*.java"],
+    jni_libs: ["libplayerguest_jni"],
+    optimize: {
+        enabled: false,
+    },
+    required: ["privapp-permissions-org.local.emulatte.guest"],
+}
+
+cc_library_shared {
+    name: "libplayerguest_jni",
+    system_ext_specific: true,
+    srcs: ["jni/vsock_peer.c"],
+    header_libs: ["jni_headers"],
+    stl: "none",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-org.local.emulatte.guest",
+    system_ext_specific: true,
+    sub_dir: "permissions",
+    src: "privapp-permissions-org.local.emulatte.guest.xml",
+    filename_from_src: true,
+}

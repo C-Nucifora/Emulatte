@@ -1,0 +1,77 @@
+package org.local.emulatte.guest;
+
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.os.PersistableBundle;
+import android.text.TextUtils;
+
+import java.util.UUID;
+
+/** A single transfer initiated by the user. Never listens for clipboard changes. */
+final class TextClipboard {
+    private static final String TOKEN = "org.local.emulatte.guest.transfer";
+    private final ClipboardManager mClipboard;
+    private final Context mContext;
+
+    TextClipboard(Context context) {
+        mClipboard = context.getSystemService(ClipboardManager.class);
+        mContext = context;
+    }
+
+    private void requireUnlocked() throws RequestException {
+        if (!GuestApplication.sharingAllowed(mContext)) {
+            throw new RequestException("Unlock Android to transfer text.");
+        }
+    }
+
+    String read() throws RequestException {
+        try {
+            requireUnlocked();
+            ClipData clip = mClipboard.getPrimaryClip();
+            if (clip != null && clip.getItemCount() == 1) {
+                ClipDescription description = clip.getDescription();
+                PersistableBundle extras = description.getExtras();
+                ClipData.Item item = clip.getItemAt(0);
+                // Do not coerce URIs or intents to text. That could open a content provider.
+                if (description.getMimeTypeCount() == 1
+                        && ClipDescription.MIMETYPE_TEXT_PLAIN.equals(description.getMimeType(0))
+                        && (extras == null || !extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE))
+                        && item.getUri() == null && item.getIntent() == null
+                        && item.getIntentSender() == null && item.getHtmlText() == null
+                        && !TextUtils.isEmpty(item.getText())) {
+                    String text = item.getText().toString();
+                    requireUnlocked();
+                    return text;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Clipboard and Binder failures must not expose the content in logs or replies.
+        }
+        throw new RequestException("Copy a single plain text item in Android first. "
+                + "Sensitive items cannot be exported.");
+    }
+
+    void write(String text) throws RequestException {
+        try {
+            requireUnlocked();
+            String token = UUID.randomUUID().toString();
+            ClipData clip = ClipData.newPlainText("Mac", text);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+            extras.putString(TOKEN, token);
+            clip.getDescription().setExtras(extras);
+            mClipboard.setPrimaryClip(clip);
+            // AppOps may silently reject a write. Do not read the text back to check it.
+            ClipDescription current = mClipboard.getPrimaryClipDescription();
+            if (current != null && current.getExtras() != null
+                    && token.equals(current.getExtras().getString(TOKEN))) {
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            // Keep potentially sensitive content out of the error path.
+        }
+        throw new RequestException("Android could not confirm the clipboard transfer.");
+    }
+}

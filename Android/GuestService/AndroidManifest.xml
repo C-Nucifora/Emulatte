@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.local.emulatte.guest">
+
+    <!-- Lets the service open apps and the system install prompt without a visible window. -->
+    <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+
+    <!-- Lets the service request installs that the user confirms. INSTALL_PACKAGES would skip the
+         prompt, so the service does not ask for it. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- PowerManager uses the same permission for a clean shutdown and a reboot.
+         The host protocol exposes shutdown only. -->
+    <uses-permission android:name="android.permission.REBOOT" />
+
+    <!-- Platform signature permission for an explicit clipboard transfer. -->
+    <uses-permission android:name="android.permission.READ_CLIPBOARD_IN_BACKGROUND" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <category android:name="android.intent.category.OPENABLE" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
+    <!-- The activity manager starts persistent system apps after user 0 unlocks. -->
+    <application
+        android:name=".GuestApplication"
+        android:allowBackup="false"
+        android:label="Emulatte Guest Service"
+        android:persistent="true">
+        <activity
+            android:name=".ExportPickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <provider
+            android:name=".MacFolderProvider"
+            android:authorities="org.local.emulatte.guest.macfolder"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+        <service
+            android:name=".PublicNotifications"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
