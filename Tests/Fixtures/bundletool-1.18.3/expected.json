@@ -1,0 +1,1183 @@
+{
+  "package": "org.example.emulatte.fixture",
+  "bundletool": "1.18.3",
+  "signerCertificateSha256": "63e8e5284c4f84ebee7e275983741376ae208a2438940a807cd345ccf0b1b422",
+  "variants": [
+    {
+      "minSdk": 23,
+      "maxSdk": 31,
+      "base": "splits/base-master.apk"
+    },
+    {
+      "minSdk": 32,
+      "base": "splits/base-master_2.apk"
+    }
+  ],
+  "specs": {
+    "api23": {
+      "sdkVersion": 23,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ]
+    },
+    "api24": {
+      "sdkVersion": 24,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ]
+    },
+    "api31": {
+      "sdkVersion": 31,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ]
+    },
+    "api32": {
+      "sdkVersion": 32,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ]
+    },
+    "astc": {
+      "sdkVersion": 35,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ],
+      "glExtensions": [
+        "GL_KHR_texture_compression_astc_ldr"
+      ]
+    },
+    "below": {
+      "sdkVersion": 22,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ]
+    },
+    "en": {
+      "sdkVersion": 35,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ]
+    },
+    "fallback": {
+      "sdkVersion": 35,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ],
+      "glExtensions": [
+        "GL_OES_compressed_ETC1_RGB8_texture"
+      ]
+    },
+    "fr": {
+      "sdkVersion": 35,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "fr-FR"
+      ]
+    },
+    "fr31": {
+      "sdkVersion": 31,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "fr-FR"
+      ]
+    },
+    "fr32": {
+      "sdkVersion": 32,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "fr-FR"
+      ]
+    },
+    "tier1": {
+      "sdkVersion": 35,
+      "screenDensity": 420,
+      "supportedAbis": [
+        "arm64-v8a"
+      ],
+      "supportedLocales": [
+        "en-US"
+      ],
+      "glExtensions": [
+        "GL_OES_compressed_ETC1_RGB8_texture"
+      ],
+      "deviceTier": 1
+    }
+  },
+  "fixtures": {
+    "control.apks": {
+      "sha256": "17375ba0279f1161da6df4ebe98be0948a660dbb1ff7b4d3526e721b8c60577f",
+      "bytes": 34780,
+      "tocSha256": "23f18d7d437b6aa5373691dd498a19c6d6f74b4747610c8936ad18d9e8cedb51",
+      "teaDelivery": null,
+      "apks": [
+        {
+          "path": "splits/base-master.apk",
+          "sha256": "7c8d21146c6fc81d7541cfb28c3e4f0d9bed064f0340a34a1fe93235e60ff609",
+          "bytes": 8603,
+          "manifestSha256": "85e65971c5f1f49f8678501246548d22532276f889273fda9034f6b82d02d532",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "23",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-fr.apk",
+          "sha256": "94330002c344b733262d10ce6c9db6cce99ec189f3dd397db632b466653eca52",
+          "bytes": 8538,
+          "manifestSha256": "691a4f3ec8b6b71c559d2b8ba7ffe1472481631359d0b04124602c00ea52ef66",
+          "manifest": {
+            "split": "config.fr",
+            "versionCode": "1",
+            "minSdkVersion": "23",
+            "hasCode": "false"
+          },
+          "master": false,
+          "apkTargeting": {
+            "language_targeting": {
+              "value": [
+                "fr"
+              ]
+            },
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-master_2.apk",
+          "sha256": "a614efb1dba9ab97fca142a965529e2f361097cd17c9233f76e9844d71971c66",
+          "bytes": 8404,
+          "manifestSha256": "13c0231f853a8c9bd0b589600f6ba0f1ac10350b7b1016463cc8c3391ba66de7",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "32",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-fr_2.apk",
+          "sha256": "992d917af531ca426f78442f57804c45d67f63b35600e0d32a89f819d98c2a9d",
+          "bytes": 8339,
+          "manifestSha256": "47bf8103db99760c055faff491923e903ca923c048cd4ac5d19098d8564842d9",
+          "manifest": {
+            "split": "config.fr",
+            "versionCode": "1",
+            "minSdkVersion": "32",
+            "hasCode": "false"
+          },
+          "master": false,
+          "apkTargeting": {
+            "language_targeting": {
+              "value": [
+                "fr"
+              ]
+            },
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v3"
+          ]
+        }
+      ],
+      "sourceAabSha256": "ffd538007b52d54a96252e3553206ec2b2dce0bdf06a783f4f823b19023505f9",
+      "extractions": [
+        {
+          "spec": "api23",
+          "selected": [
+            "splits/base-master.apk"
+          ]
+        },
+        {
+          "spec": "api24",
+          "selected": [
+            "splits/base-master.apk"
+          ]
+        },
+        {
+          "spec": "api31",
+          "selected": [
+            "splits/base-master.apk"
+          ]
+        },
+        {
+          "spec": "api32",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "below",
+          "error": "[BT:1.18.3] Error: SDK version (22) of the device is not supported."
+        },
+        {
+          "spec": "en",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "fr",
+          "selected": [
+            "splits/base-master_2.apk",
+            "splits/base-fr_2.apk"
+          ]
+        },
+        {
+          "spec": "fr31",
+          "selected": [
+            "splits/base-master.apk",
+            "splits/base-fr.apk"
+          ]
+        },
+        {
+          "spec": "fr32",
+          "selected": [
+            "splits/base-master_2.apk",
+            "splits/base-fr_2.apk"
+          ]
+        }
+      ]
+    },
+    "fast-follow.apks": {
+      "sha256": "c52808ab3835088c5d247d14f19aa130e84a49b9bd0d580e141e41a9be4ace2b",
+      "bytes": 26295,
+      "tocSha256": "33f3db8191a410c586f2cfcbde1f1010626823206547f145fb2344e73b6053ac",
+      "teaDelivery": "FAST_FOLLOW",
+      "apks": [
+        {
+          "path": "splits/base-master.apk",
+          "sha256": "252a245d950ddaac28f3e2dc10c5a977772a6776f6962d609b16ee2bea3aaa8b",
+          "bytes": 8603,
+          "manifestSha256": "fe65f1706a65b9cacbe5fda69ed4ce0973e09ec07838a6bb3caabd9ebf8e4624",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "23",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-master_2.apk",
+          "sha256": "b22c5ec5ab7cd7a992f4054f9389608294e65b6d943fb838019c9cd773920416",
+          "bytes": 8404,
+          "manifestSha256": "ad56033e92acd889fafe89d4bba071eef561a34b5e511852f75e19b90649a81d",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "32",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-master.apk",
+          "sha256": "b29c588ece5a05555aa91e5b771a80afc93dda2ee2dffb2f83fa2e215046d3e0",
+          "bytes": 8539,
+          "manifestSha256": "a26038a7871a7da366e8ad060faac3e5e8e4a90d1f401a575cdb048e80882bb5",
+          "manifest": {
+            "split": "tea",
+            "versionName": "1",
+            "isFeatureSplit": "true",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {},
+          "payload": {
+            "assets/leaf.txt": "tea\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        }
+      ],
+      "sourceAabSha256": "6255c6e941d75a61effd46d7445a4574f8863201b4dd33636b0fd42db09c67de",
+      "extractions": [
+        {
+          "spec": "api23",
+          "selected": [
+            "splits/base-master.apk"
+          ]
+        },
+        {
+          "spec": "api31",
+          "selected": [
+            "splits/base-master.apk"
+          ]
+        },
+        {
+          "spec": "api32",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "below",
+          "error": "[BT:1.18.3] Error: SDK version (22) of the device is not supported."
+        },
+        {
+          "spec": "en",
+          "modules": "_ALL_",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "modules": "base",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "modules": "tea",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        }
+      ]
+    },
+    "install-time.apks": {
+      "sha256": "7353fd6a4d7e7cfe959ff790b75bdfd3c1c045c338651ebbb0740965318e19f5",
+      "bytes": 26303,
+      "tocSha256": "23545d290dffdd90b23cb6b9952b4bed3ee129668318be5004b5ffc706e7912a",
+      "teaDelivery": "INSTALL_TIME",
+      "apks": [
+        {
+          "path": "splits/base-master.apk",
+          "sha256": "252a245d950ddaac28f3e2dc10c5a977772a6776f6962d609b16ee2bea3aaa8b",
+          "bytes": 8603,
+          "manifestSha256": "fe65f1706a65b9cacbe5fda69ed4ce0973e09ec07838a6bb3caabd9ebf8e4624",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "23",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-master_2.apk",
+          "sha256": "b22c5ec5ab7cd7a992f4054f9389608294e65b6d943fb838019c9cd773920416",
+          "bytes": 8404,
+          "manifestSha256": "ad56033e92acd889fafe89d4bba071eef561a34b5e511852f75e19b90649a81d",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "32",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-master.apk",
+          "sha256": "4f186267d88ede7278e0085683482fe85a8597c4c92bdb37f7e23c49c44441e7",
+          "bytes": 8539,
+          "manifestSha256": "d28ff72d019070686ea674bed6d6d7255abc84f02e1008a859b764402c32386d",
+          "manifest": {
+            "split": "tea",
+            "versionCode": "1",
+            "isFeatureSplit": "true",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 21
+                }
+              ]
+            }
+          },
+          "payload": {
+            "assets/leaf.txt": "tea\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        }
+      ],
+      "sourceAabSha256": "d12fa7ad3d430d449498d6d35e3b40d077bc31c248e84356f2ae3740ffd5da68",
+      "extractions": [
+        {
+          "spec": "api23",
+          "selected": [
+            "splits/base-master.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "api31",
+          "selected": [
+            "splits/base-master.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "api32",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "below",
+          "error": "[BT:1.18.3] Error: SDK version (22) of the device is not supported."
+        },
+        {
+          "spec": "en",
+          "modules": "base",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "modules": "tea",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        }
+      ]
+    },
+    "on-demand.apks": {
+      "sha256": "c8dac5824326c5598f0f63cecf277986ad37c04ac058e4e92b0d8e7be8037163",
+      "bytes": 26295,
+      "tocSha256": "2a9acdbeb758f3c1b8232e188f055116d4c9a410c2bec67314b1a315c214231e",
+      "teaDelivery": "ON_DEMAND",
+      "apks": [
+        {
+          "path": "splits/base-master.apk",
+          "sha256": "252a245d950ddaac28f3e2dc10c5a977772a6776f6962d609b16ee2bea3aaa8b",
+          "bytes": 8603,
+          "manifestSha256": "fe65f1706a65b9cacbe5fda69ed4ce0973e09ec07838a6bb3caabd9ebf8e4624",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "23",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-master_2.apk",
+          "sha256": "b22c5ec5ab7cd7a992f4054f9389608294e65b6d943fb838019c9cd773920416",
+          "bytes": 8404,
+          "manifestSha256": "ad56033e92acd889fafe89d4bba071eef561a34b5e511852f75e19b90649a81d",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "32",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-master.apk",
+          "sha256": "a7486dc5f2c327498011ec5ba80884bc052b0668cd8d17cd2d58db6945595cca",
+          "bytes": 8539,
+          "manifestSha256": "cf23ca09ee97c4c6f6954241b58466873d6f4c3527356b52a204007a4a0e9162",
+          "manifest": {
+            "split": "tea",
+            "versionName": "1",
+            "isFeatureSplit": "true",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {},
+          "payload": {
+            "assets/leaf.txt": "tea\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        }
+      ],
+      "sourceAabSha256": "58c3b61194c374b819d46967c4c33b9cf94142b77d2bf20ea1d155154e46d59a",
+      "extractions": [
+        {
+          "spec": "api23",
+          "selected": [
+            "splits/base-master.apk"
+          ]
+        },
+        {
+          "spec": "api31",
+          "selected": [
+            "splits/base-master.apk"
+          ]
+        },
+        {
+          "spec": "api32",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "below",
+          "error": "[BT:1.18.3] Error: SDK version (22) of the device is not supported."
+        },
+        {
+          "spec": "en",
+          "modules": "_ALL_",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "modules": "base",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "selected": [
+            "splits/base-master_2.apk"
+          ]
+        },
+        {
+          "spec": "en",
+          "modules": "tea",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        }
+      ]
+    },
+    "texture.apks": {
+      "sha256": "0a96208b3ef0061c3120ab1c486530d3e1c7bc5c5f0f2a465d9c28fe71c1a473",
+      "bytes": 43814,
+      "tocSha256": "d9c4f7e788549a686baad79c52096960077ac5a05649ae6476d8c1ecf71e440a",
+      "teaDelivery": "INSTALL_TIME",
+      "apks": [
+        {
+          "path": "splits/base-master.apk",
+          "sha256": "252a245d950ddaac28f3e2dc10c5a977772a6776f6962d609b16ee2bea3aaa8b",
+          "bytes": 8603,
+          "manifestSha256": "fe65f1706a65b9cacbe5fda69ed4ce0973e09ec07838a6bb3caabd9ebf8e4624",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "23",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-master_2.apk",
+          "sha256": "b22c5ec5ab7cd7a992f4054f9389608294e65b6d943fb838019c9cd773920416",
+          "bytes": 8404,
+          "manifestSha256": "ad56033e92acd889fafe89d4bba071eef561a34b5e511852f75e19b90649a81d",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "32",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-astc.apk",
+          "sha256": "3977af7d936183a337020d434df913a3c8ddecaa0e3227b10745f65a65837cd5",
+          "bytes": 8548,
+          "manifestSha256": "9187b0f27150316b72c30f4953db7f01ebe0247a8625905f9e1a803e92df1d6e",
+          "manifest": {
+            "split": "tea.config.astc",
+            "versionCode": "1",
+            "configForSplit": "tea",
+            "hasCode": "false"
+          },
+          "master": false,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 21
+                }
+              ]
+            },
+            "texture_compression_format_targeting": {
+              "value": [
+                {
+                  "alias": "ASTC"
+                }
+              ]
+            }
+          },
+          "payload": {
+            "assets/textures/leaf.txt": "astc\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-other_tcf.apk",
+          "sha256": "528500ab6f30a513ae341bddc5074ee96fc7704db13948ffcfb569e0c3d22a86",
+          "bytes": 8548,
+          "manifestSha256": "ebef6a4ec80fcdf6f07b690b1ed391c607094c90bef40f6ed390313b23c5c967",
+          "manifest": {
+            "split": "tea.config.other_tcf",
+            "versionCode": "1",
+            "configForSplit": "tea",
+            "hasCode": "false"
+          },
+          "master": false,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 21
+                }
+              ]
+            },
+            "texture_compression_format_targeting": {
+              "alternatives": [
+                {
+                  "alias": "ASTC"
+                }
+              ]
+            }
+          },
+          "payload": {
+            "assets/textures/leaf.txt": "fallback\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-master.apk",
+          "sha256": "4f186267d88ede7278e0085683482fe85a8597c4c92bdb37f7e23c49c44441e7",
+          "bytes": 8539,
+          "manifestSha256": "d28ff72d019070686ea674bed6d6d7255abc84f02e1008a859b764402c32386d",
+          "manifest": {
+            "split": "tea",
+            "versionCode": "1",
+            "isFeatureSplit": "true",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 21
+                }
+              ]
+            }
+          },
+          "payload": {
+            "assets/leaf.txt": "tea\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        }
+      ],
+      "sourceAabSha256": "26c9a4652d632f52fe7cf9a6b197c6eca779a5f8cf40c8f4837a3ef21525115e",
+      "extractions": [
+        {
+          "spec": "api23",
+          "selected": [
+            "splits/base-master.apk",
+            "asset-slices/tea-other_tcf.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "api31",
+          "selected": [
+            "splits/base-master.apk",
+            "asset-slices/tea-other_tcf.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "api32",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-other_tcf.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "astc",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-astc.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "below",
+          "error": "[BT:1.18.3] Error: SDK version (22) of the device is not supported."
+        },
+        {
+          "spec": "en",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-other_tcf.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "fallback",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-other_tcf.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        }
+      ]
+    },
+    "tier.apks": {
+      "sha256": "d69daae95f3d523a4f04f00f1ddc8689d867f46b5dd5df230523ff0b07657238",
+      "bytes": 43821,
+      "tocSha256": "bb45ca193ac371a495b8dc4b5add6fb30be5409ffaee1e69b8fb37f713078b0b",
+      "teaDelivery": "INSTALL_TIME",
+      "apks": [
+        {
+          "path": "splits/base-master.apk",
+          "sha256": "252a245d950ddaac28f3e2dc10c5a977772a6776f6962d609b16ee2bea3aaa8b",
+          "bytes": 8603,
+          "manifestSha256": "fe65f1706a65b9cacbe5fda69ed4ce0973e09ec07838a6bb3caabd9ebf8e4624",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "23",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "splits/base-master_2.apk",
+          "sha256": "b22c5ec5ab7cd7a992f4054f9389608294e65b6d943fb838019c9cd773920416",
+          "bytes": 8404,
+          "manifestSha256": "ad56033e92acd889fafe89d4bba071eef561a34b5e511852f75e19b90649a81d",
+          "manifest": {
+            "versionCode": "1",
+            "minSdkVersion": "32",
+            "targetSdkVersion": "35",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 23
+                }
+              ]
+            }
+          },
+          "verifiedSchemes": [
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-tier_0.apk",
+          "sha256": "6eb98478b8723b2603b54e1c6f4de2f01d18780968345e3fbfd3db1ca1947232",
+          "bytes": 8553,
+          "manifestSha256": "7d8cb6d08bd8c0a7ded46faa2806ad0ec338c134de9c614bbc85198ed4d9d49d",
+          "manifest": {
+            "split": "tea.config.tier_0",
+            "versionCode": "1",
+            "configForSplit": "tea",
+            "hasCode": "false"
+          },
+          "master": false,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 21
+                }
+              ]
+            },
+            "device_tier_targeting": {
+              "value": [
+                0
+              ],
+              "alternatives": [
+                1
+              ]
+            }
+          },
+          "payload": {
+            "assets/images#tier_0/leaf.txt": "tier_0\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-tier_1.apk",
+          "sha256": "f9553d6e48b6244765d48a2545b1ed4ae30df1a76ffda6e45ad17aa06902366f",
+          "bytes": 8553,
+          "manifestSha256": "5c025f6fd41cc1012bea927be855c23939bc9360141a3ed9ce2f74b526804077",
+          "manifest": {
+            "split": "tea.config.tier_1",
+            "versionCode": "1",
+            "configForSplit": "tea",
+            "hasCode": "false"
+          },
+          "master": false,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 21
+                }
+              ]
+            },
+            "device_tier_targeting": {
+              "value": [
+                1
+              ],
+              "alternatives": [
+                0
+              ]
+            }
+          },
+          "payload": {
+            "assets/images#tier_1/leaf.txt": "tier_1\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        },
+        {
+          "path": "asset-slices/tea-master.apk",
+          "sha256": "4f186267d88ede7278e0085683482fe85a8597c4c92bdb37f7e23c49c44441e7",
+          "bytes": 8539,
+          "manifestSha256": "d28ff72d019070686ea674bed6d6d7255abc84f02e1008a859b764402c32386d",
+          "manifest": {
+            "split": "tea",
+            "versionCode": "1",
+            "isFeatureSplit": "true",
+            "hasCode": "false"
+          },
+          "master": true,
+          "apkTargeting": {
+            "sdk_version_targeting": {
+              "value": [
+                {
+                  "min": 21
+                }
+              ]
+            }
+          },
+          "payload": {
+            "assets/leaf.txt": "tea\n"
+          },
+          "verifiedSchemes": [
+            "v1",
+            "v2",
+            "v3"
+          ]
+        }
+      ],
+      "sourceAabSha256": "a929c9834bd182154188d7494ea8719aecdea88cc796b9b7c87b0608ea784901",
+      "extractions": [
+        {
+          "spec": "api23",
+          "selected": [
+            "splits/base-master.apk",
+            "asset-slices/tea-tier_0.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "api31",
+          "selected": [
+            "splits/base-master.apk",
+            "asset-slices/tea-tier_0.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "api32",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-tier_0.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "below",
+          "error": "[BT:1.18.3] Error: SDK version (22) of the device is not supported."
+        },
+        {
+          "spec": "en",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-tier_0.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "fallback",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-tier_0.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        },
+        {
+          "spec": "tier1",
+          "selected": [
+            "splits/base-master_2.apk",
+            "asset-slices/tea-tier_1.apk",
+            "asset-slices/tea-master.apk"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,106 @@
+{
+  "control": {
+    "modules": {
+      "base": {
+        "manifest/AndroidManifest.xml": "CrgDCjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBoIbWFuaWZlc3QiJxIHcGFja2FnZRocb3JnLmV4YW1wbGUuZW11bGF0dGUuZml4dHVyZSJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSC3ZlcnNpb25Db2RlGgExKJuEhAgyBDoCMAEqqAEKpQEaCHVzZXMtc2RrIkoKKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBINbWluU2RrVmVyc2lvbhoCMjMojISECDIEOgIwFyJNCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSEHRhcmdldFNka1ZlcnNpb24aAjM1KPCEhAgyBDoCMCMqWApWGgthcHBsaWNhdGlvbiJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSB2hhc0NvZGUaBWZhbHNlKIyAhAgyBDoCQAA=",
+        "resources.pb": "CnIKcAEAHABwAAAAAwAAAAAAAAAAAQAAKAAAAAAAAAAAAAAAAwAAACQAAAAAAAAeHmNvbnRyb2wvcmVzL3ZhbHVlcy9zdHJpbmdzLnhtbAAhIWNvbnRyb2wvcmVzL3ZhbHVlcy1mci9zdHJpbmdzLnhtbAASdgoCCH8SHG9yZy5leGFtcGxlLmVtdWxhdHRlLmZpeHR1cmUaUgoCCAESBnN0cmluZxpECgASCXRlYV9sYWJlbBoCEgAyFQoAEhEKBggBEgIIASIHEgUKA1RlYTIaCgQaAmZyEhIKBggCEgIIASIIEgYKBFRow6kiMwojQW5kcm9pZCBBc3NldCBQYWNrYWdpbmcgVG9vbCAoYWFwdCkSDDIuMTktOTE5MzUzNg=="
+      }
+    }
+  },
+  "fast-follow": {
+    "modules": {
+      "base": {
+        "manifest/AndroidManifest.xml": "CrgDCjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBoIbWFuaWZlc3QiJxIHcGFja2FnZRocb3JnLmV4YW1wbGUuZW11bGF0dGUuZml4dHVyZSJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSC3ZlcnNpb25Db2RlGgExKJuEhAgyBDoCMAEqqAEKpQEaCHVzZXMtc2RrIkoKKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBINbWluU2RrVmVyc2lvbhoCMjMojISECDIEOgIwFyJNCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSEHRhcmdldFNka1ZlcnNpb24aAjM1KPCEhAgyBDoCMCMqWApWGgthcHBsaWNhdGlvbiJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSB2hhc0NvZGUaBWZhbHNlKIyAhAgyBDoCQAA=",
+        "resources.pb": "EiIKAgh/EhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJl"
+      },
+      "tea": {
+        "manifest/AndroidManifest.xml": "Cp8ECjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZAozCgRkaXN0EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGghtYW5pZmVzdCInEgdwYWNrYWdlGhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJlIgwSBXNwbGl0GgN0ZWEq7wIK7AISK2h0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9kaXN0cmlidXRpb24aBm1vZHVsZSI/CitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uEgR0eXBlGgphc3NldC1wYWNrKncKdRIraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhoIZGVsaXZlcnkqPAo6EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgtmYXN0LWZvbGxvdyp7CnkSK2h0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9kaXN0cmlidXRpb24aBmZ1c2luZyJCCitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uEgdpbmNsdWRlGgR0cnVlMgQ6AkAB",
+        "assets/leaf.txt": "dGVhCg=="
+      }
+    }
+  },
+  "install-time": {
+    "modules": {
+      "base": {
+        "manifest/AndroidManifest.xml": "CrgDCjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBoIbWFuaWZlc3QiJxIHcGFja2FnZRocb3JnLmV4YW1wbGUuZW11bGF0dGUuZml4dHVyZSJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSC3ZlcnNpb25Db2RlGgExKJuEhAgyBDoCMAEqqAEKpQEaCHVzZXMtc2RrIkoKKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBINbWluU2RrVmVyc2lvbhoCMjMojISECDIEOgIwFyJNCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSEHRhcmdldFNka1ZlcnNpb24aAjM1KPCEhAgyBDoCMCMqWApWGgthcHBsaWNhdGlvbiJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSB2hhc0NvZGUaBWZhbHNlKIyAhAgyBDoCQAA=",
+        "resources.pb": "EiIKAgh/EhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJl"
+      },
+      "tea": {
+        "manifest/AndroidManifest.xml": "CqAECjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZAozCgRkaXN0EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGghtYW5pZmVzdCInEgdwYWNrYWdlGhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJlIgwSBXNwbGl0GgN0ZWEq8AIK7QISK2h0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9kaXN0cmlidXRpb24aBm1vZHVsZSI/CitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uEgR0eXBlGgphc3NldC1wYWNrKngKdhIraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhoIZGVsaXZlcnkqPQo7EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgxpbnN0YWxsLXRpbWUqewp5EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgZmdXNpbmciQgoraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhIHaW5jbHVkZRoEdHJ1ZTIEOgJAAQ==",
+        "assets/leaf.txt": "dGVhCg=="
+      }
+    }
+  },
+  "on-demand": {
+    "modules": {
+      "base": {
+        "manifest/AndroidManifest.xml": "CrgDCjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBoIbWFuaWZlc3QiJxIHcGFja2FnZRocb3JnLmV4YW1wbGUuZW11bGF0dGUuZml4dHVyZSJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSC3ZlcnNpb25Db2RlGgExKJuEhAgyBDoCMAEqqAEKpQEaCHVzZXMtc2RrIkoKKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBINbWluU2RrVmVyc2lvbhoCMjMojISECDIEOgIwFyJNCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSEHRhcmdldFNka1ZlcnNpb24aAjM1KPCEhAgyBDoCMCMqWApWGgthcHBsaWNhdGlvbiJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSB2hhc0NvZGUaBWZhbHNlKIyAhAgyBDoCQAA=",
+        "resources.pb": "EiIKAgh/EhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJl"
+      },
+      "tea": {
+        "assets/leaf.txt": "dGVhCg==",
+        "manifest/AndroidManifest.xml": "Cp0ECjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZAozCgRkaXN0EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGghtYW5pZmVzdCInEgdwYWNrYWdlGhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJlIgwSBXNwbGl0GgN0ZWEq7QIK6gISK2h0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9kaXN0cmlidXRpb24aBm1vZHVsZSI/CitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uEgR0eXBlGgphc3NldC1wYWNrKnUKcxIraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhoIZGVsaXZlcnkqOgo4EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGglvbi1kZW1hbmQqewp5EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgZmdXNpbmciQgoraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhIHaW5jbHVkZRoEdHJ1ZTIEOgJAAQ=="
+      }
+    }
+  },
+  "texture": {
+    "modules": {
+      "base": {
+        "manifest/AndroidManifest.xml": "CrgDCjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBoIbWFuaWZlc3QiJxIHcGFja2FnZRocb3JnLmV4YW1wbGUuZW11bGF0dGUuZml4dHVyZSJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSC3ZlcnNpb25Db2RlGgExKJuEhAgyBDoCMAEqqAEKpQEaCHVzZXMtc2RrIkoKKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBINbWluU2RrVmVyc2lvbhoCMjMojISECDIEOgIwFyJNCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSEHRhcmdldFNka1ZlcnNpb24aAjM1KPCEhAgyBDoCMCMqWApWGgthcHBsaWNhdGlvbiJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSB2hhc0NvZGUaBWZhbHNlKIyAhAgyBDoCQAA=",
+        "resources.pb": "EiIKAgh/EhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJl"
+      },
+      "tea": {
+        "assets/leaf.txt": "dGVhCg==",
+        "assets/textures#tcf_astc/leaf.txt": "YXN0Ywo=",
+        "assets/textures/leaf.txt": "ZmFsbGJhY2sK",
+        "manifest/AndroidManifest.xml": "CqAECjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZAozCgRkaXN0EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGghtYW5pZmVzdCInEgdwYWNrYWdlGhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJlIgwSBXNwbGl0GgN0ZWEq8AIK7QISK2h0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9kaXN0cmlidXRpb24aBm1vZHVsZSI/CitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uEgR0eXBlGgphc3NldC1wYWNrKngKdhIraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhoIZGVsaXZlcnkqPQo7EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgxpbnN0YWxsLXRpbWUqewp5EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgZmdXNpbmciQgoraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhIHaW5jbHVkZRoEdHJ1ZTIEOgJAAQ=="
+      }
+    },
+    "config": {
+      "optimizations": {
+        "splitsConfig": {
+          "splitDimension": [
+            {
+              "value": "TEXTURE_COMPRESSION_FORMAT",
+              "negate": false,
+              "suffixStripping": {
+                "enabled": true,
+                "defaultSuffix": "astc"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "tier": {
+    "modules": {
+      "base": {
+        "manifest/AndroidManifest.xml": "CrgDCjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBoIbWFuaWZlc3QiJxIHcGFja2FnZRocb3JnLmV4YW1wbGUuZW11bGF0dGUuZml4dHVyZSJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSC3ZlcnNpb25Db2RlGgExKJuEhAgyBDoCMAEqqAEKpQEaCHVzZXMtc2RrIkoKKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZBINbWluU2RrVmVyc2lvbhoCMjMojISECDIEOgIwFyJNCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSEHRhcmdldFNka1ZlcnNpb24aAjM1KPCEhAgyBDoCMCMqWApWGgthcHBsaWNhdGlvbiJHCipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSB2hhc0NvZGUaBWZhbHNlKIyAhAgyBDoCQAA=",
+        "resources.pb": "EiIKAgh/EhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJl"
+      },
+      "tea": {
+        "assets/images#tier_0/leaf.txt": "dGllcl8wCg==",
+        "assets/images#tier_1/leaf.txt": "dGllcl8xCg==",
+        "assets/leaf.txt": "dGVhCg==",
+        "manifest/AndroidManifest.xml": "CqAECjUKB2FuZHJvaWQSKmh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZAozCgRkaXN0EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGghtYW5pZmVzdCInEgdwYWNrYWdlGhxvcmcuZXhhbXBsZS5lbXVsYXR0ZS5maXh0dXJlIgwSBXNwbGl0GgN0ZWEq8AIK7QISK2h0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9kaXN0cmlidXRpb24aBm1vZHVsZSI/CitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uEgR0eXBlGgphc3NldC1wYWNrKngKdhIraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhoIZGVsaXZlcnkqPQo7EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgxpbnN0YWxsLXRpbWUqewp5EitodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvZGlzdHJpYnV0aW9uGgZmdXNpbmciQgoraHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL2Rpc3RyaWJ1dGlvbhIHaW5jbHVkZRoEdHJ1ZTIEOgJAAQ=="
+      }
+    },
+    "config": {
+      "optimizations": {
+        "splitsConfig": {
+          "splitDimension": [
+            {
+              "value": "DEVICE_TIER",
+              "negate": false,
+              "suffixStripping": {
+                "enabled": false,
+                "defaultSuffix": "0"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
