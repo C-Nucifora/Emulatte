@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Download and verify pinned Android compatibility test packages.
+
+Uses only the Python 3.9+ standard library. Writes only into a caller-supplied
+cache directory outside this repository, verifies byte size and SHA-256 on every
+file, resumes partial downloads, and never executes downloaded files.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+CHUNK_SIZE = 262144
+DEFAULT_MANIFEST = Path(__file__).resolve().parent / "apps.json"
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+USER_AGENT = "Emulatte-Compat-Fetch/1.0"
+
+
+class FetchError(Exception):
+    """Base error for compatibility corpus downloads."""
+
+
+class CacheLocationError(FetchError):
+    """Raised when the cache directory is inside the repository."""
+
+
+class VerificationError(FetchError):
+    """Raised when a file fails size or SHA-256 verification."""
+
+
+def ensure_outside_repo(cache_dir: Path, repo_root: Path = DEFAULT_REPO_ROOT) -> Path:
+    """Resolve cache_dir and refuse any path inside repo_root."""
+    resolved_cache = Path(cache_dir).expanduser().resolve()
+    resolved_root = Path(repo_root).expanduser().resolve()
+    if resolved_cache == resolved_root or resolved_root in resolved_cache.parents:
+        raise CacheLocationError(
+            f"Refusing to write inside repository ({resolved_root}): {resolved_cache}"
+        )
+    return resolved_cache
+
+
+def load_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> Dict:
+    """Load and return the parsed apps.json manifest."""
+    with Path(manifest_path).open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict) or not isinstance(data.get("apps"), list):
+        raise FetchError(f"Invalid manifest structure: {manifest_path}")
+    return data
+
+
+def select_apps(
+    manifest: Dict,
+    ids: Optional[Sequence[str]] = None,
+    exercises: Optional[Sequence[str]] = None,
+    select_all: bool = False,
+) -> List[Dict]:
+    """Return the chosen subset of app entries in manifest order."""
+    apps = manifest["apps"]
+    if select_all:
+        return list(apps)
+
+    wanted_ids = set(ids or ())
+    wanted_exercises = set(exercises or ())
+    if not wanted_ids and not wanted_exercises:
+        raise FetchError("Specify --all, --apps, or --exercise to choose a subset.")
+
+    known_ids = {entry["id"] for entry in apps}
+    unknown = sorted(wanted_ids - known_ids)
+    if unknown:
+        raise FetchError(f"Unknown app id(s): {', '.join(unknown)}")
+
+    selected = []
+    for entry in apps:
+        if entry["id"] in wanted_ids or wanted_exercises.intersection(entry.get("exercises", ())):
+            selected.append(entry)
+    if not selected:
+        raise FetchError("No apps matched the requested filter.")
+    return selected
+
+
+def compute_size_and_sha256(path: Path) -> Tuple[int, str]:
+    """Return (byte_size, lowercase_sha256_hex) for path."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return size, digest.hexdigest()
+
+
+def verify_file(path: Path, expected_size: int, expected_sha256: str) -> None:
+    """Raise VerificationError if path does not match expected size and SHA-256."""
+    actual_size, actual_sha256 = compute_size_and_sha256(path)
+    if actual_size != expected_size:
+        raise VerificationError(
+            f"Size mismatch for {path.name}: expected {expected_size} bytes, got {actual_size}"
+        )
+    if actual_sha256.lower() != expected_sha256.lower():
+        raise VerificationError(
+            f"SHA-256 mismatch for {path.name}: expected {expected_sha256}, got {actual_sha256}"
+        )
+
+
+def target_filename(entry: Dict) -> str:
+    """Return the cache filename for a manifest entry."""
+    fmt = entry.get("format", "apk").lstrip(".")
+    return f"{entry['id']}.{fmt}"
+
+
+def _download_with_resume(
+    url: str,
+    part_path: Path,
+    expected_size: int,
+    timeout: int = 180,
+) -> None:
+    """Stream url to part_path, resuming with HTTP Range if partial bytes exist."""
+    existing_size = part_path.stat().st_size if part_path.exists() else 0
+    if existing_size > expected_size:
+        part_path.unlink()
+        existing_size = 0
+    if existing_size == expected_size and expected_size > 0:
+        return
+
+    headers = {"User-Agent": USER_AGENT}
+    if existing_size > 0:
+        headers["Range"] = f"bytes={existing_size}-"
+
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        response = urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416 and existing_size > 0:
+            part_path.unlink(missing_ok=True)
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            response = urllib.request.urlopen(request, timeout=timeout)
+            existing_size = 0
+        else:
+            raise FetchError(f"HTTP {exc.code} fetching {url}") from exc
+    except urllib.error.URLError as exc:
+        raise FetchError(f"Network error fetching {url}: {exc.reason}") from exc
+
+    with response:
+        status = getattr(response, "status", response.getcode())
+        if existing_size > 0 and status == 206:
+            content_range = response.headers.get("Content-Range", "")
+            if content_range and not content_range.startswith(f"bytes {existing_size}-"):
+                raise FetchError(
+                    f"Unexpected Content-Range '{content_range}' for offset {existing_size}"
+                )
+            mode = "ab"
+        else:
+            mode = "wb"
+
+        with part_path.open(mode) as handle:
+            while True:
+                chunk = response.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                handle.write(chunk)
+
+
+def fetch_app(
+    entry: Dict,
+    cache_dir: Path,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    timeout: int = 180,
+) -> Path:
+    """Download and verify one app entry into cache_dir, returning the final path."""
+    resolved_cache = ensure_outside_repo(cache_dir, repo_root=repo_root)
+    resolved_cache.mkdir(parents=True, exist_ok=True)
+
+    final_path = resolved_cache / target_filename(entry)
+    part_path = resolved_cache / f"{final_path.name}.part"
+    expected_size = int(entry["size"])
+    expected_sha256 = str(entry["sha256"]).lower()
+
+    if final_path.exists():
+        verify_file(final_path, expected_size, expected_sha256)
+        return final_path
+
+    _download_with_resume(entry["url"], part_path, expected_size, timeout=timeout)
+    try:
+        verify_file(part_path, expected_size, expected_sha256)
+    except VerificationError:
+        part_path.unlink(missing_ok=True)
+        raise
+
+    os.chmod(part_path, 0o644)
+    os.replace(part_path, final_path)
+    return final_path
+
+
+def fetch_subset(
+    entries: Iterable[Dict],
+    cache_dir: Path,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    timeout: int = 180,
+) -> List[Path]:
+    """Download and verify each selected entry into cache_dir."""
+    ensure_outside_repo(cache_dir, repo_root=repo_root)
+    results = []
+    for entry in entries:
+        results.append(fetch_app(entry, cache_dir, repo_root=repo_root, timeout=timeout))
+    return results
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Download and verify pinned Android apps from apps.json."
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST,
+        help="Path to apps.json manifest (default: Tests/Compatibility/apps.json).",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        help="Directory outside the repository where packages are stored.",
+    )
+    parser.add_argument(
+        "--apps",
+        help="Comma-separated list of app ids to fetch.",
+    )
+    parser.add_argument(
+        "--exercise",
+        action="append",
+        dest="exercises",
+        help="Fetch apps matching this exercise tag (may be repeated).",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        dest="select_all",
+        help="Fetch every entry in the manifest.",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="List matching entries without downloading.",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=180,
+        help="Per-request socket timeout in seconds (default: 180).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    try:
+        manifest = load_manifest(args.manifest)
+        ids = [item.strip() for item in args.apps.split(",") if item.strip()] if args.apps else None
+        if args.list and not (ids or args.exercises or args.select_all):
+            selected = list(manifest["apps"])
+        else:
+            selected = select_apps(
+                manifest,
+                ids=ids,
+                exercises=args.exercises,
+                select_all=args.select_all,
+            )
+
+        if args.list:
+            for entry in selected:
+                print(f"{entry['id']}\t{entry['package_name']}\t{entry['version']}\t{entry['size']}")
+            return 0
+
+        if not args.cache_dir:
+            raise FetchError("--cache-dir is required when downloading.")
+
+        for entry in selected:
+            path = fetch_app(entry, args.cache_dir, timeout=args.timeout)
+            print(f"verified {entry['id']} -> {path}")
+        return 0
+    except FetchError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

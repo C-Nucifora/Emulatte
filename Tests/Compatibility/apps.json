@@ -1,0 +1,1683 @@
+{
+  "schema_version": 1,
+  "verified_date": "2026-12-24",
+  "apps": [
+    {
+      "id": "markor",
+      "name": "Markor",
+      "package_name": "net.gsantner.markor",
+      "version": "2026.10.0",
+      "url": "https://github.com/gsantner/markor/releases/download/v2026.10.0/net.gsantner.markor-v164-2026.10.0-flavorDefault-release.apk",
+      "sha256": "c105bf5cc9530f7486b984323a185c17086b459a56ec936a5990ceb8da3d8440",
+      "size": 11861047,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 21,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "saf_file_picker",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "net.gsantner.markor.activity.MainActivity",
+        "checks": [
+          "Main file browser renders and accepts folder selection",
+          "Creating a Markdown note accepts typed text and saves to disk"
+        ]
+      }
+    },
+    {
+      "id": "cromite",
+      "name": "Cromite",
+      "package_name": "org.cromite.cromite",
+      "version": "153.0.8010.37",
+      "url": "https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk",
+      "sha256": "9db12af1af021f42b4371e76d0e9fe476a7085bbbbc76bc410a538d028bf6071",
+      "size": 323809949,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 29,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "full_browser",
+        "network_access",
+        "multi_window",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "Chromium fork with Google services stripped."
+      },
+      "smoke_test": {
+        "activity": "com.google.android.apps.chrome.Main",
+        "checks": [
+          "Browser window opens with an active address bar",
+          "Loading https://example.org/ renders the page text and scrolls cleanly"
+        ]
+      }
+    },
+    {
+      "id": "supertuxkart",
+      "name": "SuperTuxKart",
+      "package_name": "org.supertuxkart.stk",
+      "version": "1.5",
+      "url": "https://github.com/supertuxkart/stk-code/releases/download/1.5/SuperTuxKart-1.5.apk",
+      "sha256": "e1f2f49152abfb8f3ed0ced47981e84096758bff9758563aa3b917111a2a3cbd",
+      "size": 183727403,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "heavy_3d_game",
+        "sensors_tilt",
+        "landscape_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.supertuxkart.stk.SuperTuxKartActivity",
+        "checks": [
+          "Title menu renders in landscape with background audio",
+          "Starting a time trial renders 3D track geometry and responds to steering input"
+        ]
+      }
+    },
+    {
+      "id": "mpv-android",
+      "name": "mpv-android",
+      "package_name": "is.xyz.mpv",
+      "version": "2026-09-17-release",
+      "url": "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-arm64-v8a-release.apk",
+      "sha256": "0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d",
+      "size": 34290346,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MIT",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "video_decode",
+        "audio_output",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "is.xyz.mpv.MainActivity",
+        "checks": [
+          "File picker opens via Storage Access Framework",
+          "Playing a local video clip renders frames with audio and responds to seek and pause"
+        ]
+      }
+    },
+    {
+      "id": "luanti",
+      "name": "Luanti",
+      "package_name": "net.minetest.minetest",
+      "version": "5.18.1",
+      "url": "https://github.com/luanti-org/luanti/releases/download/5.18.1/luanti-5.18.1-arm64-v8a.apk",
+      "sha256": "c421f0afa5ff25c0473c5df764ec1b38dc76090de58e4a490c633eaa6c1dfdc1",
+      "size": 17820933,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "LGPL-2.1-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "heavy_3d_game",
+        "landscape_only",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "net.minetest.minetest.MainActivity",
+        "checks": [
+          "Main menu renders in landscape with local game tabs",
+          "Entering a local world renders 3D voxel terrain and accepts look and movement input"
+        ]
+      }
+    },
+    {
+      "id": "ppsspp",
+      "name": "PPSSPP",
+      "package_name": "org.ppsspp.ppsspp",
+      "version": "v2.0.2",
+      "url": "https://www.ppsspp.org/files/2_0_2/ppsspp.apk",
+      "sha256": "ffe8d642fcdfc0e3e5cbeb121ec8fa9874b5060f636600f3b0fc5f32b14e194a",
+      "size": 47405076,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "vulkan",
+        "opengl_es",
+        "emulator_jit",
+        "audio_output",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.ppsspp.ppsspp.PpssppActivity",
+        "checks": [
+          "Main browser opens and lets the user switch between OpenGL ES and Vulkan backends",
+          "Settings and homebrew browser render without crashing under ARM64 JIT"
+        ]
+      }
+    },
+    {
+      "id": "flycast",
+      "name": "Flycast",
+      "package_name": "com.flycast.emulator",
+      "version": "v2.7-1-g44e4c7b50",
+      "url": "https://github.com/flyinghead/flycast/releases/download/v2.7/flycast-2.7.apk",
+      "sha256": "1ac54d77b8283f6d58d077396d0916ec12c15b7e4ada9d957836a64590756c00",
+      "size": 36280670,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "vulkan",
+        "opengl_es",
+        "emulator_jit",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.flycast.emulator.MainActivity",
+        "checks": [
+          "Launcher screen renders and exposes OpenGL ES and Vulkan video settings",
+          "Opening settings and controller configuration stays responsive without crashes"
+        ]
+      }
+    },
+    {
+      "id": "shattered-pixel-dungeon",
+      "name": "Shattered Pixel Dungeon",
+      "package_name": "com.shatteredpixel.shatteredpixeldungeon",
+      "version": "4.0.4",
+      "url": "https://github.com/00-Evan/shattered-pixel-dungeon/releases/download/v4.0.4/ShatteredPD-v4.0.4-Android.apk",
+      "sha256": "04660408c27e9bcb8d30f209d08c18d830aea172b63a382ad48647658c2e7eba",
+      "size": 30575830,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.shatteredpixel.shatteredpixeldungeon.android.AndroidLauncher",
+        "checks": [
+          "Title screen renders 2D pixel graphics with menu buttons",
+          "Starting a new dungeon run displays the hero tilemap and responds to tap movement"
+        ]
+      }
+    },
+    {
+      "id": "mindustry",
+      "name": "Mindustry",
+      "package_name": "io.anuke.mindustry",
+      "version": "8-fdroid-160.8",
+      "url": "https://f-droid.org/repo/io.anuke.mindustry_1116.apk",
+      "sha256": "fca4c9d9d2218eb6f9d0a810abb0f8bf66863abcc5362319882e5a7c3cee0290",
+      "size": 78190876,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "large_assets",
+        "network_access",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "mindustry.android.AndroidLauncher",
+        "checks": [
+          "Animated main menu renders at interactive frame rates",
+          "Launching the tutorial sector renders the 2D map and responds to build controls"
+        ]
+      }
+    },
+    {
+      "id": "unciv",
+      "name": "Unciv",
+      "package_name": "com.unciv.app",
+      "version": "5.0.9",
+      "url": "https://github.com/yairm210/Unciv/releases/download/5.0.9/Unciv-signed.apk",
+      "sha256": "122e2ad99d38523ff5aaff9cfe3ccc1bdc6d1192e1bf6c4d9d55a0364734ce73",
+      "size": 27683105,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MPL-2.0",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.unciv.app.AndroidLauncher",
+        "checks": [
+          "Main menu renders with quickstart and language controls",
+          "Starting a quickstart game renders the hex map and accepts unit selection"
+        ]
+      }
+    },
+    {
+      "id": "supertux",
+      "name": "SuperTux",
+      "package_name": "org.supertux.supertux2",
+      "version": "0.7.0",
+      "url": "https://github.com/SuperTux/supertux/releases/download/v0.7.0.1/SuperTux-0.7.0.1-arm64-v8a.apk",
+      "sha256": "7a1d87b8796bfa046f6040c5d47075748d906cf54772be2ae9186b87412cb6f0",
+      "size": 295749589,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.supertux.supertux2.MainActivity",
+        "checks": [
+          "Title screen renders in landscape with music",
+          "Entering Story Mode renders the 2D level and responds to jump and run controls"
+        ]
+      }
+    },
+    {
+      "id": "anuto-td",
+      "name": "Anuto TD",
+      "package_name": "ch.logixisland.anuto",
+      "version": "0.13",
+      "url": "https://f-droid.org/repo/ch.logixisland.anuto_34.apk",
+      "sha256": "3b57a70201d631d081ff480e8b958a6a7dd6fdc116d611bd1b66e76e3f06ccd9",
+      "size": 6297049,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "2d_game",
+        "portrait_only"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "ch.logixisland.anuto.view.game.GameActivity",
+        "checks": [
+          "Game board renders in portrait orientation",
+          "Placing a tower and starting wave one animates enemies across the map"
+        ]
+      }
+    },
+    {
+      "id": "sgtpuzzles",
+      "name": "Simon Tatham's Puzzles",
+      "package_name": "name.boyle.chris.sgtpuzzles",
+      "version": "2025-09-12-1919-23762278",
+      "url": "https://github.com/chrisboyle/sgtpuzzles/releases/download/2025-09-12-1919-23762278/SGTPuzzles-2025-09-12-1919-23762278.apk",
+      "sha256": "f37590d8ef6cc4953ac5133b4649b3fa6a58a82ed0d85ecea888acef0b4b478c",
+      "size": 10811960,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MIT",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "2d_game"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "name.boyle.chris.sgtpuzzles.SGTPuzzles",
+        "checks": [
+          "Default puzzle board generates and renders cleanly",
+          "Switching puzzle type and tapping cells updates board state"
+        ]
+      }
+    },
+    {
+      "id": "vlc",
+      "name": "VLC for Android",
+      "package_name": "org.videolan.vlc",
+      "version": "3.7.2",
+      "url": "https://f-droid.org/repo/org.videolan.vlc_13070206.apk",
+      "sha256": "e748c3e0bb9ec447f3e49f71d5c73e0b48c2c0309faa7fb79806d3afb5601b66",
+      "size": 49645764,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 17,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "video_decode",
+        "audio_output",
+        "background_service",
+        "notifications",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.videolan.vlc.StartActivity",
+        "checks": [
+          "Media library tabs render after onboarding",
+          "Playing a local audio or video file outputs sound and posts a media notification"
+        ]
+      }
+    },
+    {
+      "id": "newpipe",
+      "name": "NewPipe",
+      "package_name": "org.schabi.newpipe",
+      "version": "0.29.3",
+      "url": "https://github.com/TeamNewPipe/NewPipe/releases/download/v0.29.3/NewPipe_v0.29.3.apk",
+      "sha256": "0ab2b9b5103bd3173cb4540f9a2fe660d93a44ac17254e7d13b26d1d8f012192",
+      "size": 16980865,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "video_decode",
+        "audio_output",
+        "network_access",
+        "background_service",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.schabi.newpipe.MainActivity",
+        "checks": [
+          "Feed screen opens and loads search results over the network",
+          "Playing a stream decodes video and audio without crashing"
+        ]
+      }
+    },
+    {
+      "id": "antennapod",
+      "name": "AntennaPod",
+      "package_name": "de.danoeh.antennapod",
+      "version": "3.13.0",
+      "url": "https://f-droid.org/repo/de.danoeh.antennapod_3130095.apk",
+      "sha256": "61ebc5e7fba80c671e227363dd43b62ee0a1b572a5dcb66593877a9131765b95",
+      "size": 16592245,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MIT",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "audio_output",
+        "background_service",
+        "notifications",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "de.danoeh.antennapod.activity.SplashActivity",
+        "checks": [
+          "Home screen opens with podcast discovery and queue tabs",
+          "Adding a podcast feed fetches episodes over the network"
+        ]
+      }
+    },
+    {
+      "id": "accordion",
+      "name": "Accordion",
+      "package_name": "org.billthefarmer.accordion",
+      "version": "1.22",
+      "url": "https://f-droid.org/repo/org.billthefarmer.accordion_122.apk",
+      "sha256": "015f1adcfad79fd858de7f666634d9811714ab251f65868ce1282ed0a0340624",
+      "size": 7339861,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "low_latency_audio",
+        "audio_output",
+        "portrait_only"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.billthefarmer.accordion.MainActivity",
+        "checks": [
+          "Accordion keyboard layout renders in portrait orientation",
+          "Pressing melody and bass buttons synthesizes immediate note output"
+        ]
+      }
+    },
+    {
+      "id": "siggen",
+      "name": "Signal Generator",
+      "package_name": "org.billthefarmer.siggen",
+      "version": "1.37",
+      "url": "https://f-droid.org/repo/org.billthefarmer.siggen_137.apk",
+      "sha256": "e2cad1884047d80856141432169baaf9313722188ef5881e9c2a15d78b1d3601",
+      "size": 93505,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "low_latency_audio",
+        "audio_output",
+        "landscape_only"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.billthefarmer.siggen.Main",
+        "checks": [
+          "Frequency dial and waveform controls render in landscape orientation",
+          "Enabling output produces a continuous synthesized tone that tracks frequency changes"
+        ]
+      }
+    },
+    {
+      "id": "tuner",
+      "name": "Tuner",
+      "package_name": "de.moekadu.tuner",
+      "version": "10.1.0",
+      "url": "https://f-droid.org/repo/de.moekadu.tuner_53.apk",
+      "sha256": "5d0b33603c31e057fec0a7e20d4123599ef9fdee7ca56e0e246e04e9cbc71bf6",
+      "size": 22408727,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "microphone",
+        "low_latency_audio"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "de.moekadu.tuner.MainActivity",
+        "checks": [
+          "Granting microphone permission activates the live pitch meter",
+          "Audio input updates the frequency display without stalling"
+        ]
+      }
+    },
+    {
+      "id": "metronome",
+      "name": "Metronome",
+      "package_name": "de.moekadu.metronome",
+      "version": "4.14.0",
+      "url": "https://f-droid.org/repo/de.moekadu.metronome_62.apk",
+      "sha256": "7078e7b32477c3dc6bbe2792a4b65e999410514f4d7b3a83f62c79f8a08bae8f",
+      "size": 7075471,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "low_latency_audio",
+        "audio_output",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "de.moekadu.metronome.MainActivity",
+        "checks": [
+          "Tempo dial and beat indicators render on launch",
+          "Starting the metronome outputs steady clicks at the selected BPM"
+        ]
+      }
+    },
+    {
+      "id": "fossify-voice-recorder",
+      "name": "Fossify Voice Recorder",
+      "package_name": "org.fossify.voicerecorder",
+      "version": "1.7.5",
+      "url": "https://github.com/FossifyOrg/Voice-Recorder/releases/download/1.7.5/voicerecorder-22-foss-release.apk",
+      "sha256": "4327681aa24a272d85b900344009ea9f4c04f2414e18eb2686c7ebf332a22d78",
+      "size": 7309028,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "microphone",
+        "audio_output",
+        "notifications",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.fossify.voicerecorder.activities.SplashActivity.Green",
+        "checks": [
+          "Record tab renders with microphone trigger button",
+          "Starting and stopping a recording saves an audio file that plays back"
+        ]
+      }
+    },
+    {
+      "id": "fossify-clock",
+      "name": "Fossify Clock",
+      "package_name": "org.fossify.clock",
+      "version": "1.6.0",
+      "url": "https://github.com/FossifyOrg/Clock/releases/download/1.6.0/clock-10-foss-release.apk",
+      "sha256": "43cf9f0ec45f1f1ff2df47286622e5b8f3acedaeb07b7f7641b5243dbedca079",
+      "size": 9110265,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "notifications",
+        "background_service"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.fossify.clock.activities.SplashActivity.Green",
+        "checks": [
+          "Clock, alarm, stopwatch, and timer tabs render",
+          "Starting a short timer counts down and posts a completion notification"
+        ]
+      }
+    },
+    {
+      "id": "fossify-calculator",
+      "name": "Fossify Calculator",
+      "package_name": "org.fossify.math",
+      "version": "1.4.0",
+      "url": "https://github.com/FossifyOrg/Calculator/releases/download/1.4.0/calculator-10-foss-release.apk",
+      "sha256": "7c5443c22d6d62c67dfe80df33ea9161ff0fa440f92590bcb45d7008b57613ed",
+      "size": 7047681,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.fossify.math.activities.SplashActivity.Green",
+        "checks": [
+          "Calculator keypad renders and fits when resized",
+          "Entering 12 + 34 = displays 46"
+        ]
+      }
+    },
+    {
+      "id": "open-camera",
+      "name": "Open Camera",
+      "package_name": "net.sourceforge.opencamera",
+      "version": "1.57",
+      "url": "https://f-droid.org/repo/net.sourceforge.opencamera_97.apk",
+      "sha256": "4a9c6d8c98d536e8858bb15c15aa405124e4190a23fe641e6e53cbeb35a930d9",
+      "size": 5187066,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "camera",
+        "microphone",
+        "sensors_tilt",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "net.sourceforge.opencamera.MainActivity",
+        "checks": [
+          "Camera viewfinder opens after granting camera permission or reports missing camera cleanly",
+          "On-screen level indicator and capture controls stay responsive"
+        ]
+      }
+    },
+    {
+      "id": "grapheneos-camera",
+      "name": "GrapheneOS Camera",
+      "package_name": "app.grapheneos.camera",
+      "version": "95",
+      "url": "https://github.com/GrapheneOS/Camera/releases/download/95/Camera-95.apk",
+      "sha256": "7fe4c474a1ce162f0d508191d359e77ec7d18fa435fd6976f65363343e3611ef",
+      "size": 3940191,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MIT",
+      "min_sdk": 29,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "camera",
+        "microphone"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "app.grapheneos.camera.ui.activities.MainActivity",
+        "checks": [
+          "CameraX preview screen opens with photo, video, and QR mode tabs",
+          "Switching modes and opening settings works without crashing"
+        ]
+      }
+    },
+    {
+      "id": "binary-eye",
+      "name": "Binary Eye",
+      "package_name": "de.markusfisch.android.binaryeye",
+      "version": "1.77.4",
+      "url": "https://github.com/markusfisch/BinaryEye/releases/download/1.77.4/app-release.apk",
+      "sha256": "0f7f77b6a04154180ccfe35b72cd926edb4f271ee3a987810bf70fcd847d36c2",
+      "size": 7610560,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Unlicense",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "camera",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "de.markusfisch.android.binaryeye.activity.SplashActivity",
+        "checks": [
+          "Scanner view launches and prompts for camera permission",
+          "Opening the generate tab renders a QR code from typed text"
+        ]
+      }
+    },
+    {
+      "id": "organic-maps",
+      "name": "Organic Maps",
+      "package_name": "app.organicmaps.web",
+      "version": "2026.12.23-1-Web",
+      "url": "https://github.com/organicmaps/organicmaps/releases/download/2026.12.23-1-android/OrganicMaps-26122301-web-release.apk",
+      "sha256": "716cc28bc92280e435220d2fd2f29346950e9d29dbd34c5c4afce7a4193534b0",
+      "size": 66138937,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "location",
+        "sensors_tilt",
+        "large_assets",
+        "network_access",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability and FusedLocationProviderClient; falls back to Android LocationManager when GMS is absent."
+      },
+      "smoke_test": {
+        "activity": "app.organicmaps.DownloadResourcesActivity",
+        "checks": [
+          "Map canvas renders via OpenGL ES or Vulkan without requiring Google Play Services",
+          "Panning and zooming the world map stays interactive"
+        ]
+      }
+    },
+    {
+      "id": "osmand",
+      "name": "OsmAnd~",
+      "package_name": "net.osmand.plus",
+      "version": "5.4.11",
+      "url": "https://f-droid.org/repo/net.osmand.plus_541103.apk",
+      "sha256": "c61ea6c3caf89e866249812fd72b52fc22dabc46f4addf1d76c96fb097b7f037",
+      "size": 161859709,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "location",
+        "background_service",
+        "notifications",
+        "large_assets",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "F-Droid build omits Google Play Services."
+      },
+      "smoke_test": {
+        "activity": "net.osmand.plus.activities.MapActivity",
+        "checks": [
+          "Initial map canvas loads and accepts pan and zoom gestures",
+          "Opening map downloads lists regions over the network"
+        ]
+      }
+    },
+    {
+      "id": "gpstest",
+      "name": "GPSTest",
+      "package_name": "com.android.gpstest",
+      "version": "3.11.0",
+      "url": "https://github.com/barbeau/gpstest/releases/download/v3.11.0/googleRelease-v3.11.0.apk",
+      "sha256": "d58e10d903e1cbf82375ef4383ec05ebb7867481d1c9f76e8002cc8c64545e8e",
+      "size": 3747376,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "location",
+        "sensors_tilt",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Google flavor checks GoogleApiAvailability for FusedLocationProvider; reports missing GMS and still reads Android GNSS APIs."
+      },
+      "smoke_test": {
+        "activity": "com.android.gpstest.ui.MainActivity",
+        "checks": [
+          "Satellite status and sky views render without crashing when GMS is absent",
+          "Settings allow switching location provider and reading sensor orientation"
+        ]
+      }
+    },
+    {
+      "id": "phyphox",
+      "name": "phyphox",
+      "package_name": "de.rwth_aachen.phyphox",
+      "version": "1.3.0",
+      "url": "https://f-droid.org/repo/de.rwth_aachen.phyphox_1030003.apk",
+      "sha256": "715e4c6536796825587d3f96c4d723733e3cf1bffc128946d68c1b8e1bfccf15",
+      "size": 7991171,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "sensors_tilt",
+        "microphone",
+        "location",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "de.rwth_aachen.phyphox.ExperimentList.ExperimentListActivity",
+        "checks": [
+          "Experiment list renders grouped by sensor type",
+          "Opening Inclination or Acceleration with g displays live sensor graphs or reports unavailable sensors cleanly"
+        ]
+      }
+    },
+    {
+      "id": "trail-sense",
+      "name": "Trail Sense",
+      "package_name": "com.kylecorry.trail_sense",
+      "version": "8.3.1",
+      "url": "https://github.com/kylecorry31/Trail-Sense/releases/download/8.3.1/Trail-Sense-8.3.1-release.apk",
+      "sha256": "64d7baee1d5ada510f47fd910a143a9a63ba26a2fcfdbbd9a50c3fbdb4e4b367",
+      "size": 13410273,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MIT",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "sensors_tilt",
+        "location",
+        "camera",
+        "notifications",
+        "portrait_only"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.kylecorry.trail_sense.main.MainActivity",
+        "checks": [
+          "Tool launcher renders in portrait orientation after onboarding",
+          "Opening the clinometer or compass tool renders the gauge without crashing"
+        ]
+      }
+    },
+    {
+      "id": "joplin",
+      "name": "Joplin",
+      "package_name": "net.cozic.joplin",
+      "version": "3.7.14",
+      "url": "https://f-droid.org/repo/net.cozic.joplin_2097823.apk",
+      "sha256": "e5139520d9d7d735389f2c85fc0f527ac2b9f2c7e9abfa59a66b1021cccb8e1f",
+      "size": 155073833,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "AGPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "webview",
+        "saf_file_picker",
+        "network_access",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "net.cozic.joplin.MainActivity",
+        "checks": [
+          "Notebook list opens with the default welcome notes",
+          "Creating a new note accepts rich Markdown text and renders the preview"
+        ]
+      }
+    },
+    {
+      "id": "quillpad",
+      "name": "Quillpad",
+      "package_name": "io.github.quillpad",
+      "version": "1.5.17",
+      "url": "https://github.com/quillpad/quillpad/releases/download/v1.5.17/quillpad-1.5.17.apk",
+      "sha256": "77c678a7d3a4633da2d0d5c986b1bcddb5721fd3b794520605f1aca2da47e461",
+      "size": 4560591,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.qosp.notes.ui.launcher.LauncherActivity",
+        "checks": [
+          "Main notes grid opens cleanly",
+          "Creating a note with checklist items and formatting saves and persists"
+        ]
+      }
+    },
+    {
+      "id": "fennec",
+      "name": "Fennec F-Droid",
+      "package_name": "org.mozilla.fennec_fdroid",
+      "version": "162.0.1",
+      "url": "https://f-droid.org/repo/org.mozilla.fennec_fdroid_1620120.apk",
+      "sha256": "5d1bdc02b568f6532473331f21c4f7a7a0d0902fbdf8057fd2237fb9e1c02d51",
+      "size": 133514124,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MPL-2.0",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "full_browser",
+        "network_access",
+        "multi_window",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "F-Droid GeckoView build omits Google services."
+      },
+      "smoke_test": {
+        "activity": "org.mozilla.fennec_fdroid.App",
+        "checks": [
+          "Browser home screen opens with address bar and tab switcher",
+          "Navigating to https://example.org/ renders the page via GeckoView"
+        ]
+      }
+    },
+    {
+      "id": "privacy-browser",
+      "name": "Privacy Browser",
+      "package_name": "com.stoutner.privacybrowser.standard",
+      "version": "3.20.1",
+      "url": "https://f-droid.org/repo/com.stoutner.privacybrowser.standard_81.apk",
+      "sha256": "209e0670cb44a959dd628737eaa5b8df05bfb605e4706de49ea2b72684cf72e3",
+      "size": 17083571,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 26,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "webview",
+        "network_access",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.stoutner.privacybrowser.activities.MainWebViewActivity",
+        "checks": [
+          "System WebView viewport initializes on launch",
+          "Loading https://example.org/ renders page content and toggles JavaScript settings"
+        ]
+      }
+    },
+    {
+      "id": "kiwix",
+      "name": "Kiwix",
+      "package_name": "org.kiwix.kiwixmobile.standalone",
+      "version": "4.0.1",
+      "url": "https://github.com/kiwix/kiwix-android/releases/download/4.0.1/app-arm64-v8a-standalone.apk",
+      "sha256": "aaf9ed22d7f57fb71c38d12ed22ae5bad43ca8f70c50f68a1a7764feac4635c2",
+      "size": 33112485,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 25,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "webview",
+        "saf_file_picker",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.kiwix.kiwixmobile.main.KiwixMainActivity",
+        "checks": [
+          "Library and reader tabs launch cleanly",
+          "Online library catalog loads available ZIM entries over the network"
+        ]
+      }
+    },
+    {
+      "id": "wikipedia",
+      "name": "Wikipedia",
+      "package_name": "org.wikipedia",
+      "version": "r/50625-r-2026-12-14",
+      "url": "https://f-droid.org/repo/org.wikipedia_50625.apk",
+      "sha256": "6a616834514bd524392398f6bc10439307bae4a5698ee6fb16034e5562e6f596",
+      "size": 108973522,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "webview",
+        "network_access",
+        "multi_window",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "F-Droid build omits Google Play Services."
+      },
+      "smoke_test": {
+        "activity": "org.wikipedia.main.MainActivity",
+        "checks": [
+          "Explore feed loads featured articles over the network",
+          "Opening an article renders formatted WebView content and supports search"
+        ]
+      }
+    },
+    {
+      "id": "material-files",
+      "name": "Material Files",
+      "package_name": "me.zhanghai.android.files",
+      "version": "1.7.5",
+      "url": "https://github.com/zhanghai/MaterialFiles/releases/download/v1.7.5/app-release-fdroid.apk",
+      "sha256": "2fe900bf43d725b655008d438f5ca46d0da0f301e3784403b5b96c3fc2df6e8a",
+      "size": 10944578,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "multi_window",
+        "background_service",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "me.zhanghai.android.files.filelist.FileListActivity",
+        "checks": [
+          "Storage directory listing renders on launch",
+          "Creating, renaming, and viewing a text file works in a resizable window"
+        ]
+      }
+    },
+    {
+      "id": "keepassdx",
+      "name": "KeePassDX",
+      "package_name": "com.kunzisoft.keepass.libre",
+      "version": "4.6.2",
+      "url": "https://github.com/Kunzisoft/KeePassDX/releases/download/4.6.2/KeePassDX-4.6.2-libre.apk",
+      "sha256": "cd63cd41cb9aabc35099bdfa19b1f89c54839227e037e7251ef32609513fa4af",
+      "size": 16359011,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 19,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "rich_text_editor"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.kunzisoft.keepass.activities.FileDatabaseSelectActivity",
+        "checks": [
+          "Database selector opens with Create and Open SAF triggers",
+          "Creating a test KDBX vault unlocks and stores a sample entry"
+        ]
+      }
+    },
+    {
+      "id": "amaze-file-manager",
+      "name": "Amaze File Manager",
+      "package_name": "com.amaze.filemanager",
+      "version": "3.11.5",
+      "url": "https://github.com/TeamAmaze/AmazeFileManager/releases/download/v3.11.5/app-fdroid-release.apk",
+      "sha256": "5c533403116d46c413a591e7ebfdabab5f9c1f889f2b644c2c475b6f8c64ebc1",
+      "size": 11996097,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "background_service",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.amaze.filemanager.ui.activities.MainActivity",
+        "checks": [
+          "Dual-tab file browser renders local storage directories",
+          "Copying a file shows progress and completes without errors"
+        ]
+      }
+    },
+    {
+      "id": "ntfy",
+      "name": "ntfy",
+      "package_name": "io.heckel.ntfy",
+      "version": "1.26.0",
+      "url": "https://github.com/binwiederhier/ntfy-android/releases/download/v1.26.0/ntfy-1.26.0-play-release.apk",
+      "sha256": "205a09057c046f8c6bc469cc41b201695827cbeea23f7b56788c05d5f036c8f5",
+      "size": 10929168,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "notifications",
+        "background_service",
+        "network_access",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Play flavor checks FirebaseMessaging and GoogleApiAvailability; falls back to WebSocket Instant Delivery when GMS is absent."
+      },
+      "smoke_test": {
+        "activity": "io.heckel.ntfy.ui.MainActivity",
+        "checks": [
+          "Main subscriptions screen opens cleanly without GMS",
+          "Subscribing to a test topic and publishing a message triggers a notification via WebSocket"
+        ]
+      }
+    },
+    {
+      "id": "syncthing-fork",
+      "name": "Syncthing-Fork",
+      "package_name": "com.github.catfriend1.syncthingfork",
+      "version": "2.2.1.0",
+      "url": "https://github.com/researchxxl/syncthing-android/releases/download/v2.2.1.0-rc.1/com.github.catfriend1.syncthingfork_release_v2.2.1.0_arm64-v8a.apk",
+      "sha256": "ad7684d931f8423e24ecc2583667ae0495b725d1a09b96b385166dcc0ff78b16",
+      "size": 19319025,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "background_service",
+        "saf_file_picker",
+        "network_access",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.nutomic.syncthingandroid.onboarding.OnboardingActivity",
+        "checks": [
+          "Background Syncthing daemon starts and shows device status",
+          "Web GUI and folder configuration screens open without errors"
+        ]
+      }
+    },
+    {
+      "id": "feeder",
+      "name": "Feeder",
+      "package_name": "com.nononsenseapps.feeder",
+      "version": "2.26.0",
+      "url": "https://f-droid.org/repo/com.nononsenseapps.feeder_4243.apk",
+      "sha256": "56524056e4888c3bdb8baca4933d241bd3a96b090c7fd712f9d71d34a89ed5b7",
+      "size": 65057689,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 29,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "background_service",
+        "notifications",
+        "network_access",
+        "webview"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.nononsenseapps.feeder.ui.MainActivity",
+        "checks": [
+          "Feed list screen opens and accepts adding an RSS or Atom URL",
+          "Refreshing a feed downloads entries and displays an article"
+        ]
+      }
+    },
+    {
+      "id": "breezy-weather",
+      "name": "Breezy Weather",
+      "package_name": "org.breezyweather",
+      "version": "6.2.3",
+      "url": "https://github.com/breezy-weather/breezy-weather/releases/download/v6.2.3/breezy-weather-arm64-v8a-v6.2.3_standard.apk",
+      "sha256": "3487aa8388eb344e3c95df59cf10729357c4bf6d8a4be8b98b7219df1a3994fb",
+      "size": 15850727,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "LGPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "notifications",
+        "background_service",
+        "location",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "Standard build uses open weather providers without GMS."
+      },
+      "smoke_test": {
+        "activity": "org.breezyweather.ui.main.MainActivity",
+        "checks": [
+          "Main forecast screen opens and accepts manual city search",
+          "Fetching weather data renders current conditions and hourly forecast"
+        ]
+      }
+    },
+    {
+      "id": "thunderbird",
+      "name": "Thunderbird for Android",
+      "package_name": "net.thunderbird.android",
+      "version": "26.1",
+      "url": "https://github.com/thunderbird/thunderbird-android/releases/download/THUNDERBIRD_26_1/thunderbird-26.1.apk",
+      "sha256": "d1c5e82481cfb1b3506c64da61c8788a94d2549ab6af5e007b8409322743d866",
+      "size": 11754721,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "notifications",
+        "background_service",
+        "network_access",
+        "rich_text_editor",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "net.thunderbird.app.common.MainActivity",
+        "checks": [
+          "Welcome screen launches and reaches the manual account setup form",
+          "Settings and theme controls open cleanly"
+        ]
+      }
+    },
+    {
+      "id": "kde-connect",
+      "name": "KDE Connect",
+      "package_name": "org.kde.kdeconnect_tp",
+      "version": "1.37.6",
+      "url": "https://f-droid.org/repo/org.kde.kdeconnect_tp_13706.apk",
+      "sha256": "a92205901130f86ca66aaad1d01efe410f2b866282125a560ae2ea224c05df54",
+      "size": 7352414,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "background_service",
+        "network_access",
+        "notifications",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.kde.kdeconnect.ui.MainActivity",
+        "checks": [
+          "Device discovery screen launches and starts the background LAN service",
+          "Opening plugin settings renders without crashing"
+        ]
+      }
+    },
+    {
+      "id": "f-droid",
+      "name": "F-Droid",
+      "package_name": "org.fdroid.fdroid",
+      "version": "2.0.3",
+      "url": "https://f-droid.org/repo/org.fdroid.fdroid_2000053.apk",
+      "sha256": "dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959",
+      "size": 12774751,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "network_access",
+        "background_service",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.fdroid.IconActivity",
+        "checks": [
+          "Repository index updates over HTTPS and populates the app catalog",
+          "Searching for an app opens its detail page with version metadata"
+        ]
+      }
+    },
+    {
+      "id": "termux",
+      "name": "Termux",
+      "package_name": "com.termux",
+      "version": "0.119.0-beta.3",
+      "url": "https://github.com/termux/termux-app/releases/download/v0.119.0-beta.3/termux-app_v0.119.0-beta.3%2Bapt-android-7-github-debug_arm64-v8a.apk",
+      "sha256": "3bb969df2400d884ccb929b7d79cc76861f291c98942c401e12408d734a460f3",
+      "size": 35738948,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "terminal_emulator",
+        "multi_window",
+        "background_service",
+        "notifications",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.termux.app.TermuxActivity",
+        "checks": [
+          "Bootstrap unpacks and displays an interactive shell prompt",
+          "Typing uname -m prints aarch64 and resizes cleanly with the window"
+        ]
+      }
+    },
+    {
+      "id": "home-assistant",
+      "name": "Home Assistant",
+      "package_name": "io.homeassistant.companion.android",
+      "version": "2026.12.4-full",
+      "url": "https://github.com/home-assistant/android/releases/download/2026.12.4/app-full-release.apk",
+      "sha256": "3f11da1d53807dce94aaa954af8eb454e27218f47f9ab5788b3941cd39700b53",
+      "size": 45108801,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "webview",
+        "notifications",
+        "background_service",
+        "network_access",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Full flavor checks FirebaseMessaging and GoogleApiAvailability for push notifications; remains usable over local WebSocket without GMS."
+      },
+      "smoke_test": {
+        "activity": "io.homeassistant.companion.android.launch.LaunchActivity",
+        "checks": [
+          "Onboarding screen opens without crashing when GMS is absent",
+          "Manual server URL entry form accepts input and validates connectivity"
+        ]
+      }
+    },
+    {
+      "id": "element",
+      "name": "Element",
+      "package_name": "im.vector.app",
+      "version": "1.6.68",
+      "url": "https://github.com/element-hq/element-android/releases/download/v1.6.68/vector-gplay-arm64-v8a-release-signed.apk",
+      "sha256": "2266567fdcfe0afca99e7a189a96c89b6698550ab06172cf843cc53daff96bc9",
+      "size": 72418659,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "network_access",
+        "notifications",
+        "background_service",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "GPlay flavor includes FirebaseMessaging; detects missing GMS and falls back to background sync."
+      },
+      "smoke_test": {
+        "activity": "im.vector.application.features.Alias",
+        "checks": [
+          "Sign-in and homeserver selection screen renders without crashing when GMS is absent",
+          "Editing the custom homeserver URL validates the field cleanly"
+        ]
+      }
+    },
+    {
+      "id": "app-manager",
+      "name": "App Manager",
+      "package_name": "io.github.muntashirakon.AppManager",
+      "version": "4.1.1",
+      "url": "https://github.com/MuntashirAkon/AppManager/releases/download/v4.1.1/AppManager_v4.1.1.apks",
+      "sha256": "390cd6d35ca8429bd4c7f77727ee909b2c99e4f830237cd5c1940195b7b189f2",
+      "size": 24500001,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apks",
+      "exercises": [
+        "split_apk",
+        "saf_file_picker",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "io.github.muntashirakon.AppManager.main.SplashActivity",
+        "checks": [
+          "Split APKS bundle installs via Emulatte Installer with arm64-v8a split selected",
+          "Installed package list renders and opens an app info sheet"
+        ]
+      }
+    },
+    {
+      "id": "aegis",
+      "name": "Aegis Authenticator",
+      "package_name": "com.beemdevelopment.aegis",
+      "version": "3.4.3",
+      "url": "https://github.com/beemdevelopment/Aegis/releases/download/v3.4.3/aegis-v3.4.3.apk",
+      "sha256": "fa091c91912c0d56ec3553394fac4158f9a9d178e93bcbb35419601d788cb528",
+      "size": 6881897,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "camera",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.beemdevelopment.aegis.ui.MainActivity",
+        "checks": [
+          "Vault setup completes and displays the TOTP token list",
+          "Adding a manual TOTP secret generates a live 6-digit code"
+        ]
+      }
+    },
+    {
+      "id": "catima",
+      "name": "Catima",
+      "package_name": "me.hackerchick.catima",
+      "version": "2.46.1",
+      "url": "https://github.com/CatimaLoyalty/Android/releases/download/v2.46.1/app-foss-release.apk",
+      "sha256": "51fc905c91fcd9ffa17ded84925355e9f2e79cf077f95890cb5055d5539ab3f5",
+      "size": 5332178,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "camera",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "protect.card_locker.MainActivity",
+        "checks": [
+          "Card list screen opens with add-card action",
+          "Creating a manual barcode entry renders the scannable barcode view"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,366 @@
+"""Unit tests for the compatibility corpus manifest and offline fetcher.
+
+Run with: python3 -B -m unittest discover -s Tests/Compatibility
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import json
+import os
+import re
+import socketserver
+import stat
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.parse import urlparse
+
+COMPAT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = COMPAT_DIR.parents[1]
+MANIFEST_PATH = COMPAT_DIR / "apps.json"
+
+if str(COMPAT_DIR) not in sys.path:
+    sys.path.insert(0, str(COMPAT_DIR))
+
+import fetch  # noqa: E402
+
+
+REQUIRED_EXERCISES = {
+    "opengl_es",
+    "vulkan",
+    "heavy_3d_game",
+    "2d_game",
+    "video_decode",
+    "audio_output",
+    "low_latency_audio",
+    "microphone",
+    "camera",
+    "location",
+    "sensors_tilt",
+    "rich_text_editor",
+    "webview",
+    "full_browser",
+    "saf_file_picker",
+    "notifications",
+    "background_service",
+    "multi_window",
+    "landscape_only",
+    "portrait_only",
+    "terminal_emulator",
+    "emulator_jit",
+    "split_apk",
+    "large_assets",
+    "network_access",
+    "gms_check",
+}
+
+ALLOWED_LICENSES = {
+    "AGPL-3.0-or-later",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "GPL-2.0-or-later",
+    "GPL-3.0-or-later",
+    "ISC",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-or-later",
+    "MIT",
+    "MPL-2.0",
+    "Unlicense",
+}
+
+DISALLOWED_HOSTS = (
+    "play.google.com",
+    "apkmirror.com",
+    "apkpure.com",
+    "uptodown.com",
+    "aptoide.com",
+)
+
+FIRST_RUN_IDS = {"markor", "cromite", "supertuxkart", "mpv-android", "luanti"}
+ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+PKG_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class TestAppsManifest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with MANIFEST_PATH.open("r", encoding="utf-8") as handle:
+            cls.manifest = json.load(handle)
+        cls.apps = cls.manifest["apps"]
+
+    def test_top_level_schema(self):
+        self.assertEqual(self.manifest.get("schema_version"), 1)
+        self.assertRegex(str(self.manifest.get("verified_date", "")), DATE_RE)
+        self.assertIsInstance(self.apps, list)
+        self.assertGreaterEqual(len(self.apps), 40)
+        self.assertLessEqual(len(self.apps), 60)
+
+    def test_entries_valid_and_unique(self):
+        seen_ids = set()
+        seen_pkgs = set()
+        for entry in self.apps:
+            app_id = entry.get("id")
+            self.assertIsInstance(app_id, str)
+            self.assertRegex(app_id, ID_RE)
+            self.assertNotIn(app_id, seen_ids, f"duplicate id: {app_id}")
+            seen_ids.add(app_id)
+
+            pkg = entry.get("package_name")
+            self.assertIsInstance(pkg, str)
+            self.assertRegex(pkg, PKG_RE, f"bad package_name for {app_id}: {pkg}")
+            self.assertNotIn(pkg, seen_pkgs, f"duplicate package_name: {pkg}")
+            seen_pkgs.add(pkg)
+
+            self.assertIsInstance(entry.get("name"), str)
+            self.assertTrue(entry["name"].strip())
+            self.assertIsInstance(entry.get("version"), str)
+            self.assertTrue(entry["version"].strip())
+
+            url = entry.get("url", "")
+            parsed = urlparse(url)
+            self.assertEqual(parsed.scheme, "https", f"non-https url for {app_id}")
+            self.assertTrue(parsed.netloc, f"missing host for {app_id}")
+            host = parsed.netloc.lower()
+            for banned in DISALLOWED_HOSTS:
+                self.assertNotIn(banned, host, f"disallowed host for {app_id}: {host}")
+
+            self.assertRegex(str(entry.get("sha256", "")), SHA256_RE, f"bad sha256 for {app_id}")
+            self.assertIsInstance(entry.get("size"), int)
+            self.assertGreater(entry["size"], 0, f"non-positive size for {app_id}")
+            self.assertIn(entry.get("hash_source"), ("downloaded", "publisher"))
+            self.assertRegex(str(entry.get("verified_date", "")), DATE_RE)
+
+            self.assertIn(entry.get("license"), ALLOWED_LICENSES, f"unexpected license for {app_id}")
+            self.assertIsInstance(entry.get("min_sdk"), int)
+            self.assertGreaterEqual(entry["min_sdk"], 1)
+            self.assertLessEqual(entry["min_sdk"], 40)
+            self.assertIn(entry.get("native_code"), ("arm64-v8a", "none"))
+            self.assertIn(entry.get("format"), ("apk", "apks", "xapk"))
+
+            exercises = entry.get("exercises")
+            self.assertIsInstance(exercises, list)
+            self.assertTrue(exercises, f"empty exercises for {app_id}")
+            for tag in exercises:
+                self.assertIn(tag, REQUIRED_EXERCISES, f"unknown exercise tag '{tag}' on {app_id}")
+
+            gms = entry.get("gms_check")
+            self.assertIsInstance(gms, dict, f"missing gms_check on {app_id}")
+            self.assertIsInstance(gms.get("checks_gms"), bool)
+            self.assertIsInstance(gms.get("behavior"), str)
+            self.assertTrue(gms["behavior"].strip())
+
+            smoke = entry.get("smoke_test")
+            self.assertIsInstance(smoke, dict, f"missing smoke_test on {app_id}")
+            self.assertIsInstance(smoke.get("activity"), str)
+            self.assertTrue(smoke["activity"].strip())
+            checks = smoke.get("checks")
+            self.assertIsInstance(checks, list)
+            self.assertGreaterEqual(len(checks), 1)
+            self.assertLessEqual(len(checks), 2)
+            for check in checks:
+                self.assertIsInstance(check, str)
+                self.assertTrue(check.strip())
+
+    def test_first_run_apps_present(self):
+        ids = {entry["id"] for entry in self.apps}
+        self.assertTrue(FIRST_RUN_IDS.issubset(ids), f"missing first-run apps: {FIRST_RUN_IDS - ids}")
+
+    def test_required_coverage_complete(self):
+        covered = set()
+        gms_apps = []
+        split_formats = []
+        for entry in self.apps:
+            covered.update(entry["exercises"])
+            if entry["gms_check"]["checks_gms"]:
+                gms_apps.append(entry["id"])
+            if entry["format"] in ("apks", "xapk"):
+                split_formats.append(entry["id"])
+
+        missing = REQUIRED_EXERCISES - covered
+        self.assertFalse(missing, f"uncovered exercise areas: {sorted(missing)}")
+        self.assertGreaterEqual(len(gms_apps), 3, "expected at least 3 apps that check for GMS")
+        self.assertTrue(split_formats, "expected at least one apks or xapk split bundle")
+
+
+class _FixtureHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class TestFetcherOffline(unittest.TestCase):
+    def setUp(self):
+        self.files = {
+            "/good.apk": b"PK\x03\x04" + b"emulatte-test-payload-" * 512,
+            "/resume.apk": bytes(range(256)) * 64,
+            "/no-range.apk": b"no-range-support-" * 300,
+            "/corrupt.apk": b"this-does-not-match-the-manifest",
+        }
+        self.requests_log = []
+        self.ignore_range_paths = {"/no-range.apk"}
+
+        files = self.files
+        requests_log = self.requests_log
+        ignore_range_paths = self.ignore_range_paths
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests_log.append((self.path, self.headers.get("Range")))
+                if self.path not in files:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                payload = files[self.path]
+                range_hdr = self.headers.get("Range")
+                if range_hdr and self.path not in ignore_range_paths and range_hdr.startswith("bytes="):
+                    spec = range_hdr[len("bytes="):].split("-", 1)
+                    start = int(spec[0]) if spec[0] else 0
+                    end = int(spec[1]) if len(spec) > 1 and spec[1] else len(payload) - 1
+                    if start >= len(payload) or start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{len(payload)}")
+                        self.end_headers()
+                        return
+                    chunk = payload[start : end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                    return
+
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.server = _FixtureHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        # macOS keeps temporary folders behind the /var symlink; the fetcher returns resolved paths.
+        self.cache_dir = Path(self.tmpdir.name).resolve() / "cache"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self.tmpdir.cleanup()
+
+    def _entry(self, app_id, path, payload, fmt="apk", sha_override=None, size_override=None, exercises=None):
+        return {
+            "id": app_id,
+            "name": app_id,
+            "package_name": f"org.example.{app_id.replace('-', '_')}",
+            "version": "1.0",
+            "url": f"http://127.0.0.1:{self.port}{path}",
+            "sha256": sha_override or hashlib.sha256(payload).hexdigest(),
+            "size": size_override if size_override is not None else len(payload),
+            "format": fmt,
+            "exercises": exercises or ["opengl_es"],
+        }
+
+    def test_download_and_reuse_cached_file(self):
+        payload = self.files["/good.apk"]
+        entry = self._entry("good-app", "/good.apk", payload)
+        dest = fetch.fetch_app(entry, self.cache_dir)
+        self.assertEqual(dest, self.cache_dir / "good-app.apk")
+        self.assertEqual(dest.read_bytes(), payload)
+        self.assertFalse((self.cache_dir / "good-app.apk.part").exists())
+        mode = stat.S_IMODE(dest.stat().st_mode)
+        self.assertEqual(mode & 0o111, 0, "downloaded package must not be executable")
+        self.assertEqual(len(self.requests_log), 1)
+
+        # Second call reuses the verified file without making a new request
+        dest2 = fetch.fetch_app(entry, self.cache_dir)
+        self.assertEqual(dest2, dest)
+        self.assertEqual(len(self.requests_log), 1)
+
+    def test_refuses_hash_mismatch(self):
+        payload = self.files["/corrupt.apk"]
+        entry = self._entry("bad-hash", "/corrupt.apk", payload, sha_override="0" * 64)
+        with self.assertRaises(fetch.VerificationError):
+            fetch.fetch_app(entry, self.cache_dir)
+        self.assertFalse((self.cache_dir / "bad-hash.apk").exists())
+        self.assertFalse((self.cache_dir / "bad-hash.apk.part").exists())
+
+    def test_refuses_size_mismatch(self):
+        payload = self.files["/good.apk"]
+        entry = self._entry("bad-size", "/good.apk", payload, size_override=len(payload) + 17)
+        with self.assertRaises(fetch.VerificationError):
+            fetch.fetch_app(entry, self.cache_dir)
+        self.assertFalse((self.cache_dir / "bad-size.apk").exists())
+        self.assertFalse((self.cache_dir / "bad-size.apk.part").exists())
+
+    def test_refuses_corrupt_cached_file(self):
+        payload = self.files["/good.apk"]
+        entry = self._entry("tampered", "/good.apk", payload)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / "tampered.apk").write_bytes(b"corrupted" + payload[9:])
+        with self.assertRaises(fetch.VerificationError):
+            fetch.fetch_app(entry, self.cache_dir)
+
+    def test_resumes_partial_download(self):
+        payload = self.files["/resume.apk"]
+        entry = self._entry("resume-app", "/resume.apk", payload)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        partial_len = 4096
+        (self.cache_dir / "resume-app.apk.part").write_bytes(payload[:partial_len])
+
+        dest = fetch.fetch_app(entry, self.cache_dir)
+        self.assertEqual(dest.read_bytes(), payload)
+        self.assertEqual(self.requests_log, [("/resume.apk", f"bytes={partial_len}-")])
+
+    def test_resume_falls_back_on_200_ok(self):
+        payload = self.files["/no-range.apk"]
+        entry = self._entry("no-range", "/no-range.apk", payload)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / "no-range.apk.part").write_bytes(payload[:512])
+
+        dest = fetch.fetch_app(entry, self.cache_dir)
+        self.assertEqual(dest.read_bytes(), payload)
+        self.assertEqual(self.requests_log, [("/no-range.apk", "bytes=512-")])
+
+    def test_refuses_cache_inside_repository(self):
+        entry = self._entry("good-app", "/good.apk", self.files["/good.apk"])
+        for bad_dir in (REPO_ROOT, REPO_ROOT / "Tests" / "Compatibility" / "cache"):
+            with self.assertRaises(fetch.CacheLocationError):
+                fetch.fetch_app(entry, bad_dir)
+        self.assertFalse((REPO_ROOT / "Tests" / "Compatibility" / "cache").exists())
+
+    def test_select_apps_and_cli(self):
+        manifest = {
+            "schema_version": 1,
+            "apps": [
+                self._entry("a", "/good.apk", self.files["/good.apk"], exercises=["vulkan"]),
+                self._entry("b", "/resume.apk", self.files["/resume.apk"], exercises=["camera"]),
+            ],
+        }
+        self.assertEqual([e["id"] for e in fetch.select_apps(manifest, ids=["b"])], ["b"])
+        self.assertEqual([e["id"] for e in fetch.select_apps(manifest, exercises=["vulkan"])], ["a"])
+        self.assertEqual([e["id"] for e in fetch.select_apps(manifest, select_all=True)], ["a", "b"])
+        with self.assertRaises(fetch.FetchError):
+            fetch.select_apps(manifest, ids=["missing"])
+
+        manifest_file = Path(self.tmpdir.name) / "apps.json"
+        manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+        rc = fetch.main(["--manifest", str(manifest_file), "--cache-dir", str(self.cache_dir), "--apps", "a"])
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.cache_dir / "a.apk").exists())
+
+        rc_bad = fetch.main(["--manifest", str(manifest_file), "--cache-dir", str(REPO_ROOT / "bad-cache"), "--apps", "a"])
+        self.assertEqual(rc_bad, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
