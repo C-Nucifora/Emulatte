@@ -1,0 +1,139 @@
+"""Run with python3 -B Tests/Android/test_guest_contract.py. No Android tools needed.
+
+Checks that the guest service's source files agree before a full AOSP build.
+"""
+
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+
+ANDROID = Path(__file__).resolve().parents[2] / "Android"
+GUEST = ANDROID / "GuestService"
+VERIFY = ANDROID / "Image/verify-images.sh"
+PORTS = ANDROID / "Image/input/input-port-associations.xml"
+NAME = "{http://schemas.android.com/apk/res/android}name"
+
+# Whether each permission's protectionLevel has the privileged flag, from the API 37
+# platform manifest. Only those need a privapp allowlist entry. Look up new permissions there.
+PRIVILEGED = {
+    "android.permission.START_ACTIVITIES_FROM_BACKGROUND": True,
+    "android.permission.REBOOT": True,
+    "android.permission.REQUEST_INSTALL_PACKAGES": False,
+    "android.permission.READ_CLIPBOARD_IN_BACKGROUND": False,
+}
+
+
+class GuestPackageTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest = ET.parse(GUEST / "AndroidManifest.xml").getroot()
+        self.package = self.manifest.get("package")
+        self.application = self.manifest.find("application")
+
+    def source(self, component):
+        name = component.get(NAME)
+        name = self.package + name if name.startswith(".") else name
+        return GUEST / "src" / (name.replace(".", "/") + ".java")
+
+    def attribute(self, component, name):
+        return component.get(NAME.replace("}name", "}" + name))
+
+    def test_privileged_permissions_are_allowlisted(self):
+        # Android stops booting if a priv-app requests a privileged permission not listed here.
+        requested = {p.get(NAME) for p in self.manifest.findall("uses-permission")}
+        self.assertLessEqual(requested, set(PRIVILEGED), "look up the new protectionLevel")
+        allowlist = ET.parse(GUEST / f"privapp-permissions-{self.package}.xml").getroot()
+        allowed = {p.get("name") for block in allowlist.findall("privapp-permissions")
+                   if block.get("package") == self.package for p in block.findall("permission")}
+        self.assertEqual(allowed, {p for p in requested if PRIVILEGED[p]})
+
+    def test_selinux_selects_the_guest_domain(self):
+        # Otherwise the service runs as platform_app, which cannot listen on vsock.
+        policy = GUEST / "sepolicy/private"
+        lines = [line.split() for line in (policy / "seapp_contexts").read_text().splitlines()
+                 if line.strip() and not line.startswith("#")]
+        entries = [dict(field.split("=", 1) for field in line) for line in lines]
+        app = {"user": "_app", "seinfo": "platform", "isPrivApp": "true", "name": self.package}
+        outputs = {"domain", "type", "level", "levelFrom"}
+        domains = [entry["domain"] for entry in entries
+                   if {k: v for k, v in entry.items() if k not in outputs} == app]
+        self.assertEqual(len(domains), 1, entries)
+        types = [name for path in policy.glob("*.te")
+                 for name in re.findall(r"^type\s+(\w+)", path.read_text(), re.M)]
+        self.assertIn(domains[0], types)
+
+    def test_components_resolve(self):
+        # The build accepts a missing class. Android fails when it instantiates the component.
+        for component in (self.application, *self.application):
+            if component.get(NAME) is None:  # For example, <meta-data android:resource>.
+                continue
+            with self.subTest(component=component.get(NAME)):
+                self.assertTrue(self.source(component).is_file())
+                if component.find("intent-filter") is not None:
+                    # Android 12 and later reject the package without an explicit value.
+                    self.assertIn(self.attribute(component, "exported"), ("true", "false"))
+
+    def test_mac_folder_provider_can_attach(self):
+        action = "android.content.action.DOCUMENTS_PROVIDER"
+        provider, = [p for p in self.application.findall("provider")
+                     if action in {a.get(NAME) for a in p.findall("intent-filter/action")}]
+        # DocumentsProvider.attachInfo throws if any of these differ, killing the process.
+        self.assertEqual(self.attribute(provider, "exported"), "true")
+        self.assertEqual(self.attribute(provider, "grantUriPermissions"), "true")
+        for access in ("readPermission", "writePermission"):
+            self.assertEqual(
+                self.attribute(provider, access) or self.attribute(provider, "permission"),
+                "android.permission.MANAGE_DOCUMENTS")
+        # The code builds its document URIs from its own copy of the authority.
+        authority = re.findall(r'\bAUTHORITY = "([^"]+)"', self.source(provider).read_text())
+        self.assertEqual(authority, [self.attribute(provider, "authorities")])
+
+    def test_notification_listener_can_bind(self):
+        action = "android.service.notification.NotificationListenerService"
+        listener, = [s for s in self.application.findall("service")
+                     if action in {a.get(NAME) for a in s.findall("intent-filter/action")}]
+        # Android ignores a listener that other apps could bind.
+        self.assertEqual(self.attribute(listener, "permission"),
+                         "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")
+
+
+class TouchPortTests(unittest.TestCase):
+    def verdict(self, root):
+        """Return the image verifier's result for one port table."""
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "python3").symlink_to(sys.executable)
+            archive = Path(temp) / "target_files.zip"
+            with zipfile.ZipFile(archive, "w") as target:
+                target.writestr("VENDOR/etc/" + PORTS.name, ET.tostring(root))
+            # The other checks fail because this archive holds only the port table.
+            report = subprocess.run(["/bin/bash", VERIFY, temp, archive], env={"PATH": "."},
+                                    cwd=temp, capture_output=True, text=True).stdout
+        lines = [line for line in report.splitlines()
+                 if "input ports map all 16" in line or "does not map the engine's 16" in line]
+        self.assertEqual(len(lines), 1, report)
+        return lines[0].split()[0]
+
+    def test_verifier_checks_every_port(self):
+        # A wrong entry gives no error in Android. Touches just reach the wrong display.
+        self.assertEqual(self.verdict(ET.parse(PORTS).getroot()), "PASS")
+        for n in range(16):
+            for field in ("display", "input"):
+                with self.subTest(port=n, duplicated=field):
+                    root = ET.parse(PORTS).getroot()
+                    root[n].set(field, root[(n + 1) % 16].get(field))
+                    self.assertEqual(self.verdict(root), "FAIL")
+        with self.subTest("complete and unique, but two touchscreens swapped"):
+            root = ET.parse(PORTS).getroot()
+            first, last = root[0].get("input"), root[15].get("input")
+            root[0].set("input", last)
+            root[15].set("input", first)
+            self.assertEqual(self.verdict(root), "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()

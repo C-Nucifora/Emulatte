@@ -97,6 +97,9 @@ final class VsockServer implements Runnable {
                 ok = true;
             } catch (RequestException e) {
                 reply.put("error", e.getMessage());
+                if (e.getCode() != null) {
+                    reply.put("code", e.getCode());
+                }
             } catch (Throwable t) {
                 // Exceptions can contain paths, clipboard text or notification content.
                 Log.e(TAG, "request failed: " + t.getClass().getSimpleName());

@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -30,11 +31,14 @@ public final class ExportPickerActivity extends Activity {
     static final class Request implements AutoCloseable {
         private final String mId = UUID.randomUUID().toString();
         private final CompletableFuture<Uri> mResult = new CompletableFuture<>();
+        private Context mContext;
         // Only the main thread touches these, including during configuration changes.
         private ExportPickerActivity mActivity;
         private boolean mLaunched;
+        private int mTaskId;
 
         Future<Uri> choose(Context context) throws RequestException {
+            mContext = context;
             REQUESTS.put(mId, this);
             try {
                 // Give each connection its own task so closing one cannot dismiss another picker.
@@ -53,11 +57,30 @@ public final class ExportPickerActivity extends Activity {
         public void close() {
             REQUESTS.remove(mId);
             MAIN.post(() -> {
-                if (mActivity != null && !mActivity.isFinishing()) {
+                if (mActivity == null) {
+                    if (mLaunched) {
+                        removeTask();
+                    }
+                } else if (!mActivity.isFinishing()) {
                     mActivity.finishActivity(PICK_FILE);
                     mActivity.finishAndRemoveTask();
                 }
             });
+        }
+
+        /** Android can discard the stopped activity but keep its task, picker and read grant. */
+        private void removeTask() {
+            try {
+                for (ActivityManager.AppTask task
+                        : mContext.getSystemService(ActivityManager.class).getAppTasks()) {
+                    if (task.getTaskInfo().taskId == mTaskId) {
+                        task.finishAndRemoveTask();
+                        return;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // The task can finish during the lookup.
+            }
         }
     }
 
@@ -80,6 +103,7 @@ public final class ExportPickerActivity extends Activity {
             return;
         }
         mRequest.mLaunched = true;
+        mRequest.mTaskId = getTaskId();
         try {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)

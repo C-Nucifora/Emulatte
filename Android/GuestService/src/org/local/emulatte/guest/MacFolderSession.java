@@ -328,7 +328,8 @@ final class MacFolderSession {
                 System.arraycopy(chunk, 0, data, total, actual);
             }
             total += actual;
-            if (actual < count) {
+            // The proxy treats a short read as end of file. Only an empty host read proves that.
+            if (actual == 0 || write && actual < count) {
                 break;
             }
         }

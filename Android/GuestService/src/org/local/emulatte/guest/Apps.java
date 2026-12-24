@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.app.ActivityOptions;
+import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -10,6 +11,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.UserManager;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -22,6 +24,7 @@ import java.util.List;
 /** Lists and launches activities that appear in the launcher. */
 final class Apps {
     private static final int ICON_PIXELS = 192;
+    private static final String UNLOCK_REQUIRED = "Unlock Android System to launch apps.";
 
     private final Context mContext;
     private final PackageManager mPackageManager;
@@ -69,8 +72,18 @@ final class Apps {
     }
 
     private void requireUnlocked() throws RequestException {
-        if (!GuestApplication.sharingAllowed(mContext)) {
-            throw new RequestException("Unlock Android System to launch apps.");
+        // Match GuestApplication.sharingAllowed, but distinguish a confirmed screen lock.
+        try {
+            UserManager users = mContext.getSystemService(UserManager.class);
+            KeyguardManager keyguard = mContext.getSystemService(KeyguardManager.class);
+            if (!users.isSystemUser() || !users.isUserForeground() || !users.isUserUnlocked()) {
+                throw new RequestException(UNLOCK_REQUIRED);
+            }
+            if (keyguard.isDeviceLocked() || keyguard.isKeyguardLocked()) {
+                throw new RequestException(UNLOCK_REQUIRED, "locked");
+            }
+        } catch (RuntimeException ignored) {
+            throw new RequestException(UNLOCK_REQUIRED);
         }
     }
 

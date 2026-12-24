@@ -114,7 +114,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 
 `list` returns exported launcher activities, so one package can appear more than once. Pass `activity` back to `launch` unchanged.
 
-`launch` checks the lock state on arrival and again just before `startActivity()`.
+`launch` checks the lock state on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` returns true, the error reply includes `"code":"locked"` at the top level. All other failures omit `code`, including failed user checks and lock-state queries.
 
 `displays` returns enabled displays that have a physical port. `width` and `height` are the current mode's panel size and do not change with rotation. `launch` accepts only these IDs and replies once Android accepts `startActivity()`, before the app draws. Android may leave a new external display disabled, or refuse a launch on a mirroring display.
 
