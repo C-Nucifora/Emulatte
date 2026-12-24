@@ -1,6 +1,7 @@
 #if os(macOS)
   import CryptoKit
   import Foundation
+  import Synchronization
   import Testing
 
   @testable import APKInspector
@@ -14,11 +15,13 @@
   private let v32: UInt32 = 0x70e1_c89f
   private let padding: UInt32 = 0x4272_6577
 
-  private func source(_ url: String = "https://app.test/App.apk") -> AppSource {
+  private func source(
+    _ url: String = "https://app.test/App.apk", maximumBytes: Int64 = 1 << 20
+  ) -> AppSource {
     AppSource(
       url: URL(string: url)!, fileName: "App.apk",
       certificateSHA256: SHA256.hash(data: publisher).map { String(format: "%02x", $0) }.joined(),
-      minimumVersionCode: 7)
+      minimumVersionCode: 7, maximumBytes: maximumBytes)
   }
 
   // MARK: A synthetic signing block
@@ -95,7 +98,7 @@
     let save: @Sendable (URL) async throws -> Void
 
     func download(
-      _ url: URL, to destination: URL,
+      _ url: URL, to destination: URL, limit: Int64,
       progress: @escaping @Sendable (AppSourceProgress) -> Void
     ) async throws {
       try await save(destination)
@@ -123,6 +126,15 @@
         client.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
       case "/hang":
         break
+      case "/announced", "/endless":
+        // Neither body ever ends, so only the limit can stop these.
+        let announced = url.path == "/announced"
+        let response = HTTPURLResponse(
+          url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+          headerFields: announced ? ["Content-Length": "\(Int64(1) << 40)"] : [:])!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        // URLSession reports a response only once its first bytes are there.
+        for _ in 0..<(announced ? 1 : 8) { client.urlProtocol(self, didLoad: Data(count: 1024)) }
       default:
         let body = Data("body".utf8)
         let response = HTTPURLResponse(
@@ -327,7 +339,9 @@
       try await withTemporaryFolder { folder in
         let transport = stubbedTransport()
         let file = folder.appending(path: "file")
-        try await transport.download(URL(string: "https://app.test/file")!, to: file) { _ in }
+        try await transport.download(
+          URL(string: "https://app.test/file")!, to: file, limit: 4
+        ) { _ in }
         #expect(try Data(contentsOf: file) == Data("body".utf8))
 
         let downloader = AppSourceDownloader(transport: transport)
@@ -339,6 +353,25 @@
           }
         }
         #expect(try names(in: folder) == ["file"])
+      }
+    }
+
+    @Test func stopsATransferAtTheLimit() async throws {
+      #expect(AppSource.fdroid.maximumBytes == 268_435_456)
+      try await withTemporaryFolder { folder in
+        let saved = Mutex<Int64>(0)
+        let downloader = AppSourceDownloader(transport: stubbedTransport())
+        for (path, limit) in [("announced", 4096), ("endless", 4096), ("file", 3)] {
+          let large = source("https://app.test/\(path)", maximumBytes: Int64(limit))
+          await #expect(throws: AppSourceError.tooLarge) {
+            _ = try await downloader.fetch(large, into: folder) { progress in
+              saved.withLock { $0 = max($0, progress.received) }
+            }
+          }
+        }
+        #expect(saved.withLock { $0 } <= 4096)
+        let left = try names(in: folder)
+        #expect(left.isEmpty)
       }
     }
 
@@ -357,7 +390,7 @@
         let early = Task {
           while !Task.isCancelled { await Task.yield() }
           try await stubbedTransport().download(
-            URL(string: "https://app.test/hang")!, to: folder.appending(path: "file")
+            URL(string: "https://app.test/hang")!, to: folder.appending(path: "file"), limit: 4
           ) { _ in }
         }
         early.cancel()

@@ -9,6 +9,8 @@ public struct AppSource: Sendable {
   public let certificateSHA256: String
   /// An older release is refused, even with the publisher's signature.
   public let minimumVersionCode: Int64
+  /// The transfer stops before it saves more than this.
+  public let maximumBytes: Int64
 
   /// F-Droid 2.0.3, read from the manifest of https://f-droid.org/F-Droid.apk on
   /// 24 December 2026. https://f-droid.org/api/v1/packages/org.fdroid.fdroid lists
@@ -22,7 +24,9 @@ public struct AppSource: Sendable {
   public static let fdroid = AppSource(
     url: URL(string: "https://f-droid.org/F-Droid.apk")!, fileName: "F-Droid.apk",
     certificateSHA256: "43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab",
-    minimumVersionCode: fdroidMinimumVersionCode)
+    minimumVersionCode: fdroidMinimumVersionCode,
+    // The file had 12,774,751 bytes on 24 December 2026.
+    maximumBytes: 256 << 20)
 }
 
 public enum AppSourceError: LocalizedError, Equatable, Sendable {
@@ -31,6 +35,7 @@ public enum AppSourceError: LocalizedError, Equatable, Sendable {
   case server(Int)
   case downloadFailed(String)
   case notEnoughSpace
+  case tooLarge
   case checkFailed(AppSourceCheckFailure)
 
   public var errorDescription: String? {
@@ -45,6 +50,8 @@ public enum AppSourceError: LocalizedError, Equatable, Sendable {
       "The download failed. \(reason)"
     case .notEnoughSpace:
       "There isn't enough free space on this Mac to save F-Droid."
+    case .tooLarge:
+      "f-droid.org sent a file that is much too large to be F-Droid, so Emulatte stopped the download."
     case .checkFailed(let failure):
       "The downloaded file failed its security check, so Emulatte did not open it. \(failure.reason)"
     }

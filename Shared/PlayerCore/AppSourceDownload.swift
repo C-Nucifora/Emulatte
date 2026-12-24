@@ -16,9 +16,10 @@ public struct AppSourceProgress: Equatable, Sendable {
 
 public protocol AppSourceTransport: Sendable {
   /// Saves the body of a successful response at `destination`. Cancelling the
-  /// task stops the transfer.
+  /// task stops the transfer. So does a body of more than `limit` bytes, which
+  /// throws `AppSourceError.tooLarge` without waiting for the rest.
   func download(
-    _ url: URL, to destination: URL,
+    _ url: URL, to destination: URL, limit: Int64,
     progress: @escaping @Sendable (AppSourceProgress) -> Void
   ) async throws
 }
@@ -42,7 +43,8 @@ public struct AppSourceDownloader: Sendable {
       let destination = folder.appending(path: source.fileName)
       let partial = folder.appending(path: "\(UUID().uuidString).partial")
       defer { try? FileManager.default.removeItem(at: partial) }
-      try await transport.download(source.url, to: partial, progress: progress)
+      try await transport.download(
+        source.url, to: partial, limit: source.maximumBytes, progress: progress)
       try Task.checkCancellation()
       try AppSourceSignature.check(partial, certificateSHA256: source.certificateSHA256)
       let version = try Self.versionOfAPK(partial)
@@ -74,46 +76,64 @@ extension AppSourceDownloader {
 }
 
 /// Downloads with URLSession, which follows redirects and keeps its own timeouts.
-/// The ephemeral configuration stores no cookies or cache.
+/// The ephemeral configuration stores no cookies. A data task hands over each
+/// decoded piece before it reaches the disk, so a compressed body cannot get past
+/// the limit.
 public struct URLSessionAppSourceTransport: AppSourceTransport {
   private let configuration: URLSessionConfiguration
 
   public init(configuration: URLSessionConfiguration = .ephemeral) {
+    configuration.urlCache = nil
     self.configuration = configuration
   }
 
   public func download(
-    _ url: URL, to destination: URL,
+    _ url: URL, to destination: URL, limit: Int64,
     progress: @escaping @Sendable (AppSourceProgress) -> Void
   ) async throws {
-    let receiver = Receiver(destination: destination, progress: progress)
+    let file = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+    guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    let receiver = Receiver(file: file, limit: limit, progress: progress)
     let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
-    let task = session.downloadTask(with: url)
-    try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { continuation in
-        receiver.wait(continuation)
-        task.resume()
+    let task = session.dataTask(with: url)
+    do {
+      // The task has completed by then, so nothing writes any more.
+      defer { close(file) }
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+          receiver.wait(continuation)
+          task.resume()
+        }
+      } onCancel: {
+        task.cancel()
       }
-    } onCancel: {
-      task.cancel()
+    } catch {
+      unlink(destination.path)
+      throw error
     }
   }
 
-  private final class Receiver: NSObject, URLSessionDownloadDelegate {
+  private final class Receiver: NSObject, URLSessionDataDelegate {
     private struct State {
       var waiting: CheckedContinuation<Void, any Error>?
+      var received: Int64 = 0
+      /// Why this side ended the transfer. URLSession only calls it cancelled.
       var failure: (any Error)?
       /// Set once. A task cancelled early can finish before anyone waits for it.
       var result: Result<Void, any Error>?
     }
 
-    private let destination: URL
+    private let file: Int32
+    private let limit: Int64
     private let progress: @Sendable (AppSourceProgress) -> Void
     private let state = Mutex(State())
 
-    init(destination: URL, progress: @escaping @Sendable (AppSourceProgress) -> Void) {
-      self.destination = destination
+    init(
+      file: Int32, limit: Int64, progress: @escaping @Sendable (AppSourceProgress) -> Void
+    ) {
+      self.file = file
+      self.limit = limit
       self.progress = progress
     }
 
@@ -126,28 +146,39 @@ public struct URLSessionAppSourceTransport: AppSourceTransport {
     }
 
     func urlSession(
-      _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-      totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
-    ) {
-      progress(
-        AppSourceProgress(
-          received: totalBytesWritten,
-          total: totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil))
+      _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse
+    ) async -> URLSession.ResponseDisposition {
+      let failure: AppSourceError
+      if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
+        failure = .server(status)
+      } else if response.expectedContentLength > limit {
+        failure = .tooLarge
+      } else {
+        return .allow
+      }
+      state.withLock { $0.failure = failure }
+      return .cancel
     }
 
-    /// The file at `location` is gone when this returns.
-    func urlSession(
-      _ session: URLSession, downloadTask: URLSessionDownloadTask,
-      didFinishDownloadingTo location: URL
-    ) {
-      do {
-        if let response = downloadTask.response as? HTTPURLResponse, response.statusCode != 200 {
-          throw AppSourceError.server(response.statusCode)
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+      let received: Int64? = state.withLock { state in
+        guard state.failure == nil else { return nil }
+        guard Int64(data.count) <= limit - state.received else {
+          state.failure = AppSourceError.tooLarge
+          return nil
         }
-        try FileManager.default.moveItem(at: location, to: destination)
-      } catch {
-        state.withLock { $0.failure = error }
+        do {
+          try FileHandle(fileDescriptor: file).write(contentsOf: data)
+        } catch {
+          state.failure = error
+          return nil
+        }
+        state.received += Int64(data.count)
+        return state.received
       }
+      guard let received else { return dataTask.cancel() }
+      let total = dataTask.countOfBytesExpectedToReceive
+      progress(AppSourceProgress(received: received, total: total > 0 ? total : nil))
     }
 
     func urlSession(
@@ -155,7 +186,7 @@ public struct URLSessionAppSourceTransport: AppSourceTransport {
     ) {
       let (waiting, result) = state.withLock { state in
         let result: Result<Void, any Error> =
-          if let failure = error ?? state.failure { .failure(failure) } else { .success(()) }
+          if let failure = state.failure ?? error { .failure(failure) } else { .success(()) }
         state.result = result
         return (state.waiting.take(), result)
       }
