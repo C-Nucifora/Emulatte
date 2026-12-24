@@ -7,7 +7,7 @@ import SwiftUI
 enum Emulatte {
   @MainActor static func main() {
     let args = Array(CommandLine.arguments.dropFirst())
-    if let first = args.first, first == "--inspect" || first == "--probe" {
+    if let first = args.first, ["--inspect", "--probe", "--diagnostics"].contains(first) {
       Task {
         do {
           try await Diagnostics.run(args)
@@ -277,6 +277,14 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       keyEquivalent: ""
     )
     .target = NSApp.delegate
+  }
+  if let library {
+    let help = addMenu("Help")
+    help.addItem(
+      withTitle: "Collect Diagnostics…", action: #selector(LibraryDelegate.collectDiagnostics),
+      keyEquivalent: ""
+    ).target = library
+    NSApp.helpMenu = help
   }
   NSApp.mainMenu = bar
   NSApp.windowsMenu = window

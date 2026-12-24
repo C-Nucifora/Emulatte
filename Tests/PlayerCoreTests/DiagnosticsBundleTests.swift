@@ -1,0 +1,221 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import PlayerCore
+
+@Suite(.timeLimit(.minutes(1)))
+struct DiagnosticsBundleTests {
+  @Test func redaction() {
+    let input = """
+      boot /Users/pat/engine by PAT and Pat Smith
+      aUtHoRiZaTiOn: Basic abc
+      access_token=abc
+      {"token":"abc"}
+      https://someone:abc@host/path
+      Clipboard text abc
+      notification: abc
+      --shared-dir /tmp/abc
+      /data/user/0/abc
+      net.example.reader
+      ready
+      """
+    let result = DiagnosticsBundle.redact(
+      input, home: "/Users/pat", user: "pat", fullName: "Pat Smith")
+    #expect(result == "boot ~/engine by ~ and ~\nready")
+    let optedIn = DiagnosticsBundle.redact(input, includeApps: true)
+    #expect(optedIn.contains("net.example.reader"))
+    #expect(!optedIn.contains("abc"))
+    let path = "opened \(NSHomeDirectory())/Documents/private"
+    #expect(DiagnosticsBundle.redact(path, includeApps: true, excludePaths: true).isEmpty)
+  }
+
+  private struct Manifest: Decodable {
+    let files: [String: Int]
+    let logTailBytes: Int
+    let omitted: [String]
+  }
+
+  private func contents(_ folder: URL, _ file: String) throws -> String {
+    try String(contentsOf: folder.appending(path: file), encoding: .utf8)
+  }
+
+  private func extract(_ zip: URL, to folder: URL) throws {
+    let unzip = Process()
+    unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+    unzip.arguments = ["-q", zip.path, "-d", folder.path]
+    try unzip.run()
+    unzip.waitUntilExit()
+    try #require(unzip.terminationStatus == 0)
+  }
+
+  @Test func offlineArchive() async throws {
+    try await withTemporaryFolder { root in
+      let files = FileManager.default
+      var settings = RuntimeConfiguration()
+      settings.images = root.appending(path: "unrelated/Images")
+      settings.executable = root.appending(path: "bin/avo-vmm")
+      settings.selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
+      let selection = try #require(settings.selection)
+      let instance = InstanceStore(support: root).directory(for: selection)
+      try files.createDirectory(at: instance, withIntermediateDirectories: true)
+      let hash = String(repeating: "a", count: 64)
+      let notices = root.appending(path: "bin/licenses-dev/avo")
+      try files.createDirectory(at: notices, withIntermediateDirectories: true)
+      let pin = String(repeating: "b", count: 40)
+      try Data("[nizwar/avo at \(pin)]".utf8).write(to: notices.appending(path: "README.md"))
+      let metadata = """
+        {"id":"\(selection.id)","images":[{"name":"boot.img","sha256":"\(hash)",
+        "stamp":{"size":42,"inode":987654},"other":"private"}]}
+        """
+      try Data(metadata.utf8).write(to: instance.appending(path: "Manifest.json"))
+      try Data("androidboot.serialconsole = \"1\"".utf8).write(to: instance.appending(path: "bootconfig.txt"))
+      let disk = instance.appending(path: "userdata.img")
+      try Data("private".utf8).write(to: disk)
+      try files.createSymbolicLink(at: instance.appending(path: "console.log"), withDestinationURL: disk)
+      let size = DiagnosticsBundle.logBytes
+      var bytes = Data("Authorization: ".utf8) + Data(repeating: 97, count: size)
+      bytes.append(Data("\nlast complete line\n".utf8))
+      try bytes.write(to: instance.appending(path: "kernel.log"))
+      try Data("rotated\nnet.example.reader".utf8).write(to: instance.appending(path: "logcat.1.log"))
+
+      var bundle = DiagnosticsBundle(settings: settings)
+      bundle.support = root
+      bundle.apps = [GuestApp(package: "net.example.reader", activity: "Main", label: "private")]
+      let archive = root.appending(path: "output.zip")
+      bundle.includeApps = true
+      try await bundle.save(to: archive)
+      let optIn = root.appending(path: "opt-in")
+      try extract(archive, to: optIn)
+      #expect(try contents(optIn, "packages.json").contains("net.example.reader"))
+
+      bundle.includeApps = false
+      try await bundle.save(to: archive)
+      let folder = root.appending(path: "default")
+      try extract(archive, to: folder)
+      let manifest = try JSONDecoder().decode(
+        Manifest.self, from: Data(contentsOf: folder.appending(path: "manifest.json")))
+      let names = try files.contentsOfDirectory(atPath: folder.path)
+      #expect(Set(names) == Set(manifest.files.keys))
+      #expect(manifest.logTailBytes == size)
+      let omissions = manifest.omitted.joined(separator: "\n")
+      #expect(omissions.contains("logcat.log"))
+      #expect(omissions.contains("Crash reports"))
+      #expect(!names.contains("packages.json"))
+      #expect(!names.contains("console.log"))
+      #expect(!names.contains("userdata.img"))
+      for name in names {
+        let text = try contents(folder, name)
+        #expect(text.utf8.count == manifest.files[name])
+        #expect(!text.contains("net.example.reader"))
+        #expect(!text.contains(root.path))
+        #expect(!text.contains("unrelated"))
+      }
+      #expect(try contents(folder, "kernel.log") == "last complete line")
+      #expect(try contents(folder, "logcat.1.log") == "rotated")
+      #expect(try contents(folder, "engine.json").contains("developer"))
+      #expect(try contents(folder, "engine.json").contains(pin))
+      #expect(try contents(folder, "engine.json").contains("--data-size-gib"))
+      let images = try contents(folder, "images.json")
+      #expect(images.contains(hash))
+      #expect(images.contains("42"))
+      #expect(!images.contains("inode"))
+      #expect(!images.contains("private"))
+    }
+  }
+
+  @Test func missingLogsAndCrashOptIn() async throws {
+    try await withTemporaryFolder { root in
+      let report = """
+        {"app_name":"private"}
+        {"exception":{"type":"EXC_BAD_ACCESS"},"procPath":"private","threads":[
+          {"triggered":true,"frames":[{"imageIndex":0,"imageOffset":44,"symbol":"render"},
+            {"imageIndex":1,"imageOffset":45,"symbol":"net.example.reader"}]}
+        ]}
+        """
+      try Data(report.utf8).write(to: root.appending(path: "PlayerLauncher-2026.ips"))
+      for name in ["Emulatte", "avo-vmm", "EmulatteOther"] {
+        let text = "Path: private\nException Type: EXC_CRASH\nThread 0 net.example.reader"
+        try Data(text.utf8).write(to: root.appending(path: "\(name)_2026.crash"))
+      }
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.reports = root
+      let folder = root.appending(path: "default")
+      try await bundle.collect(in: folder)
+      let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+      let expected = ["manifest.json", "session.json", "engine.json", "host.json", "runtime.json"]
+      #expect(names.sorted() == expected.sorted())
+      #expect(try contents(folder, "manifest.json").contains("kernel.log"))
+
+      bundle.includeCrashes = true
+      let optedIn = root.appending(path: "opt-in")
+      try await bundle.collect(in: optedIn)
+      let reports = try FileManager.default.contentsOfDirectory(atPath: optedIn.path)
+        .filter { $0.hasSuffix(".txt") }
+      #expect(reports.count == 3)
+      let summary = try reports.map { try contents(optedIn, $0) }.joined()
+      #expect(summary.contains("EXC_BAD_ACCESS"))
+      #expect(summary.contains("render"))
+      #expect(summary.contains("Image 1 + 45"))
+      #expect(!summary.contains("private"))
+      #expect(!summary.contains("net.example.reader"))
+    }
+  }
+
+  @Test func crashLimits() async throws {
+    try await withTemporaryFolder { root in
+      let files = FileManager.default
+      for index in 0...DiagnosticsBundle.crashCount {
+        let url = root.appending(path: "Emulatte-\(index).crash")
+        var report = Data("Exception Type: error \(index)".utf8)
+        if index == 1 { report.append(Data(repeating: 32, count: DiagnosticsBundle.crashBytes)) }
+        try report.write(to: url)
+        try files.setAttributes(
+          [.modificationDate: Date(timeIntervalSince1970: TimeInterval(index + 1))],
+          ofItemAtPath: url.path)
+      }
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.reports = root
+      bundle.includeCrashes = true
+      let folder = root.appending(path: "diagnostics")
+      try await bundle.collect(in: folder)
+      let names = try files.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".txt") }
+      #expect(names.count == DiagnosticsBundle.crashCount - 1)
+      let reports = try names.map { try contents(folder, $0) }.joined()
+      #expect(!reports.contains("error 0"))
+      #expect(!reports.contains("error 1"))
+      #expect(try contents(folder, "manifest.json").contains("over the crash size limit"))
+    }
+  }
+
+  @Test func silentControlSocket() async throws {
+    try await withTemporaryFolder { root in
+      let server = socket(AF_UNIX, SOCK_STREAM, 0)
+      try #require(server >= 0)
+      defer { close(server) }
+      var address = sockaddr_un()
+      let path = Array(root.appending(path: "control.sock").path.utf8)
+      try #require(path.count < MemoryLayout.size(ofValue: address.sun_path))
+      address.sun_family = sa_family_t(AF_UNIX)
+      address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+      withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
+      let result = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          Darwin.bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+      }
+      try #require(result == 0)
+      try #require(listen(server, 1) == 0)
+      // The connection queues successfully, but nobody accepts it or answers subscribe.
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.runtime = root
+      let folder = root.appending(path: "diagnostics")
+      let start = ContinuousClock.now
+      try await bundle.collect(in: folder)
+      let elapsed = start.duration(to: .now)
+      #expect(elapsed >= DiagnosticsBundle.requestTimeout)
+      #expect(elapsed < .seconds(5))
+      #expect(try contents(folder, "manifest.json").contains("Control socket"))
+    }
+  }
+}

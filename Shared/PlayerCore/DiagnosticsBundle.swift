@@ -1,0 +1,516 @@
+import Darwin
+import EngineClient
+import Foundation
+
+/// Inputs are snapshots. Collecting never prepares an instance or launches the engine.
+public struct DiagnosticsBundle: Sendable {
+  public static let logBytes = 512 * 1024
+  public static let requestTimeout: Duration = .seconds(1)
+  public static let crashCount = 5
+  public static let crashBytes = 4 * 1024 * 1024
+
+  public struct Display: Codable, Sendable {
+    let width: Int
+    let height: Int
+    let scale: Double
+    let maximumHz: Int
+
+    public init(width: Int, height: Int, scale: Double, maximumHz: Int) {
+      self.width = width
+      self.height = height
+      self.scale = scale
+      self.maximumHz = maximumHz
+    }
+  }
+
+  public var includeApps = false
+  public var includeCrashes = false
+  public var displays: [Display] = []
+  public var phase: String?
+  public var bootTime: Duration?
+  public var graphics: String?
+  public var apps: [GuestApp]?
+  public var runtime: URL?
+  private let settings: RuntimeConfiguration
+  var support = PlayerPaths.support
+  var reports = URL.libraryDirectory.appending(path: "Logs/DiagnosticReports")
+
+  public init(settings: RuntimeConfiguration) {
+    self.settings = settings
+    runtime = settings.mode == .attach ? settings.activeRuntime : nil
+  }
+
+  private var instance: URL? {
+    if settings.mode == .attach { return runtime }
+    return settings.selection.map(InstanceStore(support: support).directory(for:))
+  }
+
+  /// Always zip a fresh private folder. Updating a previous zip would retain old opt-ins.
+  public func save(to destination: URL) async throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+    try files.createDirectory(
+      at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: root) }
+    let folder = root.appending(path: "Diagnostics", directoryHint: .isDirectory)
+    try await collect(in: folder)
+
+    let archive = root.appending(path: "Diagnostics.zip")
+    let zip = Process()
+    zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+    zip.currentDirectoryURL = folder
+    zip.environment = [:]
+    let names = try files.contentsOfDirectory(atPath: folder.path)
+    zip.arguments = ["-q", "-X", archive.path] + names.sorted()
+    try zip.run()
+    zip.waitUntilExit()
+    guard zip.terminationStatus == 0 else { throw PlayerError("Could not create the diagnostics zip.") }
+    try Data(contentsOf: archive, options: .mappedIfSafe).write(to: destination, options: .atomic)
+  }
+
+  private struct Manifest: Encodable {
+    let logTailBytes = DiagnosticsBundle.logBytes
+    let maximumCrashReports = DiagnosticsBundle.crashCount
+    let maximumCrashBytes = DiagnosticsBundle.crashBytes
+    var files: [String: Int] = [:]
+    var omitted = [
+      "Images, disks and Android user data are private. Only recorded image hashes and sizes are included.",
+      "Clipboard, notifications and shared folders are private.",
+      "Emulatte does not save an app log or redirect engine stderr.",
+      "Logs omit partial first lines, paths and likely secrets. Review for personal data before sharing.",
+    ]
+  }
+
+  func collect(in folder: URL) async throws {
+    try FileManager.default.createDirectory(
+      at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    var manifest = Manifest()
+    func write(_ name: String, _ data: Data) throws {
+      try data.write(to: folder.appending(path: name), options: .withoutOverwriting)
+      manifest.files[name] = data.count
+    }
+
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    let control = await runtimeState()
+    if control == nil {
+      manifest.omitted.append("Control socket unavailable or no events within \(Self.requestTimeout).")
+    }
+    if bootTime == nil { manifest.omitted.append("Time to app list has not been measured here.") }
+    if phase == nil { manifest.omitted.append("Exact phase is only available in the library.") }
+    let engine = engineInfo()
+    if engine.versionLine == nil { manifest.omitted.append("Engine build notice unavailable.") }
+    if engine.variant == nil { manifest.omitted.append("No recorded engine variant.") }
+    if settings.mode == .attach {
+      manifest.omitted.append("External engine arguments and instance path are unknown. Only the socket folder is checked.")
+    }
+    let state = Session(
+      phase: phase.map(clean) ?? control?.phase ?? "Unknown",
+      timeToAppListSeconds: bootTime.map { Double($0.components.seconds) + Double($0.components.attoseconds) / 1e18 },
+      configuredBackend: settings.mode == .managed ? (settings.renderer == nil ? "software" : "gfxstream") : nil,
+      activeGPU: (graphics ?? control?.gpu).map(clean),
+      attachedDisplays: control?.displays, diskFull: control?.diskFull)
+    try write("session.json", encoder.encode(state))
+    try write("host.json", encoder.encode(hostInfo()))
+    try write("runtime.json", encoder.encode(configuration()))
+    try write("engine.json", encoder.encode(engine))
+
+    if let images = imageIdentity() {
+      try write("images.json", encoder.encode(images))
+    } else {
+      manifest.omitted.append("No readable image manifest for this instance.")
+    }
+
+    for log in ["kernel", "console", "logcat", "avo-vmm"] {
+      for name in ["\(log).log", "\(log).1.log"] {
+        guard let instance, let tail = Self.read(instance.appending(path: name), tail: true) else {
+          manifest.omitted.append("\(name) is missing or unreadable.")
+          continue
+        }
+        if tail.truncated { manifest.omitted.append("\(name) exceeded the log tail limit.") }
+        let text = clean(String(decoding: tail.data, as: UTF8.self))
+        // Replacements and invalid UTF-8 can make the result larger than the input.
+        try write(name, Self.completeLines(Data(text.utf8), limit: Self.logBytes))
+      }
+    }
+
+    if includeApps {
+      if let list = await appList() {
+        let packages = Set(list.map { clean($0.package) }.filter { !$0.isEmpty })
+        try write("packages.json", encoder.encode(packages.sorted()))
+      } else {
+        manifest.omitted.append("App list unavailable or timed out after \(Self.requestTimeout).")
+      }
+    } else {
+      manifest.omitted.append("App list and package names were not requested.")
+    }
+    if includeCrashes {
+      let matches = recentReports()
+      if matches.isEmpty { manifest.omitted.append("No matching crash reports found.") }
+      if matches.count > Self.crashCount {
+        manifest.omitted.append("Only the newest \(Self.crashCount) crash reports are included.")
+      }
+      manifest.omitted.append("Crash reports exclude paths, identifiers and free-form metadata.")
+      for (index, match) in matches.prefix(Self.crashCount).enumerated() {
+        let name = "\(match.process)-\(index + 1).txt"
+        guard let data = Self.read(match.url, limit: Self.crashBytes)?.data,
+          let text = crashSummary(data, extension: match.url.pathExtension)
+        else {
+          manifest.omitted.append("\(name) unreadable, unrecognized or over the crash size limit.")
+          continue
+        }
+        try write(name, Data(text.utf8))
+      }
+    } else {
+      manifest.omitted.append("Crash reports were not requested.")
+    }
+
+    // Include the manifest's own size, even if adding a digit changes it.
+    let name = "manifest.json"
+    var data = try encoder.encode(manifest)
+    while manifest.files[name] != data.count {
+      manifest.files[name] = data.count
+      data = try encoder.encode(manifest)
+    }
+    try write(name, data)
+  }
+}
+
+extension DiagnosticsBundle {
+  /// This reduces accidental disclosure. It cannot recognize arbitrary secrets, encodings,
+  /// app-defined log formats or sensitive text split across lines. Inspect before sharing.
+  static func redact(
+    _ text: String, home: String = NSHomeDirectory(), user: String = NSUserName(),
+    fullName: String = NSFullUserName(), includeApps: Bool = false, excludePaths: Bool = false
+  ) -> String {
+    let names = [fullName, user].filter { !$0.isEmpty }
+    return text.split(whereSeparator: \.isNewline).compactMap { raw -> String? in
+      var line = String(raw)
+      if excludePaths, path.matches(line) { return nil }
+      if !home.isEmpty {
+        line = line.replacingOccurrences(of: home, with: "~", options: .caseInsensitive)
+      }
+      guard !privateLine.matches(line), includeApps || !package.matches(line) else { return nil }
+      for name in names {
+        line = line.replacingOccurrences(of: name, with: "~", options: .caseInsensitive)
+      }
+      return line
+    }.joined(separator: "\n")
+  }
+
+  private static let path = try! NSRegularExpression(
+    pattern: #"(?:^|[\s"'=:~(\[{])/[^/\s]|file://|\\/"#)
+  private static let privateLine = try! NSRegularExpression(
+    pattern: #"(?i)authorization\s*["']?\s*[:=]|bearer\s+|token|password|passwd|api[_-]?key|secret|://[^/\s@]+:[^/\s@]*@|"#
+      + #"clipboard|clipdata|pasteboard|notif(?:y|ication)|shared[ _-]?(?:dir|folder)|avo_shared|"#
+      + #"/data/|/sdcard/|/storage/|/Volumes/|/Users/[^/\s]+/|@[^\s]+\."#)
+  private static let package = try! NSRegularExpression(
+    pattern: #"(?i)\b[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*|\b(?:package|pkg|apps?)\s*[:=]"#)
+
+  private func clean(_ value: String) -> String {
+    Self.redact(value, includeApps: includeApps, excludePaths: true)
+  }
+
+  private static func completeLines(_ data: Data, limit: Int) -> Data {
+    guard data.count > limit else { return data }
+    let bytes = data.suffix(limit + 1)
+    guard let newline = bytes.firstIndex(of: 10) else { return Data() }
+    return Data(bytes[bytes.index(after: newline)...])
+  }
+
+  /// Only open named regular files. A stale link or pipe must not redirect or block collection.
+  private static func read(_ url: URL, limit: Int = logBytes, tail: Bool = false)
+    -> (data: Data, truncated: Bool)?
+  {
+    let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    guard fd >= 0 else { return nil }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+      tail || info.st_size <= limit
+    else { return nil }
+    let offset = max(0, info.st_size - Int64(limit + 1))
+    do {
+      try file.seek(toOffset: UInt64(offset))
+      let data = try file.read(upToCount: limit + 1) ?? Data()
+      guard tail || data.count <= limit else { return nil }
+      return (completeLines(data, limit: limit), info.st_size > limit)
+    } catch {
+      return nil
+    }
+  }
+}
+
+private extension NSRegularExpression {
+  func matches(_ text: String) -> Bool {
+    firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+  }
+}
+
+extension DiagnosticsBundle {
+  private struct Host: Encodable {
+    let version: String
+    let build: String
+    let macOS: String
+    let model: String
+    let cpu: String
+    let processors: Int
+    let memoryBytes: UInt64
+    let displays: [Display]
+  }
+
+  private func hostInfo() -> Host {
+    func hardware(_ name: String) -> String {
+      var size = 0
+      guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "Unknown" }
+      var bytes = [UInt8](repeating: 0, count: size)
+      guard sysctlbyname(name, &bytes, &size, nil, 0) == 0 else { return "Unknown" }
+      return clean(String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self))
+    }
+    let info = Bundle.main.infoDictionary
+    let system = ProcessInfo.processInfo
+    return Host(
+      version: clean(info?["CFBundleShortVersionString"] as? String ?? "Unknown"),
+      build: clean(info?["CFBundleVersion"] as? String ?? "Unknown"),
+      macOS: clean(system.operatingSystemVersionString), model: hardware("hw.model"),
+      cpu: hardware("machdep.cpu.brand_string"), processors: system.processorCount,
+      memoryBytes: system.physicalMemory, displays: displays)
+  }
+
+  private struct Configuration: Encodable {
+    let mode: String
+    let executable: String?
+    let images: String?
+    let renderer: String?
+    let runtime: String?
+    let cpus: Int
+    let memoryMiB: Int
+    let dataSizeGiB: Int
+    let displayWidth: Int
+    let displayHeight: Int
+    let refreshRate: Int
+  }
+
+  private func configuration() -> Configuration {
+    Configuration(
+      mode: settings.mode.rawValue, executable: settings.executable.map { clean($0.lastPathComponent) },
+      images: settings.images.map { clean($0.lastPathComponent) },
+      renderer: settings.renderer.map { clean($0.lastPathComponent) },
+      runtime: runtime.map { clean($0.lastPathComponent) },
+      cpus: settings.cpus, memoryMiB: settings.memoryMiB, dataSizeGiB: settings.dataSizeGiB,
+      displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
+      refreshRate: settings.refreshRate)
+  }
+
+  private struct Engine: Encodable {
+    var variant: String?
+    var versionLine: String?
+    var configuredArguments: [String]?
+  }
+
+  private func engineInfo() -> Engine {
+    var engine = Engine()
+    // A developer binary can be renamed avo-vmm. Check what the last boot actually requested.
+    if let instance, let boot = Self.read(instance.appending(path: "bootconfig.txt")) {
+      for line in String(decoding: boot.data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+        let pair = line.split(separator: "=", maxSplits: 1).map {
+          $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        }
+        if pair == ["androidboot.serialconsole", "1"] { engine.variant = "developer" }
+        if pair == ["androidboot.serialconsole", "0"] { engine.variant = "hardened" }
+      }
+    }
+    guard settings.mode == .managed else { return engine }
+    if let binary = settings.executable {
+      let developer = binary.lastPathComponent == "avo-vmm-dev" || engine.variant == "developer"
+      let notices = developer ? "licenses-dev" : "licenses"
+      // The pinned engine has no --version. Never execute a configured path to inspect it.
+      let notice = binary.deletingLastPathComponent().appending(path: "\(notices)/avo/README.md")
+      if let data = Self.read(notice)?.data,
+        let pin = String(decoding: data, as: UTF8.self).firstMatch(of: /nizwar\/avo at ([a-f0-9]{40})/)
+      {
+        engine.versionLine = "avo-vmm source revision \(pin.1)"
+      }
+    }
+    // Mirror RuntimeConfiguration.prepare without importing images, taking locks or creating disks.
+    var arguments = [
+      "cuttlefish", "Images", "--runtime", runtime.map { clean($0.lastPathComponent) } ?? "<temporary>",
+      "--instance", instance?.lastPathComponent ?? "<unselected>",
+      "--data-size-gib", String(settings.dataSizeGiB), "--cpus", String(settings.cpus),
+      "--mem", String(settings.memoryMiB), "--display", "\(settings.displayWidth)x\(settings.displayHeight)",
+      "--refresh-rate", String(settings.refreshRate), "--no-microphone", "--exit-on-reboot",
+    ]
+    if let renderer = settings.renderer {
+      arguments += ["--gpu", "gfxstream", "--gfxstream-dir", clean(renderer.lastPathComponent)]
+    }
+    engine.configuredArguments = arguments
+    return engine
+  }
+
+  private struct ImageManifest: Decodable {
+    struct Image: Codable {
+      struct Stamp: Codable { let size: Int64 }
+      let name: String
+      let sha256: String
+      let stamp: Stamp
+    }
+    let id: UUID
+    let images: [Image]
+  }
+
+  private func imageIdentity() -> [ImageManifest.Image]? {
+    guard settings.mode == .managed, let instance,
+      let data = Self.read(instance.appending(path: "Manifest.json"))?.data,
+      let manifest = try? JSONDecoder().decode(ImageManifest.self, from: data),
+      manifest.id == settings.selection?.id, !manifest.images.isEmpty,
+      manifest.images.allSatisfy({ image in
+        image.name.wholeMatch(of: /(?:boot|init_boot|vendor_boot|super|userdata|vbmeta(?:_system|_system_dlkm|_vendor_dlkm)?)\.img/) != nil
+          && image.sha256.wholeMatch(of: /[a-fA-F0-9]{64}/) != nil && image.stamp.size > 0
+      })
+    else { return nil }
+    return manifest.images
+  }
+}
+
+extension DiagnosticsBundle {
+  private struct Session: Encodable {
+    let phase: String
+    let timeToAppListSeconds: Double?
+    let configuredBackend: String?
+    let activeGPU: String?
+    let attachedDisplays: [Int: String]?
+    let diskFull: Bool?
+  }
+
+  private struct Control: Sendable {
+    var phase: String?
+    var displays: [Int: String] = [:]
+    var gpu: String?
+    var diskFull: Bool?
+  }
+
+  // Start the deadline before connecting. Ending the stream releases the collector even
+  // if the peer never acknowledges subscribe. Cancellation closes the underlying socket.
+  private func sample<Value: Sendable>(
+    _ read: @escaping @Sendable (AsyncStream<Value>.Continuation) async -> Void
+  ) async -> Value? {
+    let (stream, output) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let timer = Task {
+      try await Task.sleep(for: Self.requestTimeout)
+      output.finish()
+    }
+    let reader = Task.detached {
+      await read(output)
+      output.finish()
+    }
+    defer {
+      timer.cancel()
+      reader.cancel()
+    }
+    var last: Value?
+    for await value in stream { last = value }
+    return last
+  }
+
+  private func runtimeState() async -> Control? {
+    guard let runtime else { return nil }
+    return await sample { output in
+      do {
+        let events = try EngineEvents(socketPath: runtime.appending(path: "control.sock").path)
+        defer { events.close() }
+        var state = Control()
+        for try await event in events {
+          switch event {
+          case .layout(let layout):
+            state.displays[layout.display] = "\(layout.width)x\(layout.height)"
+          case .framesOff(let display): state.displays[display] = nil
+          case .paused: state.phase = "Paused"
+          case .resumed: state.phase = "Running"
+          case .other(let line) where line.hasPrefix("gpu active "):
+            state.gpu = String(line.dropFirst("gpu active ".count))
+          case .other("disk full on"): state.diskFull = true
+          case .other("disk full off"): state.diskFull = false
+          default: continue
+          }
+          output.yield(state)
+        }
+      } catch {
+        // Keep any layouts replayed before a disconnect.
+      }
+    }
+  }
+
+  private func appList() async -> [GuestApp]? {
+    if let apps { return apps }
+    guard let runtime else { return nil }
+    return await sample { output in
+      if let list = try? await GuestClient(runtime: runtime).list() { output.yield(list.apps) }
+    }
+  }
+}
+
+extension DiagnosticsBundle {
+  private struct Crash {
+    let process: String
+    let url: URL
+    let date: Date
+  }
+
+  private func recentReports() -> [Crash] {
+    let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+    let urls = try? FileManager.default.contentsOfDirectory(
+      at: reports, includingPropertiesForKeys: Array(keys))
+    let processes = ["Emulatte", "PlayerLauncher", "avo-vmm-dev", "avo-vmm"]
+    return (urls ?? []).compactMap { url -> Crash? in
+      let name = url.deletingPathExtension().lastPathComponent
+      guard ["ips", "crash"].contains(url.pathExtension),
+        let process = processes.first(where: {
+          name == $0 || name.hasPrefix($0 + "-") || name.hasPrefix($0 + "_")
+        }),
+        let info = try? url.resourceValues(forKeys: keys), info.isSymbolicLink == false,
+        info.isRegularFile == true, let date = info.contentModificationDate
+      else { return nil }
+      return Crash(process: process, url: url, date: date)
+    }.sorted { $0.date > $1.date }
+  }
+
+  private func crashSummary(_ data: Data, extension type: String) -> String? {
+    var lines = [String]()
+    if type == "crash" {
+      let text = String(decoding: data, as: UTF8.self)
+      for line in text.split(whereSeparator: \.isNewline) {
+        if line.hasPrefix("Exception Type:") || line.hasPrefix("Exception Codes:")
+          || line.hasPrefix("Crashed Thread:") || line.hasPrefix("Date/Time:")
+          || line.hasPrefix("Thread ") || line.firstMatch(of: /^\s*\d+\s+\S+\s+0x/) != nil
+        {
+          lines.append(String(line))
+        }
+      }
+    } else {
+      // Modern .ips files have a one-line JSON header followed by the JSON report.
+      typealias Object = [String: Any]
+      func object(_ bytes: Data) -> Object? {
+        (try? JSONSerialization.jsonObject(with: bytes)) as? Object
+      }
+      let body = data.drop { $0 != 10 }.dropFirst()
+      guard let report = object(data) ?? object(Data(body)) else { return nil }
+      if let date = report["captureTime"] as? String { lines.append("Captured \(date)") }
+      if let exception = report["exception"] as? Object {
+        for key in ["type", "signal", "codes"] {
+          if let value = exception[key] as? String { lines.append("\(key) \(value)") }
+        }
+      }
+      for (number, thread) in (report["threads"] as? [Object] ?? []).enumerated() {
+        lines.append("Thread \(number)" + (thread["triggered"] as? Bool == true ? " crashed" : ""))
+        for frame in thread["frames"] as? [Object] ?? [] {
+          guard let image = frame["imageIndex"] as? Int, let offset = frame["imageOffset"] as? Int
+          else { continue }
+          let symbol = clean(frame["symbol"] as? String ?? "")
+          lines.append("Image \(image) + \(offset) \(symbol)")
+        }
+      }
+    }
+    let result = clean(lines.joined(separator: "\n"))
+    return result.isEmpty ? nil : result
+  }
+}

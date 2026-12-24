@@ -1,13 +1,26 @@
 import APKInspector
+import AppKit
 import Foundation
 import PlayerCore
 
 /// Diagnostics use the same parser and transport as the Finder workflow.
 enum Diagnostics {
   static func run(_ arguments: [String]) async throws {
-    let usage = "Use --inspect <package> ... or --probe <runtime directory>."
+    let usage = """
+      Use --inspect <package> ..., --probe <runtime directory> or
+      --diagnostics <output.zip> [--include-apps] [--include-crashes].
+      """
     guard let command = arguments.first, arguments.count >= 2 else { throw PlayerError(usage) }
     switch command {
+    case "--diagnostics":
+      let output = URL(fileURLWithPath: arguments[1])
+      let flags = Set(arguments.dropFirst(2))
+      guard output.pathExtension.lowercased() == "zip", !arguments[1].hasPrefix("--"),
+        flags.isSubset(of: ["--include-apps", "--include-crashes"])
+      else { throw PlayerError(usage) }
+      let bundle = await snapshot(
+        includeApps: flags.contains("--include-apps"), includeCrashes: flags.contains("--include-crashes"))
+      try await bundle.save(to: output)
     case "--inspect":
       let urls = arguments.dropFirst().map { URL(fileURLWithPath: $0) }
       for (url, result) in PackageArchive.inspectBatch(urls, guestSDK: PackageArchive.guestSDK) {
@@ -37,6 +50,35 @@ enum Diagnostics {
       ])
     default: throw PlayerError(usage)
     }
+  }
+
+  @MainActor
+  static func snapshot(
+    session: RuntimeManager? = nil, includeApps: Bool, includeCrashes: Bool
+  ) -> DiagnosticsBundle {
+    let settings = session?.settings ?? UserDefaults.standard.data(forKey: "runtimeConfiguration")
+      .flatMap { try? JSONDecoder().decode(RuntimeConfiguration.self, from: $0) }
+      ?? RuntimeConfiguration()
+    var bundle = DiagnosticsBundle(settings: settings)
+    bundle.includeApps = includeApps
+    bundle.includeCrashes = includeCrashes
+    bundle.displays = NSScreen.screens.map { screen in
+      let scale = screen.backingScaleFactor
+      return .init(
+        width: Int(screen.frame.width * scale), height: Int(screen.frame.height * scale),
+        scale: scale, maximumHz: screen.maximumFramesPerSecond)
+    }
+    if let session {
+      bundle.runtime = session.runtime ?? bundle.runtime
+      bundle.phase = session.phase.label
+      bundle.bootTime = session.bootTime
+      bundle.graphics = session.graphics
+      if includeApps, session.record != nil { bundle.apps = session.library }
+    } else if let record = SessionRecord.current() {
+      bundle.runtime = record.runtime
+      bundle.phase = "App list received (running or paused)"
+    }
+    return bundle
   }
 
   private static func printJSON(_ object: [String: Any]) throws {
