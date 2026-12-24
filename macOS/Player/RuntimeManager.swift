@@ -444,7 +444,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         }
       } catch {
         guard let self, self.identifier == token, !Task.isCancelled else { return }
-        if let process = plan.process, !process.isRunning { return }
+        if let process = plan.process, !process.isRunning || self.phase == .stopping { return }
         self.error = error.localizedDescription
         self.stop()
       }
@@ -557,7 +557,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       let message =
         "Android is waiting to write to disk. Free space on the Mac volume that holds this instance."
       diskWarning = message
-      if error == nil { error = message }
+      // While Android stops, the runtime page shows this. An alert could block a quit.
+      if error == nil, phase != .stopping { error = message }
       onShowLibrary?()
     case .other("disk full off"):
       clearDiskWarning()
@@ -676,6 +677,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard phase != .stopped, phase != .stopping else { return }
     phase = .stopping
     failWaitingLaunchers()
+    if diskWarning != nil, ownsEngine {
+      // Android can't finish until there is room. Say so in place of the alert.
+      if error == diskWarning { error = nil }
+      onShowLibrary?()
+    }
     if let preparing {
       preparing.cancel()
       return
@@ -738,16 +744,15 @@ final class RuntimeManager: NSObject, ObservableObject {
     reply?(allow)
   }
 
+  /// Leaves the event subscription running. Android can still fill the disk while it
+  /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
     connection?.cancel()
-    subscription?.cancel()
     cancelClockSync()
     clockSession = nil
     needsClockSyncBeforeLaunch = false
     resetMicrophone(status: Self.microphoneOffline)
-    clearDiskWarning()
     connection = nil
-    subscription = nil
     record?.withdraw()
     notify(Self.sessionEnded)
     record = nil
@@ -799,6 +804,9 @@ final class RuntimeManager: NSObject, ObservableObject {
       control?.close()
       disconnect()
     }
+    subscription?.cancel()
+    subscription = nil
+    clearDiskWarning()
     if let process = plan?.process, !process.isRunning {
       for name in frameNames { _ = shm_unlink(name) }
     }
