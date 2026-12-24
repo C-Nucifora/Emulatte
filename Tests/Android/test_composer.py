@@ -662,6 +662,12 @@ class Cache(Scratch):
         with self.assertRaisesRegex(ValueError, "cached base differs"):
             self.run_cached()
 
+    def test_result_checked_against_stubs_is_not_reused_for_an_image(self):
+        self.write("change.patch", "1")
+        self.assertEqual(self.run_cached(), ["base", "patched"])
+        self.assertEqual(self.run_cached("--system-lib64", str(self.work)), ["patched"])
+        self.assertEqual(self.run_cached("--system-lib64", str(self.work)), [])
+
     def test_tree_links_inputs_and_patches_a_copy(self):
         aosp = self.work / "aosp"
         self.write("aosp/device/generic/goldfish/hals/hwc3/Display.cpp", "stock\n")

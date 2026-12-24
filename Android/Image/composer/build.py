@@ -200,7 +200,8 @@ def main(argv):
         raise ValueError(f"{args.stock_apex} is not the composer APEX of the pinned CI build")
     scripts = sorted(HERE.glob("*.py"))
     base_key = digest(HERE / "inputs.ini", *scripts)
-    patch_key = digest(base_key, *args.patches)
+    # A result checked against the stubs only must not stand in for one checked against the image.
+    patch_key = digest(base_key, "image" if args.system_lib64 else "stubs", *args.patches)
     aosp = args.cache / "aosp"
     base = args.cache / "base" / base_key[:16]
     result = args.cache / "patched" / patch_key[:16]
