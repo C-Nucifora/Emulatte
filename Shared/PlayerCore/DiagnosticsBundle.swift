@@ -215,13 +215,14 @@ extension DiagnosticsBundle {
       + #"(?<![0-9a-z:])(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}|"#
       + #"(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?![0-9a-z:]|\.[0-9])"#)
   private static let path = try! NSRegularExpression(
-    pattern: #"(?:^|[\s"'=:~(\[{])/[^/\s]|file://|\\/"#)
+    pattern: #"(?<![\w./])/[^/\s]|\\/"#)
   private static let privateLine = try! NSRegularExpression(
-    pattern: #"(?i)authorization\s*["']?\s*[:=]|bearer\s+|token|password|passwd|api[_-]?key|secret|://[^/\s@]+:[^/\s@]*@|"#
+    pattern: #"(?i)authorization\s*["']?\s*[:=]|bearer\s+|token|password|passwd|api[_-]?key|secret|cookie|://|"#
+      + #"serial[ _-]?n(?:o\b|um)|(?:hardware|platform)[ _-]?uuid|imei|imsi|iccid|\bmeid\b|android[_-]?id|ssid|"#
       + #"clipboard|clipdata|pasteboard|notif(?:y|ication)|shared[ _-]?(?:dir|folder)|avo_shared|"#
-      + #"/data/|/sdcard/|/storage/|/Volumes/|/Users/[^/\s]+/|@[^\s]+\."#)
+      + #"/data/|/sdcard/|/storage/|/Volumes/|/var/folders/|/Users/[^/\s]+/|@[^\s]+\."#)
   private static let package = try! NSRegularExpression(
-    pattern: #"(?i)\b[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*|\b(?:package|pkg|apps?)\s*[:=]"#)
+    pattern: #"(?i)\b[0-9_]*[a-z][a-z0-9_]*(?:\.[a-z]|(?:/[a-z][a-z0-9_]*){2})|\b(?:package|pkg|apps?)\s*[:=]"#)
 
   private func clean(_ value: String) -> String {
     Self.redact(value, includeApps: includeApps, excludePaths: true)

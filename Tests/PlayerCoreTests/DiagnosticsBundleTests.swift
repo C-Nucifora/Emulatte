@@ -69,6 +69,22 @@ struct DiagnosticsBundleTests {
     #expect(redact("Pat's, pats, pat_1 and José Pat") == "~'s, ~s, ~_1 and ~")
   }
 
+  @Test func dropsIdentifiersPathsAndWebAddresses() {
+    let lines = [
+      "serial number ABC", "IOPlatformSerialNumber ABC", "androidboot.serialno=ABC", "Hardware UUID: ABC",
+      "imei 490154203237518", "android_id 9774d56d682e549c", "associated SSID \"Home\"", "Cookie: sid=1",
+      "GET https://bank.example/login?acct=42", "args --dir,/private/var/folders/ab/T", "open </opt/project>",
+    ]
+    for line in lines {
+      #expect(DiagnosticsBundle.redact(line, includeApps: true, excludePaths: true).isEmpty, "\(line)")
+    }
+    for line in ["class Lcom/example/bank/Main; not found", "task 1com.bank died"] {
+      #expect(DiagnosticsBundle.redact(line, excludePaths: true).isEmpty, "\(line)")
+    }
+    let kept = "read/write ok, 5 MB/s, n/a, serial console on"
+    #expect(DiagnosticsBundle.redact(kept, computer: [], excludePaths: true) == kept)
+  }
+
   private struct Manifest: Decodable {
     let files: [String: Int]
     let logTailBytes: Int
