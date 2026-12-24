@@ -76,6 +76,9 @@ PRODUCT_PACKAGE_OVERLAYS += vendor/emulatte/Image/overlay
 # A separate APK, so it can also be added to a prebuilt image.
 PRODUCT_PACKAGES += EmulatteFrameworkOverlay
 
+# Set ro.emulatte.composer_sha256 to the hash of the composer APEX this build installs.
+PRODUCT_PACKAGES += emulatte-composer.rc
+
 # The generic system product restricts properties from derived products.
 PRODUCT_SYSTEM_EXT_PROPERTIES += \
     ro.egl.blobcache.multifile=true \

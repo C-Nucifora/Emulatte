@@ -1,5 +1,8 @@
 """Inventory the player on top of Cuttlefish and compare both directions offline."""
 
+import contextlib
+import hashlib
+import io
 import re
 import subprocess
 import sys
@@ -13,6 +16,7 @@ IMAGE = ANDROID / "Image"
 TOOL = IMAGE / "remix"
 GUEST = ANDROID / "GuestService"
 sys.path[:0] = [str(TOOL), str(IMAGE / "composer")]
+import apex
 import blueprint
 import packages
 import payload
@@ -160,6 +164,30 @@ class RepackParity(unittest.TestCase):
         # The repack compiles the same goldfish revision the source build checks.
         pins = (IMAGE / "composer/inputs.ini").read_text()
         self.assertIn(f"/device/generic/goldfish/+archive/{revision}.tar.gz", pins)
+
+    def test_both_images_name_the_composer_they_carry(self):
+        tree = blueprint.Tree(IMAGE / "composer")
+        script = tree.module("emulatte-composer.rc")
+        self.assertIn(script["name"], self.product["PRODUCT_PACKAGES"].split())
+        self.assertEqual((script["_type"], script["sub_dir"], script["system_ext_specific"]),
+                         ("prebuilt_etc", "init", True))
+        rule = tree.module(script["src"].removeprefix(":"))
+        # Soong gives a plain genrule no variant that an APEX has.
+        self.assertEqual(rule["_type"], "java_genrule")
+        # The input is the APEX the repacker replaces, by its name in goldfish's Soong namespace.
+        self.assertEqual(rule["srcs"], [f"//device/generic/goldfish:{Path(apex.NAME).stem}"])
+        with tempfile.TemporaryDirectory() as tmp:
+            built, out = Path(tmp, apex.NAME), Path(tmp, rule["out"][0])
+            built.write_bytes(b"composer")
+            command = rule["cmd"].replace("$(in)", str(built)).replace("$(out)", str(out)).replace("$$", "$")
+            subprocess.run(["sh", "-c", command], check=True)
+            data = {"properties": {}}
+            with contextlib.redirect_stdout(io.StringIO()):
+                remix.stamp_composer(data, built)
+            (key, value), = data["properties"]["system_ext"].items()
+            self.assertEqual(value, hashlib.sha256(b"composer").hexdigest())
+            self.assertEqual(out.read_text(), f"on early-init\n    setprop {key} {value}\n")
+        self.assertIn(key, (GUEST / "sepolicy/private/property_contexts").read_text().split())
 
     def test_external_displays_stay_opt_in(self):
         patch = (IMAGE / "goldfish-external-display.patch").read_text()
@@ -386,7 +414,7 @@ esac
                          "vendor/emulatte/GuestService/sepolicy/private")
         self.assertCountEqual(self.data["policy"], (GUEST / "sepolicy/private").glob("*"))
         self.assertCountEqual(self.product["PRODUCT_PACKAGES"].split(),
-                              [app["name"], "EmulatteFrameworkOverlay"])
+                              [app["name"], "EmulatteFrameworkOverlay", "emulatte-composer.rc"])
 
     def test_framework_resources(self):
         self.assertEqual(self.product["PRODUCT_PACKAGE_OVERLAYS"], "vendor/emulatte/Image/overlay")

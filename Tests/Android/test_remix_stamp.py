@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -28,6 +29,23 @@ class ImageStamp(unittest.TestCase):
                     "ro.emulatte.stock_build": "123",
                     "ro.emulatte.features": "",
                 }})
+
+    def composer_stamp(self, apex):
+        data = {"properties": {}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            remix.stamp_composer(data, apex)
+        return data["properties"]["system_ext"]
+
+    def test_composer_is_named_by_its_bytes(self):
+        key = "ro.emulatte.composer_sha256"
+        self.assertEqual(self.composer_stamp(None), {key: "stock"})
+        with tempfile.TemporaryDirectory() as tmp:
+            apex = Path(tmp) / "composer.apex"
+            for data in (b"one", b"two"):
+                apex.write_bytes(data)
+                self.assertEqual(self.composer_stamp(apex), {key: hashlib.sha256(data).hexdigest()})
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            remix.stamp_composer({"properties": {"vendor": {key: "other"}}}, None)
 
     def test_reject_shadowed_stamp(self):
         data = {"properties": {"product": {"ro.emulatte.features": "other"}}, "files": []}

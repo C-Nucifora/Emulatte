@@ -40,16 +40,17 @@ On the 12.9 GB Ubuntu builder a run with cached downloads and a cached composer 
 
 ## Identify a booted image
 
-The repacker prints four read-only properties and writes them to `system_ext/etc/build.prop`. Read them on the Mac with adb connected to the guest.
+The repacker prints five read-only properties and writes them to `system_ext/etc/build.prop`. Read them on the Mac with adb connected to the guest.
 
 ```sh
 adb shell getprop ro.emulatte.revision
 adb shell getprop ro.emulatte.payload_sha256
 adb shell getprop ro.emulatte.stock_build
 adb shell getprop ro.emulatte.features
+adb shell getprop ro.emulatte.composer_sha256
 ```
 
-The revision is the full Git commit. A `-dirty` suffix means the checkout had staged, unstaged or untracked changes. The hash covers the bytes of [payload.json](payload.json). Use the commit to recover the referenced makefiles, resources and guest code. A dirty build cannot be reconstructed from the stamp alone. The stock build is the Android CI number, such as `17174557`. An APK update leaves the image stamp alone.
+The revision is the full Git commit. A `-dirty` suffix means the checkout had staged, unstaged or untracked changes. The hash covers the bytes of [payload.json](payload.json). Use the commit to recover the referenced makefiles, resources and guest code. A dirty build cannot be reconstructed from the stamp alone. The stock build is the Android CI number, such as `17174557`. The last property is the hash of [the composer APEX](../composer/README.md#which-composer-an-image-carries), or `stock`. A source build sets it too. An APK update leaves the image stamp alone.
 
 Send `{"v":1,"op":"image.info"}` to read the [image metadata](../../GuestService/README.md#image-identity). The reply's `image` object includes `revision`, `payloadSHA256`, `stockBuild` and `features`. Missing build strings are empty. A missing feature list gives an empty array. The source build still records the checkout in `out/dist/player-revision.txt` when you follow the [build instructions](../README.md#build-and-record-the-inputs).
 
@@ -97,6 +98,7 @@ The table lists changes from CI build 17174557. Product variables come from [aos
 | `PRODUCT_PACKAGES`, [EmulatteFrameworkOverlay](../overlay/EmulatteFrameworkOverlay/res/values/config.xml) | Install on system_ext with priority 1, `config_disableLockscreenByDefault=true`, `config_multiuserMaximumUsers=1`, `config_enableMultiUserUI=false` and `config_defaultFirstUserRestrictions=[no_bluetooth]` |
 | `PRODUCT_PACKAGES`, [GuestService](../../GuestService/Android.bp), [BoardConfig.mk](../player_arm64/BoardConfig.mk) | Install system_ext privileged `EmulatteGuestService`, `libplayerguest_jni.so`, permission allowlist and private SELinux rules and app mapping from `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS` |
 | `BOARD_VENDOR_SEPOLICY_DIRS`, [setup_wifi.te](../sepolicy/vendor/setup_wifi.te) | Append the two [VirtWifi route messages](../../GuestService/README.md#networking) to `vendor/etc/selinux/vendor_sepolicy.cil` |
+| `PRODUCT_PACKAGES`, [emulatte-composer.rc](../composer/Android.bp) | Set `ro.emulatte.composer_sha256` to the SHA-256 of the installed composer APEX. The source build sets it from init, the repack in system_ext `build.prop` |
 | `PRODUCT_BUILD_PVMFW_IMAGE=false` | Omit the firmware disk and its AVB descriptors |
 | [cuttlefish.patch](../cuttlefish.patch) | Remove product `ro.com.google.locationfeatures` and vendor `remote_provisioning.hostname` and `remote_provisioning.tee.rkp_only` |
 | Same patch and board adb checks | Development exception. Keep stock `set_adb`, product `persist.adb.tcp.port` and stock behaviour for product `ro.adb.secure` and system `service.adb.listen_addrs` |

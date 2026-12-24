@@ -233,7 +233,7 @@ The other fields are strings, including `sdk`. A missing property gives an empty
 | `type` | `ro.build.type` |
 | `securityPatch` | `ro.build.version.security_patch` |
 
-[SystemProperties.get](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/os/SystemProperties.java#138) reads each key. The [system_ext mappings](sepolicy/private/property_contexts) label the four Emulatte keys as `build_prop`. [Android init](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/property_service.cpp#1292) loads this file. [Platform policy](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/private/domain.te#528) already allows all domains to read `build_prop` and `fingerprint_prop`.
+[SystemProperties.get](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/os/SystemProperties.java#138) reads each key. The [system_ext mappings](sepolicy/private/property_contexts) label the Emulatte keys as `build_prop`. [Android init](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/property_service.cpp#1292) loads this file. [Platform policy](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/private/domain.te#528) already allows all domains to read `build_prop` and `fingerprint_prop`.
 
 ### Package installs
 

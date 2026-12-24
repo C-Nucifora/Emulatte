@@ -1,0 +1,21 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Stamp the source build with the SHA-256 of the composer APEX it installs. Soong's build.prop
+// takes only files from the source tree, so init sets this property. The repacker writes the
+// same property to build.prop. A plain genrule cannot depend on an APEX.
+java_genrule {
+    name: "gen-emulatte-composer.rc",
+    srcs: ["//device/generic/goldfish:com.android.hardware.graphics.composer.ranchu"],
+    out: ["emulatte-composer.rc"],
+    cmd: "echo 'on early-init' > $(out) && " +
+        "echo \"    setprop ro.emulatte.composer_sha256 $$(sha256sum $(in) | cut -d ' ' -f 1)\" >> $(out)",
+}
+
+prebuilt_etc {
+    name: "emulatte-composer.rc",
+    src: ":gen-emulatte-composer.rc",
+    sub_dir: "init",
+    system_ext_specific: true,
+}

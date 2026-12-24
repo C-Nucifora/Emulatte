@@ -154,6 +154,12 @@ Read from apexd at `system/apex` 2e7861ee, the revision in the CI manifest. None
 - The ranchu and drm_hwcomposer APEXes share the module name `com.android.hardware.graphics.composer`. If their public keys differ apexd installs neither and logs `Multi-install APEXes for com.android.hardware.graphics.composer have different public keys.`, at `apexd/apex_file_repository.cpp:96`. Signing with another key means signing both again.
 - apexd picks one of the two by file name through `ro.boot.vendor.apex.com.android.hardware.graphics.composer`, at `apexd/apex_file_repository.cpp:81`. The replacement keeps the stock file name for that reason.
 
+## Which composer an image carries
+
+`ro.emulatte.composer_sha256` is the SHA-256 of the composer APEX, or `stock` if the image keeps Google's. The repacker writes it to `build.prop`. In a source build [Android.bp](Android.bp) hashes the APEX it installs and an init script sets the property. A pinned value leads from the property to the patches in [inputs.ini](inputs.ini).
+
+Release signing changes an APEX after the build. The property keeps the hash of the file before that, so it still matches the pin and not the file in the image.
+
 ## What a device still has to show
 
 Everything above is a statement about files. These points need a booted guest.

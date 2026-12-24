@@ -160,6 +160,20 @@ def image_features(files):
     return " ".join(words)
 
 
+def set_stamp(manifest, values):
+    props = manifest["properties"].setdefault("system_ext", {})
+    for key, value in values.items():
+        if any(key in section for section in manifest["properties"].values()):
+            raise ValueError(f"reserved image property: {key}")
+        props[key] = value
+        print(f"{key}={value}")
+
+
+def stamp_composer(manifest, apex):
+    """Name the composer APEX that goes into the image. A release then signs it again."""
+    set_stamp(manifest, {"ro.emulatte.composer_sha256": sha256(apex) if apex else "stock"})
+
+
 def stamp(manifest, build, path):
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
@@ -169,15 +183,10 @@ def stamp(manifest, build, path):
     revision = git("rev-parse", "HEAD")
     if git("status", "--porcelain", "--untracked-files=normal"):
         revision += "-dirty"
-    props = manifest["properties"].setdefault("system_ext", {})
-    for key, value in (("ro.emulatte.revision", revision),
-                       ("ro.emulatte.payload_sha256", sha256(path)),
-                       ("ro.emulatte.stock_build", build),
-                       ("ro.emulatte.features", image_features(manifest["files"]))):
-        if any(key in section for section in manifest["properties"].values()):
-            raise ValueError(f"reserved image property: {key}")
-        props[key] = value
-        print(f"{key}={value}")
+    set_stamp(manifest, {"ro.emulatte.revision": revision,
+                         "ro.emulatte.payload_sha256": sha256(path),
+                         "ro.emulatte.stock_build": build,
+                         "ro.emulatte.features": image_features(manifest["files"])})
 
 
 def main(argv):
@@ -211,6 +220,7 @@ def main(argv):
             with step("Build the composer"):
                 manifest["composer"]["apex"] = composer.build(manifest["composer"],
                                                               args.work / "cache/composer")
+        stamp_composer(manifest, manifest["composer"] and manifest["composer"]["apex"])
         with step("Install payload and compile policy"):
             changed = payload.install(manifest)
         with step("Rebuild partitions and sign images"):

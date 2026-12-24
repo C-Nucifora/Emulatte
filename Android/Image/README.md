@@ -196,6 +196,8 @@ repo manifest -r -o out/dist/manifest-pinned.xml
 git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
 ```
 
+The build stamps [the composer it installs](composer/README.md#which-composer-an-image-carries) into `ro.emulatte.composer_sha256`.
+
 Soong chooses build parallelism. Keep both patches with the recorded revisions. A repo manifest omits working tree edits and the copied product.
 
 ## Optional microG image

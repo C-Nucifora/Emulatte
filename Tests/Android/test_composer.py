@@ -76,7 +76,7 @@ class Pins(Scratch):
 
     def test_no_keys_or_binaries_in_the_checkout(self):
         tracked = {p.suffix for p in TOOL.iterdir() if p.is_file()}
-        self.assertLessEqual(tracked, {".py", ".ini", ".md"})
+        self.assertLessEqual(tracked, {".py", ".ini", ".md", ".bp"})
 
     def test_expected_results_are_for_the_patches_in_the_checkout(self):
         payload = json.loads((IMAGE / "remix/payload.json").read_text())

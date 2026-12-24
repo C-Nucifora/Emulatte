@@ -138,6 +138,7 @@ def main(argv):
     manifest["composer"] = None
     print(f"Composer: {args.composer or 'stock, without the resize patch. See --composer.'}")
     remix.stamp(manifest, args.build, PAYLOAD)
+    remix.stamp_composer(manifest, args.composer)
     variant = args.target.rsplit("-", 1)[1]
     manifest["properties"]["system_ext"]["ro.emulatte.stock_variant"] = variant
     print(f"Release {args.version} of stock {args.target} build {args.build}. Compiled code stays {variant}.")

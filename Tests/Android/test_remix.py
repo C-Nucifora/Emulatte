@@ -219,7 +219,8 @@ class Payload(Scratch):
         self.assertEqual(target.read_text(), "stock\n" + contexts.read_text())
         self.assertEqual([line.split() for line in contexts.read_text().splitlines()],
                          [[f"ro.emulatte.{key}", "u:object_r:build_prop:s0", "exact", "string"]
-                          for key in ("revision", "payload_sha256", "stock_build", "features")])
+                          for key in ("revision", "payload_sha256", "stock_build", "features",
+                                      "composer_sha256")])
 
     def test_vendor_policy_preserves_stock_rules(self):
         data = payload.load(TOOL / "payload.json")
