@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "envelope": {
+    "request": {"v": "integer", "op": "string"},
+    "reply": {"v": "integer", "ok": "boolean", "event?": "string", "error?": "string", "code?": "string"}
+  },
+  "unknown_operation": "unknown operation",
+  "operations": {
+    "list": {
+      "reply": {"sdk": "integer", "apps": [{"package": "string", "activity": "string", "label": "string", "category": "integer", "versionName": "string", "versionCode": "integer"}]},
+      "lock": "any"
+    },
+    "image.info": {
+      "reply": {"image": {"revision": "string", "payloadSHA256": "string", "stockBuild": "string", "fingerprint": "string", "release": "string", "sdk": "string", "type": "string", "securityPatch": "string"}},
+      "lock": "any"
+    },
+    "displays": {
+      "reply": {"displays": [{"id": "integer", "uniqueID": "string", "width": "integer", "height": "integer", "port": "integer", "rotation": "integer", "density": "integer"}]},
+      "lock": "any"
+    },
+    "displays.watch": {
+      "events": {"displays": {"displays": [{"id": "integer", "uniqueID": "string", "width": "integer", "height": "integer", "port": "integer", "rotation": "integer", "density": "integer"}]}},
+      "lock": "any"
+    },
+    "display.density": {
+      "request": {"display": "integer", "port": "integer", "density": "integer"},
+      "lock": "any"
+    },
+    "launch": {
+      "request": {"package": "string", "activity": "string", "display": "integer"},
+      "codes": ["locked"],
+      "lock": "unlocked"
+    },
+    "icon": {
+      "request": {"package": "string", "size?": "integer"},
+      "reply": {"png": "string", "adaptive": "boolean"},
+      "lock": "any"
+    },
+    "install": {
+      "request": {"package": "string", "parts": [{"name": "string", "size": "integer"}]},
+      "bytes": true,
+      "lock": "any"
+    },
+    "uninstall": {
+      "request": {"package": "string"},
+      "codes": ["locked", "not_installed", "refused", "cancelled"],
+      "lock": "unlocked"
+    },
+    "app.info": {
+      "request": {"package": "string"},
+      "reply": {"label": "string", "versionName": "string", "versionCode": "integer", "installed": "integer", "updated": "integer", "targetSdk": "integer", "minSdk": "integer", "system": "boolean", "enabled": "boolean", "activities": [{"activity": "string", "label": "string"}], "permissions": [{"name": "string", "granted": "boolean"}], "storage?": {"appBytes": "integer", "dataBytes": "integer", "cacheBytes": "integer"}},
+      "codes": ["not_installed"],
+      "lock": "any"
+    },
+    "app.stop": {
+      "request": {"package": "string"},
+      "codes": ["locked", "not_installed", "refused"],
+      "lock": "unlocked"
+    },
+    "app.settings": {
+      "request": {"package": "string", "display": "integer"},
+      "codes": ["locked", "not_installed"],
+      "lock": "unlocked"
+    },
+    "app.clear.request": {
+      "request": {"package": "string", "display": "integer"},
+      "codes": ["locked", "not_installed", "refused"],
+      "lock": "unlocked"
+    },
+    "settings.open": {
+      "request": {"page": "string", "display": "integer"},
+      "codes": ["locked"],
+      "lock": "unlocked"
+    },
+    "location.set": {
+      "request": {"enabled": "boolean"},
+      "codes": ["refused"],
+      "lock": "any"
+    },
+    "obb.list": {
+      "request": {"package": "string"},
+      "reply": {"files": [{"name": "string", "size": "integer"}]},
+      "codes": ["locked", "not_installed"],
+      "lock": "unlocked"
+    },
+    "obb.import": {
+      "request": {"package": "string", "name": "string", "size": "integer"},
+      "bytes": true,
+      "codes": ["locked", "not_installed"],
+      "lock": "unlocked"
+    },
+    "obb.remove": {
+      "request": {"package": "string", "name": "string"},
+      "codes": ["locked", "not_installed"],
+      "lock": "unlocked"
+    },
+    "clipboard.get": {
+      "reply": {"text": "string"},
+      "matched_text": ["Sensitive items cannot be exported"],
+      "lock": "unlocked"
+    },
+    "clipboard.set": {
+      "request": {"text": "string"},
+      "lock": "unlocked"
+    },
+    "clipboard.watch": {
+      "events": {"ready": {}, "changed": {"seq": "integer", "text": "string"}, "disconnected": {}},
+      "codes": ["busy"],
+      "lock": "content"
+    },
+    "content.offer": {
+      "request": {"display": "integer", "package": "string", "files?": ["string"], "text?": "string"},
+      "one_of": ["files", "text"],
+      "codes": ["locked", "unsupported"],
+      "lock": "unlocked"
+    },
+    "clock.set": {
+      "request": {"millis": "integer", "timezone?": "string"},
+      "matched_text": ["timezone "],
+      "lock": "any"
+    },
+    "host.state": {
+      "request": {"appearance?": "string", "languages?": ["string"], "hour24?": "boolean", "fontScale?": "number", "resume?": ["string"]},
+      "reply": {"following": ["string"]},
+      "lock": "any"
+    },
+    "file.import": {
+      "request": {"name": "string", "size": "integer"},
+      "bytes": true,
+      "reply": {"name": "string"},
+      "lock": "unlocked"
+    },
+    "file.export": {
+      "reply": {"name?": "string", "size?": "integer", "cancelled?": "boolean"},
+      "followups": {"file.accept": {"request": {"limit?": "integer"}}},
+      "reply_bytes": true,
+      "lock": "unlocked"
+    },
+    "folder.attach": {
+      "request": {"root": {"id": "string", "name": "string", "directory": "boolean", "size": "integer", "modified": "integer", "writable": "boolean"}},
+      "guest_ops": {
+        "stat": {"request": {"id": "string"}, "reply": {"entry": {"id": "string", "name": "string", "directory": "boolean", "size": "integer", "modified": "integer", "writable": "boolean"}}},
+        "list": {"request": {"id": "string"}, "reply": {"entry?": {"id": "string", "name": "string", "directory": "boolean", "size": "integer", "modified": "integer", "writable": "boolean"}, "done?": "boolean"}},
+        "child": {"request": {"parent": "string", "id": "string"}, "reply": {"child": "boolean"}},
+        "create": {"request": {"parent": "string", "name": "string", "directory": "boolean"}, "reply": {"entry": {"id": "string", "name": "string", "directory": "boolean", "size": "integer", "modified": "integer", "writable": "boolean"}}},
+        "open": {"request": {"id": "string", "mode": "string"}, "reply": {"handle": "string"}},
+        "prepare": {"request": {"id": "string", "mode": "string"}, "reply": {"handle": "string"}},
+        "truncate": {"request": {"handle": "string"}},
+        "size": {"request": {"handle": "string"}, "reply": {"size": "integer"}},
+        "read": {"request": {"handle": "string", "offset": "integer", "size": "integer"}, "reply": {"size": "integer"}, "reply_bytes": true},
+        "write": {"request": {"handle": "string", "offset": "integer", "size": "integer"}, "bytes": true, "reply": {"size": "integer"}},
+        "sync": {"request": {"handle": "string"}},
+        "close": {"request": {"handle": "string"}}
+      },
+      "lock": "unlocked"
+    },
+    "notifications.status": {
+      "reply": {"allowed": "boolean"},
+      "lock": "any"
+    },
+    "notifications.request": {
+      "reply": {"allowed": "boolean"},
+      "lock": "any"
+    },
+    "notifications.watch": {
+      "events": {"ready": {}, "posted": {"id": "string", "package": "string", "label": "string", "title": "string", "text": "string"}, "removed": {"id": "string"}, "disconnected": {}},
+      "lock": "content"
+    },
+    "text.attach": {
+      "request": {"port": "integer"},
+      "events": {"ready": {}, "editor": {"display": "integer", "package": "string", "inputType": "integer", "imeOptions": "integer", "password": "boolean", "restart": "boolean", "action?": "integer"}, "idle": {}, "caret": {"rect?": ["integer"], "size?": ["integer"]}, "applied": {"seq": "integer"}, "moved": {"seq": "integer", "composing": "boolean"}},
+      "followups": {"commit": {"request": {"seq": "integer", "text": "string", "replace?": "integer"}}, "compose": {"request": {"seq": "integer", "text": "string", "selection?": ["integer"], "replace?": "integer"}}, "finish": {"request": {"seq": "integer"}}, "delete": {"request": {"seq": "integer", "before": "integer"}}, "action": {"request": {"seq": "integer", "id": "integer"}}, "key": {"request": {"seq": "integer", "code": "integer", "meta?": "integer"}}},
+      "lock": "content"
+    },
+    "a11y.session": {
+      "events": {"ready": {}, "disconnected": {}},
+      "codes": ["busy", "unavailable"],
+      "lock": "any"
+    },
+    "a11y.watch": {
+      "request": {"display": "integer"},
+      "events": {"ready": {}, "locked": {}, "disconnected": {}, "announce": {"text": "string", "priority": "string"}, "snapshot": {"seq": "integer", "roots": ["integer"], "focus": "any", "truncated": "boolean", "nodes": [{"id": "integer", "role": "string", "bounds": ["integer"], "children": ["integer"], "label?": "string", "value?": "string", "hint?": "string", "state?": "string", "help?": "string", "enabled?": "boolean", "focused?": "boolean", "selected?": "boolean", "password?": "boolean", "expanded?": "boolean", "checked?": "integer", "range?": {"min": "number", "max": "number", "current": "number"}, "rows?": "integer", "columns?": "integer", "row?": "integer", "column?": "integer", "rowSpan?": "integer", "columnSpan?": "integer", "selection?": ["integer"], "live?": "string", "actions?": ["any"]}]}},
+      "codes": ["disabled"],
+      "lock": "content"
+    },
+    "a11y.action": {
+      "request": {"display": "integer", "node": "integer", "action": "any", "text?": "string", "selection?": ["integer"]},
+      "codes": ["locked", "disabled", "stale", "refused"],
+      "lock": "unlocked"
+    },
+    "shutdown": {
+      "lock": "any"
+    }
+  }
+}

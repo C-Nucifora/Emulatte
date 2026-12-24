@@ -204,7 +204,7 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 
 ### Image identity
 
-`image.info` takes no arguments. The Mac calls `GuestClient.imageInfo()`. The reply's `image` object contains only build metadata, so the service can return it while locked. All fields are strings, including `sdk`. A missing property gives an empty string.
+`image.info` takes no arguments. `GuestClient.imageInfo()` sends it, but nothing in the Mac app calls that yet. The reply's `image` object contains only build metadata, so the service can return it while locked. All fields are strings, including `sdk`. A missing property gives an empty string.
 
 | Field | Android property |
 | --- | --- |
@@ -796,6 +796,11 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
 | `refused` | The guest or Android refused the operation. |
 | `cancelled` | The user cancelled the uninstall in Android. |
+| `busy` | Another `clipboard.watch` or accessibility session is already open. |
+| `unsupported` | No activity in the app accepts the offered content. |
+| `unavailable` | Android did not start the accessibility bridge. |
+| `disabled` | No accessibility session is open. |
+| `stale` | The element is no longer in the last accessibility snapshot, or its view is gone. |
 
 Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.
 
@@ -825,6 +830,33 @@ sh Tests/GuestService/run.sh
 ```
 
 It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They also cover the roles, pruning, order, IDs, limits, passwords, timing and encoding of accessibility snapshots. The OBB file tests cover names, replacement, free space, cleanup and removal on the host filesystem. They need no Android device or VM. Check the installer mount, ownership, game access, lock changes and image properties on a running guest.
+
+### Protocol contract
+
+[protocol.json](protocol.json) is the checked source for protocol v1: each operation's fields, error codes, lock rule and events. `Tests/Android/test_protocol_contract.py` compares it with the guest service, the Mac client and the Python test client. `Tests/Android/test_protocol_readme.py` compares it with the tables, examples and codes in this file. Both run with the other Python tests.
+
+To add an operation, add its entry to `protocol.json`, add rows to the operation and lock tables, describe it in a section and run both tests. A new error code also goes in the table under [Errors and logs](#errors-and-logs). A new field in an existing operation needs the same five-line change: edit its entry, edit its row or field table and run both tests. A simple entry takes five lines:
+
+```json
+"example.set": {
+  "request": {"package": "string", "level?": "integer"},
+  "codes": ["locked"],
+  "lock": "unlocked"
+},
+```
+
+A type is `string`, `integer`, `number`, `boolean`, `any` for a value with more than one type, a one item array or an object. `?` after a field name makes it optional. `lock` is `any`, `unlocked`, or `content` for a stream that connects at any time and sends personal data only while unlocked. The other keys are `reply`, `events`, `bytes` and `reply_bytes` for raw bytes, `one_of`, `followups` for later messages from the Mac, `guest_ops` for requests from the guest and `matched_text` for error text that a client matches on.
+
+A known mismatch is an expected failure in the tests. Once it is fixed, the run fails with an unexpected success until you delete that finding.
+
+The tests scan source as text.
+
+- They show that each operation has a dispatch case, that each name in the contract appears in a class that case reaches, and that the Mac declares each field in an `Encodable` or `Decodable` struct in a file it sends the operation from, or in a file that declares a type used there.
+- They catch a field, event or error code that the guest names and the contract lacks. That check looks at all guest sources at once, so it cannot tell which operation is missing it.
+- They cannot show that a name belongs to this operation rather than another in the same files, that the code treats it with the listed type or as optional, or that a lock check runs. The lock rule is compared with the lock table only.
+- They say nothing about behaviour on a device. The Python client results are a report, apart from failing on an unknown operation name.
+
+The scans know the ways the code builds and reads frames today. A new helper needs a new pattern in `Tests/Android/protocol_contract.py`.
 
 ## Checking a running VM
 

@@ -1,0 +1,247 @@
+"""Run with python3 -B Tests/Android/test_protocol_contract.py. No Android tools needed.
+
+Checks protocol.json against its schema, the guest service, the Mac client and
+the Python test client. These are source scans. See the guest README for what
+they can and cannot prove.
+"""
+
+import re
+import sys
+import unittest
+
+import protocol_contract as pc
+
+
+CONTRACT = pc.load()
+OPERATIONS = CONTRACT["operations"]
+
+# Operations that the acceptance fixtures answer and the guest service does not.
+FIXTURE_OPERATIONS = {"status", "test.lock"}
+
+
+class SchemaTests(unittest.TestCase):
+    def shape(self, value, where):
+        if isinstance(value, str):
+            self.assertIn(value, pc.SCALARS, where)
+        elif isinstance(value, list):
+            self.assertEqual(len(value), 1, where)
+            self.shape(value[0], where + "[]")
+        else:
+            self.object(value, where)
+
+    def object(self, value, where):
+        self.assertIsInstance(value, dict, where)
+        self.assertEqual(len(value), len(pc.top(value)), where + " repeats a field")
+        for key, shape in value.items():
+            self.assertRegex(key, r"^[A-Za-z][A-Za-z0-9]*\??$", where)
+            self.shape(shape, f"{where}.{key}")
+
+    def strings(self, value, where):
+        self.assertIsInstance(value, list, where)
+        self.assertTrue(value and all(isinstance(item, str) and item for item in value), where)
+        self.assertEqual(len(value), len(set(value)), where)
+
+    def message(self, value, where, extra=()):
+        """The keys shared by an operation, a follow-up and a guest request."""
+        self.assertLessEqual(set(value), {"request", "reply", "bytes", "reply_bytes", *extra}, where)
+        for key in ("request", "reply"):
+            if key in value:
+                self.object(value[key], f"{where}.{key}")
+        for key in ("bytes", "reply_bytes"):
+            if key in value:
+                self.assertIs(value[key], True, f"{where}.{key} is true or left out")
+
+    def test_top_level(self):
+        self.assertEqual(set(CONTRACT), {"version", "envelope", "unknown_operation", "operations"})
+        self.assertEqual(CONTRACT["version"], 1)
+        self.assertEqual(set(CONTRACT["envelope"]), {"request", "reply"})
+        for key, value in CONTRACT["envelope"].items():
+            self.object(value, "envelope." + key)
+
+    def test_operations(self):
+        extra = ("lock", "codes", "events", "one_of", "followups", "guest_ops", "matched_text")
+        for name, op in OPERATIONS.items():
+            with self.subTest(op=name):
+                self.assertRegex(name, r"^[a-z0-9]+(\.[a-z]+)*$")
+                self.message(op, name, extra)
+                self.assertIn(op.get("lock"), pc.LOCKS)
+                for key in ("codes", "matched_text", "one_of"):
+                    if key in op:
+                        self.strings(op[key], f"{name}.{key}")
+                for field in op.get("one_of", []):
+                    self.assertIn(field + "?", op["request"])
+                for event, shape in op.get("events", {}).items():
+                    self.object(shape, f"{name}.{event}")
+                for followup, message in op.get("followups", {}).items():
+                    self.message(message, followup)
+                for guest_op, message in op.get("guest_ops", {}).items():
+                    self.message(message, f"{name}.{guest_op}")
+
+
+class GuestServiceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.java = pc.Java()
+
+    def assertFound(self, pattern, name, text, where):
+        self.assertTrue(re.search(pattern.format(re.escape(name)), text),
+                        f'{where}: the guest service has no "{name}"')
+
+    def test_dispatch_cases_match_the_contract(self):
+        cases = self.java.case_names
+        self.assertEqual(len(cases), len(set(cases)), "repeated dispatch case")
+        self.assertEqual(sorted(set(OPERATIONS) - set(cases)), [], "in protocol.json only")
+        self.assertEqual(sorted(set(cases) - set(OPERATIONS)), [], "in RequestHandler.java only")
+
+    def test_version_and_unknown_operation(self):
+        handler = self.java.files["RequestHandler"]
+        self.assertIn(f"VERSION = {CONTRACT['version']};", handler)
+        self.assertIn(f'"{CONTRACT["unknown_operation"]}"', handler)
+
+    def test_reads_request_fields(self):
+        for name, op in OPERATIONS.items():
+            if name not in self.java.cases:
+                continue  # The dispatch test reports it.
+            scope = self.java.scope(name)
+            wanted = pc.names(op.get("request", {}))
+            for followup, message in op.get("followups", {}).items():
+                self.assertIn(f'"{followup}"', scope, name)
+                wanted |= pc.names(message.get("request", {}))
+            # The guest reads the Mac's answers to its own requests too.
+            for message in op.get("guest_ops", {}).values():
+                wanted |= pc.names(message.get("reply", {}))
+            for field in sorted(wanted):
+                with self.subTest(op=name, field=field):
+                    self.assertFound(pc.JAVA_READ, field, scope, name)
+
+    def test_writes_reply_fields_and_events(self):
+        for name, op in OPERATIONS.items():
+            if name not in self.java.cases:
+                continue
+            scope = self.java.scope(name)
+            wanted = pc.names(op.get("reply", {}))
+            for event, shape in op.get("events", {}).items():
+                with self.subTest(op=name, event=event):
+                    self.assertFound(pc.JAVA_EVENT, event, scope, name)
+                wanted |= pc.names(shape)
+            for guest_op, message in op.get("guest_ops", {}).items():
+                with self.subTest(op=name, guest_op=guest_op):
+                    self.assertFound(r'(?:call\(|\?)\s*(?:"\w+"\s*:\s*)?"{}"', guest_op, scope, name)
+                wanted |= pc.names(message.get("request", {}))
+            for field in sorted(wanted):
+                with self.subTest(op=name, field=field):
+                    self.assertFound(pc.JAVA_WRITE, field, scope, name)
+
+    def test_error_codes_and_matched_text(self):
+        for name, op in OPERATIONS.items():
+            if name not in self.java.cases:
+                continue
+            scope = self.java.scope(name)
+            found = pc.java_codes(scope)
+            for code in op.get("codes", []):
+                with self.subTest(op=name, code=code):
+                    self.assertIn(code, found)
+            for text in op.get("matched_text", []):
+                with self.subTest(op=name, text=text):
+                    self.assertTrue(re.search(rf'"[^"\n]*{re.escape(text)}', scope), text)
+
+    def test_lock_queries_go_to_the_system_services(self):
+        """KeyguardManager reports an unlocked device when its query fails."""
+        users = [name for name, text in self.java.files.items() if "KeyguardManager" in text]
+        self.assertEqual(users, [])
+
+    def test_contract_lists_everything_the_guest_names(self):
+        """The other direction, over all the sources at once."""
+        source = self.java.all()
+        read = pc.java_names(pc.JAVA_READ, source)
+        self.assertEqual(sorted(read - pc.java_reads(CONTRACT)), [], "fields read")
+        # A put call, a JsonWriter name, or a key in JSON text written by hand.
+        written = pc.java_names(r'(?:\.put\(\s*"{0}"\s*,|\.name\(\s*"{0}"\s*\)|\\"{0}\\":)',
+                                source)
+        self.assertEqual(sorted(written - pc.java_writes(CONTRACT)), [], "fields written")
+        self.assertEqual(sorted(pc.java_codes(source) - pc.codes(CONTRACT)), [], "error codes")
+        events = pc.java_names(pc.JAVA_EVENT, source)
+        listed = {event for op in OPERATIONS.values() for event in op.get("events", {})}
+        self.assertEqual(sorted(events - listed), [], "events")
+
+
+class MacClientTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.swift = pc.Swift()
+        cls.unsent = sorted(name for name in OPERATIONS if not cls.swift.senders(name))
+        print(f"\nOperations with no Swift sender: {cls.unsent or 'none'}", file=sys.stderr)
+
+    def assertDeclared(self, fields, bodies, where):
+        for field in sorted(fields):
+            with self.subTest(where=where, field=field):
+                self.assertTrue(pc.swift_declares(field, bodies),
+                                f'{where}: no Swift property "{field}"')
+
+    def test_sends_only_known_operations(self):
+        known = set(OPERATIONS) | {followup for op in OPERATIONS.values()
+                                   for followup in op.get("followups", {})}
+        self.assertEqual(sorted(self.swift.sent() - known), [])
+
+    def test_fields_and_events(self):
+        for name, op in OPERATIONS.items():
+            if name in self.unsent:
+                continue
+            scope = self.swift.scope(name)
+            sent = pc.swift_structs(scope, "Encodable")
+            decoded = pc.swift_structs(scope, "Decodable")
+            encodes = pc.names(op.get("request", {}))
+            decodes = pc.names(op.get("reply", {}))
+            for followup, message in op.get("followups", {}).items():
+                with self.subTest(op=name, followup=followup):
+                    self.assertIn(f'"{followup}"', scope)
+                encodes |= pc.names(message.get("request", {}))
+            for event, shape in op.get("events", {}).items():
+                with self.subTest(op=name, event=event):
+                    self.assertIn(f'"{event}"', scope)
+                decodes |= pc.names(shape) | {"event"}
+            guest_ops = op.get("guest_ops", {})
+            if guest_ops:
+                cases = re.search(r"\benum Op\b[^{]*\{\s*case ([\w, \n]+)", scope)
+                self.assertEqual(set(re.findall(r"\w+", cases.group(1) if cases else "")),
+                                 set(guest_ops), name)
+            for message in guest_ops.values():
+                # Here the guest asks and the Mac answers.
+                decodes |= pc.names(message.get("request", {}))
+                encodes |= pc.names(message.get("reply", {}))
+            self.assertDeclared(encodes, sent, name + " sends")
+            self.assertDeclared(decodes, decoded, name + " decodes")
+
+    def test_matched_text(self):
+        clients = "\n".join(self.swift.files.values()) + pc.python_client()
+        for name, op in OPERATIONS.items():
+            for text in op.get("matched_text", []):
+                with self.subTest(op=name, text=text):
+                    self.assertIn(f'"{text}', clients, "no client matches this any more")
+
+
+class PythonClientTests(unittest.TestCase):
+    """A report. The test client covers only what the runners need."""
+
+    def test_report(self):
+        source = pc.python_client()
+        sent = pc.python_sent(source)
+        followups = {name for op in OPERATIONS.values() for name in op.get("followups", {})}
+        unnamed = {}
+        for name, op in OPERATIONS.items():
+            if name not in sent:
+                continue
+            missing = [field for field in sorted(pc.names(op.get("request", {}))
+                                                 | pc.names(op.get("reply", {})))
+                       if not re.search(rf'"{field}"|\b{field}=', source)]
+            if missing:
+                unnamed[name] = missing
+        print(f"\nOperations the Python client never sends: {sorted(set(OPERATIONS) - sent)}"
+              f"\nFields it never names, for operations it sends: {unnamed or 'none'}",
+              file=sys.stderr)
+        self.assertEqual(sorted(sent - set(OPERATIONS) - followups - FIXTURE_OPERATIONS), [],
+                         "the Python client sends an unknown operation")
+
+
+if __name__ == "__main__":
+    unittest.main()
