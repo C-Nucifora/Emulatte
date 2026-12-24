@@ -99,7 +99,7 @@ final class ClipboardFilterTest {
 
         test("state: pre-watch clip and late classifier callback are suppressed", () -> {
             ClipboardFilter filter = new ClipboardFilter();
-            filter.reset(true, 1_000L);
+            baseline(filter, 1_000L);
             ClipboardFilter.Poll initial = filter.beginPoll();
             check(!initial.needsBaseline() && !initial.dirty());
             equal(1_000L, initial.lastTimestamp());
@@ -138,7 +138,7 @@ final class ClipboardFilterTest {
 
         test("state: locked state drops changes and post-unlock baseline hides old clips", () -> {
             ClipboardFilter filter = new ClipboardFilter();
-            filter.reset(false, 0L);
+            filter.setLocked();
             check(!filter.isUnlocked());
 
             // Changes while locked are ignored.
@@ -151,7 +151,7 @@ final class ClipboardFilterTest {
             check(filter.isUnlocked());
             filter.clipChanged();
             ClipboardFilter.Poll baselinePoll = filter.beginPoll();
-            check(baselinePoll.needsBaseline() && !baselinePoll.dirty());
+            check(baselinePoll.needsBaseline() && baselinePoll.dirty());
             filter.finishBaseline(baselinePoll.generation(), 5_000L);
 
             // Clips from while locked (ts 5000) are suppressed; a copy after unlock emits seq 1.
@@ -162,9 +162,26 @@ final class ClipboardFilterTest {
             equal(1L, filter.commit(afterUnlock.generation(), 6_000L, true));
         });
 
+        test("state: user present invalidates work even if polling missed the lock", () -> {
+            ClipboardFilter filter = new ClipboardFilter();
+            baseline(filter, 1_000L);
+            filter.clipChanged();
+            ClipboardFilter.Poll stale = filter.beginPoll();
+            filter.setUnlockedPendingBaseline();
+            equal(0L, filter.commit(stale.generation(), 2_000L, true));
+            ClipboardFilter.Poll unlocked = filter.beginPoll();
+            check(unlocked.needsBaseline());
+            equal(0L, filter.commit(unlocked.generation(), 2_000L, true));
+            filter.clipChanged();
+            filter.finishBaseline(unlocked.generation(), 2_000L);
+            check(filter.beginPoll().dirty());
+            equal(0L, filter.commit(unlocked.generation(), 2_000L, true));
+            equal(1L, filter.commit(unlocked.generation(), 3_000L, true));
+        });
+
         test("state: locking during an in-flight read cancels commit and keeps seq intact", () -> {
             ClipboardFilter filter = new ClipboardFilter();
-            filter.reset(true, 1_000L);
+            baseline(filter, 1_000L);
             filter.clipChanged();
             ClipboardFilter.Poll inFlight = filter.beginPoll();
 
@@ -173,11 +190,15 @@ final class ClipboardFilterTest {
             equal(0L, filter.commit(inFlight.generation(), 2_000L, true));
 
             // Denied access at commit time also suppresses emission without advancing seq.
-            filter.reset(true, 2_000L);
+            baseline(filter, 2_000L);
             filter.clipChanged();
             ClipboardFilter.Poll denied = filter.beginPoll();
             equal(0L, filter.commit(denied.generation(), 3_000L, false));
 
+            // A failed final lock check also requires a fresh baseline.
+            check(!filter.isUnlocked());
+            filter.setUnlockedPendingBaseline();
+            filter.finishBaseline(filter.beginPoll().generation(), 3_000L);
             // Next allowed copy gets seq 1.
             filter.clipChanged();
             ClipboardFilter.Poll ok = filter.beginPoll();
@@ -186,7 +207,7 @@ final class ClipboardFilterTest {
 
         test("state: skipped clips record timestamp without advancing seq", () -> {
             ClipboardFilter filter = new ClipboardFilter();
-            filter.reset(true, 1_000L);
+            baseline(filter, 1_000L);
             filter.clipChanged();
             ClipboardFilter.Poll poll = filter.beginPoll();
             filter.recordSkipped(poll.generation(), 7_000L);
@@ -199,7 +220,7 @@ final class ClipboardFilterTest {
 
         test("state: close rejects further commits and wakes waiters", () -> {
             ClipboardFilter filter = new ClipboardFilter();
-            filter.reset(true, 1_000L);
+            baseline(filter, 1_000L);
             filter.clipChanged();
             ClipboardFilter.Poll poll = filter.beginPoll();
             filter.close();
@@ -212,6 +233,11 @@ final class ClipboardFilterTest {
         if (sFailed > 0) {
             System.exit(1);
         }
+    }
+
+    private static void baseline(ClipboardFilter filter, long timestamp) {
+        filter.setUnlockedPendingBaseline();
+        filter.finishBaseline(filter.beginPoll().generation(), timestamp);
     }
 
     private interface Body {

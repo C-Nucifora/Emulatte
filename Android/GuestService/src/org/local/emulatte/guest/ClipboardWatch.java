@@ -90,13 +90,10 @@ final class ClipboardWatch {
             clipboard.addPrimaryClipChangedListener(listener);
             listenerRegistered = true;
 
-            boolean active = GuestApplication.sharingAllowed(context);
-            long initialTimestamp = active ? currentTimestamp(clipboard) : 0;
-            if (active && !GuestApplication.sharingAllowed(context)) {
-                active = false;
-                initialTimestamp = 0;
+            if (GuestApplication.sharingAllowed(context)) {
+                filter.setUnlockedPendingBaseline();
+                baseline(context, clipboard, filter, filter.beginPoll());
             }
-            filter.reset(active, initialTimestamp);
 
             readySent = true;
             Wire.writeReply(out, event("ready").toString());
@@ -153,12 +150,7 @@ final class ClipboardWatch {
                 }
                 ClipboardFilter.Poll poll = filter.beginPoll();
                 if (poll.needsBaseline()) {
-                    long timestamp = currentTimestamp(clipboard);
-                    if (GuestApplication.sharingAllowed(context)) {
-                        filter.finishBaseline(poll.generation(), timestamp);
-                    } else {
-                        filter.setLocked();
-                    }
+                    baseline(context, clipboard, filter, poll);
                 } else if (poll.dirty()) {
                     handleChange(context, clipboard, filter, poll, out);
                 }
@@ -235,12 +227,16 @@ final class ClipboardWatch {
         }
     }
 
-    private static long currentTimestamp(ClipboardManager clipboard) {
-        try {
-            ClipDescription description = clipboard.getPrimaryClipDescription();
-            return description == null ? 0 : description.getTimestamp();
-        } catch (RuntimeException ignored) {
-            return 0;
+    private static void baseline(Context context, ClipboardManager clipboard,
+            ClipboardFilter filter, ClipboardFilter.Poll poll) {
+        // A failed read must end the watch. Treating it as an empty clipboard would let
+        // a delayed classification callback export the clip that was already there.
+        ClipDescription description = clipboard.getPrimaryClipDescription();
+        if (GuestApplication.sharingAllowed(context)) {
+            filter.finishBaseline(poll.generation(),
+                    description == null ? 0 : description.getTimestamp());
+        } else {
+            filter.setLocked();
         }
     }
 
