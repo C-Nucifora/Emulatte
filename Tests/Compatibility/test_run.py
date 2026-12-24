@@ -198,6 +198,25 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.sim.screens, {})
         self.assertEqual(row["removal"], "left_installed")
 
+    def test_lost_attach_reply_releases_only_the_new_port(self):
+        self.need_ring()
+        self.add("timeout")
+        with self.sim.lock:
+            self.sim.command("display 1 96 80 60")
+        send = run.Engine.send
+
+        def lost_reply(engine, line):
+            send(engine, line)
+            if not line.endswith(" off"):
+                engine.control.close()
+                raise TimeoutError("lost reply")
+
+        with patch.object(run.Engine, "send", lost_reply):
+            row = self.invoke("--all")["timeout"]
+        self.assertEqual(row["outcome"], "launch_failed")
+        self.assertTrue(row["closed"])
+        self.assertEqual(set(self.sim.screens), {1})
+
     def test_resume_after_interrupted_install(self):
         self.need_ring()
         self.add("first")

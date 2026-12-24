@@ -4,7 +4,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 import json
 import math
 from pathlib import Path
@@ -169,8 +169,14 @@ def attempt(row, operation, action):
         return None
 
 
-def detach(engine, guest):
-    engine.send(f"display {engine.port} off")
+def detach(args, engine, guest, acknowledged):
+    command = f"display {engine.port} off"
+    if acknowledged:
+        engine.send(command)
+    else:
+        # The original connection may still have an unread attach reply.
+        with closing(Engine(args.runtime, engine.port, args.timeout)) as recovery:
+            recovery.send(command)
     resolve(guest, engine.port, False)
     return True
 
@@ -198,7 +204,7 @@ def run_app(args, guest, port, app):
                launch_ms=None, first_change_ms=None, foreground=None, frames=None,
                png=None, logcat=None, closed=None, removal="not_attempted", errors=[])
     engine = since = None
-    attached = False
+    attaching = acknowledged = False
     stage = "cache"
     try:
         path = args.cache_dir / fetch.target_filename(app)
@@ -220,8 +226,13 @@ def run_app(args, guest, port, app):
         engine = Engine(args.runtime, port, args.timeout)
         require(port not in displays(guest), f"Port {port} already in use")
         width, height = args.size
-        engine.send(f"display {port} {width} {height} {args.hz}")
-        attached = True
+        attaching = True
+        try:
+            engine.send(f"display {port} {width} {height} {args.hz}")
+            acknowledged = True
+        except (ValueError, Unavailable):
+            attaching = False  # The engine explicitly rejected the command.
+            raise
         row["display"] = resolve(guest, port, True)
         before = baseline(engine)
         start = time.monotonic()
@@ -247,8 +258,9 @@ def run_app(args, guest, port, app):
         row["errors"].append(str(error))
         row["outcome"] = stage + "_failed"
     finally:
-        if attached:
-            row["closed"] = bool(attempt(row, "close display", lambda: detach(engine, guest)))
+        if attaching:
+            row["closed"] = bool(attempt(
+                row, "close display", lambda: detach(args, engine, guest, acknowledged)))
         if engine:
             attempt(row, "close sockets", engine.close)
         if row["install"]:

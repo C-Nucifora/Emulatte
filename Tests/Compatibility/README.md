@@ -120,7 +120,7 @@ means the measurement was unavailable or the step did not run.
 | `frames` | `blank` for one solid colour, `changing` for RGB changes in the final window, otherwise `static`. Repeated identical frames do not count as changes. |
 | `png` | Relative path `frames/<id>.png` for the last readable post-launch frame. |
 | `logcat` | Array of `am_crash` and `am_anr` event lines for the package and its subprocesses since install began. An empty array means no matches in the available log. |
-| `closed` | Whether the engine accepted unplugging the display and Android stopped listing it. |
+| `closed` | Whether the engine accepted unplugging the display and Android stopped listing it. If the attach reply was lost, the runner sends the unplug request on a fresh connection. |
 | `removal` | `not_attempted` without a confirmed install, `left_installed` without adb, `removed` on success or `failed` if removal could not be confirmed. |
 | `errors` | Array of error strings, including failed diagnostics and cleanup. |
 | `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, then the frame classification or `no_frame` if no frame was readable. |
