@@ -185,6 +185,13 @@ done < <(find "$app" -type f -print0)
 for key in NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
     [[ -n $(plist_value "$contents/Info.plist" "$key") ]] || fail "Info.plist has no $key"
 done
+if feed=$(plist_value "$contents/Info.plist" SUFeedURL); then
+    [[ $feed == https://* ]] || fail "the update feed $feed does not use https"
+    [[ -n $(plist_value "$contents/Info.plist" SUPublicEDKey) ]] || fail 'there is an update feed and no SUPublicEDKey to check it with'
+    for key in SURequireSignedFeed SUVerifyUpdateBeforeExtraction; do
+        [[ $(plist_value "$contents/Info.plist" "$key") == true ]] || fail "there is an update feed and $key is not on"
+    done
+fi
 if [[ $(plist_value "$contents/Info.plist" LSFileQuarantineEnabled) == true ]]; then
     fail 'LSFileQuarantineEnabled would quarantine every launcher the app writes'
 fi

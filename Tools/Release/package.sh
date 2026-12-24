@@ -20,7 +20,7 @@ Usage: $0 [options]
   --output PATH            release app to write (default: build/release/Emulatte.app)
   --sparkle FRAMEWORK      add Sparkle.framework
   --sparkle-license FILE   its licence (default: LICENSE beside the framework)
-  --feed-url URL           SUFeedURL, needs --sparkle
+  --feed-url URL           SUFeedURL, needs --sparkle and --update-public-key
   --update-public-key KEY  SUPublicEDKey, needs --sparkle
 EOF
     exit 2
@@ -49,6 +49,8 @@ while (( $# )); do
     shift 2
 done
 [[ -n $identity ]] || die "--identity is empty. Name a Developer ID identity, or leave the option out."
+# Without the key Sparkle can't check that an update came from us.
+[[ -z $feed || -n $public_key ]] || die '--feed-url needs --update-public-key.'
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || die 'Run this on an Apple silicon Mac.'
 [[ -f $app/Contents/Info.plist && -x $app/Contents/MacOS/Emulatte ]] ||

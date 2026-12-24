@@ -226,6 +226,24 @@ class VerifyTests(ScriptCase):
         self.info(LSMinimumSystemVersion=None)
         self.fails("Info.plist has no LSMinimumSystemVersion[^$]*Gatekeeper")
 
+    def test_an_update_feed_needs_its_key(self):
+        result = self.run_script("package.sh", "--sparkle", "x", "--feed-url", "https://updates.example/appcast.xml")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--feed-url needs --update-public-key", result.stdout)
+        safe = {
+            "SUFeedURL": "https://updates.example/appcast.xml", "SUPublicEDKey": "key",
+            "SURequireSignedFeed": True, "SUVerifyUpdateBeforeExtraction": True}
+        self.info(**safe)
+        result = self.run_script("verify.sh", self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for key, value, pattern in (
+            ("SUFeedURL", "http://updates.example/appcast.xml", "does not use https"),
+            ("SUPublicEDKey", None, "no SUPublicEDKey"), ("SURequireSignedFeed", None, "SURequireSignedFeed is not on"),
+        ):
+            with self.subTest(key):
+                self.info(**{**safe, key: value})
+                self.fails(pattern)
+
 
 class LicenceTests(unittest.TestCase):
     def setUp(self):
