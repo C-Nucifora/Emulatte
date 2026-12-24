@@ -77,17 +77,40 @@ struct Storage {
     return try JSONDecoder().decode(ImageRelease.self, from: bytes)
   }
 
-  func missing(_ chunks: [Manifest.Chunk]) throws -> [Manifest.Chunk] {
-    try chunks.filter { chunk in
-      try Task.checkCancellation()
-      let url = chunkURL(chunk)
-      guard FileManager.default.fileExists(atPath: url.path) else { return true }
-      let file = try FileHandle(forReadingFrom: url)
-      defer { try? file.close() }
-      if try matches(file, size: chunk.compressedSize, digest: chunk.digest) { return false }
-      try remove(url)
+  func reuse(_ image: Manifest.Image, progress: (Int) -> Void) throws -> Bool {
+    let source = current.appending(path: image.name)
+    let target = stage.appending(path: image.name)
+    var info = stat()
+    guard lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_size == image.size else { return false }
+    try FileManager.default.linkItem(at: source, to: target)
+    do {
+      try verify(image, progress: progress)
       return true
+    } catch ImageStoreError.imageMismatch {
+      // Never assemble into a hard link to the current installation.
+      try remove(target)
+      return false
     }
+  }
+
+  func missing(for images: [Manifest.Image]) throws -> [Manifest.Chunk] {
+    var seen = Set<String>()
+    var missing = [Manifest.Chunk]()
+    for image in images {
+      for case .data(let chunk) in image.extents where seen.insert(chunk.digest).inserted {
+        try Task.checkCancellation()
+        let url = chunkURL(chunk)
+        if FileManager.default.fileExists(atPath: url.path) {
+          let file = try FileHandle(forReadingFrom: url)
+          defer { try? file.close() }
+          if try matches(file, size: chunk.compressedSize, digest: chunk.digest) { continue }
+          try remove(url)
+        }
+        missing.append(chunk)
+      }
+    }
+    return missing
   }
 
   func checkSpace(

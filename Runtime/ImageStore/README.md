@@ -49,8 +49,9 @@ in use and finish the import before installing another release.
   Success removes the cache and old set.
 
 Space estimates count disk blocks for missing chunks, nonzero extents and
-the record. They exclude filesystem metadata. Identical installed images share
-their files through hard links and get verified again.
+the record. They exclude filesystem metadata. Reinstalling the same image set
+checks each file in staging through a hard link. The installer rebuilds only
+missing or damaged images.
 
 ## Transfer and decoding
 

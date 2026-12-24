@@ -36,7 +36,6 @@ struct Manifest: Sendable {
 
   let release: ImageRelease
   let images: [Image]
-  let chunks: [Chunk]
 
   init(bytes: Data, signature: Data, keys: [P256.Signing.PublicKey], appVersion: String) throws {
     guard bytes.count <= Self.maxBytes, signature.count <= Self.maxSignature else {
@@ -82,7 +81,6 @@ struct Manifest: Sendable {
     var hashes = [String: String]()
     var images = [Image]()
     var unique = [String: Chunk]()
-    var chunks = [Chunk]()
     var listing = ""
     for name in Self.names {
       try Task.checkCancellation()
@@ -113,7 +111,6 @@ struct Manifest: Sendable {
             guard previous == chunk else { throw invalid }
           } else {
             unique[chunk.digest] = chunk
-            chunks.append(chunk)
           }
           extents.append(.data(chunk))
         }
@@ -129,7 +126,6 @@ struct Manifest: Sendable {
     }
     release = ImageRelease(version: version, sequence: sequence, identity: identity, hashes: hashes)
     self.images = images
-    self.chunks = chunks
   }
 
   // Foundation accepts trailing commas and can auto-detect UTF-16 or UTF-32.

@@ -85,12 +85,24 @@ public struct ImageStore: Sendable {
       if let old, old.sequence > release.sequence, !allowDowngrade {
         throw ImageStoreError.downgrade
       }
-      report(.checkingSpace)
       let record = try JSONEncoder().encode(release)
-      let reuse = old?.identity == release.identity
-      let missing = try storage.missing(reuse ? [] : manifest.chunks)
+      let total = manifest.images.reduce(0) { $0 + $1.size }
+      var rebuilding = manifest.images
+      if old?.identity == release.identity {
+        var checked = 0
+        rebuilding = try manifest.images.filter { image in
+          try Task.checkCancellation()
+          let reused = try storage.reuse(image) { count in
+            report(.verifying, checked + count, total)
+          }
+          checked += image.size
+          return !reused
+        }
+      }
+      report(.checkingSpace)
+      let missing = try storage.missing(for: rebuilding)
       try storage.checkSpace(
-        images: reuse ? [] : manifest.images, missing: missing, record: record,
+        images: rebuilding, missing: missing, record: record,
         available: freeSpace(storage.root))
 
       let compressed = missing.reduce(0) { $0 + $1.compressedSize }
@@ -104,27 +116,22 @@ public struct ImageStore: Sendable {
       }
       try checkpoint(.downloaded)
 
-      let total = manifest.images.reduce(0) { $0 + $1.size }
+      let bytes = rebuilding.reduce(0) { $0 + $1.size }
       done = 0
-      report(.assembling, 0, total)
-      for image in manifest.images {
+      report(.assembling, 0, bytes)
+      for image in rebuilding {
         try Task.checkCancellation()
-        if reuse {
-          try FileManager.default.linkItem(
-            at: images.appending(path: image.name), to: storage.stage.appending(path: image.name))
-        } else {
-          try await storage.assemble(image, downloader: downloader) { count in
-            report(.assembling, done + count, total)
-          }
+        try await storage.assemble(image, downloader: downloader) { count in
+          report(.assembling, done + count, bytes)
         }
         done += image.size
       }
       try checkpoint(.assembled)
 
       done = 0
-      report(.verifying, 0, total)
-      for image in manifest.images {
-        try storage.verify(image) { count in report(.verifying, done + count, total) }
+      report(.verifying, 0, bytes)
+      for image in rebuilding {
+        try storage.verify(image) { count in report(.verifying, done + count, bytes) }
         done += image.size
       }
       try checkpoint(.verified)

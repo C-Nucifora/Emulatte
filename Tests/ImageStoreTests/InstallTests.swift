@@ -33,6 +33,20 @@ struct InstallTests {
     }
   }
 
+  @Test func reinstallRepairsOnlyMissingAndDamagedImages() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let store = fixture.store(server)
+    _ = try await store.install(from: base)
+    let requests = await server.requests.chunks.count
+    let boot = store.images.appending(path: "boot.img")
+    try Data(count: Data(contentsOf: boot).count).write(to: boot)
+    try FileManager.default.removeItem(at: store.images.appending(path: "init_boot.img"))
+    _ = try await store.install(from: base)
+    #expect(await server.requests.chunks.count == requests + 2)
+    try fixture.check(store, sequence: 1)
+  }
+
   @Test func badSignatureAndEditedManifest() async throws {
     let fixture = try Fixture()
     var server = try fixture.make()
