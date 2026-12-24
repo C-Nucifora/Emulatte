@@ -79,7 +79,9 @@ accessibilityWatch = nil
 `InputView` forwards children, hit tests and focus through a weak delegate.
 Adding children alone would leave AppKit hitting the video view and reporting
 the first responder as the focused element. The hook exposes a group while
-attached. It falls back to AppKit for native status content.
+attached, with the Android tree first and native status content after it. A key
+pressed before typing is allowed makes VoiceOver say how to start, once each
+time the window gets the keyboard.
 
 Android has one keyboard, and every action except its own accessibility focus
 [moves that keyboard](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AbstractAccessibilityServiceConnection.java#2341)

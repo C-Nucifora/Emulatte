@@ -63,7 +63,22 @@ public final class InputView: NSView, NSMenuItemValidation {
     guard let roots = guestAccessibility?.roots, !roots.isEmpty else {
       return super.accessibilityChildren()
     }
-    return roots
+    // The window's own status message is a subview.
+    return roots + (super.accessibilityChildren() ?? [])
+  }
+
+  private var saidHowToType = false
+
+  /// VoiceOver does not read the message that appears over the video. Once per visit is enough.
+  private func sayHowToType() {
+    guard guestAccessibility != nil, !saidHowToType, let window else { return }
+    saidHowToType = true
+    NSAccessibility.post(
+      element: window, notification: .announcementRequested,
+      userInfo: [
+        .announcement: "Click in this window or focus a text field to type.",
+        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+      ])
   }
 
   // These NSObject callbacks lack main actor annotations. The result is
@@ -115,6 +130,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     guard isInputEnabled, window?.isKeyWindow == true else { return false }
     guard hasTypingFocus else {
       onKeyboardFocusNeeded?()
+      sayHowToType()
       return false
     }
     return true
@@ -171,6 +187,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   public func releaseInput() {
     clickedContent = false
     typingFromAccessibility = false
+    saidHowToType = false
     gamepad.setActive(false)
     typing.interrupt()
     typing.textKeys = []

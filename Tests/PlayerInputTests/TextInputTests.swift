@@ -893,6 +893,21 @@
       #expect(view.inputContext == nil)
     }
 
+    @Test func aMessageOverTheVideoStaysReadableBesideTheAndroidTree() {
+      final class Tree: InputAccessibility {
+        let roots = [NSAccessibilityElement()]
+        var focusedElement: NSAccessibilityElement? { nil }
+        func hitTest(_ point: NSPoint) -> NSAccessibilityElement? { nil }
+      }
+      let tree = Tree()
+      view.guestAccessibility = tree
+      #expect(view.accessibilityChildren()?.count == 1)
+      view.addSubview(NSTextField(labelWithString: "Click inside this window to type"))
+      let children = view.accessibilityChildren() ?? []
+      #expect(children.count == 2)
+      #expect(children.first as? NSAccessibilityElement === tree.roots[0])
+    }
+
     @Test func textFromTheInputSystemGoesToAndroid() {
       focusEditor()
       view.setMarkedText(
