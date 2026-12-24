@@ -1,0 +1,362 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:40:21 +1000
+Subject: [PATCH] create and check writable disks as one set
+
+Android's metadata partition holds the keys for userdata, so a mixed set of
+disks loses the user's data. Prepare all six disks in a private directory and
+write disks.manifest last. Refuse to start or reboot when a disk is missing or
+its size differs from the manifest. Never overwrite a disk that is already there.
+
+The set lives in the instance directory, so refuse separate --userdata and
+--disks paths.
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 230 +++++++++++++++++++------------
+ engine/hvf/vmm/src/main.rs       |  16 +--
+ 2 files changed, 151 insertions(+), 95 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50caa3db30 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -27,7 +27,9 @@ use crate::virtio::rng::Rng;
+ use crate::virtio::sound::Sound;
+ use crate::virtio::vsock::Vsock;
+ use crate::virtio::VirtioDevice;
+-use std::io::{Read, Write};
++use std::fs::{self, File};
++use std::io::{self, Read, Write};
++use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+ use std::os::unix::net::{UnixListener, UnixStream};
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Mutex};
+@@ -37,15 +39,12 @@ pub struct Options {
+     pub images: PathBuf,
+     /// This Mac's side of a VM: shared-memory frames, logs, bootconfig.txt.
+     pub instance: PathBuf,
+-    /// The writable disks that belong with Android's data (super, vbmeta,
+-    /// misc, metadata, frp): the instance directory, unless the data lives
+-    /// elsewhere (an external drive, next to `userdata`).
++    /// Emulatte keeps all six writable images together in the instance.
+     pub disks: PathBuf,
+     /// Where the sockets go (vsock.sock, control.sock, console.sock); the
+     /// instance directory unless the path would be too long for a socket.
+     pub runtime: PathBuf,
+-    /// User data disk; blank disks are formatted by Android on first boot.
+-    /// Default: a copy of the build's userdata.img in the instance directory.
++    /// A separate upstream data disk cannot safely be paired with our metadata.
+     pub userdata: Option<PathBuf>,
+     pub cpus: usize,
+     pub memory_mib: usize,
+@@ -86,97 +85,153 @@ pub struct Options {
+     pub exit_on_reboot: bool,
+ }
+ 
+-/// Holds an exclusive lock on the instance directory for the life of the VM:
+-/// two VMs writing the same disks would corrupt them. Disks kept elsewhere
+-/// are locked too; a file system without locks (some external drives)
+-/// fails only when another VM holds the lock.
+-fn lock_instance(instance: &Path) -> Result<std::fs::File, String> {
+-    lock_directory(instance, true)?.ok_or_else(|| format!("{}: cannot lock", instance.display()))
++const DISK_MANIFEST: &str = "disks.manifest";
++const DISKS: [(&str, Option<u64>); 6] = [
++    ("super.img", None),
++    ("userdata.img", None),
++    ("vbmeta.img", None),
++    ("misc.img", Some(1 << 20)),
++    ("metadata.img", Some(64 << 20)),
++    ("frp.img", Some(1 << 20)),
++];
++
++fn present(path: &Path) -> io::Result<bool> {
++    match fs::symlink_metadata(path) {
++        Ok(_) => Ok(true),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
++        Err(e) => Err(e),
++    }
+ }
+ 
+-fn lock_directory(directory: &Path, required: bool) -> Result<Option<std::fs::File>, String> {
+-    use std::os::fd::AsRawFd;
+-    unsafe extern "C" {
+-        fn flock(fd: i32, operation: i32) -> i32;
++fn disk_file(path: &Path, writable: bool) -> io::Result<File> {
++    let metadata = fs::symlink_metadata(path).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
++    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() == 0 {
++        return Err(io::Error::other(format!("{} must be a nonempty regular file without links", path.display())));
+     }
+-    const LOCK_EX: i32 = 2;
+-    const LOCK_NB: i32 = 4;
+-    const EWOULDBLOCK: i32 = 35;
+-    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+-    let file = std::fs::File::create(directory.join("vm.lock")).map_err(|e| e.to_string())?;
+-    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+-        let error = std::io::Error::last_os_error();
+-        if required || error.raw_os_error() == Some(EWOULDBLOCK) {
+-            return Err(format!("{} is in use by another VM", directory.display()));
+-        }
+-        return Ok(None);
++    if writable && metadata.permissions().readonly() {
++        return Err(io::Error::other(format!("{} is read-only", path.display())));
+     }
+-    Ok(Some(file))
++    File::options().read(true).write(writable)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++        .open(path).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
+ }
+ 
+-/// Writable copies of the images the guest changes, made once per instance:
+-/// super and userdata, and vbmeta, whose flags `avbctl disable-verity`
+-/// changes when the user adds Google apps to the system partitions.
+-fn prepare_instance(options: &Options) -> Result<(), String> {
+-    std::fs::create_dir_all(&options.instance).map_err(|e| e.to_string())?;
+-    std::fs::create_dir_all(&options.disks).map_err(|e| e.to_string())?;
+-    for name in ["super", "userdata", "vbmeta"] {
+-        if name == "userdata" && options.userdata.is_some() {
+-            continue;
++fn disk_manifest(directory: &Path) -> io::Result<String> {
++    let mut manifest = String::from("Emulatte disks v1\n");
++    for (name, fixed_size) in DISKS {
++        let size = disk_file(&directory.join(name), true)?.metadata()?.len();
++        if fixed_size.is_some_and(|expected| size != expected) {
++            return Err(io::Error::other(format!("unexpected size for {name}")));
+         }
+-        let target = options.disks.join(format!("{name}.img"));
+-        if target.exists() {
+-            continue;
++        manifest.push_str(&format!("{name} {size}\n"));
++    }
++    Ok(manifest)
++}
++
++fn verify_disks(directory: &Path) -> io::Result<()> {
++    let mut file = disk_file(&directory.join(DISK_MANIFEST), false)?;
++    let expected = disk_manifest(directory)?;
++    let mut saved = vec![0; expected.len()];
++    if file.metadata()?.len() == saved.len() as u64 {
++        file.read_exact(&mut saved)?;
++        if saved == expected.as_bytes() {
++            return Ok(());
+         }
+-        let source = options.images.join(format!("{name}.img"));
+-        eprintln!("[vmm] preparing {name}.img");
+-        if sparse::is_sparse(&source).map_err(|e| e.to_string())? {
+-            sparse::unsparse(&source, &target).map_err(|e| format!("{name}: {e}"))?;
++    }
++    Err(io::Error::other("disk sizes do not match disks.manifest. Restore the complete disk set together"))
++}
++
++/// A restore may have added a file since preflight. Never overwrite it.
++fn publish_disk(staged: &Path, target: &Path) -> io::Result<()> {
++    use std::ffi::CString;
++    let from = CString::new(staged.as_os_str().as_encoded_bytes())?;
++    let to = CString::new(target.as_os_str().as_encoded_bytes())?;
++    // SAFETY: both NUL-terminated paths remain valid for the call.
++    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
++
++fn stage_disks(options: &Options, stage: &Path) -> io::Result<()> {
++    for (name, fixed_size) in DISKS {
++        let target = stage.join(name);
++        eprintln!("[vmm] preparing {name}");
++        let expected = if let Some(size) = fixed_size {
++            File::create_new(&target)?.set_len(size)?;
++            size
+         } else {
+-            clone_file(&source, &target)?;
++            let source = options.images.join(name);
++            let size = disk_file(&source, false)?.metadata()?.len();
++            if sparse::is_sparse(&source)? {
++                sparse::unsparse(&source, &target)?
++            } else {
++                // On macOS fs::copy tries an APFS clone before falling back to a copy.
++                fs::copy(&source, &target)?;
++                let clone = disk_file(&target, false)?;
++                let mut permissions = clone.metadata()?.permissions();
++                permissions.set_mode(permissions.mode() | 0o200);
++                clone.set_permissions(permissions)?;
++                size
++            }
++        };
++        let file = disk_file(&target, true)?;
++        if file.metadata()?.len() != expected {
++            return Err(io::Error::other(format!("incomplete {name}")));
+         }
++        file.sync_all()?;
+     }
+-    // frp: factory reset protection (PersistentDataBlockService), on
+-    // Cuttlefish's persistent disk; blank images are formatted by Android.
+-    for (name, size) in [("misc", 1u64 << 20), ("metadata", 64 << 20), ("frp", 1 << 20)] {
+-        let target = options.disks.join(format!("{name}.img"));
+-        if !target.exists() {
+-            let file = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+-            file.set_len(size).map_err(|e| e.to_string())?;
+-        }
++    let manifest = stage.join(DISK_MANIFEST);
++    let mut file = File::create_new(&manifest)?;
++    file.write_all(disk_manifest(stage)?.as_bytes())?;
++    file.sync_all()?;
++
++    // Commit the manifest last. Any partial publication fails closed on restart.
++    let directory = File::open(&options.disks)?;
++    for (name, _) in DISKS {
++        publish_disk(&stage.join(name), &options.disks.join(name))?;
+     }
+-    Ok(())
++    directory.sync_all()?;
++    publish_disk(&manifest, &options.disks.join(DISK_MANIFEST))?;
++    directory.sync_all()
+ }
+ 
+-/// APFS copy-on-write clone (falls back to a copy). `clonefile` is atomic:
+-/// it leaves either a whole clone or nothing. The fallback copy is not, so it
+-/// goes through a `.partial` file that is synced and renamed in only once it
+-/// is whole — a crash or a pulled drive then leaves no half-written image for
+-/// the next start to accept.
+-fn clone_file(source: &Path, target: &Path) -> Result<(), String> {
+-    use std::ffi::CString;
+-    use std::io::Write;
+-    unsafe extern "C" {
+-        fn clonefile(src: *const i8, dst: *const i8, flags: u32) -> i32;
++/// Keep the lock for the VM's lifetime. Only an empty disk set can be initialized.
++/// Android's metadata holds the keys for userdata. Neither can be rebuilt alone.
++fn prepare_instance(options: &Options) -> io::Result<File> {
++    let directory = &options.disks;
++    if options.userdata.is_some() || options.disks != options.instance {
++        return Err(io::Error::other("Emulatte keeps all disks in --instance. Separate --userdata and --disks paths are unsupported"));
+     }
+-    let s = CString::new(source.as_os_str().as_encoded_bytes()).unwrap();
+-    let t = CString::new(target.as_os_str().as_encoded_bytes()).unwrap();
+-    if unsafe { clonefile(s.as_ptr(), t.as_ptr(), 0) } == 0 {
+-        return Ok(());
++    fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
++    if !fs::symlink_metadata(directory)?.is_dir() {
++        return Err(io::Error::other("expected a real instance directory"));
+     }
+-    // clonefile cannot (data on another volume, or a non-APFS target): copy.
+-    let partial = target.with_extension("partial");
+-    let fail = |e: std::io::Error, what: &Path| {
+-        let _ = std::fs::remove_file(&partial);
+-        format!("{}: {e}", what.display())
+-    };
+-    let mut reader = std::fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
+-    let mut writer = std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+-    std::io::copy(&mut reader, &mut writer).map_err(|e| fail(e, source))?;
+-    writer.flush().map_err(|e| fail(e, &partial))?;
+-    writer.sync_all().map_err(|e| fail(e, &partial))?;
+-    drop(writer);
+-    std::fs::rename(&partial, target).map_err(|e| fail(e, target))
++    let lock = File::options().write(true).create(true).truncate(false)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(directory.join("vm.lock"))?;
++    let metadata = lock.metadata()?;
++    if !metadata.is_file() || metadata.nlink() != 1 {
++        return Err(io::Error::other("invalid instance lock"));
++    }
++    lock.try_lock().map_err(|e| io::Error::other(format!("cannot lock instance: {e}")))?;
++    if !present(&directory.join(DISK_MANIFEST))? {
++        // bootconfig.txt is written only after disk preparation and survives a partial restore.
++        for name in DISKS.iter().map(|&(name, _)| name).chain(["bootconfig.txt"]) {
++            if present(&directory.join(name))? {
++                return Err(io::Error::other(format!("found {name} without disks.manifest. Restore the complete disk set together")));
++            }
++        }
++        let stage = directory.join(".emulatte-preparing");
++        fs::DirBuilder::new().mode(0o700).create(&stage)
++            .map_err(|e| io::Error::other(format!("cannot create {}: {e}", stage.display())))?;
++        let result = stage_disks(options, &stage);
++        // Only clean up the private staging directory we just created.
++        let cleanup = fs::remove_dir_all(&stage);
++        result?;
++        cleanup?;
++    }
++    verify_disks(directory)?;
++    Ok(lock)
+ }
+ 
+ /// Cuttlefish's os_composite disk: A/B boot partitions, vbmeta, super and data.
+@@ -195,8 +250,7 @@ fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
+     specs.push(PartitionSpec { name: "metadata".into(), path: local("metadata"), read_only: false });
+     specs.push(PartitionSpec { name: "misc".into(), path: local("misc"), read_only: false });
+     specs.push(PartitionSpec { name: "super".into(), path: local("super"), read_only: false });
+-    let userdata = options.userdata.clone().unwrap_or_else(|| local("userdata"));
+-    specs.push(PartitionSpec { name: "userdata".into(), path: userdata, read_only: false });
++    specs.push(PartitionSpec { name: "userdata".into(), path: local("userdata"), read_only: false });
+     for slot in ["_a", "_b"] {
+         specs.push(PartitionSpec { name: format!("vbmeta{slot}"), path: local("vbmeta"), read_only: false });
+     }
+@@ -712,9 +766,8 @@ pub fn exit(code: i32) -> ! {
+ 
+ pub fn run(options: Options) -> Result<(), String> {
+     handle_termination();
+-    let _lock = lock_instance(&options.instance)?;
+-    let _disks_lock = if options.disks != options.instance { lock_directory(&options.disks, false)? } else { None };
+-    prepare_instance(&options)?;
++    let _lock = prepare_instance(&options).map_err(|e| format!("{}: {e}", options.disks.display()))?;
++    fs::create_dir_all(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
+     modem::CELLULAR.set(options.cellular);
+     crate::virtio::sound::MICROPHONE.set(options.microphone);
+     // MARK: GPU — the renderer starts once, before the first boot, and
+@@ -762,7 +815,10 @@ pub fn run(options: Options) -> Result<(), String> {
+                 eprintln!("[vmm] guest rebooted: the daemon starts it again");
+                 exit(EXIT_GUEST_REBOOT);
+             }
+-            machine::Stop::Reset => eprintln!("[vmm] guest rebooted"),
++            machine::Stop::Reset => {
++                verify_disks(&options.disks).map_err(|e| format!("{}: {e}", options.disks.display()))?;
++                eprintln!("[vmm] guest rebooted");
++            }
+             machine::Stop::Failed => {
+                 eprintln!("[vmm] a vCPU faulted; exiting so the daemon can start Android again");
+                 exit(EXIT_VCPU_FAULT);
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index ebe76356226bed146cb545b9f4807cdc08616428..68071beb33e7308e597bc522c5e4def0504ff2f7 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -2,8 +2,8 @@
+ //! (scripts/fetch-cuttlefish.sh) on Hypervisor.framework with crosvm-style
+ //! virtio-pci devices.
+ //!
+-//!   avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--userdata FILE]
+-//!                       [--disks DIR] [--cpus N] [--mem MiB] [--display WxH] [--density DPI]
++//!   avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR]
++//!                       [--cpus N] [--mem MiB] [--display WxH] [--density DPI]
+ //!                       [--timeout SECONDS] [--properties FILE] [--verbose]
+ //!                       [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--hwc client|host]
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+@@ -64,9 +64,9 @@
+ //! two virtio-media devices and the external camera HAL. Without it Android
+ //! has Cuttlefish's emulated back and front cameras.
+ //!
+-//! The instance directory keeps the writable disks (super, userdata,
+-//! metadata, misc, frp; --disks puts all but userdata elsewhere, next to
+-//! the data they belong with), shared-memory frames (frames/) and the logs:
++//! A new instance starts with the image's userdata template.
++//! The instance directory keeps all writable disks (super, userdata, vbmeta,
++//! metadata, misc, frp), shared-memory frames (frames/) and the logs:
+ //! kernel.log (earlycon, then hvc0), console.log (hvc1, the Android shell)
+ //! and logcat.log (hvc2). The runtime directory holds the sockets:
+ //! vsock.sock (guest vsock ports, docs/engine.md), control.sock (displays,
+@@ -120,7 +120,7 @@ use std::process::ExitCode;
+ use std::time::Duration;
+ use virtio::gpu::{GpuMode, Hwc};
+ 
+-const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--userdata FILE] [--disks DIR] [--cpus N] [--mem MiB] \
++const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+ [--hardware NAME] [--exit-on-reboot]";
+@@ -243,9 +243,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let instance = instance.unwrap_or_else(|| images.with_file_name("instance"));
+     let runtime = runtime.unwrap_or_else(|| instance.clone());
+     let disks = disks.unwrap_or_else(|| instance.clone());
+-    std::fs::create_dir_all(&runtime).map_err(|e| format!("{}: {e}", runtime.display()))?;
+     Ok(Options {
+-        images, instance, disks, runtime, userdata, cpus, memory_mib, display, density, timeout, verbose, properties, gpu, shared_dir,
++        images, instance, disks, runtime, userdata, cpus, memory_mib, display, density, timeout, verbose,
++        properties, gpu, shared_dir,
+         bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, exit_on_reboot, refresh_rate,
+     })
+ }

@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:40:21 +1000
+Subject: [PATCH] harden boot with enforcing selinux
+
+Upstream boots Android with SELinux permissive. Request enforcing mode for
+images that run a person's own apps.
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index db7bfd3d30f42f986586afdd10ff33a2da68fa24..f949958d86d7d283c55a1ea3e3b122d4752db788 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -284,7 +284,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+     set("androidboot.vbmeta.size", &vbmeta_size.to_string());
+     set("androidboot.vbmeta.digest", &vbmeta_digest);
+     set("androidboot.vbmeta.invalidate_on_error", "yes");
+-    set("androidboot.selinux", "permissive");
++    set("androidboot.selinux", "enforcing");
+     set("androidboot.console", "hvc1");
+     set("androidboot.serialconsole", "1");
+     set("androidboot.fstab_suffix", "cf.f2fs.hctr2");

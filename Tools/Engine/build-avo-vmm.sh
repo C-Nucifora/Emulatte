@@ -1,17 +1,23 @@
 #!/bin/bash
 set -euo pipefail
 
-revision=8758854f168bcc1f13e9988e3177d2f03407994a
-sha256=2e0ab75cfeb6eef371c528679b4b14bed79a3a5e1cac2a521588462519a2915d
 root=$(cd "$(dirname "$0")/../.." && pwd)
+source "$root/Tools/Engine/avo-source.sh"
 
+engine=avo-vmm
+licenses=licenses
+if [[ ${1-} == --dev ]]; then
+    engine=avo-vmm-dev
+    licenses=licenses-dev
+    shift
+fi
 crates=
 if [[ ${1-} == --offline && $# == 3 ]]; then
     crates=$(cd "$3" && pwd)
     set -- "$2"
 elif (( $# > 1 )) || [[ ${1-} == -* ]]; then
-    echo "Usage: $0 [avo.tar.gz]" >&2
-    echo "       $0 --offline avo.tar.gz crate-archives" >&2
+    echo "Usage: $0 [--dev] [avo.tar.gz]" >&2
+    echo "       $0 [--dev] --offline avo.tar.gz crate-archives" >&2
     exit 2
 fi
 if [[ $(uname -sm) != "Darwin arm64" ]]; then
@@ -27,25 +33,16 @@ done
 work=$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/avo-vmm.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 export TMPDIR="$work"
-if (( $# )); then
-    cat < "$1" > "$work/avo.tar.gz"
-else
-    curl -fsS "https://codeload.github.com/nizwar/avo/tar.gz/$revision" -o "$work/avo.tar.gz"
-fi
-
-cd "$work"
-printf '%s  avo.tar.gz\n' "$sha256" | shasum -a 256 -c -
-tar -xzf avo.tar.gz --strip-components 1 \
-    "avo-$revision/LICENSE" "avo-$revision/NOTICE" \
-    "avo-$revision/engine/hvf" \
-    "avo-$revision/guest/gfxsync/src/frag_outputs.c" \
-    "avo-$revision/guest/gfxsync/src/frag_outputs.h"
 avo="$root/ThirdParty/AvoEngine"
-cmp LICENSE "$avo/LICENSE"
-cmp NOTICE "$avo/NOTICE"
+unpack_avo "$avo" "$work" "$work" "${1-}"
+cd "$work"
 mkdir -p licenses/avo
 cp LICENSE NOTICE "$avo/LICENSE-BSD-3-Clause" "$avo/README.md" licenses/avo/
-patch -p1 < "$root/Tools/Engine/avo-vmm-user.patch"
+for patch in "$root"/Tools/Engine/patches/*.patch; do
+    # The hardening patches come last. The developer engine leaves them out.
+    if [[ $engine == avo-vmm-dev && ${patch##*/} == [0-9][0-9][0-9][0-9]-harden-* ]]; then break; fi
+    patch -p1 < "$patch"
+done
 
 if [[ -n $crates ]]; then
     while read -r name _ _ _ crate_sha256; do
@@ -74,7 +71,8 @@ WRAPPER
 fi
 cargo build --locked --release -p avo-vmm --target-dir "$work/target"
 python3 "$root/Tools/Engine/collect-avo-licenses.py" "$work/licenses"
-binary="$work/target/release/avo-vmm"
+binary="$work/$engine"
+mv "$work/target/release/avo-vmm" "$binary"
 lipo "$binary" -verify_arch arm64
 entitlements="$root/Tools/Engine/Engine.entitlements"
 codesign --force --sign - --entitlements "$entitlements" "$binary"
@@ -84,22 +82,22 @@ plutil -convert xml1 -o "$work/expected.plist" "$entitlements"
 cmp "$work/expected.plist" "$work/signed.plist"
 
 dest="$root/build/Engine"
-if [[ -L "$dest" || -L "$dest/avo-vmm" || ( -e "$dest/avo-vmm" && ! -f "$dest/avo-vmm" ) ]]; then
+if [[ -L "$dest" || -L "$dest/$engine" || ( -e "$dest/$engine" && ! -f "$dest/$engine" ) ]]; then
     echo "Refusing to replace an unrelated engine path at $dest" >&2
     exit 1
 fi
 mkdir -p "$dest"
 # Replace only the generated notices. Other files in Engine belong to the user.
-if [[ -e "$dest/licenses" || -L "$dest/licenses" ]]; then
-    if [[ -L "$dest/licenses" ]] || ! grep -qxF 'Emulatte avo-vmm licences' "$dest/licenses/INDEX.txt"; then
-        echo "Refusing to replace unrelated licences at $dest/licenses" >&2
+if [[ -e "$dest/$licenses" || -L "$dest/$licenses" ]]; then
+    if [[ -L "$dest/$licenses" ]] || ! grep -qxF 'Emulatte avo-vmm licences' "$dest/$licenses/INDEX.txt"; then
+        echo "Refusing to replace unrelated licences at $dest/$licenses" >&2
         exit 1
     fi
-    mv "$dest/licenses" "$work/previous-licenses"
+    mv "$dest/$licenses" "$work/previous-licenses"
 fi
-if ! mv "$work/licenses" "$dest/licenses" || ! mv "$binary" "$dest/"; then
-    if [[ ! -d "$work/licenses" ]]; then mv "$dest/licenses" "$work/licenses"; fi
-    if [[ -d "$work/previous-licenses" ]]; then mv "$work/previous-licenses" "$dest/licenses"; fi
+if ! mv "$work/licenses" "$dest/$licenses" || ! mv "$binary" "$dest/"; then
+    if [[ ! -d "$work/licenses" ]]; then mv "$dest/$licenses" "$work/licenses"; fi
+    if [[ -d "$work/previous-licenses" ]]; then mv "$work/previous-licenses" "$dest/$licenses"; fi
     exit 1
 fi
-echo "Built $dest/avo-vmm with notices in $dest/licenses"
+echo "Built $dest/$engine with notices in $dest/$licenses"

@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:40:21 +1000
+Subject: [PATCH] add a sparse data disk size option
+
+The userdata template in an image has a fixed size. --data-size-gib creates a
+blank sparse userdata.img of the chosen size instead, which Android formats on
+first boot. An existing instance keeps the disk it has.
+---
+ engine/hvf/vmm/src/cuttlefish.rs |  5 ++++-
+ engine/hvf/vmm/src/main.rs       | 20 ++++++++++++++++----
+ 2 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 144fd73e7b4cd299a920a86264b18b50caa3db30..59f6b7f4600327c1f54aaa4af2751c6ac0ede4df 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -46,6 +46,8 @@ pub struct Options {
+     pub runtime: PathBuf,
+     /// A separate upstream data disk cannot safely be paired with our metadata.
+     pub userdata: Option<PathBuf>,
++    /// Only for a fresh instance. Without a size, copy the image's userdata.img.
++    pub data_size_bytes: Option<u64>,
+     pub cpus: usize,
+     pub memory_mib: usize,
+     /// Size and density of display 0 (Android's default display).
+@@ -156,8 +158,9 @@ fn publish_disk(staged: &Path, target: &Path) -> io::Result<()> {
+ fn stage_disks(options: &Options, stage: &Path) -> io::Result<()> {
+     for (name, fixed_size) in DISKS {
+         let target = stage.join(name);
++        let blank = if name == "userdata.img" { options.data_size_bytes } else { fixed_size };
+         eprintln!("[vmm] preparing {name}");
+-        let expected = if let Some(size) = fixed_size {
++        let expected = if let Some(size) = blank {
+             File::create_new(&target)?.set_len(size)?;
+             size
+         } else {
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 68071beb33e7308e597bc522c5e4def0504ff2f7..9d0d70eb7be096d7ac5fa45515e74b2c1e40a34d 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -2,7 +2,7 @@
+ //! (scripts/fetch-cuttlefish.sh) on Hypervisor.framework with crosvm-style
+ //! virtio-pci devices.
+ //!
+-//!   avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR]
++//!   avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N]
+ //!                       [--cpus N] [--mem MiB] [--display WxH] [--density DPI]
+ //!                       [--timeout SECONDS] [--properties FILE] [--verbose]
+ //!                       [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--hwc client|host]
+@@ -64,7 +64,8 @@
+ //! two virtio-media devices and the external camera HAL. Without it Android
+ //! has Cuttlefish's emulated back and front cameras.
+ //!
+-//! A new instance starts with the image's userdata template.
++//! --data-size-gib creates a blank sparse userdata.img on first use only.
++//! Without it, a new instance starts with the image's userdata template.
+ //! The instance directory keeps all writable disks (super, userdata, vbmeta,
+ //! metadata, misc, frp), shared-memory frames (frames/) and the logs:
+ //! kernel.log (earlycon, then hvc0), console.log (hvc1, the Android shell)
+@@ -120,7 +121,7 @@ use std::process::ExitCode;
+ use std::time::Duration;
+ use virtio::gpu::{GpuMode, Hwc};
+ 
+-const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--cpus N] [--mem MiB] \
++const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+ [--hardware NAME] [--exit-on-reboot]";
+@@ -147,6 +148,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut instance = None;
+     let mut runtime = None;
+     let mut userdata = None;
++    let mut data_size_bytes = None;
+     let mut disks = None;
+     let mut cpus = 4;
+     let mut memory_mib = 4096;
+@@ -174,6 +176,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
+             "--runtime" => runtime = Some(PathBuf::from(value(i)?)),
+             "--userdata" => userdata = Some(PathBuf::from(value(i)?)),
+             "--disks" => disks = Some(PathBuf::from(value(i)?)),
++            "--data-size-gib" => {
++                let bytes = value(i)?.parse::<u64>().ok()
++                    .and_then(|gib| gib.checked_mul(1 << 30))
++                    .filter(|&bytes| bytes > 0 && bytes <= i64::MAX as u64)
++                    .ok_or("--data-size-gib needs a positive whole GiB count that fits a signed 64-bit file length")?;
++                data_size_bytes = Some(bytes);
++            }
+             "--cpus" => cpus = value(i)?.parse().map_err(|_| "bad --cpus")?,
+             "--mem" => memory_mib = value(i)?.parse().map_err(|_| "bad --mem")?,
+             "--density" => density = value(i)?.parse().map_err(|_| "bad --density")?,
+@@ -233,6 +242,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
+         }
+         i += 2;
+     }
++    if userdata.is_some() && data_size_bytes.is_some() {
++        return Err("--userdata and --data-size-gib cannot be combined".into());
++    }
+     let images = images.ok_or(USAGE)?;
+     let gpu = gpu_mode(gpu.as_deref(), gfxstream_dir, hwc.as_deref())?;
+     if let Some(clusters) = &cpu {
+@@ -244,7 +256,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let runtime = runtime.unwrap_or_else(|| instance.clone());
+     let disks = disks.unwrap_or_else(|| instance.clone());
+     Ok(Options {
+-        images, instance, disks, runtime, userdata, cpus, memory_mib, display, density, timeout, verbose,
++        images, instance, disks, runtime, userdata, data_size_bytes, cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+         bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, exit_on_reboot, refresh_rate,
+     })

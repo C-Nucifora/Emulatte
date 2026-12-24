@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:40:21 +1000
+Subject: [PATCH] ask the guest service to shut down
+
+A user build has no root shell to take a power off command. When the parent
+exits or SIGTERM arrives, also ask EmulatteGuestService to shut Android down
+over vsock port 5701. Retry the connection until the deadline, because the
+service starts only after the first unlock. Send the request once.
+
+Keep the shell console command for images without the service.
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 55 ++++++++++++++++++++++++++++----
+ 1 file changed, 49 insertions(+), 6 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 59f6b7f4600327c1f54aaa4af2751c6ac0ede4df..db7bfd3d30f42f986586afdd10ff33a2da68fa24 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -476,6 +476,8 @@ impl Write for Tee {
+ 
+ /// The shell console of the machine that runs now (a reboot builds a new one).
+ static SHELL: Mutex<Option<ConsoleInput>> = Mutex::new(None);
++/// EmulatteGuestService accepts shutdown only from the host CID.
++static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+ static WATCH: std::sync::Once = std::sync::Once::new();
+ /// Android's userspace runs on the machine that runs now (its logcat has
+ /// spoken): its shell console takes `reboot -p`, and its data has writes to
+@@ -513,8 +515,41 @@ fn handle_termination() {
+     });
+ }
+ 
+-/// Asks Android to power off through its shell console. Power off ends the
+-/// machine loop and the process; it leaves anyway after `wait`.
++/// Emulatte protocol v1, also used if the Mac app quits unexpectedly.
++/// The existing watchdog owns the shutdown deadline, including blocked I/O.
++fn connect_guest(path: &Path) -> std::io::Result<UnixStream> {
++    use std::io::{BufRead, BufReader, Error, ErrorKind};
++
++    let mut socket = UnixStream::connect(path)?;
++    socket.write_all(b"CONNECT 5701\n")?;
++    let mut hello = String::new();
++    BufReader::new((&mut socket).take(14)).read_line(&mut hello)?;
++    if hello.strip_prefix("OK ").and_then(|s| s.strip_suffix('\n'))
++        .and_then(|port| port.parse::<u32>().ok()).is_none() {
++        return Err(Error::new(ErrorKind::InvalidData, "guest service unavailable"));
++    }
++    Ok(socket)
++}
++
++fn request_shutdown(path: &Path, wait: Duration) -> std::io::Result<()> {
++    let deadline = std::time::Instant::now() + wait;
++    // A booting guest may not have unlocked its primary user yet. Retry
++    // only the handshake. Once the request starts, never send it twice.
++    let mut socket = loop {
++        match connect_guest(path) {
++            Ok(socket) => break socket,
++            Err(error) if std::time::Instant::now() >= deadline => return Err(error),
++            Err(_) => std::thread::sleep(Duration::from_millis(500)),
++        }
++    };
++    let request = br#"{"v":1,"op":"shutdown"}"#;
++    socket.write_all(&(request.len() as u32).to_be_bytes())?;
++    socket.write_all(request)?;
++    // Keep the connection alive until Android answers or powers off.
++    std::io::copy(&mut socket, &mut std::io::sink())?;
++    Ok(())
++}
++
+ fn power_off(why: &str, wait: Duration) -> ! {
+     eprintln!("[vmm] {why}; powering Android off");
+     // A paused Android would never read it.
+@@ -522,19 +557,27 @@ fn power_off(why: &str, wait: Duration) -> ! {
+     if let Some(shell) = SHELL.lock().unwrap().as_ref() {
+         shell.send(b"\nsu 0 reboot -p\n");
+     }
++    if let Some(path) = GUEST_SOCKET.get() {
++        std::thread::spawn(move || {
++            if let Err(error) = request_shutdown(path, wait) {
++                eprintln!("[vmm] shutdown request: {error}");
++            }
++        });
++    }
+     std::thread::sleep(wait);
+     eprintln!("[vmm] Android did not power off; exiting");
+     exit(1);
+ }
+ 
+ /// When the process that started avo-vmm (the Runtime Daemon) goes away,
+-/// Android powers off cleanly through its shell console instead of running
+-/// on as an orphan that holds the disks and the instance lock.
+-fn watch_parent(shell: ConsoleInput) {
++/// Android powers off cleanly through its shell console or the guest service
++/// instead of running on as an orphan that holds the disks and the instance lock.
++fn watch_parent(shell: ConsoleInput, runtime: &Path) {
+     unsafe extern "C" {
+         fn getppid() -> i32;
+     }
+     *SHELL.lock().unwrap() = Some(shell);
++    GUEST_SOCKET.get_or_init(|| runtime.join("vsock.sock"));
+     WATCH.call_once(|| {
+         let parent = unsafe { getppid() };
+         if parent <= 1 {
+@@ -906,7 +949,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+         match index {
+             1 => {
+                 serve_console(&options.runtime.join("console.sock"), console.input(), console_clients.clone())?;
+-                watch_parent(console.input());
++                watch_parent(console.input(), &options.runtime);
+             }
+             5 => {
+                 if let Some(bluetooth) = bluetooth { bluetooth.connect(console.input()) }

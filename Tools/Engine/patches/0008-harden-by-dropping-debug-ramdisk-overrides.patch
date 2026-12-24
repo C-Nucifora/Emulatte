@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:40:21 +1000
+Subject: [PATCH] harden by dropping debug ramdisk overrides
+
+force_debuggable and adb_debug.prop make init load properties that replace the
+image's own. Leave the image's ramdisk as built and reject --properties. Player
+images carry their own EGL and shader cache settings.
+---
+ engine/hvf/vmm/src/android.rs          | 17 +----------------
+ engine/hvf/vmm/src/cuttlefish.rs       |  9 +++------
+ engine/hvf/vmm/src/virtio/gpu/guest.rs |  1 +
+ 3 files changed, 5 insertions(+), 22 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/android.rs b/engine/hvf/vmm/src/android.rs
+index 51d3837d7e27df4265d2b136101b670c669a9e02..0fff8a2250301c4bfe9817092a2e2df6e140a8d6 100644
+--- a/engine/hvf/vmm/src/android.rs
++++ b/engine/hvf/vmm/src/android.rs
+@@ -101,6 +101,7 @@ pub fn load(boot: &Path, init_boot: Option<&Path>, vendor_boot: &Path) -> Result
+ /// An uncompressed cpio archive ("newc") of regular files, for appending to
+ /// the initrd: the kernel unpacks every archive of a concatenated initrd
+ /// into the same root, later files replacing earlier ones.
++#[cfg(test)]
+ pub fn cpio_newc(files: &[(&str, &[u8])]) -> Vec<u8> {
+     fn pad(out: &mut Vec<u8>) {
+         while out.len() % 4 != 0 {
+@@ -140,22 +141,6 @@ pub fn cpio_newc(files: &[(&str, &[u8])]) -> Vec<u8> {
+     out
+ }
+ 
+-/// Adds properties that override the image's (identity of the device
+-/// profile, docs/engine.md): first-stage init copies /adb_debug.prop to the
+-/// debug ramdisk when /force_debuggable exists, and property loading reads
+-/// it last, before anything (zygote) reads them. Only unlocked devices do
+-/// this, which Avo's verified boot state is.
+-///
+-/// The archive goes first: Android's ramdisks are LZ4 legacy streams, which
+-/// have no end marker, so anything after them would be read as LZ4.
+-pub fn prepend_property_overrides(initrd: &mut Vec<u8>, properties: &str) {
+-    if properties.trim().is_empty() {
+-        return;
+-    }
+-    let archive = cpio_newc(&[("force_debuggable", b""), ("adb_debug.prop", properties.as_bytes())]);
+-    initrd.splice(0..0, archive);
+-}
+-
+ /// Appends bootconfig the way the kernel expects it at the end of the
+ /// initrd: text, NUL padding to 4 bytes, size, checksum, "#BOOTCONFIG\n".
+ pub fn append_bootconfig(initrd: &mut Vec<u8>, text: &str) {
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 4e966314b1e2cb8b2993f0b3b6084f4506e74675..e1c00dc0f557acf5477c0dba2af81fb073b5b9e3 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -872,13 +872,10 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
+     std::fs::write(options.instance.join("bootconfig.txt"), &bootconfig).map_err(|e| e.to_string())?;
+     let mut initrd = images.ramdisk;
+-    // GPU mode's properties first: the device profile's replace them.
+-    let mut properties = crate::virtio::gpu::guest::graphics_properties(&options.gpu).to_string();
+-    if let Some(path) = &options.properties {
+-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+-        properties.push_str(&text);
++    // Player images carry their own EGL settings. Preserve the signed initramfs.
++    if options.properties.is_some() {
++        return Err("Player does not accept debug ramdisk properties".to_owned());
+     }
+-    android::prepend_property_overrides(&mut initrd, &properties);
+     android::append_bootconfig(&mut initrd, &bootconfig);
+     // earlycon on the PL011 until virtio_console loads, then hvc0: the PL011
+     // traps once per character, hvc0 once per buffer.
+diff --git a/engine/hvf/vmm/src/virtio/gpu/guest.rs b/engine/hvf/vmm/src/virtio/gpu/guest.rs
+index 454da03dc6a1c9a3991b291ab8cd8313cb815e09..807eabfb4f228633321c99c7a56d36e8fceeca24 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/guest.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/guest.rs
+@@ -58,6 +58,7 @@ pub fn graphics_bootconfig(mode: &GpuMode) -> Vec<(&'static str, &'static str)>
+ /// the stock single file holds 2 MiB in all and 64 KiB an entry, so a game's
+ /// shaders pushed each other out (400 programs: 3.9 ms each on a warm start,
+ /// 2.3 ms with this). Software keeps the image's settings.
++#[cfg(test)]
+ pub fn graphics_properties(mode: &GpuMode) -> &'static str {
+     match mode {
+         GpuMode::TwoD => "",

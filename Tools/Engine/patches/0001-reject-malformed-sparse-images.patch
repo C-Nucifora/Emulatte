@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:40:21 +1000
+Subject: [PATCH] reject malformed sparse images
+
+A short or inconsistent sparse image unpacked without an error. Android then
+booted from a disk with zeros where the missing chunks belong. Check the
+geometry, every chunk size and the total length before the disk is used.
+---
+ engine/hvf/vmm/src/sparse.rs | 32 +++++++++++++++++++++++++-------
+ 1 file changed, 25 insertions(+), 7 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/sparse.rs b/engine/hvf/vmm/src/sparse.rs
+index ec234573dcd45358258c23ba3cd92130dc199d08..db69c68999050b7fd518b06075686ffa1a0fa325 100644
+--- a/engine/hvf/vmm/src/sparse.rs
++++ b/engine/hvf/vmm/src/sparse.rs
+@@ -33,10 +33,14 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+     let block_size = field(12) as u64;
+     let total_blocks = field(16) as u64;
+     let chunks = field(20);
+-    skip(&mut input, file_header_size.saturating_sub(28))?;
++    let size = total_blocks * block_size;
++    if file_header_size < 28 || chunk_header_size < 12 || !block_size.is_multiple_of(4) || size == 0 || size > i64::MAX as u64 {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid sparse image geometry"));
++    }
++    skip(&mut input, file_header_size - 28)?;
+ 
+     let temporary = destination.with_extension("partial");
+-    let mut output = File::create(&temporary)?;
++    let mut output = File::create_new(&temporary)?;
+     let mut position = 0u64;
+     let mut buffer = vec![0u8; 1 << 20];
+     for _ in 0..chunks {
+@@ -45,8 +49,16 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+         let kind = u16::from_le_bytes([chunk[0], chunk[1]]);
+         let blocks = u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as u64;
+         let total = u32::from_le_bytes(chunk[8..12].try_into().unwrap()) as u64;
+-        skip(&mut input, chunk_header_size.saturating_sub(12))?;
++        skip(&mut input, chunk_header_size - 12)?;
+         let bytes = blocks * block_size;
++        let payload = match kind {
++            RAW => bytes,
++            FILL | CRC32 => 4,
++            _ => 0,
++        };
++        if total != chunk_header_size as u64 + payload || bytes > size - position || (kind == CRC32 && blocks != 0) {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "inconsistent sparse chunk size"));
++        }
+         match kind {
+             RAW => {
+                 output.seek(SeekFrom::Start(position))?;
+@@ -75,17 +87,23 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown sparse chunk {other:#x}")));
+             }
+         }
+-        let _ = total;
+         position += bytes;
+     }
+-    output.set_len(total_blocks * block_size)?;
++    // Extending a short image here would disguise missing chunks as zero-filled data.
++    if position != size {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "sparse chunks do not cover the declared image"));
++    }
++    output.set_len(size)?;
+     output.sync_all()?;
+     std::fs::rename(&temporary, destination)?;
+-    Ok(total_blocks * block_size)
++    Ok(size)
+ }
+ 
+ fn skip(input: &mut impl Read, n: usize) -> io::Result<()> {
+-    io::copy(&mut input.take(n as u64), &mut io::sink()).map(|_| ())
++    if io::copy(&mut input.take(n as u64), &mut io::sink())? != n as u64 {
++        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated sparse image"));
++    }
++    Ok(())
+ }
+ 
+ #[cfg(test)]
