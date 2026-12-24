@@ -21,11 +21,109 @@ python3 Tests/Compatibility/fetch.py --cache-dir /tmp/emulatte-apks --exercise v
 python3 Tests/Compatibility/fetch.py --cache-dir /tmp/emulatte-apks --all
 ```
 
-Run the offline manifest and fetcher tests without network access:
+Run the manifest, fetcher and simulator tests offline.
 
 ```sh
 python3 -B -m unittest discover -s Tests/Compatibility
 ```
+
+## Run against Android
+
+Use a disposable guest. Installation can replace an existing app. Uninstalling
+it deletes its data. Start Emulatte as described in [First run](../../Docs/FirstRun.md).
+Unlock Android, disable automatic pause and close app windows. Leave Android
+System open for prompts on display 0. Do not open other app windows or run
+another display manager during the test.
+
+Set `RUNTIME` to the running engine's private socket folder. It contains
+`control.sock` and `vsock.sock`. Use the **Socket folder** in attach mode.
+For a managed session, use the folder in the `runtime` file URL in Emulatte's
+`Session.json` under Application Support. The folder changes on restart.
+Use the directory path, without the `file://` prefix. macOS allows 103 bytes
+per socket path.
+
+Set `CACHE` and `OUT` to private directories outside the checkout. Keep the
+reports private. The pictures and logs can contain personal data. Set
+`SERIAL` to the entry for this same disposable guest in `adb devices`.
+
+### Try five apps
+
+Run these commands at the repository root. The set includes a split install.
+
+```sh
+APPS=markor,sgtpuzzles,binary-eye,fossify-calculator,app-manager
+python3 -B Tests/Compatibility/fetch.py --cache-dir "$CACHE" --apps "$APPS"
+python3 -B Tests/Compatibility/run.py --runtime "$RUNTIME" --cache-dir "$CACHE" \
+  --output "$OUT" --apps "$APPS" --adb "$SERIAL"
+```
+
+Confirm each install in Android System. Android 17 may also ask you to allow
+the source for that session. The runner waits for your answer with no deadline.
+It checks each cached file's size and SHA-256 before sending it. For App Manager
+it sends the base, ARM64, language and density APKs in one guest request.
+
+To continue with the full set, use the same output folder.
+
+```sh
+python3 -B Tests/Compatibility/fetch.py --cache-dir "$CACHE" --all
+python3 -B Tests/Compatibility/run.py --runtime "$RUNTIME" --cache-dir "$CACHE" \
+  --output "$OUT" --all --adb "$SERIAL"
+```
+
+The runner saves each completed app. A repeat skips every recorded ID,
+including failures. Add `--redo` to replace just the selected records.
+Use a fresh output folder for another build or guest.
+
+Without adb, omit `--adb "$SERIAL"`. Guest protocol v1 cannot identify the
+foreground app, force-stop it or uninstall it. The runner still unplugs its
+display. The app stays installed and may keep running. With adb, the runner
+reads the resumed activity on that display, collects crash and ANR events,
+force-stops the package and uninstalls it after a confirmed install.
+
+### Display and timing settings
+
+- `--parallel` defaults to 1 so only one app needs confirmation at a time.
+  Use `--parallel N` for up to N pending apps on separate free displays.
+  The engine has 15 app ports, numbered 1 to 15. The run stops before
+  installing if it cannot fit the requested workers.
+- `--size 720x1280 --hz 60` matches the default engine mode. Change these
+  to test another mode. The engine accepts 64 to 8192 pixels per side
+  and 24 to 240 Hz.
+- `--timeout 10` gives each socket operation, display lookup loop and adb
+  command 10 seconds to respond. The install reply is exempt. The runner
+  checks for display changes every 150 ms, as the Mac window does.
+- The runner observes frames for 20 seconds from the launch request.
+  It uses the final 2 seconds to distinguish ongoing changes from startup.
+
+### Read the reports
+
+Open `results.md` for totals and a table sorted by outcome and app ID.
+Follow the PNG links to inspect the last frames. A static menu may be
+healthy. A changing splash screen can hide a failed startup. Check the
+foreground result and logs before trying the manual checks in `apps.json`.
+
+`results.json` has `schema_version` 1 and a `results` array sorted by ID.
+Each object contains the fields below. A JSON null or a dash in the table
+means the measurement was unavailable or the step did not run.
+
+| Fields | Meaning |
+| --- | --- |
+| `id`, `package`, `version` | Manifest ID, Android package and pinned version strings. |
+| `port`, `display`, `activity` | Engine port number, Android display ID and launcher activity. The runner picks the pinned activity or the only launcher listed for the package. |
+| `install`, `launch` | Boolean results of the guest requests. Launch success means Android accepted the request. |
+| `install_ms`, `launch_ms` | Elapsed milliseconds for each request. Install includes confirmation time. |
+| `first_change_ms` | Milliseconds from launch to the first observed RGB change from the prelaunch frame. If no baseline exists, the first nonuniform frame counts. |
+| `foreground` | Whether the package has a resumed activity on this display at 20 seconds. Requires adb. |
+| `frames` | `blank` for one solid colour, `changing` for RGB changes in the final window, otherwise `static`. Repeated identical frames do not count as changes. |
+| `png` | Relative path `frames/<id>.png` for the last readable post-launch frame. |
+| `logcat` | Array of `am_crash` and `am_anr` event lines for the package and its subprocesses since install began. An empty array means no matches in the available log. |
+| `closed` | Whether the engine accepted unplugging the display and Android stopped listing it. |
+| `removal` | `not_attempted` without a confirmed install, `left_installed` without adb, `removed` on success or `failed` if removal could not be confirmed. |
+| `errors` | Array of error strings, including failed diagnostics and cleanup. |
+| `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, then the frame classification or `no_frame` if no frame was readable. |
+
+A completed run exits successfully even when individual apps fail. Check
+the records for those failures. A setup or report error stops the run.
 
 ## Missing Google services checks
 

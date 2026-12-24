@@ -100,16 +100,23 @@ class Guest:
     def install(self, package, apk):
         with apk.open("rb") as source:
             size = os.fstat(source.fileno()).st_size
-            require(size > 0, "Empty APK")
-            parts = [{"name": "base.apk", "size": size}]
-            with self.request("install", package=package, parts=parts) as (sock, stream):
+            self.install_parts(package, [("base.apk", size, source)])
+
+    def install_parts(self, package, sources):
+        """Stream open APK files in the order declared in the install request."""
+        sources = list(sources)
+        parts = [{"name": name, "size": size} for name, size, _ in sources]
+        require(parts and all(part["size"] > 0 for part in parts), "Empty APK")
+        require(len({part["name"] for part in parts}) == len(parts), "Duplicate APK name")
+        with self.request("install", package=package, parts=parts) as (sock, stream):
+            for _, size, source in sources:
                 while size:
                     chunk = source.read(min(size, 1 << 20))
                     require(chunk, "APK ended early")
                     sock.sendall(chunk)
                     size -= len(chunk)
-                sock.settimeout(None)
-                receive(stream)
+            sock.settimeout(None)
+            receive(stream)
 
     def export(self, expected_name, digest):
         with self.request("file.export") as (sock, stream):

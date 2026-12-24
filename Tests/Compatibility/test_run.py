@@ -1,0 +1,231 @@
+"""Offline compatibility runs with real sockets and shared frame rings."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import run
+from sim import Screen, Simulator
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.output = self.root / "reports"
+        self.sim = Simulator(self.root)
+        self.sim.__enter__()
+        self.addCleanup(self.sim.__exit__)
+        self.apps = []
+        for target, value in ((run, {"OBSERVE": 0.25, "FINAL_WINDOW": 0.12}),
+                              (run.fetch, {"load_manifest": lambda: {"apps": self.apps}})):
+            patches = patch.multiple(target, **value)
+            patches.start()
+            self.addCleanup(patches.stop)
+
+    def need_ring(self):
+        try:
+            Screen(1, 1, 64, 64, 60).close()
+        except run.Unavailable as error:
+            self.skipTest(str(error))
+
+    def add(self, name, behaviour="static", parts=None):
+        package = "org.example." + name
+        self.sim.behaviours[package] = behaviour
+        fmt = "apks" if parts else "apk"
+        path = self.root / f"{name}.{fmt}"
+        if parts:
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+                for part, data in parts:
+                    archive.writestr(part, data)
+        else:
+            path.write_bytes(name.encode())
+        size, digest = run.fetch.compute_size_and_sha256(path)
+        self.apps.append(dict(id=name, package_name=package, version="1", format=fmt,
+                              size=size, sha256=digest, smoke_test=dict(activity=package + ".Main")))
+        return path
+
+    def invoke(self, *options, expected=0):
+        text = io.StringIO()
+        with redirect_stdout(text), redirect_stderr(text):
+            result = run.main(["--runtime", str(self.root), "--cache-dir", str(self.root),
+                               "--output", str(self.output), "--size", "96x80", *options])
+        self.assertEqual(result, expected, text.getvalue())
+        if expected:
+            return text.getvalue()
+        report = json.loads((self.output / "results.json").read_text())
+        self.assertEqual(report["schema_version"], 1)
+        records = {row["id"]: row for row in report["results"]}
+        self.assertEqual(len(records), len(report["results"]))
+        return records
+
+    def test_parallel_measurements_and_resume(self):
+        self.need_ring()
+        self.add("still")
+        self.add("moving", "changing")
+        self.add("empty", "blank")
+        with self.sim.lock:
+            self.sim.command("display 1 96 80 60")
+        rows = self.invoke("--all", "--parallel", "2")
+        self.assertEqual(rows["still"]["outcome"], "static")
+        self.assertEqual(rows["moving"]["outcome"], "changing")
+        self.assertEqual(rows["empty"]["outcome"], "blank")
+        self.assertIsNone(rows["empty"]["first_change_ms"])
+        self.assertEqual({rows["still"]["port"], rows["moving"]["port"]}, {2, 3})
+        self.assertEqual(set(self.sim.screens), {1})
+        for row in rows.values():
+            self.assertTrue(row["install"] and row["launch"] and row["closed"])
+            self.assertGreater(row["install_ms"], 0)
+            self.assertGreater(row["launch_ms"], 0)
+            if row["id"] != "empty":
+                self.assertGreaterEqual(row["first_change_ms"], 0)
+            self.assertIsNone(row["foreground"])
+            self.assertIsNone(row["logcat"])
+            self.assertEqual(row["removal"], "left_installed")
+            self.assertEqual(row["errors"], [])
+            image = (self.output / row["png"]).read_bytes()
+            self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
+        md = (self.output / "results.md").read_text()
+        self.assertIn("Total apps | 3", md)
+        self.assertLess(md.index("blank | empty"), md.index("changing | moving"))
+        self.assertEqual(self.invoke("--all"), rows)
+        self.assertEqual(len(self.sim.launches), 3)
+        self.sim.behaviours["org.example.empty"] = "static"
+        updated = self.invoke("--apps", "empty", "--redo")
+        self.assertEqual(len(self.sim.launches), 4)
+        self.assertEqual(updated["empty"]["outcome"], "static")
+        self.assertEqual(updated["moving"], rows["moving"])
+
+    def test_split_install_bytes_and_order(self):
+        self.need_ring()
+        parts = [("config.en.apk", b"language"), ("config.x86_64.apk", b"wrong"),
+                 ("base.apk", b"base"), ("config.arm64_v8a.apk", b"arm"),
+                 ("config.x86.apk", b"wrong"), ("config.armeabi_v7a.apk", b"wrong"),
+                 ("config.hdpi.apk", b"density")]
+        self.add("bundle", parts=parts)
+        row = self.invoke("--apps", "bundle")["bundle"]
+        self.assertEqual(row["outcome"], "static")
+        expected = [("base.apk", b"base"), ("split_config.arm64_v8a.apk", b"arm"),
+                    ("split_config.en.apk", b"language"), ("split_config.hdpi.apk", b"density")]
+        self.assertEqual(self.sim.installed[row["package"]],
+                         [(name, hashlib.sha256(data).hexdigest()) for name, data in expected])
+
+    def test_install_failure_does_not_break_later_records(self):
+        self.add("corrupt").write_bytes(b"unexpected")
+        self.add("broken", parts=[("config.en.apk", b"no base")])
+        rows = self.invoke("--all")
+        self.assertEqual(rows["corrupt"]["outcome"], "cache_failed")
+        self.assertIsNone(rows["corrupt"]["install"])
+        self.assertEqual(rows["broken"]["outcome"], "install_failed")
+        self.assertFalse(rows["broken"]["install"])
+        self.assertIsNone(rows["broken"]["launch"])
+        self.assertEqual(rows["broken"]["removal"], "not_attempted")
+        self.assertEqual(self.sim.installed, {})
+        self.assertEqual(self.sim.commands, [])
+
+    def test_locked_launch_releases_port_and_keeps_record(self):
+        self.need_ring()
+        self.add("locked")
+        self.sim.locked = True
+        row = self.invoke("--all")["locked"]
+        self.assertEqual(row["outcome"], "launch_failed")
+        self.assertFalse(row["launch"])
+        self.assertIn("Unlock", row["errors"][0])
+        self.assertTrue(row["closed"])
+        self.assertEqual(self.sim.screens, {})
+        self.assertEqual(row["removal"], "left_installed")
+
+    def test_resume_after_interrupted_install(self):
+        self.need_ring()
+        self.add("first")
+        self.add("second")
+        original = run.install
+
+        def interrupt(guest, app, path):
+            if app["id"] == "second":
+                raise KeyboardInterrupt
+            original(guest, app, path)
+
+        with patch.object(run, "install", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.invoke("--all")
+        saved = json.loads((self.output / "results.json").read_text())
+        self.assertEqual([row["id"] for row in saved["results"]], ["first"])
+        self.assertEqual(set(self.invoke("--all")), {"first", "second"})
+        self.assertEqual(len(self.sim.launches), 2)
+
+    def test_missing_frame_is_distinct_from_blank(self):
+        self.need_ring()
+        self.add("missing")
+        with patch("frames.Ring.snapshot", return_value=None):
+            row = self.invoke("--all")["missing"]
+        self.assertEqual(row["outcome"], "no_frame")
+        self.assertIsNone(row["png"])
+        self.assertIsNone(row["frames"])
+        self.assertTrue(row["closed"])
+
+    def test_adb_foreground_exit_logs_and_removal(self):
+        self.need_ring()
+        self.add("live")
+        self.add("gone", "exit")
+        commands = []
+
+        def device(command, **kwargs):
+            self.assertEqual(command[:3], ["adb", "-s", "test"])
+            args = command[3:]
+            commands.append(args)
+            output = ""
+            if args[:2] == ["shell", "date"]:
+                output = "1234567890.123456789"
+            elif args == ["shell", "dumpsys", "activity", "activities"]:
+                with self.sim.lock:
+                    for screen in self.sim.screens.values():
+                        output += f"Display #{screen.display} (activities from top to bottom):\n"
+                        if screen.package:
+                            output += f"    Resumed: ActivityRecord{{a u0 {screen.package}/.Main}}\n"
+                output += "Display #0\n    topResumedActivity=ActivityRecord{a u0 org.example.gone/.Main}"
+            elif args[0] == "logcat":
+                self.assertIn("1234567890.123456789", args)
+                output = ("I/am_crash( 13): [0,42,org.example.gone,0,Error]\n"
+                          "I/am_anr( 13): [0,43,org.example.gone:worker,0,Timeout]\n"
+                          "I/am_crash( 13): [0,44,org.example.gone.more,0,Error]")
+            elif args[0] == "uninstall":
+                output = "Success"
+            return subprocess.CompletedProcess(command, 0, output, "")
+
+        with patch.object(subprocess, "run", side_effect=device):
+            rows = self.invoke("--all", "--adb", "test", "--parallel", "2")
+        self.assertTrue(rows["live"]["foreground"])
+        self.assertEqual(rows["live"]["logcat"], [])
+        self.assertFalse(rows["gone"]["foreground"])
+        self.assertEqual(rows["gone"]["outcome"], "not_foreground")
+        self.assertEqual(len(rows["gone"]["logcat"]), 2)
+        for row in rows.values():
+            self.assertIn(["shell", "am", "force-stop", row["package"]], commands)
+            self.assertIn(["uninstall", row["package"]], commands)
+            self.assertEqual(row["removal"], "removed")
+            self.assertEqual(row["errors"], [])
+
+    def test_missing_adb_does_not_claim_removal_or_foreground(self):
+        self.need_ring()
+        self.add("still")
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError("adb")):
+            row = self.invoke("--all", "--adb", "test")["still"]
+        self.assertIsNone(row["foreground"])
+        self.assertIsNone(row["logcat"])
+        self.assertTrue(row["closed"])
+        self.assertEqual(row["removal"], "failed")
+        self.assertTrue(row["errors"])
+
+    def test_no_free_port_fails_before_install(self):
+        self.add("waiting")
+        with patch.object(run, "displays", return_value={p: p for p in range(16)}):
+            self.assertIn("found 0", self.invoke("--all", expected=1))
+        self.assertEqual(self.sim.installed, {})

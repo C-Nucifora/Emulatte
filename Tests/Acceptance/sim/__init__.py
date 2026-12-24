@@ -28,6 +28,8 @@ class Screen:
         self.next_frame = 0
         self.pattern = False
         self.touched = False
+        self.package = None
+        self.behaviour = None
         self.slot = (width * height * 4 + 16383) & ~16383
         length = 16384 + 3 * self.slot
         fd = open_shm(self.name, os.O_RDWR | os.O_CREAT | os.O_EXCL)
@@ -55,12 +57,17 @@ class Screen:
                     uniqueID=f"test:{self.port}")
 
     def paint(self):
+        if self.behaviour == "changing":
+            self.touched = not self.touched
         self.sequence += 1
         index = self.sequence % 3
         offset = 16384 + index * self.slot
         self.data[offset:offset + len(self.background)] = self.background
         if self.pattern:
             self.data[offset:offset+4] = b"\x99\xaa\xbb\xff" if self.touched else b"\xff" * 4
+            if self.behaviour == "exit":
+                self.pattern = False
+                self.package = None
         struct.pack_into("<I", self.data, 40, index)
         struct.pack_into("<Q", self.data, 48, self.sequence)
         self.next_frame = time.monotonic() + 1 / self.hz
@@ -113,9 +120,16 @@ class Service(socketserver.StreamRequestHandler):
             req = self.read()
             op = req["op"]
             if op == "install":
+                parts = []
                 for part in req["parts"]:
-                    if len(self.rfile.read(part["size"])) != part["size"]:
+                    data = self.rfile.read(part["size"])
+                    if len(data) != part["size"]:
                         raise ValueError("Short install")
+                    if req.get("package") in sim.behaviours:
+                        parts.append((part["name"], hashlib.sha256(data).hexdigest()))
+                if parts:
+                    with sim.lock:
+                        sim.installed[req["package"]] = parts
                 reply = {}
             elif op == "file.import":
                 data = self.rfile.read(req["size"])
@@ -159,6 +173,8 @@ class Simulator:
         self.commands = []
         self.clipboard = None
         self.launches = []
+        self.behaviours = {}
+        self.installed = {}
 
     def __enter__(self):
         with ExitStack() as stack:
@@ -239,13 +255,23 @@ class Simulator:
 
     def request(self, op, req):
         if op == "list":
-            return dict(sdk=37, apps=[self.app], fixture="acceptance")
+            apps = [dict(package=p, activity=p + ".Main", label=p) for p in self.installed]
+            return dict(sdk=37, apps=[self.app, *apps], fixture="acceptance")
         if op == "displays":
             return dict(displays=[s.describe() for s in self.screens.values()])
         if op == "launch":
             if self.locked:
                 return dict(ok=False, code="locked", error="Unlock Android System to launch apps.")
             for screen in self.screens.values():
+                package = req["package"]
+                if (screen.display == req["display"] and package in self.installed
+                        and req["activity"] == package + ".Main"):
+                    self.launches.append(screen.display)
+                    screen.package = package
+                    screen.behaviour = self.behaviours[package]
+                    screen.pattern = screen.behaviour != "blank"
+                    self.event(screen.paint())
+                    return {}
                 if (screen.display == req["display"] and req["package"] == self.app["package"]
                         and req["activity"] == self.app["activity"]):
                     self.launches.append(screen.display)
