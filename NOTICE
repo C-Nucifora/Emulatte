@@ -1,0 +1,11 @@
+Emulatte
+Copyright 2026 Emulatte contributors
+
+The package inspector includes modified code from Avo.
+Copyright 2026 Avo contributors. See ThirdParty/AvoPackages in the source
+or AvoPackages in the application resources for the licence and notices.
+
+The optional engine is built separately. See ThirdParty/AvoEngine and
+the licences installed alongside the engine and renderer.
+
+Android is a trademark of Google LLC.
