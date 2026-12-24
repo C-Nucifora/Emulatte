@@ -275,6 +275,9 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   if let library {
     let help = addMenu("Help")
     help.addItem(
+      withTitle: "Get Apps", action: #selector(LibraryDelegate.getApps), keyEquivalent: ""
+    ).target = library
+    help.addItem(
       withTitle: "Collect Diagnostics…", action: #selector(LibraryDelegate.collectDiagnostics),
       keyEquivalent: ""
     ).target = library

@@ -125,9 +125,12 @@ struct ZipEntry: Sendable {
 
   var isDirectory: Bool { path.hasSuffix("/") }
 
+  /// Android takes any UTF-8 name without a NUL, and F-Droid's own APK has colons in
+  /// two Kotlin module names, so a colon is fine. Control characters and backslashes
+  /// stay refused here.
+  /// https://android.googlesource.com/platform/system/libziparchive/+/refs/tags/android-17.0.0_r2/entry_name_utils-inl.h
   static func isSafePath(_ path: String) -> Bool {
-    guard !path.isEmpty,
-      !path.utf8.contains(where: { $0 < 32 || $0 == 127 || $0 == 92 || $0 == 58 })
+    guard !path.isEmpty, !path.utf8.contains(where: { $0 < 32 || $0 == 127 || $0 == 92 })
     else {
       return false
     }

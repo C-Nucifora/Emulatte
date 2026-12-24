@@ -41,7 +41,7 @@ struct LibraryView: View {
     } detail: {
       Group {
         switch model.page ?? .apps {
-        case .apps: applications
+        case .apps: applications.getAppsGuide(model: model, session: session)
         case .packages:
           InstallerView(model: model, session: session) {
             search = ""

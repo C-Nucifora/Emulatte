@@ -334,7 +334,23 @@
       }
     }
 
-    @Test(arguments: [["../evil"], ["/evil"], ["lib\\evil"], ["classes.dex", "classes.dex"]])
+    @Test func colonsInFileNamesAreAccepted() throws {
+      // The shape of two names in F-Droid's own APK.
+      let names = [
+        "META-INF/org.example.app.libs:download.kotlin_module",
+        "META-INF/org.example.app.libs:index.kotlin_module",
+      ]
+      let apk = try makeAPK("com.example.player", files: names.map { ZipFile($0, Data()) })
+      try withFiles([("player.apk", apk)]) { urls in
+        let package = try PackageArchive(url: urls[0]).summary.packageName
+        #expect(package == "com.example.player")
+      }
+    }
+
+    @Test(arguments: [
+      ["../evil"], ["/evil"], ["lib\\evil"], ["lib:/../evil"], ["/lib:evil"], ["lib:evil\0"],
+      ["classes.dex", "classes.dex"],
+    ])
     func unsafeOrDuplicateZIPPathsAreRejected(paths: [String]) throws {
       let apk = try makeAPK(files: paths.map { ZipFile($0, Data()) })
       try withFiles([("player.apk", apk)]) { urls in
