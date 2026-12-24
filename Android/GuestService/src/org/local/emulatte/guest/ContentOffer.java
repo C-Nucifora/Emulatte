@@ -192,20 +192,13 @@ final class ContentOffer {
             List<Uri> uris, String text) {
         for (ContentOfferPlan.Candidate candidate : candidates) {
             Intent intent = buildIntent(packageName, candidate, uris, text);
-            List<String> allExported = matchingExportedActivities(intent, packageName);
-            if (allExported.isEmpty()) {
-                continue;
+            String target = ContentOfferPlan.chooseTarget(candidate,
+                    matchingExportedActivities(intent, packageName), type -> new LinkedHashSet<>(
+                            matchingExportedActivities(new Intent(candidate.action())
+                                    .setPackage(packageName).setType(type), packageName)));
+            if (target != null) {
+                return intent.setClassName(packageName, target);
             }
-            List<String> compatible = filterCompatible(
-                    allExported, packageName, candidate);
-            ContentOfferPlan.Target target = ContentOfferPlan.chooseTarget(allExported, compatible);
-            if (target == null) {
-                continue;
-            }
-            if (!target.usePackageResolver()) {
-                intent.setClassName(packageName, target.componentName());
-            }
-            return intent;
         }
         return null;
     }
@@ -245,31 +238,6 @@ final class ContentOffer {
         return clip;
     }
 
-    /**
-     * Android matches wildcard MIME types like {@code *&#47;*} against any filter that declares a
-     * MIME type. For multi-file wildcard intents, keep only activities that accept every distinct
-     * file type in the drop.
-     */
-    private List<String> filterCompatible(List<String> allExported, String packageName,
-            ContentOfferPlan.Candidate candidate) {
-        if (!candidate.mimeType().contains("*") || candidate.requiredFileMimeTypes().isEmpty()) {
-            return allExported;
-        }
-        List<String> remaining = new ArrayList<>(allExported);
-        for (String requiredMime : candidate.requiredFileMimeTypes()) {
-            Intent probe = new Intent(candidate.action())
-                    .setPackage(packageName)
-                    .setType(requiredMime);
-            Set<String> matches = new LinkedHashSet<>(
-                    matchingExportedActivities(probe, packageName));
-            remaining.retainAll(matches);
-            if (remaining.isEmpty()) {
-                return remaining;
-            }
-        }
-        return remaining;
-    }
-
     private List<String> matchingExportedActivities(Intent intent, String packageName) {
         List<ResolveInfo> resolved = mPackageManager.queryIntentActivities(
                 intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY));
@@ -277,7 +245,10 @@ final class ContentOffer {
         for (ResolveInfo info : resolved) {
             if (info.activityInfo != null
                     && info.activityInfo.exported
-                    && packageName.equals(info.activityInfo.packageName)) {
+                    && packageName.equals(info.activityInfo.packageName)
+                    && (info.activityInfo.permission == null
+                            || mContext.checkSelfPermission(info.activityInfo.permission)
+                                    == PackageManager.PERMISSION_GRANTED)) {
                 names.add(info.activityInfo.name);
             }
         }

@@ -96,7 +96,7 @@ There is no client authentication or encryption in the protocol. Any process tha
 
 While a `clipboard.watch` connection is open, the guest sends newly copied plain-text clips to the Mac without a per-transfer user action. That happens only while user 0 is in the foreground and unlocked with no keyguard showing, and only for a single non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked `EXTRA_IS_SENSITIVE`, and at most 1,048,576 UTF-8 bytes. Nothing copied before the watch started or while Android was locked is sent, and clips written by `clipboard.set` carry `EXTRA_IS_SENSITIVE` so they are never echoed back.
 
-`content.offer` grants the target package read access only to published, non-trashed files in `Downloads` owned by `org.local.emulatte.guest`. The service uses `<queries>` intent filters to resolve share and view targets and holds no permission to inspect other apps' running tasks.
+`content.offer` grants read access only to the offered, published, non-trashed files in `Downloads` owned by `org.local.emulatte.guest`. The service uses `<queries>` intent filters to resolve share and view targets and holds no permission to inspect other apps' running tasks.
 
 ### Lock state
 
@@ -266,6 +266,8 @@ The app that supplies the file can stall any call into it. The guest makes those
 
 The operation requires the same unlocked user-0 state as `file.import`, checked on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` is true, the error reply includes `"code":"locked"`.
 
+The guest cannot check which app is active on the display. If the user switches apps during a drop, Android can bring the requested package back to the front and deliver the content to it. The guest never redirects the drop to the newly visible app.
+
 For `files`, the guest looks up each name in `MediaStore.Downloads` under `Downloads/`, restricted to published (`IS_PENDING = 0`), non-trashed (`IS_TRASHED = 0`) rows owned by `org.local.emulatte.guest`. It reads each row's MIME type, falls back to the file extension when unknown, and normalizes malformed or wildcard values to `application/octet-stream`.
 
 The guest resolves exported `CATEGORY_DEFAULT` activities in `package` using `<queries>` entries for `ACTION_SEND`, `ACTION_SEND_MULTIPLE` and `ACTION_VIEW` (`content` scheme), then starts the matching intent on `display` with `ActivityOptions.setLaunchDisplayId()` and `FLAG_ACTIVITY_NEW_TASK`:
@@ -274,7 +276,9 @@ The guest resolves exported `CATEGORY_DEFAULT` activities in `package` using `<q
 - One file: `ACTION_SEND` with `EXTRA_STREAM`, `ClipData` and `FLAG_GRANT_READ_URI_PERMISSION` first. If `package` has no exported activity for `ACTION_SEND`, the guest falls back to `ACTION_VIEW` with the content URI as data, the file's MIME type and `FLAG_GRANT_READ_URI_PERMISSION`.
 - Multiple files: `ACTION_SEND_MULTIPLE` with `EXTRA_STREAM`, `ClipData` containing every URI and `FLAG_GRANT_READ_URI_PERMISSION`. The intent type is the exact MIME type when all files match, `type/*` when they share a primary type, or `*/*` when mixed. When the common type has a wildcard, the guest checks that the chosen activity matches every distinct file MIME type in the drop.
 
-If `package` has no exported activity that accepts the content, the guest replies with `"code":"unsupported"` so the Mac can tell the user the files remain in Downloads. All other failures omit `code`.
+The guest names the first compatible activity in Android's result order that it has permission to start. This avoids a resolver on a tie. Android grants read access to the activity's UID for the listed URIs. Packages sharing that UID share the grant. The intent requests no write, prefix or persistable grant. Text carries no URI.
+
+If `package` has no accessible exported activity that accepts the content, the guest replies with `"code":"unsupported"` so the Mac can tell the user the files remain in Downloads. Failures other than `unsupported` and `locked` omit `code`.
 
 ### Notifications
 
