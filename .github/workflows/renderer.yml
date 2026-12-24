@@ -1,0 +1,81 @@
+name: Renderer
+
+on:
+  push:
+    branches:
+      - main
+      - 'work/**'
+    paths: &renderer-paths
+      - 'Tools/Engine/renderer-patches/**'
+      - 'Tools/Engine/renderer-source.sh'
+      - 'Tools/Engine/build-renderer.sh'
+      - 'Tools/Engine/renderer.sources'
+      - '.github/workflows/renderer.yml'
+  pull_request:
+    paths: *renderer-paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  renderer:
+    name: Renderer build and tests (macOS)
+    runs-on: xcode-27
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Select Xcode and check build tools
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          xcodebuild -version
+          if ! command -v cmake; then brew install cmake; fi
+          if ! command -v ninja; then brew install ninja; fi
+          cmake --version
+          ninja --version
+          echo "RENDERER_ARCHIVES=$RUNNER_TEMP/renderer-archives" >> "$GITHUB_ENV"
+
+      - name: Cache renderer archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.RENDERER_ARCHIVES }}
+          key: renderer-${{ hashFiles('Tools/Engine/renderer.sources') }}
+
+      - name: Fetch missing archives
+        run: |
+          mkdir -p "$RENDERER_ARCHIVES"
+          while read -r directory repo revision sha256; do
+            archive="$RENDERER_ARCHIVES/$revision.tgz"
+            if [[ ! -f "$archive" ]]; then
+              curl -fsSL --proto '=https' "https://codeload.github.com/$repo/tar.gz/$revision" -o "$archive"
+            fi
+          done < Tools/Engine/renderer.sources
+
+      - name: Check renderer patch round trip
+        run: |
+          cp -R Tools/Engine/renderer-patches "$RUNNER_TEMP/original"
+          Tools/Engine/renderer-source.sh checkout "$RUNNER_TEMP/renderer"
+          Tools/Engine/renderer-source.sh export "$RUNNER_TEMP/renderer"
+          diff -ru "$RUNNER_TEMP/original" Tools/Engine/renderer-patches
+
+      - name: Build renderer and run sequence_number_test and surface_copy_test
+        run: |
+          # The build script skips a test if its source is missing.
+          test -f "$RUNNER_TEMP/renderer/host/tests/sequence_number_test.cpp"
+          test -f "$RUNNER_TEMP/renderer/host/tests/surface_copy_test.cpp"
+          unset RENDERER_SKIP_TESTS
+          Tools/Engine/build-renderer.sh
+
+      - name: Record library hashes
+        working-directory: build/Renderer/lib64
+        shell: bash
+        run: |
+          echo '### Renderer library hashes (SHA-256)' >> "$GITHUB_STEP_SUMMARY"
+          shasum -a 256 libgfxstream_backend.dylib vulkan/libvulkan.dylib vulkan/libMoltenVK.dylib |
+            sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
