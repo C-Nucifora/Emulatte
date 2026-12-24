@@ -857,16 +857,6 @@
       #expect(channel.calls.suffix(2) == [.compose("ha", 2..<2, 0), .finish])
     }
 
-    @Test func losingTheEditorDropsEverythingAndSendsHeldKeys() {
-      var changes = 0
-      typing.editorPresenceChanged = { changes += 1 }
-      typing.editorChanged(notes, restarted: false)
-      #expect(changes == 1)
-      typing.caretMoved(to: TextCaret(rect: .zero, displaySize: CGSize(width: 1, height: 1)))
-      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
-      typing.post(enterDown)
-      #expect(keys.values.isEmpty)
-      typing.editorLost()
     /// Tab, then a letter at once. The guest types the letter into the next field, and only
     /// then does the Mac hear of that field. Left open, the letter would be replaced.
     @Test func openTextThatFollowsAKeyIntoTheNextFieldIsKeptThere() {
@@ -890,6 +880,16 @@
       #expect(channel.calls.last == .commit("w", 0))
     }
 
+    @Test func losingTheEditorDropsEverythingAndSendsHeldKeys() {
+      var changes = 0
+      typing.editorPresenceChanged = { changes += 1 }
+      typing.editorChanged(notes, restarted: false)
+      #expect(changes == 1)
+      typing.caretMoved(to: TextCaret(rect: .zero, displaySize: CGSize(width: 1, height: 1)))
+      typing.mark("ni", selection: NSRange(location: 2, length: 0), replacing: noRange)
+      typing.post(enterDown)
+      #expect(keys.values.isEmpty)
+      typing.editorLost()
       #expect(changes == 2)
       #expect(!typing.hasEditor)
       #expect(!typing.isComposing)
@@ -1619,6 +1619,23 @@
       view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
       view.doCommand(by: #selector(NSResponder.moveLeft(_:)))
       #expect(channel.calls == [.action(3), .key(21, 0)])
+    }
+
+    @Test func nothingIsTypedIntoAPausedGuest() {
+      focusEditor()
+      view.setMarkedText(
+        "ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
+      view.isInputEnabled = false
+      // The open text is closed on the way into the pause.
+      #expect(channel.calls == [.compose("ni", 2..<2, 0), .finish])
+      view.insertText("😀", replacementRange: noRange)
+      view.setMarkedText(
+        "n", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange)
+      view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+      #expect(channel.calls.count == 2)
+      view.isInputEnabled = true
+      view.insertText("😀", replacementRange: noRange)
+      #expect(channel.calls.last == .commit("😀", 0))
     }
 
     @Test func panelsOpenAtTheAndroidCaret() {

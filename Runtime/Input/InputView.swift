@@ -728,11 +728,16 @@ extension InputView {
 }
 
 extension InputView: @preconcurrency NSTextInputClient {
+  // The emoji picker and dictation can still call these while Android is paused. A paused
+  // guest would type it all on waking up.
+
   public func insertText(_ string: Any, replacementRange: NSRange) {
+    guard isInputEnabled else { return }
     typing.insert(Self.plain(string), replacing: replacementRange)
   }
 
   public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+    guard isInputEnabled else { return }
     typing.mark(Self.plain(string), selection: selectedRange, replacing: replacementRange)
   }
 
@@ -743,6 +748,7 @@ extension InputView: @preconcurrency NSTextInputClient {
   /// A command from the text system: a key that types no text, such as an arrow or Return, or
   /// something dictation asked for. AppKit sends `noop:` for keys that mean nothing to it.
   public override func doCommand(by selector: Selector) {
+    guard isInputEnabled else { return }
     typing.command(selector)
   }
 
