@@ -7,14 +7,14 @@ The console gives a shell to any process that can open console.sock. Release
 images don't need it. The shell power off command goes with it, which leaves
 the guest service as the only shutdown path.
 ---
- engine/hvf/vmm/src/cuttlefish.rs | 24 +++++++-----------------
- 1 file changed, 7 insertions(+), 17 deletions(-)
+ engine/hvf/vmm/src/cuttlefish.rs | 23 +++++++----------------
+ 1 file changed, 7 insertions(+), 16 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index f949958d86d7d283c55a1ea3e3b122d4752db788..4e966314b1e2cb8b2993f0b3b6084f4506e74675 100644
+index c1ad065b30fc11d9e3483d703959b9418631d653..12703a1b9d2a58fb0221f3f3aba48ee3ef2f2e47 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -285,8 +285,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+@@ -344,8 +344,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
      set("androidboot.vbmeta.digest", &vbmeta_digest);
      set("androidboot.vbmeta.invalidate_on_error", "yes");
      set("androidboot.selinux", "enforcing");
@@ -24,7 +24,7 @@ index f949958d86d7d283c55a1ea3e3b122d4752db788..4e966314b1e2cb8b2993f0b3b6084f45
      set("androidboot.fstab_suffix", "cf.f2fs.hctr2");
      set("androidboot.ddr_size", &format!("{}MB", options.memory_mib));
      set("androidboot.lcd_density", &options.density.to_string());
-@@ -474,14 +473,11 @@ impl Write for Tee {
+@@ -533,14 +532,11 @@ impl Write for Tee {
      }
  }
  
@@ -41,19 +41,17 @@ index f949958d86d7d283c55a1ea3e3b122d4752db788..4e966314b1e2cb8b2993f0b3b6084f45
  static ANDROID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
  
  /// SIGTERM (the Mac shutting down, a `kill`) powers Android off cleanly, as
-@@ -552,11 +548,7 @@ fn request_shutdown(path: &Path, wait: Duration) -> std::io::Result<()> {
- 
- fn power_off(why: &str, wait: Duration) -> ! {
-     eprintln!("[vmm] {why}; powering Android off");
--    // A paused Android would never read it.
-     crate::pause::GATE.resume();
--    if let Some(shell) = SHELL.lock().unwrap().as_ref() {
--        shell.send(b"\nsu 0 reboot -p\n");
--    }
-     if let Some(path) = GUEST_SOCKET.get() {
+@@ -627,9 +623,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
          std::thread::spawn(move || {
-             if let Err(error) = request_shutdown(path, wait) {
-@@ -569,14 +561,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
+             // A paused Android would never read it.
+             gate.resume_for_shutdown();
+-            if let Some(shell) = SHELL.lock().unwrap().as_ref() {
+-                shell.send(b"\nsu 0 reboot -p\n");
+-            }
+             if let Some(path) = path
+                 && let Err(error) = request_shutdown(&path, wait)
+             {
+@@ -649,14 +642,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
      exit(1);
  }
  
@@ -71,7 +69,7 @@ index f949958d86d7d283c55a1ea3e3b122d4752db788..4e966314b1e2cb8b2993f0b3b6084f45
      GUEST_SOCKET.get_or_init(|| runtime.join("vsock.sock"));
      WATCH.call_once(|| {
          let parent = unsafe { getppid() };
-@@ -949,7 +939,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+@@ -1029,7 +1020,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
          match index {
              1 => {
                  serve_console(&options.runtime.join("console.sock"), console.input(), console_clients.clone())?;

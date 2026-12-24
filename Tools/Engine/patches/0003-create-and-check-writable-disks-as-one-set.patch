@@ -8,15 +8,20 @@ disks loses the user's data. Prepare all six disks in a private directory and
 write disks.manifest last. Refuse to start or reboot when a disk is missing or
 its size differs from the manifest. Never overwrite a disk that is already there.
 
+A first start can be cancelled or killed while it unpacks or publishes the
+disks. Without a manifest and a boot configuration nothing has booted from
+them, so the next start clears what is left and begins again. It clears only
+disks the unfinished start published itself.
+
 The set lives in the instance directory, so refuse separate --userdata and
 --disks paths.
 ---
- engine/hvf/vmm/src/cuttlefish.rs | 230 +++++++++++++++++++------------
- engine/hvf/vmm/src/main.rs       |  16 +--
- 2 files changed, 151 insertions(+), 95 deletions(-)
+ engine/hvf/vmm/src/cuttlefish.rs | 385 ++++++++++++++++++++++++-------
+ engine/hvf/vmm/src/main.rs       |  16 +-
+ 2 files changed, 307 insertions(+), 94 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50caa3db30 100644
+index 68f841ec48a85795931b794c1263ee69be97d2dd..dd418f1d5700c7d22b298725badf566fa630808f 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -27,7 +27,9 @@ use crate::virtio::rng::Rng;
@@ -48,7 +53,7 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
      pub userdata: Option<PathBuf>,
      pub cpus: usize,
      pub memory_mib: usize,
-@@ -86,97 +85,153 @@ pub struct Options {
+@@ -86,97 +85,202 @@ pub struct Options {
      pub exit_on_reboot: bool,
  }
  
@@ -80,11 +85,7 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
 -    use std::os::fd::AsRawFd;
 -    unsafe extern "C" {
 -        fn flock(fd: i32, operation: i32) -> i32;
-+fn disk_file(path: &Path, writable: bool) -> io::Result<File> {
-+    let metadata = fs::symlink_metadata(path).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
-+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() == 0 {
-+        return Err(io::Error::other(format!("{} must be a nonempty regular file without links", path.display())));
-     }
+-    }
 -    const LOCK_EX: i32 = 2;
 -    const LOCK_NB: i32 = 4;
 -    const EWOULDBLOCK: i32 = 35;
@@ -96,6 +97,11 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
 -            return Err(format!("{} is in use by another VM", directory.display()));
 -        }
 -        return Ok(None);
++fn disk_file(path: &Path, writable: bool) -> io::Result<File> {
++    let metadata = fs::symlink_metadata(path).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
++    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() == 0 {
++        return Err(io::Error::other(format!("{} must be a nonempty regular file without links", path.display())));
++    }
 +    if writable && metadata.permissions().readonly() {
 +        return Err(io::Error::other(format!("{} is read-only", path.display())));
      }
@@ -186,6 +192,19 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
 +            return Err(io::Error::other(format!("incomplete {name}")));
          }
 +        file.sync_all()?;
++    }
++    let manifest = stage.join(DISK_MANIFEST);
++    let mut file = File::create_new(&manifest)?;
++    file.write_all(disk_manifest(stage)?.as_bytes())?;
++    file.sync_all()?;
++
++    // The names in the staging folder say what is published (clear_unfinished).
++    File::open(stage)?.sync_all()?;
++
++    // Commit the manifest last. Any partial publication fails closed on restart.
++    let directory = File::open(&options.disks)?;
++    for (name, _) in DISKS {
++        publish_disk(&stage.join(name), &options.disks.join(name))?;
      }
 -    // frp: factory reset protection (PersistentDataBlockService), on
 -    // Cuttlefish's persistent disk; blank images are formatted by Android.
@@ -194,21 +213,53 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
 -        if !target.exists() {
 -            let file = std::fs::File::create(&target).map_err(|e| e.to_string())?;
 -            file.set_len(size).map_err(|e| e.to_string())?;
--        }
-+    let manifest = stage.join(DISK_MANIFEST);
-+    let mut file = File::create_new(&manifest)?;
-+    file.write_all(disk_manifest(stage)?.as_bytes())?;
-+    file.sync_all()?;
-+
-+    // Commit the manifest last. Any partial publication fails closed on restart.
-+    let directory = File::open(&options.disks)?;
-+    for (name, _) in DISKS {
-+        publish_disk(&stage.join(name), &options.disks.join(name))?;
-     }
--    Ok(())
 +    directory.sync_all()?;
 +    publish_disk(&manifest, &options.disks.join(DISK_MANIFEST))?;
 +    directory.sync_all()
++}
++
++const STAGING: &str = ".emulatte-preparing";
++
++/// A new private folder for this attempt. Whatever else has that name stays.
++fn staging_directory(directory: &Path) -> io::Result<PathBuf> {
++    for attempt in 1u32.. {
++        let stage = directory.join(format!("{STAGING}-{attempt}"));
++        match fs::DirBuilder::new().mode(0o700).create(&stage) {
++            Ok(()) => return Ok(stage),
++            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
++            Err(e) => return Err(io::Error::other(format!("cannot create {}: {e}", stage.display()))),
++        }
++    }
++    Err(io::Error::other("no name is free for a staging folder"))
++}
++
++/// Clears what a first start left behind when it was cancelled or killed. Only
++/// for an instance without a manifest and a boot configuration: nothing has
++/// booted from its disks, so there is nothing in them to lose.
++///
++/// The staged manifest is written before the first disk is published and moves
++/// last. So a disk that is missing next to it in the staging folder is the one
++/// in the instance. Any other disk came from somewhere else, such as a restore
++/// that is not complete, and stays.
++fn clear_unfinished(directory: &Path) -> io::Result<()> {
++    for entry in fs::read_dir(directory)? {
++        let entry = entry?;
++        if !entry.file_name().as_encoded_bytes().starts_with(STAGING.as_bytes()) || !entry.file_type()?.is_dir() {
++            continue;
+         }
++        let stage = entry.path();
++        eprintln!("[vmm] an earlier first start did not finish; clearing {}", stage.display());
++        if present(&stage.join(DISK_MANIFEST))? {
++            for (name, _) in DISKS {
++                if !present(&stage.join(name))? && present(&directory.join(name))? {
++                    fs::remove_file(directory.join(name))?;
++                }
++            }
++        }
++        // Last: until then the next start can tell which disks to clear.
++        fs::remove_dir_all(&stage)?;
+     }
+     Ok(())
  }
  
 -/// APFS copy-on-write clone (falls back to a copy). `clonefile` is atomic:
@@ -257,27 +308,29 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
 +    }
 +    lock.try_lock().map_err(|e| io::Error::other(format!("cannot lock instance: {e}")))?;
 +    if !present(&directory.join(DISK_MANIFEST))? {
++        if !present(&directory.join("bootconfig.txt"))? {
++            clear_unfinished(directory)?;
++        }
 +        // bootconfig.txt is written only after disk preparation and survives a partial restore.
 +        for name in DISKS.iter().map(|&(name, _)| name).chain(["bootconfig.txt"]) {
 +            if present(&directory.join(name))? {
 +                return Err(io::Error::other(format!("found {name} without disks.manifest. Restore the complete disk set together")));
 +            }
 +        }
-+        let stage = directory.join(".emulatte-preparing");
-+        fs::DirBuilder::new().mode(0o700).create(&stage)
-+            .map_err(|e| io::Error::other(format!("cannot create {}: {e}", stage.display())))?;
++        let stage = staging_directory(directory)?;
 +        let result = stage_disks(options, &stage);
-+        // Only clean up the private staging directory we just created.
-+        let cleanup = fs::remove_dir_all(&stage);
++        if result.is_err() && !present(&directory.join(DISK_MANIFEST))? {
++            clear_unfinished(directory)?;
++        }
 +        result?;
-+        cleanup?;
++        fs::remove_dir_all(&stage)?;
 +    }
 +    verify_disks(directory)?;
 +    Ok(lock)
  }
  
  /// Cuttlefish's os_composite disk: A/B boot partitions, vbmeta, super and data.
-@@ -195,8 +250,7 @@ fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
+@@ -195,8 +299,7 @@ fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
      specs.push(PartitionSpec { name: "metadata".into(), path: local("metadata"), read_only: false });
      specs.push(PartitionSpec { name: "misc".into(), path: local("misc"), read_only: false });
      specs.push(PartitionSpec { name: "super".into(), path: local("super"), read_only: false });
@@ -287,7 +340,7 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
      for slot in ["_a", "_b"] {
          specs.push(PartitionSpec { name: format!("vbmeta{slot}"), path: local("vbmeta"), read_only: false });
      }
-@@ -712,9 +766,8 @@ pub fn exit(code: i32) -> ! {
+@@ -712,9 +815,8 @@ pub fn exit(code: i32) -> ! {
  
  pub fn run(options: Options) -> Result<(), String> {
      handle_termination();
@@ -299,7 +352,7 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
      modem::CELLULAR.set(options.cellular);
      crate::virtio::sound::MICROPHONE.set(options.microphone);
      // MARK: GPU — the renderer starts once, before the first boot, and
-@@ -762,7 +815,10 @@ pub fn run(options: Options) -> Result<(), String> {
+@@ -762,7 +864,10 @@ pub fn run(options: Options) -> Result<(), String> {
                  eprintln!("[vmm] guest rebooted: the daemon starts it again");
                  exit(EXIT_GUEST_REBOOT);
              }
@@ -311,6 +364,121 @@ index 68f841ec48a85795931b794c1263ee69be97d2dd..144fd73e7b4cd299a920a86264b18b50
              machine::Stop::Failed => {
                  eprintln!("[vmm] a vCPU faulted; exiting so the daemon can start Android again");
                  exit(EXIT_VCPU_FAULT);
+@@ -968,6 +1073,114 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     Ok(stop)
+ }
+ 
++#[cfg(test)]
++mod disk_set_tests {
++    use super::*;
++
++    /// Options for an instance whose images are small plain files.
++    fn options(name: &str) -> (Options, PathBuf) {
++        let root = std::env::temp_dir().join(format!("avo-disks-{name}-{}", std::process::id()));
++        let images = root.join("images");
++        fs::create_dir_all(&images).unwrap();
++        for name in ["super.img", "userdata.img", "vbmeta.img"] {
++            fs::write(images.join(name), [1; 4096]).unwrap();
++        }
++        let args = [images.display().to_string(), "--instance".into(), root.join("instance").display().to_string()];
++        (crate::parse(&args).unwrap(), root)
++    }
++
++    /// The instance as a kill leaves it once `published` disks have moved out
++    /// of the staging folder.
++    fn killed_while_publishing(options: &Options, stage: &str, published: usize) -> PathBuf {
++        let stage = options.instance.join(stage);
++        fs::DirBuilder::new().recursive(true).mode(0o700).create(&stage).unwrap();
++        for (index, (name, _)) in DISKS.into_iter().enumerate() {
++            let folder = if index < published { &options.instance } else { &stage };
++            fs::write(folder.join(name), b"unfinished").unwrap();
++        }
++        fs::write(stage.join(DISK_MANIFEST), b"unfinished").unwrap();
++        stage
++    }
++
++    fn assert_fresh(options: &Options) {
++        drop(prepare_instance(options).unwrap());
++        for name in ["super.img", "userdata.img", "vbmeta.img"] {
++            assert_eq!(fs::read(options.instance.join(name)).unwrap(), [1; 4096], "{name}");
++        }
++        let left = fs::read_dir(&options.instance).unwrap().filter(|e| e.as_ref().unwrap().file_type().unwrap().is_dir()).count();
++        assert_eq!(left, 0, "no staging folder stays");
++        // The next start is an ordinary one.
++        drop(prepare_instance(options).unwrap());
++    }
++
++    #[test]
++    fn a_first_start_killed_while_it_unpacked_does_not_block_the_next() {
++        let (options, root) = options("unpacking");
++        // The name this patch used to give it, and today's.
++        for name in [".emulatte-preparing", ".emulatte-preparing-1"] {
++            let stage = options.instance.join(name);
++            fs::DirBuilder::new().recursive(true).mode(0o700).create(&stage).unwrap();
++            fs::write(stage.join("super.partial"), b"half").unwrap();
++        }
++        assert_fresh(&options);
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_first_start_killed_while_it_published_does_not_block_the_next() {
++        for published in 0..=DISKS.len() {
++            let (options, root) = options(&format!("publishing-{published}"));
++            killed_while_publishing(&options, ".emulatte-preparing-1", published);
++            assert_fresh(&options);
++            fs::remove_dir_all(root).unwrap();
++        }
++    }
++
++    #[test]
++    fn nothing_is_cleared_once_android_may_have_booted() {
++        // A boot configuration without a manifest: part of a used instance.
++        let (options, root) = options("booted");
++        let stage = killed_while_publishing(&options, ".emulatte-preparing-1", 2);
++        fs::write(options.instance.join("bootconfig.txt"), b"used").unwrap();
++        assert!(prepare_instance(&options).is_err());
++        assert_eq!(fs::read(options.instance.join("userdata.img")).unwrap(), b"unfinished");
++        assert!(stage.join("vbmeta.img").exists());
++        fs::remove_dir_all(root).unwrap();
++
++        // A finished set: a stray staging folder changes nothing.
++        let (options, root) = self::options("finished");
++        drop(prepare_instance(&options).unwrap());
++        fs::write(options.instance.join("userdata.img"), [9; 4096]).unwrap();
++        let stage = options.instance.join(".emulatte-preparing-1");
++        fs::create_dir(&stage).unwrap();
++        fs::write(stage.join(DISK_MANIFEST), b"stray").unwrap();
++        drop(prepare_instance(&options).unwrap());
++        assert_eq!(fs::read(options.instance.join("userdata.img")).unwrap(), [9; 4096]);
++        assert!(stage.exists());
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_disk_from_somewhere_else_is_never_cleared() {
++        // Restored by hand, without its manifest and boot configuration.
++        let (options, root) = options("restored");
++        fs::DirBuilder::new().recursive(true).mode(0o700).create(&options.instance).unwrap();
++        fs::write(options.instance.join("userdata.img"), b"mine").unwrap();
++        let refused = |options: &Options| {
++            let error = prepare_instance(options).unwrap_err().to_string();
++            assert!(error.contains("userdata.img without disks.manifest"), "{error}");
++            assert_eq!(fs::read(options.instance.join("userdata.img")).unwrap(), b"mine");
++        };
++        refused(&options);
++        // Beside a killed start that had not published its own yet.
++        let stage = killed_while_publishing(&options, ".emulatte-preparing-1", 0);
++        fs::write(stage.join("userdata.img"), b"unfinished").unwrap();
++        fs::write(options.instance.join("userdata.img"), b"mine").unwrap();
++        refused(&options);
++        fs::remove_dir_all(root).unwrap();
++    }
++}
++
+ #[cfg(test)]
+ mod recovery_request_tests {
+     use super::*;
 diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
 index ebe76356226bed146cb545b9f4807cdc08616428..68071beb33e7308e597bc522c5e4def0504ff2f7 100644
 --- a/engine/hvf/vmm/src/main.rs

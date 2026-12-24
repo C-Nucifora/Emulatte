@@ -12,7 +12,7 @@ first boot. An existing instance keeps the disk it has.
  2 files changed, 20 insertions(+), 5 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 144fd73e7b4cd299a920a86264b18b50caa3db30..59f6b7f4600327c1f54aaa4af2751c6ac0ede4df 100644
+index dd418f1d5700c7d22b298725badf566fa630808f..91ac2ae047cff6594864d758d623e4dc274d1aa6 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -46,6 +46,8 @@ pub struct Options {

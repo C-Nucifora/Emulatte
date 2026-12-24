@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 20:01:10 +1000
+Subject: [PATCH] keep instance and runtime folders private
+
+An engine started outside the app made --runtime with the default umask, and
+used an existing folder without looking at its owner or mode. Another account
+on the Mac could then reach control.sock or read Android's disks. Create both
+folders with mode 0700. Refuse one that belongs to somebody else, is open to a
+group or others, or is a link.
+
+New disk files and their manifest get mode 0600. They kept the image's mode.
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 95 ++++++++++++++++++++++++++++----
+ engine/hvf/vmm/src/sparse.rs     |  3 +-
+ 2 files changed, 86 insertions(+), 12 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index e17cbf170d44b3a7e0a9e3bad4fd29ab7832bc2d..7e2057ae4e55981d86b3e938df19c5516cff8ddc 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -99,6 +99,19 @@ const DISKS: [(&str, Option<u64>); 6] = [
+     ("frp.img", Some(1 << 20)),
+ ];
+ 
++/// Makes `path` if it is not there, then checks that only this account can
++/// open it: it holds the disks, the logs, or sockets that control Android.
++fn private_directory(path: &Path) -> io::Result<()> {
++    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
++    let metadata = fs::symlink_metadata(path)?;
++    // SAFETY: geteuid has no preconditions and cannot fail.
++    let user = unsafe { libc::geteuid() };
++    if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
++        return Err(io::Error::other("must be a real folder that belongs to you with mode 0700"));
++    }
++    Ok(())
++}
++
+ fn present(path: &Path) -> io::Result<bool> {
+     match fs::symlink_metadata(path) {
+         Ok(_) => Ok(true),
+@@ -163,7 +176,7 @@ fn stage_disks(options: &Options, stage: &Path) -> io::Result<()> {
+         let blank = if name == "userdata.img" { options.data_size_bytes } else { fixed_size };
+         eprintln!("[vmm] preparing {name}");
+         let expected = if let Some(size) = blank {
+-            File::create_new(&target)?.set_len(size)?;
++            File::options().write(true).create_new(true).mode(0o600).open(&target)?.set_len(size)?;
+             size
+         } else {
+             let source = options.images.join(name);
+@@ -172,11 +185,9 @@ fn stage_disks(options: &Options, stage: &Path) -> io::Result<()> {
+                 sparse::unsparse(&source, &target)?
+             } else {
+                 // On macOS fs::copy tries an APFS clone before falling back to a copy.
++                // Either keeps the mode of the image. The staging folder is private.
+                 fs::copy(&source, &target)?;
+-                let clone = disk_file(&target, false)?;
+-                let mut permissions = clone.metadata()?.permissions();
+-                permissions.set_mode(permissions.mode() | 0o200);
+-                clone.set_permissions(permissions)?;
++                disk_file(&target, false)?.set_permissions(fs::Permissions::from_mode(0o600))?;
+                 size
+             }
+         };
+@@ -187,7 +198,7 @@ fn stage_disks(options: &Options, stage: &Path) -> io::Result<()> {
+         file.sync_all()?;
+     }
+     let manifest = stage.join(DISK_MANIFEST);
+-    let mut file = File::create_new(&manifest)?;
++    let mut file = File::options().write(true).create_new(true).mode(0o600).open(&manifest)?;
+     file.write_all(disk_manifest(stage)?.as_bytes())?;
+     file.sync_all()?;
+ 
+@@ -255,10 +266,7 @@ fn prepare_instance(options: &Options) -> io::Result<File> {
+     if options.userdata.is_some() || options.disks != options.instance {
+         return Err(io::Error::other("Emulatte keeps all disks in --instance. Separate --userdata and --disks paths are unsupported"));
+     }
+-    fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
+-    if !fs::symlink_metadata(directory)?.is_dir() {
+-        return Err(io::Error::other("expected a real instance directory"));
+-    }
++    private_directory(directory)?;
+     let lock = File::options().write(true).create(true).truncate(false)
+         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(directory.join("vm.lock"))?;
+     let metadata = lock.metadata()?;
+@@ -885,7 +893,7 @@ pub fn exit(code: i32) -> ! {
+ pub fn run(options: Options) -> Result<(), String> {
+     handle_termination();
+     let _lock = prepare_instance(&options).map_err(|e| format!("{}: {e}", options.disks.display()))?;
+-    fs::create_dir_all(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
++    private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
+     modem::CELLULAR.set(options.cellular);
+     crate::virtio::sound::MICROPHONE.set(options.microphone);
+     // MARK: GPU — the renderer starts once, before the first boot, and
+@@ -1331,6 +1339,71 @@ mod disk_set_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod private_file_tests {
++    use super::*;
++
++    fn mode(path: &Path) -> u32 {
++        fs::symlink_metadata(path).unwrap().mode() & 0o777
++    }
++
++    fn root(name: &str) -> PathBuf {
++        let root = std::env::temp_dir().join(format!("avo-private-{name}-{}", std::process::id()));
++        fs::create_dir_all(&root).unwrap();
++        root
++    }
++
++    #[test]
++    fn a_folder_others_can_open_is_refused() {
++        let root = root("folder");
++        let new = root.join("a/b");
++        private_directory(&new).unwrap();
++        assert_eq!([mode(&root.join("a")), mode(&new)], [0o700; 2]);
++        private_directory(&new).unwrap();
++        for open in [0o750, 0o701, 0o704, 0o770] {
++            fs::set_permissions(&new, fs::Permissions::from_mode(open)).unwrap();
++            assert!(private_directory(&new).is_err(), "{open:o}");
++            assert_eq!(mode(&new), open, "left as it was");
++        }
++        fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
++        std::os::unix::fs::symlink(&new, root.join("link")).unwrap();
++        assert!(private_directory(&root.join("link")).is_err(), "a link to one");
++        // Another account's: the system's root folder.
++        assert!(private_directory(Path::new("/")).is_err());
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn new_disks_are_private_whatever_the_images_are() {
++        let root = root("disks");
++        let images = root.join("images");
++        fs::create_dir(&images).unwrap();
++        // super is a plain image, vbmeta a sparse one: one block of four bytes.
++        fs::write(images.join("super.img"), [1; 4096]).unwrap();
++        fs::set_permissions(images.join("super.img"), fs::Permissions::from_mode(0o444)).unwrap();
++        // Magic, version 1.0, header sizes, block size, blocks, chunks, checksum.
++        // Then one raw chunk of one block, 16 bytes with its header.
++        let mut sparse = Vec::new();
++        for word in [0xed26_ff3a_u32, 1, 12 << 16 | 28, 4, 1, 1, 0, 0xcac1, 1, 16, 7] {
++            sparse.extend_from_slice(&word.to_le_bytes());
++        }
++        fs::write(images.join("vbmeta.img"), sparse).unwrap();
++        let instance = root.join("instance");
++        let args = [images.display().to_string(), "--instance".into(), instance.display().to_string(), "--data-size-gib".into(), "1".into()];
++        let options = crate::parse(&args).unwrap();
++
++        drop(prepare_instance(&options).unwrap());
++        for name in DISKS.iter().map(|&(name, _)| name).chain([DISK_MANIFEST]) {
++            assert_eq!(mode(&instance.join(name)), 0o600, "{name}");
++        }
++        assert_eq!(fs::read(instance.join("vbmeta.img")).unwrap(), 7u32.to_le_bytes());
++
++        fs::set_permissions(&instance, fs::Permissions::from_mode(0o755)).unwrap();
++        assert!(prepare_instance(&options).is_err(), "an existing instance is checked too");
++        fs::remove_dir_all(root).unwrap();
++    }
++}
++
+ #[cfg(test)]
+ mod recovery_request_tests {
+     use super::*;
+diff --git a/engine/hvf/vmm/src/sparse.rs b/engine/hvf/vmm/src/sparse.rs
+index 10561ffa02e7b49e19e4c3c97959de88453c2148..d440b552c24cacf8109516bf77cc70a12dfbe4b0 100644
+--- a/engine/hvf/vmm/src/sparse.rs
++++ b/engine/hvf/vmm/src/sparse.rs
+@@ -4,6 +4,7 @@
+ 
+ use std::fs::File;
+ use std::io::{self, Read, Seek, SeekFrom, Write};
++use std::os::unix::fs::OpenOptionsExt;
+ use std::path::Path;
+ 
+ const MAGIC: u32 = 0xed26_ff3a;
+@@ -41,7 +42,7 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+     skip(&mut input, file_header_size - 28)?;
+ 
+     let temporary = destination.with_extension("partial");
+-    let mut output = File::create_new(&temporary)?;
++    let mut output = File::options().write(true).create_new(true).mode(0o600).open(&temporary)?;
+     let mut position = 0u64;
+     let mut buffer = vec![0u8; 1 << 20];
+     for _ in 0..chunks {

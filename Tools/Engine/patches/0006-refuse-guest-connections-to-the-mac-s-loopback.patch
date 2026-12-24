@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:51:12 +1000
+Subject: [PATCH] refuse guest connections to the mac's loopback
+
+The user network sent 10.0.2.2 to the Mac's 127.0.0.1, so any Android app
+could reach a database or development server that trusts local connections.
+Refuse TCP and UDP to that address. TCP gets a reset, UDP is dropped, and each
+refused port is logged at most once a minute.
+
+--allow-host-loopback restores the old behaviour. DNS through 10.0.2.3 and
+ping to the gateway still work without it.
+---
+ engine/hvf/vmm/src/cuttlefish.rs |   4 +-
+ engine/hvf/vmm/src/main.rs       |  17 +++-
+ engine/hvf/vmm/src/net.rs        | 143 ++++++++++++++++++++++++++++---
+ 3 files changed, 151 insertions(+), 13 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 82258d3b86a544d69fb38e656bb683c71874b07a..e17cbf170d44b3a7e0a9e3bad4fd29ab7832bc2d 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -82,6 +82,8 @@ pub struct Options {
+     /// Android may use the Mac's microphone (`--no-microphone`: not until
+     /// the control socket allows it; virtio/sound.rs).
+     pub microphone: bool,
++    /// Whether Android reaches the Mac's 127.0.0.1 at 10.0.2.2 (net.rs).
++    pub host_loopback: bool,
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+     /// building a new machine: the daemon starts Android again its own way.
+     pub exit_on_reboot: bool,
+@@ -1093,7 +1095,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     for index in 0..3u8 {
+         let mut nic = Net::new([0x02, 0x61, 0x76, 0x6f, 0x00, index]);
+         if index == 0 || index == 2 {
+-            let network = Network::start(nic.downlink())?;
++            let network = Network::start(nic.downlink(), options.host_loopback)?;
+             nic.connect(network.uplink());
+         }
+         nics.push(Box::new(nic));
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 9d0d70eb7be096d7ac5fa45515e74b2c1e40a34d..d837578d4a3796cb09a4d8b8b5f14166bb75c030 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -9,6 +9,7 @@
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
++//!                       [--allow-host-loopback]
+ //!
+ //! --properties names a file of key=value lines that replace the image's
+ //! properties (the device profile's identity, e.g. ro.product.model).
+@@ -59,6 +60,9 @@
+ //! it records silence, and macOS never asks for the microphone, until the
+ //! control socket's `microphone on` (virtio/sound.rs).
+ //!
++//! --allow-host-loopback lets Android apps reach servers that listen on the
++//! Mac's 127.0.0.1, at 10.0.2.2. Without it the engine refuses them (net.rs).
++//!
+ //! --cameras gives Android cameras the daemon feeds (`back,front`, `back`,
+ //! `front` or `none`; camera.rs) in place of the image's emulated ones:
+ //! two virtio-media devices and the external camera HAL. Without it Android
+@@ -124,7 +128,7 @@ use virtio::gpu::{GpuMode, Hwc};
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot]";
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -166,6 +170,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut hardware = None;
+     let mut microphone = true;
+     let mut exit_on_reboot = false;
++    let mut host_loopback = false;
+     let mut refresh_rate = virtio::gpu::edid::DEFAULT_RATE;
+     let (mut gpu, mut gfxstream_dir, mut hwc) = (None, None, None);
+     let mut i = 0;
+@@ -228,6 +233,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 i += 1;
+                 continue;
+             }
++            "--allow-host-loopback" => {
++                host_loopback = true;
++                i += 1;
++                continue;
++            }
+             "--no-microphone" => {
+                 microphone = false;
+                 i += 1;
+@@ -258,7 +268,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, exit_on_reboot, refresh_rate,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, exit_on_reboot, refresh_rate,
+     })
+ }
+ 
+@@ -367,6 +377,9 @@ mod tests {
+         // The Mac's microphone and cameras only when asked for.
+         assert!(options.microphone);
+         assert!(!parse(&args(&["--no-microphone"])).unwrap().microphone);
++        // Nor the servers on the Mac's loopback.
++        assert!(!options.host_loopback);
++        assert!(parse(&args(&["--allow-host-loopback"])).unwrap().host_loopback);
+         assert_eq!(options.cameras, None);
+         let fed = parse(&args(&["--cameras", "back"])).unwrap().cameras;
+         assert_eq!(fed, Some(camera::Present([true, false])));
+diff --git a/engine/hvf/vmm/src/net.rs b/engine/hvf/vmm/src/net.rs
+index 525e92720ee37706faa2579531997ec6f6eaf8f8..327368b8052c41f1ba788f095c478d98c83e8aee 100644
+--- a/engine/hvf/vmm/src/net.rs
++++ b/engine/hvf/vmm/src/net.rs
+@@ -2,8 +2,10 @@
+ //! and the Android Emulator. The guest sees one Ethernet segment,
+ //! 10.0.2.0/24:
+ //!
+-//! - 10.0.2.2, the gateway, which is also the Mac itself (its 127.0.0.1, as
+-//!   in the Android Emulator),
++//! - 10.0.2.2, the gateway. With `--allow-host-loopback` it is also the Mac
++//!   itself (its 127.0.0.1, as in the Android Emulator). Without it TCP and
++//!   UDP to it are refused: any Android app could otherwise reach databases
++//!   and development servers that listen only on the Mac's loopback,
+ //! - 10.0.2.3, the DNS server; queries go on to the Mac's resolver
+ //!   (/etc/resolv.conf),
+ //! - 10.0.2.15, the guest, leased over DHCP.
+@@ -59,6 +61,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
+ const UDP_TIMEOUT: Duration = Duration::from_secs(120);
+ const DNS_TIMEOUT: Duration = Duration::from_secs(15);
+ const PING_TIMEOUT: Duration = Duration::from_secs(30);
++/// A refused gateway port is logged again only after this long.
++const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
+ 
+ /// The network behind one port; frames reach it through [`Network::uplink`].
+ pub struct Network {
+@@ -68,12 +72,13 @@ pub struct Network {
+ 
+ impl Network {
+     /// Starts the network thread; it answers the guest through `downlink`.
+-    pub fn start(downlink: Downlink) -> Result<Network, String> {
++    /// `host_loopback` lets the guest reach the Mac's 127.0.0.1 at 10.0.2.2.
++    pub fn start(downlink: Downlink, host_loopback: bool) -> Result<Network, String> {
+         let error = |e: std::io::Error| format!("network: {e}");
+         let poll = Poll::new().map_err(error)?;
+         let waker = Arc::new(Waker::new(poll.registry(), WAKER).map_err(error)?);
+         let inbox = Arc::new(Mutex::new(Vec::new()));
+-        let stack = Stack::new(poll, downlink, inbox.clone());
++        let stack = Stack::new(poll, downlink, inbox.clone(), host_loopback);
+         std::thread::Builder::new().name("avo-net".into()).spawn(move || stack.run()).map_err(error)?;
+         Ok(Network { inbox, waker })
+     }
+@@ -194,6 +199,10 @@ struct Stack {
+     tcp_keys: HashMap<FlowKey, Token>,
+     udp: HashMap<Token, UdpFlow>,
+     udp_keys: HashMap<UdpKey, Token>,
++    /// The gateway's ports are the Mac's loopback ports.
++    host_loopback: bool,
++    /// When each refused gateway port was last logged.
++    refusals: HashMap<u16, Instant>,
+     icmp: Option<UdpSocket>,
+     /// Echo identifier to the guest address that is pinging with it.
+     pings: HashMap<u16, (Ipv4Addr, Instant)>,
+@@ -207,7 +216,7 @@ struct Stack {
+ }
+ 
+ impl Stack {
+-    fn new(poll: Poll, downlink: Downlink, inbox: Arc<Mutex<Vec<Vec<u8>>>>) -> Stack {
++    fn new(poll: Poll, downlink: Downlink, inbox: Arc<Mutex<Vec<Vec<u8>>>>, host_loopback: bool) -> Stack {
+         let mut device = Packets::default();
+         let mut config = Config::new(HardwareAddress::Ip);
+         config.random_seed = random_seed();
+@@ -237,6 +246,8 @@ impl Stack {
+             tcp_keys: HashMap::new(),
+             udp: HashMap::new(),
+             udp_keys: HashMap::new(),
++            host_loopback,
++            refusals: HashMap::new(),
+             icmp,
+             pings: HashMap::new(),
+             next_token: FIRST_FLOW,
+@@ -483,6 +494,25 @@ impl Stack {
+         self.device.rx.push_back(raw.to_vec());
+     }
+ 
++    /// Whether `remote` is on the Mac's loopback and the guest may not have it.
++    fn refuses(&mut self, protocol: &str, remote: SocketAddrV4) -> bool {
++        if self.host_loopback || *remote.ip() != GATEWAY {
++            return false;
++        }
++        if self.should_log_refusal(remote.port(), Instant::now()) {
++            eprintln!("[vmm] network: refused {protocol} to the Mac's loopback port {} (--allow-host-loopback allows it)", remote.port());
++        }
++        true
++    }
++
++    fn should_log_refusal(&mut self, port: u16, now: Instant) -> bool {
++        if self.refusals.get(&port).is_some_and(|&last| now.duration_since(last) < REFUSAL_LOG_INTERVAL) {
++            return false;
++        }
++        self.refusals.insert(port, now);
++        true
++    }
++
+     /// Where a guest connection goes on the Mac; None refuses it.
+     fn host_address(remote: SocketAddrV4, dns_port_only: bool) -> Option<SocketAddr> {
+         let ip = *remote.ip();
+@@ -500,7 +530,7 @@ impl Stack {
+     }
+ 
+     fn open_tcp(&mut self, key: FlowKey) -> bool {
+-        if self.tcp.len() >= MAX_TCP {
++        if self.tcp.len() >= MAX_TCP || self.refuses("TCP", key.remote) {
+             return false;
+         }
+         let Some(address) = Self::host_address(key.remote, true) else { return false };
+@@ -680,7 +710,11 @@ impl Stack {
+         if destination.is_broadcast() || destination == SUBNET_BROADCAST || destination.is_multicast() || packet.source.is_unspecified() {
+             return;
+         }
+-        let Some(target) = Self::host_address(SocketAddrV4::new(destination, destination_port), true) else { return };
++        let remote = SocketAddrV4::new(destination, destination_port);
++        if self.refuses("UDP", remote) {
++            return;
++        }
++        let Some(target) = Self::host_address(remote, true) else { return };
+         let key = UdpKey { guest: SocketAddrV4::new(packet.source, source_port), dns: destination == DNS };
+         let token = match self.udp_keys.get(&key) {
+             Some(&token) => token,
+@@ -823,6 +857,7 @@ impl Stack {
+             self.close_udp(token);
+         }
+         self.pings.retain(|_, (_, since)| since.elapsed() < PING_TIMEOUT);
++        self.refusals.retain(|_, last| last.elapsed() < REFUSAL_LOG_INTERVAL);
+     }
+ }
+ 
+@@ -1114,7 +1149,7 @@ mod tests {
+     #[test]
+     fn large_packets_are_fragmented() {
+         let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
+-        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())));
++        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), false);
+         let packets = stack.ipv4_packets(DNS, FIRST_GUEST, PROTOCOL_UDP, &vec![7u8; 4000]);
+         assert_eq!(packets.len(), 3);
+         let mut offset = 0;
+@@ -1132,7 +1167,7 @@ mod tests {
+     fn the_network_stops_once_its_port_is_gone() {
+         let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
+         let inbox = Arc::new(Mutex::new(Vec::new()));
+-        let stack = Stack::new(Poll::new().unwrap(), downlink, inbox.clone());
++        let stack = Stack::new(Poll::new().unwrap(), downlink, inbox.clone(), false);
+         let thread = std::thread::spawn(move || stack.run());
+         std::thread::sleep(Duration::from_millis(1500));
+         assert!(!thread.is_finished(), "runs while the port can send");
+@@ -1153,7 +1188,7 @@ mod tests {
+             resolver.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+         }
+         let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
+-        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())));
++        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), false);
+         let guest = SocketAddrV4::new(FIRST_GUEST, 40000);
+         for (round, resolver) in resolvers.iter().enumerate() {
+             NAMESERVER.set(Some(resolver.local_addr().unwrap()));
+@@ -1174,4 +1209,92 @@ mod tests {
+         }
+         NAMESERVER.set(None);
+     }
++
++    fn tcp_segment(guest: SocketAddrV4, remote: SocketAddrV4, sequence: u32, acknowledged: u32, flags: u8) -> Vec<u8> {
++        let mut segment = Vec::new();
++        segment.extend_from_slice(&guest.port().to_be_bytes());
++        segment.extend_from_slice(&remote.port().to_be_bytes());
++        segment.extend_from_slice(&sequence.to_be_bytes());
++        segment.extend_from_slice(&acknowledged.to_be_bytes());
++        segment.extend_from_slice(&[5 << 4, flags, 0xff, 0xff, 0, 0, 0, 0]);
++        let mut pseudo = [guest.ip().octets(), remote.ip().octets()].concat();
++        pseudo.extend_from_slice(&[0, PROTOCOL_TCP, 0, segment.len() as u8]);
++        let sum = checksum(&segment, sum16(&pseudo, 0));
++        segment[16..18].copy_from_slice(&sum.to_be_bytes());
++        [ipv4_header(*guest.ip(), *remote.ip(), PROTOCOL_TCP, segment.len(), 1, 0x4000), segment].concat()
++    }
++
++    /// Sends a SYN to `remote` and returns the flags of the first answer.
++    fn answer_to_syn(stack: &mut Stack, remote: SocketAddrV4) -> Option<u8> {
++        let syn = tcp_segment(SocketAddrV4::new(FIRST_GUEST, 40000), remote, 1000, 0, 0x02);
++        stack.guest_tcp(&Ipv4::parse(&syn).unwrap(), &syn);
++        let mut events = Events::with_capacity(8);
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while stack.out.is_empty() && Instant::now() < deadline {
++            stack.pump();
++            stack.poll.poll(&mut events, Some(Duration::from_millis(10))).unwrap();
++            for event in events.iter() {
++                if let Some(flow) = stack.tcp.get_mut(&event.token()) {
++                    flow.readable |= event.is_readable();
++                    flow.writable |= event.is_writable();
++                }
++            }
++        }
++        // Ethernet (14 bytes), IPv4 (20), then the flags at 13 in the TCP header.
++        stack.out.first().map(|frame| frame[14 + 20 + 13])
++    }
++
++    fn stack(host_loopback: bool) -> Stack {
++        let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
++        Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), host_loopback)
++    }
++
++    #[test]
++    fn the_macs_loopback_takes_tcp_only_when_allowed() {
++        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++        server.set_nonblocking(true).unwrap();
++        let remote = SocketAddrV4::new(GATEWAY, server.local_addr().unwrap().port());
++
++        let mut refusing = stack(false);
++        let flags = answer_to_syn(&mut refusing, remote).expect("an answer, not a timeout");
++        assert_eq!(flags & 0x04, 0x04, "a reset");
++        assert!(refusing.tcp.is_empty());
++        assert_eq!(server.accept().unwrap_err().kind(), ErrorKind::WouldBlock, "nothing reached the Mac");
++
++        let flags = answer_to_syn(&mut stack(true), remote).expect("an answer");
++        assert_eq!(flags & 0x16, 0x12, "a SYN-ACK");
++        assert!(server.accept().is_ok());
++    }
++
++    #[test]
++    fn the_macs_loopback_takes_udp_only_when_allowed() {
++        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
++        server.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
++        let guest = SocketAddrV4::new(FIRST_GUEST, 40000);
++        let remote = SocketAddrV4::new(GATEWAY, server.local_addr().unwrap().port());
++        let datagram = udp_datagram(guest, remote, b"hello");
++        let packet = [ipv4_header(FIRST_GUEST, GATEWAY, PROTOCOL_UDP, datagram.len(), 1, 0x4000), datagram].concat();
++        let mut buffer = [0u8; 16];
++
++        let mut refusing = stack(false);
++        refusing.guest_udp(&Ipv4::parse(&packet).unwrap());
++        assert!(refusing.udp.is_empty());
++        assert!(server.recv_from(&mut buffer).is_err());
++
++        let mut allowing = stack(true);
++        allowing.guest_udp(&Ipv4::parse(&packet).unwrap());
++        assert_eq!(server.recv_from(&mut buffer).unwrap().0, 5);
++    }
++
++    #[test]
++    fn a_refused_port_is_logged_once_a_minute() {
++        let mut stack = stack(false);
++        let start = Instant::now();
++        let later = |seconds| start + Duration::from_secs(seconds);
++        assert!(stack.should_log_refusal(5432, start));
++        assert!(!stack.should_log_refusal(5432, later(59)));
++        assert!(stack.should_log_refusal(6379, later(59)), "each port on its own");
++        assert!(stack.should_log_refusal(5432, later(60)));
++        assert!(!stack.should_log_refusal(5432, later(61)));
++    }
+ }

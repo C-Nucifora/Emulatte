@@ -6,15 +6,27 @@ Subject: [PATCH] reject malformed sparse images
 A short or inconsistent sparse image unpacked without an error. Android then
 booted from a disk with zeros where the missing chunks belong. Check the
 geometry, every chunk size and the total length before the disk is used.
+
+An error while reading the header also passed for a plain image. Report it.
 ---
- engine/hvf/vmm/src/sparse.rs | 32 +++++++++++++++++++++++++-------
- 1 file changed, 25 insertions(+), 7 deletions(-)
+ engine/hvf/vmm/src/sparse.rs | 47 ++++++++++++++++++++++++++++++------
+ 1 file changed, 39 insertions(+), 8 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/sparse.rs b/engine/hvf/vmm/src/sparse.rs
-index ec234573dcd45358258c23ba3cd92130dc199d08..db69c68999050b7fd518b06075686ffa1a0fa325 100644
+index ec234573dcd45358258c23ba3cd92130dc199d08..10561ffa02e7b49e19e4c3c97959de88453c2148 100644
 --- a/engine/hvf/vmm/src/sparse.rs
 +++ b/engine/hvf/vmm/src/sparse.rs
-@@ -33,10 +33,14 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+@@ -15,7 +15,8 @@ const CRC32: u16 = 0xcac4;
+ pub fn is_sparse(path: &Path) -> io::Result<bool> {
+     let mut magic = [0u8; 4];
+     let mut file = File::open(path)?;
+-    Ok(file.read_exact(&mut magic).is_ok() && u32::from_le_bytes(magic) == MAGIC)
++    file.read_exact(&mut magic)?;
++    Ok(u32::from_le_bytes(magic) == MAGIC)
+ }
+ 
+ /// Writes the expanded image of `source` to `destination` (replacing it).
+@@ -33,10 +34,14 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
      let block_size = field(12) as u64;
      let total_blocks = field(16) as u64;
      let chunks = field(20);
@@ -31,7 +43,7 @@ index ec234573dcd45358258c23ba3cd92130dc199d08..db69c68999050b7fd518b06075686ffa
      let mut position = 0u64;
      let mut buffer = vec![0u8; 1 << 20];
      for _ in 0..chunks {
-@@ -45,8 +49,16 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+@@ -45,8 +50,16 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
          let kind = u16::from_le_bytes([chunk[0], chunk[1]]);
          let blocks = u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as u64;
          let total = u32::from_le_bytes(chunk[8..12].try_into().unwrap()) as u64;
@@ -49,7 +61,7 @@ index ec234573dcd45358258c23ba3cd92130dc199d08..db69c68999050b7fd518b06075686ffa
          match kind {
              RAW => {
                  output.seek(SeekFrom::Start(position))?;
-@@ -75,17 +87,23 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+@@ -75,17 +88,23 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
                  return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown sparse chunk {other:#x}")));
              }
          }
@@ -77,3 +89,20 @@ index ec234573dcd45358258c23ba3cd92130dc199d08..db69c68999050b7fd518b06075686ffa
  }
  
  #[cfg(test)]
+@@ -132,4 +151,16 @@ mod tests {
+         assert_eq!(&raw[3 * 4096..3 * 4096 + 8], &[1, 2, 3, 4, 1, 2, 3, 4]);
+         std::fs::remove_dir_all(dir).unwrap();
+     }
++
++    #[test]
++    fn a_header_that_cannot_be_read_is_an_error_not_a_raw_image() {
++        let dir = std::env::temp_dir().join(format!("avo-sparse-header-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        // A folder opens and then fails to read, as a failing drive does.
++        assert!(is_sparse(&dir).is_err());
++        let short = dir.join("short.img");
++        std::fs::write(&short, [0x3a, 0xff]).unwrap();
++        assert_eq!(is_sparse(&short).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
++        std::fs::remove_dir_all(dir).unwrap();
++    }
+ }

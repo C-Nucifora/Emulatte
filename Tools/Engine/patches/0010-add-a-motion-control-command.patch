@@ -1,0 +1,315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:55:31 +1000
+Subject: [PATCH] add a motion control command
+
+The responder always reported a phone standing still. motion sets what the
+accelerometer, gyroscope and magnetometer read, and motion off returns to the
+old upright values. Those already agree with each other, so they stay.
+
+New values go to the sensors HAL at once, at most every 10 ms, its fastest
+sampling period. The HAL repeats the last reading to each app at the rate the
+app asked for. Its set-delay message can't pace the host. The HAL computes it
+before activating the sensor, so a first 100 Hz listener announces 1000 ms.
+---
+ engine/hvf/vmm/src/control.rs        |  11 +-
+ engine/hvf/vmm/src/sensors.rs        | 175 +++++++++++++++++++++++++--
+ engine/hvf/vmm/src/virtio/console.rs |  11 ++
+ 3 files changed, 184 insertions(+), 13 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index b990780fc441f3e86531edfcd52c8072f036a8ef..2c00b7ebe3cb6564cc6f063b596876d37d6fd348 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -24,6 +24,11 @@
+ //!                                     accelerometer swings sideways
+ //!                                     (sensors.rs); an error before
+ //!                                     Android's sensors are up
++//! motion <ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>
++//!                                    what the accelerometer (m/s²), gyroscope
++//!                                     (rad/s) and magnetometer (µT) read, in
++//!                                     Android's axes (sensors.rs)
++//! motion off                         the phone upright and still again
+ //! network <down kbps> <up kbps> <latency ms>   limit Android's network link (0: no limit; link.rs)
+ //! network off                        no limits
+ //! cellular <gprs|edge|umts|hspa|lte|nr> <bars 0-4>   a SIM registered on that
+@@ -70,7 +75,7 @@
+ //! a new subscriber hears them again after the layouts.
+ 
+ use crate::gnss::{Fix, Gnss};
+-use crate::sensors::Sensors;
++use crate::sensors::{Motion, Sensors};
+ use crate::frames::FrameHandle;
+ use crate::virtio::gpu::{DisplayControl, MAX_SCANOUTS, edid};
+ use crate::virtio::input::{self, Event, GamepadReport, InputSender};
+@@ -477,6 +482,10 @@ impl Controls {
+             }
+             // `serve` adds the counters to its answer.
+             Some("stats") if words.len() == 1 => {}
++            Some("motion") => self.sensors.set_motion(match &words[1..] {
++                ["off"] => None,
++                values => Some(Motion::parse(values)?),
++            }),
+             // The phone shaken for a second (sensors.rs).
+             Some("shake") => self.sensors.shake()?,
+             Some("snapshot") => {
+diff --git a/engine/hvf/vmm/src/sensors.rs b/engine/hvf/vmm/src/sensors.rs
+index a28567f32ffc69e6d99d6559e2464e29daf7bf35..f7f86769df9dc32605b517e638910c1f23beb4c1 100644
+--- a/engine/hvf/vmm/src/sensors.rs
++++ b/engine/hvf/vmm/src/sensors.rs
+@@ -6,13 +6,20 @@
+ //! bits) and an is-response bit, a u32 payload size, then the payload.
+ //!
+ //! The phone rests upright; `shake` (the control socket's `shake`) swings
+-//! it for a moment, as a hand shaking it would.
++//! it for a moment, as a hand shaking it would. `motion` sets what its
++//! accelerometer, gyroscope and magnetometer read.
++//!
++//! New motion goes to the HAL at once, at most every `MOTION_STEP`, the
++//! fastest any of its sensors samples. The HAL keeps the last reading of each
++//! sensor and repeats it to every app at the rate that app asked for. Its
++//! `set-delay` is not used: the HAL works it out before it activates the
++//! sensor it is for, so the first fast listener is announced as 1000 ms.
+ 
+ use crate::virtio::console::ConsoleInput;
+ use std::io::Write;
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::{Arc, Mutex};
+-use std::time::Duration;
++use std::sync::{Arc, Condvar, Mutex};
++use std::time::{Duration, Instant};
+ 
+ const UPDATE_HAL: u32 = 2;
+ 
+@@ -37,8 +44,74 @@ const ENABLED: u32 = 1 << ACCELERATION
+ /// Streamed every second; the others are reported once.
+ const CONTINUOUS: u32 = 1 << ACCELERATION | 1 << GYROSCOPE | 1 << MAGNETIC | 1 << LIGHT | 1 << PRESSURE;
+ 
++const MOTION_SENSORS: u32 = 1 << ACCELERATION | 1 << GYROSCOPE | 1 << MAGNETIC;
++/// How often everything in CONTINUOUS is reported, moved or not.
++const REPORT_EVERY: Duration = Duration::from_secs(1);
++/// The HAL's smallest delay for the three motion sensors (its sensor_list.cpp).
++const MOTION_STEP: Duration = Duration::from_millis(10);
++
++/// What the motion sensors read, in Android's axes: x to the right of the
++/// screen, y to its top, z out of it.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Motion {
++    /// m/s², gravity included: at rest it points up.
++    acceleration: [f32; 3],
++    /// rad/s, counterclockwise around each axis.
++    gyroscope: [f32; 3],
++    /// µT.
++    magnetic: [f32; 3],
++}
++
++impl Motion {
++    /// Upright in portrait and still. The three agree: only gravity
++    /// accelerates it, it does not turn, and the field (Cuttlefish's) runs
++    /// north, out of its back.
++    const REST: Motion = Motion { acceleration: [0.0, 9.80665, 0.0], gyroscope: [0.0; 3], magnetic: [0.0, 5.9, -48.4] };
++    /// What the HAL says the sensors reach. A real one saturates there too.
++    const RANGES: [f32; 3] = [39.3, 16.46, 2000.0];
++
++    /// Nine numbers: acceleration, gyroscope, magnetic field, x y z each.
++    pub fn parse(words: &[&str]) -> Result<Motion, String> {
++        if words.len() != 9 {
++            return Err("motion needs 9 numbers or off".into());
++        }
++        let mut values = [[0.0; 3]; 3];
++        for (i, word) in words.iter().enumerate() {
++            let value = word.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("bad motion value {word}"))?;
++            let range = Motion::RANGES[i / 3];
++            values[i / 3][i % 3] = value.clamp(-range, range);
++        }
++        let [acceleration, gyroscope, magnetic] = values;
++        Ok(Motion { acceleration, gyroscope, magnetic })
++    }
++}
++
++/// Wakes the reporting thread, which must not keep the sensors themselves.
++#[derive(Default)]
++struct Signal {
++    moved: Mutex<bool>,
++    changed: Condvar,
++}
++
++impl Signal {
++    /// Waits for new motion until `deadline`; whether there was any.
++    fn wait(&self, deadline: Instant) -> bool {
++        let left = deadline.saturating_duration_since(Instant::now());
++        let (mut moved, _) = self.changed.wait_timeout_while(self.moved.lock().unwrap(), left, |moved| !*moved).unwrap();
++        std::mem::take(&mut *moved)
++    }
++
++    fn raise(&self) {
++        *self.moved.lock().unwrap() = true;
++        self.changed.notify_one();
++    }
++}
++
+ #[derive(Default)]
+ pub struct Sensors {
++    /// None: at rest.
++    motion: Mutex<Option<Motion>>,
++    signal: Arc<Signal>,
+     control: Mutex<Option<ConsoleInput>>,
+     data: Mutex<Option<ConsoleInput>>,
+     activated: AtomicBool,
+@@ -71,12 +144,13 @@ fn shake_readings() -> impl Iterator<Item = String> {
+     })
+ }
+ 
+-/// A device upright in portrait, at rest, indoors.
+-fn reading(id: u32) -> Option<String> {
++/// A device moving as `motion` says, indoors.
++fn reading(id: u32, motion: &Motion) -> Option<String> {
++    let vector = |name: &str, [x, y, z]: [f32; 3]| format!("{name}:{x}:{y}:{z}");
+     Some(match id {
+-        ACCELERATION => "acceleration:0:9.80665:0".into(),
+-        GYROSCOPE => "gyroscope:0:0:0".into(),
+-        MAGNETIC => "magnetic:0:5.9:-48.4".into(),
++        ACCELERATION => vector("acceleration", motion.acceleration),
++        GYROSCOPE => vector("gyroscope", motion.gyroscope),
++        MAGNETIC => vector("magnetic", motion.magnetic),
+         TEMPERATURE => "temperature:25".into(),
+         PROXIMITY => "proximity:1".into(),
+         LIGHT => "light:1000".into(),
+@@ -89,17 +163,30 @@ fn reading(id: u32) -> Option<String> {
+ impl Sensors {
+     pub fn new() -> Arc<Sensors> {
+         let sensors = Arc::new(Sensors::default());
+-        let weak = Arc::downgrade(&sensors);
++        let (weak, signal) = (Arc::downgrade(&sensors), sensors.signal.clone());
+         std::thread::Builder::new()
+             .name("sensors".into())
+             .spawn(move || {
++                let mut next = Instant::now() + REPORT_EVERY;
+                 loop {
+-                    std::thread::sleep(Duration::from_secs(1));
++                    let moved = signal.wait(next);
+                     // A guest reboot makes new sensors: these go with their machine.
+                     let Some(reporter) = weak.upgrade() else { return };
++                    let due = Instant::now() >= next;
++                    if due {
++                        next = Instant::now() + REPORT_EVERY;
++                    }
+                     // Not while Android is paused: its console would queue them all.
+                     if reporter.activated.load(Ordering::Relaxed) && !crate::pause::is_paused() {
+-                        reporter.report(ENABLED & CONTINUOUS);
++                        if due {
++                            reporter.report(ENABLED & CONTINUOUS);
++                        } else if moved && !reporter.report_motion() {
++                            signal.raise();
++                        }
++                    }
++                    drop(reporter);
++                    if moved {
++                        std::thread::sleep(MOTION_STEP);
+                     }
+                 }
+             })
+@@ -117,11 +204,28 @@ impl Sensors {
+         Box::new(ControlSink { sensors: self.clone(), buffer: Vec::new() })
+     }
+ 
++    /// Sets what the motion sensors read; None puts the phone at rest.
++    pub fn set_motion(&self, motion: Option<Motion>) {
++        *self.motion.lock().unwrap() = motion;
++        self.signal.raise();
++    }
++
++    /// Reports the newest motion, unless Android has not taken the readings
++    /// before it yet: they would only queue up and arrive late.
++    fn report_motion(&self) -> bool {
++        let ready = self.data.lock().unwrap().as_ref().is_none_or(|data| data.is_drained());
++        if ready {
++            self.report(MOTION_SENSORS);
++        }
++        ready
++    }
++
+     fn report(&self, mask: u32) {
+         let Some(data) = self.data.lock().unwrap().clone() else { return };
++        let motion = self.motion.lock().unwrap().unwrap_or(Motion::REST);
+         for id in 0..32 {
+             if mask & 1 << id != 0 {
+-                if let Some(line) = reading(id) {
++                if let Some(line) = reading(id, &motion) {
+                     data.send(&frame(&format!("{line}\n")));
+                 }
+             }
+@@ -218,4 +322,51 @@ mod tests {
+         let sensors = Sensors::new();
+         assert_eq!(Arc::strong_count(&sensors), 1, "they and their consoles go with the machine");
+     }
++
++    #[test]
++    fn the_phone_rests_upright_until_motion_is_set() {
++        let rest = |id| reading(id, &Motion::REST).unwrap();
++        assert_eq!([rest(ACCELERATION), rest(GYROSCOPE), rest(MAGNETIC)], ["acceleration:0:9.80665:0", "gyroscope:0:0:0", "magnetic:0:5.9:-48.4"]);
++
++        let motion = Motion::parse(&"0.5 -9.7 1e-3 0.25 0 -20 22 -5.5 -42".split(' ').collect::<Vec<_>>()).unwrap();
++        assert_eq!(reading(ACCELERATION, &motion).unwrap(), "acceleration:0.5:-9.7:0.001");
++        assert_eq!(reading(GYROSCOPE, &motion).unwrap(), "gyroscope:0.25:0:-16.46", "as far as the sensor goes");
++        assert_eq!(reading(MAGNETIC, &motion).unwrap(), "magnetic:22:-5.5:-42");
++        assert_eq!(reading(LIGHT, &motion), reading(LIGHT, &Motion::REST));
++        for bad in ["1 2 3", "1 2 3 4 5 6 7 8 x", "1 2 3 4 5 6 7 8 NaN", "1 2 3 4 5 6 7 8 inf", "1 2 3 4 5 6 7 8 9 10"] {
++            assert!(Motion::parse(&bad.split(' ').collect::<Vec<_>>()).is_err(), "{bad}");
++        }
++    }
++
++    #[test]
++    fn new_motion_goes_out_at_once_and_only_the_newest_while_android_is_behind() {
++        let consoles = [(); 2].map(|_| crate::virtio::console::Console::new(None));
++        let sensors = Sensors::new();
++        sensors.connect(consoles[0].input(), consoles[1].input());
++        sensors.request(b"list-sensors");
++        let data = consoles[1].input();
++        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
++        assert!(text(data.take_pending()).contains("acceleration:0:9.80665:0\n"), "at rest first");
++
++        // The device has no driver in this test, so what is sent stays queued
++        // until it is taken.
++        let set = |x: u32| sensors.set_motion(Some(Motion::parse(&[&x.to_string(), "0", "0", "0", "0", "0", "0", "0", "0"]).unwrap()));
++        let started = Instant::now();
++        set(1);
++        while data.is_drained() && started.elapsed() < Duration::from_secs(5) {
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        assert!(started.elapsed() < REPORT_EVERY / 2, "before the next regular report");
++        for x in 2..=30 {
++            set(x);
++        }
++        std::thread::sleep(MOTION_STEP * 5);
++        let first = text(data.take_pending());
++        assert!(first.contains("acceleration:1:0:0\n"), "{first}");
++        assert!(!first.contains("acceleration:2:"), "it waits while that is unread: {first}");
++        std::thread::sleep(MOTION_STEP * 5);
++        let next = text(data.take_pending());
++        assert_eq!(next.matches("acceleration:").count(), 1, "{next}");
++        assert!(next.contains("acceleration:30:0:0\n"), "the newest: {next}");
++    }
+ }
+diff --git a/engine/hvf/vmm/src/virtio/console.rs b/engine/hvf/vmm/src/virtio/console.rs
+index b0600c0f36859856d37aea3f211f481e92b22c3c..023eb4962da4d84b5ebb6edc21f40b752551f11c 100644
+--- a/engine/hvf/vmm/src/virtio/console.rs
++++ b/engine/hvf/vmm/src/virtio/console.rs
+@@ -30,6 +30,17 @@ impl ConsoleInput {
+         shared.pending.extend(bytes);
+         Console::fill_receive(&mut shared);
+     }
++
++    /// The guest has taken everything sent so far.
++    pub fn is_drained(&self) -> bool {
++        self.0.lock().unwrap().pending.is_empty()
++    }
++
++    /// What the guest has not taken yet, as if it did now.
++    #[cfg(test)]
++    pub fn take_pending(&self) -> Vec<u8> {
++        self.0.lock().unwrap().pending.drain(..).collect()
++    }
+ }
+ 
+ pub struct Console {

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:55:31 +1000
+Subject: [PATCH] report the engine variant
+
+The developer and release engines looked the same from outside. Print the
+variant in the first log line and with --version, so the app can tell them
+apart.
+---
+ engine/hvf/vmm/src/main.rs | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 88c3b1800f7965ce2146b1635cc0f8c605d8efeb..c938b1bbbfbebb361c712dc123c3874711ecd945 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -10,6 +10,10 @@
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback]
++//!   avo-vmm --version
++//!
++//! --version prints a line like the first one of the log, which ends with
++//! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+ //!
+ //! --properties names a file of key=value lines that replace the image's
+ //! properties (the device profile's identity, e.g. ro.product.model).
+@@ -126,6 +130,13 @@ use std::process::ExitCode;
+ use std::time::Duration;
+ use virtio::gpu::{GpuMode, Hwc};
+ 
++/// Which patches this engine has: a release one has the hardening too.
++const VARIANT: &str = "developer";
++
++fn version() -> String {
++    format!("avo-vmm {} {VARIANT}", env!("CARGO_PKG_VERSION"))
++}
++
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+@@ -322,7 +333,14 @@ fn main() -> ExitCode {
+     unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0) };
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let result = match args.first().map(String::as_str) {
+-        Some("cuttlefish") => parse(&args[1..]).and_then(cuttlefish::run),
++        Some("cuttlefish") => {
++            eprintln!("[vmm] {}", version());
++            parse(&args[1..]).and_then(cuttlefish::run)
++        }
++        Some("--version") => {
++            println!("{}", version());
++            Ok(())
++        }
+         Some("vbmeta") if args.len() > 1 => android::vbmeta_chain(Path::new(&args[1])).map(|chain| println!("chained: {chain:?}")),
+         _ => Err(USAGE.into()),
+     };

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:55:40 +1000
+Subject: [PATCH] harden by reporting the release variant
+
+This engine has every hardening patch. The developer engine stops before them.
+---
+ engine/hvf/vmm/src/main.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index c938b1bbbfbebb361c712dc123c3874711ecd945..d092d1d458f1f717044b293b0ce7805b02a33f57 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -131,7 +131,7 @@ use std::time::Duration;
+ use virtio::gpu::{GpuMode, Hwc};
+ 
+ /// Which patches this engine has: a release one has the hardening too.
+-const VARIANT: &str = "developer";
++const VARIANT: &str = "release";
+ 
+ fn version() -> String {
+     format!("avo-vmm {} {VARIANT}", env!("CARGO_PKG_VERSION"))

@@ -32,7 +32,7 @@ Tools/Engine/build-avo-vmm.sh --dev
 
 This applies the patches up to the first `harden` patch and writes `build/Engine/avo-vmm-dev` and `build/Engine/licenses-dev`. It leaves `avo-vmm` and `licenses` alone. Put `--dev` first when you combine it with an archive path or `--offline`.
 
-The app only accepts an engine file named `avo-vmm`. To choose the developer engine there, copy it into a folder of its own under that name. Don't use it with your own apps or data.
+The app accepts an engine file named `avo-vmm` or `avo-vmm-dev` and labels the second one **Developer engine**. Don't use it with your own apps or data.
 
 ### Build without crates.io
 
@@ -135,7 +135,7 @@ Build the app with `Tools/build-macos.sh`. Open **Android Runtime**, keep the co
 
 | App setting | Choose |
 | --- | --- |
-| Engine | `build/Engine/avo-vmm`, or a renamed copy of `avo-vmm-dev` |
+| Engine | `build/Engine/avo-vmm`, or `avo-vmm-dev` for development images |
 | GPU renderer | The `build/Renderer` folder, or nothing for software rendering |
 | Android images | Your own image folder |
 
@@ -159,14 +159,23 @@ Run [the image verifier](../../Android/Image/verify-images.md) before choosing t
 
 Both engines have these changes.
 
-- When the parent process exits or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. The engine allows 30 seconds after parent exit or 10 seconds after `SIGTERM` and exits with status 1 if Android stays up. A normal Stop waits for the guest unless the user confirms a forced stop.
+- When the parent process exits or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. The engine allows 30 seconds after parent exit or 10 seconds after `SIGTERM` and exits with status 1 if Android stays up. It tries to reach the service every 500 ms and sends one request, even if both happen. From then on it refuses `pause`. A normal Stop waits for the guest unless the user confirms a forced stop.
 - `--data-size-gib` creates a sparse data disk. The engine checks the writable disks as one set and rejects malformed sparse images.
 - A display change that arrives while the guest acknowledges an earlier one is signalled again.
+- Android apps can't reach servers on the Mac's `127.0.0.1`. See [Access to the Mac's own servers](#access-to-the-macs-own-servers).
+- A guest flush syncs only the partitions written since the last one. Before, it synced all seven writable partitions. Each sync is still an `F_FULLFSYNC` that finishes before the guest gets its answer.
+- The engine skips the frames of a display that nobody watches. When a subscriber comes, it publishes the current picture at once.
+- It publishes a frame only if its pixels changed. Android presents every display when any of them draws, so an idle window would otherwise get as many frames as the busiest one. The engine still reads each of them back to compare.
+- Turning the microphone on opens it for a recording that is already running.
+- `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New disk files get mode 0600.
+- The first log line and `--version` name the variant.
 
 The `harden` patches make these changes. The developer engine doesn't have them.
 
 | | `avo-vmm` | `avo-vmm-dev` |
 | --- | --- | --- |
+| `--version` | `avo-vmm 0.1.0 release` | `avo-vmm 0.1.0 developer` |
+| First log line | `[vmm] avo-vmm 0.1.0 release` | `[vmm] avo-vmm 0.1.0 developer` |
 | SELinux in the boot configuration | Enforcing | Permissive |
 | Serial console | Off | On, through `console.sock` and `console.log` |
 | Shutdown after parent exit or `SIGTERM` | Guest service | Guest service and `su 0 reboot -p` on the console |
@@ -177,6 +186,53 @@ Both engines report an unlocked orange boot state and write the kernel log to `k
 
 The vsock shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
 
+### Access to the Mac's own servers
+
+Android sees the Mac at `10.0.2.2`. Upstream connects that address to the Mac's `127.0.0.1`, so any app with internet permission can reach a local database or development server. This engine refuses those connections by default. TCP gets a reset, UDP is dropped, and the log names each refused port at most once a minute.
+
+Pass `--allow-host-loopback` to get the upstream behaviour back. The app has no setting for it. DNS through `10.0.2.3` and ping work either way.
+
+This covers only servers that listen on `127.0.0.1`. An app can still reach a server that listens on all of the Mac's network addresses, as another device on your network could.
+
+### Flags and control commands we added
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--data-size-gib N` | The image's `userdata.img` | Creates a blank data disk of `N` GiB on first use |
+| `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
+| `--version` | | Prints the version and the variant, then exits |
+
+`control.sock` takes one command per line and answers `ok` or `error <message>`. These are ours.
+
+| Command | Effect |
+| --- | --- |
+| `subscribe 3 5` | Turns the connection into an event stream with frames from displays 3 and 5 only |
+| `subscribe none` | The same without any frames. All other events still arrive |
+| `subscribe` | Frames from every display, as before |
+| `stats` | Answers `ok` and one line of counters |
+| `motion <ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>` | Sets the accelerometer in m/s², the gyroscope in rad/s and the magnetometer in µT |
+| `motion off` | Returns to a phone standing upright and still, the default |
+
+The engine reads back every display while a plain `subscribe` is open. The app uses that form today, so it needs to name its displays before skipped frames save it anything.
+
+`motion` uses Android's device axes and clamps each value to its sensor's range. New values reach Android at once, at most every 10 ms, and the guest repeats the latest to each app at the rate that app asked for.
+
+`stats` counts from the start of the engine process.
+
+| Key | Meaning |
+| --- | --- |
+| `cpu0.mmio`, `.hvc`, `.wfi`, `.vtimer`, `.sysreg`, `.canceled`, `.smc`, `.skipped` | Exits of each virtual CPU by reason |
+| `mmio.console2.notify` and others | Where the MMIO exits went, by device and register group |
+| `display1.published` | Frames put in shared memory |
+| `display1.read` | Frames read back from the GPU. Always 0 with software rendering |
+| `display1.skipped` | Frames nobody watched |
+| `display1.unchanged` | Frames with the same pixels as the one before, which it did not publish |
+| `disk.flushes`, `disk.flush_us` | Flushes the guest asked for and their total time in microseconds |
+| `disk.syncs` | Partitions those flushes synced |
+| `net.tcp`, `net.udp` | Network flows open now |
+
+A display's keys appear once it has had a frame, and an `mmio` key once it has counted something. `console` numbers match `/dev/hvc`, so `console2` is logcat. `isr` counts one read per interrupt. `notify` counts how often Android told a device about new work. The others are `common` for setup, `config`, `memory` for unmapped GPU memory, and `mmio.uart`, `mmio.rtc`, `mmio.cpufreq` and `mmio.pci` outside the virtio devices.
+
 ### Instance storage
 
 Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.
@@ -184,6 +240,8 @@ Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB
 Emulatte keeps a private snapshot of the nine images and identifies the set by file contents. Selecting a new folder with identical files reopens the same instance. Selecting changed images creates another instance. Normal restarts use the snapshot even if the original folder moves.
 
 The engine keeps `super.img`, `userdata.img`, `vbmeta.img`, `metadata.img`, `misc.img` and `frp.img` under `--instance`. It refuses separate `--userdata` or `--disks` paths. The `disks.manifest` file records the six sizes. A missing or inconsistent set stops startup. Stop the VM before backing up the complete instance. Restore the whole directory together.
+
+You can cancel the first start at any point. The engine prepares new disks in a `.emulatte-preparing-N` folder under `--instance`. If it stops before it writes `disks.manifest`, nothing has booted from those disks, and the next start clears them and begins again. It never clears anything next to a `disks.manifest` or `bootconfig.txt`, or a disk it did not make.
 
 ## Defaults and limits
 
@@ -213,9 +271,9 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 196 passed and 2 ignored each. The ignored tests need the Mac's audio output and a Bluetooth controller. The developer engine has not booted Android yet.
+The engine's own tests pass for both engines, with 220 passed and 2 ignored each. The ignored tests need the Mac's audio output and a Bluetooth controller. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0014 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
 
-An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Android userspace, SurfaceFlinger and games still need testing.
+An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
 ## Before sharing anything
 

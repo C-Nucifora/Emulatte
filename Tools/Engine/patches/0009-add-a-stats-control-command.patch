@@ -1,0 +1,888 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:55:08 +1000
+Subject: [PATCH] add a stats control command
+
+Exit counts appeared only in the log line at shutdown, and most other work was
+not counted at all. stats answers with one line of key=value pairs: each
+vCPU's exits by reason, where the MMIO exits went, frames published, read back
+and skipped per display, guest disk flushes with their total time, and open
+network flows.
+
+MMIO is almost the only exit that reaches user space on an M3 Pro, so it is
+split by device and register group. console2.notify is logcat, for example.
+
+Each vCPU counts its reasons on its own cache line, so this replaces counters
+that all vCPUs shared. The command only loads atomics, so a client can poll it.
+---
+ engine/hvf/vmm/src/control.rs           |  10 ++
+ engine/hvf/vmm/src/disk.rs              |   6 +-
+ engine/hvf/vmm/src/frames.rs            |   6 +
+ engine/hvf/vmm/src/machine.rs           |  88 +++++-----
+ engine/hvf/vmm/src/main.rs              |   1 +
+ engine/hvf/vmm/src/net.rs               |  21 +++
+ engine/hvf/vmm/src/stats.rs             | 208 ++++++++++++++++++++++++
+ engine/hvf/vmm/src/virtio/block.rs      |  24 ++-
+ engine/hvf/vmm/src/virtio/gpu/render.rs |   7 +
+ engine/hvf/vmm/src/virtio/mod.rs        |  75 ++++++++-
+ 10 files changed, 393 insertions(+), 53 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/stats.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 1643b93f2e10ee8261443b5bc9889b5eae7ac470..b990780fc441f3e86531edfcd52c8072f036a8ef 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -37,6 +37,8 @@
+ //!                                     runs guest code, an error when one does
+ //!                                     not stop within 5 s (the others go on)
+ //! resume                             let them run again (both idempotent)
++//! stats                              `ok` and the engine's counters on one line
++//!                                     (stats.rs)
+ //! subscribe [<index> ...|none]       turn this connection into an event stream
+ //!                                     with the frames of these displays, of
+ //!                                     every display, or of none. The other
+@@ -473,6 +475,8 @@ impl Controls {
+                     self.gnss.set(Some(Fix::parse(&words[1..])?));
+                 }
+             }
++            // `serve` adds the counters to its answer.
++            Some("stats") if words.len() == 1 => {}
+             // The phone shaken for a second (sensors.rs).
+             Some("shake") => self.sensors.shake()?,
+             Some("snapshot") => {
+@@ -579,6 +583,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                             _ => controls.run(line),
+                         };
+                         let reply = match result {
++                            Ok(()) if words == ["stats"] => format!("ok {}\n", crate::stats::STATS.line()),
+                             Ok(()) => "ok\n".to_string(),
+                             Err(e) => format!("error {e}\n"),
+                         };
+@@ -785,6 +790,11 @@ mod tests {
+         commands.write_all(b"key 30 1\n").unwrap();
+         assert_eq!(line(&mut answers), "ok\n");
+ 
++        commands.write_all(b"stats\nsubscribe 16\n").unwrap();
++        let stats = line(&mut answers);
++        assert!(stats.starts_with("ok ") && stats.contains(" disk.flushes="), "{stats}");
++        assert_eq!(line(&mut answers), "error no such display 16\n", "still a command connection");
++
+         // A guest reboot.
+         let gone = Arc::downgrade(&CURRENT.lock().unwrap().clone().unwrap());
+         let (second, second_dir) = machine("second");
+diff --git a/engine/hvf/vmm/src/disk.rs b/engine/hvf/vmm/src/disk.rs
+index c90bd5056e75d951cc5403412f68e5dc1af8df25..0b04cafa3059f33fcefad16da85d2093a81d4335 100644
+--- a/engine/hvf/vmm/src/disk.rs
++++ b/engine/hvf/vmm/src/disk.rs
+@@ -2,6 +2,7 @@
+ //! one file per partition (like crosvm's composite disks), so Android sees
+ //! `/dev/block/by-name/<partition>` without copying images into one file.
+ 
++use crate::stats::{self, STATS};
+ use std::fs::File;
+ use std::io;
+ use std::os::unix::fs::FileExt;
+@@ -65,8 +66,9 @@ impl Partition {
+             return Ok(());
+         }
+         let result = sync(&self.file);
+-        if result.is_err() {
+-            self.unsynced.store(true, Ordering::Release);
++        match result {
++            Ok(()) => stats::count(&STATS.syncs),
++            Err(_) => self.unsynced.store(true, Ordering::Release),
+         }
+         result
+     }
+diff --git a/engine/hvf/vmm/src/frames.rs b/engine/hvf/vmm/src/frames.rs
+index 98e336a189155c8596bd4f8e5e54dc4ffbb1d866..ee8addbceb0b330c1fd38ce38e3de9c74b21f3ad 100644
+--- a/engine/hvf/vmm/src/frames.rs
++++ b/engine/hvf/vmm/src/frames.rs
+@@ -26,6 +26,7 @@
+ //! nothing is read back or copied. The layout is then announced again with
+ //! the next frame, so a new subscriber never shows the picture from before.
+ 
++use crate::stats::{self, STATS};
+ use crate::virtio::gpu::{Format, Frame, FrameSink, FrameTarget, MAX_SCANOUTS};
+ use std::path::{Path, PathBuf};
+ use std::sync::atomic::{Ordering, fence};
+@@ -390,6 +391,9 @@ impl FrameSink for SharedFrames {
+         let wanted = watched.is_none_or(|watched| watched(scanout))
+             || self.snapshot_requests.lock().unwrap().iter().any(|(index, _)| *index == scanout);
+         self.skipped[scanout] = !wanted;
++        if !wanted {
++            stats::count(&STATS.displays[scanout].skipped);
++        }
+         if !wanted && let Some(surface) = &mut self.surfaces[scanout] {
+             surface.announced = false;
+             self.layouts.lock().unwrap()[scanout] = None;
+@@ -420,6 +424,7 @@ impl FrameSink for SharedFrames {
+         }
+         self.announce(index);
+         let sequence = self.surfaces[index].as_mut().unwrap().publish(&frame, rotate);
++        stats::count(&STATS.displays[index].published);
+         self.emit(format!("frame {index} {sequence}"));
+         for path in self.take_snapshots(index) {
+             let _ = std::fs::write(&path, bmp(&frame));
+@@ -494,6 +499,7 @@ impl SharedFrames {
+     fn publish_filled(&mut self, scanout: usize) {
+         self.announce(scanout);
+         let sequence = self.surfaces[scanout].as_mut().unwrap().publish_next();
++        stats::count(&STATS.displays[scanout].published);
+         self.emit(format!("frame {scanout} {sequence}"));
+         let snapshots = self.take_snapshots(scanout);
+         if !snapshots.is_empty() {
+diff --git a/engine/hvf/vmm/src/machine.rs b/engine/hvf/vmm/src/machine.rs
+index 92865149efb7e574cf470704165236c85e0f6ed0..7538ebae2e9e92562aed896acc221aac5ad7bf05 100644
+--- a/engine/hvf/vmm/src/machine.rs
++++ b/engine/hvf/vmm/src/machine.rs
+@@ -21,8 +21,10 @@ use crate::memory::GuestMemory;
+ use crate::pause::{self, Pass, Seat};
+ use crate::pci::{self, DevFn, PciConfigWindow, PciMemory64Window, PciMemoryWindow, PciRoot, Slot};
+ use crate::serial::{Pl011, Pl031};
+-use crate::virtio::{Interrupt, VirtioDevice, VirtioPci};
++use crate::stats::{self, ExitCounts, Exits, Reason, STATS};
++use crate::virtio::{self, Interrupt, VirtioDevice, VirtioPci};
+ use hvf::{ExceptionClass, Exit, GicLayout, GuestRegion, Protection, Vcpu, VcpuHandle, Vm, decode_exception};
++use std::collections::HashMap;
+ use std::io::Write;
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
+@@ -50,6 +52,8 @@ pub struct Machine {
+     bus: Bus,
+     pci: PciRoot,
+     pci_spis: Vec<(DevFn, u32)>,
++    /// How many virtio devices of each kind there are, for their names.
++    kinds: HashMap<&'static str, usize>,
+     cpus: usize,
+     /// A phone's cores and frequencies for the vCPUs (`present_cpu`).
+     clusters: Option<Clusters>,
+@@ -112,6 +116,7 @@ impl Machine {
+             bus,
+             pci: PciRoot::new(),
+             pci_spis: Vec::new(),
++            kinds: HashMap::new(),
+             cpus,
+             clusters: None,
+             waker: Arc::new(Waker::default()),
+@@ -151,7 +156,10 @@ impl Machine {
+                     waker.wake();
+                 }
+             });
+-            let transport = VirtioPci::new(virtio, self.memory.clone(), interrupt);
++            let kind = virtio::kind(virtio.device_type());
++            let number = self.kinds.entry(kind).or_default();
++            let transport = VirtioPci::new(&format!("{kind}{number}"), virtio, self.memory.clone(), interrupt);
++            *number += 1;
+             let config = transport.config_space();
+             slots.push((Slot { config, function: Box::new(transport) }, spi));
+         }
+@@ -349,9 +357,13 @@ impl Machine {
+             handles: Mutex::new(Vec::new()),
+             waker: self.waker.clone(),
+             stopped: AtomicBool::new(false),
+-            exits: AtomicU64::new(0),
+-            stats: ExitStats::default(),
++            exits: STATS.vcpus(self.cpus),
++            skipped: AtomicBool::new(false),
++            places: [(UART_BASE, 0x1000, "uart"), (RTC_BASE, 0x1000, "rtc"), (CPUFREQ_BASE, GIC_REDIST - CPUFREQ_BASE, "cpufreq"), (pci::CAM_BASE, pci::CAM_SIZE, "pci")]
++                .map(|(base, size, place)| (base..base + size, STATS.place(place))),
+         });
++        // The counters go on from an earlier boot of this process.
++        let earlier = stats::total(&machine.exits);
+         {
+             let mut power = machine.power.lock().unwrap();
+             power.start[0] = Some((kernel_address, dtb_address));
+@@ -399,11 +411,13 @@ impl Machine {
+             }
+         }
+         drop(attachment);
++        let exits = stats::total(&machine.exits);
++        let exits: ExitCounts = std::array::from_fn(|i| exits[i] - earlier[i]);
+         eprintln!(
+             "[vmm] stopped ({stop:?}) after {:.1?}, {} exits ({})",
+             started.elapsed(),
+-            machine.exits.load(Ordering::Relaxed),
+-            machine.stats.summary()
++            exits.iter().sum::<u64>(),
++            stats::summary(&exits)
+         );
+         Ok(stop)
+     }
+@@ -429,34 +443,12 @@ struct Running {
+     waker: Arc<Waker>,
+     /// Set by `stop_all`: also lets go of vCPUs parked by a pause.
+     stopped: AtomicBool,
+-    exits: AtomicU64,
+-    stats: ExitStats,
+-}
+-
+-#[derive(Default)]
+-struct ExitStats {
+-    mmio: AtomicU64,
+-    hvc: AtomicU64,
+-    wfi: AtomicU64,
+-    vtimer: AtomicU64,
+-    sysreg: AtomicU64,
+-    canceled: AtomicU64,
+-    /// Accesses without syndrome skipped in the 64-bit window (GPU mode).
+-    skipped: AtomicU64,
+-}
+-
+-impl ExitStats {
+-    fn summary(&self) -> String {
+-        let l = |c: &AtomicU64| c.load(Ordering::Relaxed);
+-        let skipped = match l(&self.skipped) {
+-            0 => String::new(),
+-            n => format!(", skipped {n}"),
+-        };
+-        format!(
+-            "mmio {}, hvc {}, wfi {}, vtimer {}, sysreg {}, canceled {}{skipped}",
+-            l(&self.mmio), l(&self.hvc), l(&self.wfi), l(&self.vtimer), l(&self.sysreg), l(&self.canceled)
+-        )
+-    }
++    /// Each vCPU's exits (stats.rs).
++    exits: Vec<Arc<Exits>>,
++    /// The first skipped access is logged.
++    skipped: AtomicBool,
++    /// Counters of MMIO exits outside the virtio devices, which have their own.
++    places: [(std::ops::Range<u64>, Arc<AtomicU64>); 4],
+ }
+ 
+ const PSCI_VERSION: u32 = 0x8400_0000;
+@@ -578,11 +570,14 @@ impl Running {
+                 Pass::Stop => return Ok(Some(Stop::PowerOff)),
+             }
+             let exit = vcpu.run().map_err(|e| e.to_string())?;
+-            self.exits.fetch_add(1, Ordering::Relaxed);
++            let exits = &self.exits[index];
+             match exit {
+                 Exit::Exception { syndrome, physical_address, .. } => match decode_exception(syndrome, physical_address) {
+                     ExceptionClass::Mmio(access) => {
+-                        self.stats.mmio.fetch_add(1, Ordering::Relaxed);
++                        exits.count(Reason::Mmio);
++                        if let Some((_, place)) = self.places.iter().find(|(range, _)| range.contains(&access.address)) {
++                            stats::count(place);
++                        }
+                         let size = access.size as usize;
+                         if access.write {
+                             let value = vcpu.x(access.register).map_err(|e| e.to_string())?;
+@@ -608,16 +603,17 @@ impl Running {
+                         Psci::Stop(stop) => return Ok(Some(stop)),
+                     },
+                     ExceptionClass::Smc(_) => {
++                        exits.count(Reason::Smc);
+                         e(vcpu.set_x(0, u64::MAX))?; // SMCCC: NOT_SUPPORTED
+                         e(vcpu.advance_pc())?;
+                     }
+                     ExceptionClass::WaitForInterrupt { .. } => {
+-                        self.stats.wfi.fetch_add(1, Ordering::Relaxed);
++                        exits.count(Reason::Wfi);
+                         self.wait_for_interrupt(vcpu)?;
+                         e(vcpu.advance_pc())?;
+                     }
+                     ExceptionClass::SystemRegister { read, register, .. } => {
+-                        self.stats.sysreg.fetch_add(1, Ordering::Relaxed);
++                        exits.count(Reason::Sysreg);
+                         if read {
+                             e(vcpu.set_x(register, 0))?;
+                         }
+@@ -630,7 +626,8 @@ impl Running {
+                     ExceptionClass::DataAbortWithoutSyndrome { address }
+                         if (pci::MEM64_BASE..pci::MEM64_BASE + pci::MEM64_SIZE).contains(&address) =>
+                     {
+-                        if self.stats.skipped.fetch_add(1, Ordering::Relaxed) == 0 {
++                        exits.count(Reason::Skipped);
++                        if !self.skipped.swap(true, Ordering::Relaxed) {
+                             eprintln!("[vmm] vCPU {index}: skipped an access without syndrome at {address:#x} (unmapped GPU memory)");
+                         }
+                         e(vcpu.advance_pc())?;
+@@ -640,11 +637,11 @@ impl Running {
+                     }
+                 },
+                 Exit::VtimerActivated => {
+-                    self.stats.vtimer.fetch_add(1, Ordering::Relaxed);
++                    exits.count(Reason::Vtimer);
+                     e(vcpu.set_vtimer_mask(false))?;
+                 }
+                 Exit::Canceled => {
+-                    self.stats.canceled.fetch_add(1, Ordering::Relaxed);
++                    exits.count(Reason::Canceled);
+                     if self.stopping() {
+                         return Ok(Some(Stop::PowerOff));
+                     }
+@@ -673,7 +670,7 @@ impl Running {
+     }
+ 
+     fn psci(&self, vcpu: &Vcpu, index: usize) -> Result<Psci, String> {
+-        self.stats.hvc.fetch_add(1, Ordering::Relaxed);
++        self.exits[index].count(Reason::Hvc);
+         let x = |i| vcpu.x(i).map_err(|e| e.to_string());
+         let function = x(0)? as u32;
+         Ok(match function {
+@@ -851,11 +848,18 @@ mod pause_tests {
+         machine.present_cpu(clusters).unwrap();
+         let mut guest = GUEST;
+         guest[10] = 0xd538_0017; // mrs x23, midr_el1
++        let vcpus = STATS.vcpus(2);
++        let before = [0, 1].map(|cpu| stats::total(&vcpus[cpu..=cpu]));
+         let (probe, runner) = start(machine, &guest, Duration::from_millis(500));
+         assert_eq!(runner.join().unwrap(), Ok(Stop::Timeout));
++        let after = [0, 1].map(|cpu| stats::total(&vcpus[cpu..=cpu]));
+         let seen = *probe.seen.lock().unwrap();
+         assert!(seen.iter().all(|cpu| cpu.0 > 0), "both vCPUs ran: {seen:?}");
+         assert_eq!([seen[0].1, seen[1].1], [0x410f_d801, 0x410f_d821]);
++        // Each vCPU's exits are its own: every store, and vCPU 0's CPU_ON.
++        let more = |cpu: usize, reason: Reason| after[cpu][reason as usize] - before[cpu][reason as usize];
++        assert_eq!([more(0, Reason::Mmio), more(1, Reason::Mmio)], [seen[0].0, seen[1].0]);
++        assert_eq!([more(0, Reason::Hvc), more(1, Reason::Hvc)], [1, 0]);
+         // As many cores as vCPUs, or none.
+         let mut two = Machine::new(2, 256, Box::new(std::io::sink())).unwrap();
+         assert!(two.present_cpu(Clusters::parse("8x410fd801@300000-2265600").unwrap()).is_err());
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index d837578d4a3796cb09a4d8b8b5f14166bb75c030..88c3b1800f7965ce2146b1635cc0f8c605d8efeb 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -117,6 +117,7 @@ mod sensors;
+ mod serial;
+ mod shm;
+ mod sparse;
++mod stats;
+ mod virtio;
+ 
+ use cuttlefish::Options;
+diff --git a/engine/hvf/vmm/src/net.rs b/engine/hvf/vmm/src/net.rs
+index 327368b8052c41f1ba788f095c478d98c83e8aee..d861c4ae3f1aad85dd5271b3b6c9a6c1cf8956cf 100644
+--- a/engine/hvf/vmm/src/net.rs
++++ b/engine/hvf/vmm/src/net.rs
+@@ -19,6 +19,7 @@
+ //! through the Mac's unprivileged ICMP socket. No ports are opened on the Mac.
+ 
+ use crate::link::{LINK, Lane};
++use crate::stats::{self, STATS, Stats};
+ use crate::virtio::net::{Downlink, Uplink};
+ use mio::net::{TcpStream, UdpSocket};
+ use mio::{Events, Interest, Poll, Token, Waker};
+@@ -30,6 +31,7 @@ use std::collections::{HashMap, VecDeque};
+ use std::io::{ErrorKind, Read, Write};
+ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4};
+ use std::os::fd::FromRawFd;
++use std::sync::atomic::Ordering;
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+@@ -213,6 +215,15 @@ struct Stack {
+     /// The link's two directions while its speed or delay is limited (link.rs).
+     up: Lane,
+     down: Lane,
++    stats: &'static Stats,
++}
++
++impl Drop for Stack {
++    /// Its flows end with it.
++    fn drop(&mut self) {
++        self.stats.tcp_flows.fetch_sub(self.tcp.len() as u64, Ordering::Relaxed);
++        self.stats.udp_flows.fetch_sub(self.udp.len() as u64, Ordering::Relaxed);
++    }
+ }
+ 
+ impl Stack {
+@@ -255,6 +266,7 @@ impl Stack {
+             out: Vec::new(),
+             up: Lane::default(),
+             down: Lane::default(),
++            stats: &STATS,
+         }
+     }
+ 
+@@ -567,12 +579,14 @@ impl Stack {
+             },
+         );
+         self.tcp_keys.insert(key, token);
++        stats::count(&self.stats.tcp_flows);
+         true
+     }
+ 
+     fn close_tcp(&mut self, token: Token) {
+         let Some(mut flow) = self.tcp.remove(&token) else { return };
+         self.tcp_keys.remove(&flow.key);
++        self.stats.tcp_flows.fetch_sub(1, Ordering::Relaxed);
+         let _ = self.poll.registry().deregister(&mut flow.host);
+         self.sockets.remove(flow.socket);
+     }
+@@ -743,12 +757,14 @@ impl Stack {
+         self.poll.registry().register(&mut socket, token, Interest::READABLE).ok()?;
+         self.udp.insert(token, UdpFlow { key, socket, last: Instant::now(), server: *target });
+         self.udp_keys.insert(key, token);
++        stats::count(&self.stats.udp_flows);
+         Some(token)
+     }
+ 
+     fn close_udp(&mut self, token: Token) {
+         if let Some(mut flow) = self.udp.remove(&token) {
+             self.udp_keys.remove(&flow.key);
++            self.stats.udp_flows.fetch_sub(1, Ordering::Relaxed);
+             let _ = self.poll.registry().deregister(&mut flow.socket);
+         }
+     }
+@@ -1282,8 +1298,13 @@ mod tests {
+         assert!(server.recv_from(&mut buffer).is_err());
+ 
+         let mut allowing = stack(true);
++        allowing.stats = Box::leak(Box::new(Stats::new()));
++        let open = &allowing.stats.udp_flows;
+         allowing.guest_udp(&Ipv4::parse(&packet).unwrap());
+         assert_eq!(server.recv_from(&mut buffer).unwrap().0, 5);
++        assert_eq!(open.load(Ordering::Relaxed), 1);
++        drop(allowing);
++        assert_eq!(open.load(Ordering::Relaxed), 0, "the flows end with the network");
+     }
+ 
+     #[test]
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..12eada1f54b1bbe80857e23ebc9b225c2465b583
+--- /dev/null
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -0,0 +1,208 @@
++//! Counters since the engine started, for the control socket's `stats`.
++//! They go on across guest reboots. Each vCPU counts its exits on a cache
++//! line of its own, so counting costs the others nothing.
++//!
++//! The answer is one line of `key=value` pairs. A display's keys are left
++//! out until it has a frame.
++//!
++//! ```text
++//! cpu<n>.<reason>       exits of vCPU n: mmio, hvc, wfi, vtimer, sysreg,
++//!                       canceled (a kick from another thread), smc, and
++//!                       skipped (accesses to unmapped GPU memory)
++//! mmio.<place>          where the mmio exits went, once there were any:
++//!                       uart, rtc, cpufreq, pci (configuration space), and
++//!                       <device><n>.<registers> for the virtio devices, n
++//!                       counting devices of a kind as the guest sees them.
++//!                       console<n> is /dev/hvc<n> (2 is logcat).
++//!                       Registers: isr (read once per interrupt), notify (the
++//!                       driver queued something), common, config and memory
++//! display<n>.published  frames put in shared memory
++//! display<n>.read       frames read back from the GPU (none in 2D mode)
++//! display<n>.skipped    frames nobody wanted
++//! disk.flushes          flushes the guest asked for
++//! disk.flush_us         microseconds all of them took together
++//! disk.syncs            partitions they synced
++//! net.tcp, net.udp      flows open now
++//! ```
++
++use crate::virtio::gpu::MAX_SCANOUTS;
++use std::collections::BTreeMap;
++use std::fmt::Write;
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Arc, Mutex};
++
++pub static STATS: Stats = Stats::new();
++
++#[derive(Clone, Copy)]
++pub enum Reason {
++    Mmio,
++    Hvc,
++    Wfi,
++    Vtimer,
++    Sysreg,
++    Canceled,
++    Smc,
++    Skipped,
++}
++
++const REASONS: [&str; 8] = ["mmio", "hvc", "wfi", "vtimer", "sysreg", "canceled", "smc", "skipped"];
++/// The last two are rare: the log names them only when there were any.
++const COMMON: usize = 6;
++
++pub type ExitCounts = [u64; REASONS.len()];
++
++/// One vCPU's exits.
++#[derive(Default)]
++#[repr(align(128))]
++pub struct Exits([AtomicU64; REASONS.len()]);
++
++impl Exits {
++    pub fn count(&self, reason: Reason) {
++        self.0[reason as usize].fetch_add(1, Relaxed);
++    }
++
++    fn counts(&self) -> ExitCounts {
++        self.0.each_ref().map(|count| count.load(Relaxed))
++    }
++}
++
++/// The exits of all of `vcpus` together.
++pub fn total(vcpus: &[Arc<Exits>]) -> ExitCounts {
++    vcpus.iter().fold(ExitCounts::default(), |sum, vcpu| {
++        let counts = vcpu.counts();
++        std::array::from_fn(|i| sum[i] + counts[i])
++    })
++}
++
++/// `counts` for the log.
++pub fn summary(counts: &ExitCounts) -> String {
++    let named = REASONS.iter().zip(counts).enumerate().filter(|(i, (_, count))| *i < COMMON || **count > 0);
++    named.map(|(_, (name, count))| format!("{name} {count}")).collect::<Vec<_>>().join(", ")
++}
++
++pub struct Display {
++    pub published: AtomicU64,
++    pub read: AtomicU64,
++    pub skipped: AtomicU64,
++}
++
++pub struct Stats {
++    vcpus: Mutex<Vec<Arc<Exits>>>,
++    places: Mutex<BTreeMap<String, Arc<AtomicU64>>>,
++    pub displays: [Display; MAX_SCANOUTS],
++    pub flushes: AtomicU64,
++    pub flush_us: AtomicU64,
++    pub syncs: AtomicU64,
++    pub tcp_flows: AtomicU64,
++    pub udp_flows: AtomicU64,
++}
++
++/// One more in `counter`.
++pub fn count(counter: &AtomicU64) {
++    counter.fetch_add(1, Relaxed);
++}
++
++impl Stats {
++    pub const fn new() -> Stats {
++        const ZERO: AtomicU64 = AtomicU64::new(0);
++        Stats {
++            vcpus: Mutex::new(Vec::new()),
++            places: Mutex::new(BTreeMap::new()),
++            displays: [const { Display { published: ZERO, read: ZERO, skipped: ZERO } }; MAX_SCANOUTS],
++            flushes: ZERO,
++            flush_us: ZERO,
++            syncs: ZERO,
++            tcp_flows: ZERO,
++            udp_flows: ZERO,
++        }
++    }
++
++    /// The counters of a machine's vCPUs, the same ones after a guest reboot.
++    pub fn vcpus(&self, count: usize) -> Vec<Arc<Exits>> {
++        let mut vcpus = self.vcpus.lock().unwrap();
++        while vcpus.len() < count {
++            vcpus.push(Arc::default());
++        }
++        vcpus[..count].to_vec()
++    }
++
++    /// The counter of MMIO exits at `place`, the same one after a guest
++    /// reboot. Taken once, as a device is made, and counted without a lock.
++    pub fn place(&self, place: impl Into<String>) -> Arc<AtomicU64> {
++        self.places.lock().unwrap().entry(place.into()).or_default().clone()
++    }
++
++    pub fn line(&self) -> String {
++        let mut line = String::new();
++        let mut put = |key: std::fmt::Arguments, value: u64| {
++            let space = if line.is_empty() { "" } else { " " };
++            let _ = write!(line, "{space}{key}={value}");
++        };
++        for (cpu, exits) in self.vcpus.lock().unwrap().iter().enumerate() {
++            for (reason, count) in REASONS.iter().zip(exits.counts()) {
++                put(format_args!("cpu{cpu}.{reason}"), count);
++            }
++        }
++        for (place, count) in self.places.lock().unwrap().iter() {
++            match count.load(Relaxed) {
++                0 => {}
++                count => put(format_args!("mmio.{place}"), count),
++            }
++        }
++        for (index, display) in self.displays.iter().enumerate() {
++            let counts = [("published", &display.published), ("read", &display.read), ("skipped", &display.skipped)].map(|(key, count)| (key, count.load(Relaxed)));
++            if counts.iter().any(|(_, count)| *count > 0) {
++                for (key, count) in counts {
++                    put(format_args!("display{index}.{key}"), count);
++                }
++            }
++        }
++        for (key, count) in [
++            ("disk.flushes", &self.flushes),
++            ("disk.flush_us", &self.flush_us),
++            ("disk.syncs", &self.syncs),
++            ("net.tcp", &self.tcp_flows),
++            ("net.udp", &self.udp_flows),
++        ] {
++            put(format_args!("{key}"), count.load(Relaxed));
++        }
++        line
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_line_has_every_counter_and_only_displays_with_frames() {
++        let stats = Stats::new();
++        let vcpus = stats.vcpus(2);
++        vcpus[1].count(Reason::Wfi);
++        // A guest reboot goes on with the same counters.
++        stats.vcpus(2)[1].count(Reason::Wfi);
++        stats.place("rtc");
++        count(&stats.place("gpu0.isr"));
++        count(&stats.place("gpu0.isr"));
++        count(&stats.displays[3].skipped);
++        stats.flush_us.fetch_add(250, Relaxed);
++        count(&stats.udp_flows);
++        assert_eq!(
++            stats.line(),
++            "cpu0.mmio=0 cpu0.hvc=0 cpu0.wfi=0 cpu0.vtimer=0 cpu0.sysreg=0 cpu0.canceled=0 cpu0.smc=0 cpu0.skipped=0 \
++             cpu1.mmio=0 cpu1.hvc=0 cpu1.wfi=2 cpu1.vtimer=0 cpu1.sysreg=0 cpu1.canceled=0 cpu1.smc=0 cpu1.skipped=0 \
++             mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 \
++             disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1"
++        );
++    }
++
++    #[test]
++    fn the_log_names_rare_exits_only_when_there_were_any() {
++        let vcpus = Stats::new().vcpus(2);
++        vcpus[0].count(Reason::Hvc);
++        vcpus[1].count(Reason::Hvc);
++        assert_eq!(summary(&total(&vcpus)), "mmio 0, hvc 2, wfi 0, vtimer 0, sysreg 0, canceled 0");
++        vcpus[1].count(Reason::Skipped);
++        assert_eq!(summary(&total(&vcpus)), "mmio 0, hvc 2, wfi 0, vtimer 0, sysreg 0, canceled 0, skipped 1");
++    }
++}
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index a69939526ab51420c5ff968e30d79c4ff5e4973a..2771198d7a8183fe5af30d1a77aa06f244eddaa9 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -17,8 +17,10 @@ use super::{Active, Interrupt, TYPE_BLOCK, VirtioDevice};
+ use crate::disk::{Disk, SECTOR};
+ use crate::memory::GuestMemory;
+ use crate::pause::Gate;
++use crate::stats::{self, STATS};
+ use std::collections::VecDeque;
+ use std::io;
++use std::sync::atomic::Ordering;
+ use std::sync::{Arc, Condvar, Mutex};
+ use std::time::{Duration, Instant};
+ 
+@@ -389,14 +391,22 @@ impl Shared {
+                     _ => (S_IOERR, 0),
+                 }
+             }
+-            T_FLUSH => match self.disk.flush() {
+-                Ok(()) => (S_OK, 0),
+-                Err(error) if no_room(&error) => return Outcome::NoRoom(error),
+-                Err(error) => {
++            T_FLUSH => {
++                let started = Instant::now();
++                let result = self.disk.flush();
++                STATS.flush_us.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
++                if let Err(error) = result {
++                    if no_room(&error) {
++                        return Outcome::NoRoom(error); // counted once it is through
++                    }
+                     self.failed("a flush", 0, &error);
++                    stats::count(&STATS.flushes);
+                     (S_IOERR, 0)
++                } else {
++                    stats::count(&STATS.flushes);
++                    (S_OK, 0)
+                 }
+-            },
++            }
+             T_GET_ID => {
+                 let mut id = [0u8; 20];
+                 let bytes = self.id.as_bytes();
+@@ -838,14 +848,16 @@ mod tests {
+         let block = Block::new(Box::new(Broken), "test");
+         assert_eq!(run(&block, &memory, T_OUT, 0, vec![readable(RAM + 0x1000, 512)]), (S_IOERR, 1));
+         assert_eq!(run(&block, &memory, T_IN, 0, vec![writable(RAM + 0x1000, 512)]), (S_IOERR, 1));
++        let flushes = STATS.flushes.load(Ordering::Relaxed);
+         assert_eq!(run(&block, &memory, T_FLUSH, 0, vec![]), (S_IOERR, 1));
++        assert!(STATS.flushes.load(Ordering::Relaxed) > flushes);
+         assert!(no_room(&io::Error::from_raw_os_error(libc::EDQUOT)), "a quota is no room either");
+     }
+ 
+     /// A pause (a checkpoint) taken while the retrier drains its held writes.
+     #[test]
+     fn no_held_write_reaches_the_disk_once_a_pause_is_done() {
+-        use std::sync::atomic::{AtomicBool, Ordering};
++        use std::sync::atomic::AtomicBool;
+         // The test's own gate: the process's is paused by other tests.
+         static GATE: Gate = Gate::new();
+         /// Full until `room`; the first write once there is room asks for a
+diff --git a/engine/hvf/vmm/src/virtio/gpu/render.rs b/engine/hvf/vmm/src/virtio/gpu/render.rs
+index 73ef33e755f97aa288c6e7b36492e99aa0468099..fa3f93b54e849afd5542ea43b3c0858f5cf6cd2d 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/render.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/render.rs
+@@ -31,6 +31,7 @@ use super::{
+     RESP_ERR_INVALID_RESOURCE_ID, RESP_ERR_INVALID_SCANOUT_ID, RESP_ERR_UNSPEC, RESP_OK_NODATA,
+ };
+ use crate::frames::FrameHandle;
++use crate::stats::{self, STATS};
+ use crate::virtio::Active;
+ use crate::virtio::queue::Chain;
+ use std::collections::{HashMap, HashSet};
+@@ -365,6 +366,9 @@ impl FrameReader {
+             let started = Instant::now();
+             let result = unsafe { (readback.read)(read.resource, target.pixels.cast(), target.len as u64) };
+             let took = started.elapsed();
++            if result == 0 {
++                stats::count(&STATS.displays[scanout].read);
++            }
+             let shown = read.state.lock().unwrap().sink.finish_frame(target, result == 0);
+             // -ENOENT: the guest let go of the resource since its flush.
+             let failed = result != 0 && result != -libc::ENOENT;
+@@ -1029,6 +1033,9 @@ impl Renderer {
+                 };
+                 let took = started.elapsed();
+                 self.stats.readbacks += 1;
++                if shown {
++                    stats::count(&STATS.displays[index].read);
++                }
+                 self.stats.readback_total += took;
+                 self.stats.readback_max = self.stats.readback_max.max(took);
+                 failed |= !shown;
+diff --git a/engine/hvf/vmm/src/virtio/mod.rs b/engine/hvf/vmm/src/virtio/mod.rs
+index 6be772996d9d755c86e69dccfbc97ef6a368ca31..8d46267c22af1ccd2455be73f6098b60b73ad4fd 100644
+--- a/engine/hvf/vmm/src/virtio/mod.rs
++++ b/engine/hvf/vmm/src/virtio/mod.rs
+@@ -15,7 +15,9 @@ pub mod vsock;
+ 
+ use crate::memory::GuestMemory;
+ use crate::pci::{Bar, ConfigSpace, PciFunction};
++use crate::stats::{self, STATS};
+ use queue::Queue;
++use std::sync::atomic::AtomicU64;
+ use std::sync::{Arc, Mutex};
+ 
+ pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
+@@ -118,8 +120,52 @@ fn shared_memory_cap(id: u8, length: u64) -> Vec<u8> {
+     raw
+ }
+ 
++/// What a device of this type is called in the counters.
++pub fn kind(device_type: u16) -> &'static str {
++    match device_type {
++        net::TYPE_NET => "net",
++        TYPE_BLOCK => "block",
++        TYPE_CONSOLE => "console",
++        TYPE_RNG => "rng",
++        gpu::TYPE_GPU => "gpu",
++        input::TYPE_INPUT => "input",
++        vsock::TYPE_VSOCK => "vsock",
++        sound::TYPE_SOUND => "sound",
++        fs::TYPE_FS => "fs",
++        media::TYPE_MEDIA => "media",
++        _ => "other",
++    }
++}
++
++/// The exits at each group of a device's registers (stats.rs).
++struct Places {
++    common: Arc<AtomicU64>,
++    isr: Arc<AtomicU64>,
++    config: Arc<AtomicU64>,
++    notify: Arc<AtomicU64>,
++    memory: Arc<AtomicU64>,
++}
++
++impl Places {
++    fn new(device: &str) -> Places {
++        let place = |registers: &str| STATS.place(format!("{device}.{registers}"));
++        Places { common: place("common"), isr: place("isr"), config: place("config"), notify: place("notify"), memory: place("memory") }
++    }
++
++    fn count(&self, bar: usize, offset: u64) {
++        stats::count(match offset {
++            _ if bar != 0 => &self.memory,
++            COMMON..ISR => &self.common,
++            ISR..DEVICE => &self.isr,
++            DEVICE..NOTIFY => &self.config,
++            _ => &self.notify,
++        });
++    }
++}
++
+ /// One virtio device as a PCI function.
+ pub struct VirtioPci {
++    places: Places,
+     device: Box<dyn VirtioDevice>,
+     memory: Arc<GuestMemory>,
+     interrupt: Interrupt,
+@@ -134,9 +180,11 @@ pub struct VirtioPci {
+ }
+ 
+ impl VirtioPci {
+-    pub fn new(device: Box<dyn VirtioDevice>, memory: Arc<GuestMemory>, interrupt: Interrupt) -> VirtioPci {
++    /// `name` is what the counters call it, such as `console2`.
++    pub fn new(name: &str, device: Box<dyn VirtioDevice>, memory: Arc<GuestMemory>, interrupt: Interrupt) -> VirtioPci {
+         let queues = device.queue_sizes().into_iter().map(Queue::new).collect();
+         VirtioPci {
++            places: Places::new(name),
+             device,
+             memory,
+             interrupt,
+@@ -306,6 +354,7 @@ impl Drop for VirtioPci {
+ 
+ impl PciFunction for VirtioPci {
+     fn bar_read(&mut self, bar: usize, offset: u64, data: &mut [u8]) {
++        self.places.count(bar, offset);
+         if bar != 0 {
+             // Shared memory with nothing mapped at `offset`.
+             data.fill(0);
+@@ -334,6 +383,7 @@ impl PciFunction for VirtioPci {
+     }
+ 
+     fn bar_write(&mut self, bar: usize, offset: u64, data: &[u8]) {
++        self.places.count(bar, offset);
+         if bar != 0 {
+             return;
+         }
+@@ -403,7 +453,7 @@ mod tests {
+ 
+     fn transport(shared_memory: Option<u64>) -> VirtioPci {
+         let memory = Arc::new(GuestMemory::new(hvf::GuestRegion::new(0x8000_0000, 1 << 16).unwrap()));
+-        VirtioPci::new(Box::new(Device(shared_memory)), memory, Interrupt::new(|_| {}))
++        VirtioPci::new("test", Box::new(Device(shared_memory)), memory, Interrupt::new(|_| {}))
+     }
+ 
+     /// The capability list, each one's raw bytes.
+@@ -447,6 +497,25 @@ mod tests {
+         assert_eq!(data[..4], [0; 4], "writes to it are ignored");
+     }
+ 
++    #[test]
++    fn exits_are_counted_by_register_group() {
++        let memory = Arc::new(GuestMemory::new(hvf::GuestRegion::new(0x8000_0000, 1 << 16).unwrap()));
++        let mut pci = VirtioPci::new("places0", Box::new(Device(Some(8 << 30))), memory, Interrupt::new(|_| {}));
++        let mut data = [0; 4];
++        for _ in 0..3 {
++            pci.bar_read(0, ISR, &mut data);
++        }
++        pci.bar_read(0, 0x14, &mut data);
++        pci.bar_read(0, DEVICE, &mut data);
++        pci.bar_write(0, DEVICE + 4, &[0; 4]);
++        pci.bar_write(0, NOTIFY + 4, &[1, 0]);
++        pci.bar_read(2, 0x1000, &mut data);
++        let line = STATS.line();
++        for (registers, count) in [("isr", 3), ("common", 1), ("config", 2), ("notify", 1), ("memory", 1)] {
++            assert!(line.split(' ').any(|pair| pair == format!("mmio.places0.{registers}={count}")), "{registers}: {line}");
++        }
++    }
++
+     /// Keeps its queues where a host thread can reach them (an input sender,
+     /// a vsock connection), as most devices do.
+     struct Shared(Arc<Mutex<Option<Active>>>);
+@@ -477,7 +546,7 @@ mod tests {
+     fn a_machine_that_goes_lets_go_of_the_guest_memory() {
+         let memory = Arc::new(GuestMemory::new(hvf::GuestRegion::new(0x8000_0000, 1 << 16).unwrap()));
+         let held = Arc::new(Mutex::new(None));
+-        let mut pci = VirtioPci::new(Box::new(Shared(held.clone())), memory.clone(), Interrupt::new(|_| {}));
++        let mut pci = VirtioPci::new("test", Box::new(Shared(held.clone())), memory.clone(), Interrupt::new(|_| {}));
+         pci.bar_write(0, 0x14, &[STATUS_DRIVER_OK]);
+         assert!(held.lock().unwrap().is_some());
+         drop(pci);

@@ -1,0 +1,661 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:53:14 +1000
+Subject: [PATCH] skip frames of displays nobody watches
+
+Every guest flush was read back and copied into shared memory, even for a
+display without a window. Skip the frame unless a subscriber or a snapshot
+wants it. The boot's first GPU frame is still read for gpu first-frame.
+
+A subscriber can now name its displays, as in subscribe 3, or take no frames
+with subscribe none. Plain subscribe still takes every display. When somebody
+starts to watch, publish what the display shows at once, because the guest may
+not draw again. Its layout is announced again first, so a new window never
+shows the picture from before.
+---
+ engine/hvf/vmm/src/control.rs           | 196 +++++++++++++++++++++---
+ engine/hvf/vmm/src/frames.rs            |  38 +++++
+ engine/hvf/vmm/src/virtio/gpu.rs        |  90 ++++++++---
+ engine/hvf/vmm/src/virtio/gpu/render.rs |  37 ++++-
+ 4 files changed, 314 insertions(+), 47 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index f64f1fe1d01e2d86447bebbf948cf1bca47ceb0a..1643b93f2e10ee8261443b5bc9889b5eae7ac470 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -37,7 +37,11 @@
+ //!                                     runs guest code, an error when one does
+ //!                                     not stop within 5 s (the others go on)
+ //! resume                             let them run again (both idempotent)
+-//! subscribe                          turn this connection into an event stream
++//! subscribe [<index> ...|none]       turn this connection into an event stream
++//!                                     with the frames of these displays, of
++//!                                     every display, or of none. The other
++//!                                     events always come. Displays without a
++//!                                     subscriber are not read back (frames.rs)
+ //! camera feed                        turn this connection into the cameras'
+ //!                                     frames (camera.rs)
+ //! ```
+@@ -66,7 +70,7 @@
+ use crate::gnss::{Fix, Gnss};
+ use crate::sensors::Sensors;
+ use crate::frames::FrameHandle;
+-use crate::virtio::gpu::{DisplayControl, edid};
++use crate::virtio::gpu::{DisplayControl, MAX_SCANOUTS, edid};
+ use crate::virtio::input::{self, Event, GamepadReport, InputSender};
+ use std::collections::{HashMap, VecDeque};
+ use std::io::{BufRead, BufReader, Write};
+@@ -171,6 +175,24 @@ fn frame_scanout(line: &str) -> Option<&str> {
+     line.strip_prefix("frame ")?.split(' ').next()
+ }
+ 
++/// The scanout of a line about frames or their layout.
++fn frames_scanout(line: &str) -> Option<usize> {
++    let mut words = line.split(' ');
++    matches!(words.next()?, "frame" | "frames" | "frames-off").then(|| words.next()?.parse().ok())?
++}
++
++/// The displays `subscribe` names, a bit each.
++fn parse_displays(words: &[&str]) -> Result<u32, String> {
++    match words {
++        [] => Ok(u32::MAX),
++        ["none"] => Ok(0),
++        _ => words.iter().try_fold(0, |displays, word| match word.parse::<usize>() {
++            Ok(index) if index < MAX_SCANOUTS => Ok(displays | 1 << index),
++            _ => Err(format!("no such display {word}")),
++        }),
++    }
++}
++
+ /// The lines waiting for one subscriber.
+ #[derive(Default)]
+ struct Outbox {
+@@ -227,9 +249,19 @@ fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool)
+     true
+ }
+ 
++/// Whether the other end of `stream` is closed. One that only stopped sending
++/// still listens.
++fn hung_up(stream: &UnixStream) -> bool {
++    use std::os::fd::AsRawFd;
++    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
++    unsafe { libc::poll(&mut fd, 1, 0) == 1 && fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 }
++}
++
+ /// An event stream. Lines go out on the subscriber's own thread, so one
+ /// that stops reading holds up only itself.
+ struct Subscriber {
++    /// The displays whose frames it takes, a bit each.
++    displays: u32,
+     outbox: Arc<(Mutex<Outbox>, Condvar)>,
+     /// Shut down when the subscriber is dropped, which ends a write that
+     /// is stuck.
+@@ -237,7 +269,7 @@ struct Subscriber {
+ }
+ 
+ impl Subscriber {
+-    fn start(stream: UnixStream) -> std::io::Result<Subscriber> {
++    fn start(stream: UnixStream, displays: u32) -> std::io::Result<Subscriber> {
+         let outbox: Arc<(Mutex<Outbox>, Condvar)> = Arc::default();
+         let (mut writer, waiting) = (stream.try_clone()?, outbox.clone());
+         std::thread::Builder::new().name("subscriber".into()).spawn(move || {
+@@ -259,11 +291,20 @@ impl Subscriber {
+                 }
+             }
+         })?;
+-        Ok(Subscriber { outbox, stream })
++        Ok(Subscriber { displays, outbox, stream })
+     }
+ 
+-    /// Queues `line` without waiting; false once the subscriber is gone.
++    /// Whether it is still there and takes the frames of display `index`.
++    fn watches(&self, index: usize) -> bool {
++        self.displays >> index & 1 != 0 && !self.outbox.0.lock().unwrap().closed && !hung_up(&self.stream)
++    }
++
++    /// Queues `line` without waiting, unless it is about a display this
++    /// subscriber did not ask for; false once the subscriber is gone.
+     fn send(&self, line: String) -> bool {
++        if let Some(index) = frames_scanout(&line) && self.displays >> index & 1 == 0 {
++            return !self.outbox.0.lock().unwrap().closed;
++        }
+         let (lock, ready) = &*self.outbox;
+         let queued = lock.lock().unwrap().push(line);
+         ready.notify_one();
+@@ -300,20 +341,47 @@ pub struct Controls {
+ impl Controls {
+     pub fn new(touchscreens: Vec<InputSender>, keyboard: InputSender, gamepad: InputSender, displays: DisplayControl,
+                frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: PathBuf) -> Arc<Controls> {
++        // The process's streams: a subscription goes on across guest reboots.
++        Controls::with_subscribers(touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, SUBSCRIBERS.clone())
++    }
++
++    fn with_subscribers(touchscreens: Vec<InputSender>, keyboard: InputSender, gamepad: InputSender, displays: DisplayControl,
++                        frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: PathBuf,
++                        subscribers: Arc<Mutex<Vec<Subscriber>>>) -> Arc<Controls> {
+         let snapshot_dir = snapshot_dir.canonicalize().unwrap_or(snapshot_dir);
+         let touch = Mutex::new((0..touchscreens.len()).map(|_| TouchState::default()).collect());
+-        // The process's streams: a subscription goes on across guest reboots.
+-        let subscribers = SUBSCRIBERS.clone();
+         let fanout = subscribers.clone();
+         // Only queues: events come from the render thread and vCPUs, often
+         // with a device lock held.
+         frames.set_events(Arc::new(move |event: String| {
+             fanout.lock().unwrap().retain(|s| s.send(event.clone()));
+         }));
++        let watchers = subscribers.clone();
++        frames.set_watched(Arc::new(move |index| watchers.lock().unwrap().iter().any(|s| s.watches(index))));
+         let pad = Mutex::new(PadState::default());
+         Arc::new(Controls { touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, touch, pad, subscribers })
+     }
+ 
++    /// Turns a connection into an event stream with the frames of `displays`.
++    fn subscribe(&self, stream: UnixStream, displays: u32) {
++        let Ok(subscriber) = Subscriber::start(stream, displays) else { return };
++        {
++            // The layouts that already exist are queued and the subscriber
++            // registered under one lock, so no event falls between the two.
++            let mut subscribers = self.subscribers.lock().unwrap();
++            for layout in self.frames.current_layouts() {
++                subscriber.send(layout);
++            }
++            subscribers.push(subscriber);
++        }
++        // Registered first: a flush from here on is published, and one before
++        // it that was skipped is seen now. After the lock, which a flush
++        // takes while it holds the display lock.
++        for index in (0..MAX_SCANOUTS).filter(|index| displays >> index & 1 != 0) {
++            self.displays.refresh(index);
++        }
++    }
++
+     /// A `snapshot` destination, kept inside the instance directory so the
+     /// command cannot overwrite an arbitrary file the user can write.
+     fn snapshot_path(&self, path: &str) -> Result<PathBuf, String> {
+@@ -498,21 +566,19 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                             return;
+                         }
+                         let Some(controls) = CURRENT.lock().unwrap().clone() else { return };
+-                        if line.trim() == "subscribe" {
+-                            // The layouts that already exist are queued and the subscriber
+-                            // registered under one lock, so no event falls between the two.
+-                            if writer.write_all(b"ok\n").is_ok()
+-                                && let Ok(subscriber) = Subscriber::start(writer)
+-                            {
+-                                let mut subscribers = controls.subscribers.lock().unwrap();
+-                                for layout in controls.frames.current_layouts() {
+-                                    subscriber.send(layout);
+-                                }
+-                                subscribers.push(subscriber);
++                        let words: Vec<&str> = line.split_whitespace().collect();
++                        let subscription = (words.first() == Some(&"subscribe")).then(|| parse_displays(&words[1..]));
++                        if let Some(Ok(displays)) = subscription {
++                            if writer.write_all(b"ok\n").is_ok() {
++                                controls.subscribe(writer, displays);
+                             }
+                             return;
+                         }
+-                        let reply = match controls.run(line) {
++                        let result = match subscription {
++                            Some(Err(e)) => Err(e),
++                            _ => controls.run(line),
++                        };
++                        let reply = match result {
+                             Ok(()) => "ok\n".to_string(),
+                             Err(e) => format!("error {e}\n"),
+                         };
+@@ -602,7 +668,7 @@ mod tests {
+     #[test]
+     fn a_subscriber_that_stops_reading_holds_up_no_sender() {
+         let (ours, theirs) = UnixStream::pair().unwrap();
+-        let subscriber = Subscriber::start(ours).unwrap();
++        let subscriber = Subscriber::start(ours, u32::MAX).unwrap();
+         // Far more than the socket buffers hold, while nobody reads.
+         let (done, sent) = std::sync::mpsc::channel();
+         let sender = std::thread::spawn(move || {
+@@ -662,7 +728,7 @@ mod tests {
+         // Before the subscriber can go: on a socket whose peer is gone
+         // macOS refuses SO_RCVTIMEO with EINVAL.
+         theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+-        let subscriber = Subscriber::start(ours).unwrap();
++        let subscriber = Subscriber::start(ours, u32::MAX).unwrap();
+         // Long lines, so the writer soon waits for a reader that never comes.
+         for i in 0..SUBSCRIBER_BACKLOG / 2 {
+             assert!(subscriber.send(format!("sound playback {i:0>200}")));
+@@ -674,12 +740,18 @@ mod tests {
+ 
+     /// One machine's controls, as cuttlefish.rs makes them, and its frames folder.
+     fn machine(name: &str) -> (Arc<Controls>, PathBuf) {
++        machine_with(name, SUBSCRIBERS.clone())
++    }
++
++    fn machine_with(name: &str, subscribers: Arc<Mutex<Vec<Subscriber>>>) -> (Arc<Controls>, PathBuf) {
+         let dir = std::env::temp_dir().join(format!("avo-control-{name}-{}", std::process::id()));
+         let frames = crate::frames::SharedFrames::new(&dir, false).unwrap();
+         let handle = frames.handle();
+         let displays = crate::virtio::gpu::Gpu::new(&[(64, 64)], Box::new(frames)).control();
+         let sender = || input::Input::new(input::Description::keyboard("Test Keyboard")).sender();
+-        (Controls::new(vec![sender()], sender(), sender(), displays, handle, (64, 64), Gnss::new(), Sensors::new(), dir.clone()), dir)
++        let controls = Controls::with_subscribers(vec![sender()], sender(), sender(), displays, handle, (64, 64), Gnss::new(),
++                                                  Sensors::new(), dir.clone(), subscribers);
++        (controls, dir)
+     }
+ 
+     #[test]
+@@ -731,4 +803,84 @@ mod tests {
+         }
+         let _ = std::fs::remove_file(&path);
+     }
++
++    #[test]
++    fn subscribe_names_displays() {
++        assert_eq!(parse_displays(&[]), Ok(u32::MAX), "every display unless told otherwise");
++        assert_eq!(parse_displays(&["none"]), Ok(0));
++        assert_eq!(parse_displays(&["1", "15"]), Ok(1 << 1 | 1 << 15));
++        assert!(parse_displays(&["16"]).is_err());
++        assert!(parse_displays(&["1", "none"]).is_err());
++    }
++
++    #[test]
++    fn only_watched_displays_publish_and_a_new_subscriber_gets_the_current_frame() {
++        let (controls, dir) = machine_with("watched", Arc::default());
++        let subscribe = |displays| {
++            let (ours, theirs) = UnixStream::pair().unwrap();
++            theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++            controls.subscribe(ours, displays);
++            BufReader::new(theirs)
++        };
++        let line = |reader: &mut BufReader<UnixStream>| {
++            let mut line = String::new();
++            reader.read_line(&mut line).unwrap();
++            line.trim_end().to_string()
++        };
++        // The first pixel of the newest frame in a `frames` event's memory.
++        let pixel = |layout: &str| {
++            let data = crate::shm::read(layout.rsplit_once("shm:").unwrap().1).unwrap();
++            let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
++            let at = word(32) + word(40) * word(36);
++            data[at..at + 4].to_vec()
++        };
++        controls.displays.set_display(1, Some((64, 64, 60)));
++
++        // Nobody looks: two frames of display 1 go nowhere.
++        controls.displays.flush_solid(1, [1; 4]);
++        controls.displays.flush_solid(1, [2; 4]);
++        assert!(controls.frames.current_layouts().is_empty());
++
++        // The guest draws nothing more, and still the window has its picture.
++        let mut window = subscribe(1 << 1);
++        let layout = line(&mut window);
++        assert!(layout.starts_with("frames 1 "), "{layout}");
++        assert_eq!(line(&mut window), "frame 1 1", "the newest frame, once");
++        assert_eq!(pixel(&layout), [2; 4]);
++
++        // It hears no other display, but every other event.
++        controls.displays.flush_solid(0, [3; 4]);
++        controls.frames.emit("microphone".into());
++        assert_eq!(line(&mut window), "microphone");
++        controls.displays.flush_solid(1, [4; 4]);
++        assert_eq!(line(&mut window), "frame 1 2");
++
++        // A client that has nothing more to say still gets its frames.
++        window.get_ref().shutdown(Shutdown::Write).unwrap();
++        controls.displays.flush_solid(1, [5; 4]);
++        assert_eq!(line(&mut window), "frame 1 3");
++        // The window closes: its display is not read even once more. (A child
++        // that another test starts can hold on to the socket for a moment.)
++        drop(window);
++        let deadline = std::time::Instant::now() + Duration::from_secs(10);
++        while controls.subscribers.lock().unwrap().iter().any(|s| s.watches(1)) && std::time::Instant::now() < deadline {
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        controls.displays.flush_solid(1, [6; 4]);
++        assert!(controls.frames.current_layouts().is_empty(), "the old picture is not offered to the next window");
++
++        // A subscriber to every display gets both, a snapshot needs none.
++        let mut all = subscribe(u32::MAX);
++        let mut layouts = Vec::new();
++        for _ in 0..2 {
++            layouts.push(line(&mut all));
++            assert!(line(&mut all).starts_with("frame "));
++        }
++        assert_eq!([pixel(&layouts[0]), pixel(&layouts[1])], [vec![3; 4], vec![6; 4]]);
++        controls.subscribers.lock().unwrap().clear();
++        controls.run("snapshot 1 shot.bmp").unwrap();
++        controls.displays.flush_solid(1, [7; 4]);
++        assert!(dir.join("shot.bmp").exists());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
+ }
+diff --git a/engine/hvf/vmm/src/frames.rs b/engine/hvf/vmm/src/frames.rs
+index 51f98a1a19e9d7ba53055eb84157e92bf89aed57..98e336a189155c8596bd4f8e5e54dc4ffbb1d866 100644
+--- a/engine/hvf/vmm/src/frames.rs
++++ b/engine/hvf/vmm/src/frames.rs
+@@ -21,6 +21,10 @@
+ //! `frame <index> <sequence>` for every frame (a subscriber that reads too
+ //! slowly gets only the newest, control.rs) and `frames-off <index>` when
+ //! the scanout is unplugged and its memory's name removed.
++//!
++//! A frame of a scanout that no subscriber and no snapshot wants is skipped:
++//! nothing is read back or copied. The layout is then announced again with
++//! the next frame, so a new subscriber never shows the picture from before.
+ 
+ use crate::virtio::gpu::{Format, Frame, FrameSink, FrameTarget, MAX_SCANOUTS};
+ use std::path::{Path, PathBuf};
+@@ -202,6 +206,9 @@ fn alpha_last(pixels: &mut [u8]) {
+     }
+ }
+ 
++/// Whether a subscriber takes the frames of a scanout.
++type Watched = Arc<dyn Fn(usize) -> bool + Send + Sync>;
++
+ pub struct SharedFrames {
+     /// The guest fills buffers declared as B8G8R8A8 with R8G8B8A8 bytes (and
+     /// the other way round): report what the bytes really are.
+@@ -211,6 +218,10 @@ pub struct SharedFrames {
+     /// second later, not on every frame, and logged once until it works.
+     failed: Vec<Option<Instant>>,
+     generation: u32,
++    /// Scanouts whose newest flush was skipped.
++    skipped: [bool; MAX_SCANOUTS],
++    /// None: every frame is wanted.
++    watched: Arc<Mutex<Option<Watched>>>,
+     events: Arc<Mutex<Option<EventSink>>>,
+     /// The `frames` event of each live layout, for late subscribers.
+     layouts: Arc<Mutex<Vec<Option<String>>>>,
+@@ -222,6 +233,7 @@ pub struct SharedFrames {
+ /// Lets the control server subscribe to events and ask for snapshots.
+ #[derive(Clone)]
+ pub struct FrameHandle {
++    watched: Arc<Mutex<Option<Watched>>>,
+     events: Arc<Mutex<Option<EventSink>>>,
+     layouts: Arc<Mutex<Vec<Option<String>>>>,
+     snapshot_requests: Arc<Mutex<Vec<(usize, PathBuf)>>>,
+@@ -235,6 +247,12 @@ impl FrameHandle {
+         *self.events.lock().unwrap() = Some(sink);
+     }
+ 
++    /// Skips the frames of scanouts for which `watched` is false. It runs with
++    /// the display lock held.
++    pub fn set_watched(&self, watched: Watched) {
++        *self.watched.lock().unwrap() = Some(watched);
++    }
++
+     /// `frames` events describing every layout that exists now, then the
+     /// sticky events.
+     pub fn current_layouts(&self) -> Vec<String> {
+@@ -282,6 +300,8 @@ impl SharedFrames {
+             surfaces: (0..MAX_SCANOUTS).map(|_| None).collect(),
+             failed: vec![None; MAX_SCANOUTS],
+             generation: 0,
++            skipped: [false; MAX_SCANOUTS],
++            watched: Arc::new(Mutex::new(None)),
+             events: Arc::new(Mutex::new(None)),
+             layouts: Arc::new(Mutex::new(vec![None; MAX_SCANOUTS])),
+             snapshot_requests: Arc::new(Mutex::new(Vec::new())),
+@@ -291,6 +311,7 @@ impl SharedFrames {
+ 
+     pub fn handle(&self) -> FrameHandle {
+         FrameHandle {
++            watched: self.watched.clone(),
+             events: self.events.clone(),
+             layouts: self.layouts.clone(),
+             snapshot_requests: self.snapshot_requests.clone(),
+@@ -364,7 +385,24 @@ impl SharedFrames {
+ }
+ 
+ impl FrameSink for SharedFrames {
++    fn wants_frame(&mut self, scanout: usize) -> bool {
++        let watched = self.watched.lock().unwrap().clone();
++        let wanted = watched.is_none_or(|watched| watched(scanout))
++            || self.snapshot_requests.lock().unwrap().iter().any(|(index, _)| *index == scanout);
++        self.skipped[scanout] = !wanted;
++        if !wanted && let Some(surface) = &mut self.surfaces[scanout] {
++            surface.announced = false;
++            self.layouts.lock().unwrap()[scanout] = None;
++        }
++        wanted
++    }
++
++    fn skipped_frame(&self, scanout: usize) -> bool {
++        self.skipped[scanout]
++    }
++
+     fn scanout_removed(&mut self, scanout: usize) {
++        self.skipped[scanout] = false;
+         // Dropping the surface unmaps it and deletes its file; readers keep
+         // their own mapping until they let go.
+         if self.surfaces.get_mut(scanout).and_then(Option::take).is_some() {
+diff --git a/engine/hvf/vmm/src/virtio/gpu.rs b/engine/hvf/vmm/src/virtio/gpu.rs
+index cab4d2733c32ae19f02a71acccc87f18b143e3dc..d8321e6509e77f653fbe5a6e80923494afcbe82a 100644
+--- a/engine/hvf/vmm/src/virtio/gpu.rs
++++ b/engine/hvf/vmm/src/virtio/gpu.rs
+@@ -144,6 +144,15 @@ pub struct Frame<'a> {
+ /// Receives frames as the guest flushes them.
+ pub trait FrameSink: Send {
+     fn frame(&mut self, frame: Frame);
++    /// Asked at each flush, before its frame is read or copied. False: nobody
++    /// looks at the scanout and the frame is skipped.
++    fn wants_frame(&mut self, _scanout: usize) -> bool {
++        true
++    }
++    /// The newest flush of the scanout was skipped.
++    fn skipped_frame(&self, _scanout: usize) -> bool {
++        false
++    }
+     /// The scanout was unplugged: its frames are no longer needed.
+     fn scanout_removed(&mut self, _scanout: usize) {}
+     /// Hands `fill` a buffer for a `width`×`height` frame (rows of
+@@ -228,13 +237,17 @@ struct State {
+ 
+ /// Lets other threads add, resize or remove displays while the guest runs.
+ #[derive(Clone)]
+-pub struct DisplayControl(Arc<Mutex<State>>);
++pub struct DisplayControl {
++    state: Arc<Mutex<State>>,
++    /// GPU mode: the renderer reads its own resources back.
++    renderer: Option<RenderHost>,
++}
+ 
+ impl DisplayControl {
+     /// Enables (or resizes) scanout `index` at `width`, `height` and
+     /// refresh rate `hz`; `None` unplugs it.
+     pub fn set_display(&self, index: usize, mode: Option<(u32, u32, u32)>) {
+-        let mut state = self.0.lock().unwrap();
++        let mut state = self.state.lock().unwrap();
+         if index >= MAX_SCANOUTS {
+             return;
+         }
+@@ -254,6 +267,27 @@ impl DisplayControl {
+         state.display_again |= state.events & EVENT_DISPLAY != 0;
+         state.signal_display();
+     }
++
++    /// Publishes what scanout `index` shows now if its newest frame was
++    /// skipped: somebody started to look at it.
++    pub fn refresh(&self, index: usize) {
++        match &self.renderer {
++            Some(host) => host.send(Msg::Refresh(index)),
++            None => self.state.lock().unwrap().refresh(index),
++        }
++    }
++
++    /// Shows a frame of one colour on scanout `index`, as a guest's flush does.
++    #[cfg(test)]
++    pub fn flush_solid(&self, index: usize, pixel: [u8; 4]) {
++        let mut state = self.state.lock().unwrap();
++        let (width, height) = (state.scanouts[index].width, state.scanouts[index].height);
++        let host = pixel.repeat((width * height) as usize);
++        let id = index as u32 + 1;
++        state.resources.insert(id, Resource { width, height, format: Format::Bgra, host, backing: Vec::new() });
++        state.scanouts[index].resource = id;
++        state.show(index);
++    }
+ }
+ 
+ pub struct Gpu {
+@@ -293,7 +327,7 @@ impl Gpu {
+     }
+ 
+     pub fn control(&self) -> DisplayControl {
+-        DisplayControl(self.state.clone())
++        DisplayControl { state: self.state.clone(), renderer: self.renderer.as_ref().map(|(host, _)| host.clone()) }
+     }
+ }
+ 
+@@ -490,28 +524,15 @@ impl State {
+             }
+             CMD_RESOURCE_FLUSH => {
+                 let id = le32(request, 40);
+-                match self.resources.get(&id) {
+-                    None => RESP_ERR_INVALID_RESOURCE_ID,
+-                    Some(res) => {
+-                        let stride = res.width as usize * 4;
+-                        for (index, s) in self.scanouts.iter().enumerate() {
+-                            let r = s.rect.unwrap_or(Rect { x: 0, y: 0, width: res.width, height: res.height });
+-                            // Checked again: a rect set for another resource
+-                            // of this id would read past this one.
+-                            if s.enabled && s.resource == id && r.within(res.width, res.height) {
+-                                let start = r.y as usize * stride + r.x as usize * 4;
+-                                self.sink.frame(Frame {
+-                                    scanout: index,
+-                                    width: r.width,
+-                                    height: r.height,
+-                                    stride,
+-                                    format: res.format,
+-                                    pixels: &res.host[start..],
+-                                });
+-                            }
++                if self.resources.contains_key(&id) {
++                    for index in 0..MAX_SCANOUTS {
++                        if self.scanouts[index].resource == id {
++                            self.show(index);
+                         }
+-                        ok()
+                     }
++                    ok()
++                } else {
++                    RESP_ERR_INVALID_RESOURCE_ID
+                 }
+             }
+             CMD_UPDATE_CURSOR | CMD_MOVE_CURSOR => ok(),
+@@ -522,6 +543,27 @@ impl State {
+         response
+     }
+ 
++    /// Hands the sink what scanout `index` shows, if it wants it.
++    fn show(&mut self, index: usize) {
++        let s = &self.scanouts[index];
++        let Some(res) = self.resources.get(&s.resource) else { return };
++        let r = s.rect.unwrap_or(Rect { x: 0, y: 0, width: res.width, height: res.height });
++        // Checked again: a rect set for another resource of this id would
++        // read past this one.
++        if !s.enabled || !r.within(res.width, res.height) || !self.sink.wants_frame(index) {
++            return;
++        }
++        let stride = res.width as usize * 4;
++        let start = r.y as usize * stride + r.x as usize * 4;
++        self.sink.frame(Frame { scanout: index, width: r.width, height: r.height, stride, format: res.format, pixels: &res.host[start..] });
++    }
++
++    fn refresh(&mut self, index: usize) {
++        if self.sink.skipped_frame(index) {
++            self.show(index);
++        }
++    }
++
+     fn process(&mut self, queue: usize) {
+         let Some(mut active) = self.active.take() else { return };
+         while let Some(chain) = active.queues[queue].pop(&active.memory) {
+@@ -749,7 +791,7 @@ mod tests {
+                 gpu.activate(Arc::new(memory), Vec::new(), irq.clone(), 0);
+             }
+             let displays = gpu.control();
+-            let enabled = |index: usize| le32(&displays.0.lock().unwrap().display_info(), 24 + 24 * index + 16);
++            let enabled = |index: usize| le32(&displays.state.lock().unwrap().display_info(), 24 + 24 * index + 16);
+             let ack = EVENT_DISPLAY.to_le_bytes();
+ 
+             displays.set_display(15, Some((640, 480, 60)));
+diff --git a/engine/hvf/vmm/src/virtio/gpu/render.rs b/engine/hvf/vmm/src/virtio/gpu/render.rs
+index af26e135ac762c4cbaa886074b82e1d203dfb0b7..73ef33e755f97aa288c6e7b36492e99aa0468099 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/render.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/render.rs
+@@ -17,7 +17,9 @@
+ //! frames as in 2D mode. With Avo's own renderer that happens on a thread of
+ //! its own (`FrameReader`), the GPU writing the buffer itself, while this
+ //! thread goes on with the guest's commands; with another gfxstream,
+-//! `transfer_read_iov` reads it here.
++//! `transfer_read_iov` reads it here. A frame nobody subscribed to is not
++//! read back, except the boot's first (`gpu first-frame`). When a subscriber
++//! comes, `Refresh` reads back what the scanout shows by then.
+ 
+ use super::fence::{FenceQueue, Ring};
+ use super::gfxstream::{self, Box3, Callbacks, CreateBlob, Library, Readback, ResourceCreateArgs};
+@@ -106,6 +108,8 @@ pub struct RenderHost {
+ pub(super) enum Msg {
+     Activate(Box<Attach>),
+     Kick(usize),
++    /// Somebody started to look at this scanout.
++    Refresh(usize),
+     FenceDone { ring: Ring, id: u64 },
+     ShmBase(Option<u64>),
+     Reset(Sender<()>),
+@@ -320,6 +324,11 @@ impl FrameReader {
+         ready.notify_one();
+     }
+ 
++    /// Forgets a flush of `scanout` still waiting: a newer one was skipped.
++    fn cancel(&self, scanout: usize) {
++        self.shared.0.lock().unwrap().waiting[scanout] = None;
++    }
++
+     /// Forgets the flushes still waiting (the guest that made them is gone).
+     fn clear(&self) {
+         self.shared.0.lock().unwrap().waiting = Default::default();
+@@ -471,6 +480,7 @@ impl Renderer {
+             match rx.recv_timeout(Duration::from_secs(1)) {
+                 Ok(Msg::Activate(attach)) => self.attach = Some(*attach),
+                 Ok(Msg::Kick(queue)) => self.process(queue),
++                Ok(Msg::Refresh(scanout)) => self.refresh(scanout),
+                 Ok(Msg::FenceDone { ring, id }) => self.fence_done(ring, id),
+                 Ok(Msg::ShmBase(base)) => self.hostmem.rebase(base),
+                 Ok(Msg::Reset(ack)) => {
+@@ -931,6 +941,25 @@ impl Renderer {
+         unsafe { (self.lib.resource_unref)(id) };
+     }
+ 
++    /// Reads back what `scanout` shows if its newest flush was skipped.
++    fn refresh(&mut self, scanout: usize) {
++        let Some(attach) = self.attach.take() else { return };
++        let id = {
++            let mut state = attach.state.lock().unwrap();
++            let id = state.scanouts[scanout].resource;
++            if self.owns(id) {
++                state.sink.skipped_frame(scanout).then_some(id)
++            } else {
++                state.refresh(scanout);
++                None
++            }
++        };
++        if let Some(id) = id {
++            self.flush(&attach, id);
++        }
++        self.attach = Some(attach);
++    }
++
+     /// Reads resource `id` back into the frames of every scanout showing it.
+     /// 3D flushes carry no fence, so frames are a mailbox: the newest wins.
+     fn flush(&mut self, attach: &Attach, id: u32) {
+@@ -961,6 +990,12 @@ impl Renderer {
+                 if !scanout.enabled || scanout.resource != id || !r.within(width, height) {
+                     continue;
+                 }
++                if !state.sink.wants_frame(index) && self.first_frame.load(Ordering::Acquire) {
++                    if let Some(reader) = reader {
++                        reader.cancel(index);
++                    }
++                    continue;
++                }
+                 let whole = (r.x, r.y, r.width, r.height) == (0, 0, width, height);
+                 if let Some(reader) = reader.filter(|_| whole) {
+                     let read = Read { resource: id, width, height, format, state: attach.state.clone(), events: attach.events.clone() };

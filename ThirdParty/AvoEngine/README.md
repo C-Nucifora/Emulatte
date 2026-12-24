@@ -27,12 +27,24 @@ Emulatte applies the patches in `Tools/Engine/patches` in order. They request
 shutdown through the guest service, create sparse data disks, check the
 writable disk set on restart and reject malformed sparse images. They preserve
 display changes that arrive while the guest acknowledges an earlier change.
-The last patches, named `harden`, set SELinux to enforcing, disable the serial
-console and remove debug ramdisk overrides. `avo-vmm` has every patch.
-`avo-vmm-dev` leaves out the `harden` patches.
 
-The patches change `android.rs`, `cuttlefish.rs`, `main.rs`, `sparse.rs`,
-`virtio/gpu.rs` and `virtio/gpu/guest.rs` under `engine/hvf/vmm/src`.
+They also refuse connections from Android to the Mac's loopback address, sync
+only the partitions a guest wrote, publish only frames that changed and that
+somebody watches, open the microphone during a recording,
+keep the instance and runtime folders private and report which variant runs.
+New control commands return counters and set the motion sensors.
+
+The last patches, named `harden`, set SELinux to enforcing, disable the serial
+console, remove debug ramdisk overrides and name the variant. `avo-vmm` has
+every patch. `avo-vmm-dev` leaves out the `harden` patches.
+
+Under `engine/hvf/vmm/src` the patches add `stats.rs` and change these files.
+
+- `android.rs`, `control.rs`, `cuttlefish.rs`, `disk.rs`, `frames.rs`,
+  `machine.rs`, `main.rs`, `net.rs`, `pause.rs`, `sensors.rs` and `sparse.rs`
+- `virtio/block.rs`, `virtio/console.rs`, `virtio/gpu.rs`,
+  `virtio/gpu/guest.rs`, `virtio/gpu/render.rs`, `virtio/mod.rs` and
+  `virtio/sound.rs`
 
 Only the `--offline` build applies `Tools/Engine/avo-vmm-offline.patch`.
 It points the workspace and lockfile at six pinned GitHub sources and removes

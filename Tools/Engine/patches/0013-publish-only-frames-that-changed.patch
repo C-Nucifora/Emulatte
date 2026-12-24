@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 20:28:42 +1000
+Subject: [PATCH] publish only frames that changed
+
+SurfaceFlinger presents every display when any of them draws. A display
+without changes flips to another buffer that already holds its picture, and
+Linux sends a flush for each. With three displays and one app scrolling, all
+three published 54 frames a second, and every window presented them again.
+
+Compare each frame with the newest published one and drop it when the pixels
+are the same. The readback still happens, because nothing the guest sends over
+virtio-gpu says whether a buffer was drawn to. Only the renderer knows that.
+---
+ engine/hvf/vmm/src/control.rs | 40 +++++++++++++++++++++++++++++++++++
+ engine/hvf/vmm/src/frames.rs  | 39 +++++++++++++++++++++++++---------
+ engine/hvf/vmm/src/stats.rs   | 10 ++++++---
+ 3 files changed, 76 insertions(+), 13 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 2c00b7ebe3cb6564cc6f063b596876d37d6fd348..90c164b92d0067ff9d711f689ad68d4e8076ee7d 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -902,4 +902,44 @@ mod tests {
+         assert!(dir.join("shot.bmp").exists());
+         std::fs::remove_dir_all(dir).unwrap();
+     }
++
++    #[test]
++    fn only_the_display_that_draws_publishes() {
++        let (controls, dir) = machine_with("draws", Arc::default());
++        let (ours, theirs) = UnixStream::pair().unwrap();
++        theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++        controls.subscribe(ours, u32::MAX);
++        let mut events = BufReader::new(theirs).lines().map(Result::unwrap);
++        for index in [1, 2] {
++            controls.displays.set_display(index, Some((64, 64, 60)));
++        }
++        // What the guest sends while the app on display 1 draws: a flush of
++        // each display, 0 and 2 with the picture they had. Reading each event
++        // before the next flush keeps a frame from replacing the one before.
++        let mut heard = Vec::new();
++        for n in 0..5 {
++            let mut published = 0;
++            for (index, pixel) in [(0, 7), (1, n), (2, 9)] {
++                controls.displays.flush_solid(index, [pixel; 4]);
++                published += (n == 0 || index == 1) as usize;
++            }
++            while published > 0 {
++                let event = events.next().unwrap();
++                published -= event.starts_with("frame ") as usize;
++                heard.push(event);
++            }
++        }
++        controls.frames.emit("microphone".into());
++        assert_eq!(events.next().unwrap(), "microphone", "and nothing else came");
++        let frames = |index: usize| heard.iter().filter(|e| e.starts_with(&format!("frame {index} "))).count();
++        assert_eq!([frames(0), frames(1), frames(2)], [1, 5, 1]);
++        // A display that starts to draw is heard at once.
++        controls.displays.flush_solid(2, [1; 4]);
++        assert_eq!(events.next().unwrap(), "frame 2 2");
++        // A snapshot takes a picture that did not change.
++        controls.run("snapshot 0 still.bmp").unwrap();
++        controls.displays.flush_solid(0, [7; 4]);
++        assert!(dir.join("still.bmp").exists());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
+ }
+diff --git a/engine/hvf/vmm/src/frames.rs b/engine/hvf/vmm/src/frames.rs
+index ee8addbceb0b330c1fd38ce38e3de9c74b21f3ad..2cbef657f27184affe1db496d81f467f8eee7162 100644
+--- a/engine/hvf/vmm/src/frames.rs
++++ b/engine/hvf/vmm/src/frames.rs
+@@ -25,6 +25,11 @@
+ //! A frame of a scanout that no subscriber and no snapshot wants is skipped:
+ //! nothing is read back or copied. The layout is then announced again with
+ //! the next frame, so a new subscriber never shows the picture from before.
++//!
++//! A frame with the same pixels as the newest one is not published either.
++//! SurfaceFlinger presents every display whenever one of them draws, and
++//! Linux flushes each: the others flip to another buffer with the picture
++//! they had. Only comparing the pixels tells the two apart.
+ 
+ use crate::stats::{self, STATS};
+ use crate::virtio::gpu::{Format, Frame, FrameSink, FrameTarget, MAX_SCANOUTS};
+@@ -149,9 +154,8 @@ impl Surface {
+         unsafe { std::slice::from_raw_parts(self.mapping.buffer(index), self.buffer_size) }
+     }
+ 
+-    /// Copies a frame into the next buffer and publishes it, `rotate`d as
+-    /// `stored` says.
+-    fn publish(&mut self, frame: &Frame, rotate: bool) -> u64 {
++    /// Copies a frame into the next buffer, `rotate`d as `stored` says.
++    fn copy(&mut self, frame: &Frame, rotate: bool) {
+         let row = self.width as usize * 4;
+         let height = self.height as usize;
+         let target = self.next_buffer();
+@@ -161,7 +165,15 @@ impl Surface {
+         if rotate {
+             alpha_last(&mut target[..row * height]);
+         }
+-        self.publish_next()
++    }
++
++    /// Whether the next buffer has the pixels of the newest one, which its
++    /// readers already have.
++    fn repeats(&self) -> bool {
++        let len = self.width as usize * self.height as usize * 4;
++        // The next buffer is written, and nothing writes it until it is published.
++        let next = unsafe { std::slice::from_raw_parts(self.next_pointer(), len) };
++        self.announced && self.sequence > 0 && next == &self.newest()[..len]
+     }
+ 
+     /// Publishes what was written into `next_buffer`.
+@@ -422,10 +434,8 @@ impl FrameSink for SharedFrames {
+         if !self.ensure_surface(index, frame.width, frame.height, format) || self.surfaces[index].as_ref().unwrap().reserved {
+             return;
+         }
+-        self.announce(index);
+-        let sequence = self.surfaces[index].as_mut().unwrap().publish(&frame, rotate);
+-        stats::count(&STATS.displays[index].published);
+-        self.emit(format!("frame {index} {sequence}"));
++        self.surfaces[index].as_mut().unwrap().copy(&frame, rotate);
++        self.publish_next(index);
+         for path in self.take_snapshots(index) {
+             let _ = std::fs::write(&path, bmp(&frame));
+         }
+@@ -495,12 +505,21 @@ impl FrameSink for SharedFrames {
+ 
+ impl SharedFrames {
+     /// Publishes what was written into the next buffer of `scanout`, after
+-    /// its layout's `frames` event when that has not gone out yet.
+-    fn publish_filled(&mut self, scanout: usize) {
++    /// its layout's `frames` event when that has not gone out yet. Nothing
++    /// happens when it shows no change.
++    fn publish_next(&mut self, scanout: usize) {
++        if self.surfaces[scanout].as_ref().unwrap().repeats() {
++            stats::count(&STATS.displays[scanout].unchanged);
++            return;
++        }
+         self.announce(scanout);
+         let sequence = self.surfaces[scanout].as_mut().unwrap().publish_next();
+         stats::count(&STATS.displays[scanout].published);
+         self.emit(format!("frame {scanout} {sequence}"));
++    }
++
++    fn publish_filled(&mut self, scanout: usize) {
++        self.publish_next(scanout);
+         let snapshots = self.take_snapshots(scanout);
+         if !snapshots.is_empty() {
+             let surface = self.surfaces[scanout].as_ref().unwrap();
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 12eada1f54b1bbe80857e23ebc9b225c2465b583..e1148850f6355d65c7f625741ccdc408f2818f82 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -19,6 +19,8 @@
+ //! display<n>.published  frames put in shared memory
+ //! display<n>.read       frames read back from the GPU (none in 2D mode)
+ //! display<n>.skipped    frames nobody wanted
++//! display<n>.unchanged  frames with the same pixels as the one before, not
++//!                       published
+ //! disk.flushes          flushes the guest asked for
+ //! disk.flush_us         microseconds all of them took together
+ //! disk.syncs            partitions they synced
+@@ -84,6 +86,7 @@ pub struct Display {
+     pub published: AtomicU64,
+     pub read: AtomicU64,
+     pub skipped: AtomicU64,
++    pub unchanged: AtomicU64,
+ }
+ 
+ pub struct Stats {
+@@ -108,7 +111,7 @@ impl Stats {
+         Stats {
+             vcpus: Mutex::new(Vec::new()),
+             places: Mutex::new(BTreeMap::new()),
+-            displays: [const { Display { published: ZERO, read: ZERO, skipped: ZERO } }; MAX_SCANOUTS],
++            displays: [const { Display { published: ZERO, read: ZERO, skipped: ZERO, unchanged: ZERO } }; MAX_SCANOUTS],
+             flushes: ZERO,
+             flush_us: ZERO,
+             syncs: ZERO,
+@@ -150,7 +153,8 @@ impl Stats {
+             }
+         }
+         for (index, display) in self.displays.iter().enumerate() {
+-            let counts = [("published", &display.published), ("read", &display.read), ("skipped", &display.skipped)].map(|(key, count)| (key, count.load(Relaxed)));
++            let counts = [("published", &display.published), ("read", &display.read), ("skipped", &display.skipped), ("unchanged", &display.unchanged)]
++                .map(|(key, count)| (key, count.load(Relaxed)));
+             if counts.iter().any(|(_, count)| *count > 0) {
+                 for (key, count) in counts {
+                     put(format_args!("display{index}.{key}"), count);
+@@ -191,7 +195,7 @@ mod tests {
+             stats.line(),
+             "cpu0.mmio=0 cpu0.hvc=0 cpu0.wfi=0 cpu0.vtimer=0 cpu0.sysreg=0 cpu0.canceled=0 cpu0.smc=0 cpu0.skipped=0 \
+              cpu1.mmio=0 cpu1.hvc=0 cpu1.wfi=2 cpu1.vtimer=0 cpu1.sysreg=0 cpu1.canceled=0 cpu1.smc=0 cpu1.skipped=0 \
+-             mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 \
++             mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 display3.unchanged=0 \
+              disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1"
+         );
+     }
