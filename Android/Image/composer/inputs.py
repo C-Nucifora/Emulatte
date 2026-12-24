@@ -155,6 +155,21 @@ def fetch_file(root, name, expected, url):
         raise ValueError(f"SHA-256 mismatch for {path}\nexpected {expected}\nreceived {actual}")
 
 
+def refuse_unpinned(root, pins):
+    """Refuse anything beside the pinned inputs.
+
+    A build tree links whole top folders. It would read an Android.bp or load a library that
+    no pin covers.
+    """
+    names = {*pins["trees"], *pins["files"]}
+    above = {"/".join(name.split("/")[:depth]) for name in names for depth in range(name.count("/") + 1)}
+    for folder in sorted(above):
+        for path in sorted((root / folder).iterdir()):
+            name = path.relative_to(root).as_posix()
+            if name not in names | above or path.is_symlink():
+                raise ValueError(f"unpinned entry in the input cache: {path}")
+
+
 def fetch(root, pins, jobs=4):
     """Bring every pinned input below root and check all of them, cached or new.
 
@@ -168,3 +183,5 @@ def fetch(root, pins, jobs=4):
     work += [(fetch_file, name, *pin) for name, pin in pins["files"].items()]
     with ThreadPoolExecutor(jobs) as pool:
         list(pool.map(lambda item: item[0](root, *item[1:]), work))
+    shutil.rmtree(root / ".tmp", ignore_errors=True)
+    refuse_unpinned(root, pins)

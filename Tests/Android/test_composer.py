@@ -145,6 +145,29 @@ class Pins(Scratch):
                 inputs.fetch(root, pins)
         download.assert_not_called()
 
+    def test_unpinned_neighbours_are_refused(self):
+        root = self.work / "cache"
+        self.write("cache/external/demo/a.c", "")
+        self.write("cache/prebuilts/bin/tool", "tool")
+        body = b"100644 a.c\0" + hashlib.sha1(b"blob 0\0").digest()
+        pins = {"trees": {"external/demo": (hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest(), "")},
+                "files": {"prebuilts/bin/tool": (hashlib.sha256(b"tool").hexdigest(), "")}}
+        inputs.fetch(root, pins)
+        # A second module of the same name, a library beside a tool, a new top folder.
+        for name in ("external/aaa/Android.bp", "prebuilts/bin/libc++.so", "vendor/file"):
+            planted = self.write(f"cache/{name}", "")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "unpinned entry"):
+                inputs.fetch(root, pins)
+            planted.unlink()
+            if planted.parent.name in ("aaa", "vendor"):
+                planted.parent.rmdir()
+        inputs.fetch(root, pins)
+        # The content behind a link can change after the check.
+        (root / "external/demo").rename(self.work / "demo")
+        (root / "external/demo").symlink_to(self.work / "demo")
+        with self.assertRaisesRegex(ValueError, "unpinned entry"):
+            inputs.fetch(root, pins)
+
     def test_download_falls_back_from_a_refusing_proxy(self):
         calls = []
 
