@@ -49,6 +49,15 @@ class ObservationTests(unittest.TestCase):
         row = self.observe([(1.01, 1), (1.02, 2), (1.09, 3)], ring)
         self.assertEqual(row["first_change_ms"], 90)
 
+    def test_two_solid_colours_are_still_blank_without_a_baseline(self):
+        class Solid:
+            def snapshot(self, sequence, **kwargs):
+                return bytes([sequence] * 6)
+
+        row = self.observe([(1.01, 1), (1.02, 2)], Solid())
+        self.assertIsNone(row["first_change_ms"])
+        self.assertEqual(row["frames"], "blank")
+
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):

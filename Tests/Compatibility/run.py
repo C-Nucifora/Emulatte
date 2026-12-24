@@ -115,11 +115,9 @@ def observe(engine, start, before, row):
         rgb = engine.ring.snapshot(int(fields[2]), exact=True)
         if rgb is None:
             continue
-        if row["first_change_ms"] is None:
-            if before is None and blank(rgb):
-                before = rgb
-            elif rgb != before:
-                row["first_change_ms"] = round((when - start) * 1000, 3)
+        if row["first_change_ms"] is None and (
+                rgb != before if before is not None else not blank(rgb)):
+            row["first_change_ms"] = round((when - start) * 1000, 3)
         if when >= end - FINAL_WINDOW and last is not None and rgb != last:
             changing = True
         last, layout = rgb, engine.layout
