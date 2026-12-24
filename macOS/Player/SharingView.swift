@@ -16,6 +16,7 @@ struct SharingView: View {
           "Click inside an Android window and use its Edit menu to copy text between clipboards. The player never watches your clipboard."
         )
       }
+      CameraSection(session: session, camera: session.camera)
       Section {
         Toggle(
           isOn: Binding(

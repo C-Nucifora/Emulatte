@@ -1,0 +1,183 @@
+import EngineClient
+import Foundation
+import Testing
+
+@testable import PlayerCore
+
+@MainActor
+private final class FakeCamera: CameraCaptureSource {
+  var access: CameraAccess = .authorized
+  var devices = [
+    CameraDevice(id: "built-in", name: "Mac"),
+    CameraDevice(id: "phone", name: "Continuity Camera"),
+  ] {
+    didSet { devicesChanged?() }
+  }
+  var devicesChanged: (@MainActor () -> Void)?
+  var starts: [CameraRequest] = []
+  var stops = 0
+  var prompts = 0
+  var failed: (@MainActor @Sendable () -> Void)?
+
+  func requestAccess() async -> Bool {
+    prompts += 1
+    access = .denied
+    return false
+  }
+
+  func start(_ request: CameraRequest, failed: @escaping @MainActor @Sendable () -> Void) {
+    starts.append(request)
+    self.failed = failed
+  }
+
+  func stop() { stops += 1 }
+}
+
+@Suite("Camera sharing")
+@MainActor
+struct CameraSharingTests {
+  private let instance = UUID()
+  private let source = FakeCamera()
+  private let format = EngineCameraFormat(width: 1280, height: 720, fps: 30)!
+
+  private func withCamera(_ body: (CameraSharing) async -> Void) async {
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let camera = CameraSharing(source: source, defaults: defaults)
+    camera.connect(instance: instance, controlPath: "control.sock", camera: nil)
+    camera.setRunning(true)
+    await body(camera)
+    camera.disconnect()
+  }
+
+  private func restart(_ camera: CameraSharing, as facing: EngineCamera? = .front) {
+    camera.disconnect()
+    camera.connect(instance: instance, controlPath: "control.sock", camera: facing)
+    camera.setRunning(true)
+  }
+
+  @Test func optInAndFacingBelongToOneInstance() async {
+    await withCamera { camera in
+      #expect(camera.settings.bootCamera(authorized: true) == nil)
+      camera.select(deviceID: "phone")
+      camera.select(facing: .back)
+      camera.setEnabled(true)
+      #expect(camera.settings.bootCamera(authorized: false) == nil)
+      #expect(camera.settings.bootCamera(authorized: true) == .back)
+      camera.streaming(.back, format: format)
+      #expect(source.starts.isEmpty)
+      restart(camera, as: .back)
+      camera.streaming(.back, format: format)
+      #expect(source.starts.last?.deviceID == "phone")
+      camera.select(facing: .front)
+      #expect(source.stops == 1)
+      camera.disconnect()
+      camera.connect(instance: UUID(), controlPath: "other", camera: nil)
+      #expect(!camera.settings.enabled)
+      #expect(camera.settings.deviceID == "built-in")
+    }
+  }
+
+  @Test func streamsOnlyOnDemandWhileRunning() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.back, format: format)
+      #expect(source.starts.isEmpty)
+      camera.streaming(.front, format: format)
+      camera.streaming(.front, format: format)
+      #expect(source.starts.count == 1)
+      camera.setRunning(false)
+      camera.streaming(.front, format: format)
+      #expect(source.stops == 1)
+      #expect(source.starts.count == 1)
+      camera.setRunning(true)
+      camera.subscriptionLost()
+      #expect(source.stops == 2)
+      camera.streaming(.front, format: format)
+      camera.streaming(.front, format: nil)
+      #expect(source.stops == 3)
+      camera.streaming(.front, format: format)
+      camera.setEnabled(false)
+      #expect(source.stops == 4)
+      camera.setEnabled(true)
+      camera.disconnect()
+      #expect(source.stops == 5)
+      #expect(source.starts.count == 5)
+    }
+  }
+
+  @Test func reconnectsOnlyTheSelectedCameraAndIgnoresOldFailures() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      let stale = source.failed
+      camera.select(deviceID: "phone")
+      stale?()
+      let phone = source.devices.removeLast()
+      #expect(source.stops == 2)
+      #expect(source.starts.map(\.deviceID) == ["built-in", "phone"])
+      source.devices.append(phone)
+      #expect(source.starts.map(\.deviceID) == ["built-in", "phone", "phone"])
+      source.failed?()
+      #expect(source.stops == 3)
+      #expect(!camera.settings.enabled)
+    }
+  }
+
+  @Test func permissionNeedsExplicitActionAndUsageDescription() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      source.access = .undetermined
+      restart(camera)
+      #expect(!camera.settings.enabled)
+      source.access = .missingDescription
+      camera.setEnabled(true)
+      #expect(!camera.settings.enabled)
+      #expect(source.prompts == 0)
+      source.access = .undetermined
+      camera.setEnabled(true)
+      while camera.requesting { await Task.yield() }
+      #expect(source.prompts == 1)
+      #expect(!camera.settings.enabled)
+      #expect(source.starts.isEmpty)
+    }
+  }
+
+  @Test func streamChangesReplaceTheCaptureSession() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      let changed = EngineCameraFormat(width: 640, height: 480, fps: 15)!
+      camera.streaming(.front, format: changed)
+      camera.streaming(.back, format: nil)
+      #expect(source.starts.map(\.format) == [format, changed])
+      #expect(source.stops == 1)
+    }
+  }
+
+  @Test func revocationStopsCapture() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      source.access = .denied
+      camera.refresh()
+      #expect(source.stops == 1)
+      #expect(!camera.settings.enabled)
+    }
+  }
+
+  @Test(arguments: [15, 30])
+  func limitsRateWithoutCatchingUpAfterAStall(fps: Int) throws {
+    let mode = try #require(EngineCameraFormat(width: 1920, height: 1080, fps: fps))
+    var rate = CameraFrameRate(format: mode)
+    let sent = (0..<60).filter { rate.accepts(seconds: Double($0) / 60) }
+    #expect(sent.count == fps)
+    let afterStall = [5.0, 5.001, .nan].map { rate.accepts(seconds: $0) }
+    #expect(afterStall == [true, false, false])
+  }
+}

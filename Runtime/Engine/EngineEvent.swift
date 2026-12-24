@@ -33,6 +33,34 @@ public struct EngineFrameLayout: Equatable, Sendable {
   }
 }
 
+public enum EngineCamera: String, Codable, Sendable {
+  case back, front
+
+  var index: UInt32 { self == .back ? 0 : 1 }
+}
+
+/// Only accept the discrete MJPEG modes offered by virtio/media.rs. These
+/// dimensions also bound the host's image allocation before capture starts.
+public struct EngineCameraFormat: Equatable, Sendable {
+  public let width: Int
+  public let height: Int
+  public let fps: Int
+
+  public init?(width: Int, height: Int, fps: Int) {
+    guard fps == 15 || fps == 30 else { return nil }
+    switch (width, height) {
+    case (640, 480), (1280, 720), (1920, 1080): break
+    default: return nil
+    }
+    self.width = width
+    self.height = height
+    self.fps = fps
+  }
+
+  /// V4L2 sizeimage is smaller than the feed's 16 MiB packet limit.
+  public var maximumJPEGBytes: Int { width * height * 3 / 2 }
+}
+
 public enum EngineEvent: Equatable, Sendable {
   /// A display has a new layout. It replaces any earlier one.
   case layout(EngineFrameLayout)
@@ -43,6 +71,8 @@ public enum EngineEvent: Equatable, Sendable {
   case frame(display: Int, sequence: UInt64)
   /// The display was unplugged and its shared memory name removed.
   case framesOff(display: Int)
+  /// The engine replays each camera's latest state. A nil format means stream off.
+  case camera(EngineCamera, EngineCameraFormat?)
   case paused
   /// The guest runs again after standing still for this long.
   case resumed(after: Duration)
@@ -60,6 +90,7 @@ extension EngineEvent {
       case "frames": Self.layout(fields)
       case "frame": Self.frame(fields)
       case "frames-off": Self.display(fields, count: 2).map { .framesOff(display: $0) }
+      case "camera": Self.cameraEvent(fields)
       case "paused": fields.count == 1 ? .paused : nil
       case "resumed": Self.resumed(fields)
       default: .other(line)
@@ -97,6 +128,19 @@ extension EngineEvent {
       return nil
     }
     return .frame(display: display, sequence: sequence)
+  }
+
+  private static func cameraEvent(_ fields: [Substring]) -> EngineEvent? {
+    guard fields.count == 3 || fields.count == 6,
+      fields[1] == "0" || fields[1] == "1"
+    else { return nil }
+    let camera: EngineCamera = fields[1] == "0" ? .back : .front
+    if fields.count == 3 { return fields[2] == "off" ? .camera(camera, nil) : nil }
+    guard fields[2] == "on", let width = Int(fields[3]), let height = Int(fields[4]),
+      let fps = Int(fields[5]),
+      let format = EngineCameraFormat(width: width, height: height, fps: fps)
+    else { return nil }
+    return .camera(camera, format)
   }
 
   private static func resumed(_ fields: [Substring]) -> EngineEvent? {

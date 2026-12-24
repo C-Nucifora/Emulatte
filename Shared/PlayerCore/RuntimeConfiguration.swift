@@ -1,4 +1,5 @@
 import Darwin
+import EngineClient
 import Foundation
 import Hypervisor
 
@@ -141,11 +142,11 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   ]
 
   /// Hold SessionLock throughout. Snapshotting a new build reads every image.
-  public func prepare() throws -> RuntimePlan {
+  public func prepare(cameraAuthorized: Bool = false) throws -> RuntimePlan {
     try validate()
     try PlayerPaths.privateDirectory(PlayerPaths.support)
     if mode == .attach, let activeRuntime {
-      return RuntimePlan(runtime: activeRuntime, selection: nil, process: nil)
+      return RuntimePlan(runtime: activeRuntime, selection: nil, process: nil, camera: nil)
     }
     guard let images, let executable else { throw PlayerError("The engine is not configured.") }
     let selected = try instanceStore.resolve(
@@ -188,9 +189,12 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let renderer {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
+    let camera = CameraSettings.load(selected.id, defaults: .standard)
+      .bootCamera(authorized: cameraAuthorized)
+    if let camera { arguments += ["--cameras", camera.rawValue] }
     process.arguments = arguments
     process.standardInput = FileHandle.nullDevice
-    return RuntimePlan(runtime: runtime, selection: selected, process: process)
+    return RuntimePlan(runtime: runtime, selection: selected, process: process, camera: camera)
   }
 }
 
@@ -199,6 +203,7 @@ public struct RuntimePlan: Sendable {
   public let selection: InstanceSelection?
   public var instance: URL? { selection.map(instanceStore.directory(for:)) }
   public let process: Process?
+  public let camera: EngineCamera?
   public var controlPath: String { runtime.appending(path: "control.sock").path }
 
   public func cleanUp() {

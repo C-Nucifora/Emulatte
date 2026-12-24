@@ -37,6 +37,8 @@
 	<string>Emulatte connects Android apps to devices on your local network, such as game servers and media players.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>Emulatte shares this Mac's location with Android apps only when you choose This Mac in Sharing.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Emulatte shares your selected camera with Android apps for video calls and QR scanning when you turn on camera sharing.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright 2026 Emulatte contributors</string>
 	<key>CFBundleDocumentTypes</key>

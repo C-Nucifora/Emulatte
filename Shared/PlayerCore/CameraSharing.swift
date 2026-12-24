@@ -1,0 +1,249 @@
+import Combine
+import EngineClient
+import Foundation
+
+public struct CameraSettings: Codable, Equatable, Sendable {
+  public var enabled = false
+  public var deviceID: String?
+  public var facing: EngineCamera = .front
+
+  static func load(_ instance: UUID, defaults: UserDefaults) -> Self {
+    guard let data = defaults.data(forKey: "camera.\(instance)"),
+      let settings = try? JSONDecoder().decode(Self.self, from: data)
+    else { return Self() }
+    return settings
+  }
+
+  func save(_ instance: UUID, defaults: UserDefaults) {
+    defaults.set(try? JSONEncoder().encode(self), forKey: "camera.\(instance)")
+  }
+
+  func bootCamera(authorized: Bool) -> EngineCamera? {
+    enabled && authorized ? facing : nil
+  }
+}
+
+public struct CameraDevice: Identifiable, Equatable, Sendable {
+  public let id: String
+  public let name: String
+
+  public init(id: String, name: String) {
+    self.id = id
+    self.name = name
+  }
+}
+
+public struct CameraRequest: Equatable, Sendable {
+  public let deviceID: String
+  public let facing: EngineCamera
+  public let format: EngineCameraFormat
+  public let controlPath: String
+}
+
+public enum CameraAccess: Sendable {
+  case missingDescription, undetermined, denied, authorized
+}
+
+@MainActor
+public protocol CameraCaptureSource: AnyObject {
+  var access: CameraAccess { get }
+  var devices: [CameraDevice] { get }
+  var devicesChanged: (@MainActor () -> Void)? { get set }
+  func requestAccess() async -> Bool
+  func start(_ request: CameraRequest, failed: @escaping @MainActor @Sendable () -> Void)
+  func stop()
+}
+
+@MainActor
+public final class CameraSharing: ObservableObject {
+  @Published public private(set) var settings = CameraSettings()
+  @Published public private(set) var devices: [CameraDevice] = []
+  @Published public private(set) var status = "Start Android to share a camera."
+  @Published public private(set) var requesting = false
+
+  private let source: any CameraCaptureSource
+  private let defaults: UserDefaults
+  private var instance: UUID?
+  private var controlPath = ""
+  private var bootCamera: EngineCamera?
+  private var stream: EngineCameraFormat?
+  private var running = false
+  private var active: CameraRequest?
+  private var generation = 0
+  private var permission: Task<Void, Never>?
+
+  public init(source: any CameraCaptureSource, defaults: UserDefaults = .standard) {
+    self.source = source
+    self.defaults = defaults
+    source.devicesChanged = { [weak self] in self?.refresh() }
+  }
+
+  public var authorized: Bool { source.access == .authorized }
+
+  public func connect(instance: UUID, controlPath: String, camera: EngineCamera?) {
+    self.instance = instance
+    self.controlPath = controlPath
+    bootCamera = camera
+    settings = .load(instance, defaults: defaults)
+    refresh()
+  }
+
+  public func setRunning(_ value: Bool) {
+    running = value
+    if !value { cancelPermission() }
+    refresh()
+  }
+
+  public func disconnect() {
+    cancelPermission()
+    running = false
+    instance = nil
+    bootCamera = nil
+    stream = nil
+    settings = CameraSettings()
+    devices = []
+    update()
+  }
+
+  public func streaming(_ camera: EngineCamera, format: EngineCameraFormat?) {
+    guard camera == bootCamera else { return }
+    stream = format
+    update()
+  }
+
+  public func subscriptionLost() {
+    stream = nil
+    update()
+  }
+
+  public func select(deviceID: String) {
+    guard devices.contains(where: { $0.id == deviceID }) else { return }
+    settings.deviceID = deviceID
+    save()
+    update()
+  }
+
+  public func select(facing: EngineCamera) {
+    settings.facing = facing
+    save()
+    update()
+  }
+
+  public func setEnabled(_ enabled: Bool) {
+    cancelPermission()
+    guard enabled else {
+      settings.enabled = false
+      save()
+      update()
+      return
+    }
+    guard running, instance != nil else { return }
+    if source.access == .undetermined {
+      requesting = true
+      status = "Waiting for camera access."
+      permission = Task { [weak self, source] in
+        let granted = await source.requestAccess()
+        guard !Task.isCancelled, let self else { return }
+        self.permission = nil
+        self.requesting = false
+        self.settings.enabled = granted
+        self.save()
+        self.refresh()
+      }
+    } else {
+      settings.enabled = authorized
+      save()
+      refresh()
+    }
+  }
+
+  private func cancelPermission() {
+    permission?.cancel()
+    permission = nil
+    requesting = false
+  }
+
+  public func refresh() {
+    guard let instance, !requesting else { return }
+    devices = authorized ? source.devices : []
+    if settings.enabled && !authorized {
+      settings.enabled = false
+      save()
+    }
+    // Keep a disconnected camera's ID. Never silently switch to another lens.
+    if settings.deviceID == nil, let first = devices.first {
+      settings.deviceID = first.id
+      settings.save(instance, defaults: defaults)
+    }
+    update()
+  }
+
+  private func save() {
+    if let instance { settings.save(instance, defaults: defaults) }
+  }
+
+  private func update() {
+    guard instance != nil else { return stop("Start Android to share a camera.") }
+    guard running else { return stop("Resume Android to share the camera.") }
+    if requesting { return stop("Waiting for camera access.") }
+    switch source.access {
+    case .missingDescription:
+      return stop("Camera sharing needs a newer build of Emulatte.")
+    case .denied:
+      return stop("Allow camera access for Emulatte in System Settings, then turn this on again.")
+    case .undetermined, .authorized: break
+    }
+    guard settings.enabled, authorized else {
+      return stop(bootCamera == nil
+        ? "Android uses emulated cameras."
+        : "Sharing is off. Restart Android to restore emulated cameras.")
+    }
+    guard settings.facing == bootCamera else {
+      return stop("Restart Android to use the Mac camera as the \(settings.facing.rawValue) camera.")
+    }
+    guard let deviceID = settings.deviceID, devices.contains(where: { $0.id == deviceID }) else {
+      return stop("Connect the selected camera or choose another one.")
+    }
+    guard let stream else {
+      return stop("Waiting for an Android app to open the \(settings.facing.rawValue) camera.")
+    }
+    let request = CameraRequest(
+      deviceID: deviceID, facing: settings.facing, format: stream, controlPath: controlPath)
+    guard request != active else { return }
+    stop("Sharing the camera at \(stream.width) × \(stream.height).")
+    active = request
+    let token = generation
+    source.start(request) { [weak self] in
+      guard let self, self.generation == token else { return }
+      self.settings.enabled = false
+      self.save()
+      self.stop("Camera sharing stopped. Check the camera and turn sharing on again.")
+    }
+  }
+
+  private func stop(_ message: String) {
+    generation &+= 1
+    if active != nil { source.stop() }
+    active = nil
+    status = message
+  }
+}
+
+/// Use capture timestamps so slow writes never build up a backlog of frames.
+public struct CameraFrameRate {
+  private let interval: Double
+  private var next: Double?
+
+  public init(format: EngineCameraFormat) {
+    interval = 1 / Double(format.fps)
+  }
+
+  public mutating func accepts(seconds: Double) -> Bool {
+    guard seconds.isFinite else { return false }
+    if let next, seconds < next { return false }
+    // Stay on cadence through timestamp jitter. After a gap skip missed slots.
+    let due = next ?? seconds
+    next = (seconds - due >= interval ? seconds : due) + interval
+    return true
+  }
+}

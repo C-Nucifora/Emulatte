@@ -1,3 +1,5 @@
+import Foundation
+
 /// One finger or pointer that is down on a display.
 public struct TouchContact: Equatable, Sendable {
   /// Identifies the contact for as long as it stays down.
@@ -46,6 +48,23 @@ public enum EngineCommand: Equatable, Sendable {
 }
 
 extension EngineCommand {
+  // Use a separate control socket. After "ok\n" it only accepts binary
+  // packets, so this command must never go through EngineControl.post.
+  public static let cameraFeed = Data("camera feed\n".utf8)
+
+  public static func cameraFrame(
+    _ camera: EngineCamera, format: EngineCameraFormat, jpeg: Data
+  ) throws(EngineError) -> Data {
+    guard !jpeg.isEmpty, jpeg.count <= format.maximumJPEGBytes else {
+      throw .invalidCommand("Camera frame does not fit the capture buffer.")
+    }
+    let header = [camera.index, UInt32(format.width), UInt32(format.height), UInt32(jpeg.count)]
+    var packet = Data(capacity: 16 + jpeg.count)
+    header.map { $0.littleEndian }.withUnsafeBytes { packet.append(contentsOf: $0) }
+    packet.append(jpeg)
+    return packet
+  }
+
   static let displays = 0..<16
   static let touchRange = 32767.0
 

@@ -90,6 +90,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var diskWarning: String?
   /// The instance that stopped the last start. Cleared by the next one.
   @Published private(set) var damagedInstance: URL?
+  let camera = CameraSharing(source: CameraFeed())
   /// The user's choice for this session. It outlasts a pause, unlike `microphoneEnabled`.
   @Published private(set) var microphoneChosen = false
   @Published private(set) var microphoneEnabled = false
@@ -371,8 +372,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     // Initial image import can cross volumes. Keep the UI responsive and
     // retain the session lock until even a cancelled import has cleaned up.
+    let cameraAuthorized = camera.authorized
     let worker = Task.detached(priority: .userInitiated) { [settings] in
-      try settings.prepare()
+      try settings.prepare(cameraAuthorized: cameraAuthorized)
     }
     preparing = worker
     Task {
@@ -470,6 +472,9 @@ final class RuntimeManager: NSObject, ObservableObject {
       }
     }
     hasControl = true
+    if let selection = plan.selection {
+      camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: plan.camera)
+    }
     let initial = try EngineEvents(socketPath: plan.controlPath)
     subscription = Task { [weak self] in
       var events = initial
@@ -482,6 +487,8 @@ final class RuntimeManager: NSObject, ObservableObject {
             }
             return
           } catch EngineError.disconnected where plan.process != nil {
+            guard self?.identifier == token else { return }
+            self?.camera.subscriptionLost()
             // An engine may drop a subscription while remaining alive. A
             // replacement subscription replays the current frame layouts.
             guard let process = plan.process, process.isRunning else { return }
@@ -516,6 +523,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         replaceLibrary(result)
         bootTime = started.duration(to: .now)
         phase = .running
+        camera.setRunning(true)
         clockSession = GuestClockSession(guest: session.guest)
         needsClockSyncBeforeLaunch = false
         syncClock()
@@ -597,6 +605,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       if let pid = plan?.process?.processIdentifier, line.hasSuffix(" shm:/avo.\(pid).audio") {
         frameNames.insert("/avo.\(pid).audio")
       }
+    case .camera(let facing, let format):
+      camera.streaming(facing, format: format)
     case .paused where record != nil: applyPause(true)
     case .resumed where record != nil: applyPause(false)
     case .other(let line) where line.hasPrefix("gpu active "):
@@ -629,6 +639,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let next: Phase = paused ? .paused : .running
     guard phase != next else { return }
     phase = next
+    camera.setRunning(!paused)
     if paused {
       cancelClockSync()
       hostState.pause()
@@ -652,6 +663,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     background.reset()
     pauseTarget = !resuming
     if !resuming {
+      camera.setRunning(false)
       cancelClockSync()
       hostState.pause()
       turnOffMicrophoneForPause()
@@ -685,6 +697,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         hostState.resume()
         notify(Self.pauseCancelled)
         if phase == .running {
+          camera.setRunning(true)
           restoreMicrophoneIfRemembered()
           location.resume()
         }
@@ -809,6 +822,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Leaves the event subscription running. Android can still fill the disk while it
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
+    camera.disconnect()
     connection?.cancel()
     cancelClockSync()
     clockSession = nil
@@ -1067,6 +1081,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   @objc private func becameActive() {
+    camera.refresh()
     guard microphoneEnabled, Self.hasMicrophoneUsageDescription else { return }
     if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
       resetMicrophone(status: Self.microphoneDenied)
