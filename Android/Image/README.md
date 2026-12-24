@@ -46,7 +46,8 @@ Copy both project directories once. The product already includes the guest servi
 ```bash
 git -C "$PLAYER" status --short
 git -C "$PLAYER" rev-parse HEAD
-mkdir vendor/emulatte &&
+mkdir -p vendor &&
+  mkdir vendor/emulatte &&
   cp -R "$PLAYER/Android/Image" "$PLAYER/Android/GuestService" vendor/emulatte/
 ```
 
@@ -89,13 +90,19 @@ Before changing source revisions, running another `repo sync` or building a diff
 ```bash
 source build/envsetup.sh
 lunch aosp_player_cf_arm64-cp4a-user
+build/soong/soong_ui.bash --dumpvar-mode TARGET_DEVICE
+```
+
+Check that `lunch` reports `TARGET_BUILD_VARIANT=user` and `TARGET_PRODUCT=aosp_player_cf_arm64`. The dump command should print `player_arm64`. If this output tree contains a build made without the patches, run `m installclean` before rebuilding.
+
+```bash
 m selinux_policy EmulatteGuestService
 m dist
 repo manifest -r -o out/dist/manifest-pinned.xml
 git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
 ```
 
-Check that `lunch` reports `TARGET_BUILD_VARIANT=user` and `TARGET_DEVICE=player_arm64`. Soong chooses build parallelism. If this output tree contains a build made without the patches, run `m installclean` after `lunch` and rebuild. Keep both patches with the recorded revisions. A repo manifest omits working tree edits and the copied product.
+Soong chooses build parallelism. Keep both patches with the recorded revisions. A repo manifest omits working tree edits and the copied product.
 
 ## Check the output before boot
 

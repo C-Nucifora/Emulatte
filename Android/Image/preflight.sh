@@ -44,9 +44,14 @@ version_at_least() {
 existing_dir() {
   local path=$1
   while [ ! -d "$path" ]; do
-    path=$(dirname -- "$path")
+    # A file or dangling symlink blocks creation of everything below it.
+    while [[ $path == */ && $path != / ]]; do path=${path%/}; done
+    if [ -e "$path" ] || [ -L "$path" ] || [ "$path" = / ]; then
+      return 1
+    fi
+    path=$(dirname -- "$path") || return 1
   done
-  (cd -- "$path" && pwd -P)
+  (cd -- "$path" 2>/dev/null && pwd -P)
 }
 
 # Looks up an existing name with its case swapped. Prints sensitive,
@@ -69,15 +74,18 @@ case_sensitivity() {
   echo unknown
 }
 
-# check_tree LABEL PATH: the rules Soong enforces on source and output paths.
+# check_tree LABEL PATH NEED_GB WHAT
 check_tree() {
   local label=$1 path=$2 base
   case $path in
     *' '*) fail "$label path contains a space, which the build rejects: $path" ;;
     *) pass "$label path has no spaces: $path" ;;
   esac
-  base=$(existing_dir "$path")
-  if [ -w "$base" ]; then
+  if ! base=$(existing_dir "$path"); then
+    fail "$label cannot use $path as a directory. Check the path and its parents"
+    return
+  fi
+  if [ -w "$base" ] && [ -x "$base" ]; then
     pass "$label is writable at $base"
   else
     fail "$label is not writable at $base"
@@ -87,12 +95,12 @@ check_tree() {
     insensitive) fail "$label filesystem is case-insensitive, which the build rejects" ;;
     *) warn "$label: could not test case sensitivity; the build rejects case-insensitive filesystems" ;;
   esac
+  check_disk "$label" "$base" "$3" "$4"
 }
 
 # check_disk LABEL PATH NEED_GB WHAT
 check_disk() {
-  local label=$1 base free_kb free_gb
-  base=$(existing_dir "$2")
+  local label=$1 base=$2 free_kb free_gb
   free_kb=$(df -Pk "$base" 2>/dev/null | awk 'NR == 2 { print $4 }')
   if [ -z "$free_kb" ]; then
     warn "$label: could not read free disk space"
@@ -212,16 +220,14 @@ if [ -d "$source_dir/.repo" ]; then
   checkout_gb=150
   checkout_what="to build an existing checkout"
 fi
-check_tree "source tree" "$source_dir"
-check_disk "source tree" "$source_dir" "$checkout_gb" "$checkout_what"
+check_tree "source tree" "$source_dir" "$checkout_gb" "$checkout_what"
 
 if [ -n "${OUT_DIR:-}" ]; then
   case $OUT_DIR in
     /*) out_dir=$OUT_DIR ;;
     *) out_dir=$source_dir/$OUT_DIR ;;
   esac
-  check_tree "OUT_DIR" "$out_dir"
-  check_disk "OUT_DIR" "$out_dir" 150 "to build"
+  check_tree "OUT_DIR" "$out_dir" 150 "to build"
 fi
 case ${DIST_DIR:-} in
   *' '*) fail "DIST_DIR contains a space, which the build rejects: $DIST_DIR" ;;

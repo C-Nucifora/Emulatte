@@ -114,7 +114,7 @@ class VerifyImagesTests(unittest.TestCase):
             (self.folder / name).write_bytes(data)
 
     def verify(self, status, *args):
-        result = subprocess.run(["/bin/bash", VERIFY, *args], env={"PATH": str(self.root)},
+        result = subprocess.run(["/bin/bash", VERIFY, *args], env={"PATH": "."},
                                 cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         if status == 2:

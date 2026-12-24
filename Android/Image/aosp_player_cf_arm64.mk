@@ -21,8 +21,8 @@ PRODUCT_PACKAGES += EmulatteGuestService
 # Let each physical scanout host tasks independently of the phone display.
 PRODUCT_PACKAGE_OVERLAYS += vendor/emulatte/Image/overlay
 
-# Keep shader cache policy in the image. No force_debuggable ramdisk overlay.
-PRODUCT_SYSTEM_PROPERTIES += \
+# The generic system product restricts properties from derived products.
+PRODUCT_SYSTEM_EXT_PROPERTIES += \
     ro.egl.blobcache.multifile=true \
     ro.egl.blobcache.multifile_limit=134217728
 
