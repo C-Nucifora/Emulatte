@@ -53,7 +53,9 @@ if [[ -n $identity ]]; then
     codesign --verify --strict "$work/image.dmg"
 fi
 hdiutil verify -quiet "$work/image.dmg" </dev/null
-mv -n "$work/image.dmg" "$out"
+# mv -n reports success on macOS when it skips an existing file.
+mv -n "$work/image.dmg" "$out" || true
+[[ ! -e $work/image.dmg ]] || die "Could not move the disk image to $out. Something may have appeared there. Try again."
 echo "Made $out"
 if [[ -n $adhoc ]]; then
     echo 'This test image is unsigned. Gatekeeper will refuse it on any Mac that downloads it.'

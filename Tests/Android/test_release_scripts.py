@@ -29,7 +29,9 @@ case ${0##*/} in
     xxd) od -An -tx1 | tr -d ' \n' ;;
     stat) echo 600 ;;
     ditto) cp -R "$1" "$2" ;;
-    hdiutil) if [ "$1" = create ]; then echo image > "$last"; fi ;;
+    hdiutil)
+        if [ "$1" = create ]; then echo image > "$last"; fi
+        if [ "$1" = verify ] && [ -e "$STUBS/race" ]; then echo other > "$(cat "$STUBS/race")"; fi ;;
     spctl)
         if [ "$1" = --status ]; then cat "$STUBS/gatekeeper"; exit; fi
         cat "$STUBS/verdict" >&2
@@ -295,6 +297,20 @@ class PublishTests(ScriptCase):
                 result = self.make_feed(text)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(pattern, result.stdout)
+
+    def test_a_disk_image_that_was_not_moved_is_an_error(self):
+        self.make_app()
+        output = self.folder / "Emulatte-0.0.0.dmg"
+        self.answer("race", str(output))
+        result = self.run_script("dmg.sh", "--adhoc", self.app)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Could not move the disk image", result.stdout)
+        self.assertEqual(output.read_text(), "other\n")
+        output.unlink()
+        (self.stubs / "race").unlink()
+        result = self.run_script("dmg.sh", "--adhoc", self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(output.read_text(), "image\n")
 
 
 if __name__ == "__main__":
