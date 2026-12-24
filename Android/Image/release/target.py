@@ -117,7 +117,7 @@ def set_properties(tree, build, version, manifest):
 
 
 def set_misc_info(path, avb_key, build, version):
-    """Name our AVB key where the signer has no option, and drop pvmfw."""
+    """Name our AVB key where the signer cannot, and drop pvmfw."""
     text = identify(path.read_text(), build, version)
     lines, replaced = [], set()
     for line in text.splitlines():
@@ -131,6 +131,10 @@ def set_misc_info(path, avb_key, build, version):
         lines.append(line)
     if replaced != set(DLKM):
         raise ValueError("misc_info.txt lacks the DLKM vbmeta keys")
+    # Stock has no key for system_other, and the signer drops a key it did not find here.
+    if any(line.startswith("avb_system_other_key_path=") for line in lines):
+        raise ValueError("misc_info.txt already names a system_other key")
+    lines.append(f"avb_system_other_key_path={avb_key}")
     path.write_text("\n".join(lines) + "\n")
 
 

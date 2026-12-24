@@ -28,7 +28,7 @@ import target
 
 PAYLOAD = HERE.parent / "remix/payload.json"
 COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
-# The signer takes these by option. target.set_misc_info names the DLKM keys.
+# The signer takes these by option. target.set_misc_info names the rest.
 AVB_OPTIONS = ("vbmeta", "boot", "init_boot", "vbmeta_system", "system_other")
 
 

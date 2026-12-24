@@ -49,6 +49,7 @@ The [AOSP guide](https://source.android.com/docs/core/ota/sign_builds) suggests 
 
 - `-d` leaves APEX containers, APEX payloads, NFC and Bluetooth on published keys. The run then stops at the ART APEX, because `otatools.zip` lacks that test key. The error blames ML-DSA support.
 - The signer has no option for `vbmeta_system_dlkm` and `vbmeta_vendor_dlkm`. It leaves them on the AVB test key and reports success. The tool puts our key in `misc_info.txt` first.
+- It accepts `--avb_system_other_key` and then leaves `system_other` unsigned, because the stock `misc_info.txt` has no entry to update. The tool adds one.
 - It replaces certificates in `mac_permissions.xml` only if it finds the published ones by relative path. Otherwise it skips them without an error. Run it from the unpacked `otatools`.
 - It skips APEXes marked `PRESIGNED`. The CTS shim APEX is one, and the public test key signed the privileged app inside it. The tool removes it.
 - APEXes that share a name need one payload key, or `apexd` installs none of them. That applies to the two composers, three KeyMint, two Gatekeeper and three camera APEXes.
@@ -60,6 +61,7 @@ The [AOSP guide](https://source.android.com/docs/core/ota/sign_builds) suggests 
 | `init` and `fs_mgr` compiled for `userdebug` | `init` accepts permissive SELinux and a first-stage console if the boot configuration asks. Only the engine writes that. `init` also reads `/data/local.prop`. `fs_mgr` still allows writable overlays on system partitions once dm-verity is off, so the engine must keep `vbmeta` read-only. |
 | `userdebug` SELinux rules | The platform policy keeps 354 debug-only allow rules that do not name `su`. The image has no permissive domain. |
 | Debug variants inside APEXes, such as `adbd` | `adbd` allows root only while `ro.debuggable` is 1. |
+| `system_other` in slot B | It holds compiled code for some system apps. Android copies that to the data partition on first boot without checking it. A source build has the same hole. The image is signed, so the engine can check it. |
 | Display overlay | A separate static overlay APK sets the value. The source build changes the framework's own resource. |
 | Kernel | The same Google build either way. |
 
@@ -76,9 +78,10 @@ Before loading the kernel, the engine must
 1. check the `vbmeta.img` signature against a public key built into the engine or app, and require zero flags
 2. check each chained vbmeta against the key in its chain descriptor
 3. check `boot`, `init_boot` and `vendor_boot` against their hash descriptors, using the bytes it is about to run
-4. reject a rollback index below the highest one it has accepted, stored where the guest cannot write
-5. attach `vbmeta` read-only
-6. report `verifiedbootstate=green`, `vbmeta.device_state=locked` and `vbmeta.public_key_digest`
+4. check `system_other`, slot B of `super.img`, against the same key before the first boot
+5. reject a rollback index below the highest one it has accepted, stored where the guest cannot write
+6. attach `vbmeta` read-only
+7. report `verifiedbootstate=green`, `vbmeta.device_state=locked` and `vbmeta.public_key_digest`
 
 Android then refuses to boot when a vbmeta signature or digest is wrong, and dm-verity rejects changed blocks. A development engine must keep reporting orange and unlocked.
 

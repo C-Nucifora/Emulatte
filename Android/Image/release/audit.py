@@ -159,6 +159,10 @@ def verify_avb(key):
         chains += ["--expected_chain_partition", f"{name}:{slot}:release.avbpubkey"]
     images.call("avbtool", "verify_image", "--image", folder / "vbmeta.img", "--key", key,
                 "--follow_chain_partitions", *chains)
+    # Slot B holds compiled app code and is outside the chain.
+    (folder / "system_other.img").symlink_to(Path("audit/lp/system_b.img").absolute())
+    images.call("avbtool", "verify_image", "--image", folder / "system_other.img", "--key", key)
+    images.call("fsck.erofs", "--extract=audit/other", "audit/lp/system_b.img")
     return hashlib.sha256(Path("release.avbpubkey").read_bytes()).hexdigest()
 
 
@@ -193,7 +197,7 @@ def verify(archive, keys, manifest, patterns, removed):
         with ZipFile(path) as z:
             z.extractall(path.parent / "otacerts")
     hits = set()
-    for tree in (fs, Path("audit/apex"), Path("audit/target"), Path("result")):
+    for tree in (fs, Path("audit/apex"), Path("audit/other"), Path("audit/target"), Path("result")):
         hits |= search(patterns, tree)
     # super.img holds the known leftovers too. Its contents were searched above.
     hits = {(path, name) for path, name in hits if path != "super.img"}
