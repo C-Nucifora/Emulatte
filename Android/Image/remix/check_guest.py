@@ -1,0 +1,62 @@
+"""Build and check an unsigned guest APK with the repacker's pinned tools."""
+
+import argparse
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+
+import packages
+import payload
+import remix
+
+# SYSTEM/framework/framework-res.apk in build 17174557. Cache this file instead
+# of the 2.65 GB target-files archive. Check both hashes on a cache miss.
+FRAMEWORK_SHA256 = "55a1901ac6f50620359c15d85b9e5739532690474a4f59230107ae6a904f72c6"
+
+
+def framework(cache, target, pin):
+    cached = cache / "framework-res.apk"
+    if cached.exists():
+        if cached.is_symlink() or remix.sha256(cached) != FRAMEWORK_SHA256:
+            raise ValueError(f"invalid cached framework: {cached}")
+        Path("framework-res.apk").symlink_to(cached)
+    else:
+        archive = Path.cwd() / target
+        remix.fetch(archive, *pin)
+        remix.extract_framework(archive)
+        if remix.sha256(Path("framework-res.apk")) != FRAMEWORK_SHA256:
+            raise ValueError(f"check the framework pin for {target}")
+        os.link("framework-res.apk", cached)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("work", help="private work directory outside the checkout")
+    parser.add_argument("--cache-key", action="store_true")
+    args = parser.parse_args()
+    guest = remix.arguments(["--guest-only", args.work])
+    inputs, _, target = remix.pins(guest)
+    inputs = {name: pin for name, pin in inputs.items() if not name.startswith("keys/")}
+    if args.cache_key:
+        hashes = [digest for digest, _ in inputs.values()]
+        print(hashlib.sha256("".join([*hashes, FRAMEWORK_SHA256]).encode()).hexdigest())
+        return
+
+    app, = payload.load(remix.HERE / "payload.json", guest_only=True)["apps"]
+    cache = guest.work / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=guest.work) as tmp:
+        os.chdir(tmp)
+        os.environ.update(HOME=tmp, TMPDIR=tmp, TZ="UTC")
+        with remix.step("Check inputs and unpack tools"):
+            framework(cache, target, inputs.pop(target))
+            for name, pin in inputs.items():
+                remix.fetch(cache / name, *pin)
+            remix.unpack_tools(cache, inputs)
+        with remix.step("Build unsigned guest APK"):
+            packages.check_alignment(packages.build_unsigned(app))
+
+
+if __name__ == "__main__":
+    main()

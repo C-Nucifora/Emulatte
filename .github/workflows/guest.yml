@@ -1,0 +1,40 @@
+name: Android guest
+
+on:
+  push:
+    paths: &guest-paths
+      - 'Android/GuestService/**'
+      - 'Android/Image/**'
+      - 'Tests/Android/**'
+      - '.github/workflows/guest.yml'
+  pull_request:
+    paths: *guest-paths
+
+permissions:
+  contents: read
+
+jobs:
+  guest:
+    name: Compile guest service
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check guest permissions and source build parity
+        run: python3 -B -m unittest -v Tests.Android.test_guest_contract Tests.Android.test_remix_parity
+
+      - name: Read guest input hashes
+        id: inputs
+        run: |
+          key=$(python3 -B Android/Image/remix/check_guest.py "$RUNNER_TEMP/guest" --cache-key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache guest build inputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/guest/cache
+          key: guest-${{ steps.inputs.outputs.key }}
+
+      - name: Build unsigned guest APK
+        run: python3 -B Android/Image/remix/check_guest.py "$RUNNER_TEMP/guest"
