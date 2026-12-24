@@ -73,6 +73,38 @@ final class ObbFilesTest {
         Files.delete(folder);
         Files.delete(link);
         checkPublished(target);
+        Path elsewhere = Files.createDirectory(directory.resolveSibling("other"));
+        Path moved = directory.resolveSibling("moved");
+        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, () -> {
+            try {
+                Files.move(directory, moved);
+                Files.createSymbolicLink(directory, elsewhere);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        }));
+        check(ObbFiles.list(elsewhere).isEmpty());
+        checkPublished(moved.resolve(NAME));
+        Files.writeString(elsewhere.resolve(NAME), "other");
+        expect(IOException.class, () -> ObbFiles.list(directory));
+        expect(IOException.class, () -> ObbFiles.remove(target));
+        expect(IOException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, ALLOW));
+        check(Files.readString(elsewhere.resolve(NAME)).equals("other"));
+        Files.delete(directory);
+        Files.move(moved, directory);
+        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, () -> {
+            try (var entries = Files.newDirectoryStream(directory, "*.tmp")) {
+                Path temp = entries.iterator().next();
+                Files.delete(temp);
+                Files.createSymbolicLink(temp, elsewhere.resolve(NAME));
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        }));
+        checkPublished(target);
+        check(ObbFiles.list(directory.resolveSibling("missing")).isEmpty());
+        System.out.println("ok   OBB directory and temporary file replacements");
+
         ObbFiles.remove(target);
         check(ObbFiles.list(directory).isEmpty());
         ObbFiles.receive(target, bytes(), 0, ALLOW, ALLOW);

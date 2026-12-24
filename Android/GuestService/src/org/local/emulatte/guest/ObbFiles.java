@@ -8,12 +8,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /** File operations in one installed package's expansion directory. */
@@ -39,31 +42,63 @@ final class ObbFiles {
         return directory.resolve(name);
     }
 
+    // The installer mount supplies the OBB root. Open the package beneath it without
+    // following links. Use that descriptor for every child lookup, including cleanup.
+    private static SecureDirectoryStream<Path> open(Path directory) throws IOException {
+        try (DirectoryStream<Path> root = Files.newDirectoryStream(directory.getParent())) {
+            if (!(root instanceof SecureDirectoryStream<Path> secure)) {
+                throw new IOException("Expansion storage needs relative file operations");
+            }
+            Path name = directory.getFileName();
+            if (!attributes(secure, name).isDirectory()) {
+                throw new IOException("Invalid expansion directory");
+            }
+            return secure.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS);
+        }
+    }
+
+    private static BasicFileAttributes attributes(SecureDirectoryStream<Path> dir, Path name)
+            throws IOException {
+        return dir.getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                .readAttributes();
+    }
+
     static List<Entry> list(Path directory) throws IOException {
         List<Entry> files = new ArrayList<>();
-        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
-            return files;
-        }
-        try (DirectoryStream<Path> children = Files.newDirectoryStream(directory)) {
-            for (Path child : children) {
-                String name = child.getFileName().toString();
-                if (validName(name)) {
-                    BasicFileAttributes info = Files.readAttributes(child,
-                            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    if (info.isRegularFile()) {
-                        files.add(new Entry(name, info.size()));
-                    }
+        try (SecureDirectoryStream<Path> dir = open(directory)) {
+            for (Path child : dir) {
+                Path leaf = child.getFileName();
+                String name = leaf.toString();
+                if (!validName(name) || !leaf.equals(Path.of(name))) {
+                    continue;
+                }
+                BasicFileAttributes info;
+                try {
+                    info = attributes(dir, leaf);
+                } catch (NoSuchFileException gone) {
+                    continue;
+                }
+                if (info.isRegularFile()) {
+                    files.add(new Entry(name, info.size()));
                 }
             }
+        } catch (NoSuchFileException gone) {
+            // The app may not have an expansion directory yet.
         }
         return files;
     }
 
     static void remove(Path target) throws IOException, RequestException {
-        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
-            throw new RequestException("No such expansion file.");
+        try (SecureDirectoryStream<Path> dir = open(target.getParent())) {
+            Path name = target.getFileName();
+            if (attributes(dir, name).isRegularFile()) {
+                dir.deleteFile(name);
+                return;
+            }
+        } catch (NoSuchFileException gone) {
+            // A missing directory and a missing file have the same reply.
         }
-        Files.delete(target);
+        throw new RequestException("No such expansion file.");
     }
 
     static void receive(Path target, InputStream in, long size, Wire.AccessCheck access,
@@ -72,28 +107,40 @@ final class ObbFiles {
             throw new RequestException("size must be non-negative");
         }
         Path directory = target.getParent();
-        if (size > directory.toFile().getUsableSpace()) {
-            throw new RequestException("Not enough free space for the expansion file.");
-        }
         access.check();
-        Path temp = directory.resolve("." + UUID.randomUUID() + ".tmp");
-        // CREATE_NEW opens the file once and lets it inherit vold's package ACL.
-        FileChannel file = FileChannel.open(temp, StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE);
-        boolean published = false;
-        try {
-            try (file) {
-                Wire.copyExactly(in, Channels.newOutputStream(file), size, access);
-                file.force(true);
+        try (SecureDirectoryStream<Path> dir = open(directory)) {
+            if (size > directory.toFile().getUsableSpace()) {
+                throw new RequestException("Not enough free space for the expansion file.");
             }
-            beforeRename.check();
-            access.check();
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-            published = true;
-        } finally {
-            if (!published) {
-                Files.deleteIfExists(temp);
+            Path temp = Path.of("." + UUID.randomUUID() + ".tmp");
+            // CREATE_NEW lets the file inherit vold's package ACL. A private 0600
+            // temporary file would prevent the game from reading the result.
+            var channel = dir.newByteChannel(temp,
+                    Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE));
+            boolean published = false;
+            try (channel) {
+                Object key = attributes(dir, temp).fileKey();
+                Wire.copyExactly(in, Channels.newOutputStream(channel), size, access);
+                ((FileChannel) channel).force(true);
+                beforeRename.check();
+                access.check();
+                BasicFileAttributes current = Files.readAttributes(directory,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                Object opened = dir.getFileAttributeView(BasicFileAttributeView.class)
+                        .readAttributes().fileKey();
+                if (!opened.equals(current.fileKey()) || !key.equals(attributes(dir, temp).fileKey())) {
+                    throw new RequestException("The expansion changed during the transfer.");
+                }
+                dir.move(temp, dir, target.getFileName());
+                published = true;
+            } finally {
+                if (!published) {
+                    try {
+                        dir.deleteFile(temp);
+                    } catch (NoSuchFileException gone) {
+                        // The package or its temporary file was removed during transfer.
+                    }
+                }
             }
         }
     }
