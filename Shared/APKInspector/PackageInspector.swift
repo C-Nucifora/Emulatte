@@ -55,6 +55,8 @@ public enum CompatibilityIssue: Sendable, Equatable, Codable {
   case noArm64Code(abis: [String])
   /// Needs a newer Android than the image provides.
   case requiresNewerAndroid(minSdk: Int, available: Int)
+  /// Packs that need a download service or a device-specific choice the installer cannot make.
+  case unsupportedAssetPacks(names: [String])
 
   public var isBlocking: Bool { true }
 
@@ -66,6 +68,8 @@ public enum CompatibilityIssue: Sendable, Equatable, Codable {
       "The app includes native code for \(abis.joined(separator: ", ")). The guest requires arm64-v8a."
     case .requiresNewerAndroid(let minSdk, let available):
       "This app needs Android API \(minSdk). The guest provides API \(available)."
+    case .unsupportedAssetPacks(let names):
+      "The app has asset packs that cannot be installed from this file: \(names.joined(separator: ", ")). Only install-time packs without device-specific versions are supported."
     }
   }
 }
@@ -401,6 +405,7 @@ public final class PackageArchive: Sendable {
 
     var candidates = outer.entries.filter { $0.path.lowercased().hasSuffix(".apk") }
     guard !candidates.isEmpty else { throw PackageError.unknownFormat }
+    var packs: [AssetPack] = []
     if let declared = xapk?.splitAPKs, !declared.isEmpty {
       candidates = try declared.map { item in
         guard item.file.lowercased().hasSuffix(".apk"), let entry = outer.entry(item.file) else {
@@ -408,17 +413,25 @@ public final class PackageArchive: Sendable {
         }
         return entry
       }
-    } else if candidates.contains(where: { $0.path.hasPrefix("splits/") || $0.path == "base.apk" })
-    {
-      // Bundletool can also include independent standalone and instant alternatives.
-      candidates.removeAll {
-        $0.path == "universal.apk" || $0.path.hasPrefix("standalones/")
-          || $0.path.hasPrefix("instant/")
+    } else {
+      packs = try assetPacks(in: outer)
+      candidates.removeAll { $0.path.hasPrefix(assetSlicePrefix) }
+      if candidates.contains(where: { $0.path.hasPrefix("splits/") || $0.path == "base.apk" }) {
+        // Bundletool can also include independent standalone and instant alternatives.
+        candidates.removeAll {
+          $0.path == "universal.apk" || $0.path.hasPrefix("standalones/")
+            || $0.path.hasPrefix("instant/")
+        }
+        if candidates.contains(where: { $0.path.hasPrefix("splits/") }),
+          candidates.contains(where: { !$0.path.hasPrefix("splits/") })
+        {
+          throw PackageError.malformed(
+            "Multiple APK variants are unsupported. Choose one split set.")
+        }
       }
-      if candidates.contains(where: { $0.path.hasPrefix("splits/") }),
-        candidates.contains(where: { !$0.path.hasPrefix("splits/") })
-      {
-        throw PackageError.malformed("Multiple APK variants are unsupported. Choose one split set.")
+      // Standalone and universal APKs can already contain the install-time packs.
+      guard packs.isEmpty || candidates.allSatisfy({ $0.path.hasPrefix("splits/") }) else {
+        throw PackageError.malformed("Asset packs need the matching APKs from splits/.")
       }
     }
 
@@ -440,13 +453,150 @@ public final class PackageArchive: Sendable {
     if let package = xapk?.packageName, package != base.packageName {
       throw PackageError.malformed("The XAPK manifest names a different package from the base APK.")
     }
+    var unsupportedPacks: [String] = []
+    let codeSplits = splits.count
+    for pack in packs {
+      if let apk = try pack.installable(from: outer, base: base) {
+        splits.append(apk)
+      } else {
+        unsupportedPacks.append(pack.name)
+      }
+    }
     splits.sort { ($0.part.splitName ?? "") < ($1.part.splitName ?? "") }
-    let selection = try select(base: base, splits: splits)
+    let selection = try select(
+      base: base, splits: splits, assetPacks: splits.count - codeSplits,
+      issues: unsupportedPacks.isEmpty
+        ? [] : [.unsupportedAssetPacks(names: unsupportedPacks.sorted())])
     let obb =
       format == .xapk ? try obbFiles(in: outer, package: base.packageName, manifest: xapk) : []
     return try summarize(
       format: format, base: base, selection: selection, obb: obb, guestSDK: guestSDK,
       languages: languages)
+  }
+
+  // MARK: Asset packs
+
+  private static let assetSlicePrefix = "asset-slices/"
+
+  private struct AssetPack {
+    let name: String
+    /// Delivered with the app on every device, without country or device conditions.
+    let isInstallTime: Bool
+    let slices: [ZipEntry]
+
+    /// The pack's only APK, or nil when installing it would leave out data or need a choice.
+    func installable(from outer: ZipArchive, base: ParsedAPK) throws -> ParsedAPK? {
+      guard isInstallTime, slices.count == 1 else { return nil }
+      let apk = try ParsedAPK(archive: outer.nestedArchive(slices[0]), entry: slices[0])
+      if apk.manifest.attribute("configForSplit")?.stringValue == name { return nil }
+      // Bundletool adds this key to a pack's main APK after moving texture or device-specific
+      // files into other slices. BinaryXML drops elements this deep, so search the raw strings.
+      let manifest = try apk.archive.data(at: "AndroidManifest.xml")
+      let markers = [String.Encoding.utf8, .utf16LittleEndian].compactMap {
+        "com.android.vending.splits.required".data(using: $0)
+      }
+      if markers.contains(where: { manifest.range(of: $0) != nil }) { return nil }
+      guard apk.part.splitName == name, apk.manifest.attribute("configForSplit") == nil,
+        apk.packageName == base.packageName, apk.versionCode != nil,
+        apk.versionCode == base.versionCode, apk.abis.isEmpty,
+        apk.archive.entry("classes.dex") == nil
+      else {
+        throw PackageError.malformed("Asset pack \(name) does not match the base APK.")
+      }
+      return apk
+    }
+  }
+
+  /// Bundletool's table of contents records every pack and how it is delivered. File names cannot
+  /// show that a pack is missing, or that the app expects to download it.
+  /// Field numbers are from commands.proto in bundletool 1.18.3:
+  /// BuildApksResult.asset_slice_set = 3, AssetSliceSet.asset_module_metadata = 1 and
+  /// apk_description = 2, AssetModuleMetadata.name = 1, delivery_type = 4 (INSTALL_TIME = 1) and
+  /// targeting = 6, ApkDescription.path = 2.
+  private static func assetPacks(in outer: ZipArchive) throws -> [AssetPack] {
+    let stored = Set(outer.entries.map(\.path).filter {
+      $0.hasPrefix(assetSlicePrefix) && !$0.hasSuffix("/")
+    })
+    guard let toc = outer.entry("toc.pb") else {
+      guard stored.isEmpty else { throw PackageError.missingEntry("toc.pb") }
+      return []
+    }
+    let invalid = PackageError.malformed("Invalid asset packs in toc.pb.")
+    var packs: [AssetPack] = []
+    var names = Set<String>()
+    var listed = Set<String>()
+    for set in try ProtoMessage([UInt8](outer.data(of: toc))).messages(3) {
+      let modules = try set.messages(1)
+      guard modules.count == 1, let name = try modules[0].string(1), !name.isEmpty,
+        names.insert(name).inserted
+      else { throw invalid }
+      let slices = try set.messages(2).map { description in
+        guard let path = try description.string(2), path.hasPrefix(assetSlicePrefix),
+          listed.insert(path).inserted
+        else { throw invalid }
+        guard let entry = outer.entry(path) else { throw PackageError.missingEntry(path) }
+        return entry
+      }
+      let isInstallTime = modules[0].varint(4) == 1 && !modules[0].hasContent(6)
+      packs.append(AssetPack(name: name, isInstallTime: isInstallTime, slices: slices))
+    }
+    guard stored.isSubset(of: listed) else {
+      throw PackageError.malformed("The bundle has asset packs that toc.pb does not list.")
+    }
+    return packs
+  }
+
+  /// The few protocol buffer features needed to read toc.pb.
+  private struct ProtoMessage {
+    private var varints: [UInt64: UInt64] = [:]
+    private var values: [UInt64: [[UInt8]]] = [:]
+
+    init(_ bytes: [UInt8]) throws {
+      var cursor = ByteCursor(bytes)
+      while cursor.remaining > 0 {
+        let key = try Self.readVarint(&cursor)
+        guard key >> 3 != 0 else { throw PackageError.malformed("Invalid field in toc.pb.") }
+        switch key & 7 {
+        case 0: varints[key >> 3] = try Self.readVarint(&cursor)
+        case 1: try cursor.skip(8)
+        case 2:
+          guard let count = Int(exactly: try Self.readVarint(&cursor)) else {
+            throw PackageError.malformed("Invalid length in toc.pb.")
+          }
+          values[key >> 3, default: []].append(Array(try cursor.slice(count)))
+        case 5: try cursor.skip(4)
+        default: throw PackageError.malformed("Invalid field in toc.pb.")
+        }
+      }
+    }
+
+    func varint(_ field: UInt64) -> UInt64? { varints[field] }
+
+    func hasContent(_ field: UInt64) -> Bool {
+      values[field, default: []].contains { !$0.isEmpty }
+    }
+
+    func messages(_ field: UInt64) throws -> [ProtoMessage] {
+      try values[field, default: []].map { try ProtoMessage($0) }
+    }
+
+    func string(_ field: UInt64) throws -> String? {
+      guard let bytes = values[field]?.last else { return nil }
+      guard let string = String(bytes: bytes, encoding: .utf8) else {
+        throw PackageError.malformed("Invalid text in toc.pb.")
+      }
+      return string
+    }
+
+    private static func readVarint(_ cursor: inout ByteCursor) throws -> UInt64 {
+      var value: UInt64 = 0
+      for shift in stride(from: UInt64(0), to: 64, by: 7) {
+        let byte = try cursor.u8()
+        value |= UInt64(byte & 0x7F) << shift
+        if byte & 0x80 == 0 { return value }
+      }
+      throw PackageError.malformed("Invalid number in toc.pb.")
+    }
   }
 
   private struct Selection {
@@ -456,7 +606,10 @@ public final class PackageArchive: Sendable {
     let issues: [CompatibilityIssue]
   }
 
-  private static func select(base: ParsedAPK, splits: [ParsedAPK]) throws -> Selection {
+  private static func select(
+    base: ParsedAPK, splits: [ParsedAPK], assetPacks: Int = 0,
+    issues known: [CompatibilityIssue] = []
+  ) throws -> Selection {
     let manifest = base.manifest
     guard manifest.attribute("configForSplit") == nil,
       try !manifest.flag("isFeatureSplit", id: AndroidAttribute.isFeatureSplit)
@@ -526,10 +679,12 @@ public final class PackageArchive: Sendable {
       abis.formUnion(variants)
       if variants.isDisjoint(with: supportedABIs) { incompatible.formUnion(variants) }
     }
-    var issues: [CompatibilityIssue] = []
+    var issues = known
     if !incompatible.isEmpty { issues.append(.noArm64Code(abis: incompatible.sorted())) }
     let needsSplit = try manifest.flag("isSplitRequired", id: AndroidAttribute.isSplitRequired)
-    if (needsSplit && selected.count == 1) || !requiredTypes.isSubset(of: providedTypes)
+    // An asset pack never stands in for a missing ABI, density or feature split.
+    if (needsSplit && selected.count == 1 + assetPacks)
+      || !requiredTypes.isSubset(of: providedTypes)
       || !requiredFeatures.isSubset(of: features)
     {
       issues.append(.missingRequiredSplits)

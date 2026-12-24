@@ -21,9 +21,10 @@ let package = Package(
         "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
       ], path: "macOS/Player"),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
-    .testTarget(name: "APKInspectorTests", dependencies: ["APKInspector"]),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
+    .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
+    .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
     .testTarget(
       name: "FrameDisplayTests", dependencies: ["FrameDisplay", "FrameMemoryTestSupport"]),
-    .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore"]),
+    .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore", "APKInspector"]),
   ])
