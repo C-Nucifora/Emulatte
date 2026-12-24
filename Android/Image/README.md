@@ -1,20 +1,10 @@
-# Player image
+# Build the Android image
 
-An overlay on AOSP's ARM64 Cuttlefish phone that adds `PlayerGuestService`, built as a `user` image.
+The player adds a [guest service](../GuestService/README.md), display settings and touch routing to AOSP's ARM64 Cuttlefish phone. Two source patches change the development defaults and let the hardware composer resize attached displays. Both patches apply to the pinned sources. The complete Android image has yet to be built or booted.
 
-**Status: not built and not booted.** The names, paths and behaviour below come from reading the sources at the pinned tag on 24 December 2026.
+## Source revisions
 
-## Target
-
-| | |
-| --- | --- |
-| AOSP tag | `android-17.0.0_r2`, Android 17 QPR2 |
-| Build ID | `CP4A.261205.010`, security patch 2026-12-05 |
-| Lunch | `aosp_player_cf_arm64-cp4a-user` |
-| Base product | `aosp_cf_arm64_only_phone` |
-| Product and device | `aosp_player_cf_arm64`, `player_arm64` |
-
-`cp4a` is what `aosp_current` points to at this tag. The tag resolves to these commits:
+Use `refs/tags/android-17.0.0_r2`, Android 17 QPR2, build `CP4A.261205.010` with the 2026-12-05 security patch. A branch has the same name, so keep the tag prefix. The product derives from `aosp_cf_arm64_only_phone` and selects the `cp4a` release and `user` build variant.
 
 | Repository | Commit |
 | --- | --- |
@@ -23,114 +13,133 @@ An overlay on AOSP's ARM64 Cuttlefish phone that adds `PlayerGuestService`, buil
 | `platform/build/release` | `1dd4bb079b8d31788dded6bb16758b868944e225` |
 | `platform/build/soong` | `dd2b84ae971545ef09410d658e19cc83722e4c9a` |
 | `device/google/cuttlefish` | `2258630a0f683a875b0d84c387e9c4cddd69c406` |
+| `device/generic/goldfish` | `6d6774dfaa9afa24226c088e2a454e864b253c28` |
 
-References: [build numbers](https://source.android.com/docs/setup/reference/build-numbers), [requirements](https://source.android.com/docs/setup/start/requirements), [download](https://source.android.com/docs/setup/download), [building](https://source.android.com/docs/setup/build/building), [Cuttlefish](https://source.android.com/docs/devices/cuttlefish/get-started), [release signing](https://source.android.com/docs/core/ota/sign_builds).
+## Prepare the Linux builder
 
-## Build host
+Use x86-64 Linux with a case-sensitive filesystem. [AOSP's requirements](https://source.android.com/docs/setup/start/requirements) list 400 GB free disk space and at least 64 GB RAM. The checkout accounts for about 250 GB and the build another 150 GB. Install the packages listed there and the `repo` launcher. AOSP includes a JDK.
 
-A 64-bit x86 Linux machine. AOSP documents 400 GB of free disk, 250 GB for the checkout and 150 GB for the build, and at least 64 GB of RAM. Install the packages listed on the requirements page and the `repo` launcher. A system JDK is not needed.
+In Bash, set `PLAYER` to an absolute path to a clean checkout of this project on the builder. The preflight only reads the machine's configuration. Check its warnings even if it exits successfully. Low memory and insufficient disk space are warnings.
 
-```sh
-./preflight.sh ~/aosp17
+```bash
+PLAYER=/absolute/path/to/Emulatte
+"$PLAYER/Android/Image/preflight.sh" "$HOME/aosp17"
 ```
 
-Exit 0 means nothing outright blocks a build. It can still print warnings that the disk or RAM is far too small.
+Once the machine has capacity, [sync the pinned source](https://source.android.com/docs/setup/download) into a fresh directory.
 
-## Sync
-
-```sh
-mkdir -p ~/aosp17 && cd ~/aosp17
+```bash
+mkdir -p "$HOME/aosp17" && cd "$HOME/aosp17"
 repo init --partial-clone --no-use-superproject \
   -b refs/tags/android-17.0.0_r2 \
   -u https://android.googlesource.com/platform/manifest
 repo sync -c -j"$(nproc)"
-git -C .repo/manifests rev-parse HEAD   # must print the manifest commit above
+git -C .repo/manifests rev-parse HEAD
 ```
 
-A branch has the same name as the tag, so keep the `refs/tags/` prefix.
+Check the manifest commit against the table. Stop on any mismatch or failed command. Run the remaining Linux commands from the AOSP root.
 
-## Integrate
+## Install the product and both patches
 
-The two directories in this repository's `Android/` map to `vendor/androidplayer/`:
+Copy both project directories once. The product already includes the guest service, its platform permissions and its SELinux policy. Keep `vendor/emulatte` separate from any other local changes.
 
-| Here | In the AOSP tree |
-| --- | --- |
-| `Android/Image` | `vendor/androidplayer/Image` |
-| `Android/GuestService` | `vendor/androidplayer/GuestService` |
-
-Copy them into a tree that has no `vendor/androidplayer` yet. `PLAYER` is your checkout of this repository.
-
-```sh
-mkdir vendor/androidplayer
-cp -R "$PLAYER/Android/Image" "$PLAYER/Android/GuestService" vendor/androidplayer/
-git -C "$PLAYER" rev-parse HEAD         # record with the build
-git -C "$PLAYER" status --short         # should print nothing
+```bash
+git -C "$PLAYER" status --short
+git -C "$PLAYER" rev-parse HEAD
+mkdir vendor/emulatte &&
+  cp -R "$PLAYER/Android/Image" "$PLAYER/Android/GuestService" vendor/emulatte/
 ```
 
-The overlay already adds the service and its SELinux directory, from `aosp_player_cf_arm64.mk` and `player_arm64/BoardConfig.mk`. Don't add the two lines from the GuestService README a second time.
+The following function checks each upstream commit and recognises an already applied patch. It refuses a partial patch. Keep the function available in the current shell for the reversal step.
 
-## Build
+```bash
+player_patches() (
+  set -e
+  mode=$1
+  for entry in \
+    'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 cuttlefish' \
+    'device/generic/goldfish 6d6774dfaa9afa24226c088e2a454e864b253c28 goldfish-hwc3'
+  do
+    read -r project pin name <<< "$entry"
+    if [[ $(git -C "$project" rev-parse HEAD) != "$pin" ]]; then
+      echo "Unexpected revision in $project" >&2
+      exit 1
+    fi
+    patch="$PWD/vendor/emulatte/Image/$name.patch"
+    if git -C "$project" apply --reverse --check "$patch" 2>/dev/null; then
+      if [[ $mode == remove ]]; then git -C "$project" apply --reverse "$patch"; fi
+    else
+      git -C "$project" apply --check "$patch"
+      if [[ $mode == apply ]]; then git -C "$project" apply "$patch"; fi
+    fi
+  done
+)
+player_patches apply
+```
 
-In bash, from the top of the AOSP tree:
+- [cuttlefish.patch](cuttlefish.patch) removes `set_adb`, unauthenticated adb and fixed adb listeners for the player product. It also removes the preproduction remote provisioning settings and Google's location flag. The board configuration checks for development adb defaults during the build.
+- [goldfish-hwc3.patch](goldfish-hwc3.patch) changes the composer for the checkout. A mode change on an existing scanout updates its configuration without first detaching it. The patch also handles software buffer stride, restores the previous mode on failure and permits a retry.
+- [The product](aosp_player_cf_arm64.mk) disables local display mirroring and sets Android's multi-file EGL cache to 128 MiB. [The touchscreen map](input/README.md) ties each touchscreen to a physical port. The guest service resolves each port to the current logical display ID.
+- `PRODUCT_BUILD_PVMFW_IMAGE := false` omits firmware for nested protected VMs. The engine has no `pvmfw` partition. Keep Android Verified Boot checks enabled.
 
-```sh
+Before changing source revisions, running another `repo sync` or building a different product, run `player_patches remove` against the same two patch files. Check both repositories with `git status --short`. Preserve unrelated edits. To update the player sources, compare the old overlay with the new checkout and replace only the files from this project.
+
+## Build and record the inputs
+
+```bash
 source build/envsetup.sh
 lunch aosp_player_cf_arm64-cp4a-user
+m selinux_policy EmulatteGuestService
 m dist
 repo manifest -r -o out/dist/manifest-pinned.xml
+git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
 ```
 
-Check that `lunch` reports `TARGET_BUILD_VARIANT=user`. No `-j` is given, so Soong picks its own parallelism from the CPU count and RAM.
+Check that `lunch` reports `TARGET_BUILD_VARIANT=user` and `TARGET_DEVICE=player_arm64`. Soong chooses build parallelism. If this output tree contains a build made without the patches, run `m installclean` after `lunch` and rebuild. Keep both patches with the recorded revisions. A repo manifest omits working tree edits and the copied product.
 
-Expected outputs, not yet confirmed by a build:
+## Check the output before boot
 
-| Path | Contents |
-| --- | --- |
-| `out/target/product/player_arm64/` | partition images |
-| `out/dist/aosp_player_cf_arm64-img-*.zip` | image set |
-| `out/dist/aosp_player_cf_arm64-target_files-*.zip` | input to release signing |
-| `out/dist/cvd-host_package.tar.gz` | Cuttlefish host tools for smoke tests |
+Expect the product output in `out/target/product/player_arm64/` and the image and target-files archives in `out/dist/`. Keep one build's outputs together. The Mac engine requires these nine regular files in one folder.
 
-The host tools are not part of the Mac app. An x86_64 build host may only produce x86_64 tools, and booting an ARM64 image with acceleration needs an ARM64 host with KVM.
-
-## Check a booted image
-
-```sh
-adb shell getprop ro.build.type      # user
-adb shell getenforce                 # Enforcing
-adb shell pm path org.local.androidplayer.guest
+```text
+boot.img          init_boot.img            vendor_boot.img
+super.img         userdata.img             vbmeta.img
+vbmeta_system.img vbmeta_system_dlkm.img   vbmeta_vendor_dlkm.img
 ```
 
-PackageManager and `pm` come with the base system. A `user` build's `init` ignores `androidboot.selinux=permissive`.
+Use a fresh staging directory. Check that each archive glob matches exactly one archive from this build. [Cuttlefish's image list](https://android.googlesource.com/device/google/cuttlefish/+/2258630a0f683a875b0d84c387e9c4cddd69c406/required_images) includes all nine. Expect the original target-files archive to include the same files under `IMAGES/` except for `super.img`. The distribution tools assemble that image from the partition inputs. Check that both super properties below are `true`.
 
-## Before shipping
-
-**adb is open.** Cuttlefish's `shared/device.mk` sets `ro.adb.secure=0` on `user` builds, so `adbd` accepts connections without authorization. This overlay does not change it. Changing it needs a patch to Cuttlefish.
-
-**Keys are public.** A plain build uses AOSP's test keys. Anyone can sign an APK with the test platform key and get platform permissions.
-
-**The base contacts Google.** Cuttlefish sets `remote_provisioning.hostname` to a Google preproduction server. This overlay adds no SDK, GMS or other Google service, but the inherited base has not been audited for them.
-
-**Booting outside `launch_cvd` is untested.** `launch_cvd` supplies boot configuration and host-side services, including KeyMint and Gatekeeper by default. Another virtual machine monitor has to provide them or select the guest implementations, which Cuttlefish itself labels insecure.
-
-## Release signing
-
-Start from the `target_files` zip. Make the keys with `development/tools/make_key`, and run `m otatools` if the signing script is missing. The command covers APK and OTA certificates only:
-
-```sh
-S=build/make/target/product/security
-out/host/linux-x86/bin/sign_target_files_apks -o -d "$KEYS" \
-  --key_mapping "$S/bluetooth=$KEYS/bluetooth" \
-  --key_mapping "$S/nfc=$KEYS/nfc" \
-  out/dist/aosp_player_cf_arm64-target_files-*.zip signed-target_files.zip
+```bash
+unzip -p out/dist/aosp_player_cf_arm64-target_files-*.zip META/misc_info.txt |
+  grep -E '^(build_super_partition|super_image_in_update_package)='
+mkdir player-images &&
+  unzip out/dist/aosp_player_cf_arm64-img-*.zip -d player-images
+vendor/emulatte/Image/verify-images.sh player-images \
+  out/dist/aosp_player_cf_arm64-target_files-*.zip
 ```
 
-`$KEYS` holds `releasekey`, `platform`, `shared`, `media`, `networkstack`, `sdk_sandbox`, `bluetooth` and `nfc`. APEX container and payload keys and AVB keys also need replacing, and that is not worked out here. Cuttlefish signs AVB with `external/avb/test/data/testkey_rsa4096.pem`. Don't call an image release-signed until both are done. Keep private keys out of this repository and back them up.
+Read all warnings and gaps in [the verification report](verify-images.md). With the matching archive, check for `ro.debuggable=0`, `ro.adb.secure=1`, no automatic adb startup, a platform guest APK and JNI library, its privileged permission allowlist, the SELinux mapping and 16 touchscreen ports. Inspect the built framework overlay and verify SELinux enforcement on a running image separately.
 
-## Keeping user data
+The player expects zero vbmeta flags and five required one-level chains for `boot`, `init_boot`, `vbmeta_system`, `vbmeta_system_dlkm` and `vbmeta_vendor_dlkm`. A separate `vendor_boot` chain is optional. A chain to a missing partition is an image error. Fix the product configuration and rebuild. The verifier checks layout and consistency. It cannot establish image authenticity or prove a successful boot.
 
-- Choose release keys before anyone stores data. Changing the platform or app keys under existing `/data` can force a wipe.
-- An image update must not overwrite `userdata`, `metadata` or `misc`. `/data` is encrypted with a key directory on `/metadata`, so back the two up together.
-- KeyMint state belongs with them. In a default Cuttlefish run it lives on the host, outside the disk images. Switching KeyMint implementations on an existing `/data` should be expected to lose access to it.
-- Don't move an existing install to an older security patch level or release.
-- Test an upgrade on a copy of real data first.
+## Boot on Apple silicon
+
+Move the verified image folder to the Mac and choose it in [Android Runtime](../../Docs/FirstRun.md). The x86-64 build host produces the guest. The Mac runs it. The Cuttlefish Linux host package is unnecessary for this path.
+
+At first start Emulatte copies the image set into a private instance. Choose the data disk size before starting. The engine creates blank sparse userdata and metadata partitions for Android to format. Keep the original `userdata.img` with the image set for verification. On subsequent starts the engine reopens the existing disks together.
+
+Once the system user unlocks, copy the **Socket folder** path from **Android Runtime** into `RUNTIME` and run the probe from the Mac checkout.
+
+```bash
+swift run Emulatte --probe "$RUNTIME"
+```
+
+A reply confirms access to the app and display lists over vsock. Check display 0 first, then open two apps, resize them and check that typing and touches reach the intended window. Check adb defaults, SELinux, clean shutdown and persistence before using personal data.
+
+## Release and data safety
+
+- A plain AOSP build uses public test keys. Follow [AOSP release signing](https://source.android.com/docs/core/ota/sign_builds) for APKs, OTA certificates, APEX containers and payloads, and all AVB keys. Keep private keys outside the source tree.
+- [The signing tool](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/tools/releasetools/sign_target_files_apks.py#2157) omits userdata. Preserve a pristine, empty `userdata.img` template from the corresponding original distribution archive. Regenerate the release image archive with `img_from_target_files` on the signed target files. Pair its eight images with the preserved template and verify the final set. Using the original `super.img` would restore the pre-signing partition contents. `super_empty.img` holds no system payload.
+- The current engine requests enforcing SELinux and reports an unlocked orange boot state. It selects Cuttlefish's software KeyMint and Gatekeeper implementations. These provide no hardware-backed attestation. The service policy uses `unconstrained_vsock_violators` for a dedicated domain, which needs compliance review.
+- The product adds no Google Play or Google Mobile Services packages. Audit inherited network services, redistribute only components with documented rights, include all notices and provide corresponding kernel source. Google Play distribution needs separate authorisation.
+- Keep `userdata`, `metadata`, `misc`, KeyMint state and the rest of an instance together. Changing signing keys, downgrading Android or replacing the key service can make encrypted data inaccessible. The development Mac app treats changed source images as a new instance. Never replace an existing VM's writable state with a build template.

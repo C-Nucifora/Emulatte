@@ -1,0 +1,430 @@
+Android Open Source Project, device/generic/goldfish, Apache-2.0
+Modified by Emulatte contributors, 2026
+
+diff --git a/hals/hwc3/ComposerClient.cpp b/hals/hwc3/ComposerClient.cpp
+index 588cf2bd6efb..52029f34e9ef 100644
+--- a/hals/hwc3/ComposerClient.cpp
++++ b/hals/hwc3/ComposerClient.cpp
+@@ -144,7 +144,8 @@
+                                         uint32_t dpiX,    //
+                                         uint32_t dpiY,    //
+                                         uint32_t refreshRate) {
+-        handleHotplug(connected, id, width, height, dpiX, dpiY, refreshRate);
++        return handleHotplug(connected, id, width, height, dpiX, dpiY, refreshRate) ==
++               HWC3::Error::None;
+     };
+     error = mComposer->registerOnHotplugCallback(HotplugCallback);
+     if (error != HWC3::Error::None) {
+@@ -1324,6 +1325,8 @@
+     error = mResources->addPhysicalDisplay(displayId);
+     if (error != HWC3::Error::None) {
+         ALOGE("%s failed to initialize display:%" PRIu64 " resources", __FUNCTION__, displayId);
++        // Leave no partial entry for a later connection attempt to find.
++        destroyDisplayLocked(displayId);
+         return error;
+     }
+ 
+@@ -1388,9 +1391,30 @@
+         const std::vector<DisplayConfig> configs = {
+             DisplayConfig(configId, static_cast<int>(width), static_cast<int>(height),
+                           static_cast<int>(dpiX), static_cast<int>(dpiY), vsyncPeriodNanos)};
++        std::shared_ptr<Display> existing;
+         {
+             std::lock_guard<std::mutex> lock(mDisplaysMutex);
+-            createDisplayLocked(displayId, configId, configs);
++            auto it = mDisplays.find(displayId);
++            if (it != mDisplays.end()) {
++                existing = it->second;
++            } else {
++                const auto error = createDisplayLocked(displayId, configId, configs);
++                if (error != HWC3::Error::None) {
++                    return error;
++                }
++                // registerCallback() ran before this connector existed.
++                mDisplays.at(displayId)->registerCallback(mCallbacks);
++            }
++        }
++        if (existing) {
++            // SurfaceFlinger still owns layers on this display, so update it in place. The
++            // repeated connect below makes SurfaceFlinger reload the display's modes.
++            HWC3::Error error =
++                existing->updateParameters(width, height, dpiX, dpiY, refreshRateHz);
++            if (error != HWC3::Error::None) {
++                ALOGE("%s: display:%" PRIu32 " failed to change mode", __FUNCTION__, id);
++                return error;
++            }
+         }
+ 
+         ALOGI("Hotplug connecting display:%" PRIu32 " w:%" PRIu32 " h:%" PRIu32 " dpiX:%" PRIu32
+diff --git a/hals/hwc3/Display.cpp b/hals/hwc3/Display.cpp
+index c89e66edeebb..79a58e3b61cf 100644
+--- a/hals/hwc3/Display.cpp
++++ b/hals/hwc3/Display.cpp
+@@ -141,35 +141,43 @@
+         ALOGE("%s: failed to find config %" PRId32, __func__, *mActiveConfigId);
+         return HWC3::Error::NoResources;
+     }
+-    DisplayConfig& config = it->second;
++    // Use a new config id so that a late setActiveConfig() for the old mode is rejected.
++    DisplayConfig config = it->second;
++    const int32_t oldId = *mActiveConfigId;
++    config.setId(oldId == INT32_MAX ? 0 : oldId + 1);
+     int32_t oldVsyncPeriod = config.getAttribute(DisplayAttribute::VSYNC_PERIOD);
+     int32_t newVsyncPeriod = HertzToPeriodNanos(refreshRateHz);
+     if (oldVsyncPeriod != newVsyncPeriod) {
+         config.setAttribute(DisplayAttribute::VSYNC_PERIOD, newVsyncPeriod);
+-
+-        // Schedule a vsync update to propagate across system.
+-        VsyncPeriodChangeConstraints constraints;
+-        constraints.desiredTimeNanos = 0;
+-
+-        VsyncPeriodChangeTimeline timeline;
+-
+-        HWC3::Error error =
+-            mVsyncThread.scheduleVsyncUpdate(newVsyncPeriod, constraints, &timeline);
+-        if (error != HWC3::Error::None) {
+-            ALOGE("%s: display:%" PRId64 " composer failed to schedule vsync update", __FUNCTION__,
+-                  mId);
+-            return error;
+-        }
+     }
+     config.setAttribute(DisplayAttribute::WIDTH, static_cast<int32_t>(width));
+     config.setAttribute(DisplayAttribute::HEIGHT, static_cast<int32_t>(height));
+     config.setAttribute(DisplayAttribute::DPI_X, static_cast<int32_t>(dpiX));
+     config.setAttribute(DisplayAttribute::DPI_Y, static_cast<int32_t>(dpiY));
+ 
++    auto oldConfigs = std::move(mConfigs);
++    mConfigs.clear();
++    mConfigs.emplace(config.getId(), config);
++    mActiveConfigId = config.getId();
++
++    // Keep the old software buffers and configuration together on allocation failure.
++    const auto error = mComposer->onActiveConfigChange(this);
++    if (error != HWC3::Error::None) {
++        mConfigs = std::move(oldConfigs);
++        mActiveConfigId = oldId;
++        return error;
++    }
++
+     if (edid.has_value()) {
+         mEdid = *edid;
+     }
+ 
++    if (oldVsyncPeriod != newVsyncPeriod) {
++        VsyncPeriodChangeConstraints constraints;
++        constraints.desiredTimeNanos = 0;
++        VsyncPeriodChangeTimeline timeline;
++        return mVsyncThread.scheduleVsyncUpdate(newVsyncPeriod, constraints, &timeline);
++    }
+     return HWC3::Error::None;
+ }
+ 
+diff --git a/hals/hwc3/DrmClient.cpp b/hals/hwc3/DrmClient.cpp
+index a55e94bd2188..ba9f68c5439e 100644
+--- a/hals/hwc3/DrmClient.cpp
++++ b/hals/hwc3/DrmClient.cpp
+@@ -321,20 +321,21 @@
+                 .dpiX = display->getDpiX(),
+                 .dpiY = display->getDpiY(),
+                 .rr = display->getRefreshRateUint(),
+-                .connected = change == DrmHotplugChange::kConnected,
++                .connected = change != DrmHotplugChange::kDisconnected,
+             });
+         }
+     }
+ 
+     for (const auto& hotplug : hotplugs) {
+-        if (mHotplugCallback) {
+-            (*mHotplugCallback)(hotplug.connected,  //
+-                                hotplug.id,         //
+-                                hotplug.width,      //
+-                                hotplug.height,     //
+-                                hotplug.dpiX,       //
+-                                hotplug.dpiY,       //
+-                                hotplug.rr);
++        // The callback can allocate a new swapchain. Do not hold the DRM
++        // display lock while calling the composer.
++        const bool delivered = mHotplugCallback &&
++                               (*mHotplugCallback)(hotplug.connected, hotplug.id, hotplug.width,
++                                                   hotplug.height, hotplug.dpiX, hotplug.dpiY,
++                                                   hotplug.rr);
++        if (hotplug.connected) {
++            AutoWriteLock lock(mDisplaysMutex);
++            mDisplays[hotplug.id]->setPendingHotplug(!delivered);
+         }
+     }
+ 
+diff --git a/hals/hwc3/DrmClient.h b/hals/hwc3/DrmClient.h
+index 3c8fd41b3300..d995e9b40975 100644
+--- a/hals/hwc3/DrmClient.h
++++ b/hals/hwc3/DrmClient.h
+@@ -64,7 +64,8 @@
+ 
+     HWC3::Error getDisplayConfigs(std::vector<DisplayConfig>* configs) const;
+ 
+-    using HotplugCallback = std::function<void(bool /*connected*/,   //
++    // False means the composer could not apply the connector change.
++    using HotplugCallback = std::function<bool(bool /*connected*/,   //
+                                                uint32_t /*id*/,      //
+                                                uint32_t /*width*/,   //
+                                                uint32_t /*height*/,  //
+diff --git a/hals/hwc3/DrmDisplay.cpp b/hals/hwc3/DrmDisplay.cpp
+index ed1fa68c956b..4e22f3e4bb53 100644
+--- a/hals/hwc3/DrmDisplay.cpp
++++ b/hals/hwc3/DrmDisplay.cpp
+@@ -160,24 +160,44 @@
+     DEBUG_LOG("%s: display:%" PRIu32, __FUNCTION__, mId);
+ 
+     const bool oldConnected = mConnector->isConnected();
+-    mConnector->update(drmFd);
++    const uint32_t oldWidth = getWidth();
++    const uint32_t oldHeight = getHeight();
++    const uint32_t oldRefreshRate = oldConnected ? getRefreshRateUint() : 0;
++    if (!mConnector->update(drmFd)) {
++        return DrmHotplugChange::kNoChange;
++    }
+     const bool newConnected = mConnector->isConnected();
+-
+-    // Likely a modification from the host:
++    if (!oldConnected && !newConnected) {
++        return DrmHotplugChange::kNoChange;
++    }
++    if (newConnected && (getWidth() == 0 || getHeight() == 0 || getRefreshRateUint() == 0)) {
++        return DrmHotplugChange::kNoChange;
++    }
++
+     if (oldConnected && newConnected) {
+-        if (!onDisconnect(drmFd)) {
+-            ALOGE("%s: display:%" PRIu32 " failed to disconnect.", __FUNCTION__, mId);
+-        }
+-        if (!onConnect(drmFd)) {
+-            ALOGE("%s: display:%" PRIu32 " failed to connect.", __FUNCTION__, mId);
+-        }
+-        return DrmHotplugChange::kNoChange;
+-    }
+-
++        // One uevent covers every connector. Leave unrelated app windows alone.
++        if (!mRetryModeset && getWidth() == oldWidth && getHeight() == oldHeight &&
++            getRefreshRateUint() == oldRefreshRate) {
++            // A previous DRM modeset can have succeeded while the composer
++            // failed to allocate its swapchain. Retry only the notification.
++            return mPendingHotplug ? DrmHotplugChange::kModeChanged : DrmHotplugChange::kNoChange;
++        }
++        mRetryModeset = !onDisconnect(drmFd) || !onConnect(drmFd);
++        if (mRetryModeset) {
++            ALOGE("%s: display:%" PRIu32 " could not change mode", __FUNCTION__, mId);
++            return DrmHotplugChange::kNoChange;
++        }
++        return DrmHotplugChange::kModeChanged;
++    }
++
++    mRetryModeset = false;
++    mPendingHotplug = false;
+     if (newConnected) {
+         ALOGI("%s: display:%" PRIu32 " was connected.", __FUNCTION__, mId);
+         if (!onConnect(drmFd)) {
+             ALOGE("%s: display:%" PRIu32 " failed to connect.", __FUNCTION__, mId);
++            mRetryModeset = true;
++            return DrmHotplugChange::kNoChange;
+         }
+         return DrmHotplugChange::kConnected;
+     } else {
+diff --git a/hals/hwc3/DrmDisplay.h b/hals/hwc3/DrmDisplay.h
+index 0a349c7b5d06..0d5213436d8c 100644
+--- a/hals/hwc3/DrmDisplay.h
++++ b/hals/hwc3/DrmDisplay.h
+@@ -37,6 +37,8 @@
+ enum class DrmHotplugChange {
+     kNoChange,
+     kConnected,
++    // Still connected, but with a different mode.
++    kModeChanged,
+     kDisconnected,
+ };
+ 
+@@ -67,6 +69,8 @@
+ 
+     DrmHotplugChange checkAndHandleHotplug(::android::base::borrowed_fd drmFd);
+ 
++    void setPendingHotplug(bool pending) { mPendingHotplug = pending; }
++
+    private:
+     DrmDisplay(uint32_t id, std::unique_ptr<DrmConnector> connector, std::unique_ptr<DrmCrtc> crtc,
+                std::unique_ptr<DrmPlane> plane)
+@@ -80,6 +84,8 @@
+     bool onDisconnect(::android::base::borrowed_fd drmFd);
+ 
+     const uint32_t mId;
++    bool mRetryModeset = false;
++    bool mPendingHotplug = false;
+     std::unique_ptr<DrmConnector> mConnector;
+     std::unique_ptr<DrmCrtc> mCrtc;
+     std::unique_ptr<DrmPlane> mPlane;
+diff --git a/hals/hwc3/FrameComposer.h b/hals/hwc3/FrameComposer.h
+index 5e54561b29fc..5269acbbb773 100644
+--- a/hals/hwc3/FrameComposer.h
++++ b/hals/hwc3/FrameComposer.h
+@@ -38,7 +38,8 @@
+ 
+     virtual HWC3::Error init() = 0;
+ 
+-    using HotplugCallback = std::function<void(bool /*connected*/,   //
++    // False means the composer could not apply the connector change.
++    using HotplugCallback = std::function<bool(bool /*connected*/,   //
+                                                uint32_t /*id*/,      //
+                                                uint32_t /*width*/,   //
+                                                uint32_t /*height*/,  //
+diff --git a/hals/hwc3/GuestFrameComposer.cpp b/hals/hwc3/GuestFrameComposer.cpp
+index b74140b2dd98..ff65aa151109 100644
+--- a/hals/hwc3/GuestFrameComposer.cpp
++++ b/hals/hwc3/GuestFrameComposer.cpp
+@@ -516,42 +516,16 @@
+ 
+ HWC3::Error GuestFrameComposer::onDisplayCreate(Display* display) {
+     const uint32_t displayId = static_cast<uint32_t>(display->getId());
+-    int32_t displayConfigId;
+-    int32_t displayWidth;
+-    int32_t displayHeight;
+-
+-    HWC3::Error error = display->getActiveConfig(&displayConfigId);
++    auto [it, inserted] = mDisplayInfos.try_emplace(displayId);
++    if (!inserted) {
++        return HWC3::Error::BadDisplay;
++    }
++    const auto error = onActiveConfigChange(display);
+     if (error != HWC3::Error::None) {
+-        ALOGE("%s: display:%" PRIu32 " has no active config", __FUNCTION__, displayId);
++        mDisplayInfos.erase(it);
+         return error;
+     }
+-
+-    error = display->getDisplayAttribute(displayConfigId, DisplayAttribute::WIDTH, &displayWidth);
+-    if (error != HWC3::Error::None) {
+-        ALOGE("%s: display:%" PRIu32 " failed to get width", __FUNCTION__, displayId);
+-        return error;
+-    }
+-
+-    error = display->getDisplayAttribute(displayConfigId, DisplayAttribute::HEIGHT, &displayHeight);
+-    if (error != HWC3::Error::None) {
+-        ALOGE("%s: display:%" PRIu32 " failed to get height", __FUNCTION__, displayId);
+-        return error;
+-    }
+-
+-    auto it = mDisplayInfos.find(displayId);
+-    if (it != mDisplayInfos.end()) {
+-        ALOGE("%s: display:%" PRIu32 " already created?", __FUNCTION__, displayId);
+-    }
+-
+-    DisplayInfo& displayInfo = mDisplayInfos[displayId];
+-
+-    displayInfo.swapchain = DrmSwapchain::create(static_cast<uint32_t>(displayWidth),
+-                                                 static_cast<uint32_t>(displayHeight),
+-                                                 GetHostDisplayPixelFormat(),
+-                                                 ::android::GraphicBuffer::USAGE_HW_COMPOSER |
+-                                                     ::android::GraphicBuffer::USAGE_SW_READ_OFTEN |
+-                                                     ::android::GraphicBuffer::USAGE_SW_WRITE_OFTEN,
+-                                                 &mDrmClient);
++    DisplayInfo& displayInfo = it->second;
+ 
+     if (displayId == 0) {
+         auto compositionResult = displayInfo.swapchain->getNextImage();
+@@ -591,7 +565,43 @@
+ 
+ HWC3::Error GuestFrameComposer::onDisplayClientTargetSet(Display*) { return HWC3::Error::None; }
+ 
+-HWC3::Error GuestFrameComposer::onActiveConfigChange(Display* /*display*/) {
++HWC3::Error GuestFrameComposer::onActiveConfigChange(Display* display) {
++    const uint32_t displayId = static_cast<uint32_t>(display->getId());
++
++    auto it = mDisplayInfos.find(displayId);
++    if (it == mDisplayInfos.end()) {
++        ALOGE("%s: display:%" PRIu32 " not found", __FUNCTION__, displayId);
++        return HWC3::Error::BadDisplay;
++    }
++
++    int32_t configId;
++    int32_t width;
++    int32_t height;
++    HWC3::Error error = display->getActiveConfig(&configId);
++    if (error != HWC3::Error::None) {
++        return error;
++    }
++    error = display->getDisplayAttribute(configId, DisplayAttribute::WIDTH, &width);
++    if (error != HWC3::Error::None) {
++        return error;
++    }
++    error = display->getDisplayAttribute(configId, DisplayAttribute::HEIGHT, &height);
++    if (error != HWC3::Error::None) {
++        return error;
++    }
++
++    auto swapchain = DrmSwapchain::create(static_cast<uint32_t>(width),
++                                          static_cast<uint32_t>(height),
++                                          GetHostDisplayPixelFormat(),
++                                          ::android::GraphicBuffer::USAGE_HW_COMPOSER |
++                                              ::android::GraphicBuffer::USAGE_SW_READ_OFTEN |
++                                              ::android::GraphicBuffer::USAGE_SW_WRITE_OFTEN,
++                                          &mDrmClient);
++    if (!swapchain) {
++        ALOGE("%s: display:%" PRIu32 " failed to allocate swapchain", __FUNCTION__, displayId);
++        return HWC3::Error::NoResources;
++    }
++    it->second.swapchain = std::move(swapchain);
+     return HWC3::Error::None;
+ };
+ 
+@@ -768,6 +778,23 @@
+ 
+     const std::vector<Layer*>& layers = display->getOrderedLayers();
+ 
++    // After a mode change, SurfaceFlinger can present frames laid out for the old mode until it
++    // has reloaded the display. Skip them: they may not fit in the new buffers.
++    for (Layer* layer : layers) {
++        if (layer->getCompositionType() != Composition::DEVICE &&
++            layer->getCompositionType() != Composition::SOLID_COLOR) {
++            continue;
++        }
++        const common::Rect frame = layer->getDisplayFrame();
++        if (frame.left < 0 || frame.top < 0 || frame.right < frame.left || frame.bottom < frame.top ||
++            static_cast<int64_t>(frame.right) > compositionResultBufferWidth ||
++            static_cast<int64_t>(frame.bottom) > compositionResultBufferHeight) {
++            ALOGW("%s: display:%" PRIu32 " skipping a frame for another mode", __FUNCTION__,
++                  displayId);
++            return HWC3::Error::None;
++        }
++    }
++
+     const bool noOpComposition = layers.empty();
+     const bool allLayersClientComposed = std::all_of(
+         layers.begin(),  //
+@@ -783,6 +810,12 @@
+             return HWC3::Error::NoResources;
+         }
+         GrallocBuffer& clientTargetBuffer = *clientTargetBufferOpt;
++        if (clientTargetBuffer.GetWidth() != compositionResultBufferWidth ||
++            clientTargetBuffer.GetHeight() != compositionResultBufferHeight) {
++            ALOGW("%s: display:%" PRIu32 " skipping a client target for another mode",
++                  __FUNCTION__, displayId);
++            return HWC3::Error::None;
++        }
+ 
+         auto clientTargetBufferViewOpt = clientTargetBuffer.Lock();
+         if (!clientTargetBufferViewOpt) {
+@@ -813,7 +846,16 @@
+         }
+         auto* clientTargetData = reinterpret_cast<uint8_t*>(*clientTargetDataOpt);
+ 
+-        std::memcpy(compositionResultBufferData, clientTargetData, clientTargetPlaneSize);
++        const auto srcStride = clientTargetBuffer.GetMonoPlanarStrideBytes();
++        const std::size_t rowBytes = static_cast<std::size_t>(compositionResultBufferWidth) * 4;
++        if (!srcStride || *srcStride < rowBytes || compositionResultBufferStride < rowBytes ||
++            clientTargetPlaneSize < static_cast<std::size_t>(*srcStride) * compositionResultBufferHeight) {
++            return HWC3::Error::NoResources;
++        }
++        for (std::size_t y = 0; y < compositionResultBufferHeight; ++y) {
++            std::memcpy(compositionResultBufferData + y * compositionResultBufferStride,
++                        clientTargetData + y * *srcStride, rowBytes);
++        }
+     } else {
+         for (Layer* layer : layers) {
+             const auto layerId = layer->getId();

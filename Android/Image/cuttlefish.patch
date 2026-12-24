@@ -1,0 +1,60 @@
+Android Open Source Project, device/google/cuttlefish, Apache-2.0
+Modified by Emulatte contributors, 2026
+
+diff --git a/shared/device.mk b/shared/device.mk
+index a47896debf30..69fec53006e8 100644
+--- a/shared/device.mk
++++ b/shared/device.mk
+@@ -46,9 +46,11 @@ TARGET_USERDATAIMAGE_PARTITION_SIZE ?= 8589934592
+
+ TARGET_VULKAN_SUPPORT ?= true
+
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
+ ifneq ($(RELEASE_ADBD_OPEN_VSOCK_PORT),)
+ PRODUCT_SYSTEM_PROPERTIES += service.adb.listen_addrs=vsock:8382,vsock:5555
+ endif
++endif
+
+ # Increase the HCI timeout to 5 seconds to prevent from timeout.
+ PRODUCT_SYSTEM_EXT_PROPERTIES += bluetooth.hci.timeout_milliseconds=5000
+@@ -71,20 +73,28 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
+ # partition, instead of the vendor partition, and do not need vendor
+ # sepolicy
+ PRODUCT_PRODUCT_PROPERTIES += \
+-    persist.adb.tcp.port=5555 \
+-    ro.com.google.locationfeatures=1 \
+     persist.sys.fuse.passthrough.enable=true
+
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
++PRODUCT_PRODUCT_PROPERTIES += \
++    persist.adb.tcp.port=5555 \
++    ro.com.google.locationfeatures=1
++endif
++
+ # RKPD
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
+ PRODUCT_VENDOR_PROPERTIES += \
+     remote_provisioning.hostname=preprod-remoteprovisioning.googleapis.com \
+     remote_provisioning.tee.rkp_only=1
++endif
+
+ # Until we support adb keys on user builds, and fix logcat over serial,
+ # spawn adbd by default without authorization for "adb logcat"
+ ifeq ($(TARGET_BUILD_VARIANT),user)
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
+ PRODUCT_PRODUCT_PROPERTIES += \
+     ro.adb.secure=0
++endif
+
+ PRODUCT_PACKAGES += \
+     logpersist.start
+@@ -621,7 +631,9 @@ PRODUCT_PACKAGES += \
+ endif
+
+ # Enable adb debugging
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
+ PRODUCT_PACKAGES += set_adb
++endif
+
+ #
+ # virtio-media utils

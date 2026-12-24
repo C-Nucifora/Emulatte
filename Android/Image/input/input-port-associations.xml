@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Ties avo-vmm touchscreen N to the display on port N, which is scanout N.
+
+  "display" is a display port, not an Android display ID. "input" is the input
+  device's descriptor, not its location, because the location is virtio<n>/input0
+  and n moves when the engine's device list changes. README.md has the formula.
+-->
+<ports>
+    <port display="0" input="9b5251b5706048795b0820d28266b73d87af1c15" />
+    <port display="1" input="a8f86bedff72ffad21d66d23857513277831c8fe" />
+    <port display="2" input="7afe800f598d47e45ee32c700150a53ffb84e805" />
+    <port display="3" input="30abc2417927c777bf941886ea3a06765ca6755d" />
+    <port display="4" input="33d989a7f118c267003dda1403c12a925b728417" />
+    <port display="5" input="d46a5b6a0f530a2c93f7914642f6b5c042a9befb" />
+    <port display="6" input="373b1cbc47fe3444f703d9e9470b676ac1567f71" />
+    <port display="7" input="8282b45b443d5ba202c00171849f0437766efdbd" />
+    <port display="8" input="e2bd2d582c895c07704de8a26e6ebc8ce9246e93" />
+    <port display="9" input="6138a283a9dfbcf89082dd27bfcb8a081fde4a4d" />
+    <port display="10" input="5381f3171c3ccec03191cd1baa126377b8d00c79" />
+    <port display="11" input="63935dc9cbd9c30a52a38fc50c7b61c4b4218c8b" />
+    <port display="12" input="fd248043ff0359ca36a73c5c40db84db47b99bba" />
+    <port display="13" input="9028d01d7325d8beaa87c65c7080ae222a69d32b" />
+    <port display="14" input="af280881b0fd75e6313cf559bf245d922621ddee" />
+    <port display="15" input="33762bbeb53317c00c13f2099ffaede046ccd2a0" />
+</ports>
