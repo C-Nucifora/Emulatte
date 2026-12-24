@@ -27,7 +27,12 @@ struct PackageItem: Identifiable {
   let url: URL
   var archive: PackageArchive?
   var failure: String?
-  var installed = false
+  var gameDataFailure: GameDataFailure?
+  var installed = false {
+    didSet {
+      if !installed { gameDataFailure = nil }
+    }
+  }
 }
 
 @MainActor
@@ -44,6 +49,8 @@ final class LibraryModel: ObservableObject {
   @Published var selectedPackage: UUID?
   @Published private(set) var refreshState: RefreshState = .idle
   @Published private(set) var installing: UUID?
+  @Published private(set) var gameDataBytes: UInt64?
+  private var installPresentation: UUID?
   @Published private(set) var opening: Set<String> = []
   @Published var icons: [String: CGImage] = [:]
   @Published var error: String?
@@ -236,7 +243,14 @@ final class LibraryModel: ObservableObject {
     }
     installing = item.id
     let presentation = systemPresentation
+    installPresentation = presentation
     let prompt = systemDisplay
+    let closePrompt: @MainActor @Sendable () -> Void = {
+      // An uninstall or Settings may now be using the same window.
+      if !alreadyVisible, presentation == self.systemPresentation, self.systemDisplay === prompt {
+        prompt?.close()
+      }
+    }
     installTask = Task {
       defer {
         // Android can finish a confirmed install as the Mac cancels the transfer.
@@ -244,25 +258,34 @@ final class LibraryModel: ObservableObject {
         if Task.isCancelled, session.ready, session.record?.id == record.id { refresh() }
         installing = nil
         installTask = nil
-        // An uninstall or Settings may now be using the same window.
-        if !alreadyVisible, presentation == systemPresentation, systemDisplay === prompt {
-          prompt?.close()
-        }
+        installPresentation = nil
+        gameDataBytes = nil
+        closePrompt()
         session.pauseIfIdle()
       }
+      let gameDataFailure: GameDataFailure?
       do {
-        try await record.guest.install(archive, guestSDK: session.sdk)
-        try Task.checkCancellation()
-        guard record.id == session.record?.id else { return }
-        if let index = packages.firstIndex(where: { $0.id == item.id }) {
-          packages[index].installed = true
+        try await record.guest.install(archive, guestSDK: session.sdk) { bytes in
+          Task { @MainActor in
+            guard self.installPresentation == presentation, bytes >= (self.gameDataBytes ?? 0)
+            else { return }
+            if self.gameDataBytes == nil { closePrompt() }
+            self.gameDataBytes = bytes
+          }
         }
-        refresh()
-      } catch is CancellationError {
-        return
+        gameDataFailure = nil
+      } catch let failure as GameDataFailure {
+        gameDataFailure = failure
       } catch {
         if !Task.isCancelled { self.error = error.localizedDescription }
+        return
       }
+      guard record.id == session.record?.id else { return }
+      if let index = packages.firstIndex(where: { $0.id == item.id }) {
+        packages[index].installed = true
+        packages[index].gameDataFailure = gameDataFailure
+      }
+      if !Task.isCancelled { refresh() }
     }
   }
 

@@ -36,7 +36,7 @@ enum Diagnostics {
           "parts": item.parts.map(\.installName), "bytes": item.installBytes,
           "skippedSplits": item.skippedSplits, "nativeABIs": item.nativeABIs,
           "issues": item.compatibility.map(\.message), "expansionFiles": item.obbFiles.count,
-          "installable": item.isInstallable && item.obbFiles.isEmpty,
+          "installable": item.isInstallable,
         ])
       }
     case "--probe" where arguments.count == 2:

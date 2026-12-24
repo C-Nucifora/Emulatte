@@ -72,10 +72,14 @@ struct InstallerView: View {
               Text(summary.label).font(.title2.bold()).lineLimit(2)
               Text(summary.packageName).font(.body.monospaced()).foregroundStyle(.secondary)
                 .textSelection(.enabled)
-              Text(
-                "\(summary.format.rawValue.uppercased())  ·  \(ByteCountFormatter.string(fromByteCount: Int64(clamping: summary.installBytes), countStyle: .file))"
-              )
-              .foregroundStyle(.secondary)
+              Text("\(summary.format.rawValue.uppercased())  ·  App \(size(summary.installBytes))")
+                .foregroundStyle(.secondary)
+              if !summary.obbFiles.isEmpty {
+                let count = summary.obbFiles.count
+                let files = count == 1 ? "1 file" : "\(count) files"
+                Text("Game data  ·  \(files)  ·  \(size(summary.obbBytes)) in Android")
+                  .foregroundStyle(.secondary)
+              }
             }
           }
           if let issue = unavailable(summary) {
@@ -94,7 +98,7 @@ struct InstallerView: View {
           partList("Selected APKs", summary.parts.map(\.installName), expanded: true)
           if !summary.skippedSplits.isEmpty { partList("Skipped splits", summary.skippedSplits) }
           if !summary.obbFiles.isEmpty {
-            partList("Expansion files", summary.obbFiles.map(\.entryPath))
+            partList("Game data", summary.obbFiles.map(\.name))
           }
           partList("Requested permissions", summary.permissions)
           Text(
@@ -106,8 +110,33 @@ struct InstallerView: View {
         .padding(24)
       }
       Divider()
+      if let failure = item.gameDataFailure, model.installing != item.id {
+        VStack(alignment: .leading, spacing: 8) {
+          Label(failure.localizedDescription, systemImage: "exclamationmark.triangle.fill")
+            .fixedSize(horizontal: false, vertical: true)
+          if failure.reason == .needsPermission, session.ready, model.appManagement.supported {
+            Button("Open Guest Service Settings") {
+              model.showAndroidPage(.app("org.local.emulatte.guest"))
+            }
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 22).padding(.top, 12)
+      }
       HStack {
-        if item.installed {
+        if let bytes = model.gameDataBytes, model.installing == item.id {
+          VStack(alignment: .leading, spacing: 4) {
+            if summary.obbBytes == 0 || bytes == summary.obbBytes {
+              ProgressView("Waiting for Android to confirm game data…").controlSize(.small)
+            } else {
+              Text("Copying game data  ·  \(size(bytes)) of \(size(summary.obbBytes))")
+              ProgressView(value: Double(bytes), total: Double(summary.obbBytes))
+            }
+          }
+          Spacer()
+          Button("Cancel", action: model.cancelInstall)
+            .help("Keep the installed app and any completed files.")
+        } else if item.installed && item.gameDataFailure == nil {
           Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
           Spacer()
           if model.refreshState == .refreshing {
@@ -166,10 +195,14 @@ struct InstallerView: View {
     if let issue = summary.compatibility(forSDK: session.sdk).first(where: \.isBlocking) {
       return issue.message
     }
-    if !summary.obbFiles.isEmpty {
-      return "This app needs OBB expansion files. The installer cannot transfer them yet."
+    if summary.hasLooseExpansions {
+      return "Choose an XAPK that includes the game data."
     }
     return nil
+  }
+
+  private func size(_ bytes: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 
   private func row(_ label: String, _ value: String) -> some View {
