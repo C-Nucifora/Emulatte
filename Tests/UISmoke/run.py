@@ -30,7 +30,7 @@ def crashes(home):
     return {path for folder in (Path.home(), home, Path("/"))
             for path in (folder / REPORTS).glob("*")
             if path.suffix in (".ips", ".crash")
-            and path.name.startswith(("Emulatte", "PlayerLauncher", "Lime", "Plum",
+            and path.name.startswith(("Emulatte", "PlayerLauncher", "Lime", "Plum", "Fig",
                                       "Python", "python", "avo-vmm"))}
 
 
@@ -163,6 +163,12 @@ def exercise(driver, output, home, stack):
         title, = (title for title in titles if title != system)
         tool("close", manager, title)
 
+    def texts(label):
+        return json.loads(tool("texts", running[label].pid))
+
+    def waiting(label):
+        return any(text.startswith("Waiting for") for text in texts(label))
+
     def open_app(label, launch_services=False):
         package = library[label]["package"]
         activity = library[label]["activity"]
@@ -204,6 +210,8 @@ def exercise(driver, output, home, stack):
     places = {"Lime": [40, 70], "Plum": [490, 70]}
     for label, place in places.items():
         tool("place", running[label].pid, *place)
+    for label in places:
+        wait(f"{label} shows its picture", lambda: not waiting(label))
     launches = {e["launched"]: e for e in events() if "launched" in e}
     check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
     for launch in launches.values():
@@ -255,12 +263,12 @@ def exercise(driver, output, home, stack):
     wait("Menu resume", lambda: "resume" in commands())
     capture(resized["window"], output / "resized.png")
     for label in ("Lime", "Plum"):
-        print(f"Text in {label}", tool("texts", running[label].pid))
+        print(f"Text in {label}", texts(label))
     # An engine that takes each connection and drops it again must not leave a window mute.
     refuse = Path(f"{trace}.refuse")
 
     def complains(label):
-        return any("trying again" in text for text in json.loads(tool("texts", running[label].pid)))
+        return any("trying again" in text for text in texts(label))
 
     check(not complains("Plum"), "Plum reported a failure too early")
     refuse.touch()
@@ -284,7 +292,8 @@ def exercise(driver, output, home, stack):
     open_app("Lime")
     wait("Reopening resumed Android", lambda: commands().count("resume") == 2)
     wait("Lime relaunched", lambda: sum(e.get("launched") == "Lime" for e in events()) == 2)
-    quit("Lime")
+    tool("quit", running["Lime"].pid)  # As from the Dock, with the window still open.
+    gone("Lime", LAUNCHER_EXIT)
     wait("Second idle pause", lambda: commands().count("pause") == 3)
     # With the library open, Android must outlast the ten second grace period.
     tool("menu", manager, "Keep Android ready")
@@ -327,8 +336,8 @@ def exercise(driver, output, home, stack):
     def look(name):
         path = output / f"{name}.png"
         capture(lime["window"], path)
-        colour = json.loads(tool("colour", path)) if path.exists() else None
-        return json.loads(tool("texts", running["Lime"].pid)), colour
+        check(not waiting("Lime"), f"Lime is waiting for its display when {name}")
+        return json.loads(tool("colour", path)) if path.exists() else None
 
     lime, = inspect("Lime")
     port = [e for e in events() if e.get("launched") == "Lime"][-1]["port"]
@@ -349,10 +358,14 @@ def exercise(driver, output, home, stack):
          lambda: commands().count(f"subscribe {port}") > starts)
     time.sleep(1)
     check(look("uncovered again") == before, "An uncovered window has no picture")
+    # This one never gets a window. Its alert must not keep it alive either.
+    library["Fig"] = dict(package="local.emulatte.fig", activity="local.emulatte.fig.Main")
+    open_app("Fig")
+    wait("Fig reported its error", lambda: "Cannot open Fig" in texts("Fig"))
     tool("quit", manager)
     tool("press", manager, "Quit Emulatte")
     gone("manager", 20)
-    for label in ("Lime", "Plum"):
+    for label in ("Lime", "Plum", "Fig"):
         gone(label, LAUNCHER_EXIT)
     status, = exits.control(None, 1, 5)
     check(status.data == 0, f"Engine exit status {status.data}")

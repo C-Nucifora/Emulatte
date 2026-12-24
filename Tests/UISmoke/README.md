@@ -50,8 +50,9 @@ window and accepts density changes, like a current guest. No VM boots.
   picture and its text. Uncovered, it subscribes again.
 * While the simulator takes frame streams and drops them, both windows say so.
   Once it stops, the message goes away by itself.
-* Each launcher exits within 5 seconds of its last window closing. Quitting the
-  manager with both windows open takes both launchers along within 5 seconds.
+* Each launcher exits within 5 seconds of its last window closing, or of a quit
+  as from the Dock. Quitting the manager with both windows open takes both along
+  within 5 seconds, and a third launcher that is showing an error.
   A launcher that stays is sampled, and the sample is in the artifact.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
@@ -68,10 +69,9 @@ read a redacted window title through Accessibility. The menu actions, window
 placement, resize and close buttons require Accessibility. The hosted runner
 already grants it. The driver never sends mouse or keyboard events.
 
-On the hosted Mac the captures showed the simulator's frame colours with
-"Waiting for Android display" still visible, even after two seconds with
-the windows side by side. A pass does not establish that the player received
-Metal's first presentation callback or enabled input.
+The hosted Mac's display never reports when Metal showed a drawable. The player
+takes a picture as shown after 30 drawables without a time, so a pass covers
+that path and not Metal's own first presentation time.
 
 The test sets the window size once. It cannot prove drag coalescing, pixel
 correctness, Android boot or guest app behaviour. It bypasses the library

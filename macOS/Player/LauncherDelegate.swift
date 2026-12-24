@@ -12,6 +12,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private var pending: Task<Void, Never>?
   private var waiting: NSWindow?
   private var terminating = false
+  private var quitting = false
   private var wakeReply: AsyncStream<Bool>.Continuation?
   private var manager: NSRunningApplication?
   private var sessionID: UUID?
@@ -87,11 +88,17 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         spinner.cancel()
         if Task.isCancelled || terminating { return }
         dismissWaiting()
-        let alert = NSAlert()
-        alert.messageText = "Cannot open \(app.label)"
-        alert.informativeText = error.localizedDescription
-        alert.runModal()
-        finished()
+        // A modal loop inside this task would hold up the main queue, and with it
+        // the news that the manager has quit.
+        RunLoop.main.perform { [self] in
+          MainActor.assumeIsolated {
+            let alert = NSAlert()
+            alert.messageText = "Cannot open \(app.label)"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            finished()
+          }
+        }
       }
     }
   }
@@ -232,9 +239,13 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     else { return }
     quit()
   }
+  /// For the notifications above, which macOS delivers on the main queue. AppKit
+  /// answers `terminateLater` with a loop inside the call, so the queue would
+  /// stop and the close it waits for could never finish. Close first instead,
+  /// and let `finished` terminate.
   private func quit() {
-    controller?.endSheets()
-    NSApp.terminate(nil)
+    quitting = true
+    if let controller { controller.close() } else { NSApp.terminate(nil) }
   }
   @objc private func willPause(_ note: Notification) { controller?.setPaused(true) }
   @objc private func pauseCancelled(_ note: Notification) { controller?.setPaused(false) }
@@ -243,7 +254,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
     if let controller {
-      guard !terminating, let sessionID, SessionRecord.current()?.id == sessionID else {
+      guard !terminating, !quitting, let sessionID, SessionRecord.current()?.id == sessionID else {
         quit()
         return false
       }
@@ -273,7 +284,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     if terminating {
       terminating = false
       NSApp.reply(toApplicationShouldTerminate: true)
-    } else if reopenAfterClose {
+    } else if reopenAfterClose && !quitting {
       reopenAfterClose = false
       beginLaunch()
     } else {
