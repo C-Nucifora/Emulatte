@@ -168,7 +168,7 @@ Older guests ignore `size`, return 192 pixels, mask adaptive icons and send no `
 
 `rotation` is Android's rotation in degrees, one of 0, 90, 180 or 270. `density` is the logical density in dpi from the same `DisplayInfo` snapshot as the mode. Older guests omit both fields. The Mac then skips the watch and density requests.
 
-`displays.watch` sends frames containing `v`, `ok: true` and `event`. Send nothing after the request. Close the connection to stop.
+`displays.watch` sends frames containing `v`, `ok: true` and `event`. Each Mac window can open a separate watch. Send nothing after the request. Close the connection to stop. Writes are nonblocking. If a frame cannot fit in the socket, the guest closes that stream. Reconnect for a new snapshot.
 
 | `event` | Other fields |
 | --- | --- |
