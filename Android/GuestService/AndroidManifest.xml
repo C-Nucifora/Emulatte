@@ -101,5 +101,19 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- Emulatte Keyboard, the input method. The system server binds it and may bind a
+             service that is not exported. The service asks for no permission of its own. -->
+        <service
+            android:name=".TextInputService"
+            android:exported="false"
+            android:label="Emulatte Keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/text_input_method" />
+        </service>
     </application>
 </manifest>

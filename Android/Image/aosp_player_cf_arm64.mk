@@ -74,3 +74,6 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += \
 
 # Input: one touchscreen per display.
 include vendor/emulatte/Image/input/input.mk
+
+# Typing: Emulatte Keyboard is the input method on every display.
+include vendor/emulatte/Image/keyboard/keyboard.mk

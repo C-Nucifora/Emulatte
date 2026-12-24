@@ -1,7 +1,8 @@
 {
     "product_makefiles": [
         "Android/Image/aosp_player_cf_arm64.mk",
-        "Android/Image/input/input.mk"
+        "Android/Image/input/input.mk",
+        "Android/Image/keyboard/keyboard.mk"
     ],
     "apps": [
         {

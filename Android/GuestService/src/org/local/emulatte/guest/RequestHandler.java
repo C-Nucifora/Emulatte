@@ -106,6 +106,11 @@ final class RequestHandler {
                 PublicNotifications.watch(mContext, in, out);
                 return true;
             }
+            // Text input: one Mac window types through the input method. See TextInputSession.
+            case "text.attach" -> {
+                TextInputSession.attach(request, in, out);
+                return true;
+            }
             // Return as soon as Android accepts the request. The Mac observes VMM exit.
             case "shutdown" -> mPower.shutdown(false);
             default -> throw new RequestException("unknown operation");

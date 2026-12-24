@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="text_input_is_default">true</bool>
+    <!-- Settings shows this under Emulatte Keyboard, in place of "English (United States)". -->
+    <string name="text_input_subtype">Mac keyboard</string>
+</resources>

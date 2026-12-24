@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Puts Android's input method on the display whose editor has input. README.md has the reason.
+
+  identifier 1 names a display by its physical port, which is the engine's scanout index.
+  imePolicy 0 is WindowManager.DISPLAY_IME_POLICY_LOCAL. Port 0 is the default display, which
+  Android always treats that way.
+-->
+<display-settings>
+    <config identifier="1" />
+    <display name="port:1" imePolicy="0" />
+    <display name="port:2" imePolicy="0" />
+    <display name="port:3" imePolicy="0" />
+    <display name="port:4" imePolicy="0" />
+    <display name="port:5" imePolicy="0" />
+    <display name="port:6" imePolicy="0" />
+    <display name="port:7" imePolicy="0" />
+    <display name="port:8" imePolicy="0" />
+    <display name="port:9" imePolicy="0" />
+    <display name="port:10" imePolicy="0" />
+    <display name="port:11" imePolicy="0" />
+    <display name="port:12" imePolicy="0" />
+    <display name="port:13" imePolicy="0" />
+    <display name="port:14" imePolicy="0" />
+    <display name="port:15" imePolicy="0" />
+</display-settings>

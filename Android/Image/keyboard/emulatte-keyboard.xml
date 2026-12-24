@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Leaves Emulatte Keyboard as the only input method Android can find. This turns off the input
+  method inside AOSP's keyboard package and leaves the rest of that package installed.
+  README.md has the reason.
+-->
+<config>
+    <component-override package="com.android.inputmethod.latin">
+        <component class=".LatinIME" enabled="false" />
+    </component-override>
+</config>

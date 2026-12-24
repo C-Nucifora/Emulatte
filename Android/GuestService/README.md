@@ -552,7 +552,9 @@ The guest reports no editor, and the Mac keeps using raw keys, in these cases:
 - The focused view is not a text editor, or its input type is `TYPE_NULL`. Games and terminals ask for raw keys this way.
 - Android is locked, under the rule in [Lock state](#lock-state).
 - The field is a password in `com.android.systemui` or `com.android.settings`. That covers the screen lock password or PIN where it is chosen, confirmed and entered. The lock screen also appears before this service starts, when only the raw keyboard works. A raw key types what Android's key map says and the session types what the Mac's layout says. Typing one secret both ways could lock a user out, so the lock credential always uses raw keys.
-- Another input method is selected, or the display's IME policy is not local. See [the image's keyboard defaults](../Image/keyboard/README.md).
+- Another input method is selected.
+
+The guest knows an editor's display only because Android puts the input method on that display, which it does where the display's IME policy is local. Editors also report their caret only to an input method on their own display. [The image](../Image/keyboard/README.md) sets that for every port. Where it is missing, Android keeps the input method on display 0, the guest reports every editor on port 0, and app windows on the Mac keep using raw keys.
 
 **Caret.** `rect` is the caret in pixels of the unrotated display, with y running down. `size` is that display's size, so the Mac can place the caret even while a resize is on its way. The guest asks the editor for `CursorAnchorInfo` updates. An editor that has no caret to report sends `caret` without `rect`, and one that does not support the request sends nothing.
 
@@ -565,6 +567,24 @@ The guest reports no editor, and the Mac keeps using raw keys, in these cases:
 **What the Mac receives.** The guest sends the editor's package, input type, IME options and action ID, the display ID, the caret rectangle, `seq` numbers and the two flags above. It never reads or sends an editor's text. It does not call `getTextBeforeCursor`, `getSurroundingText`, `getExtractedText` or `getSelectedText`, and it ignores the text in `EditorInfo` and `CursorAnchorInfo`. It does not send selection offsets or the hint text either. This holds for every field, so nothing about the content of a password field leaves Android. The caret rectangle of a password field does show how far along the field the caret is, which the dots on screen show too.
 
 **Trust.** An app controls its editor's type, options and caret, and can change them as often as it likes. The Mac keeps the caret inside the window and treats the numbers as untrusted. The guest drops repeated caret reports and cuts off a session whose Mac has stopped reading 256 events behind. A session's operations can type and press keys in the focused editor, which the engine's keyboard already allows.
+
+#### Checks that need a running guest
+
+None of this has run on Android. Use a development build, a Mac layout other than US English, and [Markor, Cromite and SuperTuxKart](../../Docs/FirstRun.md#check-two-windows).
+
+1. **Selection.** `adb shell settings get secure default_input_method` and `adb shell ime list -s` name only `org.local.emulatte.guest/.TextInputService`.
+2. **Display.** With a text field focused in an app window, `adb shell dumpsys input_method | grep -E 'mCurDisplayId|mSelectedDisplayId'` shows that app's display ID, not 0. Typing in a second app window moves it.
+3. **Ordinary editor.** In a Markor note, letters, digits and symbols match the Mac's layout. Option-E then E gives é. Holding E opens the accent panel at the caret and a digit swaps the letter. The emoji picker opens at the caret and inserts. Arrows, Shift with arrows, Delete, Tab, Command-A, C, V and Z still work. Return makes a new line. Holding a letter that has no accents repeats it.
+4. **Return with an action.** In Cromite's address bar Return loads the page. Shift-Return in a chat field does what the app does for a hardware keyboard.
+5. **Password field.** An app's or web page's password field takes the Mac's layout, and `adb logcat` shows none of the text. Set an Android screen lock password with a letter that the layouts place differently, such as Z on a German keyboard. Lock and unlock with the same keys, then reboot and unlock again.
+6. **WebView.** In Cromite, type into an input and a text area with each item of check 8. The candidate window follows the caret after the page scrolls.
+7. **Raw keys.** In SuperTuxKart, held steering keys act for as long as they are held, with a Chinese or Japanese input source selected on the Mac. No accent panel and no candidate window appear. Game controls still fire.
+8. **Input methods.** With Pinyin, Japanese and Korean, the open text shows underlined in the Android field and the candidate window sits at the Android caret, also in a resized window and a second app window. Japanese highlights the clause it converts. Space, Return, Escape and the arrows go to the input method while text is open. In a chat app, type a Korean syllable and press Return at once: the syllable arrives before Return does.
+9. **Dictation.** Start dictation with a field focused. The words appear, a correction replaces the earlier word, and "new line" breaks the line.
+10. **Switching windows.** With text open in one app window, click another app window. The first keeps the text as typed and the second gets none of it. Then switch to a Mac app with Command-Tab and back, and keep typing without a click.
+11. **Lock.** Lock and unlock Android with a field focused. Typing works again without clicking another field.
+12. **Recovery.** Run `adb shell am force-stop org.local.emulatte.guest`. Typing continues as raw keys and returns to the input method once the service is back. Pause and resume the VM and type again.
+13. **Policy.** `adb logcat | grep 'avc: denied'` shows nothing for `player_guest_app` during these checks.
 
 ### Clock
 
