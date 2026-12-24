@@ -103,6 +103,10 @@ final class A11yWatch {
         return A11yBridge.current() == mBridge;
     }
 
+    private boolean canSend() {
+        return isCurrent() && GuestApplication.sharingAllowed(mContext);
+    }
+
     private void forget() {
         mSent = null;
         mAnnouncements.reset();
@@ -112,7 +116,7 @@ final class A11yWatch {
     private void send(A11yTree.Snapshot snapshot) throws IOException {
         String body = A11yJson.body(snapshot);
         // Android may have locked, or the session may have ended, while this was being read.
-        if (!isCurrent() || !GuestApplication.sharingAllowed(mContext)) {
+        if (!canSend()) {
             schedule.request(SystemClock.elapsedRealtime());
             return;
         }
@@ -131,6 +135,10 @@ final class A11yWatch {
             mSent = body;
         }
         for (A11yAnnouncements.Announcement announcement : mAnnouncements.update(snapshot)) {
+            // A write can wait for a slow Mac for any length of time.
+            if (!canSend()) {
+                return;
+            }
             Wire.writeReply(mOut, A11yJson.announce(announcement));
         }
     }
