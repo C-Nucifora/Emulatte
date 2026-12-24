@@ -9,6 +9,7 @@ enum Diagnostics {
     let usage = """
       Use --inspect <package> ..., --probe <runtime directory> or
       --diagnostics <output.zip> [--include-apps] [--include-crashes].
+      --include-apps also keeps log lines that name apps, websites or files.
       """
     guard let command = arguments.first, arguments.count >= 2 else { throw PlayerError(usage) }
     switch command {

@@ -11,9 +11,11 @@ extension LibraryDelegate {
     sheet.informativeText = """
       Save a zip with Mac and display details, runtime settings, engine and session state, image hashes, and up to \(DiagnosticsBundle.logBytes / 1024) KiB per log.
 
-      Emulatte filters likely secrets and private data, but logs may still contain personal information. Review the zip before sharing it. Nothing is uploaded.
+      Emulatte removes your account name, this Mac's name, network addresses and log lines with file paths or likely secrets. Logs may still contain personal information. Review the zip before sharing it. Nothing is uploaded.
       """
-    let apps = NSButton(checkboxWithTitle: "Include Android package names", target: nil, action: nil)
+    let apps = NSButton(
+      checkboxWithTitle: "Include Android package names, and log lines that name apps, websites or files",
+      target: nil, action: nil)
     let crashes = NSButton(
       checkboxWithTitle: "Include recent crash reports", target: nil, action: nil)
     let options = NSStackView(views: [apps, crashes])

@@ -156,6 +156,7 @@ struct DiagnosticsBundleTests {
       let omissions = manifest.omitted.joined(separator: "\n")
       #expect(omissions.contains("logcat.log"))
       #expect(omissions.contains("Crash reports"))
+      #expect(omissions.contains("name apps, websites or files are left out"))
       #expect(!names.contains("packages.json"))
       #expect(!names.contains("console.log"))
       #expect(!names.contains("userdata.img"))

@@ -149,7 +149,7 @@ public struct DiagnosticsBundle: Sendable {
         manifest.omitted.append("App list unavailable or timed out after \(Self.requestTimeout).")
       }
     } else {
-      manifest.omitted.append("App list and package names were not requested.")
+      manifest.omitted.append("App list not requested. Log lines that name apps, websites or files are left out.")
     }
     if includeCrashes {
       let matches = recentReports()
