@@ -1,5 +1,7 @@
 package org.local.emulatte.guest;
 
+import java.util.List;
+
 /** Host-JVM tests for ManageRules. Run them with run.sh, which needs only a JDK. */
 final class ManageRulesTest {
     private static final String OWN = "org.local.emulatte.guest";
@@ -56,6 +58,17 @@ final class ManageRulesTest {
                 rejected("Emulatte Guest Service", "refused",
                         () -> ManageRules.refuseRemoval(OWN, OWN, system));
             }
+        });
+
+        test("install and OBB: names that differ only by case share storage", () -> {
+            List<String> installed = List.of("com.example.game", "com.example.other");
+            ManageRules.refuseSharedStorage("com.example.game", installed);
+            ManageRules.refuseSharedStorage("com.example.new", installed);
+            rejected("com.example.game. Their names differ only by case", null,
+                    () -> ManageRules.refuseSharedStorage("com.example.Game", installed));
+            rejected("com.example.Game. Their names differ only by case", null,
+                    () -> ManageRules.refuseSharedStorage("com.example.game",
+                            List.of("com.example.game", "com.example.Game")));
         });
 
         test("stop and uninstall: active device admins are refused", () -> {

@@ -84,6 +84,7 @@ final class Obb {
         String packageName = RequestHandler.requireString(request, "package");
         Arguments.packageName(packageName);
         ObbFiles.Owner owner = requireInstalled(context, packageName);
+        AppPackages.refuseSharedStorage(context, packageName);
         File[] roots = Environment.buildExternalStorageAndroidObbDirs();
         // A one-session install grant does not give this process the installer mount.
         if (roots.length == 0 || !roots[0].canWrite()) {

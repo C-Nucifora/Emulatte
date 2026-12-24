@@ -82,6 +82,20 @@ final class ManageRules {
         }
     }
 
+    /**
+     * Shared storage ignores case, but package names do not. When Android installs com.example.Game
+     * it gives that app the expansion directory of com.example.game, with the files in it.
+     */
+    static void refuseSharedStorage(String name, Iterable<String> installed)
+            throws RequestException {
+        for (String other : installed) {
+            if (other.equalsIgnoreCase(name) && !other.equals(name)) {
+                throw new RequestException(name + " would take over the game data of " + other
+                        + ". Their names differ only by case.");
+            }
+        }
+    }
+
     static void refuseAdmin(String name, boolean activeAdmin) throws RequestException {
         if (activeAdmin) {
             throw new RequestException(name + " is an active device admin", REFUSED);

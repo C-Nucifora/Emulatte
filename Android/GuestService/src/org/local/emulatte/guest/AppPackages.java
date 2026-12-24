@@ -40,6 +40,13 @@ final class AppPackages {
         ManageRules.refuseAdmin(packageName, policy != null && policy.packageHasActiveAdmins(packageName));
     }
 
+    /** Checks the packages this service can see, mainly those with a launcher activity. */
+    static void refuseSharedStorage(Context context, String packageName) throws RequestException {
+        ManageRules.refuseSharedStorage(packageName, context.getPackageManager()
+                .getInstalledPackages(PackageManager.PackageInfoFlags.of(0)).stream()
+                .map(info -> info.packageName).toList());
+    }
+
     static void requireUnlocked(Context context) throws RequestException {
         // KeyguardManager returns false for both lock queries on Binder failure.
         ManageRules.requireUnlocked(() -> {
