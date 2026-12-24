@@ -122,7 +122,7 @@ means the measurement was unavailable or the step did not run.
 | `sha256` | Expected SHA-256 of the pinned download. A cache failure can mean the file did not match. |
 | `port`, `display`, `activity` | Engine port number, Android display ID and launcher activity. The runner picks the pinned activity or the only launcher listed for the package. |
 | `install`, `launch` | Boolean results of the guest requests. Launch success means Android accepted the request. |
-| `install_ms`, `launch_ms` | Elapsed milliseconds for each request. Install includes confirmation time. |
+| `install_ms`, `launch_ms` | Elapsed milliseconds for each operation. Install includes archive preparation and confirmation. Launch starts after the connection handshake, just before sending the request. |
 | `first_change_ms` | Milliseconds from launch to the first observed RGB change from the prelaunch frame. If no baseline exists, the first nonuniform frame counts. |
 | `foreground` | Whether the package has a resumed activity on this display when adb checks after observation. Missing or unreadable activity details leave this unknown. |
 | `frames` | `blank` for one solid colour, `changing` for RGB changes in the final window, otherwise `static`. Repeated identical frames do not count as changes. |

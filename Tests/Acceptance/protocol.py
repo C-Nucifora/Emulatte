@@ -86,9 +86,11 @@ class Guest:
             send_json(sock, op, **fields)
             yield sock, stream
 
-    def launch(self, **fields):
+    def launch(self, *, on_start=None, **fields):
         with self.connection() as (sock, stream):
             start = time.monotonic()
+            if on_start is not None:
+                on_start(start)
             send_json(sock, "launch", **fields)
             receive(stream)
             return start

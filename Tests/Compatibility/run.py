@@ -272,13 +272,20 @@ def run_app(args, guest, port, app):
             raise
         row["display"] = resolve(guest, port, True)
         before = baseline(engine)
-        start = time.monotonic()
+        start = None
+
+        def launch_started(when):
+            nonlocal start
+            start = when
+
         row["launch"] = False
         try:
-            start = guest.launch(package=package, activity=row["activity"], display=row["display"])
+            guest.launch(package=package, activity=row["activity"], display=row["display"],
+                         on_start=launch_started)
             row["launch"] = True
         finally:
-            row["launch_ms"] = elapsed(start)
+            if start is not None:
+                row["launch_ms"] = elapsed(start)
 
         stage = "observation"
         layout, rgb = observe(engine, start, before, row)

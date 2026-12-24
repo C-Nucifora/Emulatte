@@ -194,10 +194,20 @@ class RunnerTests(unittest.TestCase):
         row = self.invoke("--all")["locked"]
         self.assertEqual(row["outcome"], "launch_failed")
         self.assertFalse(row["launch"])
+        self.assertGreater(row["launch_ms"], 0)
         self.assertIn("Unlock", row["errors"][0])
         self.assertTrue(row["closed"])
         self.assertEqual(self.sim.screens, {})
         self.assertEqual(row["removal"], "left_installed")
+
+    def test_no_launch_time_when_connection_fails_before_send(self):
+        self.need_ring()
+        self.add("offline")
+        with patch.object(run.Guest, "launch", side_effect=ConnectionError("offline")):
+            row = self.invoke("--all")["offline"]
+        self.assertFalse(row["launch"])
+        self.assertIsNone(row["launch_ms"])
+        self.assertTrue(row["closed"])
 
     def test_lost_attach_reply_releases_only_the_new_port(self):
         self.need_ring()
