@@ -24,6 +24,10 @@ public final class FrameDisplayView: NSView {
   /// presenter keeps whatever it was showing.
   private var connecting: SurfaceGeneration?
   private var active: SurfaceGeneration? { presenter?.source.pool?.id }
+  /// Whether a surface pool shows this view's frames or is on its way. The host
+  /// keeps such a view mapped while its window is hidden. The pool's frames
+  /// keep arriving then, and only this view can give their slots back.
+  public var hasSurfaces: Bool { active != nil || connecting != nil }
   /// How long the active pool survives a rejected release or refresh. The engine
   /// rejects them once it has replaced a pool, and the offer that says so comes
   /// on another socket. A second is ample for that and short for a stuck window.

@@ -16,12 +16,15 @@ final class WindowEvents {
   private var failing: Set<Stream> = []
 
   private enum Stream { case events, frames }
+  /// The engine's features, once the stream that carries surface offers is open.
+  private var features: Set<String>?
 
   func show(_ window: DisplayWindow) {
     let id = ObjectIdentifier(window)
     guard windows[id] == nil else { return }
     windows[id] = window
     window.setStreamFailing(!failing.isEmpty)
+    if let features { window.engineAnswered(features) }
     if events == nil {
       let path = window.controlPath
       events = Task { [control = window.control] in
@@ -31,7 +34,8 @@ final class WindowEvents {
           let subscription = FrameSubscription.requesting([], features: features)
           filtered = subscription != .all
           updateFrames(path: path)
-          try await listen(path: path, subscription: subscription, as: .events)
+          try await listen(
+            path: path, subscription: subscription, as: .events, features: features)
         } catch { report(error) }
       }
     }
@@ -56,6 +60,7 @@ final class WindowEvents {
       filtered = false
       health = [:]
       failing = []
+      features = nil
     }
   }
 
@@ -84,7 +89,14 @@ final class WindowEvents {
 
   /// Reconnects for as long as the engine answers commands. The windows say so
   /// once that has failed for a while, and clear up when a connection lasts.
-  private func listen(path: String, subscription: FrameSubscription, as kind: Stream) async throws {
+  ///
+  /// `features` is set for the stream that outlives the visible displays. A
+  /// window asks for surface frames only after that stream is open, so that
+  /// the engine's offer has somewhere to go.
+  private func listen(
+    path: String, subscription: FrameSubscription, as kind: Stream,
+    features: Set<String>? = nil
+  ) async throws {
     let framesOnly = kind == .frames
     while !Task.isCancelled {
       do {
@@ -98,14 +110,22 @@ final class WindowEvents {
           setFailing(kind, false)
         }
         defer { recovery.cancel() }
+        if let features {
+          self.features = features
+          for window in windows.values { window.engineAnswered(features) }
+        }
         for try await event in stream {
           guard !Task.isCancelled else { return }
+          var isSurface = false
           switch event {
+          case .surfacePool, .surfaceFrame: isSurface = true
           case .frame, .layout, .framesOff: break
           default: if framesOnly { continue }
           }
           for window in windows.values {
-            if framesOnly && window.visibleDisplay == nil { continue }
+            // A surface frame lends its window a slot, hidden or not. The engine
+            // may send it on either stream, and the view drops a second copy.
+            if framesOnly && !isSurface && window.visibleDisplay == nil { continue }
             do { try window.handle(event) } catch { window.present(error) }
           }
         }

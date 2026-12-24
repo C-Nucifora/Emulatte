@@ -332,11 +332,23 @@ def exercise(driver, output, home, stack):
                 f"display {launches['Lime']['port']} off", "pause"]
     check(lifecycle == expected, f"Unexpected display shutdown order {lifecycle}")
     check(json.loads(session.read_text()) == record, "Manager lost the paused session")
+
+    def surface_commands():
+        return [line for line in commands() if line.startswith("surface-")]
+
+    # The engine has not listed surface frames so far, and no window may ask for them.
+    check(not surface_commands(), surface_commands())
+    (output / "offer-surfaces").touch()
     open_app("Lime")
     wait("Reopening resumed Android", lambda: commands().count("resume") == 2)
     wait("Lime relaunched", lambda: sum(e.get("launched") == "Lime" for e in events()) == 2)
+    again = [e for e in events() if e.get("launched") == "Lime"][-1]
+    enable = f"surface-enable 1 {again['port']} {record['id']}"
+    wait("Window asked for surface frames", lambda: enable in commands())
     tool("quit", running["Lime"].pid)  # As from the Dock, with the window still open.
     gone("Lime", LAUNCHER_EXIT)
+    # Once, for its own display and this session. No pool came, so the ring carried the frames.
+    check(surface_commands() == [enable], surface_commands())
     wait("Second idle pause", lambda: commands().count("pause") == 3)
     # With the library open, Android must outlast the ten second grace period.
     tool("menu", manager, "Keep Android ready")
@@ -358,6 +370,9 @@ def exercise(driver, output, home, stack):
     check(state() == ([], False), "The background manager kept its Dock icon")
     tool("menu", manager, "Show Android System")
     wait("Android System opened alone", lambda: state() == ([system], True))
+    # The manager's own window shows display 0 and asks like any other.
+    wait("Android System asked for surface frames",
+         lambda: f"surface-enable 1 0 {record['id']}" in commands())
     tool("menu", manager, "Open Library")
     wait("Library joined it", lambda: len(state()[0]) == 2)
     close_library()

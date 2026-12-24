@@ -100,6 +100,8 @@ final class LibraryModel: ObservableObject {
       guard let self else { return }
       // The copy that had them may have quit since this one opened.
       self.claimLaunchers()
+      // An Android System window opened during startup can ask for surfaces now.
+      self.systemDisplay?.sessionPublished(record.id)
       self.syncLaunchers()
       guard self.session.ownsEngine else { return }
       self.notifications.connect(record, instance: self.session.instance)
@@ -220,6 +222,7 @@ final class LibraryModel: ObservableObject {
       self.session.pauseIfIdle()
     }
     systemDisplay = controller
+    if let record = session.record { controller.sessionPublished(record.id) }
     session.wakeSystemWindow()
     controller.setPaused(session.phase == .paused)
     controller.show()

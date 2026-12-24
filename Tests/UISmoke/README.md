@@ -41,6 +41,12 @@ boots and the simulator checks no image signatures.
 * Making Plum 96 points wider and 80 points shorter sends exactly one new
   display mode. Its size change matches the window at the screen scale.
   The manager's Pause Android and Resume Android actions reach the simulator.
+* The simulator's `features` answer has no `surfaces` word for the first two
+  windows, and neither sends a `surface-` command. Before Lime reopens, the
+  driver makes the simulator list `surfaces`. That window sends one
+  `surface-enable` with its own display and the session ID. The simulator
+  never offers a pool, so its frames still come through the ring. The
+  Android System window later asks the same way for display 0.
 * Closing Plum leaves Lime running. The manager pauses Android after both
   display ports disconnect and keeps the session. Reopening Lime resumes
   that session. Quitting the manager shuts down the guest and removes the

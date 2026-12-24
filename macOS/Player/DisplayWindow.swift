@@ -35,6 +35,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var clipboardTask: Task<Void, Never>?
   /// Game controls: the profile, its session and the editor. See WindowControls.swift.
   private let controls: WindowControls
+  /// Surface frames: asks an engine that offers them. See WindowSurfaces.swift.
+  private let surfaces: WindowSurfaces
   private var metricsTask: Task<Void, Never>?
   var usesGameControls: Bool { controls.isOn }
   var canEditGameControls: Bool {
@@ -76,6 +78,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     input = InputView(frame: box, display: index, control: control)
     frames = FrameDisplayView(frame: box)
     controls = WindowControls(input: input, frames: frames)
+    surfaces = WindowSurfaces(window: index, frames: frames, control: control)
     window = WindowHost(
       contentRect: box, styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false)
@@ -165,13 +168,27 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let wasVisible = visible
     visible = visibleDisplay != nil
     if WindowEvents.shared.update(self), wasVisible && !visible {
+      input.releaseInput()
+      // Open rule in SurfaceProtocol: what the producer does for a display that
+      // has an accepted pool and no subscriber. Until the engine's author settles
+      // it, a pool stays mapped while its window is hidden. The view goes on
+      // taking each frame it is lent and giving the slot back. The input size
+      // stays too, because the pool has shown its first frame and no later one
+      // would set the size again.
+      guard !frames.hasSurfaces else { return }
       // The window can still be seen, in Mission Control or as it is uncovered,
       // so it keeps its last picture. The layout may change while nobody
       // watches, so touches wait for the one that comes with the next frame.
-      input.releaseInput()
       setSourceSize(.zero)
       frames.releaseLayoutKeepingPicture()
     }
+  }
+
+  /// The session record exists. Surface frames need its lock on this display.
+  func sessionPublished(_ id: UUID) { if !closing { surfaces.found(session: id) } }
+  /// From `WindowEvents`, once the stream that carries surface offers is open.
+  func engineAnswered(_ features: Set<String>) {
+    if !closing { surfaces.found(features: features) }
   }
 
   private func focusContent() { window.makeFirstResponder(input) }
@@ -481,6 +498,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       }
     case .frame(let display, _) where display == index:
       if window.occlusionState.contains(.visible) { frames.signalNewFrame() }
+    case .surfacePool(let offer):
+      surfaces.take(offer) { [weak self] in
+        self?.showedFirstFrame(width: offer.width, height: offer.height)
+      }
+    case .surfaceFrame(let frame): surfaces.take(frame)
     case .framesOff(let display) where display == index:
       input.releaseInput()
       setSourceSize(.zero)

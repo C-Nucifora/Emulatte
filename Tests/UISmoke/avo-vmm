@@ -116,7 +116,12 @@ class WindowSimulator(Simulator):
     def command(self, line):
         self.log(command=line)
         if line == "features":
-            return FEATURES
+            # The driver makes this file partway through. Windows opened after that ask
+            # for surface frames. This engine agrees and never offers a pool.
+            offers = Path(self.trace.name).with_name("offer-surfaces").exists()
+            return FEATURES + (" surfaces" if offers else "")
+        if line.startswith("surface-enable 1 "):
+            return
         if line == "stats":
             fields = [f"display{s.port}.published={s.sequence} display{s.port}.read=0 "
                       f"display{s.port}.skipped=0 display{s.port}.unchanged=0"

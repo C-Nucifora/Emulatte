@@ -76,6 +76,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let display = try DisplayWindow(
           runtime: record.runtime, managed: record.refreshRate != nil, title: app.label,
           lease: lease, refreshRate: record.refreshRate)
+        display.sessionPublished(record.id)
         display.onClose = { [weak self] in self?.finished() }
         display.onUnlockNeeded = { [weak self] in self?.openSystem(nil) }
         controller = display
