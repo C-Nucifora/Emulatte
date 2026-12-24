@@ -15,6 +15,7 @@ on:
       - '.github/workflows/engine.yml'
   pull_request:
     paths: *engine-paths
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,7 +25,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: changes
+        run: python3 -B Tools/ci_gate.py engine >> "$GITHUB_OUTPUT"
+
   engine:
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.macos != 'false') }}
     name: Engine build and tests (macOS)
     runs-on: xcode-27
     env:

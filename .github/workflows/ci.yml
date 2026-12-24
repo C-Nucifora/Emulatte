@@ -6,6 +6,7 @@ on:
       - main
       - 'work/**'
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,7 +16,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: changes
+        run: python3 -B Tools/ci_gate.py ci >> "$GITHUB_OUTPUT"
+
   macos:
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.macos != 'false') }}
     name: macOS
     runs-on: xcode-27
     steps:
@@ -72,6 +87,7 @@ jobs:
           python3 -B -m unittest discover -s Tests/Android -v
           python3 -B -m unittest discover -s Tests/Acceptance -v
           python3 -B -m unittest discover -s Tests/Compatibility -v
+          python3 -B -m unittest discover -s Tests/CI -v
 
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
