@@ -44,7 +44,7 @@ let summary = try await recorder.stop()  // url, duration, frameCount, droppedFr
 
 `RecordingOptions` picks `.h264` (the default) or `.hevc`, an optional average bit rate, and whether a hardware encoder is required. Initialization throws if it is required and this Mac has none for that codec and size.
 
-`append` copies and may scale on the calling thread. Call it off the main thread. All methods are thread safe. Times are seconds on the `CACurrentMediaTime` clock, which stops while the Mac sleeps, so sleep is left out of the movie.
+`append` copies and may scale on the calling thread. Call it off the main thread. All methods are thread safe, and none of them waits for the encoder. Times are seconds on the `CACurrentMediaTime` clock, which stops while the Mac sleeps, so sleep is left out of the movie.
 
 ### Movie size
 
@@ -64,7 +64,7 @@ Only one frame waits for the encoder. A newer one replaces it and adds to `dropp
 
 ### Finishing
 
-`stop` finishes the file and returns when it is written. Releasing the recorder also finishes it, in the background and with no result. On `NSApplication.willTerminateNotification` the recorder finishes the file and blocks the main thread until it is written, including for a recorder released just before. That wait has no timeout. A recording with no frames throws `noFrames` and leaves no file.
+`stop` finishes the file and returns when it is written. Frames appended after `stop` was called are ignored, even while the encoder still has pictures to take. Releasing the recorder also finishes it, in the background and with no result. On `NSApplication.willTerminateNotification` the recorder finishes the file and blocks the main thread until it is written, including for a recorder released just before. That wait has no timeout. A recording with no frames throws `noFrames` and leaves no file.
 
 The movie is written in fragments, the first after 1 s and then every 10 s. After a writer error, such as a full disk, or a crash, the file plays up to the last fragment on disk. A fragment is written only as new samples arrive. After a writer error `onFailure` runs once, later frames are ignored, and `stop` throws the error.
 
@@ -118,4 +118,4 @@ There is no frame rate ceiling and no cap on a recording's length or file size. 
 
 ## Audio
 
-Audio is not recorded. It would join as a second `AVAssetWriterInput`, added in `WindowRecorder.init` before `startWriting` and marked finished next to the video input in `seal`. Its sample buffers need times from `ticks(at:)` on the same clock, so that paused stretches drop out of both tracks. The source of the guest's audio samples is still open.
+Audio is not recorded. It would join as a second `AVAssetWriterInput`, added in `MovieFile.init` before `startWriting` and marked finished next to the video input in `seal`. Its sample buffers need times from `ticks(at:)` on the same clock, so that paused stretches drop out of both tracks. The source of the guest's audio samples is still open.
