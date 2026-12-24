@@ -227,7 +227,10 @@ class VerifyTests(ScriptCase):
         self.fails("avo-vmm: contains a path into this user")
 
     def test_a_missing_usage_text_fails(self):
-        for key in ("NSMicrophoneUsageDescription", "NSLocalNetworkUsageDescription"):
+        for key in (
+            "NSMicrophoneUsageDescription", "NSCameraUsageDescription", "NSLocationUsageDescription",
+            "NSLocalNetworkUsageDescription",
+        ):
             with self.subTest(key):
                 self.info(**{key: None})
                 self.fails("Info.plist has no " + key)

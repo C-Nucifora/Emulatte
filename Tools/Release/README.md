@@ -138,6 +138,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - `codesign --verify --deep --strict` on the bundle, and each Mach-O on its own.
 - The exact entitlements in the table above, the hardened runtime, and with Developer ID a timestamp and one team.
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
+- `Info.plist` has the usage texts for the microphone, camera, location and local network.
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.
 - No path into the builder's home folder in any file, and no `LSFileQuarantineEnabled`.
 - If there is an update feed, it uses HTTPS and comes with the update key and Sparkle's two signature settings.
@@ -179,4 +180,3 @@ Not tested for other reasons. Nobody has started the packaged app, and there is 
 4. **Image host.** A static file host that takes many files and Range requests. The image holds GPL code, so publish the matching source or a written offer beside it.
 5. **Signing keys.** Who holds the Sparkle key and the image key, and where the backups are. Neither belongs on the web host.
 6. **Licences.** [The engine notes](../Engine/README.md#before-sharing-anything) still say binaries are not cleared for distribution. Settle the engine's BSD attribution and review the notices.
-7. **Usage texts for location and camera.** The app has both entitlements. `Info.plist` also needs `NSLocationUsageDescription` and `NSCameraUsageDescription`, or macOS refuses the request. Add them with the features, and add both keys to the check in `verify.sh`.

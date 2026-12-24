@@ -184,7 +184,7 @@ done < <(find "$app" -type l -print0)
 while IFS= read -r -d '' file; do
     if grep -qaF -- "$HOME/" "$file"; then fail "${file#"$app/"}: contains a path into this user's home folder"; fi
 done < <(find "$app" -type f -print0)
-for key in NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
+for key in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocationUsageDescription NSLocalNetworkUsageDescription; do
     [[ -n $(plist_value "$contents/Info.plist" "$key") ]] || fail "Info.plist has no $key"
 done
 if feed=$(plist_value "$contents/Info.plist" SUFeedURL); then
