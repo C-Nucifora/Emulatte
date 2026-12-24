@@ -81,6 +81,14 @@ Adding children alone would leave AppKit hitting the video view and reporting
 the first responder as the focused element. The hook exposes a group while
 attached. It falls back to AppKit for native status content.
 
+Android has one keyboard, and every action except its own accessibility focus
+[moves that keyboard](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AbstractAccessibilityServiceConnection.java#2341)
+to the display of the view. So a window acts only while it is the key window,
+has no sheet and takes input. Otherwise keys typed in one Mac window could land
+in the app of another. A press, an edit or a custom action brings the window
+forward first, as a click does. Reveal and focus never do, because VoiceOver
+sends them as its cursor moves. The queue checks again before each request.
+
 A successful field focus or press lets the key window take keyboard events
 once the snapshot shows input focus on the same proxy. Either can arrive
 first. Android skips unchanged snapshots, so an already focused field can

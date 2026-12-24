@@ -32,6 +32,11 @@ extension GuestAccessibilityNode.Role {
   var isField: Bool { self == .textField || self == .textArea }
 }
 
+extension GuestAccessibilityAction {
+  /// VoiceOver sends these as its cursor moves, without a command from the person.
+  var followsCursor: Bool { self == .named("a11yFocus") || self == .named("focus") }
+}
+
 /// AppKit imports NSAccessibilityElement callbacks without actor isolation.
 /// Keep the mutable state in a separate object owned by the main actor.
 @MainActor
@@ -272,7 +277,7 @@ final class AndroidElement: NSAccessibilityElement {
   ) -> Bool {
     guard let action, offers(action) else { return false }
     return onMain(false) { state in
-      guard let tree = state.tree else { return false }
+      guard let tree = state.tree, tree.canAct(!action.followsCursor) else { return false }
       tree.send(ElementAction(element: state, action: action, text: text, selection: selection))
       return true
     }

@@ -19,6 +19,16 @@ public final class AccessibilityWatch {
       // since the panel mode from guest.displays() ignores rotation.
       return DisplayGeometry(video: video, pixels: input.sourceSize)
     }
+    tree.canAct = { [weak input] asked in
+      guard let input, input.isInputEnabled, let window = input.window,
+        window.attachedSheet == nil
+      else { return false }
+      if asked && !window.isKeyWindow {
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+      }
+      return window.isKeyWindow
+    }
     let mirror = DisplayMirror(
       tree: tree,
       perform: { request in
@@ -128,8 +138,10 @@ final class DisplayMirror {
       sender = Task { [weak self, perform] in
         for await request in queue {
           guard !Task.isCancelled else { return }
-          // A newer snapshot may have cut the value while an earlier edit ran.
-          guard request.element.offers(request.action) else { continue }
+          // A newer snapshot may have cut the value while an earlier edit ran, and the person
+          // may have moved on to another window.
+          guard request.element.offers(request.action), self?.tree.canAct(false) == true
+          else { continue }
           do {
             try await perform(request)
             guard !Task.isCancelled, request.element.tree != nil else { continue }

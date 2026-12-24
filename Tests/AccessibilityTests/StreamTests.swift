@@ -138,6 +138,40 @@ struct StreamTests {
     #expect(!sent.contains(.named("setText")))
   }
 
+  @Test func dropsQueuedActionsOnceAnotherWindowHasTheKeyboard() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (events, sink) = AsyncStream.makeStream(of: String.self)
+    var isKey = true
+    tree.canAct = { _ in
+      if !isKey { sink.yield("refused") }
+      return isKey
+    }
+    let mirror = DisplayMirror(
+      tree: tree, perform: { request in
+        sink.yield(request.text ?? "press")
+        // The person switches windows while Android works on the first press.
+        if request.text == nil { isKey = false }
+      }, announce: { _, _ in Issue.record("Unexpected announcement.") })
+    defer { mirror.clear() }
+    let json = """
+      {"seq":1,"roots":[1],"focus":null,"truncated":false,"nodes":[
+      {"id":1,"role":"textField","bounds":[0,0,40,40],"children":[],
+       "actions":["click","setText"]}]}
+      """
+    mirror.receive(
+      .snapshot(try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))))
+    let field = try #require(tree.roots.first as? AndroidElement)
+    #expect(field.accessibilityPerformPress())
+    field.setAccessibilityValue("late")
+    var iterator = events.makeAsyncIterator()
+    let first = await iterator.next()
+    let second = await iterator.next()
+    #expect(first == "press")
+    #expect(second == "refused")
+  }
+
   @Test func coalescesAnnouncementsWithoutLosingPriority() async {
     let host = NSView(frame: .zero)
     let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }

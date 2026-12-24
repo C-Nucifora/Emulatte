@@ -36,6 +36,10 @@ final class AccessibilityTree: InputAccessibility {
   weak var host: NSView?
   let geometry: () -> DisplayGeometry
   var send: (ElementAction) -> Void = { _ in }
+  /// Almost every action also moves Android's one keyboard to that view's display. Only the key
+  /// window may do that, or keys typed in another window would land in this app. The argument
+  /// says whether a person asked for the action, which may bring the window forward like a click.
+  var canAct: (_ asked: Bool) -> Bool = { _ in true }
   var post: (Any, NSAccessibility.Notification) -> Void = { element, name in
     NSAccessibility.post(element: element, notification: name)
   }

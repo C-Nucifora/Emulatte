@@ -88,6 +88,33 @@ struct AccessibilityTests {
     #expect(tree.focusedElement == nil)
   }
 
+  @Test func actsOnlyWhereKeysWouldGoAndNeverComesForwardForTheCursor() throws {
+    let tree = makeTree()
+    tree.apply(
+      try snapshot("""
+        {"id":1,"role":"textField","bounds":[0,0,20,20],"children":[],
+         "actions":["a11yFocus","focus","click","setText",{"id":7,"label":"Pin"}]}
+        """))
+    let field = try #require(tree.roots.first as? AndroidElement)
+    var sent = 0
+    var asked: [Bool] = []
+    tree.send = { _ in sent += 1 }
+    tree.canAct = {
+      asked.append($0)
+      return false
+    }
+    field.setAccessibilityFocused(true)
+    field.accessibilityPerformAction(.init(rawValue: "AXScrollToVisible"))
+    #expect(!field.accessibilityPerformPress())
+    field.setAccessibilityValue("a")
+    #expect(field.accessibilityCustomActions()?.first?.handler?() == false)
+    #expect(sent == 0)
+    #expect(asked == [false, false, true, true, true])
+    tree.canAct = { _ in true }
+    #expect(field.accessibilityPerformPress())
+    #expect(sent == 1)
+  }
+
   @Test func keepsIdentityAndPostsOnlyAfterTheSnapshotChanges() throws {
     let tree = makeTree()
     var posts: [NSAccessibility.Notification] = []
