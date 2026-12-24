@@ -650,12 +650,12 @@ An announcement comes from comparing snapshots. The guest sends one when the tex
 
 | `code` | Meaning |
 | --- | --- |
-| `stale` | The last snapshot has no such node, or the view is gone. |
+| `stale` | The last snapshot has no such node, the view is gone or has moved to another display, or the watch has ended. |
 | `refused` | Android returned false, or the view no longer offers the action. A window has no actions, so it always gives this. |
 | `disabled` | No session is open. |
 | `locked` | Android is locked, or sharing is not allowed. |
 
-`increment` and `decrement` use the view's own step if it has one, or a twentieth of the range. `focus` succeeds if the view already has focus. `a11yFocus` scrolls the view into sight. Android's own [accessibility focus](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#15919) works only with touch exploration on. The service does not ask for that, because it would change what a click from the Mac does.
+`increment` and `decrement` use the view's own step if it has one, or a twentieth of the range. `focus` succeeds if the view already has focus, and moves Android's keyboard to its window either way. `a11yFocus` scrolls the view into sight. Android's own [accessibility focus](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#15919) works only with touch exploration on. The service does not ask for that, because it would change what a click from the Mac does.
 
 #### Passwords and logs
 

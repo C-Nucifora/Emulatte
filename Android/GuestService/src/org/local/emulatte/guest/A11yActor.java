@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Bundle;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,7 +28,7 @@ final class A11yActor {
         try {
             // Windows have no actions. A copy leaves the snapshot's own node as it was sent.
             AccessibilityNodeInfo node = shown == null ? null : new AccessibilityNodeInfo(shown);
-            if (node != null && !node.refresh()) {
+            if (node != null && (!node.refresh() || !isOn(node, display))) {
                 throw A11yBridge.stale();
             }
             done = node != null && perform(node, action, request);
@@ -38,6 +39,12 @@ final class A11yActor {
         if (!done) {
             throw refused();
         }
+    }
+
+    /** An app can move to another display, with its views, before the next snapshot of this one. */
+    private static boolean isOn(AccessibilityNodeInfo node, long display) {
+        AccessibilityWindowInfo window = node.getWindow();
+        return window != null && window.getDisplayId() == display;
     }
 
     private static boolean perform(AccessibilityNodeInfo node, Object action, JSONObject request)

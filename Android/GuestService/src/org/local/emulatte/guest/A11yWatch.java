@@ -29,6 +29,8 @@ final class A11yWatch {
     private final A11yAnnouncements mAnnouncements = new A11yAnnouncements();
     private String mSent;
     private long mSeq;
+    /** What this watch last put in {@link A11yBridge#nodes}. */
+    private Map<Integer, A11yNode> mNodes;
 
     private A11yWatch(Context context, A11yBridge bridge, int display, OutputStream out) {
         mContext = context;
@@ -51,6 +53,10 @@ final class A11yWatch {
             // A closed socket can have a partial frame. Never append an error reply.
         } finally {
             bridge.watches.remove(watch);
+            if (watch.mNodes != null) {
+                // Leaves the nodes of a newer watch on the same display.
+                bridge.nodes.remove(display, watch.mNodes);
+            }
         }
     }
 
@@ -117,6 +123,7 @@ final class A11yWatch {
             keys.add(item.node.key);
         }
         // The Mac can act on an element as soon as it reads the snapshot.
+        mNodes = nodes;
         mBridge.nodes.put(display, nodes);
         mBridge.ids.shown(display, keys);
         if (!body.equals(mSent)) {
