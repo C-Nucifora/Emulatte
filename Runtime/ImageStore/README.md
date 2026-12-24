@@ -50,7 +50,8 @@ in use and finish the import before installing another release.
   the signed manifest and its signature as they arrived, up to 24 MiB.
 - `Chunks/<sha256>.xz.part` holds a partial download. A verified file loses
   the `.part` suffix. The next install checks completed files and resumes
-  partial files. A full HTTP response starts that chunk over.
+  partial files. A full HTTP response starts that chunk over. The installer
+  removes a link, folder or pipe found under one of these names.
 - `Staging/` holds the next set. A folder lock allows one writer. The installer
   flushes and verifies every image, flushes the record and directory, then
   renames the directory or swaps it with `Images/` in one operation. Use a

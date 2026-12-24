@@ -86,10 +86,20 @@ struct Storage {
   func prepare() throws {
     try remove(stage)
     guard mkdir(stage.path, 0o700) == 0 else { throw ImageStoreError.storage }
-    if mkdir(cache.path, 0o700) != 0 {
-      var info = stat()
-      guard errno == EEXIST, lstat(cache.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR
-      else { throw ImageStoreError.storage }
+    try removePlanted(cache, unless: S_IFDIR)
+    guard mkdir(cache.path, 0o700) == 0 || errno == EEXIST else { throw ImageStoreError.storage }
+  }
+
+  /// Something else at a path the store owns would fail every later install.
+  /// Opening a named pipe there would also wait forever. Links are not followed.
+  private func removePlanted(_ url: URL, unless type: mode_t) throws {
+    var info = stat()
+    guard lstat(url.path, &info) == 0 else {
+      if errno == ENOENT { return }
+      throw ImageStoreError.storage
+    }
+    if info.st_mode & S_IFMT != type || (type == S_IFREG && info.st_nlink != 1) {
+      try remove(url)
     }
   }
 
@@ -144,6 +154,8 @@ struct Storage {
       for case .data(let chunk) in image.extents where seen.insert(chunk.digest).inserted {
         try Task.checkCancellation()
         let url = chunkURL(chunk)
+        try removePlanted(url, unless: S_IFREG)
+        try removePlanted(url.appendingPathExtension("part"), unless: S_IFREG)
         if FileManager.default.fileExists(atPath: url.path) {
           let file = try FileHandle(forReadingFrom: url)
           defer { try? file.close() }
