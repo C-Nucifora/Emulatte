@@ -220,6 +220,8 @@ class Android:
             return dict(image=dict(revision="test", payloadSHA256="", stockBuild="", fingerprint="",
                                    release="17", sdk="37", type="userdebug", securityPatch=""))
         if op == "icon":
+            if not self.icons:
+                return error("No icon available")
             return icon(req.get("size", 192))
         if op == "app.info":
             activities = [dict(activity=a["activity"], label=a["label"])

@@ -24,7 +24,7 @@ class DeviceTests(unittest.TestCase):
         self.output = io.StringIO()
 
     def start(self, **options):
-        self.sim = Simulator(self.root, primary=True, **options)
+        self.sim = Simulator(self.root, primary=True, icons=True, **options)
         self.sim.__enter__()
         self.addCleanup(self.sim.__exit__)
         self.sim.clipboard = "original"
@@ -153,11 +153,15 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(rows["a11y.action"]["status"], "skipped")
         self.assert_restored()
 
-    def test_app_info_when_smoke_engine_defines_apps(self):
-        self.start()
-        self.sim.apps = [self.sim.app]
-        reply = self.sim.request("app.info", dict(package=self.sim.app["package"]))
-        self.assertEqual(reply["activities"][0]["activity"], self.sim.app["activity"])
+    def test_smoke_engine_keeps_iconless_launchers_and_app_info(self):
+        class WindowSimulator(Simulator):
+            apps = [Simulator.app]
+
+        sim = WindowSimulator(self.root)
+        request = dict(package=sim.app["package"])
+        self.assertFalse(sim.request("icon", request)["ok"])
+        reply = sim.request("app.info", request)
+        self.assertEqual(reply["activities"][0]["activity"], sim.app["activity"])
 
     def test_real_engine_errors_fail(self):
         self.start()

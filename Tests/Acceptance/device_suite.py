@@ -694,7 +694,7 @@ def main(argv=None):
         if args.simulate:
             from sim import Simulator
             args.runtime = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-            sim = stack.enter_context(Simulator(args.runtime, primary=True))
+            sim = stack.enter_context(Simulator(args.runtime, primary=True, icons=True))
             if args.interactive and not args.apk:
                 args.apk = args.runtime / "test.apk"
                 args.apk.write_bytes(b"simulation")

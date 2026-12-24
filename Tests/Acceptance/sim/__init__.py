@@ -232,9 +232,12 @@ class Simulator(Android):
     app = dict(package="local.emulatte.lime", activity="local.emulatte.lime.DisplayActivity",
                label="Lime")
 
-    def __init__(self, runtime, *, primary=False, faults=(), unsupported=()):
+    def __init__(self, runtime, *, primary=False, icons=False, faults=(), unsupported=()):
         super().__init__()
         self.primary = primary
+        # The UI smoke driver makes iconless launchers. Installing an icon
+        # would replace their signed contents while the driver opens them.
+        self.icons = icons
         self.faults = set(faults)
         self.unsupported = set(unsupported)
         self.operations = []
