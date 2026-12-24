@@ -34,6 +34,12 @@ final class ManageRulesTest {
             }
         });
 
+        test("stop and uninstall: active device admins are refused", () -> {
+            ManageRules.refuseAdmin("com.example", false);
+            rejected("active device admin", "refused",
+                    () -> ManageRules.refuseAdmin("com.example", true));
+        });
+
         test("stop: persistent apps and the guest service are refused", () -> {
             ManageRules.refuseStop("com.example", OWN, false);
             rejected("persistent", "refused",

@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.app.KeyguardManager;
+import android.app.admin.DevicePolicyManager;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -30,6 +31,11 @@ final class AppPackages {
     static boolean isSystem(ApplicationInfo app) {
         return (app.flags
                 & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+    }
+
+    static void refuseAdmin(Context context, String packageName) throws RequestException {
+        DevicePolicyManager policy = context.getSystemService(DevicePolicyManager.class);
+        ManageRules.refuseAdmin(packageName, policy != null && policy.packageHasActiveAdmins(packageName));
     }
 
     /** The same test as for launching an app. A failed query denies. */

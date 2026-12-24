@@ -36,11 +36,11 @@ final class Uninstaller {
     static void uninstall(Context context, String name, FileDescriptor connection)
             throws RequestException, IOException {
         String packageName = ManageRules.packageName(name);
+        AppPackages.requireUnlocked(context);
         ApplicationInfo app = AppPackages.require(context, packageName);
         ManageRules.refuseRemoval(
                 packageName, context.getPackageName(), AppPackages.isSystem(app));
-        // Removing data is personal, and nobody can answer a prompt behind the lock screen.
-        AppPackages.requireUnlocked(context);
+        AppPackages.refuseAdmin(context, packageName);
 
         BlockingQueue<Intent> statuses = new LinkedBlockingQueue<>();
         BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -59,6 +59,7 @@ final class Uninstaller {
                     receiver, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
             try (UninstallPromptActivity.Request prompt =
                     new UninstallPromptActivity.Request(context)) {
+                AppPackages.requireUnlocked(context);
                 requireConnected(connection);
                 context.getPackageManager().getPackageInstaller()
                         .uninstall(packageName, status.getIntentSender());

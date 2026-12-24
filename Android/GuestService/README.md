@@ -262,7 +262,7 @@ These checks cannot rule out a race. The connection can close just after a check
 {"v":1,"op":"uninstall","package":"com.example.app"}
 ```
 
-The guest refuses its own package and every system app, including an updated one, with `"code":"refused"`. It then asks `PackageInstaller.uninstall()`, which answers a caller without `DELETE_PACKAGES` with a confirmation. The guest opens it on display 0. It replies after Android reports the result, with no deadline or progress frame. If the user presses Cancel or Back, or taps outside the prompt, the error has `"code":"cancelled"`.
+The guest refuses its own package, active device admins and every system app, including an updated one, with `"code":"refused"`. It then asks `PackageInstaller.uninstall()`, which answers a caller without `DELETE_PACKAGES` with a confirmation. The guest opens it on display 0. It replies after Android reports the result, with no deadline or progress frame. If the user presses Cancel or Back, or taps outside the prompt, the error has `"code":"cancelled"`.
 
 Pressing Home takes the prompt off the screen and Android reports nothing, so the request waits until the Mac closes the connection. If the prompt closes in front of the guest's own activity and no result follows within about 5 seconds, the request fails.
 
@@ -276,7 +276,9 @@ Close the connection to cancel. Android cannot withdraw a pending uninstall, so 
 {"v":1,"op":"app.stop","package":"com.example.app"}
 ```
 
-The app stays stopped, without its alarms and notifications, until something starts it again. The guest refuses its own package and persistent apps, which Android would leave running, with `"code":"refused"`. Other system apps are allowed. Android ignores a few protected packages without saying so, so the guest reads the stopped flag back and reports `"code":"refused"` if it is not set.
+The guest refuses its own package, persistent apps, active device admins and stops barred by Android's app control policy. Other system apps are allowed. Android ignores a force stop for a protected package. The guest checks the stopped flag afterwards and replies with `"code":"refused"` if the flag is clear. An already stopped package can still have the flag set.
+
+Android finishes foreground activities and stops the app's processes. The package stays stopped until something starts it again. Android sends a restart broadcast that removes alarms for a non-system UID and cancels jobs the app scheduled. This can affect alarms of other packages sharing the UID. Jobs scheduled on the app's behalf stay queued but cannot run while it is stopped. The reply does not wait for broadcast receivers.
 
 ### Settings pages
 

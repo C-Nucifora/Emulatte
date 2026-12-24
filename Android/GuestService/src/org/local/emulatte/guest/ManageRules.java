@@ -55,6 +55,12 @@ final class ManageRules {
         }
     }
 
+    static void refuseAdmin(String name, boolean activeAdmin) throws RequestException {
+        if (activeAdmin) {
+            throw new RequestException(name + " is an active device admin", REFUSED);
+        }
+    }
+
     /** Android leaves a persistent app running when it force-stops the package. */
     static void refuseStop(String name, String ownPackage, boolean persistent)
             throws RequestException {
