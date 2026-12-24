@@ -22,10 +22,18 @@
         var settings = RuntimeConfiguration()
         settings.executable = standard
         settings.images = images
+        #expect(throws: PlayerError.self) { try settings.validate() }
+        let key = folder.appending(path: "test.avbpubkey")
+        try Data("public key".utf8).write(to: key)
+        settings.avbKey = key
         try settings.validate()
         #expect(!settings.isDeveloperEngine)
 
         let developer = try makeExecutable(named: "avo-vmm-dev", in: folder)
+        #expect(settings.engine(with: nil) == standard)
+        settings.avbKey = nil
+        #expect(settings.engine(with: nil) == developer)
+        #expect(settings.isDeveloperEngine)
         settings.executable = developer
         try settings.validate()
         #expect(settings.isDeveloperEngine)
@@ -44,6 +52,9 @@
           var settings = RuntimeConfiguration()
           settings.executable = url
           settings.images = images
+          let key = folder.appending(path: "test.avbpubkey")
+          try Data("public key".utf8).write(to: key)
+          settings.avbKey = key
           try settings.validate()
         }
 

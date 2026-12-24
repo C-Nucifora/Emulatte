@@ -15,6 +15,15 @@ public struct BundledRuntime: Equatable, Sendable {
   public var engine: URL {
     app.appending(path: "Contents/Helpers/\(RuntimeConfiguration.standardEngineName)")
   }
+  public var developerEngine: URL {
+    app.appending(path: "Contents/Helpers/\(RuntimeConfiguration.developerEngineName)")
+  }
+  public var avbKey: URL? {
+    let key = app.appending(path: "Contents/Resources/Emulatte.avbpubkey")
+    var info = stat()
+    // Only a missing key allows a development fallback. Check unreadable files at start.
+    return lstat(key.path, &info) != 0 && errno == ENOENT ? nil : key
+  }
   public var renderer: URL {
     app.appending(path: "Contents/Resources/Renderer", directoryHint: .isDirectory)
   }
@@ -30,14 +39,14 @@ public struct BundledRuntime: Equatable, Sendable {
     return bundle.pathExtension == "app" ? bundle : nil
   }
 
-  /// Only the standard engine name counts, so a developer engine is never a default.
   /// Presence is enough here. A damaged engine or renderer fails the checks at
   /// start and doesn't quietly turn the app into a development build.
   public init?(app: URL) {
     var info = stat()
-    for path in ["Contents/Helpers/avo-vmm", "Contents/Resources/Renderer"] {
-      guard lstat(app.appending(path: path).path, &info) == 0 else { return nil }
-    }
+    guard lstat(app.appending(path: "Contents/Resources/Renderer").path, &info) == 0,
+      lstat(app.appending(path: "Contents/Helpers/avo-vmm").path, &info) == 0
+        || lstat(app.appending(path: "Contents/Helpers/avo-vmm-dev").path, &info) == 0
+    else { return nil }
     self.app = app
     let plist = NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist"))
     let build = plist?["CFBundleVersion"] as? String
@@ -142,7 +151,7 @@ enum RuntimeChecks {
   static let layerLibrary = "avo-layer/libVkLayer_avo_native_astc.dylib"
 
   static func engine(_ engine: URL, bundled: BundledRuntime?) throws {
-    let builtIn = bundled.map { samePath(engine, $0.engine) } ?? false
+    let builtIn = bundled.map { samePath(engine, $0.engine) || samePath(engine, $0.developerEngine) } ?? false
     let failure = PlayerError(
       builtIn
         ? "The built-in engine is damaged. Reinstall Emulatte."
@@ -156,6 +165,19 @@ enum RuntimeChecks {
     if builtIn, let app = bundled?.app {
       guard let path = realPath(engine), isInside(path, [app]) else { throw failure }
     }
+  }
+
+  static func publicKey(_ key: URL, bundled: BundledRuntime?) throws -> Data {
+    if let bundled, let resource = bundled.avbKey, samePath(key, resource) {
+      guard let path = realPath(key), isInside(path, [bundled.app]) else {
+        throw PlayerError("The built-in Android public key is damaged. Reinstall Emulatte.")
+      }
+    }
+    var info = stat()
+    guard key.isFileURL, lstat(key.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      let data = try? Data(contentsOf: key), !data.isEmpty
+    else { throw PlayerError("Choose a readable Android public key file in Runtime.") }
+    return data
   }
 
   /// Returns the libraries the engine will load, with links resolved.
@@ -174,7 +196,8 @@ enum RuntimeChecks {
   static func layer(for engine: URL, bundled: BundledRuntime?) throws -> (
     folder: URL, library: URL
   )? {
-    guard let bundled, samePath(engine, bundled.engine) else { return nil }
+    guard let bundled, samePath(engine, bundled.engine) || samePath(engine, bundled.developerEngine)
+    else { return nil }
     let folder = bundled.renderer.appending(path: "avo-layer", directoryHint: .isDirectory)
     var info = stat()
     guard lstat(folder.path, &info) == 0 else { return nil }

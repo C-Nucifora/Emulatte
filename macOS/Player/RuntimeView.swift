@@ -91,16 +91,25 @@ struct RuntimeView: View {
         }.pickerStyle(.segmented)
         if session.settings.mode == .managed {
           engineRow
+          if let key = bundled?.avbKey {
+            builtIn("Android public key", value: $session.settings.avbKey, folder: false,
+                    version: nil, detail: key.path)
+          } else {
+            path("Android public key", value: $session.settings.avbKey, folder: false)
+          }
           if session.engineIdentity.map({ $0.variant == "developer" }) ?? session.settings.isDeveloperEngine {
             VStack(alignment: .leading, spacing: 4) {
-              Label("Developer engine", systemImage: "exclamationmark.triangle.fill")
+              Label("Development setup", systemImage: "exclamationmark.triangle.fill")
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.orange)
-              Text("This build is for development images and relaxes SELinux.")
+              Text("Emulatte uses avo-vmm-dev. It skips image verification and relaxes SELinux.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
+          } else if session.settings.avbKey == nil, bundled?.avbKey == nil {
+            Text("The release engine needs a public key. For a development image, choose avo-vmm-dev.")
+              .font(.callout).foregroundStyle(.secondary)
           }
           if !needsImage {
             path("Android images", value: $session.settings.images)

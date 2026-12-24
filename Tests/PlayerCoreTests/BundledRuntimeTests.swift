@@ -29,14 +29,59 @@
       }
     }
 
-    @Test func aDeveloperEngineInTheBundleIsNeverADefault() throws {
+    @Test func aDeveloperBundleNeedsNoPublicKey() throws {
       try withFakeApp { fake in
         let developer = fake.app.appending(path: "Contents/Helpers/avo-vmm-dev")
+        try files.removeItem(at: fake.key)
         try files.moveItem(at: fake.engine, to: developer)
-        #expect(BundledRuntime(app: fake.app) == nil)
+        let checked = try #require(try fake.validate())
+        #expect(checked.engine.path == developer.path)
+        #expect(checked.boot.state == .developer)
+      }
+    }
+
+    @Test func aMissingKeyAllowsOnlyTheDeveloperEngine() throws {
+      try withFakeApp { fake in
+        try files.removeItem(at: fake.key)
+        let error = #expect(throws: PlayerError.self) { try fake.validate() }
+        #expect(error?.message.contains("public key") == true)
+        let developer = fake.app.appending(path: "Contents/Helpers/avo-vmm-dev")
+        try makeFile(developer, mode: 0o755)
+        let checked = try #require(try fake.validate())
+        #expect(checked.engine.path == developer.path)
+        #expect(checked.boot.state == .developer)
+        #expect(throws: PlayerError.self) {
+          try fake.validate(FakeSignatures(team: "TEAM123456", refused: "avo-vmm-dev"))
+        }
+        try makeFile(fake.key, "")
+        #expect(throws: PlayerError.self) { try fake.validate() }
+      }
+    }
+
+    @Test func aKeySelectsReleaseAndAnOverrideTakesPrecedence() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        try makeFile(bundled.developerEngine, mode: 0o755)
+        let checked = try #require(try fake.validate())
+        #expect(checked.engine == bundled.engine)
+        #expect(checked.boot.state == BootMode.release(Data("bundled".utf8)).state)
         var settings = RuntimeConfiguration()
         settings.images = fake.images
-        #expect(!settings.isConfigured(with: BundledRuntime(app: fake.app)))
+        let key = fake.root.appending(path: "test.avbpubkey")
+        settings.avbKey = key
+        #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: bundled, signing: FakeSignatures())
+        }
+        try makeFile(key, "override")
+        let restored = try JSONDecoder().decode(
+          RuntimeConfiguration.self, from: JSONEncoder().encode(settings))
+        let overridden = try #require(
+          try restored.checkedFiles(bundled: bundled, signing: FakeSignatures()))
+        #expect(overridden.boot.state == BootMode.release(Data("override".utf8)).state)
+        settings.executable = bundled.developerEngine
+        let explicit = try #require(
+          try settings.checkedFiles(bundled: bundled, signing: FakeSignatures()))
+        #expect(explicit.boot.state == .developer)
       }
     }
 
@@ -137,6 +182,7 @@
     }
 
     @Test(arguments: [
+      "Contents/Resources/Emulatte.avbpubkey",
       "Contents/Resources/Renderer/lib64/libgfxstream_backend.dylib",
       "Contents/Resources/Renderer/lib64/vulkan/libMoltenVK.dylib",
       "Contents/Resources/Renderer/avo-layer/libVkLayer_avo_native_astc.dylib",
@@ -353,6 +399,7 @@
     let root: URL
     var app: URL { root.appending(path: "Emulatte.app", directoryHint: .isDirectory) }
     var engine: URL { app.appending(path: "Contents/Helpers/avo-vmm") }
+    var key: URL { app.appending(path: "Contents/Resources/Emulatte.avbpubkey") }
     var frameworks: URL { app.appending(path: "Contents/Frameworks") }
     var renderer: URL {
       app.appending(path: "Contents/Resources/Renderer", directoryHint: .isDirectory)
@@ -400,6 +447,7 @@
       at: fake.app.appending(path: "Contents"), withIntermediateDirectories: true)
     try plist.write(to: fake.app.appending(path: "Contents/Info.plist"))
     try makeFile(fake.engine, mode: 0o755)
+    try makeFile(fake.key, "bundled")
     try files.createDirectory(at: fake.images, withIntermediateDirectories: false)
 
     let view = fake.renderer

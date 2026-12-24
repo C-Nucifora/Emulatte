@@ -602,6 +602,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         let result = try await initialLibrary(session.guest)
         try Task.checkCancellation()
         guard identifier == token, plan.process?.isRunning != false else { return }
+        try plan.recordBootState()
         try session.publish()
         record = session
         replaceLibrary(result)

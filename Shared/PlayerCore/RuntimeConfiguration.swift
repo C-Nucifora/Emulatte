@@ -33,6 +33,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public static let acceptedEngineNames: Set<String> = [standardEngineName, developerEngineName]
   public var mode: Mode = .managed
   public var executable: URL?
+  /// A developer can test a signed image before its public key ships in the app.
+  public var avbKey: URL?
   /// Explicitly selecting a folder imports its current contents on the next start.
   /// An ordinary restart reopens the saved private snapshot.
   public var images: URL? {
@@ -81,15 +83,12 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     mode == .managed ? engine(with: bundled) != nil && images != nil : activeRuntime != nil
   }
 
-  /// A chosen engine or renderer wins over the built-in one.
-  public func engine(with bundled: BundledRuntime?) -> URL? { executable ?? bundled?.engine }
-
   public func rendererFolder(with bundled: BundledRuntime?) -> URL? {
     renderer ?? (softwareRendering ? nil : bundled?.renderer)
   }
 
   public var isDeveloperEngine: Bool {
-    mode == .managed && executable?.lastPathComponent == Self.developerEngineName
+    mode == .managed && engine(with: BundledRuntime.current)?.lastPathComponent == Self.developerEngineName
   }
 
   public func validate(
@@ -101,6 +100,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   struct Files {
     let engine: URL
+    let boot: BootMode
     let renderer: URL?
     /// The folder to name in VK_ADD_LAYER_PATH.
     let layers: URL?
@@ -163,7 +163,9 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     else {
       throw PlayerError("The engine accepts 64 to 8192 pixels per side and 24 to 240 Hz.")
     }
-    return Files(engine: engine, renderer: renderer, layers: layers)
+    return Files(
+      engine: engine, boot: try bootMode(engine: engine, bundled: bundled),
+      renderer: renderer, layers: layers)
   }
 
   // Android 17 Cuttlefish's first-stage fstab also needs the chained vbmeta partitions.
@@ -178,13 +180,19 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     try PlayerPaths.privateDirectory(PlayerPaths.support)
     if mode == .attach, let activeRuntime {
       return RuntimePlan(
-        runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil, log: nil)
+        runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil, log: nil,
+        bootState: nil)
     }
     guard let images, let files else { throw PlayerError("The engine is not configured.") }
+    let identity = EngineBinary.identity(from: files.engine)
+    let features = EngineBinary.features(from: files.engine)
+    try files.boot.checkEngine(identity: identity, features: features)
     let selected = try instanceStore.resolve(
       source: images, names: Self.imageNames, selection: selection, dataSizeGiB: dataSizeGiB)
     try Task.checkCancellation()
     let instance = instanceStore.directory(for: selected)
+    let bootState = files.boot.state
+    try bootState.check(in: instance)
     let snapshot = instance.appending(path: "Images", directoryHint: .isDirectory)
     let process = Process()
     process.executableURL = files.engine
@@ -224,14 +232,19 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let renderer = files.renderer {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
+    do {
+      arguments += try files.boot.arguments(in: runtime)
+    } catch {
+      try? FileManager.default.removeItem(at: runtime)
+      throw error
+    }
     let options = RuntimeGates.bootOptions(
-      for: selected.id, engine: EngineBinary.features(from: files.engine),
-      cameraAuthorized: cameraAuthorized)
+      for: selected.id, engine: features, cameraAuthorized: cameraAuthorized)
     process.arguments = arguments + options.arguments
     process.standardInput = FileHandle.nullDevice
     return RuntimePlan(
       runtime: runtime, selection: selected, process: process, camera: options.camera,
-      identity: EngineBinary.identity(from: files.engine), log: log)
+      identity: identity, log: log, bootState: bootState)
   }
 }
 
@@ -243,7 +256,13 @@ public struct RuntimePlan: Sendable {
   public let camera: EngineCamera?
   public let identity: EngineIdentity?
   public let log: EngineLog?
+  let bootState: InstanceBootState?
   public var controlPath: String { runtime.appending(path: "control.sock").path }
+
+  /// A refused image never reaches the first app list.
+  public func recordBootState() throws {
+    if let instance, let bootState { try bootState.save(in: instance) }
+  }
 
   public func cleanUp() {
     guard let process, !process.isRunning else { return }
