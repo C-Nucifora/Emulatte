@@ -57,7 +57,7 @@ File export and folder access use Android's file picker.
 | `FORCE_STOP_PACKAGES` | Force-stop an app for `app.stop`, with no prompt. Listed in the privapp allowlist. |
 | `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
-| `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager, switch Android's location setting for `location.set`, and switch the service's own accessibility service on and off. The permission covers every secure setting. The service uses it only for these three, and the last changes only the two settings named under [Accessibility](#accessibility). Listed in the privapp allowlist. |
+| `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager, switch Android's location setting for `location.set`, set motion and contrast for `host.state`, and switch the service's own accessibility service on and off. The permission covers every secure and global setting. The service uses it only for these four. [Host state](#host-state) and [Accessibility](#accessibility) name the settings that the last two change. Listed in the privapp allowlist. |
 | `MODIFY_DAY_NIGHT_MODE` | Set light or dark for `host.state`. Listed in the privapp allowlist. |
 | `CHANGE_CONFIGURATION` | Set system languages and font scale for `host.state`. Listed in the privapp allowlist. |
 | `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
@@ -163,7 +163,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `a11y.watch` | `display` | event stream |
 | `a11y.action` | `display`, `node`, `action`, with `text` for `setText` and `selection` for `setSelection` | none |
 | `clock.set` | `millis`, optional `timezone` | none |
-| `host.state` | optional `appearance`, `languages`, `hour24`, `fontScale`, `resume` | `following` |
+| `host.state` | optional `appearance`, `languages`, `hour24`, `fontScale`, `reduceMotion`, `increaseContrast`, `resume` | `following`, `held` |
 | `location.set` | `enabled` | none |
 | `shutdown` | none | none |
 
@@ -758,7 +758,7 @@ Android does not move a clock that is less than 2 seconds out, but still accepts
 `host.state` makes Android match the Mac. Every field is optional, and the guest leaves an absent item alone.
 
 ```json
-{"v":1,"op":"host.state","appearance":"dark","languages":["en-AU","fr-FR"],"hour24":true,"fontScale":1.0}
+{"v":1,"op":"host.state","appearance":"dark","languages":["en-AU","fr-FR"],"hour24":true,"fontScale":1.0,"reduceMotion":true,"increaseContrast":false}
 ```
 
 | Field | Value | How the guest applies it |
@@ -767,27 +767,52 @@ Android does not move a clock that is less than 2 seconds out, but still accepts
 | `languages` | non-empty array of BCP 47 tags, preferred first | `IActivityManager.updatePersistentConfigurationWithAttribution()`, the call under Settings' `LocalePicker`. Needs `CHANGE_CONFIGURATION` and `WRITE_SETTINGS`. The tag Android selects for `persist.sys.locale` must fit in 91 UTF-8 bytes. |
 | `hour24` | boolean | `Settings.System.TIME_12_24`, then the `TIME_SET` broadcast that tells running apps. The setting needs `WRITE_SETTINGS`. The broadcast is protected, and Android lets a persistent system app send it. |
 | `fontScale` | number from 0.85 to 2.0 | The same persistent configuration update as languages. Needs `CHANGE_CONFIGURATION` and `WRITE_SETTINGS`. |
-| `resume` | array of the four names above | Follow these items again. |
+| `reduceMotion` | boolean | `Settings.Global` `window_animation_scale`, `transition_animation_scale` and `animator_duration_scale`, all floats. 0 when on, 1 when off. Needs `WRITE_SECURE_SETTINGS`. |
+| `increaseContrast` | boolean | `Settings.Secure` `contrast_level`, a float from -1 to 1, set to 1 when on and 0 when off, and `high_text_contrast_enabled`, set to 1 or 0. Needs `WRITE_SECURE_SETTINGS`. |
+| `resume` | array of the six names above | Follow these items again. |
 
 The guest sends language and font scale changes in one configuration update. It reads the live configuration because Android saves both settings together later. Appearance, language and font changes can recreate activities, including a picker or install prompt.
 
+Motion and contrast are each one item over several settings. The guest reads all of them, so a change to any one in Android stops that item. A new value such as half-speed animations or medium contrast counts too. Reduce Motion writes what Android's "Remove animations" switch writes. With `high_text_contrast_enabled` the guest also sets `accessibility_hct_rect_prompt_status` to 2, as Settings does. Without it, Settings turns high contrast text off after a system update and asks the user to choose again. Android 17 also has a `reduce_motion` key, but only among its Wear OS settings, so the guest leaves it alone.
+
 A bad value in any field is rejected before anything changes. The guest writes only what differs from Android's current value. If Android refuses one item, the guest still applies the others and then replies with an error.
 
-The Mac follows each item until the user changes it in Android. The guest remembers what Android reported after its last write. If the current value differs from that, it stops writing the item until a request names it in `resume`. Before the first write, a value that differs from both a new instance's default and the Mac's counts as the user's choice. The defaults are light, `en-US`, no time format and the device's font scale. The guest notices a change at the next request, so a user who changes a setting and changes it back before then goes unnoticed.
+The Mac follows each item until the user changes it in Android. The guest remembers what Android reported after its last write. If the current value differs from that, it stops writing the item until a request names it in `resume`. Before the first write, a value that differs from both a new instance's default and the Mac's counts as the user's choice. The defaults are light, `en-US`, no time format, the device's font scale, full motion and standard contrast. The guest notices a change at the next request, so a user who changes a setting and changes it back before then goes unnoticed.
 
 If the guest reads back a third value after a write, it treats that as an Android change and stops following the item. If the old value remains, the guest reports a refusal.
 
-`following` lists the items that are not stopped, including any the request left out:
+`following` lists the items that are not stopped, including any the request left out. `held` lists the stopped ones:
 
 ```json
-{"v":1,"ok":true,"following":["appearance","hour24","languages"]}
+{"v":1,"ok":true,"following":["appearance","hour24","languages","reduceMotion","increaseContrast"],"held":["fontScale"]}
 ```
 
-`host.state` works while Android is locked. It carries no personal data, and the reply holds only item names. That matters because Android may lock before the Mac sends a change.
+A guest from before motion and contrast ignores the two fields, sends no `held` and rejects a `resume` that names them. The Mac then retries without those names and says the image is too old for them.
 
-The Mac sends the request when the guest first answers, when one of these settings changes, after a resume or wake and when you open the Android Runtime page. macOS has no system-wide font scale, so Emulatte's Text size setting picks 0.85, 1.0, 1.15 or 1.3. A language tag without a region gets the Mac's region. If the first tag names a different region, the Mac keeps it and adds the `rg` extension, as in `en-US-u-rg-dezzzz`. Android's ICU uses that region for some formats, such as the first day of the week and measurement units, but not for the date order.
+`host.state` works while Android is locked. The request holds settings, not content, and the reply holds only item names. That matters because Android may lock before the Mac sends a change.
 
-These platform calls were read in the `android-17.0.0_r2` sources and compiled against Android 17's platform classes. None of this has run on a device.
+Android apps can read motion and contrast, and either can hint at a disability. The Mac sends both unless the user switches them off.
+
+The Mac reads `NSWorkspace`'s Reduce Motion and Increase Contrast options. One switch covers both, on by default, and each Android instance keeps its own. The Mac sends the request when the guest first answers, when one of these settings changes, after a resume or wake and when you open the Android Runtime page. macOS has no system-wide font scale, so Emulatte's Text size setting picks 0.85, 1.0, 1.15 or 1.3. A language tag without a region gets the Mac's region. If the first tag names a different region, the Mac keeps it and adds the `rg` extension, as in `en-US-u-rg-dezzzz`. Android's ICU uses that region for some formats, such as the first day of the week and measurement units, but not for the date order.
+
+These platform calls were read in the `android-17.0.0_r2` sources and compiled against Android 17's platform classes. None of this has run on a device. For motion and contrast:
+
+- [SettingsProvider.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java#1686) requires `WRITE_SECURE_SETTINGS` to write a global or [secure](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java#1994) setting, and [lets a platform-signed app read](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java#2521) hidden ones.
+- [WindowManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#6334) applies a changed animation scale. [UiModeManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/UiModeManagerService.java#1715) reads the contrast level, and [AccessibilityManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilityManagerService.java#4551) reads high contrast text.
+- Settings' [RemoveAnimationsPreference.kt](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/accessibility/colorandmotion/ui/RemoveAnimationsPreference.kt#154) writes the three scales, and [HighContrastTextMigrationReceiver.java](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/accessibility/HighContrastTextMigrationReceiver.java#101) is what the prompt status stops.
+
+#### Device checklist
+
+None of this has run on Android. A device run must confirm that:
+
+1. The image boots, and no SELinux denial appears for `player_guest_app`.
+2. With Reduce Motion on, window, activity and in-app animations stop without restarting apps. Turning it off brings them back.
+3. With Increase Contrast on, system colours and text outlines change. Turning it off restores both. Note whether open apps restart.
+4. Changing any one animation scale, the colour contrast or "Outline text" in Android stops that item, and the other keeps following. Turning the Mac's switch off and on brings it back.
+5. A new instance takes the Mac's values, and one with settings already changed in Android keeps them.
+6. An image update on the same data disk leaves high contrast text on.
+7. Both arrive while Android is locked.
+8. On the Mac, toggling either option in System Settings arrives without relaunching Emulatte, and dark appearance is still detected with Increase Contrast on.
 
 ### Location
 

@@ -33,8 +33,9 @@
     <uses-permission android:name="android.permission.MANAGE_TIME_AND_ZONE_DETECTION" />
 
     <!-- WindowManager checks this for per-display density changes. LocationManager checks it
-         to switch Android's location setting for location.set. The service also uses it to
-         switch its own accessibility service on and off. -->
+         to switch Android's location setting for location.set. host.state writes the animation
+         scales and contrast settings with it. The service also uses it to switch its own
+         accessibility service on and off. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <!-- host.state. Android locks night mode to holders of MODIFY_DAY_NIGHT_MODE. Changing the
