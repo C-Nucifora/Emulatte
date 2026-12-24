@@ -1,6 +1,7 @@
 import Darwin
 import EngineClient
 import Foundation
+import SystemConfiguration
 
 /// Inputs are snapshots. Collecting never prepares an instance or launches the engine.
 public struct DiagnosticsBundle: Sendable {
@@ -187,19 +188,22 @@ extension DiagnosticsBundle {
   /// app-defined log formats or sensitive text split across lines. Inspect before sharing.
   static func redact(
     _ text: String, home: String = NSHomeDirectory(), user: String = NSUserName(),
-    fullName: String = NSFullUserName(), includeApps: Bool = false, excludePaths: Bool = false
+    fullName: String = NSFullUserName(), computer: [String] = computerNames,
+    includeApps: Bool = false, excludePaths: Bool = false
   ) -> String {
-    let names = [fullName, user].filter { !$0.isEmpty }
+    // Whole names only. Cutting a short name out of other words would spell it out.
+    let names = ([fullName, user] + computer).filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+      .map { NSRegularExpression.escapedPattern(for: $0.precomposedStringWithCanonicalMapping) }
+    let name = names.isEmpty ? nil : try! NSRegularExpression(
+      pattern: #"(?i)(?<![\p{L}\p{N}])(?:\#(names.joined(separator: "|")))(?=['’]?s?(?![\p{L}\p{N}]))"#)
     return text.split(whereSeparator: \.isNewline).compactMap { raw -> String? in
-      var line = String(raw)
+      var line = String(raw).precomposedStringWithCanonicalMapping
       if excludePaths, path.matches(line) { return nil }
       if !home.isEmpty {
         line = line.replacingOccurrences(of: home, with: "~", options: .caseInsensitive)
       }
       guard !privateLine.matches(line), includeApps || !package.matches(line) else { return nil }
-      for name in names {
-        line = line.replacingOccurrences(of: name, with: "~", options: .caseInsensitive)
-      }
+      if let name { line = name.replacing(line, with: "~") }
       return address.replacing(line, with: "<address>")
     }.joined(separator: "\n")
   }
@@ -222,6 +226,18 @@ extension DiagnosticsBundle {
   private func clean(_ value: String) -> String {
     Self.redact(value, includeApps: includeApps, excludePaths: true)
   }
+
+  /// What this Mac is called in Sharing settings, on the local network and by programs.
+  static let computerNames: [String] = {
+    var buffer = [CChar](repeating: 0, count: 256)
+    _ = gethostname(&buffer, buffer.count - 1)
+    let host = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    let names = [
+      SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?,
+      host, host.split(separator: ".").first.map(String.init),
+    ]
+    return names.compactMap { $0 }.filter { $0 != "localhost" && $0.contains(where: \.isLetter) }
+  }()
 
   private static func completeLines(_ data: Data, limit: Int) -> Data {
     guard data.count > limit else { return data }

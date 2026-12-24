@@ -46,6 +46,29 @@ struct DiagnosticsBundleTests {
     #expect(DiagnosticsBundle.redact(kept, includeApps: true) == kept)
   }
 
+  @Test func redactsTheComputerName() throws {
+    func redact(_ text: String) -> String {
+      DiagnosticsBundle.redact(
+        text, home: "/Users/pat", user: "pat", fullName: "", computer: ["Studio of Sam", "Studio-of-Sam", "Mac"],
+        includeApps: true)
+    }
+    #expect(redact("Studio of Sam is studio-of-sam.local") == "~ is ~.local")
+    #expect(redact("Mac15,6 machine Mac") == "Mac15,6 machine ~")
+    // The names this Mac reports are the default.
+    let name = try #require(Foundation.Host.current().localizedName)
+    let result = DiagnosticsBundle.redact("named \(name) here", user: "", fullName: "", includeApps: true)
+    #expect(!result.contains(name))
+  }
+
+  @Test func shortNamesAreNotCutOutOfOtherWords() {
+    func redact(_ text: String) -> String {
+      DiagnosticsBundle.redact(text, home: "", user: "pat", fullName: "Jose\u{301} Pat", computer: [])
+    }
+    // "com~ible" would tell a reader what the name is.
+    #expect(redact("compatible patch") == "compatible patch")
+    #expect(redact("Pat's, pats, pat_1 and José Pat") == "~'s, ~s, ~_1 and ~")
+  }
+
   private struct Manifest: Decodable {
     let files: [String: Int]
     let logTailBytes: Int
