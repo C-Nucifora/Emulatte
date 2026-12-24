@@ -651,6 +651,12 @@ final class RuntimeManager: NSObject, ObservableObject {
       .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
   }
 
+  func removedPackage(_ package: String) {
+    // A list requested before Android confirmed removal can still be in flight.
+    latestRefresh = UUID()
+    library.removeAll { $0.package == package }
+  }
+
   func refresh() async throws {
     try Task.checkCancellation()
     guard let record, ready else { throw PlayerError("Start Android to refresh your apps.") }

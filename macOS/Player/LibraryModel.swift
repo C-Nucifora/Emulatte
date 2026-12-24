@@ -279,6 +279,10 @@ final class LibraryModel: ObservableObject {
         try Task.checkCancellation()
         try await session.refresh()
         try Task.checkCancellation()
+        let listed = Set(session.library.map(\.package))
+        for package in appManagement.pendingRemovals.subtracting(listed) {
+          clearInstalledFlag(for: package)
+        }
         // Ask Android again for the icons of the apps that changed.
         for app in settled.changed(in: session.library.map(LauncherApp.init)) {
           iconTasks[app.package] = nil

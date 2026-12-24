@@ -15,6 +15,7 @@ struct AppManagement {
   var sheet: Selection?
   var supported = true
   var refreshOnResume = false
+  var pendingRemovals = Set<String>()
   var tasks: [UUID: Task<Void, Never>] = [:]
 
   mutating func disconnect() {
@@ -84,30 +85,47 @@ extension LibraryModel {
     }
     appManagement.tasks[selection.id] = Task {
       let guest = selection.record.guest
+      let package = selection.app.package
+      var removed = false
       var failure: (any Error)?
       do {
         try Task.checkCancellation()
         if uninstall {
-          try await guest.uninstall(package: selection.app.package)
+          try await guest.uninstall(package: package)
+          removed = true
         } else {
-          try await guest.forceStop(package: selection.app.package)
+          try await guest.forceStop(package: package)
         }
       } catch is CancellationError {
         // Cancel on the Mac.
       } catch GuestAppError.cancelled {
         // Cancel or Back in Android.
       } catch {
+        if case GuestAppError.notInstalled = error { removed = true }
         failure = error
       }
       guard session.record?.id == selection.record.id else { return }
       appManagement.tasks[selection.id] = nil
       if appManagement.sheet?.id == selection.id { appManagement.sheet = nil }
-      if uninstall {
+      if removed {
+        session.removedPackage(package)
+        clearInstalledFlag(for: package)
+      } else if uninstall {
+        appManagement.pendingRemovals.insert(package)
+      }
+      if uninstall || removed {
         // A confirmation may have won the race with Cancel. Refresh in a fresh task.
         if session.ready { refresh() } else { appManagement.refreshOnResume = true }
       }
       if let failure { reportAppError(failure) }
       session.pauseIfIdle()
+    }
+  }
+
+  func clearInstalledFlag(for package: String) {
+    appManagement.pendingRemovals.remove(package)
+    for index in packages.indices where packages[index].archive?.summary.packageName == package {
+      packages[index].installed = false
     }
   }
 }
