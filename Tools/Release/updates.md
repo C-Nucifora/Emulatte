@@ -7,6 +7,7 @@ The plan is [Sparkle 2.11.1](https://github.com/sparkle-project/Sparkle/releases
 - The feed is one `appcast.xml` on an HTTPS host, next to the disk images.
 - Every download carries an EdDSA signature. The private key stays off the web host.
 - `package.sh --update-public-key` also sets `SURequireSignedFeed` and `SUVerifyUpdateBeforeExtraction`, so a changed feed or archive is refused before anything is unpacked. With a notarised disk image this also allows the EdDSA key to be replaced later.
+- When Sparkle is wired in, also set `SURequireFeedBundleIdentifier`. It ties the feed to this app, and [Sparkle recommends it](https://sparkle-project.org/documentation/customization/) for signed feeds. It needs Sparkle 2.11, `SURequireSignedFeed` and a `sparkle:bundleIdentifier` element in the feed's `channel`. Settle the bundle identifier first.
 - The download is the same notarised disk image people get by hand.
 - `SUEnableAutomaticChecks` stays unset, so Sparkle asks the user before it checks on its own.
 - `sparkle:version` comes from `CFBundleVersion`. Raise `BUILD` in [version](version) every time, or nobody is offered the update.
