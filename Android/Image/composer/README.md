@@ -2,7 +2,7 @@
 
 The development image carries a patched display composer. This folder compiles `android.hardware.graphics.composer3-service.ranchu` from pinned AOSP sources on x86-64 Linux. It puts the binary into the stock `com.android.hardware.graphics.composer.ranchu` APEX and signs the result with the AOSP test key the CI build used. It needs no AOSP checkout and no Soong.
 
-[The repacker](../remix/README.md) runs this build and installs the APEX. Nobody has booted the result yet. Read [what a device still has to show](#what-a-device-still-has-to-show) before relying on it.
+[The repacker](../remix/README.md) runs this build and installs the APEX by default, so the images we test in the lab carry it. The first run on a device began in December 2026. This page covers what the files prove and does not record how that run went. Go through [the device checklist](#what-a-device-still-has-to-show) before relying on an image.
 
 ## Run it alone
 
@@ -145,7 +145,7 @@ The patched APEX is 4,096 bytes larger than stock. The repacker installs it unde
 
 ## What apexd checks
 
-Read from apexd at `system/apex` 2e7861ee, the revision in the CI manifest. None of it has run against this APEX.
+Read from apexd at `system/apex` 2e7861ee, the revision in the CI manifest. It describes the source, not a run with this APEX.
 
 - apexd reads `apex_payload.img`, `apex_manifest.pb` and `apex_pubkey` from the container, in `ApexFile::Open` at `apexd/apex_file.cpp:134`.
 - It verifies the payload's vbmeta signature against the `apex_pubkey` inside the same file, at `apexd/apexd.cpp:563`. It consults no other key on the partition. On a mismatch it reports `Failed to verify Apex Verity data` and the activation fails.
@@ -162,9 +162,10 @@ Release signing changes an APEX after the build. The property keeps the hash of 
 
 ## What a device still has to show
 
-Everything above is a statement about files. These points need a booted guest.
+Everything above is a statement about files. Check these points on a booted guest, for each image you rely on.
 
+- `ro.emulatte.composer_sha256` has the value you expect.
 - apexd activates the APEX and init starts `vendor.hwcomposer-3` in the `hal_graphics_composer_default` domain.
 - The service registers `android.hardware.graphics.composer3.IComposer/default` and SurfaceFlinger composes through it.
-- The patch works. A resize keeps the display attached, a failed resize keeps the old mode and hotplug callbacks do not race. None of that code has run.
-- [External displays](../README.md#install-the-product-and-both-patches) stay off until someone sets `ro.vendor.emulatte.external_displays`. Nobody has read that property on a device.
+- The patch works. A resize keeps the display attached, a failed resize keeps the old mode and hotplug callbacks do not race.
+- [External displays](../README.md#install-the-product-and-both-patches) stay off until someone sets `ro.vendor.emulatte.external_displays`. The stock SELinux policy lets the composer read it. Check that it does.
