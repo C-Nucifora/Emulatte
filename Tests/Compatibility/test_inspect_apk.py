@@ -31,9 +31,20 @@ ATTR_RESOURCE_IDS = {
     "minSdkVersion": 0x0101020C,
     "versionCode": 0x0101021B,
     "versionName": 0x0101021C,
+    "anyDensity": 0x0101026C,
     "targetSdkVersion": 0x01010270,
+    "maxSdkVersion": 0x01010271,
     "glEsVersion": 0x01010281,
+    "smallScreens": 0x01010284,
+    "normalScreens": 0x01010285,
+    "largeScreens": 0x01010286,
+    "resizeable": 0x0101028D,
     "required": 0x0101028E,
+    "xlargeScreens": 0x010102BF,
+    "screenSize": 0x010102CA,
+    "screenDensity": 0x010102CB,
+    "requiresSmallestWidthDp": 0x01010364,
+    "version": 0x01010519,
 }
 
 
@@ -312,6 +323,208 @@ class TestInspectApk(unittest.TestCase):
         self.assertEqual(split_res["package_name"], "org.example.split")
         self.assertEqual(split_res["abis"], ["arm64-v8a"])
         self.assertEqual(split_res["native_code"], "arm64-v8a")
+
+    def test_inspects_gles_feature_versions_textures_screens_and_libraries(self):
+        tree = (
+            "manifest",
+            [
+                (None, "package", "org.example.fullreqs"),
+                (ANDROID_NS, "versionCode", 7),
+                (ANDROID_NS, "versionName", "1.0"),
+            ],
+            [
+                (
+                    "uses-sdk",
+                    [
+                        (ANDROID_NS, "minSdkVersion", 29),
+                        (ANDROID_NS, "targetSdkVersion", 37),
+                        (ANDROID_NS, "maxSdkVersion", 38),
+                    ],
+                    [],
+                ),
+                (
+                    "uses-feature",
+                    [(ANDROID_NS, "glEsVersion", 0x00030001)],
+                    [],
+                ),
+                (
+                    "uses-feature",
+                    [(ANDROID_NS, "glEsVersion", 0x00030002), (ANDROID_NS, "required", False)],
+                    [],
+                ),
+                (
+                    "uses-feature",
+                    [
+                        (ANDROID_NS, "name", "android.hardware.vulkan.version"),
+                        (ANDROID_NS, "version", 0x00401000),
+                        (ANDROID_NS, "required", True),
+                    ],
+                    [],
+                ),
+                (
+                    "uses-feature",
+                    [
+                        (ANDROID_NS, "name", "android.hardware.vulkan.level"),
+                        (ANDROID_NS, "version", 1),
+                    ],
+                    [],
+                ),
+                (
+                    "uses-feature",
+                    [(ANDROID_NS, "name", "android.hardware.opengles.aep")],
+                    [],
+                ),
+                (
+                    "supports-gl-texture",
+                    [(ANDROID_NS, "name", "GL_KHR_texture_compression_astc_ldr")],
+                    [],
+                ),
+                (
+                    "supports-screens",
+                    [
+                        (ANDROID_NS, "smallScreens", False),
+                        (ANDROID_NS, "largeScreens", True),
+                        (ANDROID_NS, "requiresSmallestWidthDp", 600),
+                    ],
+                    [],
+                ),
+                (
+                    "compatible-screens",
+                    [],
+                    [
+                        (
+                            "screen",
+                            [(ANDROID_NS, "screenSize", 400), (ANDROID_NS, "screenDensity", 320)],
+                            [],
+                        ),
+                    ],
+                ),
+                (
+                    "application",
+                    [],
+                    [
+                        ("uses-library", [(ANDROID_NS, "name", "org.apache.http.legacy")], []),
+                        (
+                            "uses-library",
+                            [(ANDROID_NS, "name", "androidx.window.extensions"), (ANDROID_NS, "required", False)],
+                            [],
+                        ),
+                        ("uses-native-library", [(ANDROID_NS, "name", "libOpenCL.so")], []),
+                        (
+                            "activity",
+                            [(ANDROID_NS, "name", ".MainActivity")],
+                            [
+                                (
+                                    "intent-filter",
+                                    [],
+                                    [
+                                        ("action", [(ANDROID_NS, "name", "android.intent.action.MAIN")], []),
+                                        ("category", [(ANDROID_NS, "name", "android.intent.category.LAUNCHER")], []),
+                                    ],
+                                )
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        )
+        apk_path = self.root / "fullreqs.apk"
+        with zipfile.ZipFile(apk_path, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(tree))
+            zf.writestr("lib/arm64-v8a/libapp.so", b"\x7fELF")
+
+        res = inspect_apk.inspect_apk(apk_path)
+        self.assertEqual(res["max_sdk"], 38)
+        self.assertEqual(res["gles_version"], "0x00030001")
+        self.assertEqual(res["required_gles_version"], "3.1")
+        self.assertEqual(
+            res["required_features"],
+            [
+                "android.hardware.opengles.aep",
+                "android.hardware.vulkan.level",
+                "android.hardware.vulkan.version",
+            ],
+        )
+        self.assertEqual(
+            res["required_feature_versions"],
+            {
+                "android.hardware.vulkan.level": 1,
+                "android.hardware.vulkan.version": 0x00401000,
+            },
+        )
+        self.assertEqual(res["required_gl_textures"], ["GL_KHR_texture_compression_astc_ldr"])
+        self.assertEqual(
+            res["screen_requirements"],
+            {
+                "small_screens": False,
+                "large_screens": True,
+                "requires_smallest_width_dp": 600,
+                "compatible_screens": [{"size": "large", "density": 320}],
+            },
+        )
+        self.assertEqual(res["required_libraries"], ["org.apache.http.legacy"])
+        self.assertEqual(res["required_native_libraries"], ["libOpenCL.so"])
+
+    def test_parses_string_encoded_required_and_version_attributes(self):
+        # Some packagers (such as Godot 4) encode uses-feature required/version as strings.
+        tree = (
+            "manifest",
+            [
+                (None, "package", "org.example.godot"),
+                (ANDROID_NS, "versionCode", 3),
+                (ANDROID_NS, "versionName", "1.0"),
+            ],
+            [
+                ("uses-sdk", [(ANDROID_NS, "minSdkVersion", 24), (ANDROID_NS, "targetSdkVersion", 36)], []),
+                (
+                    "uses-feature",
+                    [
+                        (ANDROID_NS, "name", "android.hardware.vulkan.level"),
+                        (ANDROID_NS, "required", "false"),
+                        (ANDROID_NS, "version", "1"),
+                    ],
+                    [],
+                ),
+                (
+                    "uses-feature",
+                    [
+                        (ANDROID_NS, "name", "android.hardware.vulkan.version"),
+                        (ANDROID_NS, "required", "true"),
+                        (ANDROID_NS, "version", "0x400003"),
+                    ],
+                    [],
+                ),
+                (
+                    "application",
+                    [],
+                    [
+                        (
+                            "activity",
+                            [(ANDROID_NS, "name", ".MainActivity")],
+                            [
+                                (
+                                    "intent-filter",
+                                    [],
+                                    [
+                                        ("action", [(ANDROID_NS, "name", "android.intent.action.MAIN")], []),
+                                        ("category", [(ANDROID_NS, "name", "android.intent.category.LAUNCHER")], []),
+                                    ],
+                                )
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        )
+        apk_path = self.root / "godot.apk"
+        with zipfile.ZipFile(apk_path, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(tree))
+            zf.writestr("lib/arm64-v8a/libgodot.so", b"\x7fELF")
+
+        res = inspect_apk.inspect_apk(apk_path)
+        self.assertEqual(res["required_features"], ["android.hardware.vulkan.version"])
+        self.assertEqual(res["optional_features"], ["android.hardware.vulkan.level"])
+        self.assertEqual(res["required_feature_versions"], {"android.hardware.vulkan.version": 0x400003})
 
 
 if __name__ == "__main__":

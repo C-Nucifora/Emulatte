@@ -3,7 +3,8 @@
 
 Reads package size, SHA-256, native ABIs under lib/, and binary AndroidManifest.xml
 metadata (package, version, SDK levels, launcher activity, screen orientation,
-and required uses-feature declarations).
+required uses-feature declarations and versions, OpenGL ES version, GL texture
+formats, screen requirements, and required shared/native libraries).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ CHUNK_XML_START_ELEM = 0x0102
 CHUNK_XML_END_ELEM = 0x0103
 CHUNK_XML_RES_MAP = 0x0180
 
+# Verified against AOSP android-17.0.0_r2 core/res/res/values/public-final.xml.
 ANDROID_ATTR_IDS = {
     0x01010003: "name",
     0x0101000E: "enabled",
@@ -34,9 +36,23 @@ ANDROID_ATTR_IDS = {
     0x0101020C: "minSdkVersion",
     0x0101021B: "versionCode",
     0x0101021C: "versionName",
+    0x0101026C: "anyDensity",
     0x01010270: "targetSdkVersion",
+    0x01010271: "maxSdkVersion",
     0x01010281: "glEsVersion",
+    0x01010284: "smallScreens",
+    0x01010285: "normalScreens",
+    0x01010286: "largeScreens",
+    0x0101028D: "resizeable",
     0x0101028E: "required",
+    0x010102BF: "xlargeScreens",
+    0x010102CA: "screenSize",
+    0x010102CB: "screenDensity",
+    0x01010364: "requiresSmallestWidthDp",
+    0x01010365: "compatibleWidthLimitDp",
+    0x01010366: "largestWidthLimitDp",
+    0x010104F6: "resizeableActivity",
+    0x01010519: "version",
     0x01010576: "versionCodeMajor",
 }
 
@@ -59,9 +75,38 @@ ORIENTATION_NAMES = {
     14: "locked",
 }
 
+COMPATIBLE_SCREEN_SIZES = {
+    200: "small",
+    300: "normal",
+    400: "large",
+    500: "xlarge",
+}
+
+SUPPORTS_SCREENS_BOOL_ATTRS = (
+    ("smallScreens", "small_screens"),
+    ("normalScreens", "normal_screens"),
+    ("largeScreens", "large_screens"),
+    ("xlargeScreens", "xlarge_screens"),
+    ("anyDensity", "any_density"),
+    ("resizeable", "resizeable"),
+)
+
+SUPPORTS_SCREENS_INT_ATTRS = (
+    ("requiresSmallestWidthDp", "requires_smallest_width_dp"),
+    ("compatibleWidthLimitDp", "compatible_width_limit_dp"),
+    ("largestWidthLimitDp", "largest_width_limit_dp"),
+)
+
 VALID_ORIENTATIONS = frozenset(ORIENTATION_NAMES.values())
 LANDSCAPE_ORIENTATIONS = frozenset({"landscape", "sensorLandscape", "reverseLandscape", "userLandscape"})
 PORTRAIT_ORIENTATIONS = frozenset({"portrait", "sensorPortrait", "reversePortrait", "userPortrait"})
+
+
+def format_gles_version(packed: int) -> str:
+    """Format an Android packed glEsVersion integer (0xMMMMmmmm) as 'major.minor'."""
+    major = (packed >> 16) & 0xFFFF
+    minor = packed & 0xFFFF
+    return f"{major}.{minor}"
 
 
 def compute_size_and_sha256(path: Path) -> Tuple[int, str]:
@@ -242,6 +287,35 @@ def _read_manifest_and_abis(path: Path) -> Tuple[bytes, List[str]]:
         return manifest_bytes, sorted(abis)
 
 
+def _parse_bool(raw_value: Any, default: Optional[bool] = None) -> Optional[bool]:
+    if raw_value is None:
+        return default
+    if isinstance(raw_value, bool):
+        return raw_value
+    if isinstance(raw_value, int):
+        return raw_value != 0
+    if isinstance(raw_value, str):
+        low = raw_value.strip().lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
+    return default
+
+
+def _parse_int(raw_value: Any) -> Optional[int]:
+    if raw_value is None or isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, int):
+        return raw_value
+    if isinstance(raw_value, str):
+        try:
+            return int(raw_value.strip(), 0)
+        except ValueError:
+            return None
+    return None
+
+
 def _orientation_name(raw_value: Any) -> str:
     if raw_value is None:
         return "unspecified"
@@ -270,9 +344,16 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
 
     min_sdk: Optional[int] = None
     target_sdk: Optional[int] = None
+    max_sdk: Optional[int] = None
     required_features: set[str] = set()
+    required_feature_versions: Dict[str, int] = {}
     optional_features: set[str] = set()
-    gles_version: Optional[str] = None
+    max_required_gles: Optional[int] = None
+    required_gl_textures: set[str] = set()
+    screen_requirements: Dict[str, Any] = {}
+    compatible_screens: List[Dict[str, Any]] = []
+    required_libraries: set[str] = set()
+    required_native_libraries: set[str] = set()
     activities_by_name: Dict[str, Dict[str, Any]] = {}
     launchers: List[Dict[str, Any]] = []
 
@@ -280,25 +361,77 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
         tag = child["tag"]
         c_attrs = child["attrs"]
         if tag == "uses-sdk":
-            if c_attrs.get("minSdkVersion") is not None:
-                min_sdk = int(c_attrs["minSdkVersion"])
-            if c_attrs.get("targetSdkVersion") is not None:
-                target_sdk = int(c_attrs["targetSdkVersion"])
+            val = _parse_int(c_attrs.get("minSdkVersion"))
+            if val is not None:
+                min_sdk = val
+            val = _parse_int(c_attrs.get("targetSdkVersion"))
+            if val is not None:
+                target_sdk = val
+            val = _parse_int(c_attrs.get("maxSdkVersion"))
+            if val is not None:
+                max_sdk = val
         elif tag == "uses-feature":
-            req = c_attrs.get("required")
-            is_required = True if req is None else bool(req)
+            is_required = bool(_parse_bool(c_attrs.get("required"), default=True))
             fname = c_attrs.get("name")
-            gles = c_attrs.get("glEsVersion")
-            if gles is not None:
-                gles_version = f"0x{int(gles):08x}"
+            gles = _parse_int(c_attrs.get("glEsVersion"))
+            fver = _parse_int(c_attrs.get("version"))
+            if gles is not None and is_required:
+                if max_required_gles is None or gles > max_required_gles:
+                    max_required_gles = gles
             if isinstance(fname, str) and fname:
                 if is_required:
                     required_features.add(fname)
+                    if fver is not None:
+                        prev = required_feature_versions.get(fname)
+                        if prev is None or fver > prev:
+                            required_feature_versions[fname] = fver
                 else:
                     optional_features.add(fname)
+        elif tag == "supports-gl-texture":
+            tname = c_attrs.get("name")
+            if isinstance(tname, str) and tname:
+                required_gl_textures.add(tname)
+        elif tag == "supports-screens":
+            for attr_name, key in SUPPORTS_SCREENS_BOOL_ATTRS:
+                val = _parse_bool(c_attrs.get(attr_name), default=None)
+                if val is not None:
+                    screen_requirements[key] = val
+            for attr_name, key in SUPPORTS_SCREENS_INT_ATTRS:
+                val = _parse_int(c_attrs.get(attr_name))
+                if val is not None and val > 0:
+                    screen_requirements[key] = val
+        elif tag == "compatible-screens":
+            for sc in child["children"]:
+                if sc["tag"] != "screen":
+                    continue
+                s_raw = sc["attrs"].get("screenSize")
+                d_raw = sc["attrs"].get("screenDensity")
+                if isinstance(s_raw, int):
+                    s_val: Any = COMPATIBLE_SCREEN_SIZES.get(s_raw, str(s_raw))
+                elif isinstance(s_raw, str):
+                    s_val = s_raw
+                else:
+                    continue
+                if isinstance(d_raw, int) and not isinstance(d_raw, bool):
+                    d_val: Any = d_raw
+                elif isinstance(d_raw, str) and d_raw:
+                    d_val = d_raw
+                else:
+                    continue
+                entry = {"size": s_val, "density": d_val}
+                if entry not in compatible_screens:
+                    compatible_screens.append(entry)
         elif tag == "application":
             for ac in child["children"]:
-                if ac["tag"] == "activity":
+                if ac["tag"] == "uses-library":
+                    lname = ac["attrs"].get("name")
+                    if isinstance(lname, str) and lname and _parse_bool(ac["attrs"].get("required"), default=True):
+                        required_libraries.add(lname)
+                elif ac["tag"] == "uses-native-library":
+                    lname = ac["attrs"].get("name")
+                    if isinstance(lname, str) and lname and _parse_bool(ac["attrs"].get("required"), default=True):
+                        required_native_libraries.add(lname)
+                elif ac["tag"] == "activity":
                     cname = _resolve_class_name(package, str(ac["attrs"].get("name") or ""))
                     if cname:
                         activities_by_name[cname] = ac
@@ -306,8 +439,7 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
                 if ac["tag"] not in ("activity", "activity-alias"):
                     continue
                 cname = _resolve_class_name(package, str(ac["attrs"].get("name") or ""))
-                enabled_raw = ac["attrs"].get("enabled")
-                enabled_default = enabled_raw is None or enabled_raw is True
+                enabled_default = bool(_parse_bool(ac["attrs"].get("enabled"), default=True))
                 orient_raw = ac["attrs"].get("screenOrientation")
                 target_act = None
                 if ac["tag"] == "activity-alias":
@@ -333,6 +465,11 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
                         )
                         break
 
+    if compatible_screens:
+        screen_requirements["compatible_screens"] = sorted(
+            compatible_screens, key=lambda item: (str(item["size"]), str(item["density"]))
+        )
+
     chosen = None
     if preferred_activity:
         for item in launchers:
@@ -352,18 +489,28 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
         enabled_launchers = [item for item in launchers if item["enabled"]]
         chosen = enabled_launchers[0] if enabled_launchers else (launchers[0] if launchers else None)
 
+    gles_hex = f"0x{max_required_gles:08x}" if max_required_gles is not None else None
+    gles_str = format_gles_version(max_required_gles) if max_required_gles is not None else None
+
     return {
         "package_name": package,
         "version_name": str(vname) if vname is not None else None,
         "version_code": vcode,
         "min_sdk": min_sdk,
         "target_sdk": target_sdk,
+        "max_sdk": max_sdk,
         "launcher_activity": chosen["activity"] if chosen else None,
         "orientation": chosen["orientation"] if chosen else "unspecified",
         "launchers": launchers,
         "required_features": sorted(required_features),
+        "required_feature_versions": {k: required_feature_versions[k] for k in sorted(required_feature_versions)},
         "optional_features": sorted(optional_features),
-        "gles_version": gles_version,
+        "gles_version": gles_hex,
+        "required_gles_version": gles_str,
+        "required_gl_textures": sorted(required_gl_textures),
+        "screen_requirements": screen_requirements,
+        "required_libraries": sorted(required_libraries),
+        "required_native_libraries": sorted(required_native_libraries),
     }
 
 
