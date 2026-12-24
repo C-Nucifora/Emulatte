@@ -1,6 +1,6 @@
 # Android compatibility corpus
 
-This directory holds a pinned set of 53 open-source Android apps and games for repeatable compatibility and performance checks on Emulatte. Each entry in [apps.json](apps.json) pins one release URL, its exact byte size, SHA-256 digest, package metadata, native ABI status, and a short smoke test.
+This directory holds a pinned set of 98 open-source Android apps and games (3.58 GiB total across all packages) for repeatable compatibility and performance checks on Emulatte. Each entry in [apps.json](apps.json) pins one release URL, its exact byte size, SHA-256 digest, package metadata, native ABI status, APK-declared requirements, and a short smoke test.
 
 Emulatte runs one ARM64 AOSP 17 guest without Google services. Every entry ships either `arm64-v8a` native libraries or pure Java and Kotlin bytecode. No 32-bit-only native packages are included.
 
@@ -21,11 +21,25 @@ python3 Tests/Compatibility/fetch.py --cache-dir /tmp/emulatte-apks --exercise v
 python3 Tests/Compatibility/fetch.py --cache-dir /tmp/emulatte-apks --all
 ```
 
-Run the manifest, fetcher and simulator tests offline.
+Run the manifest, fetcher, predictor and simulator tests offline.
 
 ```sh
 python3 -B -m unittest discover -s Tests/Compatibility
 ```
+
+## Predict compatibility from a probe report
+
+Collect a schema-1 capability report from a running guest with [Android capability probe](../Probe/README.md), then pass it to `predict.py` before downloading or installing the full set:
+
+```sh
+python3 -B Tests/Compatibility/predict.py report.json
+python3 -B Tests/Compatibility/predict.py report.json --json
+python3 -B Tests/Compatibility/predict.py report.json --exercise vulkan
+```
+
+`predict.py` compares each app's APK-declared requirements (`min_sdk`, `abis`, `required_gles_version`, `required_gl_textures`, `required_features`, `required_feature_versions`, `screen_requirements`, and required shared or native libraries) against the probe report fields that answer them. It prints one line per app (`expected_to_run`, `expected_to_fail`, or `unknown` when the probe lacks a field needed to decide) followed by a summary grouped by reason. It always exits 0 on valid inputs.
+
+Entries marked with `expected_failure` in [apps.json](apps.json) (such as `azahar`, which requires the Android Extension Pack) stay in the set so `predict.py` automatically reports them as `expected_to_run` once a guest report confirms the capability.
 
 ## Run against Android
 
@@ -148,20 +162,23 @@ the records for those failures. A setup or report error stops the run.
 
 ## Missing Google services checks
 
-Five entries are official open-source builds whose bytecode references Google Play Services or Firebase Cloud Messaging (`GoogleApiAvailability`, `FusedLocationProviderClient`, or `FirebaseMessaging`). They test how Emulatte's AOSP guest handles apps that probe for missing GMS:
+Eight entries are official open-source builds whose bytecode references Google Play Services or Firebase Cloud Messaging (`GoogleApiAvailability`, `FusedLocationProviderClient`, or `FirebaseMessaging`). They test how Emulatte's AOSP guest handles apps that probe for missing GMS:
 
 - `organic-maps` (Organic Maps): Contains GoogleApiAvailability and FusedLocationProviderClient; falls back to Android LocationManager when GMS is absent.
 - `gpstest` (GPSTest): Google flavor checks GoogleApiAvailability for FusedLocationProvider; reports missing GMS and still reads Android GNSS APIs.
 - `ntfy` (ntfy): Play flavor checks FirebaseMessaging and GoogleApiAvailability; falls back to WebSocket Instant Delivery when GMS is absent.
 - `home-assistant` (Home Assistant): Full flavor checks FirebaseMessaging and GoogleApiAvailability for push notifications; remains usable over local WebSocket without GMS.
 - `element` (Element): GPlay flavor includes FirebaseMessaging; detects missing GMS and falls back to background sync.
+- `vita3k` (Vita3K): Contains GoogleApiAvailability classes; runs setup and Vulkan renderer without GMS.
+- `comaps` (CoMaps): Contains GoogleApiAvailability and FusedLocationProviderClient; falls back to Android LocationManager when GMS is absent.
+- `iceraven` (Iceraven): Contains GoogleApiAvailability classes; renders pages via GeckoView without GMS.
 
 ## Add an app
 
 1. Pick a release published directly by the upstream project (GitHub, GitLab, project website, or F-Droid) under a permissive or copyleft open-source licence.
-2. Download the APK, APKS, or XAPK outside this repository and verify that any `lib/` directory includes `arm64-v8a` (or that the package has no native libraries).
-3. Record the exact byte size, lowercase SHA-256 digest, UTC verification date, `min_sdk`, launcher activity, and 1 or 2 concrete smoke-test checks in [apps.json](apps.json).
-4. Run `python3 -B -m unittest discover -s Tests/Compatibility` to verify the schema and coverage checks pass.
+2. Download the APK, APKS, or XAPK outside this repository and run `python3 -B Tests/Compatibility/inspect_apk.py <file>` to verify that any `lib/` directory includes `arm64-v8a` (or that the package has no native libraries) and extract its manifest metadata.
+3. Record the verified fields from `inspect_apk.py`, the UTC verification date, and 1 or 2 concrete smoke-test checks in [apps.json](apps.json), and update the count, total size, and tables in this README.
+4. Run `python3 -B -m unittest discover -s Tests/Compatibility` to verify the schema, README counts, and coverage checks pass.
 
 ## Corpus entries
 
@@ -169,10 +186,17 @@ Five entries are official open-source builds whose bytecode references Google Pl
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
-| `supertuxkart` | SuperTuxKart | `org.supertuxkart.stk` | `1.5` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, sensors_tilt, landscape_only, large_assets, audio_output |
-| `luanti` | Luanti | `net.minetest.minetest` | `5.18.1` | LGPL-2.1-or-later | arm64-v8a / apk | opengl_es, heavy_3d_game, landscape_only, network_access |
-| `ppsspp` | PPSSPP | `org.ppsspp.ppsspp` | `v2.0.2` | GPL-2.0-or-later | arm64-v8a / apk | vulkan, opengl_es, emulator_jit, audio_output, saf_file_picker |
-| `flycast` | Flycast | `com.flycast.emulator` | `v2.7-1-g44e4c7b50` | GPL-2.0-or-later | arm64-v8a / apk | vulkan, opengl_es, emulator_jit, audio_output |
+| `supertuxkart` | SuperTuxKart | `org.supertuxkart.stk` | `1.5` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, sensors_tilt, landscape_only, large_assets, audio_output, gamepad |
+| `luanti` | Luanti | `net.minetest.minetest` | `5.18.1` | LGPL-2.1-or-later | arm64-v8a / apk | opengl_es, heavy_3d_game, landscape_only, network_access, hardware_keyboard |
+| `jslide2` | jSlide2 | `fdr.ioi.jslide2` | `1.0.11000_FDroid` | GPL-3.0-or-later | arm64-v8a / apk | vulkan, opengl_es, heavy_3d_game, landscape_only, audio_output |
+| `ppsspp` | PPSSPP | `org.ppsspp.ppsspp` | `v2.0.2` | GPL-2.0-or-later | arm64-v8a / apk | vulkan, opengl_es, emulator_jit, audio_output, saf_file_picker, gamepad |
+| `flycast` | Flycast | `com.flycast.emulator` | `v2.7-1-g44e4c7b50` | GPL-2.0-or-later | arm64-v8a / apk | vulkan, opengl_es, emulator_jit, audio_output, landscape_only, gamepad |
+| `dolphin` | Dolphin Emulator | `org.dolphinemu.dolphinemu` | `2603a` | GPL-2.0-or-later | arm64-v8a / apk | vulkan, opengl_es, emulator_jit, audio_output, saf_file_picker, gamepad |
+| `vita3k` | Vita3K | `org.vita3k.emulator` | `0.2.0-12` | GPL-2.0-or-later | arm64-v8a / apk | vulkan, emulator_jit, audio_output, saf_file_picker, gms_check, gamepad |
+| `azahar` | Azahar | `org.azahar_emu.azahar` | `2127.1.1-vanilla` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, vulkan, emulator_jit, gamepad, audio_output, saf_file_picker |
+| `melonds` | melonDS | `me.magnum.melonds` | `2.0.1 GH` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, emulator_jit, audio_output, saf_file_picker, notifications, gamepad |
+| `lemuroid` | Lemuroid | `com.swordfish.lemuroid` | `1.17.0` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, emulator_jit, audio_output, saf_file_picker, notifications, gamepad |
+| `eightbitwonders` | 8-Bit Wonders | `de.rainerhock.eightbitwonders` | `0.8.11` | GPL-2.0-or-later | arm64-v8a / apk | opengl_es, emulator_jit, audio_output, notifications, gamepad, hardware_keyboard |
 
 ### 2D games
 
@@ -181,16 +205,26 @@ Five entries are official open-source builds whose bytecode references Google Pl
 | `shattered-pixel-dungeon` | Shattered Pixel Dungeon | `com.shatteredpixel.shatteredpixeldungeon` | `4.0.4` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, audio_output |
 | `mindustry` | Mindustry | `io.anuke.mindustry` | `8-fdroid-160.8` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, large_assets, network_access, audio_output |
 | `unciv` | Unciv | `com.unciv.app` | `5.0.9` | MPL-2.0 | arm64-v8a / apk | opengl_es, 2d_game, network_access |
-| `supertux` | SuperTux | `org.supertux.supertux2` | `0.7.0` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, large_assets, audio_output |
+| `supertux` | SuperTux | `org.supertux.supertux2` | `0.7.0` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, large_assets, audio_output, gamepad |
 | `anuto-td` | Anuto TD | `ch.logixisland.anuto` | `0.13` | GPL-3.0-or-later | none / apk | 2d_game, portrait_only |
 | `sgtpuzzles` | Simon Tatham's Puzzles | `name.boyle.chris.sgtpuzzles` | `2025-09-12-1919-23762278` | MIT | arm64-v8a / apk | 2d_game |
+| `collective-club-maze` | Collective Club Maze | `com.qwde.ccm` | `first` | GPL-3.0-or-later | arm64-v8a / apk | vulkan, opengl_es, 2d_game, portrait_only, large_assets |
+| `ball2box` | Ball2Box | `com.simondalvai.ball2box` | `4.1.9` | AGPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, portrait_only, audio_output |
+| `pixel-wheels` | Pixel Wheels | `com.agateau.tinywheels.android` | `1.0.1` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, audio_output, gamepad |
+| `destination-sol` | Destination Sol | `com.miloshpetrov.sol2.android` | `2.1.0` | Apache-2.0 | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, large_assets, audio_output |
+| `open-surge` | Open Surge | `org.opensurge2d.surgeengine` | `6.1.3.0-fdroid` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, large_assets, audio_output, gamepad |
+| `wesnoth` | The Battle for Wesnoth | `org.wesnoth.Wesnoth` | `1.19.29` | GPL-2.0-or-later | arm64-v8a / apk | opengl_es, vulkan, 2d_game, landscape_only, large_assets, audio_output |
+| `openttd` | OpenTTD | `org.openttd.fdroid` | `14.1.rev128` | LGPL-2.1-or-later | arm64-v8a / apk | opengl_es, 2d_game, large_assets, audio_output, network_access, hardware_keyboard |
+| `dcss` | Dungeon Crawl Stone Soup | `org.develz.crawl` | `0.35.0-2-g68a83ab4c3` | GPL-2.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, large_assets, hardware_keyboard |
+| `privacy-friendly-2048` | 2048 (Privacy Friendly) | `org.secuso.privacyfriendly2048` | `1.4.2` | GPL-3.0-or-later | none / apk | 2d_game |
+| `vector-pinball` | Vector Pinball | `com.dozingcatsoftware.bouncy` | `1.16.0` | GPL-3.0-only | arm64-v8a / apk | opengl_es, 2d_game, portrait_only, audio_output, gamepad |
 
 ### Video, audio, low-latency audio, and microphone
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
 | `mpv-android` | mpv-android | `is.xyz.mpv` | `2026-09-17-release` | MIT | arm64-v8a / apk | video_decode, audio_output, saf_file_picker |
-| `vlc` | VLC for Android | `org.videolan.vlc` | `3.7.2` | GPL-3.0-or-later | arm64-v8a / apk | video_decode, audio_output, background_service, notifications, saf_file_picker |
+| `vlc` | VLC for Android | `org.videolan.vlc` | `3.7.2` | GPL-3.0-or-later | arm64-v8a / apk | video_decode, audio_output, background_service, notifications, saf_file_picker, tablet_layout |
 | `newpipe` | NewPipe | `org.schabi.newpipe` | `0.29.3` | GPL-3.0-or-later | arm64-v8a / apk | video_decode, audio_output, network_access, background_service, notifications |
 | `antennapod` | AntennaPod | `de.danoeh.antennapod` | `3.13.0` | MIT | arm64-v8a / apk | audio_output, background_service, notifications, network_access |
 | `accordion` | Accordion | `org.billthefarmer.accordion` | `1.22` | GPL-3.0-or-later | arm64-v8a / apk | low_latency_audio, audio_output, portrait_only |
@@ -198,6 +232,12 @@ Five entries are official open-source builds whose bytecode references Google Pl
 | `tuner` | Tuner | `de.moekadu.tuner` | `10.1.0` | GPL-3.0-or-later | arm64-v8a / apk | microphone, low_latency_audio |
 | `metronome` | Metronome | `de.moekadu.metronome` | `4.14.0` | GPL-3.0-or-later | none / apk | low_latency_audio, audio_output, notifications |
 | `fossify-voice-recorder` | Fossify Voice Recorder | `org.fossify.voicerecorder` | `1.7.5` | GPL-3.0-or-later | arm64-v8a / apk | microphone, audio_output, notifications, saf_file_picker |
+| `moonlight` | Moonlight | `com.limelight` | `12.2` | GPL-3.0-or-later | arm64-v8a / apk | video_decode, audio_output, network_access, gamepad, hardware_keyboard |
+| `nova-video-player` | NOVA Video Player | `org.courville.nova` | `6.4.3` | Apache-2.0 | arm64-v8a / apk | video_decode, audio_output, multi_window, notifications, network_access, tablet_layout |
+| `libretube` | LibreTube | `com.github.libretube` | `32.1` | GPL-3.0-or-later | none / apk | video_decode, audio_output, network_access, background_service, notifications |
+| `phocid` | Phocid | `org.sunsetware.phocid` | `20261214` | GPL-3.0-or-later | arm64-v8a / apk | audio_output, background_service, notifications, multi_window |
+| `phiola` | phiola | `com.github.stsaz.phiola` | `2.16` | BSD-2-Clause | arm64-v8a / apk | audio_output, microphone, notifications, saf_file_picker |
+| `audio-recorder` | Audio Recorder | `com.dimowner.audiorecorder` | `2.6.0` | Apache-2.0 | arm64-v8a / apk | microphone, audio_output, background_service, notifications, portrait_only, share |
 
 ### Camera and barcode scanning
 
@@ -205,6 +245,7 @@ Five entries are official open-source builds whose bytecode references Google Pl
 | --- | --- | --- | --- | --- | --- | --- |
 | `open-camera` | Open Camera | `net.sourceforge.opencamera` | `1.57` | GPL-3.0-or-later | none / apk | camera, microphone, sensors_tilt, saf_file_picker |
 | `grapheneos-camera` | GrapheneOS Camera | `app.grapheneos.camera` | `95` | MIT | arm64-v8a / apk | camera, microphone |
+| `libre-camera` | Libre Camera | `com.iakmds.librecamera` | `2.0.2` | GPL-3.0-or-later | arm64-v8a / apk | camera, microphone, saf_file_picker |
 | `binary-eye` | Binary Eye | `de.markusfisch.android.binaryeye` | `1.77.4` | Unlicense | arm64-v8a / apk | camera, saf_file_picker |
 | `aegis` | Aegis Authenticator | `com.beemdevelopment.aegis` | `3.4.3` | GPL-3.0-or-later | arm64-v8a / apk | camera, saf_file_picker |
 | `catima` | Catima | `me.hackerchick.catima` | `2.46.1` | GPL-3.0-or-later | arm64-v8a / apk | camera, saf_file_picker |
@@ -214,37 +255,55 @@ Five entries are official open-source builds whose bytecode references Google Pl
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
 | `organic-maps` | Organic Maps | `app.organicmaps.web` | `2026.12.23-1-Web` | Apache-2.0 | arm64-v8a / apk | opengl_es, vulkan, location, sensors_tilt, large_assets, network_access, gms_check |
+| `comaps` | CoMaps | `app.comaps.fdroid` | `2026.11.07-16-FDroid` | Apache-2.0 | arm64-v8a / apk | opengl_es, vulkan, location, sensors_tilt, large_assets, network_access, gms_check |
 | `osmand` | OsmAnd~ | `net.osmand.plus` | `5.4.11` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, location, background_service, notifications, large_assets, network_access |
 | `gpstest` | GPSTest | `com.android.gpstest` | `3.11.0` | Apache-2.0 | none / apk | location, sensors_tilt, gms_check |
 | `phyphox` | phyphox | `de.rwth_aachen.phyphox` | `1.3.0` | GPL-3.0-or-later | arm64-v8a / apk | sensors_tilt, microphone, location, network_access |
 | `trail-sense` | Trail Sense | `com.kylecorry.trail_sense` | `8.3.1` | MIT | arm64-v8a / apk | sensors_tilt, location, camera, notifications, portrait_only |
+| `aat` | AAT Another Activity Tracker | `ch.bailu.aat` | `v1.30.1` | GPL-3.0-or-later | none / apk | location, background_service, notifications, network_access |
 
-### Rich text editors
+### Rich text editors and non-Latin input
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
-| `markor` | Markor | `net.gsantner.markor` | `2026.10.0` | Apache-2.0 | none / apk | rich_text_editor, saf_file_picker, multi_window |
-| `joplin` | Joplin | `net.cozic.joplin` | `3.7.14` | AGPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, webview, saf_file_picker, network_access, large_assets |
+| `markor` | Markor | `net.gsantner.markor` | `2026.10.0` | Apache-2.0 | none / apk | rich_text_editor, saf_file_picker, multi_window, hardware_keyboard |
+| `joplin` | Joplin | `net.cozic.joplin` | `3.7.14` | AGPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, webview, saf_file_picker, network_access, large_assets, hardware_keyboard, tablet_layout |
 | `quillpad` | Quillpad | `io.github.quillpad` | `1.5.17` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, saf_file_picker |
+| `emacs` | GNU Emacs | `org.gnu.emacs` | `31.1` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, large_assets, multi_window, notifications, hardware_keyboard, non_latin_input |
+| `squircle-ce` | Squircle CE | `com.blacksquircle.ui` | `2025.1.3` | Apache-2.0 | arm64-v8a / apk | rich_text_editor, saf_file_picker, multi_window, notifications, hardware_keyboard |
+| `orgzly-revived` | Orgzly Revived | `com.orgzlyrevived` | `1.26.0` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, saf_file_picker, notifications, multi_window, hardware_keyboard, tablet_layout |
+| `ankidroid` | AnkiDroid | `com.ichi2.anki` | `2.25.3` | AGPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, webview, notifications, saf_file_picker, multi_window, hardware_keyboard, non_latin_input, tablet_layout |
+| `trime` | Trime | `com.osfans.trime` | `3.3.13` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, saf_file_picker, notifications, non_latin_input |
+| `kakugo` | Kakugo | `org.kaqui` | `1.46.1` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, non_latin_input |
 
 ### Full browsers and WebView apps
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
-| `cromite` | Cromite | `org.cromite.cromite` | `153.0.8010.37` | GPL-3.0-or-later | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets |
-| `fennec` | Fennec F-Droid | `org.mozilla.fennec_fdroid` | `162.0.1` | MPL-2.0 | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets |
+| `cromite` | Cromite | `org.cromite.cromite` | `153.0.8010.37` | GPL-3.0-or-later | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets, tablet_layout |
+| `fennec` | Fennec F-Droid | `org.mozilla.fennec_fdroid` | `162.0.1` | MPL-2.0 | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets, tablet_layout |
+| `iceraven` | Iceraven | `io.github.forkmaintainers.iceraven` | `iceraven-2.55.0` | MPL-2.0 | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets, notifications, gms_check, tablet_layout |
 | `privacy-browser` | Privacy Browser | `com.stoutner.privacybrowser.standard` | `3.20.1` | GPL-3.0-or-later | none / apk | webview, network_access, saf_file_picker |
-| `kiwix` | Kiwix | `org.kiwix.kiwixmobile.standalone` | `4.0.1` | GPL-3.0-or-later | arm64-v8a / apk | webview, saf_file_picker, network_access |
+| `einkbro` | EinkBro | `info.plateaukao.einkbro` | `16.7.1` | GPL-3.0-or-later | arm64-v8a / apk | webview, network_access, multi_window, saf_file_picker, hardware_keyboard, tablet_layout |
+| `kiwix` | Kiwix | `org.kiwix.kiwixmobile.standalone` | `4.0.1` | GPL-3.0-or-later | arm64-v8a / apk | webview, saf_file_picker, network_access, documents |
 | `wikipedia` | Wikipedia | `org.wikipedia` | `r/50625-r-2026-12-14` | Apache-2.0 | arm64-v8a / apk | webview, network_access, multi_window, large_assets |
 
-### File pickers, Storage Access Framework, and split APKs
+### File pickers, documents, sharing, and split APKs
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
-| `material-files` | Material Files | `me.zhanghai.android.files` | `1.7.5` | GPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, multi_window, background_service, notifications |
+| `material-files` | Material Files | `me.zhanghai.android.files` | `1.7.5` | GPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, multi_window, background_service, notifications, share |
 | `keepassdx` | KeePassDX | `com.kunzisoft.keepass.libre` | `4.6.2` | GPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, rich_text_editor |
-| `amaze-file-manager` | Amaze File Manager | `com.amaze.filemanager` | `3.11.5` | GPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, background_service, notifications |
+| `amaze-file-manager` | Amaze File Manager | `com.amaze.filemanager` | `3.11.5` | GPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, background_service, notifications, share |
+| `amaze-file-utilities` | Amaze File Utilities | `com.amaze.fileutilities` | `1.94` | GPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, background_service, notifications, portrait_only, share |
+| `ghost-commander` | Ghost Commander | `com.ghostsq.commander` | `1.64.2b5` | GPL-3.0-only | none / apk | saf_file_picker, share, tablet_layout, multi_window |
+| `teyin` | Teyin | `com.rama.teyin` | `2026.8` | GPL-3.0-or-later | none / apk | saf_file_picker, multi_window |
 | `app-manager` | App Manager | `io.github.muntashirakon.AppManager` | `4.1.1` | GPL-3.0-or-later | arm64-v8a / apks | split_apk, saf_file_picker, multi_window |
+| `mupdf-viewer` | MuPDF viewer | `com.artifex.mupdf.viewer.app` | `1.28.5a` | AGPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, multi_window, documents |
+| `librera-reader` | Librera Reader | `com.foobnix.pro.pdf.reader` | `10.3.1-fdroid` | GPL-3.0-or-later | arm64-v8a / apk | saf_file_picker, multi_window, notifications, share, tablet_layout, documents |
+| `koreader` | KOReader | `org.koreader.launcher` | `v2026.07.1` | AGPL-3.0-only | arm64-v8a / apk | documents, saf_file_picker, hardware_keyboard, tablet_layout, multi_window |
+| `libreoffice-viewer` | LibreOffice Viewer | `org.documentfoundation.libreoffice` | `26.2.7.3` | MPL-2.0 | arm64-v8a / apk | saf_file_picker, large_assets, multi_window, tablet_layout, documents |
+| `localsend` | LocalSend | `org.localsend.localsend_app` | `1.19.1` | Apache-2.0 | arm64-v8a / apk | network_access, saf_file_picker, notifications, multi_window, share |
 
 ### Notifications, background services, and polling
 
@@ -255,15 +314,18 @@ Five entries are official open-source builds whose bytecode references Google Pl
 | `feeder` | Feeder | `com.nononsenseapps.feeder` | `2.26.0` | GPL-3.0-or-later | arm64-v8a / apk | background_service, notifications, network_access, webview |
 | `breezy-weather` | Breezy Weather | `org.breezyweather` | `6.2.3` | LGPL-3.0-or-later | arm64-v8a / apk | notifications, background_service, location, network_access |
 | `thunderbird` | Thunderbird for Android | `net.thunderbird.android` | `26.1` | Apache-2.0 | arm64-v8a / apk | notifications, background_service, network_access, rich_text_editor, saf_file_picker |
-| `kde-connect` | KDE Connect | `org.kde.kdeconnect_tp` | `1.37.6` | GPL-2.0-or-later | arm64-v8a / apk | background_service, network_access, notifications, saf_file_picker |
-| `f-droid` | F-Droid | `org.fdroid.fdroid` | `2.0.3` | GPL-3.0-or-later | arm64-v8a / apk | network_access, background_service, notifications |
+| `kde-connect` | KDE Connect | `org.kde.kdeconnect_tp` | `1.37.6` | GPL-2.0-or-later | arm64-v8a / apk | background_service, network_access, notifications, saf_file_picker, share |
+| `f-droid` | F-Droid | `org.fdroid.fdroid` | `2.0.3` | GPL-3.0-or-later | arm64-v8a / apk | network_access, background_service, notifications, tablet_layout |
 | `fossify-clock` | Fossify Clock | `org.fossify.clock` | `1.6.0` | GPL-3.0-or-later | arm64-v8a / apk | notifications, background_service |
 | `home-assistant` | Home Assistant | `io.homeassistant.companion.android` | `2026.12.4-full` | Apache-2.0 | arm64-v8a / apk | webview, notifications, background_service, network_access, gms_check |
 | `element` | Element | `im.vector.app` | `1.6.68` | Apache-2.0 | arm64-v8a / apk | network_access, notifications, background_service, gms_check |
+| `loop-habit-tracker` | Loop Habit Tracker | `org.isoron.uhabits` | `2.3.2` | GPL-3.0-only | none / apk | notifications, background_service, multi_window |
+| `tasks-org` | Tasks.org | `org.tasks` | `15.14.2` | GPL-3.0-only | arm64-v8a / apk | notifications, background_service, share, tablet_layout, rich_text_editor, multi_window |
 
 ### Terminal and multi-window utilities
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
-| `termux` | Termux | `com.termux` | `0.119.0-beta.3` | GPL-3.0-or-later | arm64-v8a / apk | terminal_emulator, multi_window, background_service, notifications, network_access |
+| `termux` | Termux | `com.termux` | `0.119.0-beta.3` | GPL-3.0-or-later | arm64-v8a / apk | terminal_emulator, multi_window, background_service, notifications, network_access, hardware_keyboard |
+| `connectbot` | ConnectBot | `org.connectbot` | `v1.12.2` | Apache-2.0 | arm64-v8a / apk | terminal_emulator, network_access, background_service, notifications, multi_window, hardware_keyboard |
 | `fossify-calculator` | Fossify Calculator | `org.fossify.math` | `1.4.0` | GPL-3.0-or-later | arm64-v8a / apk | multi_window |

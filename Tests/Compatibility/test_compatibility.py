@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 COMPAT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = COMPAT_DIR.parents[1]
 MANIFEST_PATH = COMPAT_DIR / "apps.json"
+README_PATH = COMPAT_DIR / "README.md"
 
 if str(COMPAT_DIR) not in sys.path:
     sys.path.insert(0, str(COMPAT_DIR))
@@ -106,6 +107,7 @@ ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PKG_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+GLES_RE = re.compile(r"^\d+\.\d+$")
 
 
 class TestAppsManifest(unittest.TestCase):
@@ -201,6 +203,50 @@ class TestAppsManifest(unittest.TestCase):
                     self.assertTrue(feat.strip())
                 self.assertEqual(feats, sorted(set(feats)), f"unsorted or duplicate required_features for {app_id}")
 
+            if "required_feature_versions" in entry:
+                fvers = entry["required_feature_versions"]
+                self.assertIsInstance(fvers, dict, f"bad required_feature_versions for {app_id}")
+                for fname, fver in fvers.items():
+                    self.assertIsInstance(fname, str)
+                    self.assertIn(fname, entry.get("required_features", []), f"versioned feature {fname} not in required_features on {app_id}")
+                    self.assertIsInstance(fver, int, f"bad feature version for {app_id}:{fname}")
+                    self.assertNotIsInstance(fver, bool)
+
+            if "required_gles_version" in entry and entry["required_gles_version"] is not None:
+                self.assertIsInstance(entry["required_gles_version"], str, f"bad required_gles_version for {app_id}")
+                self.assertRegex(entry["required_gles_version"], GLES_RE, f"bad required_gles_version format for {app_id}")
+
+            if "required_gl_textures" in entry:
+                textures = entry["required_gl_textures"]
+                self.assertIsInstance(textures, list, f"bad required_gl_textures for {app_id}")
+                for tex in textures:
+                    self.assertIsInstance(tex, str)
+                    self.assertTrue(tex.strip())
+                self.assertEqual(textures, sorted(set(textures)), f"unsorted or duplicate required_gl_textures for {app_id}")
+
+            if "screen_requirements" in entry:
+                screens = entry["screen_requirements"]
+                self.assertIsInstance(screens, dict, f"bad screen_requirements for {app_id}")
+
+            for lib_field in ("required_libraries", "required_native_libraries"):
+                if lib_field in entry:
+                    libs = entry[lib_field]
+                    self.assertIsInstance(libs, list, f"bad {lib_field} for {app_id}")
+                    for lib in libs:
+                        self.assertIsInstance(lib, str)
+                        self.assertTrue(lib.strip())
+                    self.assertEqual(libs, sorted(set(libs)), f"unsorted or duplicate {lib_field} for {app_id}")
+
+            if "max_sdk" in entry and entry["max_sdk"] is not None:
+                msdk = entry["max_sdk"]
+                self.assertIsInstance(msdk, int, f"bad max_sdk for {app_id}")
+                self.assertNotIsInstance(msdk, bool)
+                self.assertGreaterEqual(msdk, entry["min_sdk"], f"max_sdk < min_sdk for {app_id}")
+
+            if "expected_failure" in entry:
+                self.assertIsInstance(entry["expected_failure"], str, f"bad expected_failure for {app_id}")
+                self.assertTrue(entry["expected_failure"].strip())
+
             exercises = entry.get("exercises")
             self.assertIsInstance(exercises, list)
             self.assertTrue(exercises, f"empty exercises for {app_id}")
@@ -260,6 +306,42 @@ class TestAppsManifest(unittest.TestCase):
             self.assertGreaterEqual(count, 2, f"expected at least 2 apps tagged '{tag}', found {count}")
         self.assertGreaterEqual(len(gms_apps), 3, "expected at least 3 apps that check for GMS")
         self.assertTrue(split_formats, "expected at least one apks or xapk split bundle")
+
+    def test_readme_counts_and_entries_match_manifest(self):
+        readme = README_PATH.read_text(encoding="utf-8")
+        match = re.search(
+            r"a pinned set of (\d+) open-source Android apps and games \((\d+\.\d+) GiB total",
+            readme,
+        )
+        self.assertIsNotNone(match, "README.md is missing the stated app count and total size")
+        assert match is not None
+        stated_count = int(match.group(1))
+        stated_gib = match.group(2)
+        actual_count = len(self.apps)
+        actual_gib = f"{sum(entry['size'] for entry in self.apps) / (1024 ** 3):.2f}"
+        self.assertEqual(
+            stated_count,
+            actual_count,
+            f"README.md states {stated_count} apps, but apps.json has {actual_count}",
+        )
+        self.assertEqual(
+            stated_gib,
+            actual_gib,
+            f"README.md states {stated_gib} GiB total, but apps.json sums to {actual_gib} GiB",
+        )
+
+        marker = "## Corpus entries"
+        self.assertIn(marker, readme)
+        corpus_section = readme[readme.index(marker) :]
+        table_ids = re.findall(r"^\| `([a-z0-9-]+)` \|", corpus_section, re.MULTILINE)
+        self.assertEqual(len(table_ids), len(set(table_ids)), "duplicate IDs in README.md corpus tables")
+        manifest_ids = {entry["id"] for entry in self.apps}
+        self.assertEqual(
+            set(table_ids),
+            manifest_ids,
+            f"README.md corpus tables differ from apps.json: "
+            f"missing={sorted(manifest_ids - set(table_ids))}, extra={sorted(set(table_ids) - manifest_ids)}",
+        )
 
 
 class _FixtureHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
