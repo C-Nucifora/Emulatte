@@ -77,8 +77,9 @@ one and two seconds. A signature mismatch fetches both files once more.
 If a cached or downloaded chunk fails its size, hash, range or xz check,
 the installer discards both copies and downloads the chunk from the start.
 It stops if the replacement fails any of those checks. Each distinct chunk
-gets one replacement per install. The default adapter uses URLSession's
-timeouts. Supply an ImageSession with your own session to change them.
+gets one replacement per install. The default adapter keeps no cookies, logins
+or cached responses. It uses URLSession's timeouts, 60 seconds without data
+and 7 days per request. Supply an ImageSession with your own session to change them.
 
 The [format](../../Tools/Release/image-package.md) uses xz with LZMA2.
 The maker uses preset 6, an 8 MiB dictionary and CRC64. Compression has no

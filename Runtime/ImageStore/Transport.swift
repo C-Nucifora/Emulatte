@@ -21,9 +21,22 @@ private final class SecureRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 public struct ImageSession: ImageTransport {
+  // The shared session would keep the server's cookies, look up saved logins and
+  // cache every response on disk. Nothing in a package needs any of them.
+  static var configuration: URLSessionConfiguration {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.urlCredentialStorage = nil
+    configuration.urlCache = nil
+    return configuration
+  }
+
+  private static let clean = URLSession(configuration: configuration)
   private let session: URLSession
 
-  public init(_ session: URLSession = .shared) {
+  public init() { self.init(Self.clean) }
+
+  public init(_ session: URLSession) {
     self.session = session
   }
 
