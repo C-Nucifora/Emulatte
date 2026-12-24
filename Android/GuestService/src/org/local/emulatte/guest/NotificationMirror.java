@@ -5,6 +5,7 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.LongSupplier;
 
 /** Decides what one watch may mirror. Has no Android types, so the host tests can run it. */
@@ -20,7 +21,31 @@ final class NotificationMirror {
     /** A removal if post is null. Otherwise a post, with the ID of the version it replaces. */
     record Next(String key, Post post, String id) {}
 
-    private record Sent(String id, String packageName) {}
+    private record Sent(String id, String packageName, long time) {}
+
+    record Target(String key, String packageName, long time) {}
+
+    static String token(Object value) throws RequestException {
+        try {
+            if (value instanceof String id && UUID.fromString(id).toString().equals(id)) {
+                return id;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // A UUID parser can include the input in its message.
+        }
+        throw new RequestException("Invalid notification id.", "refused");
+    }
+
+    /** Only committed posts have tokens. Removal, lock and disconnect clear the same map. */
+    synchronized Target find(String id) {
+        for (Map.Entry<String, Sent> entry : mSent.entrySet()) {
+            Sent sent = entry.getValue();
+            if (sent.id().equals(id)) {
+                return new Target(entry.getKey(), sent.packageName(), sent.time());
+            }
+        }
+        return null;
+    }
 
     /** What one app may still send at once. Refills over time. */
     private static final class Allowance {
@@ -251,7 +276,7 @@ final class NotificationMirror {
             return false;
         }
         mPending.remove(key);
-        mSent.put(key, new Sent(id, post.packageName()));
+        mSent.put(key, new Sent(id, post.packageName(), post.time()));
         allowance(post.packageName()).use();
         return true;
     }

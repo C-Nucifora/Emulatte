@@ -110,6 +110,11 @@ final class RequestHandler {
                 PublicNotifications.watch(mContext, in, out);
                 return true;
             }
+            case "notifications.open" -> PublicNotifications.open(mContext, mApps, mDisplays,
+                    NotificationMirror.token(request.opt("id")), requireString(request, "package"),
+                    requireString(request, "activity"), requireInteger(request, "display"));
+            case "notifications.dismiss" -> PublicNotifications.dismiss(
+                    mContext, NotificationMirror.token(request.opt("id")));
             // Text input: one Mac window types through the input method. See TextInputSession.
             case "text.attach" -> {
                 TextInputSession.attach(request, in, out);

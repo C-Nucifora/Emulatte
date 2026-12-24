@@ -40,6 +40,46 @@ final class NotificationMirrorTest {
             check(!NotificationMirror.visible(false, false, DEFAULT, NONE, UNSET, UNSET));
         });
 
+        test("actions: malformed tokens are refused without echoing them", () -> {
+            for (Object bad : new Object[] {null, 123, "", "private tag", "1-2-3-4-5"}) {
+                try {
+                    NotificationMirror.token(bad);
+                    throw new AssertionError("accepted malformed token");
+                } catch (RequestException e) {
+                    equal("refused", e.getCode());
+                    equal("Invalid notification id.", e.getMessage());
+                }
+            }
+        });
+        test("actions: only the issuing watch can resolve an active post", () -> {
+            String id = NotificationMirror.token(java.util.UUID.randomUUID().toString());
+            String key = "app|123|private tag";
+            NotificationMirror mirror = unlocked();
+            check(mirror.find(id) == null);
+            send(mirror, key, id);
+            check(unlocked().find(id) == null);
+            check(mirror.find(key) == null);
+            check(mirror.find(java.util.UUID.randomUUID().toString()) == null);
+            equal(key, mirror.find(id).key());
+            equal("app", mirror.find(id).packageName());
+            NotificationMirror.Post update = post(FRESH - 1);
+            mirror.update(key, update);
+            check(mirror.commit(key, update, id, true));
+            check(mirror.find(id).time() == FRESH - 1);
+            mirror.update(key, null);
+            check(mirror.find(id) == null);
+            removed(mirror, id);
+            send(mirror, key, "new");
+            check(mirror.find(id) == null);
+            mirror.reset(false);
+            check(mirror.find("new") == null);
+            mirror.reset(true);
+            removed(mirror, "new");
+            send(mirror, key, id);
+            mirror.disconnect();
+            check(mirror.find(id) == null);
+        });
+
         test("remove: a sent alert is retracted once, before new posts", () -> {
             NotificationMirror mirror = unlocked();
             send(mirror, "a", "id-a");

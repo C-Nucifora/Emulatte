@@ -109,7 +109,7 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 | Requirement | Operations |
 | --- | --- |
 | Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.session`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
+| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
 The guest checks `ITrustManager.isDeviceLocked()` and `IWindowManager.isKeyguardLocked()` directly. The public wrappers report an unlocked device on some Binder failures. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
 
@@ -157,6 +157,8 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.status` | none | `allowed` |
 | `notifications.request` | none | `allowed` |
 | `notifications.watch` | none | event stream |
+| `notifications.open` | `id`, `package`, `activity`, `display` | none |
+| `notifications.dismiss` | `id` | none |
 | `folder.attach` | `root` | reverse RPC stream |
 | `text.attach` | `port` | event stream, with operations from the Mac |
 | `a11y.session` | none | event stream |
@@ -498,6 +500,20 @@ A notification is mirrored only if all of these hold:
 - It was posted after the watch started and after the latest unlock. There is no backlog.
 
 Locking or switching users removes what was mirrored and pauses new posts.
+
+Use the posted `id` as an opaque token on a separate connection. It is a random UUID for this watch. The Android key, tag and pending intent stay in the guest. Removing the notification or ending the watch invalidates the token.
+
+`notifications.open` sends the current content intent on the app window's `display`. The guest checks that `package` matches the post. If the post has no content intent, the guest runs `launch` for the supplied launcher activity. After a successful click, the listener [cancels clearable auto-cancel posts](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/service/notification/NotificationListenerService.java#762). Android reports removal through the watch.
+
+The guest sets the launch display and opts in to background starts for this send with `MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS`. [Android 17 checks the sender's existing background start permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/wm/BackgroundActivityStartController.java#1576) in this mode.
+
+`notifications.dismiss` asks Android to cancel a clearable notification. Ongoing notifications stay. Both operations require an unlocked guest. A lock invalidates the token, so the Mac never retries a click after unlock.
+
+| `code` | Meaning |
+| --- | --- |
+| `locked` | The device or keyguard is locked. |
+| `stale` | No live watch has that ID, or the public post is gone. |
+| `refused` | The ID is malformed, the package differs or Android refuses the action. |
 
 The guest removes control characters, direction overrides and other invisible formatting, apart from the two joiners. It then cuts the label to 128 UTF-16 units, the title to 256 and the text to 1,024. Only the text can have line breaks.
 
@@ -889,7 +905,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `unsupported` | No activity in the app accepts the offered content. |
 | `unavailable` | Android did not start the accessibility bridge. |
 | `disabled` | No accessibility session is open. |
-| `stale` | The element is no longer in the last accessibility snapshot, or its view is gone. |
+| `stale` | The notification has expired, or the accessibility element or its view is gone. |
 
 Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.
 
@@ -906,7 +922,7 @@ After an error on an ordinary request, the guest discards unread input until EOF
 - The service sets no cap on concurrent connections. The listen backlog is 128.
 - Installs, pickers and folder operations have no timeout. A stalled Mac can block Android apps using the shared folder until the connection closes.
 - Import and export handle one file per connection, with no resume.
-- Notification mirroring carries text only, with no actions, replies or images.
+- Mirrored notifications support a click and dismissal. They have no action buttons, replies or images.
 - Text input never reads an editor's text. A Mac input method cannot reconvert text that was already in the field, and dictation sees only what was typed since the caret last moved.
 - Text input needs the editor to report selection changes for `replace` to stay safe. In an editor that never reports them, and does not say where its caret is when input starts, the guest trusts its own count.
 

@@ -58,6 +58,21 @@ class SchemaTests(unittest.TestCase):
         for key, value in CONTRACT["envelope"].items():
             self.object(value, "envelope." + key)
 
+    def test_notification_actions_use_the_watch_id(self):
+        events = OPERATIONS["notifications.watch"]["events"]
+        self.assertEqual(events["posted"], {key: "string" for key in
+                                            ("id", "package", "label", "title", "text")})
+        self.assertEqual(events["removed"], {"id": "string"})
+        for action in ("open", "dismiss"):
+            op = OPERATIONS["notifications." + action]
+            fields = {"id": "string"}
+            if action == "open":
+                fields.update(OPERATIONS["launch"]["request"])
+            self.assertEqual(op["request"], fields)
+            self.assertFalse(op.get("reply"))
+            self.assertEqual(op["lock"], "unlocked")
+            self.assertEqual(set(op["codes"]), {"locked", "stale", "refused"})
+
     def test_operations(self):
         extra = ("lock", "codes", "events", "one_of", "followups", "guest_ops", "matched_text")
         for name, op in OPERATIONS.items():

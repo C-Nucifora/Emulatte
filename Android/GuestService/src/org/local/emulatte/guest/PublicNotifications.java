@@ -4,6 +4,7 @@ import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -78,7 +79,7 @@ public final class PublicNotifications extends NotificationListenerService {
             throw new RequestException("Could not prepare the notification connection.");
         }
 
-        Watch watch = new Watch();
+        Watch watch = new Watch(in);
         IntentFilter transitions = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         transitions.addAction(Intent.ACTION_USER_PRESENT);
         transitions.addAction(Intent.ACTION_USER_BACKGROUND);
@@ -92,8 +93,111 @@ public final class PublicNotifications extends NotificationListenerService {
         } catch (IOException | ErrnoException ignored) {
             // A closed or full socket can have a partial frame. Never append an error reply.
         } finally {
+            watch.mMirror.disconnect();
             listener.mWatches.remove(watch);
             context.unregisterReceiver(watch);
+        }
+    }
+
+    private static final String UNLOCK_REQUIRED = "Unlock Android to use notifications.";
+
+    private static RequestException stale() {
+        return new RequestException("This notification is no longer available.", "stale");
+    }
+
+    private static RequestException refused() {
+        return new RequestException("Android declined the notification request.", "refused");
+    }
+
+    private record Action(PublicNotifications listener, Watch watch, String id,
+            NotificationMirror.Target target, StatusBarNotification notification) {
+        void check() throws RequestException {
+            if (listener != sListener || !access(listener, false) || !watch.connected()
+                    || !target.equals(watch.mMirror.find(id))) {
+                throw stale();
+            }
+            GuestApplication.sharingState(listener).require(UNLOCK_REQUIRED);
+        }
+
+        void cancel() throws RequestException {
+            if (!notification.isClearable() || notification.isOngoing()) {
+                throw refused();
+            }
+            check();
+            listener.cancelNotification(target.key());
+        }
+    }
+
+    /** Look up only a key we sent and check the current Android copy before acting on it. */
+    private static Action resolve(Context context, String id) throws RequestException {
+        GuestApplication.sharingState(context).require(UNLOCK_REQUIRED);
+        PublicNotifications listener = sListener;
+        if (listener == null || !access(context, false)) {
+            throw stale();
+        }
+        for (Watch watch : listener.mWatches) {
+            NotificationMirror.Target target = watch.mMirror.find(id);
+            if (target == null) {
+                continue;
+            }
+            StatusBarNotification[] found = listener.getActiveNotifications(
+                    new String[] {target.key()});
+            if (found == null || found.length != 1) {
+                throw stale();
+            }
+            StatusBarNotification sbn = found[0];
+            if (!target.key().equals(sbn.getKey()) || !target.packageName().equals(sbn.getPackageName())
+                    || target.time() != sbn.getPostTime()
+                    || publicPost(sbn, listener.getCurrentRanking()) == null) {
+                throw stale();
+            }
+            return new Action(listener, watch, id, target, sbn);
+        }
+        throw stale();
+    }
+
+    static void dismiss(Context context, String id) throws RequestException {
+        try {
+            resolve(context, id).cancel();
+        } catch (RuntimeException e) {
+            throw refused();
+        }
+    }
+
+    static void open(Context context, Apps apps, Displays displays, String id,
+            String packageName, String activity, long display) throws RequestException {
+        try {
+            Action action = resolve(context, id);
+            if (!action.target().packageName().equals(packageName)) {
+                throw refused();
+            }
+            Notification notification = action.notification().getNotification();
+            PendingIntent intent = notification.contentIntent;
+            if (intent == null) {
+                action.check();
+                apps.launch(packageName, activity, display);
+            } else {
+                ActivityOptions options = ActivityOptions.makeBasic()
+                        .setLaunchDisplayId(displays.require(display))
+                        .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
+                action.check();
+                intent.send(context, 0, null, null, null, null, options.toBundle());
+            }
+            // The listener must handle AUTO_CANCEL. The app may already have replaced the post.
+            if ((notification.flags & Notification.FLAG_AUTO_CANCEL) != 0) {
+                try {
+                    Action current = resolve(context, id);
+                    if (current.target().equals(action.target())) {
+                        current.cancel();
+                    }
+                } catch (RequestException | RuntimeException ignored) {
+                    // The click succeeded. Never ask the Mac to retry it.
+                }
+            }
+        } catch (PendingIntent.CanceledException | RuntimeException e) {
+            // Pending intent errors can contain private app data.
+            throw refused();
         }
     }
 
@@ -217,6 +321,23 @@ public final class PublicNotifications extends NotificationListenerService {
     /** The connection thread handles package lookups, ranking refreshes and socket I/O. */
     private static final class Watch extends BroadcastReceiver {
         private final NotificationMirror mMirror = new NotificationMirror();
+        private final FileInputStream mInput;
+
+        Watch(FileInputStream input) {
+            mInput = input;
+        }
+
+        // A closed watch can still be waiting for its next idle check.
+        boolean connected() {
+            try {
+                StructPollfd socket = new StructPollfd();
+                socket.fd = mInput.getFD();
+                socket.events = (short) OsConstants.POLLIN;
+                return Os.poll(new StructPollfd[] {socket}, 0) == 0;
+            } catch (IOException | ErrnoException ignored) {
+                return false;
+            }
+        }
 
         @Override
         public void onReceive(Context context, Intent intent) {

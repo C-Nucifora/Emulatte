@@ -166,6 +166,16 @@
       "events": {"ready": {}, "posted": {"id": "string", "package": "string", "label": "string", "title": "string", "text": "string"}, "removed": {"id": "string"}, "disconnected": {}},
       "lock": "content"
     },
+    "notifications.open": {
+      "request": {"id": "string", "package": "string", "activity": "string", "display": "integer"},
+      "codes": ["locked", "stale", "refused"],
+      "lock": "unlocked"
+    },
+    "notifications.dismiss": {
+      "request": {"id": "string"},
+      "codes": ["locked", "stale", "refused"],
+      "lock": "unlocked"
+    },
     "text.attach": {
       "request": {"port": "integer"},
       "events": {"ready": {}, "editor": {"display": "integer", "package": "string", "inputType": "integer", "imeOptions": "integer", "password": "boolean", "restart": "boolean", "action?": "integer"}, "idle": {}, "caret": {"rect?": ["integer"], "size?": ["integer"]}, "applied": {"seq": "integer"}, "moved": {"seq": "integer", "composing": "boolean"}},
