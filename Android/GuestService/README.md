@@ -622,7 +622,7 @@ Android does not move a clock that is less than 2 seconds out, but still accepts
 | Field | Value | How the guest applies it |
 | --- | --- | --- |
 | `appearance` | `light` or `dark` | `UiModeManager.setNightMode()`. AOSP locks night mode to holders of `MODIFY_DAY_NIGHT_MODE`. |
-| `languages` | non-empty array of BCP 47 tags, preferred first | `IActivityManager.updatePersistentConfigurationWithAttribution()`, the call under Settings' `LocalePicker`. Needs `CHANGE_CONFIGURATION` and `WRITE_SETTINGS`. |
+| `languages` | non-empty array of BCP 47 tags, preferred first | `IActivityManager.updatePersistentConfigurationWithAttribution()`, the call under Settings' `LocalePicker`. Needs `CHANGE_CONFIGURATION` and `WRITE_SETTINGS`. The tag Android selects for `persist.sys.locale` must fit in 91 UTF-8 bytes. |
 | `hour24` | boolean | `Settings.System.TIME_12_24`, then the `TIME_SET` broadcast that tells running apps. The setting needs `WRITE_SETTINGS`. The broadcast is protected, and Android lets a persistent system app send it. |
 | `fontScale` | number from 0.85 to 2.0 | `Settings.System.FONT_SCALE`, which the activity manager watches. Needs `WRITE_SETTINGS`. |
 | `resume` | array of the four names above | Follow these items again. |

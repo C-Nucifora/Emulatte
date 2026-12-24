@@ -8,8 +8,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.os.LocaleList;
 import android.os.RemoteException;
+import android.os.SystemProperties;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -45,6 +47,15 @@ final class HostState {
         HostStateRules.Request request = HostStateRules.parse(
                 json.opt("appearance"), json.opt("hour24"), json.opt("fontScale"),
                 list(json.opt("languages")), list(json.opt("resume")));
+        String languages = request.wanted().get(HostStateRules.Item.LANGUAGES);
+        if (languages != null) {
+            // Match ActivityTaskManagerService's choice for persist.sys.locale.
+            LocaleList locales = LocaleList.forLanguageTags(languages);
+            int best = locales.size() == 1 ? 0 : Math.max(0, locales.getFirstMatchIndex(
+                    Resources.getSystem().getAssets().getLocales()));
+            HostStateRules.checkSystemLocale(locales.get(best).toLanguageTag(),
+                    SystemProperties.PROP_VALUE_MAX);
+        }
         SharedPreferences store =
                 mContext.getSharedPreferences("host_state", Context.MODE_PRIVATE);
         JSONArray following = new JSONArray();

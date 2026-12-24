@@ -52,6 +52,17 @@ final class HostStateRulesTest {
         test("languages: order is kept and repeats are dropped", () ->
                 equal("zh-Hans-AU,en-AU,de", HostStateRules.languages(
                         List.of("zh-hans-au", "en-AU", "de", "EN-au"))));
+        test("languages: only the selected system property must fit in 91 bytes", () -> {
+            String exact = "en-x" + "-abcdefgh".repeat(9) + "-abcde";
+            String over = exact + "f";
+            equal(91, exact.length());
+            equal("fr," + over, HostStateRules.languages(List.of("fr", over)));
+            HostStateRules.checkSystemLocale(exact, 91);
+            rejected("too long", () -> HostStateRules.checkSystemLocale(over, 91));
+        });
+        test("languages: keep the region override in a canonical tag", () ->
+                equal("en-US-u-rg-dezzzz", HostStateRules.languages(
+                        List.of("en-us-u-rg-dezzzz", "en-US-u-rg-dezzzz"))));
         test("languages: empty lists and malformed tags are rejected", () -> {
             rejected("non-empty", () -> HostStateRules.languages(List.of()));
             rejected("non-empty", () -> HostStateRules.languages("en-AU"));

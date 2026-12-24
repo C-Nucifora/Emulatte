@@ -1,5 +1,6 @@
 package org.local.emulatte.guest;
 
+import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.IllformedLocaleException;
@@ -127,6 +128,12 @@ final class HostStateRules {
             tags.add(locale.toLanguageTag());
         }
         return String.join(",", tags);
+    }
+
+    static void checkSystemLocale(String tag, int propertyBytes) throws RequestException {
+        if (tag.getBytes(StandardCharsets.UTF_8).length > propertyBytes) {
+            throw new RequestException("language tag is too long for Android's system locale");
+        }
     }
 
     /**
