@@ -124,17 +124,55 @@
 
     @Test func sessionKeepsRetryingAfterTransientFailure() async throws {
       let millis: Int64 = 1_798_070_400_000
-      try await withGuest(
-        script: { guest in
-          try guest.expectRequest(["v": 1, "op": "clock.set", "millis": millis])
-          try guest.reply(#"{"v":1,"ok":false,"error":"Android refused the time"}"#)
-        },
-        test: { client in
-          let session = GuestClockSession(guest: client)
-          let result = await session.sync(millis: millis, timeZone: nil)
-          #expect(result == nil)
-          #expect(await session.isSupported == true)
-        })
+      try await withTemporaryFolder { runtime in
+        let session = GuestClockSession(guest: GuestClient(runtime: runtime))
+        // Nothing listens yet, so the first attempt fails without an answer.
+        #expect(await session.sync(millis: millis, timeZone: nil) == nil)
+        #expect(await session.isSupported)
+
+        let replies: [(String, GuestClockSync?)] = [
+          (#"{"v":1,"ok":false,"error":"Android refused the time"}"#, nil),
+          (#"{"v":1,"ok":true}"#, .synced),
+        ]
+        for (attempt, (reply, expected)) in replies.enumerated() {
+          let sent = millis + Int64(attempt + 1) * 1000
+          try await withGuest(
+            in: runtime,
+            script: { guest in
+              try guest.expectRequest(["v": 1, "op": "clock.set", "millis": sent])
+              try guest.reply(reply)
+            },
+            test: { _ in
+              #expect(await session.sync(millis: sent, timeZone: nil) == expected)
+            })
+        }
+      }
+    }
+
+    @Test func sessionDropsATimeZoneAndroidDoesNotKnow() async throws {
+      let millis: Int64 = 1_798_070_400_000
+      try await withTemporaryFolder { runtime in
+        let session = GuestClockSession(guest: GuestClient(runtime: runtime))
+        try await withGuest(
+          in: runtime, connections: 2,
+          script: { guest in
+            if try guest.request()["timezone"] != nil {
+              let reason = "timezone Mars/Olympus is not a known Olson ID"
+              try guest.reply(#"{"v":1,"ok":false,"error":"\#(reason)"}"#)
+            } else {
+              try guest.reply(#"{"v":1,"ok":true}"#)
+            }
+          },
+          test: { _ in
+            #expect(await session.sync(millis: millis, timeZone: "Mars/Olympus") == .synced)
+          })
+      }
+    }
+
+    @Test func retryDelayDoublesToAMinute() {
+      let delays = (1...8).map { GuestClockSession.retryDelay(afterFailures: $0) }
+      #expect(delays == [1, 2, 4, 8, 16, 32, 60, 60].map { Duration.seconds($0) })
+      #expect(GuestClockSession.retryDelay(afterFailures: .max) == .seconds(60))
     }
   }
 #endif

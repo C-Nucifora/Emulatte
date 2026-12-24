@@ -136,6 +136,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var started = ContinuousClock.now
   private var clockSession: GuestClockSession?
   private var clockSyncTask: Task<Void, Never>?
+  private var clockRetryTask: Task<Void, Never>?
   private var clockSyncGeneration = 0
   private var needsClockSyncBeforeLaunch = false
   private var microphoneTask: Task<Void, Never>?
@@ -629,6 +630,8 @@ final class RuntimeManager: NSObject, ObservableObject {
         onShowLibrary?()
         failWaitingLaunchers()
       }
+      // Asking for the pause cancelled any sync that was under way.
+      if phase == .running { syncClock() }
     }
     pauseRequested = false
     let shouldWake = resumeAfterPause && !resuming && phase == .paused
@@ -823,15 +826,17 @@ final class RuntimeManager: NSObject, ObservableObject {
     clockSyncGeneration &+= 1
     clockSyncTask?.cancel()
     clockSyncTask = nil
+    clockRetryTask?.cancel()
+    clockRetryTask = nil
   }
 
-  private func syncClock(forWaitingLaunchers: Bool = false) {
+  /// `failures` counts the attempts that failed in a row before this one.
+  private func syncClock(forWaitingLaunchers: Bool = false, failures: Int = 0) {
     guard ready, let record, let clockSession else {
       needsClockSyncBeforeLaunch = false
       return
     }
-    clockSyncGeneration &+= 1
-    clockSyncTask?.cancel()
+    cancelClockSync()
     let generation = clockSyncGeneration
     let sessionID = record.id
     clockSyncTask = Task { [weak self] in
@@ -845,7 +850,19 @@ final class RuntimeManager: NSObject, ObservableObject {
       {
         self.needsClockSyncBeforeLaunch = false
       }
+      if outcome == nil { self.retryClockSync(failures: failures + 1) }
       self.answerWaitingLaunchers()
+    }
+  }
+
+  /// Apps that are already open need the right time too, so keep trying. A pause,
+  /// a disconnect or a newer sync cancels the wait. A launch skips it.
+  private func retryClockSync(failures: Int) {
+    clockRetryTask = Task { [weak self] in
+      let delay = GuestClockSession.retryDelay(afterFailures: failures)
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.syncClock(failures: failures)
     }
   }
 

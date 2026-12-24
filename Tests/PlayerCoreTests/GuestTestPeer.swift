@@ -18,23 +18,34 @@
     test: (GuestClient) async throws -> Void
   ) async throws {
     try await withTemporaryFolder { runtime in
-      let client = GuestClient(runtime: runtime)
-      let listener = try GuestListener(path: client.socketPath)
-      try await withTaskCancellationHandler {
-        async let served: Void = listener.serve(handshake: handshake, script: script)
-        do {
-          try await test(client)
-        } catch {
-          listener.stop()
-          // The script's failure usually explains the client's.
-          do { try await served } catch { Issue.record(error, "The fake guest failed.") }
-          throw error
-        }
-        listener.wake()
-        try await served
-      } onCancel: {
+      try await withGuest(in: runtime, handshake: handshake, script: script, test: test)
+    }
+  }
+
+  /// Serves this many connections in turn from a folder that the caller owns, so
+  /// one client can outlive a guest that comes and goes.
+  func withGuest(
+    in runtime: URL, connections: Int = 1, handshake: String = "OK 1024\n",
+    script: @escaping @Sendable (GuestConnection) throws -> Void,
+    test: (GuestClient) async throws -> Void
+  ) async throws {
+    let client = GuestClient(runtime: runtime)
+    let listener = try GuestListener(path: client.socketPath)
+    defer { unlink(client.socketPath) }
+    try await withTaskCancellationHandler {
+      async let served: Void = listener.serve(connections, handshake: handshake, script: script)
+      do {
+        try await test(client)
+      } catch {
         listener.stop()
+        // The script's failure usually explains the client's.
+        do { try await served } catch { Issue.record(error, "The fake guest failed.") }
+        throw error
       }
+      listener.wake()
+      try await served
+    } onCancel: {
+      listener.stop()
     }
   }
 
@@ -119,14 +130,20 @@
 
     func reply(_ json: String) throws { try writeFrame(Data(json.utf8)) }
 
-    /// Reads one request and requires exactly these fields. JSON key order is unspecified.
-    func expectRequest(_ expected: [String: Any]) throws {
+    func request() throws -> NSDictionary {
       let size = try read(4).reduce(0) { ($0 << 8) | Int($1) }
       let body = try read(size)
-      let request = try JSONSerialization.jsonObject(with: body) as? NSDictionary
+      guard let request = try JSONSerialization.jsonObject(with: body) as? NSDictionary else {
+        throw GuestPeerError("Not an object: \(String(decoding: body, as: UTF8.self)).")
+      }
+      return request
+    }
+
+    /// Reads one request and requires exactly these fields. JSON key order is unspecified.
+    func expectRequest(_ expected: [String: Any]) throws {
+      let request = try self.request()
       guard request == NSDictionary(dictionary: expected) else {
-        throw GuestPeerError(
-          "Expected \(expected), got \(String(decoding: body, as: UTF8.self)).")
+        throw GuestPeerError("Expected \(expected), got \(request).")
       }
     }
 
@@ -179,11 +196,15 @@
     /// A dedicated thread keeps waiting guests from using up the dispatch threads
     /// that the clients under test need.
     func serve(
-      handshake: String, script: @escaping @Sendable (GuestConnection) throws -> Void
+      _ connections: Int, handshake: String,
+      script: @escaping @Sendable (GuestConnection) throws -> Void
     ) async throws {
       try await withCheckedThrowingContinuation { continuation in
         Thread.detachNewThread {
-          continuation.resume(with: Result { try self.run(handshake: handshake, script: script) })
+          continuation.resume(
+            with: Result {
+              for _ in 0..<connections { try self.run(handshake: handshake, script: script) }
+            })
         }
       }
     }

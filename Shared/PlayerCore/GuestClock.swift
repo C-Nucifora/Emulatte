@@ -62,6 +62,16 @@ public actor GuestClockSession {
     self.guest = guest
   }
 
+  /// The longest wait between attempts. One small request a minute costs little,
+  /// and a guest that recovers late still gets the right time within a minute.
+  public static let longestRetryDelay = Duration.seconds(60)
+
+  /// How long to wait after this many failures in a row. The first wait is one
+  /// second, and each wait doubles up to `longestRetryDelay`.
+  public static func retryDelay(afterFailures failures: Int) -> Duration {
+    min(.seconds(1 << min(max(failures - 1, 0), 6)), longestRetryDelay)
+  }
+
   public func sync(
     date: Date = .now, timeZone: TimeZone? = .autoupdatingCurrent,
     timeout: Duration = .seconds(5)
