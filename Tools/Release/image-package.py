@@ -10,6 +10,7 @@ openssl command for signatures. The one in macOS is enough.
 """
 
 import argparse
+import codecs
 import collections
 import hashlib
 import json
@@ -227,11 +228,12 @@ def build(images, output, key, version, sequence, minimum_app_version,
             "chunkSize": chunk_size,
             "files": files,
         }
-        validate(manifest)
         path = staging / "manifest.json"
         path.write_bytes((json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode())
         if path.stat().st_size > MAX_MANIFEST:
             raise PackageError("The manifest is too large. Use bigger chunks.")
+        # Sign only bytes that a reader accepts.
+        validate(parse(path.read_bytes()))
         sign(path, staging / "manifest.json.sig", key, passphrase_file, openssl)
         os.rename(staging, output)
     finally:
@@ -336,17 +338,32 @@ def flush_folder(path):
         os.close(descriptor)
 
 
+def unique_names(pairs):
+    """An object's fields. Readers disagree on which of two equal names counts."""
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError("it repeats the field name %r" % name)
+        fields[name] = value
+    return fields
+
+
+def parse(data):
+    try:
+        if data.startswith(codecs.BOM_UTF8):
+            raise ValueError("it starts with a byte order mark")
+        # json.loads also takes UTF-16 and UTF-32, which the format doesn't allow.
+        return json.loads(data.decode("utf-8"), object_pairs_hook=unique_names)
+    except (ValueError, RecursionError) as error:
+        raise PackageError("Bad manifest: %s. %s" % (error, WRONG)) from error
+
+
 def load(package, public_key, openssl="openssl"):
     package = Path(package)
     data = read_bounded(package / "manifest.json", MAX_MANIFEST)
     signature = read_bounded(package / "manifest.json.sig", MAX_SIGNATURE)
     check_signature(data, signature, public_key, openssl)
-    try:
-        # json.loads also takes UTF-16 and UTF-32, which the format doesn't allow.
-        manifest = json.loads(data.decode("utf-8"))
-    except (ValueError, RecursionError) as error:
-        raise PackageError("Bad manifest: %s. %s" % (error, WRONG)) from error
-    return validate(manifest)
+    return validate(parse(data))
 
 
 def verify(package, public_key, extract=None, app_version=None, openssl="openssl", installed_sequence=None):

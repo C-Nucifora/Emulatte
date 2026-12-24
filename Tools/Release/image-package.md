@@ -24,7 +24,7 @@ Keep the private key off the web host and out of the repository. It is an ECDSA 
 
 ## Manifest
 
-UTF-8 JSON, at most 16 MiB.
+UTF-8 JSON without a byte order mark, at most 16 MiB. An object must not repeat a field name, at any level, whether or not you know the field. Compare names after decoding escapes, so `s\u0065quence` is `sequence`. JSON parsers disagree on which of two equal names counts, so two readers could see different values under one signature.
 
 | Field | Meaning |
 | --- | --- |

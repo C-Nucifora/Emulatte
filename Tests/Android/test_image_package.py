@@ -214,6 +214,41 @@ class ImagePackageTests(unittest.TestCase):
                 self.resign(change(edit))
                 self.rejects(pattern)
 
+    def sign_text(self, text):
+        path = self.package / "manifest.json"
+        path.write_bytes(text.encode())
+        image_package.sign(path, self.package / "manifest.json.sig", self.key)
+
+    def test_rejects_a_repeated_field_name(self):
+        text = (self.package / "manifest.json").read_text()
+        for field, repeated in (
+            ('"sequence": 1', '"sequence": 9, "sequence": 1'),
+            ('"sequence": 1', '"s\\u0065quence": 9, "sequence": 1'),
+            ('"zero": true', '"zero": true, "zero": true'),
+            ('"format": 1', '"format": 1, "later": {"a": [{"b": 1, "b": 1}]}'),
+        ):
+            with self.subTest(repeated):
+                self.assertIn(field, text)
+                self.sign_text(text.replace(field, repeated, 1))
+                self.rejects("repeats the field name")
+
+    def test_rejects_a_byte_order_mark(self):
+        self.sign_text("\ufeff" + (self.package / "manifest.json").read_text())
+        self.rejects("byte order mark")
+
+    def test_build_signs_no_repeated_field_name(self):
+        def check(pairs):
+            self.assertEqual(len(pairs), len({name for name, _ in pairs}))
+            return dict(pairs)
+
+        json.loads((self.built / "manifest.json").read_bytes(), object_pairs_hook=check)
+        text = (self.built / "manifest.json").read_text().replace('"sequence": 1', '"sequence": 9, "sequence": 1')
+        output = self.folder / "out"
+        with mock.patch.object(image_package.json, "dumps", return_value=text):
+            with self.assertRaisesRegex(image_package.PackageError, "repeats the field name"):
+                image_package.build(self.images, output, self.key, "test-1", 1, "0.1.0", chunk_size=CHUNK)
+        self.assertFalse(output.exists())
+
     def test_rejects_a_manifest_that_is_not_utf_8(self):
         path = self.package / "manifest.json"
         path.write_bytes(path.read_text().encode("utf-16"))
