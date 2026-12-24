@@ -1678,6 +1678,1259 @@
           "Creating a manual barcode entry renders the scannable barcode view"
         ]
       }
+    },
+    {
+      "id": "jslide2",
+      "name": "jSlide2",
+      "package_name": "fdr.ioi.jslide2",
+      "version": "1.0.11000_FDroid",
+      "url": "https://f-droid.org/repo/fdr.ioi.jslide2_1001111.apk",
+      "sha256": "d6a79bc496302bf3ca78c1b4a558c86766bbe6e84b81b56a0c2f1e247b63b25b",
+      "size": 28610292,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "vulkan",
+        "opengl_es",
+        "heavy_3d_game",
+        "landscape_only",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.godot.game.GodotAppLauncher",
+        "checks": [
+          "3D platformer title screen renders in landscape using Godot 4 Vulkan Mobile renderer",
+          "Starting a level draws 3D geometry smoothly and responds to jump and slide input"
+        ]
+      }
+    },
+    {
+      "id": "collective-club-maze",
+      "name": "Collective Club Maze",
+      "package_name": "com.qwde.ccm",
+      "version": "first",
+      "url": "https://f-droid.org/repo/com.qwde.ccm_5.apk",
+      "sha256": "dd57ead2dc7671e4a658864ba48003e5bd434d2719703ebdd870a8c0b5217edb",
+      "size": 56290801,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "vulkan",
+        "opengl_es",
+        "2d_game",
+        "portrait_only",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.godot.game.GodotAppLauncher",
+        "checks": [
+          "Game launches in portrait orientation using Godot 4 Vulkan Mobile renderer",
+          "Starting a puzzle board renders sliding pieces and responds to directional input"
+        ]
+      }
+    },
+    {
+      "id": "ball2box",
+      "name": "Ball2Box",
+      "package_name": "com.simondalvai.ball2box",
+      "version": "4.1.9",
+      "url": "https://f-droid.org/repo/com.simondalvai.ball2box_69.apk",
+      "sha256": "aef33b17a0ae3c90cd3f73c19ab280b8ef34debe602066b55fa1aebab0de316a",
+      "size": 46623765,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "AGPL-3.0-or-later",
+      "min_sdk": 19,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "portrait_only",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.godot.game.GodotApp",
+        "checks": [
+          "Level selector and physics playfield render in portrait orientation",
+          "Dragging and releasing launches the ball with collision response"
+        ]
+      }
+    },
+    {
+      "id": "pixel-wheels",
+      "name": "Pixel Wheels",
+      "package_name": "com.agateau.tinywheels.android",
+      "version": "1.0.1",
+      "url": "https://f-droid.org/repo/com.agateau.tinywheels.android_33.apk",
+      "sha256": "61a50936e728518ce90e7191f8454a98ff24a80b866fa58292a0b474d2dabcd1",
+      "size": 29443763,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 19,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "landscape_only",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.agateau.pixelwheels.android.AndroidLauncher",
+        "checks": [
+          "Title menu renders in landscape with Quick Race and Championship options",
+          "Starting a race renders the track via OpenGL ES and accepts touch or game controller steering"
+        ]
+      }
+    },
+    {
+      "id": "destination-sol",
+      "name": "Destination Sol",
+      "package_name": "com.miloshpetrov.sol2.android",
+      "version": "2.1.0",
+      "url": "https://f-droid.org/repo/com.miloshpetrov.sol2.android_14.apk",
+      "sha256": "19b1ebec56effd43f20485986a20d5c95d8a29479735b9b50d45699f26fc0723",
+      "size": 73017749,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.miloshpetrov.sol2.android.SolAndroid",
+        "checks": [
+          "Main menu renders in landscape with bundled game assets loaded",
+          "Starting a new game draws the open space sector and responds to thrust and turning"
+        ]
+      }
+    },
+    {
+      "id": "open-surge",
+      "name": "Open Surge",
+      "package_name": "org.opensurge2d.surgeengine",
+      "version": "6.1.3.0-fdroid",
+      "url": "https://f-droid.org/repo/org.opensurge2d.surgeengine_30650.apk",
+      "sha256": "c1020c5a1e594b2189816ac39f657e827b9a4d22d199d72228ed7e276d70be77",
+      "size": 45065524,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.opensurge2d.surgeengine.MainActivity",
+        "checks": [
+          "Platformer title screen renders in landscape with audio output",
+          "Starting a stage animates scrolling sprites and responds to gamepad or touch input"
+        ]
+      }
+    },
+    {
+      "id": "wesnoth",
+      "name": "The Battle for Wesnoth",
+      "package_name": "org.wesnoth.Wesnoth",
+      "version": "1.19.29",
+      "url": "https://f-droid.org/repo/org.wesnoth.Wesnoth_1192900002.apk",
+      "sha256": "d03ce7bcc7180f1705753bb700b7aa174a002439f97cf87c688998e7f88129de",
+      "size": 59066972,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.wesnoth.Wesnoth.InitActivity",
+        "checks": [
+          "Title screen renders in landscape after unpacking campaign data",
+          "Starting the tutorial renders the hex battlefield and accepts unit selection"
+        ]
+      }
+    },
+    {
+      "id": "openttd",
+      "name": "OpenTTD",
+      "package_name": "org.openttd.fdroid",
+      "version": "14.1.rev128",
+      "url": "https://f-droid.org/repo/org.openttd.fdroid_1410128.apk",
+      "sha256": "355cc302a892fa8c62459b6ae6d0f2940868b9fea5221f784f36f90677b34610",
+      "size": 75972249,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "LGPL-2.1-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "large_assets",
+        "audio_output",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.openttd.fdroid.MainActivity",
+        "checks": [
+          "Main menu renders over an animated transport map background",
+          "Generating a new map responds to pan, zoom, and hardware keyboard shortcuts"
+        ]
+      }
+    },
+    {
+      "id": "dcss",
+      "name": "Dungeon Crawl Stone Soup",
+      "package_name": "org.develz.crawl",
+      "version": "0.35.0-2-g68a83ab4c3",
+      "url": "https://f-droid.org/repo/org.develz.crawl_41.apk",
+      "sha256": "c24c4b27f7135fcd126c8204d498d7918f0f5009cee6a6040d10b7ffff2c0636",
+      "size": 61729531,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.develz.crawl.DCSSLauncher",
+        "checks": [
+          "Main menu opens cleanly and accepts character creation choices",
+          "Entering the dungeon renders the tileset and responds to hardware keyboard movement"
+        ]
+      }
+    },
+    {
+      "id": "privacy-friendly-2048",
+      "name": "2048 (Privacy Friendly)",
+      "package_name": "org.secuso.privacyfriendly2048",
+      "version": "1.4.2",
+      "url": "https://f-droid.org/repo/org.secuso.privacyfriendly2048_100.apk",
+      "sha256": "02c799d3d582669daf2acf920093c68d2933f60aa937bb72fa2a805557233fe8",
+      "size": 9294779,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "2d_game"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.secuso.privacyfriendly2048.activities.SplashActivity",
+        "checks": [
+          "Mode selector opens cleanly without native libraries",
+          "Starting a 4x4 board renders tiles and slides them on swipe input"
+        ]
+      }
+    },
+    {
+      "id": "dolphin",
+      "name": "Dolphin Emulator",
+      "package_name": "org.dolphinemu.dolphinemu",
+      "version": "2603a",
+      "url": "https://f-droid.org/repo/org.dolphinemu.dolphinemu_42460.apk",
+      "sha256": "5279425e01c552ba6cde1adc7f08f1c1f5b8f9271c2418a4ad849ee4106ee719",
+      "size": 20588646,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "vulkan",
+        "opengl_es",
+        "emulator_jit",
+        "audio_output",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.dolphinemu.dolphinemu.ui.main.MainActivity",
+        "checks": [
+          "Game list opens and exposes OpenGL ES and Vulkan backend settings",
+          "Controller mapping and folder picker screens open without crashing"
+        ]
+      }
+    },
+    {
+      "id": "vita3k",
+      "name": "Vita3K",
+      "package_name": "org.vita3k.emulator",
+      "version": "0.2.0-12",
+      "url": "https://github.com/Vita3K/Vita3K-Android/releases/download/v12/vita3k-android-release-12.apk",
+      "sha256": "59709b929ba2c3d73fc01920827f3bd901bef8db3b4ab653812260befc8914fe",
+      "size": 14823479,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "vulkan",
+        "emulator_jit",
+        "audio_output",
+        "saf_file_picker",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability classes; runs setup and Vulkan renderer without GMS."
+      },
+      "smoke_test": {
+        "activity": "org.vita3k.emulator.Emulator",
+        "checks": [
+          "Initial setup screen launches cleanly without Google Play Services",
+          "Graphics settings and controller overlay open without crashing"
+        ]
+      }
+    },
+    {
+      "id": "melonds",
+      "name": "melonDS",
+      "package_name": "me.magnum.melonds",
+      "version": "2.0.1 GH",
+      "url": "https://github.com/rafaelvcaetano/melonDS-android/releases/download/2.0.1/app-gitHub-prod-release.apk",
+      "sha256": "646eb4564c71b0817ace6474e92c169da16630d58826c43e0fe648896311ec94",
+      "size": 21061910,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "emulator_jit",
+        "audio_output",
+        "saf_file_picker",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "me.magnum.melonds.ui.romlist.RomListActivity",
+        "checks": [
+          "ROM list launches cleanly and opens Storage Access Framework folder selection",
+          "Input and video settings screens let the user bind a game controller"
+        ]
+      }
+    },
+    {
+      "id": "lemuroid",
+      "name": "Lemuroid",
+      "package_name": "com.swordfish.lemuroid",
+      "version": "1.17.0",
+      "url": "https://f-droid.org/repo/com.swordfish.lemuroid_252.apk",
+      "sha256": "f83912a5c276f3616833fcf1b44a8e40c61d5a20f76db3f4297d6c1f63805c42",
+      "size": 11970354,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "emulator_jit",
+        "audio_output",
+        "saf_file_picker",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.swordfish.lemuroid.app.mobile.feature.main.MainActivity",
+        "checks": [
+          "Home screen opens with ROM folder selection via Storage Access Framework",
+          "Gamepad and display settings screens render without crashing"
+        ]
+      }
+    },
+    {
+      "id": "eightbitwonders",
+      "name": "8-Bit Wonders",
+      "package_name": "de.rainerhock.eightbitwonders",
+      "version": "0.8.11",
+      "url": "https://f-droid.org/repo/de.rainerhock.eightbitwonders_100100.apk",
+      "sha256": "4a3b1eed59f49cc8df43f995143afeafd4586c39f1fdfea6f853007899700987",
+      "size": 38141850,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-2.0-or-later",
+      "min_sdk": 19,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "emulator_jit",
+        "audio_output",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "de.rainerhock.eightbitwonders.MainActivity",
+        "checks": [
+          "Built-in Commodore 8-bit machine catalog opens on launch",
+          "Launching a bundled machine renders the screen and accepts hardware keyboard and gamepad input"
+        ]
+      }
+    },
+    {
+      "id": "moonlight",
+      "name": "Moonlight",
+      "package_name": "com.limelight",
+      "version": "12.2",
+      "url": "https://f-droid.org/repo/com.limelight_315.apk",
+      "sha256": "f8b3312f9ab09df0d882564ffc84aa39f65f4b406ae73f7f595e3debe2963f48",
+      "size": 11147826,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "video_decode",
+        "audio_output",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.limelight.PcView",
+        "checks": [
+          "Host discovery screen opens and lets the user add a PC address manually",
+          "Settings screen exposes video decoder, frame rate, and gamepad configuration"
+        ]
+      }
+    },
+    {
+      "id": "nova-video-player",
+      "name": "NOVA Video Player",
+      "package_name": "org.courville.nova",
+      "version": "6.4.3",
+      "url": "https://f-droid.org/repo/org.courville.nova_6040003.apk",
+      "sha256": "c8b06c2d5a97c3ea7b1309e57365ef9d921244baf36023b637a1ff48e4804e5c",
+      "size": 82934945,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "video_decode",
+        "audio_output",
+        "multi_window",
+        "notifications",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.courville.nova.browser.BrowserActivityVideo",
+        "checks": [
+          "Media browser opens with tablet two-pane navigation on wide displays",
+          "Playing a local video clip decodes frames with audio and subtitle controls"
+        ]
+      }
+    },
+    {
+      "id": "libretube",
+      "name": "LibreTube",
+      "package_name": "com.github.libretube",
+      "version": "32.1",
+      "url": "https://f-droid.org/repo/com.github.libretube_72.apk",
+      "sha256": "792b1e37e7bd6a26d8da1c826a68677465c333633cb2198224cc96c84257d615",
+      "size": 9253519,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 26,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "video_decode",
+        "audio_output",
+        "network_access",
+        "background_service",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.github.libretube.Default",
+        "checks": [
+          "Instance selector and home feed open without requiring an account",
+          "Opening a video streams Media3 playback and posts a media notification"
+        ]
+      }
+    },
+    {
+      "id": "phocid",
+      "name": "Phocid",
+      "package_name": "org.sunsetware.phocid",
+      "version": "20261214",
+      "url": "https://f-droid.org/repo/org.sunsetware.phocid_20261214.apk",
+      "sha256": "c9288f49158b95a65a0ab59bce7270adb94315fe35172f26cd7fc35af43f4a21",
+      "size": 22233034,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 30,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "audio_output",
+        "background_service",
+        "notifications",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.sunsetware.phocid.MainActivity",
+        "checks": [
+          "Music library tabs render cleanly and adapt to wide windows",
+          "Playing a local audio track outputs sound and updates the playback bar"
+        ]
+      }
+    },
+    {
+      "id": "phiola",
+      "name": "phiola",
+      "package_name": "com.github.stsaz.phiola",
+      "version": "2.16",
+      "url": "https://f-droid.org/repo/com.github.stsaz.phiola_21600.apk",
+      "sha256": "8cd278b08b21ad2b9f1404e880027e18ad538ce92179e770b98ed8f74754dada",
+      "size": 10619385,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "BSD-2-Clause",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "audio_output",
+        "microphone",
+        "notifications",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.github.stsaz.phiola.MainActivity",
+        "checks": [
+          "Playlist screen opens cleanly and accepts adding audio files",
+          "Starting microphone recording captures audio and saves a playable file"
+        ]
+      }
+    },
+    {
+      "id": "audio-recorder",
+      "name": "Audio Recorder",
+      "package_name": "com.dimowner.audiorecorder",
+      "version": "2.6.0",
+      "url": "https://f-droid.org/repo/com.dimowner.audiorecorder_953.apk",
+      "sha256": "44ea7d12ac1048d32c9c87f79d7144b7dd2cd031f5ca587d311a4f4463a85bca",
+      "size": 4585680,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "microphone",
+        "audio_output",
+        "background_service",
+        "notifications",
+        "portrait_only"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.dimowner.audiorecorder.app.main.MainActivity",
+        "checks": [
+          "Main recording screen opens in portrait with live waveform area",
+          "Recording and stopping saves an audio clip with playback and share actions"
+        ]
+      }
+    },
+    {
+      "id": "libre-camera",
+      "name": "Libre Camera",
+      "package_name": "com.iakmds.librecamera",
+      "version": "2.0.2",
+      "url": "https://f-droid.org/repo/com.iakmds.librecamera_172.apk",
+      "sha256": "90e140bf19b3414cec8e8de33bb1487aff12b79ecf370b0a7b7606cf26d0b913",
+      "size": 20848411,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "camera",
+        "microphone",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.iakmds.librecamera.MainActivity",
+        "checks": [
+          "Camera viewfinder launches after granting permission or reports missing camera cleanly",
+          "Switching between photo and video modes and opening settings stays responsive"
+        ]
+      }
+    },
+    {
+      "id": "comaps",
+      "name": "CoMaps",
+      "package_name": "app.comaps.fdroid",
+      "version": "2026.11.07-16-FDroid",
+      "url": "https://f-droid.org/repo/app.comaps.fdroid_26110716.apk",
+      "sha256": "17264ca1f3de0092e17e6e2a66dd9f8d2d89ea93ff66769ce27c1f3d5cdb8069",
+      "size": 72105446,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "location",
+        "sensors_tilt",
+        "large_assets",
+        "network_access",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability and FusedLocationProviderClient; falls back to Android LocationManager when GMS is absent."
+      },
+      "smoke_test": {
+        "activity": "app.organicmaps.DownloadResourcesActivity",
+        "checks": [
+          "Offline world map renders via OpenGL ES or Vulkan without requiring GMS",
+          "Panning, zooming, and opening the region downloader stay responsive"
+        ]
+      }
+    },
+    {
+      "id": "aat",
+      "name": "AAT Another Activity Tracker",
+      "package_name": "ch.bailu.aat",
+      "version": "v1.30.1",
+      "url": "https://f-droid.org/repo/ch.bailu.aat_45.apk",
+      "sha256": "f10bae02e75b884c6e92e165e41c9cc92bff51d85c25aa01feddf68471080491",
+      "size": 4065198,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 22,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "location",
+        "background_service",
+        "notifications",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "ch.bailu.aat.activities.MainActivity",
+        "checks": [
+          "Main cockpit and map views open without requiring native libraries",
+          "Location tracker controls start cleanly and display GPS status"
+        ]
+      }
+    },
+    {
+      "id": "emacs",
+      "name": "GNU Emacs",
+      "package_name": "org.gnu.emacs",
+      "version": "31.1",
+      "url": "https://f-droid.org/repo/org.gnu.emacs_310100003.apk",
+      "sha256": "f955cfc5ed39547a0af684cf7d9454efd4d657babf09a8334c30fa63c8bd2160",
+      "size": 62088086,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 22,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "large_assets",
+        "multi_window",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.gnu.emacs.EmacsActivity",
+        "checks": [
+          "Startup unpacks bundled Lisp libraries and displays the scratch buffer",
+          "Typing with a hardware keyboard inserts text and responds to Ctrl/Meta chords"
+        ]
+      }
+    },
+    {
+      "id": "squircle-ce",
+      "name": "Squircle CE",
+      "package_name": "com.blacksquircle.ui",
+      "version": "2025.1.3",
+      "url": "https://f-droid.org/repo/com.blacksquircle.ui_10028.apk",
+      "sha256": "50f2912896b03f12d3a62f7f6532a718a566be8e04cc9046aec6d1f21e9b20bc",
+      "size": 19605334,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "saf_file_picker",
+        "multi_window",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.blacksquircle.ui.application.MainActivity",
+        "checks": [
+          "Code editor workspace opens with file drawer and syntax-highlighted buffer",
+          "Typing code and navigating with a hardware keyboard updates the editor smoothly"
+        ]
+      }
+    },
+    {
+      "id": "orgzly-revived",
+      "name": "Orgzly Revived",
+      "package_name": "com.orgzlyrevived",
+      "version": "1.26.0",
+      "url": "https://f-droid.org/repo/com.orgzlyrevived_299.apk",
+      "sha256": "784dbc823a0adc69e334246dfb0a755e808339bdc706220018a32e10a31fd210",
+      "size": 6929299,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "saf_file_picker",
+        "notifications",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.orgzly.android.ui.LauncherActivity",
+        "checks": [
+          "Notebooks list opens with adaptive wide layout and sample Org notes",
+          "Creating a note with a scheduled reminder saves and schedules a notification"
+        ]
+      }
+    },
+    {
+      "id": "ankidroid",
+      "name": "AnkiDroid",
+      "package_name": "com.ichi2.anki",
+      "version": "2.25.3",
+      "url": "https://f-droid.org/repo/com.ichi2.anki_225033003.apk",
+      "sha256": "55410a07397a0e15e7096e61dde41ca03ab88ebf38754cff0cdf00ad91b7b258",
+      "size": 41336958,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "AGPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "webview",
+        "notifications",
+        "saf_file_picker",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.ichi2.anki.IntentHandler",
+        "checks": [
+          "Deck picker launches cleanly without requiring an AnkiWeb account",
+          "Creating a note accepts Latin and non-Latin text and renders the card preview"
+        ]
+      }
+    },
+    {
+      "id": "trime",
+      "name": "Trime",
+      "package_name": "com.osfans.trime",
+      "version": "3.3.13",
+      "url": "https://github.com/osfans/trime/releases/download/v3.3.13/com.osfans.trime-v3.3.13-0-gb5cad1a4-arm64-v8a-release.apk",
+      "sha256": "e7535ea421a25962eb2ea37c46ff867838e69d33ba6d935876ab84d108de5020",
+      "size": 9252039,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor",
+        "saf_file_picker",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.osfans.trime.MainLauncherAlias",
+        "checks": [
+          "Rime IME setup and schema manager launch cleanly on ARM64",
+          "Deploying default Chinese input schemas completes and opens test input settings"
+        ]
+      }
+    },
+    {
+      "id": "kakugo",
+      "name": "Kakugo",
+      "package_name": "org.kaqui",
+      "version": "1.46.1",
+      "url": "https://f-droid.org/repo/org.kaqui_106.apk",
+      "sha256": "d325b9ed93ece265ff644398be8b73f1edb089efa8c03aeff349825c7084961f",
+      "size": 16363998,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 23,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "rich_text_editor"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.kaqui.mainmenu.MainActivity",
+        "checks": [
+          "Main menu opens with Hiragana, Katakana, and Kanji study modes",
+          "Starting a Kanji writing session accepts stroke drawing and kana reading input"
+        ]
+      }
+    },
+    {
+      "id": "iceraven",
+      "name": "Iceraven",
+      "package_name": "io.github.forkmaintainers.iceraven",
+      "version": "iceraven-2.55.0",
+      "url": "https://github.com/fork-maintainers/iceraven-browser/releases/download/iceraven-2.55.0/iceraven-2.55.0-arm64-v8a.apk",
+      "sha256": "4cc2a95711e71c2cc3f7472fdf1e32fb0ae03275dd2f47d65c4bdc9d979f84d3",
+      "size": 137978555,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MPL-2.0",
+      "min_sdk": 26,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "full_browser",
+        "network_access",
+        "multi_window",
+        "large_assets",
+        "notifications",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability classes; renders pages via GeckoView without GMS."
+      },
+      "smoke_test": {
+        "activity": "io.github.forkmaintainers.iceraven.App",
+        "checks": [
+          "Browser opens with GeckoView address bar and tablet tab strip on wide windows",
+          "Loading https://example.org/ renders page content cleanly without GMS"
+        ]
+      }
+    },
+    {
+      "id": "einkbro",
+      "name": "EinkBro",
+      "package_name": "info.plateaukao.einkbro",
+      "version": "16.7.1",
+      "url": "https://github.com/plateaukao/einkbro/releases/download/v16.7.1/app-arm64-v8a-release.apk",
+      "sha256": "95f75e7d77004ff63d1dc6d02fbd889a0fb4e5a3ccd5accdb19fb5138feda1fc",
+      "size": 4109883,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "webview",
+        "network_access",
+        "multi_window",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "info.plateaukao.einkbro.activity.BrowserActivity",
+        "checks": [
+          "System WebView viewport launches with toolbar and split-screen support",
+          "Loading https://example.org/ renders text and responds to keyboard page shortcuts"
+        ]
+      }
+    },
+    {
+      "id": "amaze-file-utilities",
+      "name": "Amaze File Utilities",
+      "package_name": "com.amaze.fileutilities",
+      "version": "1.94",
+      "url": "https://f-droid.org/repo/com.amaze.fileutilities_144.apk",
+      "sha256": "13e362193c526c23a902392687fa2d9424e0982e6353cbf5c49e3168a0004c85",
+      "size": 38975776,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "background_service",
+        "notifications",
+        "portrait_only"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.amaze.fileutilities.home_page.MainActivity",
+        "checks": [
+          "Home dashboard launches in portrait with storage analysis and transfer tools",
+          "Browsing local media or sharing a file opens the Android share sheet cleanly"
+        ]
+      }
+    },
+    {
+      "id": "teyin",
+      "name": "Teyin",
+      "package_name": "com.rama.teyin",
+      "version": "2026.8",
+      "url": "https://f-droid.org/repo/com.rama.teyin_8.apk",
+      "sha256": "5f27bd3775a30955ad1f2a000e3d77cca1851cca28b6fa6a9bc8f2ef26198b8f",
+      "size": 1047874,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "none",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.rama.teyin.activities.MainActivity",
+        "checks": [
+          "File browser opens cleanly without native libraries",
+          "Navigating directories and opening file info works in a resizable window"
+        ]
+      }
+    },
+    {
+      "id": "connectbot",
+      "name": "ConnectBot",
+      "package_name": "org.connectbot",
+      "version": "v1.12.2",
+      "url": "https://github.com/connectbot/connectbot/releases/download/v1.12.2/ConnectBot-v1.12.2-oss.apk",
+      "sha256": "750f84dc3793faaa1046e331ad5875f0ce0fc1e471ec84a79bbee707ea3959a8",
+      "size": 16323685,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "terminal_emulator",
+        "network_access",
+        "background_service",
+        "notifications",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.connectbot.ui.MainActivity",
+        "checks": [
+          "Host list screen opens and lets the user create a local or SSH connection profile",
+          "Opening a local terminal session accepts hardware keyboard input and resizes cleanly"
+        ]
+      }
+    },
+    {
+      "id": "mupdf-viewer",
+      "name": "MuPDF viewer",
+      "package_name": "com.artifex.mupdf.viewer.app",
+      "version": "1.28.5a",
+      "url": "https://f-droid.org/repo/com.artifex.mupdf.viewer.app_270.apk",
+      "sha256": "18c1f0b47d89870ddbf3b93d4f4d444e479c686377c696ef54dbe0e73a7b0a0e",
+      "size": 17128961,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "AGPL-3.0-or-later",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.artifex.mupdf.viewer.app.LibraryActivity",
+        "checks": [
+          "Document chooser opens cleanly on ARM64",
+          "Opening a PDF or EPUB file renders crisp pages and responds to zoom and page turns"
+        ]
+      }
+    },
+    {
+      "id": "librera-reader",
+      "name": "Librera Reader",
+      "package_name": "com.foobnix.pro.pdf.reader",
+      "version": "10.3.1-fdroid",
+      "url": "https://github.com/foobnix/LibreraReader/releases/download/10.3.1/Librera.Fdroid-10.3.1-mupdf-arm64.apk",
+      "sha256": "366cf9dc9817d3aadeed2ef6e86574ff3329de0db01dbdc91af824ea082f94e5",
+      "size": 37976880,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "multi_window",
+        "notifications"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.foobnix.ui2.MainTabs2",
+        "checks": [
+          "Library tabs open with local PDF and EPUB scanner and folder browser",
+          "Opening a document renders pages cleanly and supports two-page spread on wide displays"
+        ]
+      }
+    },
+    {
+      "id": "libreoffice-viewer",
+      "name": "LibreOffice Viewer",
+      "package_name": "org.documentfoundation.libreoffice",
+      "version": "26.2.7.3",
+      "url": "https://f-droid.org/repo/org.documentfoundation.libreoffice_135.apk",
+      "sha256": "e921bfb14170824572eb1e33643538803681226427948c245084f5e6356c3775",
+      "size": 87531289,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "MPL-2.0",
+      "min_sdk": 21,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "large_assets",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.libreoffice.ui.LibreOfficeUIActivity",
+        "checks": [
+          "Document browser launches cleanly with tablet navigation pane",
+          "Opening an ODF, DOCX, or PDF file renders pages via native LibreOffice libraries"
+        ]
+      }
+    },
+    {
+      "id": "localsend",
+      "name": "LocalSend",
+      "package_name": "org.localsend.localsend_app",
+      "version": "1.19.1",
+      "url": "https://f-droid.org/repo/org.localsend.localsend_app_663.apk",
+      "sha256": "9e392521bab55d38a893b506da66700a5712b874fea63182932ed0b8aa8ccf2d",
+      "size": 46890169,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-24",
+      "license": "Apache-2.0",
+      "min_sdk": 24,
+      "native_code": "arm64-v8a",
+      "format": "apk",
+      "exercises": [
+        "network_access",
+        "saf_file_picker",
+        "notifications",
+        "multi_window"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.localsend.localsend_app.MainActivity",
+        "checks": [
+          "Receive and Send tabs launch cleanly without requiring an account",
+          "Selecting a file prepares a LAN transfer and registers Android share intents"
+        ]
+      }
     }
   ]
 }

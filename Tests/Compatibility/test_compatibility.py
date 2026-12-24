@@ -100,7 +100,7 @@ class TestAppsManifest(unittest.TestCase):
         self.assertRegex(str(self.manifest.get("verified_date", "")), DATE_RE)
         self.assertIsInstance(self.apps, list)
         self.assertGreaterEqual(len(self.apps), 40)
-        self.assertLessEqual(len(self.apps), 60)
+        self.assertLessEqual(len(self.apps), 100)
 
     def test_entries_valid_and_unique(self):
         seen_ids = set()
