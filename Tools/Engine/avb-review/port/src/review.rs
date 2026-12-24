@@ -241,7 +241,8 @@ pub fn seeds(target: &str) -> Vec<Vec<u8>> {
     let tree = described(
         1,
         [&be(&[1])[..], &(BLOCK as u64).to_be_bytes(), &[0; 16], &be(&[4096, 4096, 0]), &[0; 16], &name, &be(&[6, 4, 32, 0]), &[0; 60]].concat(),
-        &[b"system", b"salt", &tree_root(&[7; BLOCK], b"salt")],
+        // One block: its salted hash is the root.
+        &[b"system", b"salt", &sha256(&[&b"salt"[..], &[7; BLOCK]].concat())],
     );
     let property = described(0, [8u64.to_be_bytes(), 2u64.to_be_bytes()].concat(), &[b"property", &[0], b"17", &[0]]);
     let all = [hash.clone(), chain.clone(), tree.clone(), property].concat();

@@ -5,6 +5,7 @@ in the repository. Keys are made on the spot and are test keys only.
 """
 
 import contextlib
+import gc
 import hashlib
 import importlib.util
 import io
@@ -381,11 +382,12 @@ class Oracles:
         self.engine_py = load(engine_py, "release_engine") if engine_py.exists() else None
         self.baseline = baseline
 
-    def avbtool_says(self, folder, seconds=10):
+    def avbtool_says(self, folder, seconds=3):
         """None if `avbtool verify_image` accepts the set, else its complaint.
 
         avbtool hashes whatever size a descriptor names, in Python. A signed
-        size of 2 GiB takes it minutes, so an alarm ends the question.
+        size of 2 GiB takes it minutes, so an alarm ends the question. The
+        unchanged set takes it 0.3 s.
         """
         def late(*_):
             raise TimeoutError(f"no answer in {seconds} s")
@@ -407,6 +409,7 @@ class Oracles:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, before)
+            gc.collect()
 
     def engine_py_says(self, folder, index=INDEX):
         """None if engine.py accepts, else (partition, word)."""

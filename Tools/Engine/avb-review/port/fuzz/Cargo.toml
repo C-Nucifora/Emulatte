@@ -1,0 +1,37 @@
+# cargo fuzz targets for the port. They need a nightly toolchain and a C++
+# compiler for libFuzzer. See ../../README.md for the limits to run them with.
+[package]
+name = "avb-port-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+avb-port = { path = ".." }
+
+[[bin]]
+name = "unsigned"
+path = "fuzz_targets/unsigned.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed"
+path = "fuzz_targets/signed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "super"
+path = "fuzz_targets/super.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

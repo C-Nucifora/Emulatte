@@ -101,8 +101,9 @@ class Rig:
         if changed is None:
             return
         self.count += 1
-        if self.count % 5000 == 0:
-            print(f"... {self.count} cases, {time.time() - self.started:.0f} s", file=sys.stderr, flush=True)
+        if self.count % 1000 == 0:
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+            print(f"... {self.count} cases, {time.time() - self.started:.0f} s, {peak} MiB", file=sys.stderr, flush=True)
         folder = self.cases / f"{self.count:06d}"
         folder.mkdir()
         for name in self.base.NAMES:
@@ -475,6 +476,7 @@ def main():
     parser.add_argument("--random", type=int, default=2000, help="cases with several changes at once")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--only", help="run the cases whose label has this text")
+    parser.add_argument("--kind", choices=("attacker", "signer"), help="run one kind of change alone")
     parser.add_argument("--fixed", action="store_true", help="the fixes are applied: known findings must be gone")
     parser.add_argument("--no-stricter", dest="stricter", action="store_false", help="skip asking avbtool about refusals")
     parser.add_argument("--no-mirror", dest="mirror", action="store_false", help="skip engine.py")
@@ -485,12 +487,14 @@ def main():
     plans = [("attacker", rig.flips()), ("attacker", rig.unsigned_fields()), ("attacker", rig.sizes()),
              ("attacker", rig.swaps()), ("attacker", rig.tables()), ("signer", rig.signed_fields()),
              ("signer", rig.shapes())]
+    wanted = lambda kind: arguments.kind in (None, kind)
     for kind, plan in plans:
-        for label, make in plan:
+        for label, make in plan if wanted(kind) else ():
             rig.case(label, make, kind)
     for label, make, kind in rig.randoms(0 if arguments.only else arguments.random, arguments.seed):
-        rig.case(label, make, kind)
-    special = list(rig.special()) if arguments.special and not arguments.only else []
+        if wanted(kind):
+            rig.case(label, make, kind)
+    special = list(rig.special()) if arguments.special and not arguments.only and wanted("attacker") else []
     rig.engine.close()
 
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024

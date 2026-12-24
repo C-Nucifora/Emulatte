@@ -2,7 +2,7 @@ Finding 5, first part. The record is a plain file that names each location once,
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
-index eeb0892..514682a 100644
+index 4bc5c8c..ca4f157 100644
 --- a/engine/hvf/vmm/src/avb.rs
 +++ b/engine/hvf/vmm/src/avb.rs
 @@ -298,16 +298,32 @@ impl Rollback {
@@ -71,7 +71,7 @@ index eeb0892..514682a 100644
      }
  }
 diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
-index ec1c767..6eca0a8 100644
+index edbc75c..bd571d5 100644
 --- a/engine/hvf/vmm/src/avb/tests.rs
 +++ b/engine/hvf/vmm/src/avb/tests.rs
 @@ -992,6 +992,51 @@ fn a_file_decides_neither_the_memory_nor_the_wait() {

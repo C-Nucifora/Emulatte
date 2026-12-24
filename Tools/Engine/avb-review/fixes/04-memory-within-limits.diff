@@ -2,7 +2,7 @@ Finding 4. Images are read up to their limit, pipes and devices are refused, and
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
-index 439e429..eeb0892 100644
+index 439e429..4bc5c8c 100644
 --- a/engine/hvf/vmm/src/avb.rs
 +++ b/engine/hvf/vmm/src/avb.rs
 @@ -351,21 +351,97 @@ pub struct Verified {
@@ -109,16 +109,25 @@ index 439e429..eeb0892 100644
  }
  
  /// Checks everything `vbmeta` leads to, short of what Android checks itself.
-@@ -434,42 +510,60 @@ pub fn verify(key: &Key, vbmeta: &Path, image: impl Fn(&str) -> Option<PathBuf>,
+@@ -433,43 +509,67 @@ pub fn verify(key: &Key, vbmeta: &Path, image: impl Fn(&str) -> Option<PathBuf>,
+ /// first boot Android copies compiled code out of it to the data disk, and
  /// mounts it without dm-verity. An image may do without one.
  pub fn verify_system_other(key: &Key, super_image: &Path, stored: &Rollback, rollback: &mut Rollback) -> Checked<()> {
-     let file = std::fs::File::open(super_image).or_else(|e| refuse("super", "missing", format!("{}: {e}", super_image.display())))?;
+-    let file = std::fs::File::open(super_image).or_else(|e| refuse("super", "missing", format!("{}: {e}", super_image.display())))?;
 -    let Some(extents) = logical_partition(&file, "system_b") else { return refuse("super", "malformed", "its table of partitions is damaged") };
-+    let Some(pieces) = logical_partition(&file, "system_b") else { return refuse("super", "malformed", "its table of partitions is damaged") };
-     let size = file.metadata().map(|metadata| metadata.len()).or_else(|e| refuse("super", "missing", e.to_string()))?;
+-    let size = file.metadata().map(|metadata| metadata.len()).or_else(|e| refuse("super", "missing", e.to_string()))?;
 -    let mut data = Vec::new();
 -    for (at, len) in extents {
 -        let start = data.len();
++    use std::os::unix::fs::OpenOptionsExt;
++    let file = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(super_image);
++    let file = file.or_else(|e| refuse("super", "missing", format!("{}: {e}", super_image.display())))?;
++    let metadata = file.metadata().or_else(|e| refuse("super", "missing", e.to_string()))?;
++    if !metadata.is_file() {
++        return refuse("super", "missing", format!("{} is not a file", super_image.display()));
++    }
++    let size = metadata.len();
++    let Some(pieces) = logical_partition(&file, "system_b") else { return refuse("super", "malformed", "its table of partitions is damaged") };
 +    let mut len = 0u64;
 +    for (at, piece) in &pieces {
          // The table can name any place and any length. Neither may wrap or
@@ -187,7 +196,7 @@ index 439e429..eeb0892 100644
      let mut level = |data: &[u8]| -> Vec<u8> {
          let hashes = data.chunks(BLOCK).flat_map(|chunk| {
              block[salt.len()..].fill(0);
-@@ -478,11 +572,10 @@ fn tree_root(data: &[u8], salt: &[u8]) -> [u8; 32] {
+@@ -478,11 +578,10 @@ fn tree_root(data: &[u8], salt: &[u8]) -> [u8; 32] {
          });
          hashes.collect()
      };
@@ -201,7 +210,7 @@ index 439e429..eeb0892 100644
  
  /// Where `name` is in a raw super image: its extents' offsets and sizes in
 diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
-index 5ef3919..ec1c767 100644
+index 5ef3919..edbc75c 100644
 --- a/engine/hvf/vmm/src/avb/tests.rs
 +++ b/engine/hvf/vmm/src/avb/tests.rs
 @@ -178,7 +178,11 @@ fn tree_of(partition: &str, data: &[u8]) -> Vec<u8> {
@@ -240,7 +249,7 @@ index 5ef3919..ec1c767 100644
 +    assert_eq!(images.refused(), is("boot", "malformed"));
 +    images.write("boot", &boot);
 +    // What is not a file is not waited for, and not read without end.
-+    for name in ["vbmeta", "boot", "vbmeta_system", "vendor_boot"] {
++    for name in ["vbmeta", "boot", "vbmeta_system", "vendor_boot", "super"] {
 +        let data = good(name);
 +        let path = std::ffi::CString::new(images.path(name).to_str().unwrap()).unwrap();
 +        std::fs::remove_file(images.path(name)).unwrap();

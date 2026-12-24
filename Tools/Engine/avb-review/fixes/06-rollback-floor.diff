@@ -2,7 +2,7 @@ Finding 5, second part. --avb-min-rollback sets a floor that the instance folder
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
-index 514682a..840ebf4 100644
+index ca4f157..747da87 100644
 --- a/engine/hvf/vmm/src/avb.rs
 +++ b/engine/hvf/vmm/src/avb.rs
 @@ -290,8 +290,12 @@ impl Descriptor {
@@ -45,7 +45,7 @@ index 514682a..840ebf4 100644
              return refuse(partition, "rollback", "it is older than one this instance already ran");
          }
 diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
-index 6eca0a8..a5a475a 100644
+index bd571d5..23f45a6 100644
 --- a/engine/hvf/vmm/src/avb/tests.rs
 +++ b/engine/hvf/vmm/src/avb/tests.rs
 @@ -1037,6 +1037,34 @@ fn the_record_of_what_ran_is_a_plain_file_that_says_one_thing() {

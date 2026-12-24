@@ -6,6 +6,10 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[dependencies]
+# The fixes use it, as the engine does. The unchanged avb.rs does not.
+libc = "0.2"
+
 [lib]
 path = "src/lib.rs"
 
