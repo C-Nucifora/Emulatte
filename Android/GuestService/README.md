@@ -651,7 +651,7 @@ An announcement comes from comparing snapshots. The guest sends one when the tex
 | `code` | Meaning |
 | --- | --- |
 | `stale` | The last snapshot has no such node, or the view is gone. |
-| `refused` | Android returned false. A window has no actions, so it always gives this. |
+| `refused` | Android returned false, or the view no longer offers the action. A window has no actions, so it always gives this. |
 | `disabled` | No session is open. |
 | `locked` | Android is locked, or sharing is not allowed. |
 

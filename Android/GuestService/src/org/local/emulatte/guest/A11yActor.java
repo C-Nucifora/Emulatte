@@ -70,7 +70,7 @@ final class A11yActor {
                 Bundle arguments = new Bundle();
                 arguments.putCharSequence(
                         AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-                yield node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
+                yield performOffered(node, AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
             }
             case "setSelection" -> {
                 if (!(request.opt("selection") instanceof JSONArray selection)
@@ -83,17 +83,30 @@ final class A11yActor {
                 arguments.putInt(
                         AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start);
                 arguments.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end);
-                yield node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments);
+                yield performOffered(node, AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments);
             }
             default -> {
                 for (Map.Entry<Integer, String> known : A11yReader.ACTIONS.entrySet()) {
                     if (known.getValue().equals(name) && !name.equals(A11yActions.SET_PROGRESS)) {
-                        yield node.performAction(known.getKey());
+                        yield performOffered(node, known.getKey(), null);
                     }
                 }
                 throw new RequestException("unknown action");
             }
         };
+    }
+
+    /**
+     * The view can have changed since the snapshot. A disabled button still accepts a click from
+     * a service, which no touch could give it, but it stops offering one.
+     */
+    private static boolean performOffered(AccessibilityNodeInfo node, int id, Bundle arguments) {
+        for (AccessibilityAction offered : node.getActionList()) {
+            if (offered.getId() == id) {
+                return node.performAction(id, arguments);
+            }
+        }
+        return false;
     }
 
     /**
