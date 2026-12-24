@@ -71,9 +71,45 @@ final class TextInputTest {
             check(!tracker.canDelete(1, 102 + TextInputTracker.CONFIRM_MILLIS), "and forgotten");
         });
         test("tracker: an editor that never reports is taken at its word", () -> {
-            TextInputTracker tracker = at(5);
+            // It did not say where its caret was either, so nothing shows that it reports.
+            TextInputTracker tracker = new TextInputTracker();
+            tracker.start(-1, -1);
             tracker.committed(1, 0);
+            tracker.seen(1);
             check(tracker.canDelete(1, 60_000), "no report was ever due");
+        });
+        test("tracker: an editor that knows its caret has to confirm the first typing too", () -> {
+            // A field that takes digits only, or a full one. It turns the letter down and so
+            // has nothing to report. What stands before the caret is not the Mac's.
+            TextInputTracker tracker = at(3);
+            tracker.committed(1, 0);
+            check(!tracker.canDelete(1, 1 + TextInputTracker.CONFIRM_MILLIS), "never confirmed");
+            check(!tracker.canDelete(1, 2 + TextInputTracker.CONFIRM_MILLIS), "and forgotten");
+        });
+        test("tracker: silence after the app ran the typing counts sooner", () -> {
+            TextInputTracker tracker = at(3);
+            tracker.committed(1, 0);
+            check(tracker.canDelete(1, 5), "the report may still be on its way");
+            tracker.seen(10);
+            tracker.seen(40);
+            check(tracker.canDelete(1, 10 + TextInputTracker.SEEN_MILLIS), "still within reach");
+            check(!tracker.canDelete(1, 11 + TextInputTracker.SEEN_MILLIS), "turned down");
+
+            // A report in time settles it, whatever the app said first.
+            TextInputTracker confirmed = at(3);
+            confirmed.committed(1, 0);
+            confirmed.seen(10);
+            check(!confirmed.reported(4, 4, 20), "the caret moved as typed");
+            check(confirmed.canDelete(1, 60_000), "confirmed typing stays");
+
+            // New typing starts a new wait.
+            TextInputTracker again = at(3);
+            again.committed(1, 0);
+            again.seen(10);
+            again.committed(1, 300);
+            check(again.canDelete(1, 350), "the second letter has not been run yet");
+            again.seen(360);
+            check(!again.canDelete(1, 361 + TextInputTracker.SEEN_MILLIS), "neither was confirmed");
         });
         test("tracker: typing over a selection counts only the new text", () -> {
             TextInputTracker tracker = new TextInputTracker();

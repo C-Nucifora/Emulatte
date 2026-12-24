@@ -13,6 +13,11 @@ import java.util.ArrayDeque;
 final class TextInputTracker {
     /** An editor that reports its selection confirms new typing well within this time. */
     static final long CONFIRM_MILLIS = 500;
+    /**
+     * Once the app has run the typing, the editor's report is on its way and gets this long.
+     * It is shorter than macOS takes to offer an accent for a held key at its fastest setting.
+     */
+    static final long SEEN_MILLIS = 100;
 
     private static final int UNKNOWN = -1;
     private static final int MAX_EXPECTED = 32;
@@ -34,14 +39,31 @@ final class TextInputTracker {
     private final ArrayDeque<Selection> mExpected = new ArrayDeque<>();
     /** When the editor came to owe a report, or UNKNOWN if it owes none. */
     private long mDueSince = UNKNOWN;
-    /** The editor has confirmed typing before, so its silence means something. */
+    /** When the app had run all the typing that a report is owed for, or UNKNOWN. */
+    private long mSeenAt = UNKNOWN;
+    /**
+     * The editor reports its selection, so its silence means something. It has confirmed typing
+     * before, or it said where its caret was when input started.
+     */
     private boolean mReports;
 
     /** A new editor. Pass what EditorInfo gave, which is -1 when the editor did not say. */
     void start(int selStart, int selEnd) {
         forget();
-        mReports = false;
         adopt(selStart, selEnd);
+        // An editor that knows its selection is one that reports it. Without this, typing that
+        // such an editor turned down would count as typed until its first report.
+        mReports = known();
+    }
+
+    /**
+     * The app has run everything typed so far. An editor that reports its selection and has
+     * said nothing shortly after this has turned the typing down or changed it.
+     */
+    void seen(long now) {
+        if (mDueSince != UNKNOWN && mSeenAt == UNKNOWN) {
+            mSeenAt = now;
+        }
     }
 
     /**
@@ -113,7 +135,9 @@ final class TextInputTracker {
      * said. Finish the composing text first. A false answer forgets the typing so far.
      */
     boolean canDelete(int before, long now) {
-        if (mReports && mDueSince != UNKNOWN && now - mDueSince > CONFIRM_MILLIS) {
+        boolean silent = mDueSince != UNKNOWN && (now - mDueSince > CONFIRM_MILLIS
+                || (mSeenAt != UNKNOWN && now - mSeenAt > SEEN_MILLIS));
+        if (mReports && silent) {
             // The editor turned the typing down or changed it, so the caret is anyone's guess.
             int composing = mComposing;
             forget();
@@ -219,6 +243,7 @@ final class TextInputTracker {
                 mExpected.removeFirst();
             }
             mExpected.addLast(new Selection(start, end));
+            mSeenAt = UNKNOWN;
             if (start == mReportedStart && end == mReportedEnd) {
                 // Back where the editor last said the caret was. It has nothing new to report.
                 mDueSince = UNKNOWN;

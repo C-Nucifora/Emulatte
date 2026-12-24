@@ -238,6 +238,9 @@ public final class TextInputService extends InputMethodService {
             Pending done = sUnconfirmed.removeFirst();
             done.session().applied(done.operation());
         }
+        if (current && link != null && sUnconfirmed.isEmpty()) {
+            service.mTracker.seen(now);
+        }
         // In a later message. A key that the app handed over before it answered is seen first.
         sMain.post(sPump);
     }
