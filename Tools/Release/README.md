@@ -85,12 +85,12 @@ The Android image is never inside the app.
 
 | File | Developer ID | Ad hoc | Why |
 | --- | --- | --- | --- |
-| `MacOS/Emulatte` | audio input | audio input, and library validation off with Sparkle | It asks for the microphone when you turn on sharing. It loads only system code. Asking the hypervisor for its CPU limit needs no entitlement. |
+| `MacOS/Emulatte` | audio input, camera, location | the same, and library validation off with Sparkle | It asks for the microphone, camera or location when you turn on sharing. It captures the camera and reads the location itself, so the engine needs neither. It loads only system code. Asking the hypervisor for its CPU limit needs no entitlement. |
 | `Helpers/avo-vmm` | hypervisor, audio input | the same, and library validation off | Without the first, `hv_vm_create` fails. It is the process that records. |
 | The four libraries | none | none | A library runs with its host's entitlements. |
 | Sparkle's `Autoupdate`, `Updater.app` and framework | none | none | Sparkle's documented signing for apps outside the sandbox. |
 
-"Hypervisor" is `com.apple.security.hypervisor`, "audio input" is `com.apple.security.device.audio-input` and "library validation off" is `com.apple.security.cs.disable-library-validation`. The development engine's [Engine.entitlements](../Engine/Engine.entitlements) has no audio input, which is why release builds use [engine.entitlements](engine.entitlements).
+"Hypervisor" is `com.apple.security.hypervisor`, "audio input" is `com.apple.security.device.audio-input`, "camera" is `com.apple.security.device.camera`, "location" is `com.apple.security.personal-information.location` and "library validation off" is `com.apple.security.cs.disable-library-validation`. The development engine's [Engine.entitlements](../Engine/Engine.entitlements) has no audio input, which is why release builds use [engine.entitlements](engine.entitlements).
 
 ### Microphone and local network
 
@@ -113,7 +113,7 @@ Ad hoc builds can ask again after every rebuild. Apple says local network privac
 
 **Not needed.** `allow-jit`, `allow-unsigned-executable-memory` and `disable-executable-page-protection` are for a process that runs code it wrote into its own memory. Guest code runs under the hypervisor. A hardened test program with only the hypervisor entitlement mapped a page as executable for a guest and ran it. MoltenVK hands shader compilation to Metal. Real guest rendering hasn't run under the hardened runtime yet. `allow-dyld-environment-variables` isn't needed because nothing sets `DYLD_` variables. `get-task-allow` would fail notarisation.
 
-Planned features will need more, listed under [decisions](#decisions-before-the-first-release).
+**Launchers have no entitlements.** They show windows and send input. Only the app captures the camera, reads the location and starts the engine. The app also rejects a launcher that carries an entitlement.
 
 ## Changes the app still needs
 
@@ -179,11 +179,4 @@ Not tested for other reasons. Nobody has started the packaged app, and there is 
 4. **Image host.** A static file host that takes many files and Range requests. The image holds GPL code, so publish the matching source or a written offer beside it.
 5. **Signing keys.** Who holds the Sparkle key and the image key, and where the backups are. Neither belongs on the web host.
 6. **Licences.** [The engine notes](../Engine/README.md#before-sharing-anything) still say binaries are not cleared for distribution. Settle the engine's BSD attribution and review the notices.
-7. **Location and camera.** Both are planned and neither is declared yet. Add each with its feature, to `Info.plist`, [app.entitlements](app.entitlements), [adhoc-app.entitlements](adhoc-app.entitlements) and the list in `verify.sh`.
-
-   | Planned | `Info.plist` key | Entitlement on the app |
-   | --- | --- | --- |
-   | Location from CoreLocation in the app | `NSLocationUsageDescription` | `com.apple.security.personal-information.location` |
-   | Camera capture in the app, passed to the engine | `NSCameraUsageDescription` | `com.apple.security.device.camera` |
-
-   The engine needs neither, as long as only the app opens the device.
+7. **Usage texts for location and camera.** The app has both entitlements. `Info.plist` also needs `NSLocationUsageDescription` and `NSCameraUsageDescription`, or macOS refuses the request. Add them with the features, and add both keys to the check in `verify.sh`.

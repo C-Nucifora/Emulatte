@@ -52,6 +52,8 @@ expected_entitlements() {
         Contents/MacOS/Emulatte)
             if [[ $kind == adhoc && -n $sparkle ]]; then echo 'com.apple.security.cs.disable-library-validation '; fi
             echo 'com.apple.security.device.audio-input '
+            echo 'com.apple.security.device.camera '
+            echo 'com.apple.security.personal-information.location '
             ;;
     esac
 }

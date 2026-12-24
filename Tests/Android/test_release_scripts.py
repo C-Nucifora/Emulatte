@@ -168,6 +168,20 @@ class VerifyTests(ScriptCase):
         result = self.run_script("verify.sh", "--notarized", self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_entitlements_are_these_and_no_more(self):
+        security = "com.apple.security."
+        app = {security + "device.audio-input", security + "device.camera", security + "personal-information.location"}
+        engine = {security + "device.audio-input", security + "hypervisor"}
+        unsafe = {security + "cs.disable-library-validation"}
+        for name, wanted in {
+            "app": app, "engine": engine, "adhoc-app": app | unsafe, "adhoc-engine": engine | unsafe,
+        }.items():
+            with self.subTest(name):
+                found = plistlib.loads((RELEASE / (name + ".entitlements")).read_bytes())
+                self.assertEqual(found, dict.fromkeys(wanted, True))
+        self.answer("Emulatte.entitlements", (RELEASE / "engine.entitlements").read_text())
+        self.fails("MacOS/Emulatte: entitlements .*expected .*device.camera .*personal-information.location")
+
     def test_each_claim_fails_when_it_is_wrong(self):
         extra = (RELEASE / "adhoc-app.entitlements").read_text()
         cases = {
