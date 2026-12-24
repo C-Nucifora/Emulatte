@@ -307,7 +307,9 @@ public final class PackageArchive: Sendable {
 
     init(archive: ZipArchive, entry: ZipEntry? = nil) throws {
       self.archive = archive
-      let root = try BinaryXML.parse(archive.data(at: "AndroidManifest.xml"))
+      let root = try BinaryXML.parse(
+        archive.data(at: "AndroidManifest.xml", limit: PackageLimits.manifestBytes),
+        budget: archive.budget)
       guard root.name == "manifest", case .string(let name)? = root.attribute("package"),
         Self.validPackageName(name)
       else {
@@ -426,7 +428,7 @@ public final class PackageArchive: Sendable {
     let xapk: XAPKManifest?
     if let entry = outer.entry("manifest.json") {
       format = .xapk
-      let data = try outer.data(of: entry)
+      let data = try outer.data(of: entry, limit: PackageLimits.metadataBytes)
       guard let manifest = try? JSONDecoder().decode(XAPKManifest.self, from: data) else {
         throw PackageError.malformed("Invalid XAPK manifest.")
       }
@@ -452,7 +454,9 @@ public final class PackageArchive: Sendable {
         return entry
       }
     } else {
-      let table = try outer.entry("toc.pb").map { try ProtoMessage([UInt8](outer.data(of: $0))) }
+      let table = try outer.entry("toc.pb").map {
+        try ProtoMessage([UInt8](outer.data(of: $0, limit: PackageLimits.metadataBytes)))
+      }
       packs = try assetPacks(in: outer, table: table)
       candidates.removeAll { $0.path.hasPrefix(assetSlicePrefix) }
       if candidates.contains(where: { $0.path.hasPrefix("splits/") || $0.path == "base.apk" }) {
@@ -568,7 +572,8 @@ public final class PackageArchive: Sendable {
       let apk = parts[0]
       // Bundletool adds this key to a pack's main APK after moving texture or device-specific
       // files into other slices. BinaryXML drops elements this deep, so search the raw strings.
-      let manifest = try apk.archive.data(at: "AndroidManifest.xml")
+      let manifest = try apk.archive.data(
+        at: "AndroidManifest.xml", limit: PackageLimits.manifestBytes)
       let markers = [String.Encoding.utf8, .utf16LittleEndian].compactMap {
         "com.android.vending.splits.required".data(using: $0)
       }
@@ -715,6 +720,11 @@ public final class PackageArchive: Sendable {
     return Selection(apks: selected, skipped: skipped, abis: abis.sorted(), issues: issues)
   }
 
+  /// Android 17 treats these the same way. No other manifest tag requests a permission.
+  private static let permissionTags: Set<String> = [
+    "uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m",
+  ]
+
   private static func summarize(
     format: PackageFormat, base: ParsedAPK, selection: Selection,
     obb: [OBBFile], guestSDK: Int, languages: [String]
@@ -734,8 +744,7 @@ public final class PackageArchive: Sendable {
     var permissions: [String] = []
     var seen = Set<String>()
     for apk in selection.apks {
-      for child in apk.manifest.children
-      where child.name == "uses-permission" || child.name == "uses-permission-sdk-23" {
+      for child in apk.manifest.children where permissionTags.contains(child.name) {
         if let name = child.attribute("name", id: AndroidAttribute.name)?.stringValue,
           seen.insert(name).inserted
         {
@@ -829,7 +838,7 @@ public final class PackageArchive: Sendable {
     guard case .reference(let id) = value, let resolved = table.drawable(id) else { return nil }
     if case .string(let path) = resolved {
       if path.hasSuffix(".xml"), let xml = file(path, in: archives) {
-        if let root = try? BinaryXML.parse(xml), root.name == "adaptive-icon" {
+        if let root = try? BinaryXML.parse(xml.data, budget: xml.budget), root.name == "adaptive-icon" {
           func layer(_ name: String) -> IconLayer? {
             guard let element = root.first(name),
               let drawable = element.attribute("drawable", id: AndroidAttribute.drawable)
@@ -845,13 +854,13 @@ public final class PackageArchive: Sendable {
         }
         // Not adaptive (or unreadable): fall back to the best bitmap.
         if let bitmap = table.drawable(id, adaptive: false), case .string(let bitmapPath) = bitmap,
-          !bitmapPath.hasSuffix(".xml"), let data = file(bitmapPath, in: archives)
+          !bitmapPath.hasSuffix(".xml"), let data = iconData(bitmapPath, in: archives)
         {
           return .bitmap(data)
         }
         return nil
       }
-      return file(path, in: archives).map(PackageIcon.bitmap)
+      return iconData(path, in: archives).map(PackageIcon.bitmap)
     }
     return nil
   }
@@ -865,21 +874,30 @@ public final class PackageArchive: Sendable {
     case .reference(let id):
       guard let resolved = table.drawable(id, adaptive: false) else { return nil }
       if case .color(let argb) = resolved { return .color(argb) }
-      guard case .string(let path) = resolved, let data = file(path, in: archives) else {
-        return nil
-      }
-      return path.hasSuffix(".xml") ? .vector(data) : .bitmap(data)
+      guard case .string(let path) = resolved else { return nil }
+      if path.hasSuffix(".xml") { return file(path, in: archives).map { .vector($0.data) } }
+      return iconData(path, in: archives).map(IconLayer.bitmap)
     default:
       return nil
     }
   }
 
   /// A file from the base APK or, for density splits, from any split.
-  private static func file(_ path: String, in archives: [ZipArchive]) -> Data? {
+  private static func file(_ path: String, in archives: [ZipArchive])
+    -> (data: Data, budget: InspectionBudget)?
+  {
     for archive in archives {
-      if let entry = archive.entry(path), let data = try? archive.data(of: entry) { return data }
+      if let entry = archive.entry(path),
+        let data = try? archive.data(of: entry, limit: PackageLimits.iconBytes)
+      {
+        return (data, archive.budget)
+      }
     }
     return nil
+  }
+
+  private static func iconData(_ path: String, in archives: [ZipArchive]) -> Data? {
+    file(path, in: archives).flatMap { IconImage.isSupported($0.data) ? $0.data : nil }
   }
 }
 

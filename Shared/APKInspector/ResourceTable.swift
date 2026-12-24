@@ -77,8 +77,10 @@ final class ResourceTable {
   private let bytes: [UInt8]
   private var globalStrings: StringPool
   private var packages: [UInt8: Package] = [:]
+  private let budget: InspectionBudget
 
-  init(data: Data) throws {
+  init(data: Data, budget: InspectionBudget) throws {
+    self.budget = budget
     bytes = [UInt8](data)
     let cursor = ByteCursor(bytes)
     guard bytes.count >= 12, try cursor.u16(at: 0) == ChunkType.table.rawValue else {
@@ -207,8 +209,9 @@ final class ResourceTable {
     let flags = try cursor.u16(at: entry + 2)
     if flags & 0x08 != 0 {
       // Compact entry: key(16) flags(16, high byte = data type) data(32).
-      return ResourceValue.decode(
-        type: UInt8(flags >> 8), data: try cursor.u32(at: entry + 4), strings: &globalStrings)
+      return try ResourceValue.decode(
+        type: UInt8(flags >> 8), data: try cursor.u32(at: entry + 4), strings: &globalStrings,
+        budget: budget)
     }
     if flags & 0x01 != 0 { return .other(type: 0xFF, data: 0) }  // complex (style, array, plural)
     let value = entry + Int(sizeOrKey)
@@ -216,8 +219,8 @@ final class ResourceTable {
       throw PackageError.malformed("Invalid resource value.")
     }
     let dataType = bytes[value + 3]
-    return ResourceValue.decode(
-      type: dataType, data: try cursor.u32(at: value + 4), strings: &globalStrings)
+    return try ResourceValue.decode(
+      type: dataType, data: try cursor.u32(at: value + 4), strings: &globalStrings, budget: budget)
   }
 }
 
@@ -230,7 +233,9 @@ struct Resources {
     self.guestSDK = guestSDK
     tables = try archives.compactMap { archive in
       guard let entry = archive.entry("resources.arsc") else { return nil }
-      return try ResourceTable(data: archive.data(of: entry))
+      return try ResourceTable(
+        data: archive.data(of: entry, limit: PackageLimits.resourceTableBytes),
+        budget: archive.budget)
     }
   }
 

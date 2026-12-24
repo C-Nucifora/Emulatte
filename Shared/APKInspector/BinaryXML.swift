@@ -55,17 +55,30 @@ struct StringPool {
     self.bytes = bytes
   }
 
-  /// Decode only the strings referenced by the inspected resources.
-  mutating func string(_ index: UInt32) -> String? {
+  /// Decode only the strings referenced by the inspected resources. Returns nil for an invalid
+  /// string and throws once the package has used up its text budget.
+  mutating func string(_ index: UInt32, _ budget: InspectionBudget) throws(PackageError) -> String?
+  {
     let i = Int(index)
     guard i < count, let offset = try? ByteCursor(bytes).u32(at: offsetsStart + i * 4) else {
       return nil
     }
     let position = stringsStart + Int(offset)
     if let cached = decoded[position] { return cached }
-    guard position < stringsEnd, let value = try? decode(at: position) else { return nil }
+    guard position < stringsEnd, let bytes = try? encodedBytes(at: position) else { return nil }
+    try budget.useString(bytes)
+    guard let value = try? decode(at: position) else { return nil }
     decoded[position] = value
     return value
+  }
+
+  private func encodedBytes(at position: Int) throws(PackageError) -> Int {
+    var cursor = ByteCursor(bytes, offset: position)
+    if utf8 {
+      _ = try lengthUTF8(&cursor)
+      return try lengthUTF8(&cursor)
+    }
+    return try lengthUTF16(&cursor) * 2
   }
 
   private func decode(at position: Int) throws(PackageError) -> String {
@@ -78,8 +91,7 @@ struct StringPool {
       }
       return String(decoding: try cursor.slice(length), as: UTF8.self)
     }
-    var length = Int(try cursor.u16())
-    if length & 0x8000 != 0 { length = (length & 0x7FFF) << 16 | Int(try cursor.u16()) }
+    let length = try lengthUTF16(&cursor)
     guard cursor.offset + length * 2 + 2 <= stringsEnd,
       try cursor.u16(at: cursor.offset + length * 2) == 0
     else {
@@ -94,6 +106,11 @@ struct StringPool {
   private func lengthUTF8(_ cursor: inout ByteCursor) throws(PackageError) -> Int {
     let first = Int(try cursor.u8())
     return first & 0x80 != 0 ? (first & 0x7F) << 8 | Int(try cursor.u8()) : first
+  }
+
+  private func lengthUTF16(_ cursor: inout ByteCursor) throws(PackageError) -> Int {
+    let first = Int(try cursor.u16())
+    return first & 0x8000 != 0 ? (first & 0x7FFF) << 16 | Int(try cursor.u16()) : first
   }
 }
 
@@ -111,12 +128,14 @@ enum ResourceValue: Sendable, Equatable {
   case color(UInt32)
   case other(type: UInt8, data: UInt32)
 
-  static func decode(type: UInt8, data: UInt32, strings: inout StringPool) -> ResourceValue {
+  static func decode(
+    type: UInt8, data: UInt32, strings: inout StringPool, budget: InspectionBudget
+  ) throws(PackageError) -> ResourceValue {
     switch type {
     case 0x00: .null
     case 0x01, 0x07: .reference(data)
     case 0x02, 0x08: .attribute(data)
-    case 0x03: strings.string(data).map(ResourceValue.string) ?? .null
+    case 0x03: try strings.string(data, budget).map(ResourceValue.string) ?? .null
     case 0x04: .float(Float(bitPattern: data))
     case 0x05: .dimension(data)
     case 0x06: .fraction(data)
@@ -196,7 +215,9 @@ enum AndroidAttribute {
 enum BinaryXML {
   /// Manifests and adaptive icons need only the root and its immediate children.
   /// Track deeper elements by index so adversarial nesting never builds a recursive tree.
-  static func parse(_ data: Data) throws -> BinaryXMLElement {
+  static func parse(_ data: Data, budget: InspectionBudget = InspectionBudget()) throws
+    -> BinaryXMLElement
+  {
     let bytes = [UInt8](data)
     let cursor = ByteCursor(bytes)
     guard bytes.count >= 8, try cursor.u16(at: 0) == ChunkType.xml.rawValue,
@@ -239,11 +260,12 @@ enum BinaryXML {
       case .xmlStartElement:
         let namespace = try body.u32()
         let nameIndex = try body.u32()
-        guard header >= 16, let name = strings.string(nameIndex), !name.isEmpty else {
+        try budget.useNodes(1)
+        guard header >= 16, let name = try strings.string(nameIndex, budget), !name.isEmpty else {
           throw PackageError.malformed("Invalid XML element.")
         }
         let attributes = try readAttributes(
-          &body, header: header, strings: &strings, resourceMap: resourceMap)
+          &body, header: header, strings: &strings, resourceMap: resourceMap, budget: budget)
         if stack.isEmpty {
           guard root == nil else { throw PackageError.malformed("Multiple XML roots.") }
           root = BinaryXMLElement(name: name, attributes: attributes, children: [])
@@ -268,7 +290,7 @@ enum BinaryXML {
 
   private static func readAttributes(
     _ body: inout ByteCursor, header: Int, strings: inout StringPool,
-    resourceMap: [UInt32]
+    resourceMap: [UInt32], budget: InspectionBudget
   ) throws -> [BinaryXMLElement.Attribute] {
     let start = Int(try body.u16())
     let stride = Int(try body.u16())
@@ -276,32 +298,37 @@ enum BinaryXML {
     guard start >= 20, stride >= 20, header + start + count * stride <= body.bytes.count else {
       throw PackageError.malformed("Invalid XML attribute table.")
     }
+    try budget.useNodes(count)
     var attributes: [BinaryXMLElement.Attribute] = []
+    var seen = Set<UInt32>()
     for i in 0..<count {
       var attribute = ByteCursor(body.bytes, offset: header + start + i * stride)
       let namespaceIndex = try attribute.u32()
       let nameIndex = try attribute.u32()
       let rawIndex = try attribute.u32()
-      guard let name = strings.string(nameIndex), try attribute.u16() == 8, try attribute.u8() == 0
+      guard let name = try strings.string(nameIndex, budget), try attribute.u16() == 8, try attribute.u8() == 0
       else {
         throw PackageError.malformed("Invalid XML attribute.")
       }
       let type = try attribute.u8()
       let data = try attribute.u32()
-      var value = ResourceValue.decode(type: type, data: data, strings: &strings)
+      var value = try ResourceValue.decode(
+        type: type, data: data, strings: &strings, budget: budget)
       if type == 3, value == .null { throw PackageError.malformed("Invalid XML string reference.") }
-      if value == .null, rawIndex != UInt32.max, let raw = strings.string(rawIndex) {
+      if value == .null, rawIndex != UInt32.max, let raw = try strings.string(rawIndex, budget) {
         value = .string(raw)
       }
-      let namespace = namespaceIndex == UInt32.max ? nil : strings.string(namespaceIndex)
+      let namespace =
+        namespaceIndex == UInt32.max ? nil : try strings.string(namespaceIndex, budget)
       guard namespaceIndex == UInt32.max || namespace != nil else {
         throw PackageError.malformed("Invalid XML namespace.")
       }
-      attributes.append(
-        .init(
-          namespace: namespace, name: name,
-          resourceID: Int(nameIndex) < resourceMap.count ? resourceMap[Int(nameIndex)] : nil,
-          value: value))
+      let id = Int(nameIndex) < resourceMap.count ? resourceMap[Int(nameIndex)] : nil
+      // Android could read a different one of the two from the one we show. Zero means no ID.
+      if let id, id != 0, !seen.insert(id).inserted {
+        throw PackageError.malformed("An XML element has the attribute \(name) twice.")
+      }
+      attributes.append(.init(namespace: namespace, name: name, resourceID: id, value: value))
     }
     return attributes
   }

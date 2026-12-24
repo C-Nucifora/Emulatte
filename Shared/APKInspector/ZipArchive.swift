@@ -58,6 +58,10 @@ final class FileSource: ZipSource {
     guard count >= 0, offset <= size, UInt64(count) <= size - offset else {
       throw PackageError.malformed("Read past the end of the file.")
     }
+    return try Self.read(descriptor, at: offset, count: count)
+  }
+
+  static func read(_ descriptor: Int32, at offset: UInt64, count: Int) throws -> [UInt8] {
     if count == 0 { return [] }
     var buffer = [UInt8](repeating: 0, count: count)
     var done = 0
@@ -116,6 +120,8 @@ struct ZipEntry: Sendable {
   let uncompressedSize: UInt64
   let flags: UInt16
   let localHeaderOffset: UInt64
+  /// Where the next entry or the central directory starts.
+  var limit: UInt64 = 0
 
   var isDirectory: Bool { path.hasSuffix("/") }
 
@@ -139,7 +145,7 @@ final class ZipArchive: Sendable {
   let entries: [ZipEntry]
   private let byPath: [String: Int]
   let source: any ZipSource
-  private let directoryOffset: UInt64
+  let budget: InspectionBudget
 
   convenience init(url: URL) throws {
     try self.init(source: FileSource(url: url))
@@ -149,11 +155,14 @@ final class ZipArchive: Sendable {
     try self.init(source: MemorySource(bytes: [UInt8](data)))
   }
 
-  init(source: any ZipSource) throws {
+  init(source: any ZipSource, budget: InspectionBudget = InspectionBudget()) throws {
     self.source = source
+    self.budget = budget
     let directory = try Self.directory(in: source)
-    directoryOffset = directory.offset
-    entries = try Self.readEntries(in: source, directory: directory)
+    try budget.useDirectory(directory.size)
+    var entries = try Self.readEntries(in: source, directory: directory)
+    try Self.separate(&entries, end: directory.offset)
+    self.entries = entries
     var index: [String: Int] = [:]
     for (i, entry) in entries.enumerated() {
       guard index.updateValue(i, forKey: entry.path) == nil else {
@@ -165,15 +174,16 @@ final class ZipArchive: Sendable {
 
   func entry(_ path: String) -> ZipEntry? { byPath[path].map { entries[$0] } }
 
-  func data(at path: String) throws -> Data {
+  func data(at path: String, limit: UInt64) throws -> Data {
     guard let entry = entry(path) else { throw PackageError.missingEntry(path) }
-    return try data(of: entry)
+    return try data(of: entry, limit: limit)
   }
 
-  func data(of entry: ZipEntry, limit: UInt64 = UInt64(Int.max)) throws -> Data {
+  func data(of entry: ZipEntry, limit: UInt64) throws -> Data {
     guard entry.uncompressedSize <= limit else {
       throw PackageError.entryTooLarge(entry.path, entry.uncompressedSize)
     }
+    try budget.useMemory(entry.uncompressedSize)
     // Grow the buffer as bytes arrive. ZIP64 lengths can be forged.
     var result = Data()
     let binaryResource = entry.path == "AndroidManifest.xml" || entry.path == "resources.arsc"
@@ -282,19 +292,19 @@ final class ZipArchive: Sendable {
   }
 
   func nestedArchive(_ entry: ZipEntry) throws -> ZipArchive {
+    try budget.openNested()
     if entry.method == 0 {
       let start = try dataOffset(of: entry)
       return try ZipArchive(
-        source: WindowSource(base: source, start: start, size: entry.uncompressedSize))
+        source: WindowSource(base: source, start: start, size: entry.uncompressedSize),
+        budget: budget)
     }
-    // tmpfile unlinks the file before returning it. Archive paths never reach the filesystem.
-    guard let file = tmpfile() else { throw PackageError.io(String(cString: strerror(errno))) }
-    defer { fclose(file) }
-    let handle = FileHandle(fileDescriptor: fileno(file), closeOnDealloc: false)
-    try stream(entry) { try handle.write(contentsOf: $0) }
-    let fd = fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
-    guard fd >= 0 else { throw PackageError.io(String(cString: strerror(errno))) }
-    return try ZipArchive(source: FileSource(descriptor: fd))
+    let spool = try budget.extract(entry.uncompressedSize)
+    let start = spool.size
+    try stream(entry) { try spool.append($0) }
+    return try ZipArchive(
+      source: WindowSource(base: spool, start: start, size: entry.uncompressedSize),
+      budget: budget)
   }
 
   // MARK: ZIP records
@@ -310,7 +320,7 @@ final class ZipArchive: Sendable {
     let extraLength = Int(try cursor.u16(at: 28))
     let nameOffset = entry.localHeaderOffset + 30
     let start = nameOffset + UInt64(nameLength + extraLength)
-    guard start <= directoryOffset, entry.compressedSize <= directoryOffset - start,
+    guard start <= entry.limit, entry.compressedSize <= entry.limit - start,
       try source.read(at: nameOffset, count: nameLength).elementsEqual(entry.path.utf8)
     else {
       throw PackageError.malformed("Invalid ZIP entry \(entry.path).")
@@ -453,6 +463,24 @@ final class ZipArchive: Sendable {
     }
     guard offset == end else { throw PackageError.malformed("Incorrect ZIP entry count.") }
     return entries
+  }
+
+  /// Two entries that share bytes would let a small file expand many times over. The local headers
+  /// can still add a longer extra field, so `dataOffset` checks each entry again when it is read.
+  private static func separate(_ entries: inout [ZipEntry], end: UInt64) throws {
+    var limit = end
+    let order = entries.indices.sorted {
+      entries[$0].localHeaderOffset > entries[$1].localHeaderOffset
+    }
+    for index in order {
+      let entry = entries[index]
+      let header = 30 + UInt64(entry.path.utf8.count)
+      guard entry.localHeaderOffset <= limit, header <= limit - entry.localHeaderOffset,
+        entry.compressedSize <= limit - entry.localHeaderOffset - header
+      else { throw PackageError.malformed("The ZIP entry \(entry.path) overlaps another one.") }
+      entries[index].limit = limit
+      limit = entry.localHeaderOffset
+    }
   }
 
   private static func zip64Field(_ extra: ArraySlice<UInt8>) throws -> ByteCursor {

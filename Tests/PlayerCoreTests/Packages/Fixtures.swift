@@ -47,11 +47,14 @@
     let path: String
     let data: Data
     let deflated: Bool
+    /// A forged uncompressed size.
+    let claimedSize: Int?
 
-    init(_ path: String, _ data: Data, deflated: Bool = false) {
+    init(_ path: String, _ data: Data, deflated: Bool = false, claimedSize: Int? = nil) {
       self.path = path
       self.data = data
       self.deflated = deflated
+      self.claimedSize = claimedSize
     }
   }
 
@@ -66,7 +69,7 @@
       for value in [20, 0, file.deflated ? 8 : 0, 0, 0x21] { fields.append16(value) }
       fields.append32(Int(CRC32.checksum(file.data)))
       fields.append32(payload.count)
-      fields.append32(file.data.count)
+      fields.append32(file.claimedSize ?? file.data.count)
       fields.append16(file.path.utf8.count)
       fields.append16(0)
 
@@ -125,6 +128,7 @@
     "isSplitRequired": AndroidAttribute.isSplitRequired,
     "requiredSplitTypes": AndroidAttribute.requiredSplitTypes,
     "splitTypes": AndroidAttribute.splitTypes,
+    "icon": AndroidAttribute.icon,
   ]
 
   func binaryXML(_ root: Node) -> Data {

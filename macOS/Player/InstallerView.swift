@@ -224,8 +224,8 @@ private struct PackageArtwork: View {
   }
 
   @ViewBuilder private func bitmap(_ data: Data) -> some View {
-    if let image = NSImage(data: data) {
-      Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+    if let image = IconImage.decode(data) {
+      Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
     } else {
       fallback
     }

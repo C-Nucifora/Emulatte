@@ -10,6 +10,7 @@ public enum PackageError: Error, Equatable, Sendable, LocalizedError {
   case encrypted
   case checksumMismatch(String)
   case entryTooLarge(String, UInt64)
+  case tooLargeToInspect(String)
   case missingEntry(String)
   case unknownFormat
   case noBaseAPK
@@ -30,6 +31,8 @@ public enum PackageError: Error, Equatable, Sendable, LocalizedError {
       "The checksum for \(entry) does not match the archive."
     case .entryTooLarge(let entry, let size):
       "\(entry) is too large to read into memory (\(size) bytes)."
+    case .tooLargeToInspect(let detail):
+      "The package is too large to inspect. \(detail)"
     case .missingEntry(let entry):
       "The package is missing \(entry)."
     case .unknownFormat:
