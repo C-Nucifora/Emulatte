@@ -55,6 +55,24 @@ struct ProfileStoreTests {
     #expect(try contents() == ["org.example.game.json"])
   }
 
+  @Test func packageCaseSurvivesCopyReplacementAndDeletion() throws {
+    defer { remove() }
+    let store = makeStore()
+    let other = "org.example.Game"
+    try store.save(profile("One"), for: package)
+    #expect(try store.userProfile(for: other) == nil)
+    #expect(try !store.delete(for: other))
+    try store.duplicate(from: package, to: other)
+    try store.save(profile("Two"), for: other)
+    #expect(try store.userProfile(for: package) == profile("One"))
+    #expect(try store.packages() == [other, package])
+    #expect(try store.delete(for: package))
+    #expect(try makeStore().userProfile(for: other) == profile("Two"))
+    try store.save(profile("Three"), for: package)
+    #expect(try store.delete(for: other))
+    #expect(try store.userProfile(for: package) == profile("Three"))
+  }
+
   @Test func listsOnlyProfiles() throws {
     defer { remove() }
     let store = makeStore()

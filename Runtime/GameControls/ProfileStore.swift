@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Why the store refused a request. Problems inside a file are `ProfileError`.
@@ -36,8 +37,8 @@ public struct ResolvedProfile: Equatable, Sendable {
 /// the caller picks.
 ///
 /// The files are what `ControlProfile.fileData()` writes, so an exported file
-/// and a saved one are the same. A Mac volume that ignores letter case also
-/// ignores it for package names.
+/// and a saved one are the same. A leading tilde distinguishes names that
+/// would otherwise coincide on a case-insensitive volume.
 public struct ProfileStore: Sendable {
   public let folder: URL
   private let bundled: [String: ControlProfile]
@@ -59,7 +60,7 @@ public struct ProfileStore: Sendable {
     }
     return names.compactMap { name in
       guard name.hasSuffix(".json") else { return nil }
-      let package = String(name.dropLast(5))
+      let package = String(name.dropLast(5).drop(while: { $0 == "~" }))
       return Self.isPackageName(package) ? package : nil
     }.sorted()
   }
@@ -67,11 +68,8 @@ public struct ProfileStore: Sendable {
   /// The saved profile, or nil when the package has none. A file that cannot
   /// be read throws, so that nothing treats it as absent.
   public func userProfile(for package: String) throws -> ControlProfile? {
-    let url = try file(for: package)
-    do {
-      return try Self.read(from: url)
-    } catch CocoaError.fileReadNoSuchFile {
-      return nil
+    try withFile(for: package, writing: false) { url, exists in
+      exists ? try Self.read(from: url) : nil
     }
   }
 
@@ -86,41 +84,43 @@ public struct ProfileStore: Sendable {
   /// Replaces the saved profile in one step. A file from a newer version of the
   /// app is left alone.
   public func save(_ profile: ControlProfile, for package: String) throws {
-    let url = try file(for: package)
+    try save(profile, for: package, replacing: true)
+  }
+
+  private func save(_ profile: ControlProfile, for package: String, replacing: Bool) throws {
     let data = try profile.fileData()
-    do {
-      _ = try Self.read(from: url)
-    } catch ProfileError.unsupportedVersion(let version)
-      where version > ControlProfile.currentVersion
-    {
-      throw ProfileError.unsupportedVersion(version)
-    } catch {
-      // Missing or damaged. Saving is how the user repairs it.
+    try withFile(for: package, writing: true, create: true) { url, exists in
+      if exists {
+        guard replacing else { throw ProfileStoreError.alreadyExists(package) }
+        do {
+          _ = try Self.read(from: url)
+        } catch ProfileError.unsupportedVersion(let version)
+          where version > ControlProfile.currentVersion
+        {
+          throw ProfileError.unsupportedVersion(version)
+        } catch is ProfileError {
+          // Saving can repair a damaged profile. Propagate filesystem errors.
+        }
+      }
+      try data.write(to: url, options: .atomic)
     }
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    try data.write(to: url, options: .atomic)
   }
 
   /// Removes the saved profile, whatever is in it. Returns false when there was
   /// none.
   @discardableResult
   public func delete(for package: String) throws -> Bool {
-    do {
-      try FileManager.default.removeItem(at: try file(for: package))
+    try withFile(for: package, writing: true) { url, exists in
+      guard exists else { return false }
+      guard unlink(url.path) == 0 else { throw Self.systemError() }
       return true
-    } catch CocoaError.fileNoSuchFile {
-      return false
     }
   }
 
   /// Gives `other` a copy of the profile `package` uses now.
   public func duplicate(from package: String, to other: String, replacing: Bool = false) throws {
     guard let source = try profile(for: package) else { throw ProfileStoreError.missing(package) }
-    let target = try file(for: other)
-    if !replacing, FileManager.default.fileExists(atPath: target.path) {
-      throw ProfileStoreError.alreadyExists(other)
-    }
-    try save(source.profile, for: other)
+    try save(source.profile, for: other, replacing: replacing)
   }
 
   /// Validates a profile file and saves it for the package, replacing the old one.
@@ -156,8 +156,35 @@ public struct ProfileStore: Sendable {
       && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }
   }
 
-  private func file(for package: String) throws -> URL {
+  // A launcher for another app can be saving at the same time. Keep name
+  // selection and the operation on that name under the same folder lock.
+  private func withFile<T>(
+    for package: String, writing: Bool, create: Bool = false,
+    _ body: (URL, Bool) throws -> T
+  ) throws -> T {
     guard Self.isPackageName(package) else { throw ProfileStoreError.badPackage(package) }
-    return folder.appending(path: "\(package).json", directoryHint: .notDirectory)
+    let files = FileManager.default
+    if create { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+    let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    let original = package + ".json"
+    if fd < 0 {
+      guard !create, errno == ENOENT else { throw Self.systemError() }
+      return try body(folder.appending(path: original, directoryHint: .notDirectory), false)
+    }
+    defer { close(fd) }
+    guard flock(fd, writing ? LOCK_EX : LOCK_SH) == 0 else { throw Self.systemError() }
+    let names = try files.contentsOfDirectory(atPath: folder.path)
+    // Find an existing variant even if the first spelling was later deleted.
+    if let name = names.first(where: { $0.drop(while: { $0 == "~" }) == original }) {
+      return try body(folder.appending(path: name, directoryHint: .notDirectory), true)
+    }
+    let taken = Set(names.map { $0.lowercased() })
+    var name = original
+    while taken.contains(name.lowercased()) { name = "~" + name }
+    return try body(folder.appending(path: name, directoryHint: .notDirectory), false)
+  }
+
+  private static func systemError() -> POSIXError {
+    POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
   }
 }

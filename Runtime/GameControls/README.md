@@ -17,6 +17,11 @@ This library turns keyboard, mouse, trackpad and controller input into touch con
 
 `ProfileStore.profile(for:)` returns the user's profile, then a bundled profile for that package, then nil. No profile is bundled for any package. The presets are only offered in the editor.
 
+Package names are case sensitive. The store uses `<package>.json` and adds
+leading tildes when another package already uses that spelling with different
+capitalization. A folder lock lets readers run together and gives one writer
+at a time access to the folder while it chooses and updates the file.
+
 ## Keys
 
 | Key | Effect |
@@ -240,4 +245,4 @@ Remove it once the lines above are in. The new editor replaces it, and `startCon
 
 ## Limits
 
-The library adds no limit of its own. It keeps the engine's ten contacts per display. The editor's ranges are the ones `ControlProfile.validate()` enforces. The editor window opens at 1040 by 700 points and its content cannot go below 760 by 480.
+The engine allows ten contacts per display. The editor's ranges are the ones `ControlProfile.validate()` enforces. The editor window opens at 1040 by 700 points and its content cannot go below 760 by 480.
