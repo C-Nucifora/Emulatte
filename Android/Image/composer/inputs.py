@@ -21,7 +21,8 @@ KINDS = {
     "files": ("[0-9a-f]{64}", rf"[\w./-]+/\+/{REVISION}/[\w.+/-]+\?format=TEXT"),
 }
 # The CI build's manifest syncs from this host with four connections (sync-j).
-CONNECTIONS = threading.BoundedSemaphore(4)
+CONNECTION_LIMIT = 4
+CONNECTIONS = threading.BoundedSemaphore(CONNECTION_LIMIT)
 PROXY_REFUSED = threading.Event()
 
 
@@ -183,6 +184,10 @@ def fetch(root, pins, jobs=4):
     shutil.rmtree(root / ".tmp", ignore_errors=True)
     work = [(fetch_tree, name, *pin) for name, pin in pins["trees"].items()]
     work += [(fetch_file, name, *pin) for name, pin in pins["files"].items()]
+    missing = sum(not (root / name).exists() for _, name, *_ in work)
+    if missing:
+        print(f"Fetching {missing} of {len(work)} composer inputs over at most {CONNECTION_LIMIT} connections. "
+              "All of them are about 2.7 GB to download and 8 GB on disk.", flush=True)
     with ThreadPoolExecutor(jobs) as pool:
         list(pool.map(lambda item: item[0](root, *item[1:]), work))
     shutil.rmtree(root / ".tmp", ignore_errors=True)

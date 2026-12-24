@@ -168,6 +168,19 @@ class Pins(Scratch):
         with self.assertRaisesRegex(ValueError, "unpinned entry"):
             inputs.fetch(root, pins)
 
+    def test_fetch_states_its_connection_limit(self):
+        pins = {"trees": {}, "files": {"bin/tool": (hashlib.sha256(b"tool").hexdigest(), inputs.HOST + "tool")}}
+
+        def download(url, output):
+            Path(output).write_bytes(base64.b64encode(b"tool"))
+
+        with patch("inputs.download", side_effect=download), contextlib.redirect_stdout(io.StringIO()) as first:
+            inputs.fetch(self.work / "cache", pins)
+        self.assertIn("Fetching 1 of 1 composer inputs over at most 4 connections.", first.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as second:
+            inputs.fetch(self.work / "cache", pins)
+        self.assertEqual(second.getvalue(), "")
+
     def test_archive_modes_do_not_reach_the_cache(self):
         commands = []
 
