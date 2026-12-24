@@ -207,6 +207,11 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     file.addItem(.separator())
   }
   file.addItem(withTitle: "Back", action: #selector(InputView.androidBack(_:)), keyEquivalent: "[")
+  if library == nil {
+    file.addItem(
+      withTitle: "Reopen App", action: #selector(LauncherDelegate.reopenApp(_:)), keyEquivalent: ""
+    ).target = NSApp.delegate
+  }
   file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
   let edit = addMenu("Edit")
   for (title, action, key) in [

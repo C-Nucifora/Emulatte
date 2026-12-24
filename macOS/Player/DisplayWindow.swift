@@ -29,6 +29,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var showsMetrics: Bool { metricsTask != nil }
   private var needsKeyboardFocus = false
   private var waitingForPort = false
+  private var waitingForUnlock = false
   private var lastMode: Mode?
   private var requestedDisplay = false
   private var closing = false
@@ -36,6 +37,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var showingError = false
   private let message = NSTextField(labelWithString: "Waiting for the first frame…")
   var onClose: (() -> Void)?
+  var onUnlockNeeded: (() -> Void)?
+  var canReopen: Bool {
+    lease != nil && launched && !closing && !paused && editor == nil && !showingError
+      && launchTask == nil && window.attachedSheet == nil
+  }
 
   private struct Mode: Equatable {
     let width: Int
@@ -208,20 +214,53 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let initial = mode()
     lastMode = initial
     requestedDisplay = true
+    launch(app, guest: guest, initial: initial)
+  }
+
+  func reopen(_ app: GuestApp, guest: GuestClient) {
+    guard canReopen else { return }
+    show()
+    launch(app, guest: guest, initial: nil)
+  }
+
+  /// Resolve the port again on every launch. Android can assign a new logical ID.
+  private func launch(_ app: GuestApp, guest: GuestClient, initial: Mode?) {
+    launched = false
+    waitingForPort = false
+    waitingForUnlock = false
     updateMessage()
     launchTask = Task { [weak self, control, index] in
+      defer { self?.launchTask = nil }
       do {
-        try await control.perform(initial.command(index))
-        while true {
+        if let initial { try await control.perform(initial.command(index)) }
+        while self?.closing == false {
           try Task.checkCancellation()
+          if self?.paused == true {
+            try await Task.sleep(for: .seconds(1))
+            continue
+          }
           let devices = try await guest.displays().filter { $0.port == index }
           if devices.count > 1 {
             throw PlayerError("Android assigned the same port to two displays.")
           }
           if let display = devices.first, display.id > 0 {
             try Task.checkCancellation()
-            try await guest.launch(app, display: display.id)
+            guard self?.paused == false else { continue }
+            do {
+              try await guest.launch(app, display: display.id)
+            } catch GuestError.locked {
+              try Task.checkCancellation()
+              if self?.waitingForUnlock == false {
+                self?.waitingForUnlock = true
+                self?.updateMessage()
+                self?.onUnlockNeeded?()
+              }
+              // Only a confirmed lock denial means launch has not taken effect.
+              try await Task.sleep(for: .seconds(1))
+              continue
+            }
             try Task.checkCancellation()
+            self?.waitingForUnlock = false
             self?.launched = true
             self?.updateMessage()
             self?.resize()
@@ -235,7 +274,19 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         }
       } catch is CancellationError {
         return
-      } catch { self?.present(error) }
+      } catch {
+        guard let self, !self.closing, !Task.isCancelled else { return }
+        if initial == nil {
+          // A failed explicit reopen must leave the existing window usable.
+          self.waitingForUnlock = false
+          self.launched = true
+          self.updateMessage()
+          self.resize()
+          self.showError(error, title: "Cannot reopen \(app.label)")
+        } else {
+          self.present(error)
+        }
+      }
     }
   }
 
@@ -254,6 +305,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     input.isInputEnabled = active && editor == nil
     if paused {
       message.stringValue = "Android is paused"
+    } else if waitingForUnlock {
+      message.stringValue =
+        "Unlock Android System to open \(window.title).\nChoose Window > Show Android System to return to it."
     } else if !launched && waitingForPort {
       message.stringValue =
         "Waiting for Android display \(index)…\nCheck Android System for prompts."
@@ -270,7 +324,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func copyText(to destination: InputView.ClipboardDestination) {
     guard clipboardTask == nil, input.isFocusedForTyping, !closing else { return }
     guard let record = SessionRecord.current(), record.runtime == runtime else {
-      showTransferError(PlayerError("Wait until Android is connected and unlocked."))
+      showError(PlayerError("Wait until Android is connected and unlocked."), title: "Cannot copy text")
       return
     }
     clipboardTask = Task { [weak self] in
@@ -283,15 +337,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       } catch is CancellationError {
         return
       } catch {
-        if !Task.isCancelled { self?.showTransferError(error) }
+        if !Task.isCancelled { self?.showError(error, title: "Cannot copy text") }
       }
     }
   }
 
-  private func showTransferError(_ error: Error) {
+  private func showError(_ error: Error, title: String) {
     guard !closing, window.attachedSheet == nil else { return }
     let alert = NSAlert()
-    alert.messageText = "Cannot copy text"
+    alert.messageText = title
     alert.informativeText = error.localizedDescription
     alert.beginSheetModal(for: window)
   }

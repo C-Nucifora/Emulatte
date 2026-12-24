@@ -112,12 +112,16 @@ struct InstallerView: View {
           Button("Show Applications") { model.page = .apps }
         } else if model.installing == item.id {
           ProgressView().controlSize(.small)
-          Text("Confirm in Android System")
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Confirm in Android System")
+            Text("If another app covers the prompt, use Back.")
+              .font(.caption).foregroundStyle(.secondary)
+          }
           Spacer()
           Button("Cancel", action: model.cancelInstall)
             .help("Stop the transfer. Android may finish an installation you already confirmed.")
           Button("Show Android System", action: model.openSystem)
-            .help("If the prompt is gone, cancel this transfer and choose Install again.")
+            .help("Show the Android installation prompt. Right-click to go back if another app is in front.")
         } else if let reason = unavailable(summary) {
           Label("Installation unavailable", systemImage: "minus.circle").foregroundStyle(.secondary)
             .help(reason)

@@ -440,6 +440,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   func refresh() async throws {
     guard let record, ready else { throw PlayerError("Start Android to refresh your apps.") }
     let result = try await record.guest.list()
+    try Task.checkCancellation()
     guard record.id == self.record?.id else { return }
     replaceLibrary(result)
   }

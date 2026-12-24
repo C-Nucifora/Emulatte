@@ -44,17 +44,21 @@ public struct SessionRecord: Codable, Sendable {
     try JSONEncoder().encode(self).write(to: PlayerPaths.session, options: .atomic)
   }
 
-  public static func current() -> SessionRecord? {
-    guard let data = try? Data(contentsOf: PlayerPaths.session),
+  public static func current() -> SessionRecord? { current(at: PlayerPaths.session) }
+
+  static func current(at url: URL) -> SessionRecord? {
+    guard let data = try? Data(contentsOf: url),
       let record = try? JSONDecoder().decode(Self.self, from: data),
       record.manager > 1, kill(record.manager, 0) == 0, record.runtime.isFileURL
     else { return nil }
     return record
   }
 
-  public func withdraw() {
-    guard manager == getpid(), Self.current()?.id == id else { return }
-    try? FileManager.default.removeItem(at: PlayerPaths.session)
+  public func withdraw() { withdraw(at: PlayerPaths.session) }
+
+  func withdraw(at url: URL) {
+    guard manager == getpid(), Self.current(at: url)?.id == id else { return }
+    try? FileManager.default.removeItem(at: url)
   }
 }
 
@@ -64,8 +68,12 @@ public final class DisplayLease: Sendable {
   public let index: Int
   private let descriptor: Int32
 
-  public init(session: UUID, occupiedPorts: Set<Int>) throws {
-    let locks = PlayerPaths.support.appending(path: "Displays", directoryHint: .isDirectory)
+  public convenience init(session: UUID, occupiedPorts: Set<Int>) throws {
+    try self.init(session: session, occupiedPorts: occupiedPorts, support: PlayerPaths.support)
+  }
+
+  init(session: UUID, occupiedPorts: Set<Int>, support: URL) throws {
+    let locks = support.appending(path: "Displays", directoryHint: .isDirectory)
     try PlayerPaths.privateDirectory(locks)
     // Scanout 0 is the guest's system and permission display.
     for candidate in 1..<16 where !occupiedPorts.contains(candidate) {
@@ -108,9 +116,13 @@ public final class DisplayLease: Sendable {
   /// Reclaim only locks that belong to this exact session and the exited
   /// launcher. A new owner or an external engine's own display is left alone.
   public static func abandoned(session: UUID, pid: pid_t) -> [DisplayLease] {
+    abandoned(session: session, pid: pid, support: PlayerPaths.support)
+  }
+
+  static func abandoned(session: UUID, pid: pid_t, support: URL) -> [DisplayLease] {
     let owner = Array(Self.owner(session, pid).utf8)
     return (1..<16).compactMap { index in
-      let path = PlayerPaths.support.appending(path: "Displays/\(index).lock").path
+      let path = support.appending(path: "Displays/\(index).lock").path
       let fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
       guard fd >= 0 else { return nil }
       var bytes = [UInt8](repeating: 0, count: owner.count + 1)

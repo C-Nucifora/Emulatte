@@ -75,6 +75,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let display = try DisplayWindow(
           runtime: record.runtime, title: app.label, lease: lease, refreshRate: record.refreshRate)
         display.onClose = { [weak self] in self?.finished() }
+        display.onUnlockNeeded = { [weak self] in self?.openSystem(nil) }
         controller = display
         dismissWaiting()
         display.open(app, guest: record.guest)
@@ -198,11 +199,16 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   @objc func editGameControls(_ sender: Any?) { controller?.editGameControls() }
+  @objc func reopenApp(_ sender: Any?) {
+    guard !terminating, let record = SessionRecord.current(), record.id == sessionID else { return }
+    controller?.reopen(app, guest: record.guest)
+  }
   @objc func toggleGameControls(_ sender: Any?) { controller?.toggleGameControls() }
   @objc func toggleMetrics(_ sender: Any?) { controller?.toggleMetrics() }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
+    case #selector(reopenApp(_:)): return !terminating && controller?.canReopen == true
     case #selector(editGameControls(_:)): return controller?.canEditGameControls == true
     case #selector(toggleGameControls(_:)):
       item.state = controller?.usesGameControls == true ? .on : .off

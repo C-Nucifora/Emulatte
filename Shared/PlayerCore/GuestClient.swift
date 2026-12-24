@@ -12,6 +12,7 @@ public enum GuestError: LocalizedError, Sendable {
   case unavailable
   case transport(Int32)
   case invalidReply
+  case locked
   case rejected(String)
 
   public var errorDescription: String? {
@@ -19,6 +20,7 @@ public enum GuestError: LocalizedError, Sendable {
     case .unavailable: "Android hasn't opened the guest service on port 5701."
     case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
     case .invalidReply: "Android sent an invalid response. Check the guest service version."
+    case .locked: "Unlock Android System to open this app."
     case .rejected(let reason): reason
     }
   }
@@ -133,6 +135,7 @@ public struct GuestClient: Sendable {
     let v: Int
     let ok: Bool
     let error: String?
+    let code: String?
     let sdk: Int?
     let apps: [GuestApp]?
     let displays: [GuestDisplay]?
@@ -185,7 +188,7 @@ public struct GuestClient: Sendable {
                 }
               }
             }
-            continuation.resume(returning: try Self.receive(socket))
+            continuation.resume(returning: try Self.receive(socket, launching: request.op == "launch"))
           } catch {
             continuation.resume(throwing: socket.isCancelled ? CancellationError() : error)
           }
@@ -196,7 +199,7 @@ public struct GuestClient: Sendable {
     }
   }
 
-  private static func receive(_ socket: GuestSocket) throws -> Reply {
+  private static func receive(_ socket: GuestSocket, launching: Bool = false) throws -> Reply {
     let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
     guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
     let body = try socket.read(count)
@@ -204,6 +207,7 @@ public struct GuestClient: Sendable {
       throw GuestError.invalidReply
     }
     guard reply.ok else {
+      if launching && reply.code == "locked" { throw GuestError.locked }
       throw GuestError.rejected(reply.error ?? "Android declined the request.")
     }
     return reply

@@ -51,8 +51,8 @@ final class LibraryModel: ObservableObject {
   init() {
     session.canPauseWhenIdle = { [weak self] in
       guard let self else { return false }
-      return self.systemDisplay == nil && self.installing == nil && self.opening.isEmpty
-        && !self.transfers.busy && !self.sharedFolder.active
+      return self.systemDisplay == nil && self.installing == nil && self.refreshTask == nil
+        && self.opening.isEmpty && !self.transfers.busy && !self.sharedFolder.active
     }
     session.onShowSystem = { [weak self] in
       self?.openSystem()
@@ -74,6 +74,7 @@ final class LibraryModel: ObservableObject {
       self?.systemDisplay = nil
       self?.installTask?.cancel()
       self?.refreshTask?.cancel()
+      self?.refreshTask = nil
       if let self {
         for task in self.launchTasks.values { task.cancel() }
       }
@@ -187,6 +188,9 @@ final class LibraryModel: ObservableObject {
     installTask = Task {
       let prompt = systemDisplay
       defer {
+        // Android can finish a confirmed install as the Mac cancels the transfer.
+        // Ask for the app list in a fresh task before closing the last window.
+        if Task.isCancelled, session.ready, session.record?.id == record.id { refresh() }
         installing = nil
         installTask = nil
         if !alreadyVisible && systemDisplay === prompt { prompt?.close() }
@@ -200,7 +204,7 @@ final class LibraryModel: ObservableObject {
           packages[index].installed = true
         }
         icons[archive.summary.packageName] = nil
-        try await session.refresh()
+        refresh()
       } catch is CancellationError {
         return
       } catch {
@@ -214,13 +218,22 @@ final class LibraryModel: ObservableObject {
   func refresh() {
     refreshTask?.cancel()
     refreshTask = Task {
+      defer {
+        if !Task.isCancelled {
+          refreshTask = nil
+          session.pauseIfIdle()
+        }
+      }
       do {
+        try Task.checkCancellation()
         try await session.refresh()
         try Task.checkCancellation()
         icons.removeAll()
       } catch is CancellationError {
         return
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        if !Task.isCancelled { self.error = error.localizedDescription }
+      }
     }
   }
 
