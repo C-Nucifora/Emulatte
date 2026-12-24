@@ -63,7 +63,7 @@ STOCK_AUDIO = ["audio_policy_configuration.xml", "bluetooth_with_le_audio_policy
 STOCK_PACKAGES = ["android.hardware.audio.parameter_parser.example_service", "com.android.hardware.audio"]
 
 
-def product_settings(init=None):
+def product_settings(init=None, derived=""):
     # Let Make expand the real includes, assignments and partition names
     # independently of the Python repacker. Record calls into absent AOSP.
     script = """
@@ -76,7 +76,7 @@ inherit-product = $(info inherit=$(strip $(1)))
 soong_config_set = $(info soong=$(strip $(1)) $(strip $(2)) $(strip $(3)))
 before := $(.VARIABLES) before
 include $(LOCAL_DIR)/AndroidProducts.mk
-include $(LOCAL_DIR)/aosp_player_cf_arm64.mk
+include $(LOCAL_DIR)/aosp_player_cf_arm64.mk $(DERIVED)
 include $(LOCAL_DIR)/player_arm64/BoardConfig.mk
 $(foreach v,$(filter-out $(before),$(.VARIABLES)),$(if $(filter file,$(origin $(v))),$(info $(v)=$(strip $($(v))))))
 all: ; @:
@@ -95,7 +95,7 @@ all: ; @:
         base = root / "device/google/cuttlefish/vsoc_arm64_only/BoardConfig.mk"
         base.parent.mkdir(parents=True)
         base.touch()
-        result = subprocess.run(["make", "-s", "-f", "-"], cwd=root, input=script,
+        result = subprocess.run(["make", "-s", "-f", "-", f"DERIVED={derived}"], cwd=root, input=script,
                                 text=True, capture_output=True, check=True)
     settings = {}
     for line in result.stdout.splitlines():

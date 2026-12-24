@@ -1,6 +1,9 @@
 """Static checks for the opt-in image. No APKs or Android tools needed."""
 
 import re
+import shutil
+import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -10,6 +13,9 @@ IMAGE = Path(__file__).resolve().parents[2] / "Android/Image"
 MICROG = IMAGE / "microg"
 GMS = "com.google.android.gms"
 COMPANION = "com.android.vending"
+sys.path.insert(0, str(MICROG))
+import repack
+import test_remix_parity as parity
 
 
 class MicroGTests(unittest.TestCase):
@@ -70,6 +76,33 @@ class MicroGTests(unittest.TestCase):
         self.assertEqual(patch.count(
             "+ifeq ($(filter aosp_player_cf_arm64 aosp_player_cf_arm64_microg,$(TARGET_PRODUCT)),)"
         ), count)
+
+    @unittest.skipUnless(shutil.which("make"), "requires make")
+    def test_repack_matches_the_source_product(self):
+        makefile = "vendor/emulatte/Image/microg/aosp_player_cf_arm64_microg.mk"
+        default, product = parity.product_settings(), parity.product_settings(derived=makefile)
+        manifest = repack.payload.load(repack.remix.HERE / "payload.json")
+        words = repack.remix.image_features(manifest["files"])
+        manifest["properties"].setdefault("system_ext", {})[repack.FEATURES] = words
+        repack.mark(manifest)
+        added = {name: product[name].removeprefix(default[name]).split()
+                 for name in ("PRODUCT_SYSTEM_EXT_PROPERTIES", "PRODUCT_COPY_FILES")}
+        self.assertEqual(added["PRODUCT_SYSTEM_EXT_PROPERTIES"], [f"{repack.PROPERTY}=true"])
+        self.assertEqual(manifest["properties"]["system_ext"][repack.PROPERTY], "true")
+        self.assertEqual(added["PRODUCT_COPY_FILES"], [f"vendor/emulatte/Image/microg/{source}:{path}"
+                                                       for source, path in repack.SETTINGS.items()])
+
+        def line(settings):
+            path, = settings["TARGET_SYSTEM_EXT_PROP"].split()
+            return (parity.ANDROID / path.removeprefix("vendor/emulatte/")).read_text().strip()
+
+        self.assertEqual(line(product), f"{repack.FEATURES}={manifest['properties']['system_ext'][repack.FEATURES]}")
+        self.assertEqual(line(default), f"{repack.FEATURES}={words}")
+        with tempfile.TemporaryDirectory() as temp:  # The board picks another file without the balloon.
+            init = Path(temp) / "init.emulatte.rc"
+            init.write_text("on early-init\n")
+            self.assertEqual(line(parity.product_settings(init, makefile)),
+                             line(parity.product_settings(init)) + " microg")
 
 
 if __name__ == "__main__":

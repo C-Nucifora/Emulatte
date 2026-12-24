@@ -70,7 +70,7 @@ work="$HOME/emulatte-dev"
 Android/Image/microg/repack.py "$work"
 ```
 
-It shares the default repacker's cache and downloads another 117 MB from the pins in [repack.ini](repack.ini). It does everything the default repack does, then adds both microG apps, their settings and the changed `services.jar`. The output folder starts with `images-microg-`. The image stamp has the same three properties as the default image. `adb shell getprop ro.emulatte.microg` prints `true` only on this one. Use a fresh instance.
+It shares the default repacker's cache and downloads another 117 MB from the pins in [repack.ini](repack.ini). It does everything the default repack does, then adds both microG apps, their settings and the changed `services.jar`. The output folder starts with `images-microg-`. The image stamp matches the default image, except that `ro.emulatte.features` ends in `microg`. The guest service sends those words to the Mac in [`image.info`](../../GuestService/README.md#image-identity). `adb shell getprop ro.emulatte.microg` prints `true` only on this one. Use a fresh instance.
 
 ### How the jar changes
 

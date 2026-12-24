@@ -327,7 +327,8 @@ class SourcePatch(unittest.TestCase):
         for path in (IMAGE / "aosp_player_cf_arm64.mk", IMAGE / "remix/remix.py", IMAGE / "remix/payload.json"):
             self.assertIn(path, files)
         for path in files:
-            if path != IMAGE / "README.md":  # The build guide documents the variant.
+            # The build guide documents the variant and the protocol lists its feature word.
+            if path not in (IMAGE / "README.md", IMAGE.parent / "GuestService/README.md"):
                 with self.subTest(path=path.relative_to(IMAGE.parent)):
                     self.assertNotRegex(path.read_bytes(), words.encode())
         # Check what the default repack would install after it reads the product makefiles.
@@ -446,7 +447,7 @@ class Repack(unittest.TestCase):
         self.assertNotIn(repack.PROPERTY, str(manifest))
         repack.mark(manifest)
         self.assertEqual(manifest["properties"].pop("system_ext"),
-                         default.pop("system_ext") | {repack.PROPERTY: "true"})
+                         default.pop("system_ext") | {repack.PROPERTY: "true", repack.FEATURES: "microg"})
         self.assertEqual(manifest["properties"], default)
         with self.assertRaisesRegex(ValueError, "reserved"):
             repack.mark({"properties": {"product": {repack.PROPERTY: "false"}}})

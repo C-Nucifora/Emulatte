@@ -11,6 +11,9 @@ PRODUCT_PACKAGES += \
 # The framework patch reports Google's certificate only when this is set.
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.emulatte.microg=true
 
+# BoardConfig.mk reads ro.emulatte.features from this folder. It adds the word microg.
+PLAYER_FEATURES := microg
+
 PRODUCT_COPY_FILES += \
     vendor/emulatte/Image/microg/privapp-permissions-microg.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-microg.xml \
     vendor/emulatte/Image/microg/default-permissions-microg.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/default-permissions/default-permissions-microg.xml \

@@ -215,6 +215,7 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 | `external-camera` | The external camera configuration in `vendor/etc` |
 | `keyboard` | Both input method files for Emulatte Keyboard |
 | `virtio-balloon` | An init command to load `virtio_balloon.ko` |
+| `microg` | microG in place of Google Play Services, with its [signature change](../Image/microg/README.md). The default image never lists it |
 
 The other fields are strings, including `sdk`. A missing property gives an empty string.
 

@@ -32,6 +32,7 @@ SIGNER = "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165"
 SERVICES = Path("system/system/framework/services.jar")
 INSTALLED = b"/system/framework/services.jar"
 PROPERTY = "ro.emulatte.microg"
+FEATURES = "ro.emulatte.features"
 APPS = {"EmulatteGmsCore": "microg/GmsCore.apk", "EmulatteMicroGCompanion": "microg/Companion.apk"}
 SETTINGS = {
     "privapp-permissions-microg.xml": "system_ext/etc/permissions/privapp-permissions-microg.xml",
@@ -229,10 +230,18 @@ def verify_spoofing(fs):
 
 
 def mark(manifest):
-    """Set the property that the source product sets too. MicrogSigning does nothing without it."""
+    """Set the properties that the source product sets too.
+
+    MicrogSigning does nothing without the first. The Mac reads the second to tell images apart.
+    """
     if any(PROPERTY in section for section in manifest["properties"].values()):
         raise ValueError(f"reserved image property: {PROPERTY}")
-    manifest["properties"].setdefault("system_ext", {})[PROPERTY] = "true"
+    props = manifest["properties"].setdefault("system_ext", {})
+    props[PROPERTY] = "true"
+    props[FEATURES] = f"{props.get(FEATURES, '')} microg".strip()
+    # remix.stamp has already printed the default words.
+    for key in (PROPERTY, FEATURES):
+        print(f"{key}={props[key]}")
 
 
 def main(argv):
