@@ -130,14 +130,22 @@ def metadata(image, slot=0):
         return metadata_at(image, geo, backup), "backup"
 
 
+class TooLarge(Exception):
+    """More bytes than this model builds in memory."""
+
+
+MODEL_MAX = 64 << 20
+
+
 def mapped(image, name, slot=0):
     """The bytes of the device Android makes for `name`.
 
     None if it makes no such device. Raises Rejected if Android cannot map
-    the partitions at all, which ends its start.
+    the partitions at all, which ends its start. Only `name` is built. The
+    other partitions are checked for bounds alone.
     """
     table, _ = metadata(image, slot)
-    made = {}
+    made, wanted = set(), None
     for partition in table["partitions"]:
         if not partition["number"]:
             continue  # "Skipping zero-length logical partition"
@@ -145,18 +153,18 @@ def mapped(image, name, slot=0):
             continue  # "Skipping disabled partition"
         if partition["name"] in made:
             raise Rejected("a device of that name exists")
-        data = b""
+        made.add(partition["name"])
+        pieces, total = [], 0
         for sectors, kind, at, source in table["extents"][partition["first"]:partition["first"] + partition["number"]]:
-            if sectors * SECTOR > 1 << 32:
-                raise Rejected("an extent too large to model")
-            if kind == 1:
-                data += bytes(sectors * SECTOR)
-                continue
-            if kind != 0 or source != 0:
-                raise Rejected("an extent on another device")
-            piece = image[at * SECTOR:(at + sectors) * SECTOR]
-            if len(piece) != sectors * SECTOR:
+            if kind not in (0, 1) or (kind == 0 and source != 0):
+                raise Rejected("an extent of another kind or device")
+            if kind == 0 and (at + sectors) * SECTOR > len(image):
                 raise Rejected("an extent past the end of super")
-            data += piece
-        made[partition["name"]] = data
-    return made.get(name)
+            pieces.append((sectors * SECTOR, kind, at * SECTOR))
+            total += sectors * SECTOR
+        if partition["name"] != name:
+            continue
+        if total > MODEL_MAX:
+            raise TooLarge(f"{total} bytes")
+        wanted = b"".join(bytes(size) if kind else image[at:at + size] for size, kind, at in pieces)
+    return wanted

@@ -155,11 +155,12 @@ pub fn fuzz_unsigned(data: &[u8]) {
     }
 }
 
-/// A folder of this process in memory, or wherever AVB_REVIEW_SCRATCH says.
+/// A folder of this process under AVB_REVIEW_SCRATCH, or under the temporary
+/// folder. The files in it are a few KiB.
 fn scratch() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {
-        let root = std::env::var_os("AVB_REVIEW_SCRATCH").map(PathBuf::from).unwrap_or("/dev/shm".into());
+        let root = std::env::var_os("AVB_REVIEW_SCRATCH").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let folder = root.join(format!("avb-review-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder

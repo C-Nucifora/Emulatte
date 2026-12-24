@@ -23,6 +23,14 @@ sys.dont_write_bytecode = True
 BLOCK = 4096
 SECTOR = 512
 INDEX = 7
+# The address space of every process of the rig, this one included. The
+# engine's own limit for an image is 2 GiB, so its legitimate worst case fits.
+LIMIT = 3 << 30
+
+
+def limited(memory=LIMIT):
+    """For `preexec_fn`: the child gets at most `memory` bytes of address space."""
+    return lambda: resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
 
 def work_folder():
@@ -278,7 +286,7 @@ class Baseline:
         path("vendor_boot").write_bytes(content(2, 3 * BLOCK))
         self.tool("add_hash_footer", "--image", path("vendor_boot"), "--partition_name", "vendor_boot",
                   "--partition_size", str(32 * BLOCK))
-        for seed, name, blocks, more in ((3, "system", 40, ()), (4, "system_other", 200, signed)):
+        for seed, name, blocks, more in ((3, "system", 40, ()), (4, "system_other", 140, signed)):
             path(name).write_bytes(content(seed, blocks * BLOCK))
             self.tool("add_hashtree_footer", "--image", path(name), "--partition_name", name,
                       "--partition_size", str((blocks + 40) * BLOCK), "--do_not_generate_fec", "--hash_algorithm", "sha256", *more)
@@ -318,7 +326,7 @@ class Engine:
 
     def start(self):
         self.child = subprocess.Popen([str(self.binary), "serve", str(self.key)], stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=limited())
 
     def ask(self, folder, instance=None, timeout=20):
         if self.child is None or self.child.poll() is not None:
@@ -334,14 +342,13 @@ class Engine:
         answer = self.child.stdout.readline().decode().strip()
         if not answer:
             status = self.child.wait()
-            return f"died {status}"
+            return f"died {status}"  # -6 is an abort: an allocation the limit refused
         return answer
 
-    def once(self, folder, instance=None, mode="verify", timeout=20, memory=None):
+    def once(self, folder, instance=None, mode="verify", timeout=20, memory=LIMIT):
         """One question in a process of its own: (answer, peak MiB)."""
         command = [str(self.binary), mode, str(self.key), str(folder)] + ([str(instance)] if instance else [])
-        limit = (lambda: resource.setrlimit(resource.RLIMIT_AS, (memory, memory))) if memory else None
-        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=limit)
+        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=limited(memory))
         deadline, status, usage = time.time() + timeout, None, None
         while status is None:
             pid, code, usage = os.wait4(child.pid, os.WNOHANG)

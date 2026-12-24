@@ -16,17 +16,20 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 fn answer(key: &avb::Key, folder: &Path, instance: Option<&Path>, raise: bool) -> (String, i32) {
+    // A record that cannot be saved does not stop the engine: cuttlefish.rs
+    // logs it and runs on. So the answer stays `ok`, with the error beside it.
     let asked = std::panic::catch_unwind(|| {
         let verified = review::start(key, folder, instance)?;
-        if raise && let Some(instance) = instance {
-            review::raise(instance, &verified).map_err(|e| avb::Refusal { partition: "vbmeta".into(), word: "rollback", why: format!("not saved: {e}") })?;
-        }
-        Ok::<_, avb::Refusal>(verified)
+        let saved = match instance {
+            Some(instance) if raise => review::raise(instance, &verified).map_or_else(|e| format!(" not-saved={}", e.to_string().replace(' ', "_")), |_| " saved".into()),
+            _ => String::new(),
+        };
+        Ok::<_, avb::Refusal>((verified, saved))
     });
     match asked {
-        Ok(Ok(verified)) => (
+        Ok(Ok((verified, saved))) => (
             format!(
-                "ok size={} digest={} boot={} init_boot={} vendor_boot={} rollback={}",
+                "ok size={} digest={} boot={} init_boot={} vendor_boot={} rollback={}{saved}",
                 verified.vbmeta_size,
                 verified.vbmeta_digest,
                 review::sha256_hex(&verified.boot),
