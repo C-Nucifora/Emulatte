@@ -2,6 +2,8 @@
 
 The player adds a [guest service](../GuestService/README.md), display settings and touch routing to AOSP's ARM64 Cuttlefish phone. Two source patches change the development defaults and let the hardware composer resize attached displays. Both patches apply to the pinned sources. The complete Android image has yet to be built or booted.
 
+For guest development, [repack a stock CI image](remix/README.md) in about two minutes with cached inputs. It keeps userdebug, automatic adb and public test keys. Never distribute it.
+
 ## Source revisions
 
 Use `refs/tags/android-17.0.0_r2`, Android 17 QPR2, build `CP4A.261205.010` with the 2026-12-05 security patch. A branch has the same name, so keep the tag prefix. The product derives from `aosp_cf_arm64_only_phone` and selects the `cp4a` release and `user` build variant.

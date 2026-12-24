@@ -1,0 +1,29 @@
+{
+    "apps": [
+        {
+            "name": "EmulatteGuestService",
+            "source": "Android/GuestService",
+            "partition": "system_ext",
+            "allowlist": "Android/GuestService/privapp-permissions-org.local.emulatte.guest.xml"
+        }
+    ],
+    "overlays": [
+        {
+            "name": "EmulatteDisplays",
+            "package": "org.local.emulatte.displays",
+            "resources": "Android/Image/overlay/frameworks/base/core/res/res",
+            "partition": "system_ext"
+        }
+    ],
+    "files": [
+        {
+            "source": "Android/Image/input/input-port-associations.xml",
+            "destination": "vendor/etc/input-port-associations.xml"
+        }
+    ],
+    "properties": {},
+    "policy": [
+        "Android/GuestService/sepolicy/private/player_guest_app.te",
+        "Android/GuestService/sepolicy/private/seapp_contexts"
+    ]
+}

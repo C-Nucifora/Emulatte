@@ -1,0 +1,219 @@
+"""Run with python3 Tests/Android/test_remix.py. No Android downloads needed."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "Android/Image/remix"
+sys.path.insert(0, str(TOOL))
+import payload
+import policy
+import remix
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        # macOS keeps temporary folders behind the /var symlink, which the input cache rejects.
+        self.work = Path(directory.name).resolve()
+
+
+class Inputs(Scratch):
+    def test_default_build_and_explicit_target(self):
+        args = remix.arguments([str(self.work)])
+        inputs, images, target = remix.pins(args)
+        self.assertEqual(args.build, "17174557")
+        self.assertEqual(args.target, "aosp_cf_arm64_only_phone-userdebug")
+        self.assertIn(images, inputs)
+        self.assertIn(target, inputs)
+        explicit = remix.arguments(["--build", args.build, "--target", args.target, str(self.work)])
+        self.assertEqual(remix.pins(args), remix.pins(explicit))
+
+    def test_guest_skips_image_and_ota_tools(self):
+        args = remix.arguments([str(self.work), "--guest-only"])
+        inputs, images, target = remix.pins(args)
+        self.assertIn(target, inputs)
+        self.assertFalse({images, "keys/rsa4096.pem.b64", "otatools.zip"} & inputs.keys())
+
+    def test_unknown_build_and_target(self):
+        for flags in (["--build", "123"], ["--target", "other-userdebug"]):
+            with self.assertRaisesRegex(ValueError, "no pins"):
+                remix.pins(remix.arguments([str(self.work), *flags]))
+
+    def test_invalid_arguments(self):
+        for args in ([], [str(ROOT)], [str(TOOL / "work")], [str(self.work), "--build", "../"],
+                     [str(self.work), "--target", "a/b-userdebug"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                remix.arguments(args)
+
+    def test_malformed_pins_and_mismatched_url(self):
+        config = (TOOL / "inputs.ini").read_text()
+        path = self.work / "pins"
+        for old, new in (("jdk.tar.gz =", "missing ="), ("android.jar =", "android.jar = bad"),
+                         ("https://", "http://"), ("/17174557/", "/999/")):
+            path.write_text(config.replace(old, new))
+            with self.assertRaises(ValueError):
+                remix.pins(remix.arguments([str(self.work)]), path)
+
+    def test_bad_cached_input_is_never_overwritten(self):
+        path = self.work / "archive"
+        path.write_bytes(b"old")
+        with patch("subprocess.run") as run, self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            remix.fetch(path, "0" * 64, "https://example.org/")
+        run.assert_not_called()
+        self.assertEqual(path.read_bytes(), b"old")
+
+    def test_failed_download_does_not_poison_cache(self):
+        path = self.work / "archive"
+        url = "https://example.org/"
+        digest = hashlib.sha256(b"archive").hexdigest()
+
+        def download(command, **kwargs):
+            Path(command[command.index("-o") + 1]).write_bytes(b"archive")
+
+        with patch("subprocess.run", side_effect=download) as run, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                remix.fetch(path, "0" * 64, url)
+            self.assertFalse(path.exists())
+            remix.fetch(path, digest, url)
+            remix.fetch(path, digest, url)
+            self.assertEqual(run.call_count, 2)
+
+
+class Payload(Scratch):
+    def test_guest_only_ignores_unrelated_sources(self):
+        data = json.loads((TOOL / "payload.json").read_text())
+        data["files"][0]["source"] = "missing"
+        path = self.work / "payload.json"
+        path.write_text(json.dumps(data))
+        guest = payload.load(path, guest_only=True)
+        self.assertEqual([app["name"] for app in guest["apps"]], ["EmulatteGuestService"])
+        self.assertFalse(guest["overlays"])
+        self.assertFalse(guest["policy"])
+
+    def test_install_extra_partitions(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        Path("META").mkdir()
+        Path("packages").mkdir()
+        Path("packages/Extra.apk").write_bytes(b"app")
+        Path("packages/Defaults.apk").write_bytes(b"overlay")
+        Path("policy.xml").write_text("<config/>")
+        Path("grants.xml").write_text('<permissions><privapp-permissions package="example.test">'
+                                      '<permission name="A"/></privapp-permissions></permissions>')
+        Path("fs/product/etc").mkdir(parents=True)
+        Path("fs/product/etc/build.prop").write_text("a=old\n")
+        Path("fs/vendor/etc").mkdir(parents=True)
+        Path("fs/vendor/etc/policy.xml").write_text("old")
+        data = {
+            "files": [{"source": Path("policy.xml"), "destination": "vendor/etc/policy.xml"}],
+            "properties": {"product": {"a": "new"}},
+            "apps": [{"name": "Extra", "package": "example.test", "partition": "product",
+                      "allowlist": Path("grants.xml")}],
+            "overlays": [{"name": "Defaults", "partition": "product"}],
+            "policy": [],
+        }
+        with patch("policy.compile_policy"):
+            self.assertEqual(payload.install(data), {"system_ext", "product", "vendor"})
+        self.assertEqual(Path("fs/vendor/etc/policy.xml").read_text(), "<config/>")
+        self.assertEqual(Path("fs/product/etc/build.prop").read_text(), "a=new\n")
+        self.assertEqual(Path("fs/product/priv-app/Extra/Extra.apk").read_bytes(), b"app")
+        self.assertEqual(Path("fs/product/overlay/Defaults.apk").read_bytes(), b"overlay")
+        grants = Path("fs/product/etc/permissions/privapp-permissions-example.test.xml")
+        self.assertEqual(grants.read_bytes(), Path("grants.xml").read_bytes())
+        config = Path("META/product_filesystem_config.txt").read_text()
+        self.assertIn("product/priv-app/Extra 0 0 755", config)
+        self.assertIn("product/priv-app/Extra/Extra.apk 0 0 644", config)
+        self.assertNotIn("build.prop", config)
+
+    def test_checkout_sources(self):
+        data = payload.load(TOOL / "payload.json")
+        app = next(a for a in data["apps"] if a["name"] == "EmulatteGuestService")
+        self.assertEqual(app["source"], ROOT / "Android/GuestService")
+        self.assertEqual(app["package"], "org.local.emulatte.guest")
+        self.assertIn(app["source"] / "sepolicy/private/player_guest_app.te", data["policy"])
+        self.assertIn(ROOT / "Android/Image/input/input-port-associations.xml",
+                      [f["source"] for f in data["files"]])
+
+    def test_reject_unsafe_destination(self):
+        for name in ("/product/file", "product/../escape", "vendor//bad", "system/etc/a", "vendor/*"):
+            with self.assertRaises(ValueError):
+                payload.destination(name)
+
+    def test_invalid_manifest(self):
+        path = self.work / "payload.json"
+        for field, value in (("source", "../outside"), ("partition", "data"), ("name", "../app"),
+                             ("allowlists", "typo")):
+            data = json.loads((TOOL / "payload.json").read_text())
+            data["apps"][0][field] = value
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                payload.load(path)
+
+    def test_properties_replace_all_old_values(self):
+        self.assertEqual(payload.properties("# keep\na=1\nb=2\na=3", {"a": "4", "c": "5"}),
+                         "# keep\nb=2\na=4\nc=5\n")
+
+    def test_allowlist_keeps_other_packages_and_deduplicates(self):
+        old = b"""<permissions><privapp-permissions package="other"/>
+            <privapp-permissions package="app"><permission name="A"/></privapp-permissions>
+            </permissions>"""
+        new = b"""<permissions><privapp-permissions package="app">
+            <permission name="A"/><permission name="B"/></privapp-permissions></permissions>"""
+        result = payload.merge_allowlist(old, new, "app")
+        root = ET.fromstring(result)
+        self.assertIsNotNone(root.find("privapp-permissions[@package='other']"))
+        self.assertEqual([item.get("name") for item in root.iter("permission")], ["A", "B"])
+        self.assertEqual(payload.merge_allowlist(result, new, "app"), result)
+
+    def test_reject_wrong_package_and_denied_permission(self):
+        xml = b"""<permissions><privapp-permissions package="app">
+            <permission name="A"/></privapp-permissions></permissions>"""
+        with self.assertRaises(ValueError):
+            payload.merge_allowlist(b"", xml, "other")
+        with self.assertRaises(ValueError):
+            payload.merge_allowlist(xml, xml.replace(b"<permission ", b"<deny-permission "), "app")
+
+
+class Policy(Scratch):
+    def test_append_te_cil_and_contexts(self):
+        te, cil, contexts = [self.work / name for name in ("app.te", "extra.cil", "seapp_contexts")]
+        te.write_text("# test\ntype demo, domain;\ntypeattribute demo coredomain;\n"
+                      "app_domain(demo)\nallow demo self:vsock_socket { read\nwrite };")
+        cil.write_text("(type another)")
+        contexts.write_text("user=_app name=test domain=demo")
+        rules, apps = policy.merge_policy("(type stock)", "original", [te, cil, contexts])
+        self.assertTrue(rules.startswith("(type stock)\n(type demo)"))
+        self.assertIn("(typeattributeset coredomain (demo))", rules)
+        self.assertIn("(type demo_userfaultfd)", rules)
+        self.assertIn("(neverallow demo_other_domains demo_userfaultfd", rules)
+        self.assertIn("(allow demo self (vsock_socket (read write)))", rules)
+        self.assertTrue(rules.endswith("(type another)\n"))
+        self.assertEqual(apps, "original\nuser=_app name=test domain=demo\n")
+
+    def test_unknown_or_incomplete_te_fails(self):
+        for text in ("other_macro(domain)", "allow app self:file read", "unrecognised;"):
+            with self.assertRaises(ValueError):
+                policy.translate(text)
+
+    def test_digest_covers_policy_then_mapping(self):
+        (self.work / "system_ext_sepolicy.cil").write_bytes(b"policy")
+        (self.work / "mapping").mkdir()
+        (self.work / "mapping/1.cil").write_bytes(b"map")
+        self.assertEqual(policy.policy_digest(self.work, "1"),
+                         hashlib.sha256(b"policymap").hexdigest() + "\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

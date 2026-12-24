@@ -1,0 +1,162 @@
+"""Rebuild the modified EROFS partitions and verify the assembled images."""
+
+import re
+import uuid
+from pathlib import Path
+from shlex import split
+from subprocess import check_output, run
+from zipfile import ZipFile
+
+import packages
+import policy
+
+VERIFY = Path(__file__).resolve().parents[1] / "verify-images.sh"
+KEY = "keys/rsa4096.pem"
+CHAINS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1,
+          "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
+UNCHANGED = ("boot.img", "init_boot.img", "vendor_boot.img", "userdata.img")
+
+
+def call(*args):
+    run(args, check=True)
+
+
+def extract(super_image, directory):
+    lp = directory / "lp"
+    lp.mkdir(parents=True)
+    raw = directory / "super.raw"
+    call("simg2img", super_image, raw)
+    call("lpunpack", raw, lp)
+    raw.unlink()
+    (directory / "fs").mkdir()
+    for name in ("system", "system_ext", "vendor", "product", "odm"):
+        call("fsck.erofs", f"--extract={directory}/fs/{name}", lp / f"{name}_a.img")
+
+
+def unpack(archive, target):
+    call("unzip", "-q", archive, *UNCHANGED, "super.img", "-d", "result")
+    call("unzip", "-q", target, "META/file_contexts.bin", "META/misc_info.txt",
+         "META/*_filesystem_config.txt", "META/*_erofs_compress_hints.txt")
+    extract("result/super.img", Path("."))
+    Path("result/super.img").unlink()
+
+
+def rebuild(name, meta):
+    old = Path(f"lp/{name}_a.img")
+    new = Path(f"{name}.img")
+    with old.open("rb") as f:
+        f.seek(1024)
+        if f.read(4) != bytes.fromhex("e2e1f5e0"):
+            raise ValueError(f"expected EROFS in {old}")
+        f.seek(1024 + 48)
+        fsid = uuid.UUID(bytes=f.read(16))
+    call("mkfs.erofs", "-z", meta[name + "_erofs_compressor"], "-b", "4096",
+         "--compress-hints", f"META/{name}_erofs_compress_hints.txt",
+         "--mount-point", name, "--fs-config-file", f"META/{name}_filesystem_config.txt",
+         "--file-contexts", "META/file_contexts.bin", "-T", "1230768000", "-U", str(fsid),
+         new, f"fs/{name}")
+    call("fsck.erofs", "--extract", new)
+    info = check_output(["avbtool", "info_image", "--image", old], text=True)
+    salt = next(line.split()[-1] for line in info.splitlines() if line.strip().startswith("Salt:"))
+    call("avbtool", "add_hashtree_footer", "--image", new, "--partition_name", name,
+         "--salt", salt, *split(meta[f"avb_{name}_add_hashtree_footer_args"]))
+    new.replace(old)
+
+
+def vbmeta(meta, name, members, extra=()):
+    descriptors = []
+    for member in members:
+        image = "result/vendor_boot.img" if member == "vendor_boot" else f"lp/{member}_a.img"
+        descriptors += ["--include_descriptors_from_image", image]
+    call("avbtool", "make_vbmeta_image", "--output", f"result/{name}.img",
+         "--algorithm", meta[f"avb_{name}_algorithm"], "--key", KEY,
+         *split(meta[f"avb_{name}_args"]), *descriptors, *extra)
+
+
+def pack(changed):
+    meta = dict(line.split("=", 1) for line in Path("META/misc_info.txt").read_text().splitlines()
+                if "=" in line and not line.startswith("#"))
+    for name in sorted(changed):
+        rebuild(name, meta)
+
+    chains = []
+    call("avbtool", "extract_public_key", "--key", KEY, "--output", "test.avbpubkey")
+    for name in CHAINS:
+        if name.startswith("vbmeta_"):
+            vbmeta(meta, name, meta[f"avb_{name}"].split())
+        slot = meta[f"avb_{name}_rollback_index_location"]
+        chains += ["--chain_partition", f"{name}:{slot}:test.avbpubkey"]
+    # The Mac has no pvmfw disk. Omit its standalone hash and property.
+    vbmeta(meta, "vbmeta", ["odm", "odm_dlkm", "vendor", "vendor_boot"], chains)
+
+    cmd = ["lpmake", "--metadata-size", "65536", "--metadata-slots", "3", "--virtual-ab",
+           "--super-name", "super", "--device", "super:" + meta["super_super_device_size"]]
+    for group in meta["super_partition_groups"].split():
+        for slot in "ab":
+            cmd += ["--group", f"{group}_{slot}:" + meta[f"super_{group}_group_size"]]
+        for part in meta[f"super_{group}_partition_list"].split():
+            for slot in "ab":
+                name = f"{part}_{slot}"
+                image = Path(f"lp/{name}.img")
+                size = image.stat().st_size
+                cmd += ["--partition", f"{name}:readonly:{size}:{group}_{slot}"]
+                if size:
+                    cmd += ["--image", f"{name}={image}"]
+    call(*cmd, "--sparse", "--output", "result/super.img")
+
+
+def verify_avb():
+    avb = Path("audit/avb")
+    avb.mkdir()
+    for path in Path("audit/lp").glob("*_a.img"):
+        (avb / path.name.replace("_a.img", ".img")).symlink_to(path.absolute())
+    for path in Path("result").glob("*.img"):
+        (avb / path.name).symlink_to(path.absolute())
+    args = []
+    for name, slot in CHAINS.items():
+        args += ["--expected_chain_partition", f"{name}:{slot}:test.avbpubkey"]
+    call("avbtool", "verify_image", "--image", avb / "vbmeta.img", "--key", KEY,
+         "--follow_chain_partitions", *args)
+
+
+def verify(target, manifest):
+    call(VERIFY, "result")
+    with ZipFile(target) as stock:
+        for name in UNCHANGED:
+            with stock.open("IMAGES/" + name) as original, Path("result", name).open("rb") as actual:
+                while True:
+                    chunk = original.read(1024 * 1024)
+                    if chunk != actual.read(1024 * 1024):
+                        raise ValueError(f"{name} differs from target files")
+                    if not chunk:
+                        break
+
+    extract("result/super.img", Path("audit"))
+    verify_avb()
+    for image in Path("lp").glob("*.img"):
+        call("cmp", image, Path("audit/lp") / image.name)
+    fs = Path("audit/fs")
+    call("diff", "-qr", "--no-dereference", "fs", fs)
+    policy.compile_policy(fs)
+    framework = fs / "system/system/framework/framework-res.apk"
+    platform = packages.certificate(framework)
+    for app in manifest["apps"] + manifest["overlays"]:
+        name = app["name"]
+        folder = "overlay" if "resources" in app else f"priv-app/{name}"
+        apk = fs / app["partition"] / folder / f"{name}.apk"
+        if packages.certificate(apk) != platform:
+            raise ValueError(f"wrong platform certificate on {apk}")
+        call("zipalign", "-c", "-P", "16", "4", apk)
+        if name == packages.GUEST:
+            lib = apk.parent / "lib/arm64" / packages.LIBRARY
+            with ZipFile(apk) as z:
+                if z.read("lib/arm64-v8a/" + packages.LIBRARY) != lib.read_bytes():
+                    raise ValueError("standalone and packaged JNI libraries differ")
+            if "Java_org_local_emulatte_guest_VsockServer_peerCid" not in check_output(
+                    ["readelf", "-Ws", lib], text=True):
+                raise ValueError("guest JNI library lacks peerCid")
+        if name == "EmulatteDisplays":
+            resources = check_output(["aapt2", "dump", "resources", apk], text=True)
+            if not re.search(r"bool/config_localDisplaysMirrorContent\s+\(\) false", resources):
+                raise ValueError("display overlay does not disable mirroring")
+    print("Verified both slots, partition contents, SELinux, APKs and JNI")
