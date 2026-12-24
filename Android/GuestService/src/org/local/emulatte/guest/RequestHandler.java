@@ -52,7 +52,7 @@ final class RequestHandler {
                 DisplayWatch.stream(mContext, mDisplays, in, out);
                 return true;
             }
-            case "display.density" -> DisplayDensity.set(mContext,
+            case "display.density" -> DisplayDensity.set(mContext, mDisplays,
                     requireInteger(request, "display"), requireInteger(request, "port"),
                     requireInteger(request, "density"));
             case "launch" -> mApps.launch(

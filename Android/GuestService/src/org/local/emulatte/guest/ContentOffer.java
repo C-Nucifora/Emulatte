@@ -89,7 +89,8 @@ final class ContentOffer {
         }
 
         ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
-        // Android may have locked during MediaStore and PackageManager lookups.
+        // The display may have disconnected or Android may have locked during the lookups.
+        mDisplays.require(displayId);
         requireUnlocked();
         try {
             mContext.startActivity(intent, options.toBundle());
