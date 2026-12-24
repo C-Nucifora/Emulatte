@@ -8,13 +8,14 @@
  #include <android-base/unique_fd.h>
  #include <pthread.h>
  #include <sched.h>
-@@ -324,8 +325,10 @@
+@@ -324,8 +325,11 @@
  }
  
  HWC3::Error Display::getDisplayConnectionType(DisplayConnectionType* outType) {
 -    *outType = DisplayConnectionType::INTERNAL;
++    // Opt in from the vendor build.prop. Display 0 stays internal.
 +    const bool external = mId != 0 &&
-+        ::android::base::GetProperty("ro.product.device", "") == "player_arm64";
++        ::android::base::GetBoolProperty("ro.vendor.emulatte.external_displays", false);
 +    *outType = external ? DisplayConnectionType::EXTERNAL : DisplayConnectionType::INTERNAL;
      return HWC3::Error::None;
  }

@@ -139,6 +139,21 @@ class RepackParity(unittest.TestCase):
             "goldfish-external-display.patch",  # Opt-in C++ patch, absent from both defaults.
         })
 
+    def test_external_displays_stay_opt_in(self):
+        patch = (IMAGE / "goldfish-external-display.patch").read_text()
+        # vendor/build.prop can carry a ro.vendor property in both images, and the composer
+        # may read it. A repacked stock image keeps the stock device name.
+        switch, = re.findall(r'GetBoolProperty\("(ro\.vendor\.[a-z_.]+)", false\)', patch)
+        self.assertNotIn("ro.product.device", patch)
+        self.assertNotIn(BUILD_ONLY["PRODUCT_DEVICE"], patch)
+        self.assertIn(f"`{switch}=true`", (IMAGE / "README.md").read_text())
+        for part in ("system_ext", "vendor", "product"):
+            self.assertNotIn(switch, self.product[f"PRODUCT_{part.upper()}_PROPERTIES"])
+            self.assertNotIn(switch, self.data["properties"].get(part, {}))
+        settings = [p for p in ANDROID.rglob("*") if p.is_file() and p.suffix not in (".md", ".patch")
+                    and switch.encode() in p.read_bytes()]
+        self.assertEqual(settings, [])
+
     def test_properties_and_patch(self):
         expected = {part: props.copy() for part, props in OMITTED_PROPERTIES.items()}
         excluded = patch_exclusions()

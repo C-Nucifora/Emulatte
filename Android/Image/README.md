@@ -87,7 +87,9 @@ player_patches apply
 - [The product](aosp_player_cf_arm64.mk) disables local display mirroring and sets Android's multi-file EGL cache to 128 MiB. [The touchscreen map](input/README.md) ties each touchscreen to a physical port. The guest service resolves each port to the current logical display ID.
 - `PRODUCT_BUILD_PVMFW_IMAGE := false` omits firmware for nested protected VMs. The engine has no `pvmfw` partition. Keep Android Verified Boot checks enabled.
 
-[goldfish-external-display.patch](goldfish-external-display.patch) makes Android treat the player's secondary scanouts as external displays. Android 17 may keep a new external display disabled until the user gives consent. This patch stays opt-in until tested on a booted guest. To try it, apply it to `device/generic/goldfish` after `player_patches apply` and reverse it before `player_patches remove`.
+[goldfish-external-display.patch](goldfish-external-display.patch) makes Android treat the player's secondary scanouts as external displays. Android 17 may keep a new external display disabled until the user gives consent. This patch stays opt-in until tested on a booted guest. The patched composer reports a secondary display as external only while `ro.vendor.emulatte.external_displays` is true, and nothing sets that property by default.
+
+To try it, add `ro.vendor.emulatte.external_displays=true` to `PRODUCT_VENDOR_PROPERTIES` in [the product](aosp_player_cf_arm64.mk). Both image paths take vendor properties from there. For a source build, also apply the patch to `device/generic/goldfish` after `player_patches apply` and reverse it before `player_patches remove`. [The parity test](../../Tests/Android/test_remix_parity.py) fails while the property is set, which keeps it out of the defaults.
 
 Before changing source revisions, running another `repo sync` or building a different product, run `player_patches remove` against the same two patch files. Check both repositories with `git status --short`. Preserve unrelated edits. To update the player sources, compare the old overlay with the new checkout and replace only the files from this project.
 
