@@ -188,6 +188,20 @@
       #expect(throws: failure(.unsupportedScheme)) { try check(apk) }
     }
 
+    @Test func refusesAnOversizedBlock() throws {
+      #expect(AppSourceSignature.maximumBlockBytes == 16_777_216)
+      let signer = scheme(v3, [publisher])
+      let limit = Int(AppSourceSignature.maximumBlockBytes)
+      // The length and ID in front of the padding take 12 bytes.
+      let room = limit - signingBlock([signer]).count - 12
+      let largest = signingBlock([signer, (padding, Data(count: room))])
+      #expect(largest.count == limit)
+      let plain = try makeAPK("org.example.app")
+      try check(inserting(largest, into: plain))
+      let oversized = signingBlock([signer, (padding, Data(count: room + 1))])
+      #expect(throws: failure(.oversizedBlock)) { try check(inserting(oversized, into: plain)) }
+    }
+
     @Test func refusesAMissingSignature() throws {
       let unsigned = try [
         makeAPK("org.example.app"),

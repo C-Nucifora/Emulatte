@@ -6,6 +6,7 @@ public enum AppSourceCheckFailure: Sendable, Equatable {
   case unsigned
   case unsupportedScheme
   case otherSigner
+  case oversizedBlock
   case notAnAPK
   case outdated
 
@@ -15,6 +16,7 @@ public enum AppSourceCheckFailure: Sendable, Equatable {
     case .unsigned: "It has no APK signature."
     case .unsupportedScheme: "It has a kind of signature that Emulatte can't check."
     case .otherSigner: "It isn't signed with F-Droid's key."
+    case .oversizedBlock: "Its signature data is too large."
     case .notAnAPK: "It isn't a plain Android app."
     case .outdated: "It is an outdated copy of F-Droid."
     }
@@ -35,6 +37,10 @@ public enum AppSourceSignature {
   /// Android 17's hybrid scheme. It has a second, post-quantum signer that no pin
   /// here covers, and Android prefers it to the others.
   private static let v32: UInt64 = 0x70e1_c89f
+
+  /// The most that is read into memory. Android takes nearly 2 GiB, but F-Droid's
+  /// own block had 4,096 bytes on 24 December 2026.
+  static let maximumBlockBytes: UInt64 = 16 << 20
 
   private static let damaged = AppSourceError.checkFailed(.damaged)
   private static let unsigned = AppSourceError.checkFailed(.unsigned)
@@ -125,6 +131,9 @@ public enum AppSourceSignature {
     guard footer.rest.elementsEqual(magic) else { throw unsigned }
     guard blockSize >= 24, blockSize <= UInt64(Int32.max) - 8, blockSize + 8 <= directoryOffset
     else { throw damaged }
+    guard blockSize + 8 <= maximumBlockBytes else {
+      throw AppSourceError.checkFailed(.oversizedBlock)
+    }
     let block = try read(at: directoryOffset - blockSize - 8, count: Int(blockSize) + 8)
     var header = Fields(rest: block[0..<8])
     guard try header.number(8) == blockSize else { throw damaged }
