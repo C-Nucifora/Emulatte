@@ -61,6 +61,7 @@ class Rig:
         tree = [d for _, d in avbrig.descriptors(self.struct("system_other")) if get(d, 0, 8) == 1][0]
         self.other_size = get(tree, 20, 8)
         self.count, self.findings, self.tally, self.started = 0, [], {}, time.time()
+        self.stricter, self.label = {}, ""
 
     def note(self, kind, what):
         self.tally[(kind, what)] = self.tally.get((kind, what), 0) + 1
@@ -112,6 +113,7 @@ class Rig:
             elif changed[name] is not None:
                 (folder / f"{name}.img").write_bytes(changed[name])
         answer = self.engine.ask(folder)
+        self.label = label
         verdict = self.judge(kind, changed, folder, answer)
         self.note(kind, verdict.split(":")[0])
         if verdict.startswith("FINDING"):
@@ -125,6 +127,9 @@ class Rig:
         if word == "refused":
             if kind == "signer" and self.arguments.stricter and self.oracles.avbtool_says(folder) is None:
                 self.note("stricter than avbtool", " ".join(answer.split()[1:3]))
+                # Which change it was, without its value.
+                if not self.label.startswith("random"):
+                    self.stricter.setdefault(" ".join(answer.split()[1:3]), set()).add(self.label.split("=")[0])
             return self.mirror(folder, answer, "refused")
         if kind == "attacker":
             runs = lambda line: line.split(" boot=")[1].split(" rollback=")[0]
@@ -501,6 +506,10 @@ def main():
     print(f"{rig.count} cases in {time.time() - rig.started:.0f} s, seed {arguments.seed}, this process peaked at {peak} MiB")
     for (kind, verdict), count in sorted(rig.tally.items()):
         print(f"  {count:7}  {kind}: {verdict}")
+    for refusal, labels in sorted(rig.stricter.items()):
+        print(f"  the engine says `{refusal}` and avbtool accepts:")
+        for label in sorted(labels):
+            print(f"      {label}")
     unexpected, seen = 0, {}
     for label, verdict, answer in rig.findings:
         number = None if arguments.fixed else known(label, verdict)

@@ -1,0 +1,75 @@
+Difference from libavb. The header checks that libavb makes and the engine did not.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+index 747da87..2a09ad3 100644
+--- a/engine/hvf/vmm/src/avb.rs
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -224,6 +224,11 @@ impl Vbmeta {
+         let stored = signatures.range(n(32)?, n(40)?).ok_or_else(bad)?;
+         let signature = signatures.range(n(48)?, n(56)?).ok_or_else(bad)?;
+         let public = rest.range(n(64)?, n(72)?).ok_or_else(bad)?;
++        // libavb also wants the key's metadata inside its block and an end to
++        // the release string. Android's init would stop on a struct without.
++        if rest.range(n(80)?, n(88)?).is_none() || header.0[175] != 0 {
++            return Err(bad());
++        }
+         if public != key {
+             return refuse(partition, "key", "somebody else's key signed it");
+         }
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+index 23f45a6..31d4524 100644
+--- a/engine/hvf/vmm/src/avb/tests.rs
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -193,6 +193,8 @@ struct Struct<'a> {
+     index: u64,
+     flags: u32,
+     descriptors: Vec<u8>,
++    /// Header bytes to change before signing: offset and value.
++    header: Vec<(usize, u8)>,
+ }
+ 
+ impl Struct<'_> {
+@@ -203,6 +205,7 @@ impl Struct<'_> {
+             index: 5,
+             flags: 0,
+             descriptors: descriptors.concat(),
++            header: Vec::new(),
+         }
+     }
+ 
+@@ -239,6 +242,9 @@ impl Struct<'_> {
+         header.extend(self.index.to_be_bytes());
+         header.extend(be(&[self.flags, 0]));
+         header.resize(HEADER, 0);
++        for (at, value) in &self.header {
++            header[*at] = *value;
++        }
+         let signed = [&header[..], &auxiliary].concat();
+         let block = padded(
+             [self.hash.of(&signed), self.signer.sign(self.hash, &signed)].concat(),
+@@ -1065,6 +1071,24 @@ fn a_deleted_record_does_not_bring_an_older_release_back() {
+     assert_eq!(Rollback::read(&images.0).unwrap(), accepted);
+ }
+ 
++#[test]
++fn what_libavb_refuses_in_a_header_is_refused_here() {
++    let key = &ours().public.0;
++    let with = |header: &[(usize, u8)]| {
++        let data = Struct { header: header.to_vec(), ..Struct::new(&[]) }.build();
++        Vbmeta::verify("vbmeta", &data, key).map(|_| ()).map_err(|refusal| refusal.word)
++    };
++    assert_eq!(with(&[]), Ok(()));
++    // Metadata for the key, inside the block that holds the key.
++    assert_eq!(with(&[(95, 8)]), Ok(()));
++    // The same past the end of that block, by its size and by its offset.
++    assert_eq!(with(&[(94, 0x10)]), Err("malformed"));
++    assert_eq!(with(&[(80, 0xff), (95, 8)]), Err("malformed"));
++    // A release string that fills its 48 bytes and has no end.
++    assert_eq!(with(&[(174, b'x')]), Ok(()));
++    assert_eq!(with(&[(175, b'x')]), Err("malformed"));
++}
++
+ /// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
+ /// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
+ #[test]
