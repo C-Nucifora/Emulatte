@@ -12,6 +12,7 @@ import struct
 import threading
 import time
 
+from .guest import Android
 from frames import Unavailable, open_shm, shm_library
 
 
@@ -28,6 +29,8 @@ class Screen:
         self.next_frame = 0
         self.pattern = False
         self.touched = False
+        self.density = 320
+        self.rotation = 0
         self.package = None
         self.behaviour = None
         self.slot = (width * height * 4 + 16383) & ~16383
@@ -54,7 +57,7 @@ class Screen:
 
     def describe(self):
         return dict(port=self.port, id=self.display, width=self.width, height=self.height,
-                    uniqueID=f"test:{self.port}")
+                    rotation=self.rotation, density=self.density, uniqueID=f"test:{self.port}")
 
     def paint(self):
         if self.behaviour == "changing":
@@ -82,7 +85,9 @@ class Control(socketserver.StreamRequestHandler):
                 with sim.lock:
                     try:
                         command = line.decode().strip()
-                        if command.split()[:1] == ["subscribe"]:
+                        if command.partition(" ")[0] in sim.unsupported:
+                            self.wfile.write(b"error unknown command\n")
+                        elif command.split()[:1] == ["subscribe"]:
                             if not sim.subscribe(self.wfile, command):
                                 return
                         else:
@@ -113,7 +118,29 @@ class Service(socketserver.StreamRequestHandler):
             raise ValueError("Expected protocol v1")
         return request
 
+    def reply(self, fields):
+        self.send(json.dumps({"v": 1, "ok": True, **fields}).encode())
+
+    def stream(self, op):
+        sim = self.server.sim
+        try:
+            with sim.lock:
+                failure = sim.watch(op, self)
+                if failure:
+                    self.reply(failure)
+                    return
+            self.rfile.read(1)
+        finally:
+            with sim.lock:
+                sim.watchers[op].discard(self)
+
     def handle(self):
+        try:
+            self.serve()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def serve(self):
         if self.rfile.readline() != b"CONNECT 5701\n":
             return
         self.wfile.write(b"OK 1024\n")
@@ -121,24 +148,42 @@ class Service(socketserver.StreamRequestHandler):
         try:
             req = self.read()
             op = req["op"]
+            sim.operations.append(op)
+            denial = sim.deny(op, req)
+            if denial:
+                self.reply(denial)
+                return
+            if op in ("clipboard.watch", "displays.watch", "notifications.watch",
+                      "folder.attach", "text.attach"):
+                self.stream(op)
+                return
             if op == "install":
+                if not req["parts"]:
+                    raise ValueError("Empty parts")
                 parts = []
                 for part in req["parts"]:
                     data = self.rfile.read(part["size"])
                     if len(data) != part["size"]:
                         raise ValueError("Short install")
-                    if req.get("package") in sim.behaviours:
+                    if req.get("package"):
                         parts.append((part["name"], hashlib.sha256(data).hexdigest()))
                 if parts:
                     with sim.lock:
                         sim.installed[req["package"]] = parts
                 reply = {}
-            elif op == "file.import":
+            elif op in ("file.import", "obb.import"):
+                if "/" in req["name"] or req["size"] < 0:
+                    raise ValueError("Bad file")
                 data = self.rfile.read(req["size"])
                 if len(data) != req["size"]:
                     raise ValueError("Short file")
-                sim.imported = (req["name"], data)
-                reply = dict(name=req["name"], size=len(data), sha256=hashlib.sha256(data).hexdigest())
+                if op == "obb.import":
+                    reply = sim.request(op, dict(req, data=data))
+                else:
+                    sim.downloads[req["name"]] = data
+                    sim.imported = (req["name"], data)
+                    reply = dict(name=req["name"], size=len(data),
+                                 sha256=hashlib.sha256(data).hexdigest())
             elif op == "file.export":
                 name, data = sim.imported
                 self.send(json.dumps(dict(v=1, ok=True, name=name)).encode())
@@ -160,14 +205,20 @@ class Service(socketserver.StreamRequestHandler):
             pass  # The client cancelled while the guest was handling the request.
 
 
-class Simulator:
+class Simulator(Android):
     app = dict(package="local.emulatte.lime", activity="local.emulatte.lime.DisplayActivity",
                label="Lime")
 
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, primary=False, faults=(), unsupported=()):
+        super().__init__()
+        self.primary = primary
+        self.faults = set(faults)
+        self.unsupported = set(unsupported)
+        self.operations = []
+        self.inputs = {}
         self.runtime = Path(runtime)
         self.stack = ExitStack()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.stop = threading.Event()
         self.changed = threading.Event()
         self.subscribers = {}
@@ -250,7 +301,11 @@ class Simulator:
         op, *args = line.split()
         if op in ("pause", "resume", "display"):
             self.changed.set()
-        if op == "pause":
+        if op == "stats":
+            return "cpu0.mmio=1 disk.flushes=0 disk.flush_us=0 disk.syncs=0 net.tcp=0 net.udp=0"
+        if op in ("motion", "location", "microphone"):
+            self.inputs[op] = " ".join(args)
+        elif op == "pause":
             self.paused = time.monotonic()
             self.event("paused")
         elif op == "resume":
@@ -262,11 +317,13 @@ class Simulator:
             if port in self.screens:
                 self.screens.pop(port).close()
             if args[1:] == ["off"]:
+                self.display_event()
                 self.event(f"frames-off {port}")
                 return
             self.generation += 1
             screen = Screen(port, self.generation, *map(int, args[1:]))
             self.screens[port] = screen
+            self.display_event()
             self.event(screen.layout)
             self.event(screen.paint())
         elif op == "touch":
@@ -279,10 +336,9 @@ class Simulator:
 
     def request(self, op, req):
         if op == "list":
-            apps = [dict(package=p, activity=p + ".Main", label=p) for p in self.installed]
-            return dict(sdk=37, apps=[self.app, *apps], fixture="acceptance")
+            return dict(sdk=37, apps=self.apps(), fixture="acceptance")
         if op == "displays":
-            return dict(displays=[s.describe() for s in self.screens.values()])
+            return dict(displays=self.displays())
         if op == "launch":
             if self.locked:
                 return dict(ok=False, code="locked", error="Unlock Android System to launch apps.")
@@ -292,7 +348,7 @@ class Simulator:
                         and req["activity"] == package + ".Main"):
                     self.launches.append(screen.display)
                     screen.package = package
-                    screen.behaviour = self.behaviours[package]
+                    screen.behaviour = self.behaviours.get(package, "static")
                     screen.pattern = screen.behaviour != "blank"
                     self.event(screen.paint())
                     return {}
@@ -301,7 +357,7 @@ class Simulator:
                     self.launches.append(screen.display)
                     screen.pattern = False
                     self.event(screen.paint())
-                    screen.pattern = True
+                    screen.pattern = "frozen" not in self.faults
                     return {}
             raise ValueError("Unknown activity or display")
         if op == "test.lock":
@@ -313,11 +369,4 @@ class Simulator:
             for screen in self.screens.values():
                 self.event(screen.paint())
             return {}
-        if op == "notifications.status":
-            return dict(allowed=False)
-        if op == "clipboard.set":
-            self.clipboard = req["text"]
-            return {}
-        if op == "clipboard.get" and self.clipboard:
-            raise ValueError("Sensitive items cannot be exported.")
-        raise ValueError("Unknown operation")
+        return self.operation(op, req)

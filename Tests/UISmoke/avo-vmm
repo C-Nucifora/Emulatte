@@ -40,13 +40,13 @@ class WindowService(sim.Service):
     def watch(self, engine):
         with engine.lock:
             engine.log(request="displays.watch")
-            engine.watchers.add(self)
+            engine.window_watchers.add(self)
             self.send(engine.displays_event())
         try:
             self.rfile.read(1)  # Returns when the window closes the connection.
         finally:
             with engine.lock:
-                engine.watchers.discard(self)
+                engine.window_watchers.discard(self)
         raise Watching
 
 
@@ -64,7 +64,8 @@ class WindowSimulator(Simulator):
 
     def __init__(self, runtime):
         super().__init__(runtime)
-        self.watchers = set()
+        # The simulator keeps its own guest watchers by operation. These are this engine's.
+        self.window_watchers = set()
         self.densities = {}
 
     def describe(self, screen):
@@ -77,11 +78,11 @@ class WindowSimulator(Simulator):
         return json.dumps(dict(v=1, ok=True, event="displays", displays=displays)).encode()
 
     def displays_changed(self):
-        for watcher in list(self.watchers):
+        for watcher in list(self.window_watchers):
             try:
                 watcher.send(self.displays_event())
             except OSError:
-                self.watchers.discard(watcher)
+                self.window_watchers.discard(watcher)
 
     def subscribe(self, stream, command):
         self.log(command=command)
