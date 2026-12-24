@@ -81,6 +81,9 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += \
     ro.egl.blobcache.multifile=true \
     ro.egl.blobcache.multifile_limit=134217728
 
+# Let SurfaceFlinger skip idle displays when another app draws a frame.
+PRODUCT_SYSTEM_EXT_PROPERTIES += debug.sf.isolate_display_refresh=true
+
 # Input: one touchscreen per display.
 include vendor/emulatte/Image/input/input.mk
 

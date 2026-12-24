@@ -197,6 +197,7 @@ class RepackParity(unittest.TestCase):
                 self.assertNotIn(key, expected.setdefault(part, {}))
                 expected[part][key] = value
         self.assertEqual(self.data["properties"], expected)
+        self.assertEqual(expected["system_ext"].get("debug.sf.isolate_display_refresh"), "true")
         # A null removes every assignment, including an optional stock default.
         self.assertEqual(payload.properties("a?=1\na=2\nb=3\n", {"a": None}), "b=3\n")
 
