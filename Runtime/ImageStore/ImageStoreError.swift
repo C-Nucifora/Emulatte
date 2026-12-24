@@ -15,6 +15,7 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
   case imageMismatch(String)
   case insufficientSpace(required: Int, available: Int)
   case busy
+  case untrustedRecord
   case publicationUnconfirmed
   case storage
   case cancelled
@@ -37,6 +38,8 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
     case .insufficientSpace(let required, let available):
       "The images need \(required) bytes of free space. Only \(available) bytes are available."
     case .busy: "Another image installation is in progress."
+    case .untrustedRecord:
+      "The app could not confirm which Android images are installed. Install them again."
     case .publicationUnconfirmed:
       "The new images are in place, but the disk could not confirm the change. Check the disk and reinstall before use."
     case .storage: "The app could not read or save the Android images."

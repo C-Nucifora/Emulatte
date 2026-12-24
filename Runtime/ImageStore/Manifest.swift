@@ -8,6 +8,12 @@ public struct ImageRelease: Codable, Equatable, Sendable {
   public let hashes: [String: String]
 }
 
+/// The signed bytes themselves, so a later run can check them against the pinned keys.
+struct InstalledRecord: Codable, Sendable {
+  let manifest: Data
+  let signature: Data
+}
+
 struct Manifest: Sendable {
   static let maxBytes = 16 << 20
   static let maxSignature = 1024
@@ -34,10 +40,12 @@ struct Manifest: Sendable {
     let extents: [Extent]
   }
 
+  let record: InstalledRecord
   let release: ImageRelease
   let images: [Image]
 
-  init(bytes: Data, signature: Data, keys: [P256.Signing.PublicKey], appVersion: String) throws {
+  /// Pass no app version for images that are already installed.
+  init(bytes: Data, signature: Data, keys: [P256.Signing.PublicKey], appVersion: String?) throws {
     guard bytes.count <= Self.maxBytes, signature.count <= Self.maxSignature else {
       throw ImageStoreError.tooLarge
     }
@@ -77,7 +85,7 @@ struct Manifest: Sendable {
     let sequence = try integer(json["sequence"], upTo: 1 << 53)
     let stride = try integer(json["chunkSize"], upTo: 256 << 20)
     let required = try Self.components(minimum)
-    let current = try Self.components(appVersion)
+    let current = try appVersion.map(Self.components)
     var hashes = [String: String]()
     var images = [Image]()
     var unique = [String: Chunk]()
@@ -119,11 +127,12 @@ struct Manifest: Sendable {
     }
     let identity = SHA256.hash(data: Data(listing.utf8)).hex
     guard json["identity"] as? String == identity else { throw invalid }
-    if current.lexicographicallyPrecedes(required, by: { a, b in
+    if let current, current.lexicographicallyPrecedes(required, by: { a, b in
       a.count == b.count ? a < b : a.count < b.count
     }) {
       throw ImageStoreError.updateRequired(minimum)
     }
+    record = InstalledRecord(manifest: bytes, signature: signature)
     release = ImageRelease(version: version, sequence: sequence, identity: identity, hashes: hashes)
     self.images = images
   }

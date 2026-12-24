@@ -44,6 +44,9 @@ struct ChunkReplacements {
 }
 
 struct Storage {
+  // A manifest and signature at their size limits need 22.4 million bytes as base64.
+  static let maxRecord = 24 << 20
+
   let root: URL
   var stage: URL { root.appending(path: "Staging") }
   var current: URL { root.appending(path: "Images") }
@@ -90,22 +93,36 @@ struct Storage {
     }
   }
 
-  func installed() throws -> ImageRelease? {
+  func installed(keys: [P256.Signing.PublicKey]) throws -> ImageRelease? {
     var info = stat()
     if lstat(current.path, &info) != 0 {
       if errno == ENOENT { return nil }
       throw ImageStoreError.storage
     }
-    guard info.st_mode & S_IFMT == S_IFDIR else { throw ImageStoreError.storage }
-    let bytes = try Data(contentsOf: current.appending(path: "installed.json"))
-    return try JSONDecoder().decode(ImageRelease.self, from: bytes)
+    guard info.st_mode & S_IFMT == S_IFDIR else { throw ImageStoreError.untrustedRecord }
+    let url = current.appending(path: "installed.json")
+    guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_size <= Self.maxRecord
+    else { throw ImageStoreError.untrustedRecord }
+    let bytes = try Data(contentsOf: url)
+    guard let record = try? JSONDecoder().decode(InstalledRecord.self, from: bytes)
+    else { throw ImageStoreError.untrustedRecord }
+    do {
+      return try Manifest(
+        bytes: record.manifest, signature: record.signature, keys: keys, appVersion: nil
+      ).release
+    } catch is ImageStoreError {
+      throw ImageStoreError.untrustedRecord
+    }
   }
 
   func reuse(_ image: Manifest.Image, progress: (Int) -> Void) throws -> Bool {
     let source = current.appending(path: image.name)
     let target = stage.appending(path: image.name)
     var info = stat()
-    guard lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+    // Without a trusted record, Images itself can be a link to another folder.
+    guard lstat(current.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+      lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
       info.st_size == image.size else { return false }
     try FileManager.default.linkItem(at: source, to: target)
     do {
@@ -244,8 +261,16 @@ struct Storage {
     try sync(fd)
   }
 
-  func publish(replacing: Bool, rootFD: Int32) throws {
-    let flags = replacing ? RENAME_SWAP : RENAME_EXCL
+  func publish(rootFD: Int32) throws {
+    var info = stat()
+    var flags = RENAME_EXCL
+    if lstat(current.path, &info) == 0 {
+      if info.st_mode & S_IFMT == S_IFDIR {
+        flags = RENAME_SWAP
+      } else {
+        try remove(current)
+      }
+    }
     guard renamex_np(stage.path, current.path, UInt32(flags)) == 0 else {
       throw ImageStoreError.storage
     }

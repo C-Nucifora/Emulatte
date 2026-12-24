@@ -24,7 +24,13 @@ A restart can move download progress back. The sample keeps the latest update
 so a slow display does not queue every write. Show `ImageStoreError.localizedDescription`.
 The space error includes required and available bytes.
 
-`try store.installed()` returns the local record or nil before the first install.
+`try store.installed()` returns the installed release or nil before the first
+install. It checks the stored manifest against the pinned keys each time. A
+damaged or edited record, or one signed by a key the app no longer has, throws
+`untrustedRecord`. Installing repairs it and keeps the image files that still
+match. Until then the client has no installed sequence to compare with.
+The check does not read the image files. After an import, compare the digest of
+the copied images with `identity` before starting Android.
 `try await store.release(at: packageURL)` checks the signed manifest, app
 version and installed sequence without fetching chunks. Installation repeats
 the checks under the folder lock. Both calls refuse a lower sequence unless
@@ -40,8 +46,8 @@ in use and finish the import before installing another release.
 
 ## Files and recovery
 
-- `Images/` holds the nine images and `installed.json`. The record contains
-  version, sequence, identity and a map of file names to SHA-256 hashes.
+- `Images/` holds the nine images and `installed.json`. The record holds
+  the signed manifest and its signature as they arrived, up to 24 MiB.
 - `Chunks/<sha256>.xz.part` holds a partial download. A verified file loses
   the `.part` suffix. The next install checks completed files and resumes
   partial files. A full HTTP response starts that chunk over.

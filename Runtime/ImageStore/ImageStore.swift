@@ -42,8 +42,9 @@ public struct ImageStore: Sendable {
     self.transport = transport
   }
 
+  /// Checks the record's signature. It does not read the image files again.
   public func installed() throws(ImageStoreError) -> ImageRelease? {
-    do { return try storage.installed() } catch { throw .storage }
+    do { return try storage.installed(keys: keys) } catch { throw Self.failure(error) }
   }
 
   private func downloader(_ base: URL) -> Downloader {
@@ -54,7 +55,13 @@ public struct ImageStore: Sendable {
     -> (manifest: Manifest, installed: ImageRelease?)
   {
     let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
-    let installed = try storage.installed()
+    let installed: ImageRelease?
+    do {
+      installed = try storage.installed(keys: keys)
+    } catch ImageStoreError.untrustedRecord {
+      // Installing repairs the record. Deleting the folder would have the same effect.
+      installed = nil
+    }
     if let installed {
       let release = manifest.release
       if release.sequence < installed.sequence, !allowDowngrade {
@@ -100,10 +107,13 @@ public struct ImageStore: Sendable {
       report(.manifest)
       let (manifest, old) = try await checkedManifest(downloader, allowDowngrade: allowDowngrade)
       let release = manifest.release
-      let record = try JSONEncoder().encode(release)
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = .withoutEscapingSlashes
+      let record = try encoder.encode(manifest.record)
       let total = manifest.images.reduce(0) { $0 + $1.size }
       var rebuilding = manifest.images
-      if old?.identity == release.identity {
+      // Without a trusted record, only the files' hashes show what can stay.
+      if old == nil || old?.identity == release.identity {
         var checked = 0
         rebuilding = try manifest.images.filter { image in
           try Task.checkCancellation()
@@ -156,7 +166,7 @@ public struct ImageStore: Sendable {
       try Task.checkCancellation()
       report(.publishing)
       do {
-        try storage.publish(replacing: old != nil, rootFD: fd)
+        try storage.publish(rootFD: fd)
       } catch ImageStoreError.publicationUnconfirmed {
         published = true
         throw ImageStoreError.publicationUnconfirmed
