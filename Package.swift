@@ -15,6 +15,9 @@ let package = Package(
     .target(
       name: "FrameDisplay", dependencies: ["FrameMemory", "EngineClient"], path: "Runtime/Graphics"),
     .target(name: "PlayerInput", dependencies: ["EngineClient"], path: "Runtime/Input"),
+    .target(
+      name: "AccessibilityBridge", dependencies: ["PlayerCore", "PlayerInput"],
+      path: "Runtime/Accessibility", exclude: ["README.md"]),
     .target(name: "PlayerWindows", path: "Runtime/Windows"),
     .target(name: "AppLaunchers", path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
@@ -25,7 +28,7 @@ let package = Package(
       name: "Emulatte",
       dependencies: [
         "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
-        "PlayerWindows", "Lifecycle", "GameControls",
+        "PlayerWindows", "Lifecycle", "GameControls", "AccessibilityBridge",
       ], path: "macOS/Player"),
     .executableTarget(
       name: "SurfaceProbe",
@@ -39,6 +42,8 @@ let package = Package(
     .testTarget(name: "LifecycleTests", dependencies: ["Lifecycle"]),
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
+    .testTarget(
+      name: "AccessibilityTests", dependencies: ["AccessibilityBridge", "PlayerCore"]),
     .testTarget(name: "GameControlsTests", dependencies: ["GameControls", "PlayerInput"]),
     .testTarget(
       name: "FrameDisplayTests",

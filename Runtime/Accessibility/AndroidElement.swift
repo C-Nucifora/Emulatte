@@ -1,0 +1,345 @@
+import AppKit
+import PlayerCore
+
+extension GuestAccessibilityNode.Role {
+  var macRole: NSAccessibility.Role {
+    switch self {
+    case .window, .group, .dialog, .unknown: .group
+    case .button: .button
+    case .checkbox, .switch: .checkBox
+    case .radio, .tab: .radioButton
+    case .text: .staticText
+    case .heading: .init(rawValue: "AXHeading")
+    case .textField: .textField
+    case .textArea: .textArea
+    case .image: .image
+    case .link: .link
+    case .slider: .slider
+    case .progress: .progressIndicator
+    case .popup: .popUpButton
+    case .tabs: .tabGroup
+    case .list: .list
+    case .grid: .table
+    case .cell: .cell
+    case .scroll: .scrollArea
+    case .menu: .menu
+    case .menuItem: .menuItem
+    case .toolbar: .toolbar
+    case .web: .init(rawValue: "AXWebArea")
+    }
+  }
+
+  var isField: Bool { self == .textField || self == .textArea }
+}
+
+/// AppKit imports NSAccessibilityElement callbacks without actor isolation.
+/// Keep the mutable state in a separate object owned by the main actor.
+@MainActor
+final class ElementState {
+  let id: Int
+  weak var proxy: AndroidElement?
+  weak var tree: AccessibilityTree?
+  weak var parent: AndroidElement?
+  var children: [AndroidElement] = []
+  var node: GuestAccessibilityNode?
+
+  init(id: Int, tree: AccessibilityTree) {
+    self.id = id
+    self.tree = tree
+  }
+
+  func detach() {
+    tree = nil
+    parent = nil
+    children = []
+    node = nil
+  }
+
+  func cell(column: Int, row: Int) -> AndroidElement? {
+    var pending = Array(children.reversed())
+    while let cell = pending.popLast() {
+      if cell.accessibilityColumnIndexRange().contains(column),
+        cell.accessibilityRowIndexRange().contains(row)
+      {
+        return cell
+      }
+      if cell.state.node?.role != .grid { pending.append(contentsOf: cell.state.children.reversed()) }
+    }
+    return nil
+  }
+}
+
+final class AndroidElement: NSAccessibilityElement {
+  let state: ElementState
+
+  @MainActor
+  init(id: Int, tree: AccessibilityTree) {
+    state = ElementState(id: id, tree: tree)
+    super.init()
+    state.proxy = self
+  }
+
+  // AppKit expects non-Sendable results such as views. Unwrap on the same
+  // thread before returning to the caller. No work crosses a queue here.
+  private struct CallbackResult<Value>: @unchecked Sendable {
+    let value: Value
+  }
+
+  private func onMain<T>(_ fallback: T, _ read: @MainActor (ElementState) -> T) -> T {
+    guard Thread.isMainThread else { return fallback }
+    let state = self.state
+    return MainActor.assumeIsolated { CallbackResult(value: read(state)) }.value
+  }
+
+  private var cached: GuestAccessibilityNode? { onMain(nil) { $0.node } }
+
+  override func isAccessibilityElement() -> Bool { cached != nil }
+
+  override func accessibilityParent() -> Any? {
+    onMain(nil) { $0.parent as AnyObject? ?? $0.tree?.host }
+  }
+
+  override func accessibilityWindow() -> Any? { onMain(nil) { $0.tree?.host?.window } }
+  override func accessibilityTopLevelUIElement() -> Any? { accessibilityWindow() }
+  override func accessibilityChildren() -> [Any]? { onMain(nil) { $0.children } }
+
+  override func accessibilitySelectedChildren() -> [Any]? {
+    onMain(nil) { state in state.children.filter { $0.state.node?.selected == true } }
+  }
+
+  override func accessibilityRole() -> NSAccessibility.Role? { cached?.role.macRole }
+
+  override func accessibilitySubrole() -> NSAccessibility.Subrole? {
+    guard let node = cached else { return nil }
+    if node.password == true { return .secureTextField }
+    switch node.role {
+    case .switch: return .init(rawValue: "AXSwitch")
+    case .tab: return .init(rawValue: "AXTabButton")
+    case .dialog: return .init(rawValue: "AXApplicationDialog")
+    default: return nil
+    }
+  }
+
+  override func accessibilityFrame() -> NSRect {
+    onMain(.zero) { state in
+      guard let tree = state.tree, let node = state.node else { return .zero }
+      return tree.geometry().frame(node.bounds)
+    }
+  }
+
+  // VoiceOver reads static text as a value. Name containers with AXDescription.
+  override func accessibilityLabel() -> String? {
+    guard let node = cached, node.role != .text, accessibilityTitle() == nil else { return nil }
+    return node.label
+  }
+
+  override func accessibilityTitle() -> String? {
+    switch cached?.role {
+    case .button, .checkbox, .switch, .radio, .link, .menuItem, .tab: cached?.label
+    default: nil
+    }
+  }
+
+  override func accessibilityHelp() -> String? {
+    cached?.help ?? (cached?.role.isField == true ? nil : cached?.hint)
+  }
+
+  override func accessibilityPlaceholderValue() -> String? { cached?.hint }
+  override func accessibilityValueDescription() -> String? { cached?.state }
+
+  override func accessibilityValue() -> Any? {
+    guard let node = cached else { return nil }
+    if let checked = node.checked { return checked }
+    if let range = node.range { return range.current }
+    if node.role == .tab { return node.selected == true ? 1 : 0 }
+    if node.role == .text { return node.value ?? node.label }
+    return node.value
+  }
+
+  override func accessibilityMinValue() -> Any? { cached?.range?.min }
+  override func accessibilityMaxValue() -> Any? { cached?.range?.max }
+  override func isAccessibilityEnabled() -> Bool { cached?.isEnabled == true }
+  override func isAccessibilityFocused() -> Bool {
+    onMain(false) { state in
+      guard let proxy = state.proxy else { return false }
+      return state.tree?.focusedElement === proxy
+    }
+  }
+  override func isAccessibilitySelected() -> Bool { cached?.selected == true }
+  override func isAccessibilityExpanded() -> Bool { cached?.expanded == true }
+
+  // Android and AppKit both count text offsets in UTF-16 code units.
+  override func accessibilityNumberOfCharacters() -> Int { cached?.value?.utf16.count ?? 0 }
+
+  override func accessibilitySelectedTextRange() -> NSRange {
+    guard let ends = cached?.selection, ends.count == 2,
+      let start = ends.min(), let end = ends.max(), start >= 0, end <= accessibilityNumberOfCharacters()
+    else { return NSRange(location: NSNotFound, length: 0) }
+    return NSRange(location: start, length: end - start)
+  }
+
+  override func accessibilitySelectedText() -> String? {
+    accessibilityString(for: accessibilitySelectedTextRange())
+  }
+
+  override func accessibilityString(for range: NSRange) -> String? {
+    guard let value = cached?.value, valid(range) else { return nil }
+    return (value as NSString).substring(with: range)
+  }
+
+  private func valid(_ range: NSRange) -> Bool {
+    let count = accessibilityNumberOfCharacters()
+    return range.location >= 0 && range.location <= count && range.length >= 0
+      && range.length <= count - range.location
+  }
+
+  override func accessibilityRowCount() -> Int { cached?.rows ?? 0 }
+  override func accessibilityColumnCount() -> Int { cached?.columns ?? 0 }
+
+  override func accessibilityRowIndexRange() -> NSRange {
+    indexRange(cached?.row, span: cached?.rowSpan)
+  }
+
+  override func accessibilityColumnIndexRange() -> NSRange {
+    indexRange(cached?.column, span: cached?.columnSpan)
+  }
+
+  private func indexRange(_ index: Int?, span: Int?) -> NSRange {
+    let count = span ?? 1
+    guard let index, index >= 0, count > 0, index <= Int.max - count else {
+      return NSRange(location: NSNotFound, length: 0)
+    }
+    return NSRange(location: index, length: count)
+  }
+
+  override func accessibilityCell(forColumn column: Int, row: Int) -> Any? {
+    onMain(nil) { $0.cell(column: column, row: row) }
+  }
+
+  private func offers(_ action: GuestAccessibilityAction) -> Bool {
+    isAccessibilityEnabled() && cached?.actions?.contains(action) == true
+  }
+
+  private func firstAction(_ names: String...) -> GuestAccessibilityAction? {
+    names.lazy.map(GuestAccessibilityAction.named).first { self.offers($0) }
+  }
+
+  // VoiceOver expects AXPress first, even when Android lists click last.
+  var actions: [(NSAccessibility.Action, GuestAccessibilityAction)] {
+    var result: [(NSAccessibility.Action, GuestAccessibilityAction)] = []
+    func add(_ name: NSAccessibility.Action, _ action: GuestAccessibilityAction?) {
+      if let action { result.append((name, action)) }
+    }
+    add(.press, press)
+    add(.showMenu, showMenu)
+    add(.increment, firstAction("increment"))
+    add(.decrement, firstAction("decrement"))
+    add(.init(rawValue: "AXScrollDownByPage"), firstAction("scrollDown", "scrollForward"))
+    add(.init(rawValue: "AXScrollUpByPage"), firstAction("scrollUp", "scrollBackward"))
+    add(.init(rawValue: "AXScrollLeftByPage"), firstAction("scrollLeft"))
+    add(.init(rawValue: "AXScrollRightByPage"), firstAction("scrollRight"))
+    return result
+  }
+
+  private var press: GuestAccessibilityAction? {
+    cached?.role.isField == true ? firstAction("click", "focus") : firstAction("click")
+  }
+
+  private var showMenu: GuestAccessibilityAction? {
+    cached?.role == .popup ? firstAction("longClick", "expand", "click") : firstAction("longClick")
+  }
+
+  private var focus: GuestAccessibilityAction? {
+    cached?.role.isField == true
+      ? firstAction("focus", "click", "a11yFocus") : firstAction("a11yFocus", "focus")
+  }
+
+  @discardableResult
+  private func perform(
+    _ action: GuestAccessibilityAction?, text: String? = nil, selection: [Int]? = nil
+  ) -> Bool {
+    guard let action, offers(action) else { return false }
+    return onMain(false) { state in
+      guard let tree = state.tree else { return false }
+      tree.send(ElementAction(element: state, action: action, text: text, selection: selection))
+      return true
+    }
+  }
+
+  override func accessibilityPerformPress() -> Bool { perform(press) }
+  override func accessibilityPerformShowMenu() -> Bool { perform(showMenu) }
+  override func accessibilityPerformIncrement() -> Bool { perform(.named("increment")) }
+  override func accessibilityPerformDecrement() -> Bool { perform(.named("decrement")) }
+
+  override func setAccessibilityFocused(_ focused: Bool) {
+    if focused { perform(focus) }
+  }
+
+  override func setAccessibilitySelected(_ selected: Bool) {
+    if selected && cached?.role == .tab && !isAccessibilitySelected() { perform(press) }
+  }
+
+  override func setAccessibilityExpanded(_ expanded: Bool) {
+    perform(.named(expanded ? "expand" : "collapse"))
+  }
+
+  override func setAccessibilityValue(_ value: Any?) {
+    if cached?.role.isField == true, let text = value as? String {
+      perform(.named("setText"), text: text)
+    }
+  }
+
+  override func setAccessibilitySelectedTextRange(_ range: NSRange) {
+    guard cached?.role.isField == true, valid(range) else { return }
+    perform(.named("setSelection"), selection: [range.location, range.location + range.length])
+  }
+
+  override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+    switch NSStringFromSelector(selector) {
+    case "accessibilityPerformPress": return press != nil
+    case "accessibilityPerformShowMenu": return showMenu != nil
+    case "accessibilityPerformIncrement": return offers(.named("increment"))
+    case "accessibilityPerformDecrement": return offers(.named("decrement"))
+    case "setAccessibilityFocused:": return focus != nil
+    case "setAccessibilitySelected:": return cached?.role == .tab && press != nil
+    case "setAccessibilityExpanded:": return firstAction("expand", "collapse") != nil
+    case "setAccessibilityValue:": return cached?.role.isField == true && offers(.named("setText"))
+    case "setAccessibilitySelectedTextRange:":
+      return cached?.role.isField == true && offers(.named("setSelection"))
+    case "isAccessibilityExpanded": return cached?.expanded != nil
+    default: return super.isAccessibilitySelectorAllowed(selector)
+    }
+  }
+
+  // AppKit has no method-based equivalent for the page scroll actions.
+  override func accessibilityActionNames() -> [NSAccessibility.Action] {
+    actions.map(\.0)
+  }
+
+  override func accessibilityPerformAction(_ action: NSAccessibility.Action) {
+    perform(actions.first { $0.0 == action }?.1)
+  }
+
+  override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+    guard isAccessibilityEnabled(), let available = cached?.actions else { return nil }
+    return available.compactMap { action in
+      let name: String
+      switch action {
+      case .custom(_, let label) where !label.isEmpty: name = label
+      case .named("expand"): name = "Expand"
+      case .named("collapse"): name = "Collapse"
+      case .named("dismiss"): name = "Dismiss"
+      case .named("scrollForward"): name = "Scroll forward"
+      case .named("scrollBackward"): name = "Scroll backward"
+      case .named("scrollUp"): name = "Scroll up"
+      case .named("scrollDown"): name = "Scroll down"
+      case .named("scrollLeft"): name = "Scroll left"
+      case .named("scrollRight"): name = "Scroll right"
+      default: return nil
+      }
+      return NSAccessibilityCustomAction(name: name) { [weak self] in
+        self?.perform(action) ?? false
+      }
+    }
+  }
+}

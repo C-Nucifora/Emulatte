@@ -1,0 +1,155 @@
+#if os(macOS)
+  import Foundation
+  import Testing
+
+  @testable import PlayerCore
+
+  @Suite("Guest accessibility", .timeLimit(.minutes(1)))
+  struct GuestAccessibilityTests {
+    @Test func cancellationReleasesTheService() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "a11y.session"])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.waitForClose()
+        },
+        test: { client in
+          let (events, ready) = AsyncStream.makeStream(of: Bool.self)
+          let session = Task {
+            defer { ready.finish() }
+            try await client.accessibilitySession { ready.yield(true) }
+          }
+          var iterator = events.makeAsyncIterator()
+          let connected = await iterator.next()
+          session.cancel()
+          await expectError(CancellationError()) { try await session.value }
+          #expect(connected == true)
+        })
+    }
+
+    @Test func readsSnapshotsAnnouncementsAndLockEvents() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "a11y.watch", "display": 37])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.reply("""
+            {"v":1,"ok":true,"event":"snapshot","seq":7,"roots":[1],"focus":null,
+             "truncated":true,"nodes":[
+               {"id":1,"role":"future","bounds":[0,0,700,900],"children":[2],"extra":true},
+               {"id":2,"role":"textField","bounds":[4,5,6,7],"children":[],"password":true,
+                "value":"••","selection":[0,2],"enabled":false,
+                "actions":["click","future",{"id":42,"label":"Edit"}]}]}
+            """)
+          try guest.reply(#"{"v":1,"ok":true,"event":"announce","priority":"high","text":"Hi"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"locked"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"disconnected"}"#)
+          try guest.waitForClose()
+        },
+        test: { client in
+          let (events, sink) = AsyncStream.makeStream(of: GuestAccessibilityEvent.self)
+          try await client.watchAccessibility(display: 37) { sink.yield($0) }
+          sink.finish()
+          var iterator = events.makeAsyncIterator()
+          guard case .ready? = await iterator.next(),
+            case .snapshot(let tree)? = await iterator.next(),
+            case .announce("Hi", true)? = await iterator.next(),
+            case .locked? = await iterator.next(),
+            case .disconnected? = await iterator.next(), case nil = await iterator.next()
+          else {
+            Issue.record("Unexpected watch event order.")
+            return
+          }
+          #expect(tree.seq == 7)
+          #expect(tree.truncated)
+          #expect(tree.focus == nil)
+          #expect(tree.roots == [1])
+          try #require(tree.nodes.count == 2)
+          let root = tree.nodes[0]
+          #expect(root.role == .unknown)
+          #expect(root.isEnabled)
+          #expect(root.children == [2])
+          let field = tree.nodes[1]
+          #expect(!field.isEnabled)
+          #expect(field.bounds.bottom == 7)
+          #expect(field.selection == [0, 2])
+          #expect(field.password == true)
+          guard field.actions == [.named("click"), .named("future"), .custom(id: 42, label: "Edit")]
+          else {
+            Issue.record("Lost an action while decoding.")
+            return
+          }
+        })
+    }
+
+    @Test(arguments: [GuestAccessibilityError.busy, .unavailable, .unsupported, .rejected])
+    func sanitizesSessionFailures(error: GuestAccessibilityError) async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "a11y.session"])
+          switch error {
+          case .unsupported: try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
+          case .rejected: try guest.reply(#"{"v":1,"ok":false,"error":"private detail"}"#)
+          default: try guest.reply(#"{"v":1,"ok":false,"code":"\#(error.rawValue)"}"#)
+          }
+        },
+        test: { client in
+          await expectError(error) { try await client.accessibilitySession() }
+        })
+    }
+
+    @Test(arguments: [GuestAccessibilityError.disabled, .stale, .refused, .locked])
+    func decodesActionFailures(error: GuestAccessibilityError) async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest([
+            "v": 1, "op": "a11y.action", "display": 9, "node": 10, "action": ["id": 832],
+          ])
+          try guest.reply(#"{"v":1,"ok":false,"code":"\#(error.rawValue)"}"#)
+        },
+        test: { client in
+          await expectError(error) {
+            try await client.accessibilityAction(
+              display: 9, node: 10, action: .custom(id: 832, label: "Edit"))
+          }
+        })
+    }
+
+    @Test(arguments: ["setText", "setSelection", "click"])
+    func sendsOnlyTheRequestedArguments(action: String) async throws {
+      try await withGuest(
+        script: { guest in
+          var expected: [String: Any] = [
+            "v": 1, "op": "a11y.action", "display": 5, "node": 2, "action": action,
+          ]
+          if action == "setText" { expected["text"] = "📖" }
+          if action == "setSelection" { expected["selection"] = [0, 2] }
+          let size = try guest.read(4).reduce(0) { ($0 << 8) | Int($1) }
+          let request = try JSONSerialization.jsonObject(with: guest.read(size)) as? NSDictionary
+          guard request == NSDictionary(dictionary: expected) else {
+            throw GuestPeerError("Incorrect accessibility action fields.")
+          }
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in
+          try await client.accessibilityAction(
+            display: 5, node: 2, action: .named(action), text: action == "setText" ? "📖" : nil,
+            selection: action == "setSelection" ? [0, 2] : nil)
+        })
+    }
+
+    @Test func rejectsMalformedSnapshots() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "a11y.watch", "display": 0])
+          try guest.reply(#"{"v":1,"ok":true,"event":"snapshot","nodes":[]}"#)
+        },
+        test: { client in
+          await expectError(GuestError.invalidReply) {
+            try await client.watchAccessibility(display: 0) { _ in
+              Issue.record("Unexpected event.")
+            }
+          }
+        })
+    }
+  }
+#endif

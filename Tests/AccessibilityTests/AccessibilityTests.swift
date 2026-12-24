@@ -1,0 +1,189 @@
+import AppKit
+import PlayerCore
+import Testing
+
+@testable import AccessibilityBridge
+
+@MainActor
+@Suite("Android accessibility", .timeLimit(.minutes(1)))
+struct AccessibilityTests {
+  private let host = NSView(frame: .zero)
+
+  private func makeTree() -> AccessibilityTree {
+    let tree = AccessibilityTree(host: host) {
+      DisplayGeometry(
+        video: CGRect(x: 10, y: 30, width: 100, height: 200),
+        pixels: CGSize(width: 200, height: 400))
+    }
+    tree.post = { _, _ in }
+    return tree
+  }
+
+  private func snapshot(
+    _ nodes: String, roots: [Int] = [1], focus: Int? = nil, seq: Int = 1
+  ) throws -> GuestAccessibilitySnapshot {
+    let json = """
+      {"seq":\(seq),"roots":\(roots),"focus":\(focus.map { String($0) } ?? "null"),
+       "truncated":false,"nodes":[\(nodes)]}
+      """
+    return try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+  }
+
+  @Test func keepsIdentityAndPostsOnlyAfterTheSnapshotChanges() throws {
+    let tree = makeTree()
+    var posts: [NSAccessibility.Notification] = []
+    tree.post = { _, name in posts.append(name) }
+    let field = """
+      {"id":1,"role":"textField","bounds":[0,0,100,90],"children":[],
+       "label":"Query","value":"a","selection":[0,1],"actions":["setText","setSelection"]}
+      """
+    tree.apply(try snapshot(field))
+    let element = try #require(tree.roots.first as? AndroidElement)
+    posts = []
+    var requests: [ElementAction] = []
+    tree.send = { requests.append($0) }
+    element.setAccessibilityValue("📖")
+    element.setAccessibilitySelectedTextRange(NSRange(location: 1, length: 0))
+    try #require(requests.count == 2)
+    #expect(requests[0].action == .named("setText"))
+    #expect(requests[0].text?.utf16.count == 2)
+    #expect(requests[1].action == .named("setSelection"))
+    #expect(requests[1].selection == [1, 1])
+    #expect(posts.isEmpty)
+    #expect(element.accessibilityNumberOfCharacters() == 1)
+    let changed = """
+      {"id":1,"role":"textField","bounds":[0,0,100,90],"children":[],
+       "label":"Search","value":"📖","selection":[2,0],"actions":["setText","setSelection"]}
+      """
+    tree.apply(try snapshot(changed, focus: 1, seq: 2))
+    #expect(tree.roots.first === element)
+    #expect(tree.focusedElement === element)
+    #expect(element.isAccessibilityFocused())
+    #expect(element.accessibilitySelectedTextRange() == NSRange(location: 0, length: 2))
+    #expect(element.accessibilitySelectedText()?.utf16.count == 2)
+    #expect(posts.contains(.selectedTextChanged))
+    #expect(posts.contains(.valueChanged))
+    #expect(posts.contains(.titleChanged))
+    #expect(posts.contains(.focusedUIElementChanged))
+    #expect(!posts.contains(.layoutChanged))
+    posts = []
+    tree.apply(try snapshot(field))
+    tree.apply(try snapshot(changed, focus: 1, seq: 3))
+    #expect(posts.isEmpty)
+    tree.apply(try snapshot("", roots: [], seq: 4))
+    #expect(posts.contains(.uiElementDestroyed))
+    #expect(posts.contains(.layoutChanged))
+    #expect(tree.focusedElement == nil)
+    #expect(element.accessibilityValue() == nil)
+    #expect(!element.isAccessibilityElement())
+    element.setAccessibilityValue("b")
+    #expect(requests.count == 2)
+  }
+
+  @Test func mapsFrontWindowAndSkipsMissingOrCyclicChildren() throws {
+    let tree = makeTree()
+    tree.apply(
+      try snapshot(
+        """
+        {"id":1,"role":"dialog","bounds":[10,0,180,260],"children":[2,3,99],"label":"Edit"},
+        {"id":2,"role":"button","bounds":[20,20,100,60],"children":[1]},
+        {"id":3,"role":"text","bounds":[10,100,160,140],"children":[],"label":"Note"},
+        {"id":4,"role":"window","bounds":[0,0,200,400],"children":[5]},
+        {"id":5,"role":"textField","bounds":[0,0,20,20],"children":[],"focused":true}
+        """, roots: [1, 4]))
+    #expect(tree.focusedElement == nil)
+    let dialog = try #require(tree.roots.first as? AndroidElement)
+    #expect(dialog.accessibilityTitle() == nil)
+    #expect(dialog.accessibilityLabel() != nil)
+    try #require(dialog.state.children.count == 2)
+    let button = dialog.state.children[0]
+    #expect(button.state.children.isEmpty)
+    #expect(button.accessibilityParent() as? AndroidElement === dialog)
+    #expect(button.accessibilityFrame() == CGRect(x: 20, y: 200, width: 40, height: 20))
+    #expect(tree.hitTest(CGPoint(x: 30, y: 204)) === button)
+    #expect(tree.hitTest(CGPoint(x: 17, y: 204)) === dialog)
+    #expect(tree.hitTest(CGPoint(x: 17, y: 40)) === tree.roots.last)
+    #expect(tree.hitTest(CGPoint(x: 17, y: 15)) == nil)
+    let text = dialog.state.children[1]
+    #expect(text.accessibilityValue() != nil)
+    #expect(text.accessibilityLabel() == nil)
+  }
+
+  @Test func readsCurrentScreenGeometryWithoutAnotherSnapshot() throws {
+    final class Video {
+      var rect = CGRect(x: -100, y: 20, width: 100, height: 200)
+    }
+    let video = Video()
+    let tree = AccessibilityTree(host: host) {
+      DisplayGeometry(video: video.rect, pixels: CGSize(width: 100, height: 200))
+    }
+    tree.post = { _, _ in }
+    tree.apply(try snapshot(#"{"id":1,"role":"image","bounds":[-10,10,50,40],"children":[]}"#))
+    let image = try #require(tree.roots.first)
+    #expect(image.accessibilityFrame() == CGRect(x: -100, y: 180, width: 50, height: 30))
+    video.rect = CGRect(x: 100, y: 0, width: 200, height: 400)
+    #expect(image.accessibilityFrame() == CGRect(x: 100, y: 320, width: 100, height: 60))
+    video.rect = .zero
+    #expect(image.accessibilityFrame() == .zero)
+  }
+
+  @Test func mapsTablesRangesAndState() throws {
+    let tree = makeTree()
+    tree.apply(
+      try snapshot("""
+        {"id":1,"role":"grid","bounds":[0,0,200,400],"children":[2],"rows":4,"columns":3},
+        {"id":2,"role":"cell","bounds":[0,1,100,100],"children":[3,4],"row":1,"rowSpan":2,
+         "column":0,"columnSpan":2,"selected":true},
+        {"id":3,"role":"switch","bounds":[0,1,20,20],"children":[],"checked":2,"enabled":false,
+         "state":"Mixed","actions":["click"]},
+        {"id":4,"role":"slider","bounds":[30,1,40,20],"children":[],
+         "range":{"min":-1,"max":1,"current":0.5}}
+        """))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    #expect(grid.accessibilityRole() == .table)
+    #expect(grid.accessibilityRowCount() == 4)
+    #expect(grid.accessibilityColumnCount() == 3)
+    let cell = try #require(grid.accessibilityCell(forColumn: 1, row: 2) as? AndroidElement)
+    #expect(cell.isAccessibilitySelected())
+    #expect(grid.accessibilityCell(forColumn: 2, row: 2) == nil)
+    let toggle = try #require(cell.state.children.first)
+    #expect(toggle.accessibilityRole() == .checkBox)
+    #expect(toggle.accessibilityValue() as? Int == 2)
+    #expect(toggle.accessibilityValueDescription() != nil)
+    #expect(!toggle.accessibilityPerformPress())
+    let slider = try #require(cell.state.children.last)
+    #expect(slider.accessibilityMinValue() as? Double == -1)
+    #expect(slider.accessibilityMaxValue() as? Double == 1)
+    #expect(slider.accessibilityValue() as? Double == 0.5)
+  }
+
+  @Test func listsPressFirstAndRoutesOnlyOfferedActions() throws {
+    let tree = makeTree()
+    tree.apply(
+      try snapshot("""
+        {"id":1,"role":"button","bounds":[0,0,10,10],"children":[],
+         "actions":["increment","longClick","click","scrollForward",{"id":22,"label":"Pin"}]}
+        """))
+    let button = try #require(tree.roots.first as? AndroidElement)
+    var actions: [GuestAccessibilityAction] = []
+    tree.send = { actions.append($0.action) }
+    #expect(button.actions.first?.0 == .press)
+    #expect(button.accessibilityPerformPress())
+    #expect(button.accessibilityPerformShowMenu())
+    #expect(button.accessibilityPerformIncrement())
+    #expect(!button.accessibilityPerformDecrement())
+    let custom = try #require(button.accessibilityCustomActions())
+    try #require(custom.count == 2)
+    #expect(custom[0].handler?() == true)
+    #expect(custom[1].handler?() == true)
+    guard actions == [
+      .named("click"), .named("longClick"), .named("increment"), .named("scrollForward"),
+      .custom(id: 22, label: "Pin"),
+    ] else {
+      Issue.record("Wrong action order or arguments.")
+      return
+    }
+    tree.clear()
+    #expect(custom[1].handler?() == false)
+  }
+}

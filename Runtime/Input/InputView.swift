@@ -1,6 +1,13 @@
 import AppKit
 import EngineClient
 
+@MainActor
+public protocol InputAccessibility: AnyObject {
+  var roots: [NSAccessibilityElement] { get }
+  var focusedElement: NSAccessibilityElement? { get }
+  func hitTest(_ point: NSPoint) -> NSAccessibilityElement?
+}
+
 /// Sends the keyboard, mouse and trackpad input of one window to one guest
 /// display.
 ///
@@ -39,6 +46,53 @@ public final class InputView: NSView, NSMenuItemValidation {
   public enum ClipboardDestination { case mac, android }
   public var onCopyText: ((ClipboardDestination) -> Void)?
   private var clickedContent = false
+  private var typingFromAccessibility = false
+  private var hasTypingFocus: Bool { clickedContent || typingFromAccessibility }
+
+  public weak var guestAccessibility: (any InputAccessibility)?
+
+  public override func isAccessibilityElement() -> Bool {
+    guestAccessibility != nil || super.isAccessibilityElement()
+  }
+
+  public override func accessibilityRole() -> NSAccessibility.Role? {
+    guestAccessibility == nil ? super.accessibilityRole() : .group
+  }
+
+  public override func accessibilityChildren() -> [Any]? {
+    guard let roots = guestAccessibility?.roots, !roots.isEmpty else {
+      return super.accessibilityChildren()
+    }
+    return roots
+  }
+
+  // These NSObject callbacks lack main actor annotations. The result is
+  // unwrapped on the same thread, without sending the element to another task.
+  private struct AccessibilityResult: @unchecked Sendable {
+    let element: NSAccessibilityElement?
+  }
+
+  public override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+    guard Thread.isMainThread else { return super.accessibilityHitTest(point) }
+    let result = MainActor.assumeIsolated {
+      AccessibilityResult(element: guestAccessibility?.hitTest(point))
+    }
+    return result.element ?? super.accessibilityHitTest(point)
+  }
+
+  public override var accessibilityFocusedUIElement: Any? {
+    guard Thread.isMainThread else { return super.accessibilityFocusedUIElement }
+    let result = MainActor.assumeIsolated {
+      AccessibilityResult(element: guestAccessibility?.focusedElement)
+    }
+    return result.element ?? super.accessibilityFocusedUIElement
+  }
+
+  public func setAccessibilityTyping(_ enabled: Bool) {
+    typingFromAccessibility = enabled && isInputEnabled && window?.isKeyWindow == true
+      && window?.makeFirstResponder(self) == true
+    if typingFromAccessibility { onContentClick?() }
+  }
 
   /// The guest's text session for this display, or nil to send raw keys only.
   public var textInput: (any TextInputChannel)? {
@@ -50,16 +104,16 @@ public final class InputView: NSView, NSMenuItemValidation {
   private var lastClick: CGPoint?
 
   public var isFocusedForTyping: Bool {
-    isInputEnabled && clickedContent && window?.isKeyWindow == true
+    isInputEnabled && hasTypingFocus && window?.isKeyWindow == true
       && window?.firstResponder === self
   }
 
   /// The engine has one keyboard. Making a Mac window key does not select
-  /// Android's focused display. A content click is required on each switch,
-  /// unless Android's keyboard focus is known to be here still.
+  /// Android's focused display. Require a click or confirmed field focus on each
+  /// switch, unless Android's keyboard focus is known to be here still.
   private func canType() -> Bool {
     guard isInputEnabled, window?.isKeyWindow == true else { return false }
-    guard hasAndroidFocus else {
+    guard hasAndroidFocus || typingFromAccessibility else {
       onKeyboardFocusNeeded?()
       return false
     }
@@ -124,6 +178,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// input method has open stays in the Android editor as it is.
   public func releaseInput() {
     clickedContent = false
+    typingFromAccessibility = false
     gamepad.setActive(false)
     typing.interrupt()
     typing.textKeys = []
@@ -277,7 +332,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   public override func flagsChanged(with event: NSEvent) {
-    guard isInputEnabled, hasAndroidFocus, window?.isKeyWindow == true else { return }
+    guard isInputEnabled, hasAndroidFocus || typingFromAccessibility, window?.isKeyWindow == true
+    else { return }
     syncModifiers(with: event)
   }
 
@@ -455,7 +511,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   private var mapping: TouchMapping { TouchMapping(source: sourceSize, bounds: bounds) }
-  private var videoRect: CGRect { mapping.video }
+  /// Where the display appears: aspect fitted and centered.
+  public var videoRect: CGRect { mapping.video }
 
   /// Puts the finger at a point in view coordinates, or moves it there.
   private func touch(_ point: CGPoint) {

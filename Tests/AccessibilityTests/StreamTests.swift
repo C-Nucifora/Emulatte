@@ -1,0 +1,109 @@
+import AppKit
+import PlayerCore
+import Testing
+
+@testable import AccessibilityBridge
+
+@MainActor
+@Suite("Accessibility streams", .timeLimit(.minutes(1)))
+struct StreamTests {
+  @Test func runsOneStreamWhileEitherSettingIsEnabled() async {
+    let (events, sink) = AsyncStream.makeStream(of: Bool.self)
+    let stream = AccessibilityStream {
+      sink.yield(true)
+      defer { sink.yield(false) }
+      let (idle, _) = AsyncStream.makeStream(of: Void.self)
+      for await _ in idle {}
+    }
+    defer { stream.stop() }
+    var iterator = events.makeAsyncIterator()
+    stream.update(voiceOver: false, switchControl: false)
+    stream.update(voiceOver: true, switchControl: false)
+    let started = await iterator.next()
+    #expect(started == true)
+    stream.update(voiceOver: true, switchControl: true)
+    stream.update(voiceOver: false, switchControl: true)
+    stream.setPaused(true)
+    let paused = await iterator.next()
+    #expect(paused == false)
+    stream.setPaused(false)
+    let restarted = await iterator.next()
+    #expect(restarted == true)
+    stream.update(voiceOver: false, switchControl: false)
+    let stopped = await iterator.next()
+    #expect(stopped == false)
+  }
+
+  @Test func confirmsFieldFocusBeforeTypingAndClearsOnLock() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (events, sink) = AsyncStream.makeStream(of: Bool.self)
+    let mirror = DisplayMirror(
+      tree: tree, perform: { request in
+        #expect(request.action == .named("focus"))
+      }, announce: { _, _ in Issue.record("Spoke after lock.") })
+    defer { mirror.clear() }
+    mirror.setTyping = { sink.yield($0) }
+    func field(seq: Int, focus: String) throws -> GuestAccessibilityEvent {
+      let json = """
+        {"seq":\(seq),"roots":[1],"focus":\(focus),"truncated":false,"nodes":[
+        {"id":1,"role":"textField","bounds":[0,0,40,40],"children":[],"actions":["focus"]}]}
+        """
+      return .snapshot(try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8)))
+    }
+    mirror.receive(try field(seq: 1, focus: "null"))
+    let element = try #require(tree.roots.first)
+    element.setAccessibilityFocused(true)
+    mirror.receive(try field(seq: 2, focus: "1"))
+    var iterator = events.makeAsyncIterator()
+    let focused = await iterator.next()
+    #expect(focused == true)
+    mirror.receive(try field(seq: 3, focus: "null"))
+    let blurred = await iterator.next()
+    #expect(blurred == false)
+    mirror.receive(.announce(text: "Hidden", highPriority: true))
+    mirror.receive(.locked)
+    #expect(tree.roots.isEmpty)
+    #expect(tree.focusedElement == nil)
+    mirror.receive(try field(seq: 4, focus: "1"))
+    #expect(tree.roots.first !== element)
+    mirror.receive(.disconnected)
+    #expect(tree.roots.isEmpty)
+  }
+
+  @Test func coalescesAnnouncementsWithoutLosingPriority() async {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    let (spoken, sink) = AsyncStream.makeStream(of: Bool.self)
+    let mirror = DisplayMirror(
+      tree: tree, perform: { _ in },
+      announce: { text, high in sink.yield(text == "Done" && high) })
+    defer { mirror.clear() }
+    mirror.receive(.announce(text: "Starting", highPriority: true))
+    mirror.receive(.announce(text: "Done", highPriority: false))
+    var iterator = spoken.makeAsyncIterator()
+    let received = await iterator.next()
+    #expect(received == true)
+  }
+
+  @Test func dropsSpeechUntilTheFirstUnlockedSnapshot() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    let (spoken, sink) = AsyncStream.makeStream(of: Bool.self)
+    let mirror = DisplayMirror(
+      tree: tree, perform: { _ in },
+      announce: { text, high in sink.yield(text == "Ready" && !high) })
+    defer { mirror.clear() }
+    mirror.receive(.announce(text: "Pending", highPriority: true))
+    mirror.receive(.locked)
+    mirror.receive(.announce(text: "Hidden", highPriority: true))
+    let empty = #"{"seq":2,"roots":[],"focus":null,"truncated":false,"nodes":[]}"#
+    let snapshot = try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(empty.utf8))
+    mirror.receive(.snapshot(snapshot))
+    mirror.receive(.announce(text: "Ready", highPriority: false))
+    var iterator = spoken.makeAsyncIterator()
+    let received = await iterator.next()
+    #expect(received == true)
+  }
+}
