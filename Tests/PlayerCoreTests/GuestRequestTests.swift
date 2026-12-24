@@ -70,6 +70,12 @@
       }
     }
 
+    @Test func aLostAnswerSaysNothingAboutTheImage() async throws {
+      try await withGuest(
+        script: { guest in try guest.expectRequest(["v": 1, "op": "image.info"]) },
+        test: { client in #expect(await client.imageFeatures() == nil) })
+    }
+
     @Test func displaysReturnsEveryField() async throws {
       try await withGuest(
         script: { guest in

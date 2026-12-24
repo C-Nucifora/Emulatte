@@ -118,10 +118,16 @@ public struct GuestClient: Sendable {
     return image
   }
 
-  /// Guests can predate either the field or the whole request.
-  public func imageFeatures() async -> Set<String> {
-    let info = try? await imageInfo()
-    return Set(info?.features ?? [])
+  /// Guests can predate either the field or the whole request. Nil if there was no
+  /// answer, which says nothing about the image.
+  public func imageFeatures() async -> Set<String>? {
+    do {
+      return Set(try await imageInfo().features ?? [])
+    } catch GuestError.rejected {
+      return []
+    } catch {
+      return nil
+    }
   }
 
   public func displays() async throws -> [GuestDisplay] {

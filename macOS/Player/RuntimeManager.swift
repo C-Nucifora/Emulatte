@@ -624,9 +624,11 @@ final class RuntimeManager: NSObject, ObservableObject {
           let image = await session.guest.imageFeatures()
           guard !Task.isCancelled, record?.id == session.id else { return }
           instanceFeatures = InstanceFeatures.load(selection.id)
-          instanceFeatures.image = image
-          instanceFeatures.save(selection.id)
-          gates = RuntimeGates(engine: features, image: image)
+          if let image {
+            instanceFeatures.image = image
+            instanceFeatures.save(selection.id)
+          }
+          gates = RuntimeGates(engine: features, image: instanceFeatures.image)
           if gates.camera {
             if plan.camera == nil {
               camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: nil)
