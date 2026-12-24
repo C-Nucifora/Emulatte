@@ -75,6 +75,8 @@ enum InstanceBootState: Codable, Equatable, Sendable {
   private static let name = "BootState.json"
   private static let unreadable = PlayerError(
     "Emulatte can't read this instance's boot settings. Restore its complete folder from a backup.")
+  private static let conflicting = PlayerError(
+    "This instance has two records of its boot settings, and they disagree. Restore its complete folder from a backup.")
 
   private static func read(_ file: URL) throws -> Data? {
     var info = stat()
@@ -108,13 +110,28 @@ enum InstanceBootState: Codable, Equatable, Sendable {
     }
   }
 
+  /// Any program of this Mac user can edit both records. Android may format a data
+  /// disk that starts in another state, so either one can refuse a start. Neither
+  /// can start one the engine would refuse. It checks bootconfig.txt again.
   func check(in instance: URL) throws {
-    if let data = try Self.read(instance.appending(path: Self.name)) {
-      guard let saved = try? JSONDecoder().decode(Self.self, from: data) else { throw Self.unreadable }
-      try requireMatch(saved)
-    }
-    if let config = try Self.read(instance.appending(path: "bootconfig.txt")) {
-      try requireMatch(Self.engineState(config))
+    do {
+      var saved: Self?
+      if let data = try Self.read(instance.appending(path: Self.name)) {
+        guard let state = try? JSONDecoder().decode(Self.self, from: data) else {
+          throw Self.unreadable
+        }
+        saved = state
+      }
+      if let config = try Self.read(instance.appending(path: "bootconfig.txt")) {
+        let state = try Self.engineState(config)
+        // Don't send anyone to another engine on the word of one edited file.
+        guard saved == nil || saved == state else { throw Self.conflicting }
+        saved = state
+      }
+      if let saved { try requireMatch(saved) }
+    } catch let error as PlayerError {
+      // The Runtime page then offers to set the instance aside.
+      throw PlayerError(error.message, damagedInstance: instance)
     }
   }
 
@@ -122,7 +139,7 @@ enum InstanceBootState: Codable, Equatable, Sendable {
     guard self != saved else { return }
     switch (saved, self) {
     case (.developer, _):
-      throw PlayerError("This instance was created with the developer engine. Choose avo-vmm-dev in Runtime to keep using its data.")
+      throw PlayerError("This instance ran without image verification, so the release engine can't open its data. Only the developer engine in a development build of Emulatte can.")
     case (.release, .developer):
       throw PlayerError("This instance needs the release engine. Choose avo-vmm and the original Android public key in Runtime.")
     case (.release, .release):
@@ -134,7 +151,8 @@ enum InstanceBootState: Codable, Equatable, Sendable {
     let file = instance.appending(path: Self.name)
     try check(in: instance)
     if !FileManager.default.fileExists(atPath: file.path) {
-      try JSONEncoder().encode(self).write(to: file, options: .atomic)
+      // bootconfig.txt has the same facts. A full disk must not stop a running Android.
+      try? JSONEncoder().encode(self).write(to: file, options: .atomic)
     }
   }
 }

@@ -19,7 +19,7 @@ public enum BootFailure {
     guard fields.count == 3 else { return fallback }
     switch fields[1].trimmingCharacters(in: .whitespaces) {
     case "no-key":
-      return "Choose an Android public key in Runtime. Use the file from avbtool extract_public_key."
+      return "The Android public key is missing or isn't one. Choose a file from avbtool extract_public_key in Runtime. If Emulatte uses its built-in key, reinstall Emulatte."
     case "missing":
       return "An Android image file or its verification data is missing. Download the complete signed image again."
     case "malformed":

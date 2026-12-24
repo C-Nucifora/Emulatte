@@ -980,6 +980,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       status: status, lastError: plan?.log?.lastError, wasRunning: record != nil)
     {
       error = failure
+      // Its disks need the engine and images they were made with, or a fresh start.
+      if status == 79 { damagedInstance = plan?.instance }
     } else if !restart, phase != .stopping, status != 0 || record == nil {
       switch status {
       case 0:

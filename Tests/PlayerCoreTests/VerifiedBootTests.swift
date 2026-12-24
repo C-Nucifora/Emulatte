@@ -53,6 +53,45 @@ struct VerifiedBootTests {
     }
   }
 
+  @Test func anEditedRecordStopsTheStartWithoutNamingAnotherEngine() async throws {
+    try await withTemporaryFolder { folder in
+      let locked = """
+        androidboot.verifiedbootstate="green"
+        androidboot.vbmeta.device_state="locked"
+        androidboot.vbmeta.public_key_digest="abc"
+        """
+      let release = InstanceBootState.release(keyDigest: "abc")
+      try Data(locked.utf8).write(to: folder.appending(path: "bootconfig.txt"))
+      let record = folder.appending(path: "BootState.json")
+      for lie in [InstanceBootState.developer, .release(keyDigest: "xyz")] {
+        try JSONEncoder().encode(lie).write(to: record)
+        for state in [release, lie] {
+          let error = #expect(throws: PlayerError.self) { try state.check(in: folder) }
+          #expect(error?.message.contains("disagree") == true)
+          #expect(error?.message.contains("avo-vmm-dev") == false)
+          #expect(error?.damagedInstance == folder)
+        }
+      }
+      try JSONEncoder().encode(release).write(to: record)
+      try release.check(in: folder)
+      // A true mismatch can also be set aside.
+      let error = #expect(throws: PlayerError.self) {
+        try InstanceBootState.developer.check(in: folder)
+      }
+      #expect(error?.damagedInstance == folder)
+    }
+  }
+
+  @Test func aFullDiskDoesNotStopTheAndroidThatJustStarted() async throws {
+    try await withTemporaryFolder { folder in
+      let files = FileManager.default
+      try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+      defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+      try BootMode.release(key).state.save(in: folder)
+      #expect(!files.fileExists(atPath: folder.appending(path: "BootState.json").path))
+    }
+  }
+
   @Test func theExistingDiskStateAlsoCountsBeforeTheAppHasARecord() async throws {
     try await withTemporaryFolder { folder in
       let file = folder.appending(path: "bootconfig.txt")
