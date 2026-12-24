@@ -45,7 +45,8 @@ final class HostStateRulesTest {
             for (double scale : new double[] {0.85, 1.15, 1.3, 2.0}) {
                 HostStateRules.parse(null, null, scale, null, null);
             }
-            for (double scale : new double[] {0.84, 2.01, 0, -1, Double.NaN, 1e40}) {
+            for (double scale : new double[] {
+                    Math.nextDown(0.85), Math.nextUp(2.0), 0.84, 2.01, 0, -1, Double.NaN, 1e40}) {
                 rejected("fontScale", () -> HostStateRules.parse(null, null, scale, null, null));
             }
         });

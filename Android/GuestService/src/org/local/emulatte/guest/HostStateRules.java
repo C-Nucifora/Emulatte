@@ -18,8 +18,8 @@ import java.util.Set;
  */
 final class HostStateRules {
     /** The range of Android's own font size setting. */
-    static final float MIN_FONT_SCALE = 0.85f;
-    static final float MAX_FONT_SCALE = 2.0f;
+    static final double MIN_FONT_SCALE = 0.85;
+    static final double MAX_FONT_SCALE = 2.0;
 
     private HostStateRules() {}
 
@@ -102,13 +102,13 @@ final class HostStateRules {
             if (!(fontScale instanceof Number number)) {
                 throw new RequestException("fontScale must be a number");
             }
-            float scale = number.floatValue();
+            double scale = number.doubleValue();
             // Written this way so that NaN is rejected too.
             if (!(scale >= MIN_FONT_SCALE && scale <= MAX_FONT_SCALE)) {
                 throw new RequestException("fontScale is outside "
                         + MIN_FONT_SCALE + ".." + MAX_FONT_SCALE);
             }
-            wanted.put(Item.FONT_SCALE, Float.toString(scale));
+            wanted.put(Item.FONT_SCALE, Float.toString((float) scale));
         }
         if (languages != null) {
             wanted.put(Item.LANGUAGES, languages(languages));
