@@ -310,6 +310,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard let request = WakeRequest(note),
       let source = NSRunningApplication(processIdentifier: request.pid)
     else { return }
+    // Every open copy hears this. The one that manages Android answers, and
+    // its launchers may hold a program that this copy would refuse.
+    if phase == .stopped, SessionLock.isTaken { return }
     let held = HeldRequest(name: note.name, request: request)
     guard let bundle = claimedLauncher(source) else { return }
     switch checks.receive(held, from: source, pid: request.pid) {

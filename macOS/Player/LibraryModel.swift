@@ -58,6 +58,7 @@ final class LibraryModel: ObservableObject {
   var iconTasks: [String: Task<LauncherIconCache.Rendered?, Never>] = [:]
   /// Launchers rebuilt after a failed check, until one there passes.
   var rebuilt: Set<String> = []
+  var launcherLock: LauncherLock?
   let iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
   init() {
@@ -87,6 +88,8 @@ final class LibraryModel: ObservableObject {
     }
     session.onReady = { [weak self] record in
       guard let self else { return }
+      // The copy that had them may have quit since this one opened.
+      self.claimLaunchers()
       self.syncLaunchers()
       guard self.session.ownsEngine else { return }
       self.notifications.connect(record, instance: self.session.instance)
@@ -122,7 +125,7 @@ final class LibraryModel: ObservableObject {
     session.onAcceptedLauncher = { [weak self] launcher in
       self?.rebuilt.remove(launcher.path)
     }
-    Self.repairLaunchers()
+    claimLaunchers()
   }
 
   func configure() {

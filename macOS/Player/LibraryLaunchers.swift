@@ -13,8 +13,13 @@ extension LibraryModel {
   private nonisolated static let repairPatience = Duration.seconds(5)
 
   /// An Emulatte update leaves the old program in every launcher, including
-  /// ones pinned to the Dock, so look at them all when the app starts.
-  static func repairLaunchers() {
+  /// ones pinned to the Dock, so look at them all once. Only one open copy of
+  /// Emulatte may do this. Another build would replace them with its own.
+  func claimLaunchers() {
+    guard launcherLock == nil, session.phase != .stopped || !SessionLock.isTaken,
+      let lock = LauncherLock()
+    else { return }
+    launcherLock = lock
     DispatchQueue.global(qos: .utility).async {
       guard let program = try? AppLauncher.program else { return }
       AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program)
