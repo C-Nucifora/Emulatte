@@ -1,0 +1,151 @@
+import CryptoKit
+import Foundation
+import Testing
+
+@testable import ImageStore
+
+@Suite("Signed image packages")
+struct InstallTests {
+  @Test func roundTrip() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let store = fixture.store(server)
+    let (stream, continuation) = AsyncStream.makeStream(of: ImageProgress.self)
+    let release = try await store.install(from: base, progress: continuation)
+    #expect(try store.installed() == release)
+    try fixture.check(store, sequence: 1)
+    var last: ImageProgress?
+    for await event in stream {
+      #expect((0...event.bytesTotal).contains(event.bytesDone))
+      last = event
+    }
+    #expect(last?.step == .complete)
+    let chunks = await server.requests.chunks
+    #expect(chunks.count == server.files.count - 2)
+    let zero = store.images.appending(path: "userdata.img")
+    let values = try zero.resourceValues(forKeys: [.fileAllocatedSizeKey])
+    let allocated = try #require(values.fileAllocatedSize)
+    #expect(allocated < 2 << 20)
+    _ = try await store.install(from: base)
+    #expect(await server.requests.chunks.count == chunks.count)
+    for name in ["Chunks", "Staging"] {
+      #expect(!FileManager.default.fileExists(atPath: fixture.storeRoot.appending(path: name).path))
+    }
+  }
+
+  @Test func badSignatureAndEditedManifest() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    let other = ImageStore(
+      root: fixture.storeRoot, keys: [P256.Signing.PrivateKey().publicKey], appVersion: "1.2",
+      transport: server)
+    await #expect(throws: ImageStoreError.badSignature) { try await other.install(from: base) }
+    #expect(await server.requests.all.count == 4)
+    server.files["manifest.json"]!.append(0xff)
+    await #expect(throws: ImageStoreError.badSignature) {
+      try await fixture.store(server).install(from: base)
+    }
+    #expect(await server.requests.all.count == 8)
+    #expect(await server.requests.chunks.isEmpty)
+  }
+
+  @Test func signedImageMismatchLeavesTheOldSet() async throws {
+    let fixture = try Fixture()
+    let old = fixture.store(try fixture.make())
+    _ = try await old.install(from: base)
+    var server = try fixture.make(2)
+    typealias Object = [String: Any]
+    var json = try #require(
+      try JSONSerialization.jsonObject(with: server.files["manifest.json"]!) as? Object)
+    var files = try #require(json["files"] as? [Object])
+    var chunks = try #require(files[0]["chunks"] as? [Object])
+    chunks[0]["zero"] = true
+    files[0]["chunks"] = chunks
+    json["files"] = files
+    let data = try JSONSerialization.data(withJSONObject: json)
+    server.files["manifest.json"] = data
+    server.files["manifest.json.sig"] = try fixture.signature(data)
+    let store = fixture.store(server)
+    await #expect(throws: ImageStoreError.imageMismatch("boot.img")) {
+      try await store.install(from: base)
+    }
+    try fixture.check(store, sequence: 1)
+  }
+
+  @Test func badHashAndShortBody() async throws {
+    let fixture = try Fixture()
+    let original = try fixture.make()
+    for truncate in [false, true] {
+      var server = original
+      server.requests = Requests()
+      server.truncate = truncate
+      let name = original.firstChunk
+      if !truncate { server.files[name]![0] ^= 1 }
+      let store = fixture.store(server)
+      await #expect(throws: ImageStoreError.damagedChunk) { try await store.install(from: base) }
+      #expect(await server.requests.chunks.count == 3)
+      #expect(try store.installed() == nil)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func cancelAndResume(ignoreRange: Bool) async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    let (started, signal) = AsyncStream.makeStream(of: Void.self)
+    server.pause = signal
+    let store = fixture.store(server)
+    let task = Task {
+      defer { signal.finish() }
+      return try await store.install(from: base)
+    }
+    for await _ in started { break }
+    task.cancel()
+    await #expect(throws: ImageStoreError.cancelled) { try await task.value }
+    #expect(try store.installed() == nil)
+    server.pause = nil
+    server.ignoreRange = ignoreRange
+    let reopened = fixture.store(server)
+    _ = try await reopened.install(from: base)
+    let calls = await server.requests.chunks
+    #expect(calls[1].value(forHTTPHeaderField: "Range") == "bytes=10-")
+    try fixture.check(reopened, sequence: 1)
+  }
+
+  @Test func crashRecoveryAndRollback() async throws {
+    let fixture = try Fixture()
+    let first = try fixture.make()
+    let next = try fixture.make(2)
+    for step in ImageStore.Checkpoint.allCases {
+      let old = fixture.store(first)
+      _ = try await old.install(from: base, allowDowngrade: true)
+      var update = fixture.store(next)
+      update.checkpoint = { if $0 == step { throw CancellationError() } }
+      let interrupted = update
+      await #expect(throws: ImageStoreError.cancelled) { try await interrupted.install(from: base) }
+      let reopened = fixture.store(next)
+      try fixture.check(reopened, sequence: step == .published ? 2 : 1)
+      _ = try await reopened.install(from: base)
+      try fixture.check(reopened, sequence: 2)
+      await #expect(throws: ImageStoreError.downgrade) { try await old.install(from: base) }
+    }
+  }
+
+  @Test func spaceAndAppVersion() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    var store = fixture.store(server)
+    store.freeSpace = { _ in 0 }
+    do {
+      _ = try await store.install(from: base)
+      Issue.record("The download started without disk space.")
+    } catch ImageStoreError.insufficientSpace(let required, let available) {
+      #expect(required >= 3 << 20)
+      #expect(available == 0)
+    }
+    let older = ImageStore(
+      root: fixture.storeRoot, keys: [fixture.key.publicKey], appVersion: "1.1.99", transport: server)
+    await #expect(throws: ImageStoreError.updateRequired("1.2")) { try await older.install(from: base) }
+    #expect(await server.requests.chunks.isEmpty)
+  }
+}

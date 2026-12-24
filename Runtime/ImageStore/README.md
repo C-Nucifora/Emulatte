@@ -1,0 +1,66 @@
+# Install Android images
+
+Add ImageStore to the app target when wiring setup. Pass a dedicated private
+folder on the destination volume, the app version and the public keys shipped
+with the app. Never download the keys with the package.
+
+```swift
+import CryptoKit
+import ImageStore
+
+let key = try P256.Signing.PublicKey(pemRepresentation: bundledPEM)
+let store = ImageStore(root: folder, keys: [key], appVersion: appVersion)
+let (events, sink) = AsyncStream.makeStream(
+  of: ImageProgress.self, bufferingPolicy: .bufferingNewest(1))
+let install = Task { try await store.install(from: packageURL, progress: sink) }
+for await event in events { show(event.step, event.bytesDone, event.bytesTotal) }
+let release = try await install.value
+let source = store.images
+```
+
+Use the HTTPS package folder as `packageURL`. Call `install.cancel()` to stop.
+The stream finishes on success or failure. Counts apply to the current step.
+A restart can move download progress back. The sample keeps the latest update
+so a slow display does not queue every write. Show `ImageStoreError.localizedDescription`.
+The space error includes required and available bytes.
+
+`try store.installed()` returns the local record or nil before the first install.
+`try await store.release(at: packageURL)` checks the signed manifest and app
+version without fetching chunks. Compare its identity with the active instance
+to skip an import. Installation checks again and refuses a lower sequence
+unless the caller passes `allowDowngrade: true`. Sequence is the build number.
+Pass the published folder to the instance importer. Keep it read-only while
+in use and finish the import before installing another release.
+
+## Files and recovery
+
+- `Images/` holds the nine images and `installed.json`. The record contains
+  version, sequence, identity and a map of file names to SHA-256 hashes.
+- `Chunks/<sha256>.xz.part` holds a partial download. A verified file loses
+  the `.part` suffix. The next install checks completed files and resumes
+  partial files. A full HTTP response starts that chunk over.
+- `Staging/` holds the next set. A folder lock allows one writer. The installer
+  flushes and verifies every image, flushes the record and directory, then
+  renames the directory or swaps it with `Images/` in one operation. Use a
+  volume that supports atomic swaps and sparse files, such as APFS. Cancellation
+  stops at the rename. After a swap the old set occupies `Staging/`. The next
+  install removes stale staging data. Success removes the cache and old set.
+
+Space estimates count disk blocks for missing chunks, nonzero extents and
+the record. They exclude filesystem metadata. Identical installed images share
+their files through hard links and get verified again.
+
+## Transfer and decoding
+
+Requests run in order. Each failed transfer gets up to two retries after
+one and two seconds. A signature mismatch fetches both files once more.
+An invalid xz stream gets one fresh copy. The default adapter uses URLSession's
+timeouts. Supply an ImageSession with your own session to change them.
+
+The [format](../../Tools/Release/image-package.md) uses xz with LZMA2.
+The maker uses preset 6, an 8 MiB dictionary and CRC64. Compression has no
+memory limit parameter. Before decoding, the reader checks each block's
+dictionary. The largest size below the 128 MiB decoder budget is 96 MiB.
+The next size alone fills the budget. I/O uses 64 KiB buffers so memory use
+does not grow with image size. The reader checks stream end, input consumption,
+output length and the final file hashes.

@@ -8,6 +8,7 @@ let package = Package(
   targets: [
     .target(name: "APKInspector", path: "Shared/APKInspector"),
     .target(name: "EngineClient", path: "Runtime/Engine"),
+    .target(name: "ImageStore", path: "Runtime/ImageStore", exclude: ["README.md"]),
     .target(
       name: "FrameMemory", path: "Runtime/FrameMemory",
       linkerSettings: [.linkedLibrary("bsm"), .linkedFramework("IOSurface")]),
@@ -33,6 +34,7 @@ let package = Package(
     .target(name: "GameControls", path: "Runtime/GameControls"),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
+    .testTarget(name: "ImageStoreTests", dependencies: ["ImageStore"]),
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
     .testTarget(name: "LifecycleTests", dependencies: ["Lifecycle"]),
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),

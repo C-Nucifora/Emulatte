@@ -1,0 +1,175 @@
+import CryptoKit
+import Foundation
+
+/// Call response once to get the expected body limit. Deliver at most one
+/// extra byte to signal overflow. Stop if either callback throws.
+public protocol ImageTransport: Sendable {
+  func get(
+    _ request: URLRequest, response: (HTTPURLResponse) throws -> Int,
+    body: (Data) throws -> Void
+  ) async throws
+}
+
+private final class SecureRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(request.url?.scheme == "https" ? request : nil)
+  }
+}
+
+public struct ImageSession: ImageTransport {
+  private let session: URLSession
+
+  public init(_ session: URLSession = .shared) {
+    self.session = session
+  }
+
+  public func get(
+    _ request: URLRequest, response: (HTTPURLResponse) throws -> Int,
+    body: (Data) throws -> Void
+  ) async throws {
+    let (bytes, reply) = try await session.bytes(for: request, delegate: SecureRedirects())
+    defer { bytes.task.cancel() }
+    guard let http = reply as? HTTPURLResponse, http.url?.scheme == "https"
+    else { throw ImageStoreError.insecureURL }
+    var remaining = try response(http)
+    guard remaining >= 0 else { throw ImageStoreError.tooLarge }
+    var buffer = [UInt8]()
+    buffer.reserveCapacity(min(bufferSize, remaining))
+    for try await byte in bytes {
+      if remaining == 0 {
+        try body(Data([byte]))
+        throw ImageStoreError.tooLarge
+      }
+      buffer.append(byte)
+      remaining -= 1
+      if buffer.count == bufferSize || remaining == 0 {
+        try Task.checkCancellation()
+        try body(Data(buffer))
+        buffer.removeAll(keepingCapacity: true)
+      }
+    }
+    if !buffer.isEmpty { try body(Data(buffer)) }
+  }
+}
+
+struct Downloader: Sendable {
+  let base: URL
+  let transport: any ImageTransport
+  let backoff: @Sendable (Duration) async throws -> Void
+
+  func manifest(keys: [P256.Signing.PublicKey], appVersion: String) async throws -> Manifest {
+    guard base.scheme == "https", base.host != nil else { throw ImageStoreError.insecureURL }
+    // A release can change between the two requests.
+    for attempt in 0...1 {
+      let bytes = try await fetch("manifest.json", limit: Manifest.maxBytes)
+      let signature = try await fetch("manifest.json.sig", limit: Manifest.maxSignature)
+      try Task.checkCancellation()
+      do {
+        return try Manifest(bytes: bytes, signature: signature, keys: keys, appVersion: appVersion)
+      } catch ImageStoreError.badSignature where attempt == 0 {
+        continue
+      }
+    }
+    throw ImageStoreError.badSignature
+  }
+
+  private func fetch(_ name: String, limit: Int) async throws -> Data {
+    try await retry {
+      var data = Data()
+      try await get(name, offset: 0) { reply in
+        guard reply.statusCode == 200 else { throw ImageStoreError.download }
+        guard reply.expectedContentLength <= limit else { throw ImageStoreError.tooLarge }
+        return limit
+      } body: { bytes in
+        try Task.checkCancellation()
+        guard bytes.count <= limit - data.count else { throw ImageStoreError.tooLarge }
+        data.append(bytes)
+      }
+      return data
+    }
+  }
+
+  func download(_ chunk: Manifest.Chunk, to url: URL, progress: (Int) -> Void) async throws {
+    let part = url.appendingPathExtension("part")
+    try await retry {
+      let output = try openPartial(part)
+      defer { try? output.close() }
+      var count = Int(try output.seekToEnd())
+      if count > chunk.compressedSize {
+        try output.truncate(atOffset: 0)
+        count = 0
+      }
+      if count < chunk.compressedSize {
+        try await get("chunks/" + url.lastPathComponent, offset: count) { reply in
+          switch reply.statusCode {
+          case 200:
+            try output.truncate(atOffset: 0)
+            count = 0
+          case 206:
+            let expected = "bytes \(count)-\(chunk.compressedSize - 1)/\(chunk.compressedSize)"
+            guard reply.value(forHTTPHeaderField: "Content-Range") == expected else {
+              try output.truncate(atOffset: 0)
+              throw ImageStoreError.damagedChunk
+            }
+          case 416:
+            try output.truncate(atOffset: 0)
+            throw ImageStoreError.damagedChunk
+          default:
+            throw ImageStoreError.download
+          }
+          progress(count)
+          return chunk.compressedSize - count
+        } body: { bytes in
+          try Task.checkCancellation()
+          guard bytes.count <= chunk.compressedSize - count else {
+            try output.truncate(atOffset: 0)
+            throw ImageStoreError.damagedChunk
+          }
+          try output.write(contentsOf: bytes)
+          count += bytes.count
+          progress(count)
+        }
+      }
+      try Task.checkCancellation()
+      guard count == chunk.compressedSize else { throw ImageStoreError.damagedChunk }
+      guard try matches(output, size: count, digest: chunk.digest) else {
+        try output.truncate(atOffset: 0)
+        throw ImageStoreError.damagedChunk
+      }
+      try output.synchronize()
+      try FileManager.default.moveItem(at: part, to: url)
+    }
+  }
+
+  private func get(
+    _ name: String, offset: Int, response: (HTTPURLResponse) throws -> Int,
+    body: (Data) throws -> Void
+  ) async throws {
+    var request = URLRequest(url: base.appending(path: name), cachePolicy: .reloadIgnoringLocalCacheData)
+    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    if offset > 0 { request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
+    do {
+      try await transport.get(request, response: response, body: body)
+    } catch is URLError {
+      try Task.checkCancellation()
+      throw ImageStoreError.download
+    }
+  }
+
+  private func retry<T>(_ operation: () async throws -> T) async throws -> T {
+    for delay in [1, 2] {
+      try Task.checkCancellation()
+      do {
+        return try await operation()
+      } catch let error as ImageStoreError where error == .download || error == .damagedChunk {
+        try await backoff(.seconds(delay))
+      }
+    }
+    try Task.checkCancellation()
+    return try await operation()
+  }
+}

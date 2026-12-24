@@ -1,0 +1,148 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+public struct ImageProgress: Sendable {
+  public enum Step: Sendable {
+    case manifest, checkingSpace, downloading, assembling, verifying, publishing, complete
+  }
+
+  public let step: Step
+  public let bytesDone: Int
+  public let bytesTotal: Int
+}
+
+public struct ImageStore: Sendable {
+  private let storage: Storage
+  private let keys: [P256.Signing.PublicKey]
+  private let appVersion: String
+  private let transport: any ImageTransport
+
+  public var images: URL { storage.current }
+
+  enum Checkpoint: CaseIterable {
+    case prepared, downloaded, assembled, verified, recorded, published
+  }
+
+  var checkpoint: @Sendable (Checkpoint) throws -> Void = { _ in }
+  var backoff: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  var freeSpace: @Sendable (URL) throws -> Int = { url in
+    let volume = try url.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+    guard let capacity = volume.volumeAvailableCapacity else { throw ImageStoreError.storage }
+    return capacity
+  }
+
+  public init(
+    root: URL, keys: [P256.Signing.PublicKey], appVersion: String,
+    transport: any ImageTransport = ImageSession()
+  ) {
+    storage = Storage(root: root)
+    self.keys = keys
+    self.appVersion = appVersion
+    self.transport = transport
+  }
+
+  public func installed() throws(ImageStoreError) -> ImageRelease? {
+    do { return try storage.installed() } catch { throw .storage }
+  }
+
+  private func downloader(_ base: URL) -> Downloader {
+    Downloader(base: base, transport: transport, backoff: backoff)
+  }
+
+  /// Compare the identity with an existing Android instance before downloading images.
+  public func release(at base: URL) async throws(ImageStoreError) -> ImageRelease {
+    do {
+      return try await downloader(base).manifest(keys: keys, appVersion: appVersion).release
+    } catch {
+      throw Self.failure(error)
+    }
+  }
+
+  /// Owns the continuation for this installation and finishes it on every exit.
+  public func install(
+    from base: URL, allowDowngrade: Bool = false,
+    progress: AsyncStream<ImageProgress>.Continuation? = nil
+  ) async throws(ImageStoreError) -> ImageRelease {
+    defer { progress?.finish() }
+    do {
+      try Task.checkCancellation()
+      let fd = try storage.lock()
+      defer { close(fd) }
+      let downloader = downloader(base)
+      func report(_ step: ImageProgress.Step, _ done: Int = 0, _ total: Int = 0) {
+        progress?.yield(ImageProgress(step: step, bytesDone: done, bytesTotal: total))
+      }
+      try storage.prepare()
+      try checkpoint(.prepared)
+      report(.manifest)
+      let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
+      let old = try storage.installed()
+      let release = manifest.release
+      if let old, old.sequence > release.sequence, !allowDowngrade {
+        throw ImageStoreError.downgrade
+      }
+      report(.checkingSpace)
+      let record = try JSONEncoder().encode(release)
+      let reuse = old?.identity == release.identity
+      let missing = try storage.missing(reuse ? [] : manifest.chunks)
+      try storage.checkSpace(
+        images: reuse ? [] : manifest.images, missing: missing, record: record,
+        available: freeSpace(storage.root))
+
+      let compressed = missing.reduce(0) { $0 + $1.compressedSize }
+      var done = 0
+      report(.downloading, 0, compressed)
+      for chunk in missing {
+        try await downloader.download(chunk, to: storage.chunkURL(chunk)) { count in
+          report(.downloading, done + count, compressed)
+        }
+        done += chunk.compressedSize
+      }
+      try checkpoint(.downloaded)
+
+      let total = manifest.images.reduce(0) { $0 + $1.size }
+      done = 0
+      report(.assembling, 0, total)
+      for image in manifest.images {
+        try Task.checkCancellation()
+        if reuse {
+          try FileManager.default.linkItem(
+            at: images.appending(path: image.name), to: storage.stage.appending(path: image.name))
+        } else {
+          try await storage.assemble(image, downloader: downloader) { count in
+            report(.assembling, done + count, total)
+          }
+        }
+        done += image.size
+      }
+      try checkpoint(.assembled)
+
+      done = 0
+      report(.verifying, 0, total)
+      for image in manifest.images {
+        try storage.verify(image) { count in report(.verifying, done + count, total) }
+        done += image.size
+      }
+      try checkpoint(.verified)
+      try storage.save(record)
+      try checkpoint(.recorded)
+      try Task.checkCancellation()
+      report(.publishing)
+      try storage.publish(replacing: old != nil, rootFD: fd)
+      try checkpoint(.published)
+      // A crash or cleanup failure here leaves the old set in Staging.
+      try? storage.remove(storage.stage)
+      try? storage.remove(storage.cache)
+      report(.complete, total, total)
+      return release
+    } catch {
+      throw Self.failure(error)
+    }
+  }
+
+  private static func failure(_ error: any Error) -> ImageStoreError {
+    if error is CancellationError || Task.isCancelled { return .cancelled }
+    return error as? ImageStoreError ?? .storage
+  }
+}
