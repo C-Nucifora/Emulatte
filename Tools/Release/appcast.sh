@@ -48,4 +48,8 @@ enclosures=$(grep -c '<enclosure ' "$feed" || true)
 signed=$(grep -c '<enclosure [^>]*sparkle:edSignature=' "$feed" || true)
 (( enclosures > 0 && enclosures == signed )) ||
     die "$signed of $enclosures downloads in $feed are signed. Check that the key matches SUPublicEDKey."
+# package.sh sets SURequireSignedFeed, so an app would ignore a feed without this block.
+# generate_appcast adds it only if a disk image holds an app with that setting.
+grep -q '^<!-- sparkle-signatures:' "$feed" ||
+    die "$feed itself is not signed. Package the app with --update-public-key and the matching key."
 echo "Wrote $feed with $enclosures signed download(s)"

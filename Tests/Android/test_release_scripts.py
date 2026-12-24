@@ -275,5 +275,27 @@ class LicenceTests(unittest.TestCase):
         self.assertEqual(nested, set(check_licenses.BORROWED))
 
 
+class PublishTests(ScriptCase):
+    def make_feed(self, text):
+        write(self.folder / "releases/Emulatte-0.1.0.dmg")
+        write(self.folder / "key")
+        write(self.folder / "sparkle/generate_appcast", "#!/bin/sh\nfor last; do :; done\ncat > \"$last/appcast.xml\" <<'E'\n%s\nE\n" % text)
+        (self.folder / "sparkle/generate_appcast").chmod(0o755)
+        return self.run_script(
+            "appcast.sh", "--sparkle-bin", self.folder / "sparkle", "--key-file", self.folder / "key",
+            "--url-prefix", "https://updates.example/", self.folder / "releases")
+
+    def test_the_feed_and_every_download_must_be_signed(self):
+        download = '<enclosure url="a" sparkle:edSignature="b"/>'
+        block = "\n<!-- sparkle-signatures:\nedSignature: c\nlength: 1\n-->"
+        result = self.make_feed(download + block)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for text, pattern in ((download, "itself is not signed"), ('<enclosure url="a"/>' + block, "0 of 1 downloads")):
+            with self.subTest(pattern):
+                result = self.make_feed(text)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(pattern, result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
