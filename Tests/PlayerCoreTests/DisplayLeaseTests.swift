@@ -24,6 +24,26 @@
       }
     }
 
+    @Test func notificationRoutingRequiresALiveLeaseForThisProcessAndSession() throws {
+      try withDisplayLocks { locks in
+        func owns(_ port: Int, _ session: UUID, _ pid: pid_t) -> Bool {
+          DisplayLease.owns(port: port, session: session, pid: pid, support: locks.support)
+        }
+        let port = withExtendedLifetime(try locks.lease()) { lease in
+          #expect(owns(lease.index, locks.session, getpid()))
+          #expect(!owns(lease.index + 1, locks.session, getpid()))
+          #expect(!owns(lease.index, UUID(), getpid()))
+          #expect(!owns(lease.index, locks.session, getpid() / 10))
+          return lease.index
+        }
+        // The file still identifies this process but the lock has gone.
+        #expect(!owns(port, locks.session, getpid()))
+        let next = try locks.lease()
+        next.markDisconnected()
+        #expect(!owns(next.index, locks.session, getpid()))
+      }
+    }
+
     @Test func fifteenLaunchersFillTheSecondaryDisplaysUntilOneCloses() throws {
       try withDisplayLocks { locks in
         var leases = try (1...15).map { _ in try locks.lease() }

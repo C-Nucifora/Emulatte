@@ -192,6 +192,25 @@ public final class DisplayLease: Sendable {
     "\(session.uuidString):\(pid)"
   }
 
+  /// A launcher readiness message is only a hint. Check its lease before using its port.
+  package static func owns(
+    port: Int, session: UUID, pid: pid_t, support: URL = PlayerPaths.support
+  ) -> Bool {
+    let path = support.appending(path: "Displays/\(port).lock").path
+    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+      flock(fd, LOCK_SH | LOCK_NB) != 0, errno == EWOULDBLOCK
+    else { return false }
+    let expected = owner(session, pid)
+    var bytes = [UInt8](repeating: 0, count: expected.utf8.count + 1)
+    let count = bytes.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+    return count == expected.utf8.count && bytes.prefix(count).elementsEqual(expected.utf8)
+  }
+
   /// Reclaim only locks that belong to this exact session and the exited
   /// launcher. A new owner or an external engine's own display is left alone.
   public static func abandoned(session: UUID, pid: pid_t) -> [DisplayLease] {

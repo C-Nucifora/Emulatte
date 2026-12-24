@@ -3,8 +3,7 @@ import PlayerCore
 import UserNotifications
 
 /// Shows new Android notifications on the Mac after the user turns this on.
-/// Alerts carry text only. They have no actions, links or attachments, and
-/// clicking one just opens Emulatte.
+/// Keep the Android ID in memory. Notification Center sees only the local identifier.
 @MainActor
 final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
   private struct Content: Equatable {
@@ -21,10 +20,13 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     var latest: Content
     var shown: Content?
     var delivering = false
+    var opening: GuestApp?
 
     init(_ content: Content) { latest = content }
   }
 
+  private static let ready = Notification.Name("org.local.emulatte.notificationWindowReady")
+  private nonisolated static let category = "org.local.emulatte.android"
   private static let instancesKey = "notificationInstances"
   private nonisolated static let prefix = "org.local.emulatte.relay."
   private static let offline = "Start Android to use notifications."
@@ -53,6 +55,8 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
 
   override init() {
     super.init()
+    DistributedNotificationCenter.default().addObserver(
+      self, selector: #selector(windowReady(_:)), name: Self.ready, object: nil)
     NotificationCenter.default.addObserver(
       self, selector: #selector(becameActive), name: NSApplication.didBecomeActiveNotification,
       object: nil)
@@ -186,7 +190,12 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     halt()
     enabled = true
     status = "Connecting to Android notifications…"
-    UNUserNotificationCenter.current().delegate = self
+    let center = UNUserNotificationCenter.current()
+    center.delegate = self
+    center.setNotificationCategories([
+      UNNotificationCategory(
+        identifier: Self.category, actions: [], intentIdentifiers: [], options: .customDismissAction)
+    ])
     let run = run
     task = Task { [weak self] in
       do {
@@ -356,6 +365,95 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     return quiet ? .list : [.banner, .list, .sound]
   }
 
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+  ) async {
+    let dismiss: Bool
+    switch response.actionIdentifier {
+    case UNNotificationDefaultActionIdentifier: dismiss = false
+    case UNNotificationDismissActionIdentifier: dismiss = true
+    default: return
+    }
+    await respond(to: response.notification.request.identifier, dismiss: dismiss)
+  }
+
+  private func respond(to identifier: String, dismiss: Bool) async {
+    guard listening, let session,
+      let (id, alert) = alerts.first(where: { $0.value.identifier == identifier }),
+      alert.opening == nil
+    else { return }
+    if dismiss {
+      alerts[id] = nil
+      gate.remove(id)
+      let run = run
+      do {
+        try await session.guest.dismissNotification(id)
+      } catch {
+        if self.run == run, listening {
+          status = "Android could not dismiss this notification."
+        }
+      }
+      return
+    }
+
+    guard let model = (NSApp.delegate as? LibraryDelegate)?.model,
+      model.session.record?.id == session.id, model.session.ready
+    else { return }
+    let package = alert.latest.package
+    let apps = model.session.library.filter { $0.package == package }
+    let running = model.session.runningApps.compactMap { Self.launcherID($0) }
+    guard let app = apps.first(where: { running.contains($0.id) }) ?? apps.first else {
+      status = "This notification has no app in the library."
+      return
+    }
+    // Launch Services asks an existing launcher to show its window. A new launcher
+    // must finish its normal Android launch before the content intent can run.
+    alert.opening = app
+    model.launch(app)
+  }
+
+  private static func launcherID(_ process: NSRunningApplication) -> String? {
+    guard let url = process.bundleURL, let info = Bundle(url: url)?.infoDictionary,
+      let package = info["PlayerPackage"] as? String, let activity = info["PlayerActivity"] as? String
+    else { return nil }
+    return package + "/" + activity
+  }
+
+  /// Called in the launcher process. Never broadcast the notification ID or its content.
+  static func windowReady(port: Int) {
+    DistributedNotificationCenter.default().postNotificationName(
+      ready, object: "\(getpid()):\(port)", userInfo: nil, deliverImmediately: true)
+  }
+
+  @objc private func windowReady(_ note: Notification) {
+    guard listening, let session, alerts.values.contains(where: { $0.opening != nil }),
+      let message = note.object as? String,
+      let model = (NSApp.delegate as? LibraryDelegate)?.model
+    else { return }
+    let parts = message.split(separator: ":")
+    guard parts.count == 2, let pid = pid_t(parts[0]), let port = Int(parts[1]), port > 0,
+      let launcher = model.session.runningApps.first(where: { $0.processIdentifier == pid }),
+      let appID = Self.launcherID(launcher),
+      DisplayLease.owns(port: port, session: session.id, pid: pid)
+    else { return }
+    for (id, alert) in alerts {
+      guard let app = alert.opening, app.id == appID else { continue }
+      alert.opening = nil
+      Task {
+        do {
+          let displays = try await session.guest.displays().filter { $0.port == port }
+          guard alerts[id] === alert, model.session.runningApps.contains(launcher),
+            displays.count == 1, let display = displays.first, display.id > 0,
+            DisplayLease.owns(port: port, session: session.id, pid: pid)
+          else { return }
+          try await session.guest.openNotification(id, app: app, display: display.id)
+        } catch {
+          if alerts[id] === alert { status = "Android could not open this notification." }
+        }
+      }
+    }
+  }
+
   private nonisolated static func requestAuthorization() async throws -> Bool {
     try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
   }
@@ -377,6 +475,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     content.title = alert.app
     content.subtitle = alert.title
     content.body = alert.title.isEmpty && alert.text.isEmpty ? "New notification" : alert.text
+    content.categoryIdentifier = category
     content.threadIdentifier = alert.package
     // Android reposts the same notification for progress and other changes.
     if isUpdate { content.interruptionLevel = .passive } else { content.sound = .default }

@@ -171,6 +171,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       WindowEvents.shared.show(self)
     }
     visibilityChanged()
+    if launched, lease != nil { NotificationRelay.windowReady(port: index) }
   }
 
   var visibleDisplay: Int? {
@@ -308,6 +309,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             try Task.checkCancellation()
             self?.waitingForUnlock = false
             self?.launched = true
+            NotificationRelay.windowReady(port: index)
             self?.watchAccessibility(guest, display: display.id)
             if display.supportsChanges { self?.watchDisplays(guest) }
             self?.drops.attach(guest: guest, package: app.package, display: display.id) {
