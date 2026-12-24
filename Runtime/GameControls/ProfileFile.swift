@@ -1,0 +1,170 @@
+import Foundation
+
+/// Why a profile was refused.
+public enum ProfileError: Error, Equatable, LocalizedError {
+  /// Not JSON, or not shaped like a profile.
+  case unreadable(String)
+  case unsupportedVersion(Int)
+  /// A value outside what the engine accepts.
+  case invalid(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .unreadable(let reason):
+      "This is not a readable game controls profile: \(reason)."
+    case .unsupportedVersion(let version):
+      "This profile is version \(version). This app reads version \(ControlProfile.currentVersion)."
+    case .invalid(let reason):
+      "This profile has a bad value: \(reason)."
+    }
+  }
+}
+
+extension ControlProfile {
+  /// Reads and validates a profile file.
+  public static func load(from data: Data) throws(ProfileError) -> ControlProfile {
+    struct Header: Decodable { let version: Int }
+    let profile: ControlProfile
+    do {
+      // The version comes first: a newer file may not decode as this one.
+      let version = try JSONDecoder().decode(Header.self, from: data).version
+      guard version == currentVersion else { throw ProfileError.unsupportedVersion(version) }
+      profile = try JSONDecoder().decode(ControlProfile.self, from: data)
+    } catch let error as ProfileError {
+      throw error
+    } catch {
+      throw .unreadable(describe(error))
+    }
+    try profile.validate()
+    return profile
+  }
+
+  /// The profile as one JSON file. Invalid profiles are not written.
+  public func fileData() throws(ProfileError) -> Data {
+    try validate()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    do {
+      return try encoder.encode(self)
+    } catch {
+      throw .unreadable(Self.describe(error))
+    }
+  }
+
+  private static func describe(_ error: any Error) -> String {
+    guard let error = error as? DecodingError else { return error.localizedDescription }
+    let context: DecodingError.Context
+    switch error {
+    case .typeMismatch(_, let found), .valueNotFound(_, let found):
+      context = found
+    case .keyNotFound(let key, let found):
+      return "\(path(found.codingPath + [key])) is missing"
+    case .dataCorrupted(let found):
+      context = found
+    @unknown default:
+      return error.localizedDescription
+    }
+    let place = path(context.codingPath)
+    return place.isEmpty ? context.debugDescription : "\(place): \(context.debugDescription)"
+  }
+
+  private static func path(_ keys: [any CodingKey]) -> String {
+    keys.map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+  }
+
+  public func validate() throws(ProfileError) {
+    guard version == Self.currentVersion else { throw .unsupportedVersion(version) }
+    var ids: Set<String> = []
+    var hasMouseLook = false
+    for control in controls {
+      guard !control.id.isEmpty else { throw .invalid("a control has an empty id") }
+      guard ids.insert(control.id).inserted else {
+        throw .invalid("two controls have the id \(control.id)")
+      }
+      if case .mouseLook = control.kind {
+        guard !hasMouseLook else { throw .invalid("only one mouse-look control is allowed") }
+        hasMouseLook = true
+      }
+      try Checker(id: control.id).check(control)
+    }
+  }
+}
+
+private struct Checker {
+  let id: String
+
+  func check(_ control: Control) throws(ProfileError) {
+    switch control.kind {
+    case .tap(let body), .toggle(let body), .fire(let body):
+      try point(body.at, "at")
+    case .turbo(let body):
+      try point(body.at, "at")
+      try value(body.tapsPerSecond, "tapsPerSecond", 1...30)
+    case .joystick(let body):
+      try point(body.center, "center")
+      try value(body.radius, "radius", 0.01...0.5)
+      try value(body.deadZone, "deadZone", 0...0.9)
+      try value(body.travelTime, "travelTime", 0...1)
+      try holdable(body.up + body.down + body.left + body.right)
+    case .mouseLook(let body):
+      let region = body.region
+      try value(region.width, "region.width", 0.05...1)
+      try value(region.height, "region.height", 0.05...1)
+      try value(region.x, "region.x", 0...1)
+      try value(region.y, "region.y", 0...1)
+      try value(region.x + region.width, "region.x + region.width", 0...1.000_001)
+      try value(region.y + region.height, "region.y + region.height", 0...1.000_001)
+      try value(body.sensitivity, "sensitivity", 0.05...20)
+      try value(body.stickSpeed, "stickSpeed", 0.05...10)
+      try value(body.deadZone, "deadZone", 0...0.9)
+    case .swipe(let body):
+      try point(body.from, "from")
+      try value(body.angle, "angle", -360...360)
+      try value(body.distance, "distance", 0.01...2)
+      try value(body.duration, "duration", 0.01...5)
+    case .pinchRotate(let body):
+      try point(body.center, "center")
+      try value(body.radius, "radius", 0.02...0.5)
+      try value(body.zoomSpeed, "zoomSpeed", 0.1...10)
+      try value(body.rotationSpeed, "rotationSpeed", 1...720)
+      try holdable(
+        body.zoomIn + body.zoomOut + body.rotateClockwise + body.rotateCounterclockwise)
+    case .macro(let body):
+      guard !body.steps.isEmpty else { throw .invalid("\(id) has no steps") }
+      for step in body.steps {
+        switch step {
+        case .tap(let at, let duration):
+          try point(at, "steps.at")
+          try value(duration, "steps.duration", 0.01...60)
+        case .swipe(let from, let to, let duration):
+          try point(from, "steps.from")
+          try point(to, "steps.to")
+          try value(duration, "steps.duration", 0.01...60)
+        case .wait(let duration):
+          try value(duration, "steps.duration", 0...60)
+        }
+      }
+    }
+  }
+
+  private func point(_ point: ControlPoint, _ name: String) throws(ProfileError) {
+    try value(point.x, "\(name).x", 0...1)
+    try value(point.y, "\(name).y", 0...1)
+  }
+
+  private func value(
+    _ number: Double, _ name: String, _ range: ClosedRange<Double>
+  ) throws(ProfileError) {
+    // NaN is in no range.
+    guard range.contains(number) else {
+      throw .invalid(
+        "\(id) has \(name) \(number), outside \(range.lowerBound) to \(range.upperBound)")
+    }
+  }
+
+  private func holdable(_ bindings: [InputBinding]) throws(ProfileError) {
+    for case .scroll in bindings {
+      throw .invalid("\(id) binds scrolling to something that has to be held")
+    }
+  }
+}

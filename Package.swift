@@ -28,11 +28,13 @@ let package = Package(
     .executableTarget(
       name: "SurfaceProbe", dependencies: ["EngineClient", "FrameDisplay", "FrameMemory"],
       path: "Tests/SurfaceProbe"),
+    .target(name: "GameControls", path: "Runtime/GameControls"),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
+    .testTarget(name: "GameControlsTests", dependencies: ["GameControls", "PlayerInput"]),
     .testTarget(
       name: "FrameDisplayTests",
       dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),
