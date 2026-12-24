@@ -115,7 +115,8 @@ public struct ImageStore: Sendable {
         }
       }
       report(.checkingSpace)
-      let missing = try storage.missing(for: rebuilding)
+      var replacements = ChunkReplacements()
+      let missing = try storage.missing(for: rebuilding, replacements: &replacements)
       try storage.checkSpace(
         images: rebuilding, missing: missing, record: record,
         available: freeSpace(storage.root))
@@ -124,7 +125,7 @@ public struct ImageStore: Sendable {
       var done = 0
       report(.downloading, 0, compressed)
       for chunk in missing {
-        try await downloader.download(chunk, to: storage.chunkURL(chunk)) { count in
+        try await storage.download(chunk, using: downloader, replacements: &replacements) { count in
           report(.downloading, done + count, compressed)
         }
         done += chunk.compressedSize
@@ -136,7 +137,7 @@ public struct ImageStore: Sendable {
       report(.assembling, 0, bytes)
       for image in rebuilding {
         try Task.checkCancellation()
-        try await storage.assemble(image, downloader: downloader) { count in
+        try await storage.assemble(image, downloader: downloader, replacements: &replacements) { count in
           report(.assembling, done + count, bytes)
         }
         done += image.size

@@ -28,6 +28,21 @@ func matches(
   return count == size && hash.finalize().hex == digest
 }
 
+// A chunk can fail in the cache, during transfer or on decode. All three
+// checks share one replacement per digest for the whole installation.
+struct ChunkReplacements {
+  private var requested = Set<String>()
+
+  mutating func discard(
+    _ chunk: Manifest.Chunk, in storage: Storage, after failure: ImageStoreError
+  ) throws {
+    let url = storage.chunkURL(chunk)
+    try storage.remove(url)
+    try storage.remove(url.appendingPathExtension("part"))
+    guard requested.insert(chunk.digest).inserted else { throw failure }
+  }
+}
+
 struct Storage {
   let root: URL
   var stage: URL { root.appending(path: "Staging") }
@@ -103,7 +118,9 @@ struct Storage {
     }
   }
 
-  func missing(for images: [Manifest.Image]) throws -> [Manifest.Chunk] {
+  func missing(for images: [Manifest.Image], replacements: inout ChunkReplacements) throws
+    -> [Manifest.Chunk]
+  {
     var seen = Set<String>()
     var missing = [Manifest.Chunk]()
     for image in images {
@@ -114,12 +131,26 @@ struct Storage {
           let file = try FileHandle(forReadingFrom: url)
           defer { try? file.close() }
           if try matches(file, size: chunk.compressedSize, digest: chunk.digest) { continue }
-          try remove(url)
+          try replacements.discard(chunk, in: self, after: .damagedChunk)
         }
         missing.append(chunk)
       }
     }
     return missing
+  }
+
+  func download(
+    _ chunk: Manifest.Chunk, using downloader: Downloader, replacements: inout ChunkReplacements,
+    progress: (Int) -> Void
+  ) async throws {
+    while true {
+      do {
+        try await downloader.download(chunk, to: chunkURL(chunk), progress: progress)
+        return
+      } catch ImageStoreError.damagedChunk {
+        try replacements.discard(chunk, in: self, after: .damagedChunk)
+      }
+    }
   }
 
   func checkSpace(
@@ -156,7 +187,8 @@ struct Storage {
   }
 
   func assemble(
-    _ image: Manifest.Image, downloader: Downloader, progress: (Int) -> Void
+    _ image: Manifest.Image, downloader: Downloader, replacements: inout ChunkReplacements,
+    progress: (Int) -> Void
   ) async throws {
     let output = try openPartial(stage.appending(path: image.name))
     defer { try? output.close() }
@@ -169,7 +201,7 @@ struct Storage {
         try output.seek(toOffset: UInt64(offset))
       case .data(let chunk):
         let url = chunkURL(chunk)
-        for attempt in 0...1 {
+        while true {
           let input = try FileHandle(forReadingFrom: url)
           defer { try? input.close() }
           do {
@@ -181,10 +213,9 @@ struct Storage {
             }
             break
           } catch ImageStoreError.invalidXZ {
-            try remove(url)
-            guard attempt == 0 else { throw ImageStoreError.invalidXZ }
+            try replacements.discard(chunk, in: self, after: .invalidXZ)
             try output.seek(toOffset: UInt64(offset))
-            try await downloader.download(chunk, to: url) { _ in }
+            try await download(chunk, using: downloader, replacements: &replacements) { _ in }
           }
         }
         offset += chunk.size

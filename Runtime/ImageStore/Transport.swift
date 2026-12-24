@@ -99,10 +99,7 @@ struct Downloader: Sendable {
       let output = try openPartial(part)
       defer { try? output.close() }
       var count = Int(try output.seekToEnd())
-      if count > chunk.compressedSize {
-        try output.truncate(atOffset: 0)
-        count = 0
-      }
+      guard count <= chunk.compressedSize else { throw ImageStoreError.damagedChunk }
       if count < chunk.compressedSize {
         try await get("chunks/" + url.lastPathComponent, offset: count) { reply in
           switch reply.statusCode {
@@ -112,11 +109,9 @@ struct Downloader: Sendable {
           case 206:
             let expected = "bytes \(count)-\(chunk.compressedSize - 1)/\(chunk.compressedSize)"
             guard reply.value(forHTTPHeaderField: "Content-Range") == expected else {
-              try output.truncate(atOffset: 0)
               throw ImageStoreError.damagedChunk
             }
           case 416:
-            try output.truncate(atOffset: 0)
             throw ImageStoreError.damagedChunk
           default:
             throw ImageStoreError.download
@@ -126,7 +121,6 @@ struct Downloader: Sendable {
         } body: { bytes in
           try Task.checkCancellation()
           guard bytes.count <= chunk.compressedSize - count else {
-            try output.truncate(atOffset: 0)
             throw ImageStoreError.damagedChunk
           }
           try output.write(contentsOf: bytes)
@@ -137,7 +131,6 @@ struct Downloader: Sendable {
       try Task.checkCancellation()
       guard count == chunk.compressedSize else { throw ImageStoreError.damagedChunk }
       guard try matches(output, size: count, digest: chunk.digest) else {
-        try output.truncate(atOffset: 0)
         throw ImageStoreError.damagedChunk
       }
       try output.synchronize()
@@ -165,7 +158,7 @@ struct Downloader: Sendable {
       try Task.checkCancellation()
       do {
         return try await operation()
-      } catch let error as ImageStoreError where error == .download || error == .damagedChunk {
+      } catch ImageStoreError.download {
         try await backoff(.seconds(delay))
       }
     }

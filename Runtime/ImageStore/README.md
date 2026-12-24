@@ -65,9 +65,12 @@ missing or damaged images.
 
 ## Transfer and decoding
 
-Requests run in order. Each failed transfer gets up to two retries after
+Requests run in order. Connection failures get up to two retries after
 one and two seconds. A signature mismatch fetches both files once more.
-An invalid xz stream gets one fresh copy. The default adapter uses URLSession's
+If a cached or downloaded chunk fails its size, hash, range or xz check,
+the installer discards both copies and downloads the chunk from the start.
+It stops if the replacement fails any of those checks. Each distinct chunk
+gets one replacement per install. The default adapter uses URLSession's
 timeouts. Supply an ImageSession with your own session to change them.
 
 The [format](../../Tools/Release/image-package.md) uses xz with LZMA2.

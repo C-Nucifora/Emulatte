@@ -138,9 +138,67 @@ struct InstallTests {
       if !truncate { server.files[name]![0] ^= 1 }
       let store = fixture.store(server)
       await #expect(throws: ImageStoreError.damagedChunk) { try await store.install(from: base) }
-      #expect(await server.requests.chunks.count == 3)
+      let calls = await server.requests.chunks
+      #expect(calls.count == 2)
+      #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "Range") == nil })
+      let part = fixture.storeRoot.appending(path: "Chunks/" + name + ".part")
+      #expect(!FileManager.default.fileExists(atPath: part.path))
       #expect(try store.installed() == nil)
     }
+  }
+
+  @Test func connectionFailuresStillGetTwoRetries() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    server.disconnect = true
+    let store = fixture.store(server)
+    await #expect(throws: ImageStoreError.download) { try await store.install(from: base) }
+    #expect(await server.requests.chunks.count == 3)
+  }
+
+  @Test func replacementAfterFailedResumeStartsFromZero() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let cache = fixture.storeRoot.appending(path: "Chunks")
+    try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+    let name = server.firstChunk
+    try Data([0]).write(to: cache.appending(path: name + ".part"))
+    let store = fixture.store(server)
+    _ = try await store.install(from: base)
+    let calls = await server.requests.chunks.filter { $0.url?.lastPathComponent == name }
+    #expect(calls.map { $0.value(forHTTPHeaderField: "Range") } == ["bytes=1-", nil])
+    try fixture.check(store, sequence: 1)
+  }
+
+  @Test(arguments: [false, true])
+  func xzAndCacheChecksShareOneReplacement(damagedCache: Bool) async throws {
+    let fixture = try Fixture()
+    let storage = Storage(root: fixture.storeRoot)
+    let fd = try storage.lock()
+    defer { storage.unlock(fd) }
+    try storage.prepare()
+    let incomplete = Data([0xfd, 0x37, 0x7a])
+    let chunk = Manifest.Chunk(
+      size: 1, compressedSize: incomplete.count, digest: SHA256.hash(data: incomplete).hex)
+    let image = Manifest.Image(name: "boot.img", size: 1, digest: "", extents: [.data(chunk)])
+    let url = storage.chunkURL(chunk)
+    if damagedCache {
+      try Data([0]).write(to: url)
+      try Data([0]).write(to: url.appendingPathExtension("part"))
+    }
+    let server = Server(files: [url.lastPathComponent: incomplete])
+    let downloader = Downloader(base: base, transport: server, backoff: { _ in })
+    var replacements = ChunkReplacements()
+    let missing = try storage.missing(for: [image], replacements: &replacements)
+    #expect(missing == [chunk])
+    try await storage.download(chunk, using: downloader, replacements: &replacements) { _ in }
+    await #expect(throws: ImageStoreError.invalidXZ) {
+      try await storage.assemble(image, downloader: downloader, replacements: &replacements) { _ in }
+    }
+    let calls = await server.requests.chunks
+    #expect(calls.count == (damagedCache ? 1 : 2))
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "Range") == nil })
+    #expect(!FileManager.default.fileExists(atPath: url.path))
   }
 
   @Test(arguments: [true, false])

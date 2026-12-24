@@ -111,6 +111,7 @@ struct Server: ImageTransport {
   var ignoreRange = false
   var pause: AsyncStream<Void>.Continuation?
   var truncate = false
+  var disconnect = false
   var firstChunk: String {
     let json = try! JSONSerialization.jsonObject(with: files["manifest.json"]!) as! [String: Any]
     let files = json["files"] as! [[String: Any]]
@@ -135,6 +136,7 @@ struct Server: ImageTransport {
       url: url, statusCode: headers.isEmpty ? 200 : 206, httpVersion: nil, headerFields: headers))
     _ = try response(reply)
     if url.pathExtension == "xz" {
+      if disconnect { throw ImageStoreError.download }
       if let pause {
         try body(data.prefix(10))
         pause.yield(())
