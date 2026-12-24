@@ -120,6 +120,11 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
   let typing = TextTyping()
 
+  /// An Android editor has input on this display, or the Mac's input method has text open.
+  /// Keys belong to typing then. Whatever maps keys to something else, such as game
+  /// controls, should let them pass while this holds.
+  public var isTypingText: Bool { typing.hasEditor || typing.isComposing }
+
   /// Types a password with the keyboard layout alone. See `LayoutKeys`.
   var passwordKeys = LayoutKeys()
   /// The layout that types passwords, or nil for the one in use. Tests set it.

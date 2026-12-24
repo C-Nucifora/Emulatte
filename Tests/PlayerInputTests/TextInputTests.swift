@@ -1312,6 +1312,7 @@
       focusEditor(bank)
       // No input method, no dictation and no emoji picker gets a client to work with.
       #expect(view.inputContext == nil)
+      #expect(view.isTypingText)
       view.insertText("ü", replacementRange: noRange)
       view.setMarkedText(
         "ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
@@ -1474,6 +1475,21 @@
       #expect(view.becomeFirstResponder())
       focusEditor(bank)
       #expect(calls.values.isEmpty)
+    }
+
+    @Test func keysBelongToTypingWhileAnEditorHasInput() {
+      #expect(!view.isTypingText)
+      focusEditor()
+      #expect(view.isTypingText)
+      view.setMarkedText(
+        "ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
+      #expect(view.isTypingText)
+      view.textInputEditorLost()
+      #expect(!view.isTypingText)
+      focusEditor(bank)
+      #expect(view.isTypingText)
+      view.textInput = nil
+      #expect(!view.isTypingText)
     }
 
     @Test func commandsWithoutAKeyPressReachAndroidThroughTheSession() {
