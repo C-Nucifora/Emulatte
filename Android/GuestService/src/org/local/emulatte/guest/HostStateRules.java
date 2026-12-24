@@ -13,13 +13,20 @@ import java.util.Set;
 /**
  * Parsing and the follow rule for host.state. No Android classes, so the host tests can run them.
  *
- * <p>Every value is compared as a string: "light" or "dark", "12" or "24", a float, or language
- * tags joined by commas.
+ * <p>Every value is compared as a string: "light" or "dark", "12" or "24", a float, language tags
+ * joined by commas, or the settings behind one item joined by commas.
  */
 final class HostStateRules {
     /** The range of Android's own font size setting. */
     static final double MIN_FONT_SCALE = 0.85;
     static final double MAX_FONT_SCALE = 2.0;
+
+    /** Reduce Motion is all three animation scales: 0 when on, 1 when off. */
+    static final String REDUCED_MOTION = motion(0, 0, 0);
+    static final String FULL_MOTION = motion(1, 1, 1);
+    /** Increase Contrast is the contrast level and high contrast text. */
+    static final String INCREASED_CONTRAST = contrast(1, 1);
+    static final String STANDARD_CONTRAST = contrast(0, 0);
 
     private HostStateRules() {}
 
@@ -28,7 +35,9 @@ final class HostStateRules {
         APPEARANCE("appearance"),
         HOUR24("hour24"),
         FONT_SCALE("fontScale"),
-        LANGUAGES("languages");
+        LANGUAGES("languages"),
+        REDUCE_MOTION("reduceMotion"),
+        INCREASE_CONTRAST("increaseContrast");
 
         final String field;
 
@@ -84,7 +93,7 @@ final class HostStateRules {
      * before anything changes.
      */
     static Request parse(Object appearance, Object hour24, Object fontScale, Object languages,
-            Object resume) throws RequestException {
+            Object reduceMotion, Object increaseContrast, Object resume) throws RequestException {
         Map<Item, String> wanted = new EnumMap<>(Item.class);
         if (appearance != null) {
             if (!appearance.equals("light") && !appearance.equals("dark")) {
@@ -93,10 +102,15 @@ final class HostStateRules {
             wanted.put(Item.APPEARANCE, (String) appearance);
         }
         if (hour24 != null) {
-            if (!(hour24 instanceof Boolean value)) {
-                throw new RequestException("hour24 must be a boolean");
-            }
-            wanted.put(Item.HOUR24, value ? "24" : "12");
+            wanted.put(Item.HOUR24, flag(Item.HOUR24, hour24) ? "24" : "12");
+        }
+        if (reduceMotion != null) {
+            wanted.put(Item.REDUCE_MOTION,
+                    flag(Item.REDUCE_MOTION, reduceMotion) ? REDUCED_MOTION : FULL_MOTION);
+        }
+        if (increaseContrast != null) {
+            wanted.put(Item.INCREASE_CONTRAST, flag(Item.INCREASE_CONTRAST, increaseContrast)
+                    ? INCREASED_CONTRAST : STANDARD_CONTRAST);
         }
         if (fontScale != null) {
             if (!(fontScale instanceof Number number)) {
@@ -123,6 +137,23 @@ final class HostStateRules {
             }
         }
         return new Request(wanted, resumed);
+    }
+
+    private static boolean flag(Item item, Object value) throws RequestException {
+        if (value instanceof Boolean flag) {
+            return flag;
+        }
+        throw new RequestException(item.field + " must be a boolean");
+    }
+
+    /** The window, transition and animator scales. */
+    static String motion(float window, float transition, float animator) {
+        return window + "," + transition + "," + animator;
+    }
+
+    /** {@code contrast_level} and {@code high_text_contrast_enabled}. */
+    static String contrast(float level, int highContrastText) {
+        return level + "," + highContrastText;
     }
 
     /** Canonical BCP 47 tags in order, without repeats, joined by commas. */

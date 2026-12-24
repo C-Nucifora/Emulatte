@@ -15,13 +15,15 @@ final class HostStateRulesTest {
 
     public static void main(String[] args) {
         test("parse: every field is optional", () -> {
-            HostStateRules.Request request = HostStateRules.parse(null, null, null, null, null);
+            HostStateRules.Request request = HostStateRules.parse(
+                    null, null, null, null, null, null, null);
             equal(Map.of(), request.wanted());
             equal(EnumSet.noneOf(HostStateRules.Item.class), request.resume());
         });
         test("parse: values become the strings that are compared", () -> {
             HostStateRules.Request request = HostStateRules.parse(
-                    DARK, false, 1, List.of("en-au", "fr-FR"), List.of("hour24", "languages"));
+                    DARK, false, 1, List.of("en-au", "fr-FR"), null, null,
+                    List.of("hour24", "languages"));
             equal(Map.of(
                     HostStateRules.Item.APPEARANCE, DARK,
                     HostStateRules.Item.HOUR24, "12",
@@ -29,26 +31,71 @@ final class HostStateRulesTest {
                     HostStateRules.Item.LANGUAGES, "en-AU,fr-FR"), request.wanted());
             equal(EnumSet.of(HostStateRules.Item.HOUR24, HostStateRules.Item.LANGUAGES),
                     request.resume());
-            equal("24", HostStateRules.parse(null, true, null, null, null)
+            equal("24", HostStateRules.parse(null, true, null, null, null, null, null)
                     .wanted().get(HostStateRules.Item.HOUR24));
         });
         test("parse: wrong types and unknown values are rejected", () -> {
-            rejected("appearance", () -> HostStateRules.parse("auto", null, null, null, null));
-            rejected("appearance", () -> HostStateRules.parse(1, null, null, null, null));
-            rejected("hour24", () -> HostStateRules.parse(null, "true", null, null, null));
-            rejected("fontScale", () -> HostStateRules.parse(null, null, "1.0", null, null));
-            rejected("resume", () -> HostStateRules.parse(null, null, null, null, "hour24"));
+            rejected("appearance", () ->
+                    HostStateRules.parse("auto", null, null, null, null, null, null));
+            rejected("appearance", () ->
+                    HostStateRules.parse(1, null, null, null, null, null, null));
+            rejected("hour24", () ->
+                    HostStateRules.parse(null, "true", null, null, null, null, null));
+            rejected("fontScale", () ->
+                    HostStateRules.parse(null, null, "1.0", null, null, null, null));
+            rejected("resume", () ->
+                    HostStateRules.parse(null, null, null, null, null, null, "hour24"));
             rejected("unknown item",
-                    () -> HostStateRules.parse(null, null, null, null, List.of("clock")));
+                    () ->
+                            HostStateRules.parse(
+                                    null, null, null, null, null, null, List.of("clock")));
         });
         test("parse: the font scale stays in the range of Android's setting", () -> {
             for (double scale : new double[] {0.85, 1.15, 1.3, 2.0}) {
-                HostStateRules.parse(null, null, scale, null, null);
+                HostStateRules.parse(null, null, scale, null, null, null, null);
             }
             for (double scale : new double[] {
                     Math.nextDown(0.85), Math.nextUp(2.0), 0.84, 2.01, 0, -1, Double.NaN, 1e40}) {
-                rejected("fontScale", () -> HostStateRules.parse(null, null, scale, null, null));
+                rejected("fontScale", () ->
+                        HostStateRules.parse(null, null, scale, null, null, null, null));
             }
+        });
+        test("parse: motion and contrast are optional booleans", () -> {
+            equal(Map.of(
+                    HostStateRules.Item.REDUCE_MOTION, "0.0,0.0,0.0",
+                    HostStateRules.Item.INCREASE_CONTRAST, "1.0,1"),
+                    HostStateRules.parse(null, null, null, null, true, true, null).wanted());
+            equal(Map.of(
+                    HostStateRules.Item.REDUCE_MOTION, "1.0,1.0,1.0",
+                    HostStateRules.Item.INCREASE_CONTRAST, "0.0,0"),
+                    HostStateRules.parse(null, null, null, null, false, false, null).wanted());
+            equal(EnumSet.of(HostStateRules.Item.REDUCE_MOTION,
+                            HostStateRules.Item.INCREASE_CONTRAST),
+                    HostStateRules.parse(null, null, null, null, null, null,
+                            List.of("reduceMotion", "increaseContrast")).resume());
+            rejected("reduceMotion", () ->
+                    HostStateRules.parse(null, null, null, null, "true", null, null));
+            rejected("increaseContrast", () ->
+                    HostStateRules.parse(null, null, null, null, null, 1, null));
+        });
+        test("follow: changing any one setting behind an item stops it", () -> {
+            String full = HostStateRules.FULL_MOTION;
+            var applied = new HostStateRules.Memory(false,
+                    HostStateRules.REDUCED_MOTION, HostStateRules.REDUCED_MOTION);
+            equal(true, HostStateRules.decide(applied, HostStateRules.motion(0, 0.5f, 0), full,
+                    full, false).memory().held());
+            var contrast = new HostStateRules.Memory(false,
+                    HostStateRules.INCREASED_CONTRAST, HostStateRules.INCREASED_CONTRAST);
+            equal(true, HostStateRules.decide(contrast, HostStateRules.contrast(1, 0),
+                    HostStateRules.STANDARD_CONTRAST, HostStateRules.STANDARD_CONTRAST, false)
+                    .memory().held());
+        });
+        test("follow: medium contrast chosen before the first write is the user's", () -> {
+            HostStateRules.Decision decision = HostStateRules.decide(HostStateRules.Memory.NEW,
+                    HostStateRules.contrast(0.5f, 0), HostStateRules.STANDARD_CONTRAST,
+                    HostStateRules.INCREASED_CONTRAST, false);
+            equal(false, decision.write());
+            equal(true, decision.memory().held());
         });
         test("languages: order is kept and repeats are dropped", () ->
                 equal("zh-Hans-AU,en-AU,de", HostStateRules.languages(

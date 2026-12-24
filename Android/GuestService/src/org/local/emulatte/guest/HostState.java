@@ -28,8 +28,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Makes Android's appearance, time format, font scale and languages match the Mac, until the user
- * changes one of them in Android. {@link HostStateRules} decides; this class reads and writes.
+ * Makes Android's appearance, time format, font scale, languages, motion and contrast match the
+ * Mac, until the user changes one of them in Android. {@link HostStateRules} decides; this class
+ * reads and writes.
  */
 final class HostState {
     private static final String TAG = "EmulatteGuestService";
@@ -51,7 +52,8 @@ final class HostState {
             throws RequestException, JSONException {
         HostStateRules.Request request = HostStateRules.parse(
                 json.opt("appearance"), json.opt("hour24"), json.opt("fontScale"),
-                list(json.opt("languages")), list(json.opt("resume")));
+                list(json.opt("languages")), json.opt("reduceMotion"),
+                json.opt("increaseContrast"), list(json.opt("resume")));
         String languages = request.wanted().get(Item.LANGUAGES);
         if (languages != null) {
             // Match ActivityTaskManagerService's choice for persist.sys.locale.
@@ -87,6 +89,8 @@ final class HostState {
                             configuration.put(item, write);
                             continue;
                         }
+                        case REDUCE_MOTION -> writeMotion(wanted);
+                        case INCREASE_CONTRAST -> writeContrast(wanted);
                     }
                     memory = write.confirm(read(item));
                 }
@@ -102,6 +106,15 @@ final class HostState {
             throw new RequestException("Android refused " + String.join(", ", refused));
         }
         reply.put("following", following);
+        // Every item is in one of the two, so the Mac can tell a stopped item from one that this
+        // guest does not know.
+        JSONArray held = new JSONArray();
+        for (Item item : Item.values()) {
+            if (load(store, item).held()) {
+                held.put(item.field);
+            }
+        }
+        reply.put("held", held);
     }
 
     // Android posts a snapshot of both settings for persistence after updating the live
@@ -153,7 +166,43 @@ final class HostState {
             case FONT_SCALE -> Float.toString(
                     ActivityManager.getService().getConfiguration().fontScale);
             case LANGUAGES -> mLocales.getSystemLocales().toLanguageTags();
+            case REDUCE_MOTION -> HostStateRules.motion(
+                    animationScale(Settings.Global.WINDOW_ANIMATION_SCALE),
+                    animationScale(Settings.Global.TRANSITION_ANIMATION_SCALE),
+                    animationScale(Settings.Global.ANIMATOR_DURATION_SCALE));
+            case INCREASE_CONTRAST -> HostStateRules.contrast(
+                    Settings.Secure.getFloat(mResolver, Settings.Secure.CONTRAST_LEVEL, 0),
+                    Settings.Secure.getInt(mResolver,
+                            Settings.Secure.ACCESSIBILITY_HIGH_TEXT_CONTRAST_ENABLED, 0));
         };
+    }
+
+    private float animationScale(String name) {
+        return Settings.Global.getFloat(mResolver, name, 1);
+    }
+
+    /** What Settings' "Remove animations" switch writes. WindowManager watches all three. */
+    private void writeMotion(String wanted) throws RequestException {
+        float scale = wanted.equals(HostStateRules.REDUCED_MOTION) ? 0 : 1;
+        for (String name : new String[] {Settings.Global.WINDOW_ANIMATION_SCALE,
+                Settings.Global.TRANSITION_ANIMATION_SCALE,
+                Settings.Global.ANIMATOR_DURATION_SCALE}) {
+            require(Settings.Global.putFloat(mResolver, name, scale), Item.REDUCE_MOTION);
+        }
+    }
+
+    /** What Settings' colour contrast and outline text controls write. */
+    private void writeContrast(String wanted) throws RequestException {
+        boolean on = wanted.equals(HostStateRules.INCREASED_CONTRAST);
+        // As Settings does. Without PROMPT_UNNECESSARY, 2, Settings turns high contrast text off
+        // after a system update and asks the user to choose again.
+        require(Settings.Secure.putInt(mResolver,
+                Settings.Secure.ACCESSIBILITY_HCT_RECT_PROMPT_STATUS, 2), Item.INCREASE_CONTRAST);
+        require(Settings.Secure.putFloat(mResolver, Settings.Secure.CONTRAST_LEVEL, on ? 1 : 0),
+                Item.INCREASE_CONTRAST);
+        require(Settings.Secure.putInt(mResolver,
+                        Settings.Secure.ACCESSIBILITY_HIGH_TEXT_CONTRAST_ENABLED, on ? 1 : 0),
+                Item.INCREASE_CONTRAST);
     }
 
     private String factory(Item item) {
@@ -164,6 +213,8 @@ final class HostState {
             case FONT_SCALE -> Float.toString(defaultFontScale());
             // AOSP's product locale. This domain cannot read ro.product.locale.
             case LANGUAGES -> "en-US";
+            case REDUCE_MOTION -> HostStateRules.FULL_MOTION;
+            case INCREASE_CONTRAST -> HostStateRules.STANDARD_CONTRAST;
         };
     }
 

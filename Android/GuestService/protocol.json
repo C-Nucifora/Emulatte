@@ -120,8 +120,8 @@
       "lock": "any"
     },
     "host.state": {
-      "request": {"appearance?": "string", "languages?": ["string"], "hour24?": "boolean", "fontScale?": "number", "resume?": ["string"]},
-      "reply": {"following": ["string"]},
+      "request": {"appearance?": "string", "languages?": ["string"], "hour24?": "boolean", "fontScale?": "number", "reduceMotion?": "boolean", "increaseContrast?": "boolean", "resume?": ["string"]},
+      "reply": {"following": ["string"], "held": ["string"]},
       "lock": "any"
     },
     "file.import": {
