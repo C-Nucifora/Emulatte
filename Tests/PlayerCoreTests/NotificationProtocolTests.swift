@@ -63,6 +63,48 @@
         })
     }
 
+    @Test func opensOnTheLauncherDisplayWithThePostedID() async throws {
+      let id = "da7e6f2b-5c13-49c8-a049-8c764fd4b332"
+      let app = GuestApp(package: "com.example.notes", activity: ".Notes", label: "Notes")
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest([
+            "v": 1, "op": "notifications.open", "id": id, "package": app.package,
+            "activity": app.activity, "display": 7,
+          ])
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.waitForClose()
+        },
+        test: { client in try await client.openNotification(id, app: app, display: 7) })
+    }
+
+    @Test func dismissalOnlySendsThePostedID() async throws {
+      let id = "da7e6f2b-5c13-49c8-a049-8c764fd4b332"
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "notifications.dismiss", "id": id])
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.waitForClose()
+        },
+        test: { client in try await client.dismissNotification(id) })
+    }
+
+    @Test(arguments: ["locked", "refused", "stale"])
+    func actionErrorsHideGuestTextAndNeverRetry(code: String) async throws {
+      let id = "da7e6f2b-5c13-49c8-a049-8c764fd4b332"
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "notifications.dismiss", "id": id])
+          try guest.reply(#"{"v":1,"ok":false,"code":"\#(code)","error":"private tag"}"#)
+          try guest.waitForClose()
+        },
+        test: { client in
+          let expected: GuestError = code == "locked"
+            ? .locked : .rejected("Android declined the notification request.")
+          await expectError(expected) { try await client.dismissNotification(id) }
+        })
+    }
+
     @Test func hiddenCharactersAndExcessTextAreRemoved() async throws {
       let id = "da7e6f2b-5c13-49c8-a049-8c764fd4b332"
       let long = String(repeating: "x", count: 5000)

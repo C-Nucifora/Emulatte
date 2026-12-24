@@ -92,7 +92,7 @@ enum AlertText {
 extension GuestClient {
   public func notificationAccess(request: Bool) async throws -> Bool {
     let op = request ? "notifications.request" : "notifications.status"
-    return try await withNotificationSocket(op) { socket in
+    return try await withNotificationSocket(NotificationRequest(op: op)) { socket in
       guard let allowed = try await NotificationReply.read(from: socket).allowed else {
         throw GuestError.invalidReply
       }
@@ -105,7 +105,7 @@ extension GuestClient {
   public func watchNotifications(
     _ receive: @escaping @Sendable (GuestNotification) async -> Void
   ) async throws {
-    try await withNotificationSocket("notifications.watch") { socket in
+    try await withNotificationSocket(NotificationRequest(op: "notifications.watch")) { socket in
       while true {
         let event = try await NotificationReply.read(from: socket).notification()
         await receive(event)
@@ -114,13 +114,27 @@ extension GuestClient {
     }
   }
 
+  public func dismissNotification(_ id: String) async throws {
+    try await withNotificationSocket(NotificationRequest(op: "notifications.dismiss", id: id)) {
+      _ = try await NotificationReply.read(from: $0)
+    }
+  }
+
+  public func openNotification(_ id: String, app: GuestApp, display: Int) async throws {
+    let request = NotificationRequest(
+      op: "notifications.open", id: id, package: app.package, activity: app.activity, display: display)
+    try await withNotificationSocket(request) {
+      _ = try await NotificationReply.read(from: $0)
+    }
+  }
+
   private func withNotificationSocket<T: Sendable>(
-    _ op: String, _ body: (GuestSocket) async throws -> T
+    _ request: NotificationRequest, _ body: (GuestSocket) async throws -> T
   ) async throws -> T {
     let socket = try GuestSocket()
     return try await withTaskCancellationHandler {
       try await notificationIO {
-        let payload = try JSONEncoder().encode(NotificationRequest(op: op))
+        let payload = try JSONEncoder().encode(request)
         try socket.connect(path: socketPath)
         var size = UInt32(payload.count).bigEndian
         try socket.write(withUnsafeBytes(of: &size) { Data($0) })
@@ -133,14 +147,19 @@ extension GuestClient {
   }
 }
 
-private struct NotificationRequest: Encodable {
+private struct NotificationRequest: Encodable, Sendable {
   let v = 1
   let op: String
+  var id: String?
+  var package: String?
+  var activity: String?
+  var display: Int?
 }
 
 private struct NotificationReply: Decodable, Sendable {
   let v: Int
   let ok: Bool
+  let code: String?
   let allowed: Bool?
   let event: String?
   let id: String?
@@ -160,6 +179,7 @@ private struct NotificationReply: Decodable, Sendable {
       }
       // Guest error strings may contain notification content.
       guard reply.ok else {
+        if reply.code == "locked" { throw GuestError.locked }
         throw GuestError.rejected("Android declined the notification request.")
       }
       return reply
