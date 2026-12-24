@@ -64,8 +64,13 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(metrics["pid"], os.getpid())
             self.assertGreater(metrics["rss_kib"], 0)
             self.assertGreaterEqual(metrics["cpu_percent"], 0)
-        for key in ("first_list_ms", "cold_first_frame_ms", "warm_first_frame_ms", "fps"):
+        for key in ("first_list_ms", "cold_draw_ms", "warm_draw_ms", "fps"):
             self.assertGreater(metrics[key], 0)
+        for prefix in ("cold_", "warm_"):
+            self.assertIsNone(metrics[prefix + "displayed_ms"])
+            self.assertEqual(metrics[prefix + "draw_ms"], metrics[prefix + "frame_draw_ms"])
+            self.assertLess(metrics[prefix + "first_change_ms"], metrics[prefix + "draw_ms"])
+        self.assertIn("exactly matched", cases["type"]["detail"])
         self.assertAlmostEqual(metrics["fps"], metrics["frame_events"] / 0.15, places=3)
         self.assertNotEqual((self.output / "picture.png").read_bytes(),
                             (self.output / "tap.png").read_bytes())
@@ -213,6 +218,28 @@ class AcceptanceTests(unittest.TestCase):
         with patch.object(self.sim, "request", reject):
             self.run_cli("clipboard", expected=1)
         self.assertEqual(calls, ["clipboard.set"])
+
+    def test_transition_alone_never_reaches_input(self):
+        self.need_ring()
+        self.sim.faults.add("frozen")
+        report = self.run_cli("--timeout", "0.25", "type", expected=1)
+        self.assertEqual(report["checks"]["frame"]["status"], "fail")
+        for name in ("picture", "tap", "type"):
+            self.assertEqual(report["checks"][name]["status"], "skip")
+        self.assertFalse(any(c.startswith(("touch", "key")) for c in self.sim.commands))
+
+    def test_acknowledged_keys_without_visible_text_fail(self):
+        self.need_ring()
+        self.sim.faults.add("ignore_keys")
+        report = self.run_cli("--timeout", "0.25", "type", expected=1)
+        self.assertEqual(report["checks"]["type"]["status"], "fail")
+        self.assertIn("key 18 0", self.sim.commands)
+
+    def test_zero_duration_does_not_pass_pause(self):
+        self.sim.faults.add("zero_pause")
+        result = self.run_cli("pause", expected=1)
+        self.assertIn("got 0 ms", result["checks"]["pause"]["detail"])
+        self.assertIsNone(self.sim.paused)
 
     def test_check_selection(self):
         args = parse_args(["--runtime", str(self.runtime), "type"])

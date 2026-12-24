@@ -75,8 +75,12 @@ class DeviceTests(unittest.TestCase):
         readme = (Path(__file__).resolve().parents[2] / "Android/GuestService/README.md").read_text()
         table = readme.split("| `op` | Request fields |")[1].split("\n\n")[0]
         documented = set(re.findall(r"^\| `([\w.]+)`", table, re.M))
+        missing = documented - set(self.sim.operations)
+        self.assertFalse(missing, f"New guest operations: {sorted(missing)}. Add normal checks in "
+                         "device_suite.py, lock rules in device_state.py and replies in sim/guest.py.")
         self.assertEqual(documented, set(self.sim.operations))
-        for op in documented:
+        for op in sorted(documented):
+            self.assertIn("locked." + op, rows, f"Add {op} to device_state.py lock_matrix")
             self.assertEqual(rows["locked." + op]["status"], "pass", op)
             if op == "shutdown":  # The CLI test runs shutdown without the lock.
                 continue
@@ -86,6 +90,13 @@ class DeviceTests(unittest.TestCase):
                          {"adb.focus", "adb.denials", "shutdown.parent", "shutdown.sigterm", "shutdown.guest"})
         self.assertTrue((self.report / "launch.png").read_bytes().startswith(b"\x89PNG"))
         self.assertEqual(self.sim.shutdown, "guest")
+        timings = rows["launch"]["evidence"]
+        self.assertLess(timings["first_change_ms"], timings["frame_draw_ms"])
+        self.assertEqual(timings["frame_draw_ms"], timings["draw_ms"])
+        self.assertEqual(self.sim.text_operations, [(1, "commit", 1), (1, "commit", 2)] * 2)
+        for code in ("busy", "stale", "refused", "disabled"):
+            self.assertTrue(any(name.endswith("." + code) and row["status"] == "pass"
+                                for name, row in rows.items() if name.startswith("a11y.")), code)
         self.assert_restored()
 
     def test_default_restores_without_prompts_or_shutdown(self):
@@ -132,6 +143,21 @@ class DeviceTests(unittest.TestCase):
             self.assertIn("not supported by this engine", rows[name]["evidence"])
         self.assertEqual(rows["launch"]["status"], "skipped")
         self.assert_restored()
+
+    def test_bridge_timeout_is_reported_and_no_other_session_started(self):
+        self.start(faults={"unavailable"})
+        rows = self.run_suite(expected=1)
+        self.assertIn("unavailable", rows["a11y.session"]["evidence"])
+        self.assertEqual(rows["a11y.session.busy"]["status"], "skipped")
+        self.assertEqual(rows["a11y.watch"]["status"], "skipped")
+        self.assertEqual(rows["a11y.action"]["status"], "skipped")
+        self.assert_restored()
+
+    def test_app_info_when_smoke_engine_defines_apps(self):
+        self.start()
+        self.sim.apps = [self.sim.app]
+        reply = self.sim.request("app.info", dict(package=self.sim.app["package"]))
+        self.assertEqual(reply["activities"][0]["activity"], self.sim.app["activity"])
 
     def test_real_engine_errors_fail(self):
         self.start()

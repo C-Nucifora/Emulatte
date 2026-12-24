@@ -6,7 +6,8 @@ the standard library. Neither runner boots Android.
 ## Run the device suite
 
 Use a disposable, running guest. Unlock user 0. Disable automatic pause, close
-app windows and stop other display managers and clipboard watches. Start with
+app windows and stop other display managers and clipboard watches. Close
+other accessibility sessions before running these checks. Start with
 motion, GPS sharing and the microphone off. The engine cannot report their
 previous values. Keep Android System available on display 0. Set `RUNTIME` to
 the private engine socket directory and `SERIAL` to this same guest.
@@ -17,7 +18,7 @@ python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME" --adb "$SERIAL"
 
 Budget one to three minutes for the default run on a responsive guest. This
 is an estimate. Nobody has timed the live path. A simulator run takes about
-1.5 seconds on Linux. Each missing event can add a full timeout. Human prompts
+2 to 3 seconds on Linux. Each missing event can add a full timeout. Human prompts
 have no deadline.
 
 The default runs safe checks and checks that restore their changes. It sends
@@ -33,8 +34,8 @@ See the [guest instructions](../../Android/GuestService/README.md).
 
 ### Options
 
-- Omit `--adb` to run without adb. The runner skips checks that cannot observe
-  or restore state. It reads settings, time, package names, Downloads, resumed
+- Omit `--adb` to skip checks that need an outside observer or cleanup.
+  With adb the runner reads settings, time, package names, Downloads, resumed
   activities and logcat. It uses adb writes only to restore automatic time,
   remove a previously absent time format and delete this run's Downloads.
   It sends operations under test through the guest and engine sockets.
@@ -100,8 +101,51 @@ and an ordered `results` array. Each entry has these fields.
 
 A completed run exits 1 if any check failed and 0 otherwise. Review skips.
 An explicit unknown engine command counts as unsupported. Other errors fail.
-A launch pass means pixels changed. Check `launch.png` and the optional adb
-activity observation to rule out unrelated redraws.
+### Launch measurements
+
+All three runners use [launch.py](launch.py). They open the initial display
+in the orientation marked by `landscape_only` or `portrait_only` in the
+[app manifest](../Compatibility/apps.json). Other packages keep the requested
+shape. A later resize deliberately tests a different mode.
+
+| Measurement | What it means |
+| --- | --- |
+| `first_change_ms` | First observed RGB change. This can be Android's transition picture. |
+| `frame_draw_ms` | Start of sustained visible content on the requested display. |
+| `displayed_ms` | Android's own duration from an ActivityTaskManager or ActivityManager `Displayed` line for this package since the prelaunch guest time marker. |
+| `draw_ms` | Android's duration when available, otherwise the frame estimate. |
+
+Android knows when the activity drew. A warm launch may have no log entry.
+Frame times start just before the launch request. The runner checks the
+ring slot for each exact event. A changed picture must have at least 24
+levels of contrast in one RGB channel inside the central 80% of each axis.
+This ignores system bars and slight shading on a grey launch surface.
+Content must persist for 150 ms. Animated content qualifies, and a still
+screen needs no repeated publication. The runner records the start of
+that interval, excluding the confirmation wait.
+
+A launch picture still needs visible evidence even when Android reports a
+duration. Check `launch.png` and the adb foreground result. A detailed splash
+screen can qualify. A low-contrast app can fail. Neither timing tells you
+when the first control responds.
+
+### Accessibility and text
+
+The suite checks `disabled` without a session, then opens `a11y.session`.
+It checks the `ready` event, `busy` on a second session, a display-local
+snapshot and node references. It asks to show a view with `a11yFocus` and
+checks `refused` on a window and `stale` on an absent node. Under keyguard,
+the stream must report `locked` and stay quiet. Actions must return `locked`.
+The session closes after the checks. With adb, the suite compares the
+enabled flag and service list before and after. Opening the session allows
+the usual socket timeout plus Android's 5 seconds to unbind and 10 seconds
+to connect. The simulator tests the `unavailable` error.
+
+`text.attach` checks the port range, `ready`, editor metadata or `idle`,
+and ordered `applied` replies for empty commits while idle. Locked sessions
+must report no editor. Android acknowledges dropped operations too. Only
+the focused runner's `type` check reads the resulting value through the
+accessibility tree. Reports omit tree text and editor values.
 
 ### Simulator and manual gaps
 
@@ -117,8 +161,6 @@ same test discovery command. Simulation cannot establish Android behaviour.
 
 - Check typing, VoiceOver, pointer input, rotation layout and visual quality
   in the Mac windows. Check actual sensor readings and microphone audio.
-- At `39d8ad3`, the guest README lists `text.attach`. The Java dispatcher
-  lacks that case. Commit `e3178a8` adds it. A rejection fails the check.
 - Copying inside Android produces clipboard events. Mac writes must stay
   private. A clip over 1 MiB needs an Android source. Only the simulator
   supplies one. Check public notification delivery and Mac folder access
@@ -156,7 +198,8 @@ python3 -B Tests/Acceptance/emulatte_acceptance.py --runtime /path/printed/by/si
 
 Press Control-C in the first terminal to stop it. The simulator creates private
 Unix sockets and real POSIX shared memory. It changes the logical display ID
-on each attach, alternates RGBA and BGRA and draws a pattern after launch.
+on each attach, alternates RGBA and BGRA and shows a shaded grey transition
+with a bright edge before drawing the app pattern on the next refresh.
 Its timings and `ps` readings describe the simulator. Its install and export
 replies need no Android UI.
 
@@ -178,9 +221,11 @@ python3 -B Tests/Acceptance/emulatte_acceptance.py --runtime "$RUNTIME" \
   engine list displays notifications
 ```
 
-Choose a launcher activity and a point on its screen that opens a text field
-or causes another visible change. Pass the activity exactly as listed. A
-package alone works if it has just one launcher activity. The default is
+Choose a launcher activity and a point on its screen that opens an empty,
+non-password text field. Add `--adb "$SERIAL"` to collect Android launch
+times. The focused runner only reads the guest clock and system log through
+adb. Pass the activity exactly as listed. A package alone works if it has
+just one launcher activity. The default is
 `com.android.settings` on Android and `local.emulatte.lime` on test guests.
 
 ```sh
@@ -210,7 +255,7 @@ A failure skips dependent checks and leaves independent ones running.
 | Name | What a pass means |
 | --- | --- |
 | `engine` | The command connection opened and a separate `subscribe` connection returned `ok`. |
-| `pause` | The engine acknowledged both commands and emitted `paused` and `resumed` with a duration. |
+| `pause` | Both runners hold pause for 100 ms and require a reported duration between 99 ms and the measured round trip plus 1 ms for rounding. |
 | `list` | The service returned a positive SDK and an array of launcher activities. `first_list_ms` includes retries from the first request attempt. |
 | `displays` | The service returned physical ports, logical IDs, unique IDs and panel dimensions. An empty array is valid. |
 | `notifications` | `notifications.status` returned a boolean. Either permission state passes. The check never requests access. |
@@ -220,15 +265,15 @@ A failure skips dependent checks and leaves independent ones running.
 | `install` | The service confirmed installation of one standalone APK. Supply a trusted file and its package name. |
 | `attach` | The engine accepted a mode on a free port and the guest reported one matching, nonzero display ID at the requested size. The guest cannot confirm Hz. |
 | `launch` | Android accepted the requested package and activity on the logical display ID resolved from the port. |
-| `frame` | A new frame event arrived after launch and the runner copied a frame from a matching AVOF ring. |
-| `picture` | The frame contains at least two RGB colours. The fourth byte is ignored. |
+| `frame` | The app met the shared visible-content rule. The flat Linux diagnostic only checks frame transport. |
+| `picture` | The saved picture has interior contrast after the transition. |
 | `tap` | The engine accepted a press and release and a subsequent picture differed. Animation alone can cause a change. Choose a still screen. |
-| `type` | The engine acknowledged Linux key presses and releases for US keyboard positions. Check the actual text in Android. |
+| `type` | The same focused field contains exactly the requested text after the raw US key events. The runner skips typing without a matching editor and an empty, non-password field. |
 | `fps` | The runner counted the selected port's frame events over `--seconds`. A static display can produce zero. |
 | `usage` | `ps` reported CPU percent and resident KiB for the engine socket peer. Supply `--pid` if peer lookup fails. |
 | `resize` | The guest reported the new mode and a new layout event, validated ring header and fresh frame agreed with it. |
 | `replug` | The port disappeared, the engine emitted `frames-off` and the reattached display supplied a new layout and frame at the original size. |
-| `warm` | A second launch after replug produced a fresh frame. |
+| `warm` | A second launch after replug met the same rule as the cold launch. |
 | `locked` | Launch failed with the explicit top-level `code` value `locked`. A generic refusal fails. |
 
 Use ports 1 to 15, sides of 64 to 8192 pixels and 24 to 240 Hz. Tap coordinates
@@ -265,8 +310,8 @@ for that guest.
 ### Read the report
 
 Every run creates a new private directory with `report.md` and `report.json`.
-Choose a new path with `--output`. Add `--png` for snapshots of the first
-readable frame, the non-flat picture, the result of the tap and the resize.
+Choose a new path with `--output`. Add `--png` for snapshots of the confirmed
+app picture, the result of the tap and the resize.
 A busy ring may already contain a later frame when copied. The reader checks
 the publication counter before and after the copy and drops a slot that the
 producer may have started to reuse.
@@ -275,10 +320,9 @@ Exit status 0 means no check failed. Inspect skips for unavailable host
 features and checks that need interaction. Status 1 means a check failed.
 Status 2 indicates invalid arguments or a problem creating the report directory.
 
-The launch timer starts just before sending `launch`, after the vsock
-handshake. It stops at the first matching frame event and includes any splash
-screen or unrelated redraw. This measures a different endpoint from the first
-usable control in the manual walkthrough. FPS counts engine events, which can
+The measurements use the `cold_` and `warm_` prefixes with the fields in
+[Launch measurements](#launch-measurements). Use `cold_draw_ms` and
+`warm_draw_ms` in place of the old first-frame timers. FPS counts engine events, which can
 differ from Metal presentations and in-game FPS. CPU and RSS are one sample
 using the host's `ps` conventions. RSS differs from macOS physical footprint.
 

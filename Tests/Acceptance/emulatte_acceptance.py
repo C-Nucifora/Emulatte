@@ -15,7 +15,9 @@ import subprocess
 import sys
 import time
 
+from accessibility import verify_typing
 from frames import Unavailable, save_png
+from launch import LaunchLog, app_picture, baseline, check_pause, has_content, oriented_size
 from protocol import Engine, Guest, Rejected, receive, require
 
 # In execution order. Each check also runs its prerequisites.
@@ -125,7 +127,8 @@ class Run:
             self.record(name, "pass", action(), start)
         except Unavailable as error:
             self.record(name, "skip", str(error), start)
-        except (OSError, ValueError, Rejected, EOFError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, KeyError, TypeError, Rejected, EOFError,
+                subprocess.SubprocessError) as error:
             self.record(name, "fail", str(error) or type(error).__name__, start)
 
     def run(self):
@@ -154,7 +157,7 @@ class Run:
         if "import" in self.report:
             receipt = self.report["import"]
             lines.append(f"- Import source, {receipt['size']} bytes, SHA-256 `{receipt['sha256']}`")
-        lines.extend(["", "First frame means the first new engine frame event after launch.",
+        lines.extend(["", "Draw uses Android Displayed when available, otherwise sustained frame content.",
                       "Cold assumes a prior force-stop. Warm assumes Android kept the app alive.",
                       "FPS counts frame events. RSS is resident memory reported by ps.", ""])
         (output / "report.md").write_text("\n".join(lines), encoding="utf-8")
@@ -164,15 +167,7 @@ class Run:
         return "Connected and subscribed to control.sock"
 
     def check_pause(self):
-        start = time.monotonic()
-        try:
-            self.engine.send("pause")
-            self.engine.wait("paused", start)
-        finally:
-            resume = time.monotonic()
-            self.engine.send("resume")
-            fields = self.engine.wait("resumed", resume)
-        return f"Engine reported {fields[1]} ms paused"
+        return check_pause(self.engine)
 
     def check_list(self):
         start = time.monotonic()
@@ -259,14 +254,15 @@ class Run:
     def check_launch(self):
         component = self.component()
         display = self.resolve(self.size)
+        self.log = LaunchLog(self.args)
+        self.baseline = baseline(self.engine)
         self.launch_start = self.guest.launch(**component, display=display)
         return f"{component['package']}/{component['activity']} on display {display}"
 
-    def frame(self, since, *, start=None, changed=None, picture=False, new_layout=False):
+    def frame(self, since, *, changed=None, new_layout=False):
         deadline = time.monotonic() + self.args.timeout
         engine = self.engine
         layout_seen = not new_layout
-        first = None
         while time.monotonic() < deadline:
             when, fields = engine.event(deadline)
             if when < since:
@@ -278,16 +274,10 @@ class Run:
             layout = engine.layout
             if (layout.width, layout.height) != self.size:
                 continue
-            if first is None:
-                first = when
-            rgb = engine.ring.snapshot(int(fields[2]))
+            rgb = engine.ring.snapshot(int(fields[2]), exact=True)
             if rgb is None:
                 continue
-            if start:
-                self.metrics[start + "_first_frame_ms"] = round((first - since) * 1000, 3)
-            if picture and rgb.count(rgb[:3]) == layout.width * layout.height:
-                continue
-            if changed is not None and rgb == changed:
+            if changed is not None and (rgb == changed or not has_content(layout, rgb)):
                 continue
             return rgb
         raise TimeoutError("No matching fresh frame")
@@ -296,17 +286,24 @@ class Run:
         if self.args.png:
             save_png(self.args.output / (name + ".png"), self.engine.layout, rgb)
 
+    def drawn(self, prefix):
+        if self.kernel_guest:
+            return self.frame(self.launch_start)
+        _, rgb, measurements = app_picture(self.engine, self.launch_start, self.baseline,
+                                           self.size, self.component()["package"], self.log)
+        for key, value in measurements.items():
+            self.metrics[prefix + "_" + key] = value
+        return rgb
+
     def check_frame(self):
-        self.first = self.frame(self.launch_start, start="cold")
-        self.screenshot("first", self.first)
-        return "Read a post-launch frame from the ring"
+        self.before = self.drawn("cold")
+        self.screenshot("first", self.before)
+        return "Diagnostic frame" if self.kernel_guest else "App content persisted after launch"
 
     def check_picture(self):
-        self.before = self.first
-        if self.before.count(self.before[:3]) == len(self.before) // 3:
-            self.before = self.frame(self.launch_start, picture=True)
+        require(has_content(self.engine.layout, self.before), "No app content")
         self.screenshot("picture", self.before)
-        return "At least two visible colours"
+        return "Interior contrast exceeds the transition threshold"
 
     def check_tap(self):
         x, y = [int(v * 32767 + 0.5) for v in self.args.tap]
@@ -323,6 +320,10 @@ class Run:
         return f"RGB changed after touch at {x}, {y}"
 
     def check_type(self):
+        return verify_typing(self.guest, self.port, self.resolve(self.size),
+                             self.component()["package"], self.args.text, self.send_keys)
+
+    def send_keys(self):
         for code, shift in keystrokes(self.args.text):
             try:
                 if shift:
@@ -334,7 +335,6 @@ class Run:
             finally:
                 if shift:
                     self.engine.send("key 42 0")
-        return f"Engine accepted {len(self.args.text)} keystrokes"
 
     def check_fps(self):
         start = time.monotonic()
@@ -385,7 +385,7 @@ class Run:
 
     def check_warm(self):
         detail = self.check_launch()
-        self.frame(self.launch_start, start="warm")
+        self.drawn("warm")
         return detail
 
     def check_locked(self):
@@ -476,6 +476,7 @@ def parse_args(argv=None):
     parser.add_argument("--size", type=dimensions, default="720x1280")
     parser.add_argument("--resize", type=dimensions, default="960x720")
     parser.add_argument("--hz", type=int, default=60)
+    parser.add_argument("--adb", metavar="SERIAL")
     parser.add_argument("--activity", help="PACKAGE or PACKAGE/ACTIVITY from list")
     parser.add_argument("--tap", type=float, nargs=2, default=(0.5, 0.5), metavar=("X", "Y"))
     parser.add_argument("--text", default="Emulatte 17")
@@ -487,6 +488,8 @@ def parse_args(argv=None):
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--install-package")
     args = parser.parse_args(argv)
+    if args.activity:
+        args.size = oriented_size(args.size, args.activity.partition("/")[0])
     if args.all == bool(args.checks) or set(args.checks).difference(CHECKS):
         parser.error("Choose --all or named checks from " + ", ".join(CHECKS))
     if not 1 <= args.port <= 15 or not 24 <= args.hz <= 240:

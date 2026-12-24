@@ -2,13 +2,12 @@
 
 from contextlib import ExitStack
 import hashlib
-import re
 import select
-import subprocess
 import time
 
 from device_common import HUMAN, RESTORE, ROOT, SAFE, fields, need
 from frames import Unavailable
+from launch import adb, foreground
 from protocol import receive, require
 
 SETTINGS = dict(appearance=("secure", "ui_night_mode"), hour24=("system", "time_12_24"),
@@ -18,11 +17,8 @@ TARGETS = dict(appearance="dark", hour24=True, fontScale=1.15, languages=["en-AU
 
 class StateChecks:
     def adb(self, *command):
-        serial = need(self.args.adb, "needs --adb for observation or restoration")
-        result = subprocess.run(["adb", "-s", serial, *command], capture_output=True,
-                                timeout=self.args.timeout, text=True, errors="replace")
-        require(result.returncode == 0, result.stderr.strip() or result.stdout.strip() or "adb failed")
-        return result.stdout.strip()
+        need(self.args.adb, "needs --adb for observation or restoration")
+        return adb(self.args, *command)
 
     def setting(self, namespace, key):
         return self.adb("shell", "settings", "get", namespace, key)
@@ -37,15 +33,13 @@ class StateChecks:
 
     def focus(self):
         d = need(self.display, "no test display")
+
         def resumed():
             dump = self.adb("shell", "dumpsys", "activity", "activities")
-            sections = re.split(r"(?m)^\s*Display #(\d+)\b", dump)
-            for number, body in zip(sections[1::2], sections[2::2]):
-                if int(number) == d["id"]:
-                    return re.findall(r"(?m)^\s*(?:Resumed:|topResumedActivity=|mResumedActivity[:=])"
-                                      r".*?\b([\w.]+)/", body)
-            return []
-        return self.wait_for(resumed, lambda packages: self.package in packages)
+            return foreground(dump, d["id"], self.package)
+
+        self.wait_for(resumed, bool)
+        return f"{self.package} resumed on display {d['id']}"
 
     def absent(self, name):
         path = "/sdcard/Download/" + name
@@ -343,6 +337,7 @@ class StateChecks:
         }.items():
             self.check("locked." + op, group, "available without personal events", available, fn)
 
+        self.accessibility(group, locked=True, confirmed=confirmed)
         self.check("locked.install", HUMAN, "install started behind keyguard", available,
                    self.locked_install)
 

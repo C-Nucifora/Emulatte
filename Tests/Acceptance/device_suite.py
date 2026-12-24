@@ -16,7 +16,9 @@ import subprocess
 import tempfile
 import time
 
+from accessibility import AccessibilityChecks, check_text
 from frames import Unavailable, save_png
+from launch import LaunchLog, app_picture, baseline, check_pause, oriented_size
 from protocol import Engine, Guest, Unsupported, command, connect, receive, require
 from device_state import StateChecks
 from device_common import HUMAN, RESTORE, ROOT, SAFE, SERVICE, STOP, fields, need, refused
@@ -36,7 +38,7 @@ def displays(reply):
     return by_port
 
 
-class Suite(StateChecks):
+class Suite(StateChecks, AccessibilityChecks):
     def __init__(self, args, sim=None):
         self.args, self.sim = args, sim
         self.guest = Guest(args.runtime, args.timeout)
@@ -173,6 +175,9 @@ class Suite(StateChecks):
         self.check("notifications.watch", SAFE, "ready or denied without access", self.notifications)
         self.check("folder.attach", SAFE, "root accepted, second share denied", self.folder)
         self.check("text.attach", SAFE, "ready then idle or editor", self.text, False)
+        for port in (-1, 16):
+            self.check(f"text.attach.invalid.{port}", SAFE, "invalid port", self.reject,
+                       "text.attach", port=port)
         self.check("displays", SAFE, "physical modes, rotation and density", self.read_displays)
 
     def system_refusal(self):
@@ -247,11 +252,7 @@ class Suite(StateChecks):
             return self.reject("folder.attach", root=ROOT)
 
     def text(self, locked):
-        with self.guest.request("text.attach", port=self.port) as (_, stream):
-            require(receive(stream)["event"] == "ready", "Missing ready")
-            event = receive(stream)["event"]
-            require(event == "idle" or not locked and event == "editor", event)
-            return "ready, " + event
+        return check_text(self.guest, self.port, locked)
 
     def send(self, line):
         return need(self.engine, "no control connection").send(line)
@@ -299,14 +300,7 @@ class Suite(StateChecks):
         return f"{line}, {off}"
 
     def pause(self):
-        start = time.monotonic()
-        try:
-            self.send("pause")
-            self.engine.wait("paused", start)
-        finally:
-            resume = time.monotonic()
-            self.send("resume")
-        return self.engine.wait("resumed", resume)
+        return check_pause(need(self.engine, "no engine"))
 
     def read_displays(self):
         return displays(self.call("displays"))
@@ -344,20 +338,22 @@ class Suite(StateChecks):
     def display_checks(self, stack):
         self.check("displays.watch.initial", SAFE, "same snapshot as displays", self.watch_start, stack)
         owned = False
+        width, height = oriented_size((720, 1280), self.package)
         try:
             def attach():
                 nonlocal owned
                 need(self.port not in self.read_displays(), f"port {self.port} occupied")
-                self.send(f"display {self.port} 720 1280 60")
+                self.send(f"display {self.port} {width} {height} 60")
                 owned = True
-                self.display = self.mode(720, 1280)
+                self.display = self.mode(width, height)
                 return self.display
 
-            self.check("display.attach", RESTORE, "720 x 1280 on free port", attach)
+            self.check("display.attach", RESTORE, f"{width} x {height} on free port", attach)
             self.check("displays.watch.add", SAFE, "new port in snapshot", self.watch_mode)
             self.check("engine.subscribe.port", SAFE, "only requested port", self.filtered)
-            self.check("launch", RESTORE, "new pixels after launch", self.launch)
+            self.check("launch", RESTORE, "sustained app content after launch", self.launch)
             self.check("adb.focus", SAFE, "launched package resumed on test display", self.focus)
+            self.accessibility()
             resized = self.check("display.resize", RESTORE, "960 x 720 in both protocols", self.resize)
             self.check("displays.watch.resize", SAFE, "changed panel size", self.watch_mode, resized)
             self.check("displays.watch.rotate", RESTORE, "quarter turn with unchanged panel",
@@ -413,7 +409,7 @@ class Suite(StateChecks):
                         return f"layout and frame for {self.port}"
             raise TimeoutError(f"Events: {seen}")
 
-    def picture(self, since, previous=None):
+    def picture(self, since):
         deadline = time.monotonic() + self.args.timeout
         while time.monotonic() < deadline:
             when, event = self.engine.event(deadline)
@@ -423,18 +419,20 @@ class Suite(StateChecks):
             if (layout.width, layout.height) != (self.display["width"], self.display["height"]):
                 continue
             rgb = self.engine.ring.snapshot(self.engine.sequence)
-            if rgb is not None and rgb != previous:
+            if rgb is not None:
                 return rgb
         raise TimeoutError("No matching frame")
 
     def launch(self):
         app = need(self.app, "no matching launcher")
         need(self.display, "no test display")
-        before = self.picture(0)
+        log = LaunchLog(self.args)
+        before = baseline(self.engine)
         start = self.guest.launch(package=self.package, activity=app["activity"], display=self.display["id"])
-        after = self.picture(start, before)
-        save_png(self.args.output / "launch.png", self.engine.layout, after)
-        return f"{self.package} on display {self.display['id']}, launch.png"
+        size = (self.display["width"], self.display["height"])
+        layout, rgb, timings = app_picture(self.engine, start, before, size, self.package, log)
+        save_png(self.args.output / "launch.png", layout, rgb)
+        return dict(package=self.package, display=self.display["id"], png="launch.png", **timings)
 
     def resize(self):
         need(self.display, "no test display")
