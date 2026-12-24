@@ -67,7 +67,10 @@ player_patches() (
     'device/generic/goldfish 6d6774dfaa9afa24226c088e2a454e864b253c28 goldfish-hwc3'
   )
   if [[ ${2:-} == microg ]]; then
-    entries=('device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 microg/cuttlefish-microg')
+    entries=(
+      'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 microg/cuttlefish-microg'
+      'frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451 microg/frameworks-base-microg'
+    )
   fi
   for entry in "${entries[@]}"; do
     read -r project pin name <<< "$entry"
@@ -197,9 +200,9 @@ Soong chooses build parallelism. Keep both patches with the recorded revisions. 
 
 ## Optional microG image
 
-The [second product](microg/aosp_player_cf_arm64_microg.mk) inherits the player and installs microG Services (GmsCore) and microG Companion as privileged apps on `system_ext`. The default build needs neither the APKs nor the extra [Cuttlefish patch](microg/cuttlefish-microg.patch). That patch extends the player's adb and provisioning settings to the new product name.
+The [second product](microg/aosp_player_cf_arm64_microg.mk) inherits the player and installs microG Services (GmsCore) and microG Companion as privileged apps on `system_ext`. The default build needs neither the APKs nor the variant's two patches. [The Cuttlefish patch](microg/cuttlefish-microg.patch) extends the player's adb and provisioning settings to the new product name. [The framework patch](microg/frameworks-base-microg.patch) reports Google's certificate for microG's two packages. Never build the default product from a tree that has the framework patch, because the patch does not check the product name.
 
-Android reports the real microG signer. The signature checks in microG Self-Check will fail. Apps that require Google's signing certificate can reject both packages before using any service. For apps that accept microG, try these checks after boot.
+[Signature spoofing for microG](microg/README.md) covers what that change does, how to try it on a repacked stock image and what to check on a device. Try these after boot too.
 
 - For push, open microG Settings, enable Google device registration and Cloud Messaging, then start the client app. Test delivery again after the guest goes idle. GmsCore is exempt from power saving. A suspended VM cannot receive messages.
 - Test map display and a location request separately. Maps support varies by API. A location fix depends on the guest's available providers and data. The image adds no Mac location feed.
@@ -233,7 +236,7 @@ sed 's/^PRODUCT = "aosp_player_cf_arm64"$/PRODUCT = "aosp_player_cf_arm64_microg
 
 Check both APKs in `SYSTEM_EXT/priv-app` against the downloaded files after release signing. Both have compressed dex. Soong copies them intact and skips its compression check. Android skips native library extraction for bundled apps, so the fetch step also extracts GmsCore's ARM64 libraries. Check that `EmulatteGmsCore/lib/arm64` resolves to `/system_ext/lib/EmulatteGmsCore` on the guest.
 
-To undo the patches, run `player_patches remove microg` before `player_patches remove`. Keep the variant's output and writable VM state separate from the default image. This variant has yet to be built or booted.
+To undo the patches, run `player_patches remove microg` before `player_patches remove`. Run `m installclean` before building the default product again. Keep the variant's output and writable VM state separate from the default image. This variant has yet to be built or booted.
 
 ## Check the output before boot
 
