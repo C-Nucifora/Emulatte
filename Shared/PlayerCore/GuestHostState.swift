@@ -3,7 +3,10 @@ import Foundation
 /// The Mac settings that Android should match. A nil item is left as Android has it.
 public struct GuestHostState: Equatable, Sendable {
   public enum Item: String, CaseIterable, Sendable {
-    case appearance, languages, hour24, fontScale
+    case appearance, languages, hour24, fontScale, reduceMotion, increaseContrast
+
+    /// Switched together. Older guest images do not know them.
+    public static let accessibility: Set<Item> = [.reduceMotion, .increaseContrast]
   }
 
   public enum Appearance: String, Sendable {
@@ -14,15 +17,19 @@ public struct GuestHostState: Equatable, Sendable {
   public var languages: [String]?
   public var hour24: Bool?
   public var fontScale: Double?
+  public var reduceMotion: Bool?
+  public var increaseContrast: Bool?
 
   public init(
     appearance: Appearance? = nil, languages: [String]? = nil, hour24: Bool? = nil,
-    fontScale: Double? = nil
+    fontScale: Double? = nil, reduceMotion: Bool? = nil, increaseContrast: Bool? = nil
   ) {
     self.appearance = appearance
     self.languages = languages
     self.hour24 = hour24
     self.fontScale = fontScale
+    self.reduceMotion = reduceMotion
+    self.increaseContrast = increaseContrast
   }
 
   /// The Mac's preferred languages as Android should list them. A tag without a
@@ -91,9 +98,10 @@ public enum HostTextSize: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum GuestHostStateSync: Equatable, Sendable {
-  /// The items that Android still takes from the Mac. The user changed the
-  /// others in Android.
-  case applied(following: Set<GuestHostState.Item>)
+  /// The items that Android still takes from the Mac, and the ones the guest
+  /// image is too old to know. The user changed the rest in Android.
+  case applied(
+    following: Set<GuestHostState.Item>, unsupported: Set<GuestHostState.Item> = [])
   /// Android answered but could not apply something.
   case rejected(String)
   case unsupported
@@ -109,6 +117,8 @@ public struct HostStateFollowing: Equatable, Sendable {
   public private(set) var off: Set<GuestHostState.Item>
   public private(set) var pendingResume: Set<GuestHostState.Item>
   public private(set) var held: Set<GuestHostState.Item> = []
+  /// Items the connected guest image does not know.
+  public private(set) var unsupported: Set<GuestHostState.Item> = []
 
   public init(
     off: Set<GuestHostState.Item> = optIn, pendingResume: Set<GuestHostState.Item> = []
@@ -140,6 +150,8 @@ public struct HostStateFollowing: Equatable, Sendable {
     if off.contains(.languages) { result.languages = nil }
     if off.contains(.hour24) { result.hour24 = nil }
     if off.contains(.fontScale) { result.fontScale = nil }
+    if off.contains(.reduceMotion) { result.reduceMotion = nil }
+    if off.contains(.increaseContrast) { result.increaseContrast = nil }
     return result
   }
 
@@ -149,9 +161,11 @@ public struct HostStateFollowing: Equatable, Sendable {
     _ result: GuestHostStateSync, resumed: Set<GuestHostState.Item>
   ) {
     switch result {
-    case .applied(let following):
+    case .applied(let following, let missing):
       pendingResume.subtract(resumed)
+      unsupported = missing
       held = Set(GuestHostState.Item.allCases).subtracting(following).subtracting(pendingResume)
+        .subtracting(missing)
     case .rejected:
       // Asking again with every later change could override a newer choice.
       pendingResume.subtract(resumed)
@@ -163,6 +177,7 @@ public struct HostStateFollowing: Equatable, Sendable {
   /// What Android holds is unknown until it answers again.
   public mutating func disconnected() {
     held = []
+    unsupported = []
   }
 }
 
@@ -210,11 +225,28 @@ extension GuestClient {
   public func setHostState(
     _ state: GuestHostState, resume: Set<GuestHostState.Item> = []
   ) async throws -> GuestHostStateSync {
+    do {
+      return try await sendHostState(state, resume: resume)
+    } catch GuestError.rejected(let reason)
+      where reason == "resume holds an unknown item"
+      && !resume.isDisjoint(with: GuestHostState.Item.accessibility)
+    {
+      // A guest from before these items rejects the whole request over their
+      // names. It ignores their fields, so only `resume` has to change.
+      return try await sendHostState(
+        state, resume: resume.subtracting(GuestHostState.Item.accessibility))
+    }
+  }
+
+  private func sendHostState(
+    _ state: GuestHostState, resume: Set<GuestHostState.Item>
+  ) async throws -> GuestHostStateSync {
     let resumed = GuestHostState.Item.allCases.filter(resume.contains).map(\.rawValue)
     let payload = try JSONEncoder().encode(
       HostStateRequest(
         appearance: state.appearance?.rawValue, languages: state.languages, hour24: state.hour24,
-        fontScale: state.fontScale, resume: resumed.isEmpty ? nil : resumed))
+        fontScale: state.fontScale, reduceMotion: state.reduceMotion,
+        increaseContrast: state.increaseContrast, resume: resumed.isEmpty ? nil : resumed))
     let socket = try GuestSocket()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
@@ -242,8 +274,14 @@ extension GuestClient {
     guard let reply = try? JSONDecoder().decode(HostStateReply.self, from: body), reply.v == 1
     else { throw GuestError.invalidReply }
     if reply.ok {
-      guard let following = reply.following else { throw GuestError.invalidReply }
-      return .applied(following: Set(following.compactMap(GuestHostState.Item.init(rawValue:))))
+      guard let names = reply.following else { throw GuestError.invalidReply }
+      let following = Set(names.compactMap(GuestHostState.Item.init(rawValue:)))
+      // A guest that knows the newer items says which ones it has stopped, so
+      // every item it knows is in one list or the other.
+      let known =
+        reply.held.map { following.union($0.compactMap(GuestHostState.Item.init(rawValue:))) }
+      let unsupported = GuestHostState.Item.accessibility.subtracting(known ?? [])
+      return .applied(following: following, unsupported: unsupported)
     }
     let reason = reply.error?.trimmingCharacters(in: .whitespacesAndNewlines)
     if reason?.lowercased() == "unknown operation" { return .unsupported }
@@ -295,6 +333,8 @@ private struct HostStateRequest: Encodable, Sendable {
   let languages: [String]?
   let hour24: Bool?
   let fontScale: Double?
+  let reduceMotion: Bool?
+  let increaseContrast: Bool?
   let resume: [String]?
 }
 
@@ -303,4 +343,5 @@ private struct HostStateReply: Decodable, Sendable {
   let ok: Bool
   let error: String?
   let following: [String]?
+  let held: [String]?
 }

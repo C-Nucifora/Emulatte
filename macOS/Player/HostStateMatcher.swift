@@ -2,8 +2,8 @@ import AppKit
 import PlayerCore
 import SwiftUI
 
-/// Sends the Mac's appearance, languages, time format and text size to Android
-/// when a session starts and whenever one of them changes.
+/// Sends the Mac's appearance, languages, time format, text size, motion and
+/// contrast to Android when a session starts and whenever one of them changes.
 @MainActor
 final class HostStateMatcher: NSObject, ObservableObject {
   private static let textSizeKey = "hostStateTextSize"
@@ -40,8 +40,11 @@ final class HostStateMatcher: NSObject, ObservableObject {
       ?? .standard
     super.init()
     NotificationCenter.default.addObserver(
-      self, selector: #selector(localeChanged),
+      self, selector: #selector(hostSettingChanged),
       name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(hostSettingChanged),
+      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
   }
 
   /// Shows the switches of the instance that runs now or would start next.
@@ -91,8 +94,10 @@ final class HostStateMatcher: NSObject, ObservableObject {
     send()
   }
 
-  func set(_ item: GuestHostState.Item, on: Bool) {
-    following.set(item, on: on)
+  func set(_ items: [GuestHostState.Item], on: Bool) {
+    var next = following
+    for item in items { next.set(item, on: on) }
+    following = next
     send()
   }
 
@@ -152,11 +157,13 @@ final class HostStateMatcher: NSObject, ObservableObject {
       appearance: dark ? .dark : .light,
       languages: languages.isEmpty ? nil : languages,
       hour24: pattern.map(GuestHostState.uses24Hour(pattern:)),
-      fontScale: textSize.fontScale)
+      fontScale: textSize.fontScale,
+      reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+      increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
   }
 
   /// The notification can arrive on any thread.
-  @objc private nonisolated func localeChanged() {
+  @objc private nonisolated func hostSettingChanged() {
     Task { @MainActor in self.send() }
   }
 }
@@ -169,10 +176,11 @@ struct MatchMacSection: View {
   var body: some View {
     Section {
       Group {
-        toggle("Appearance", .appearance)
-        toggle("Text size", .fontScale)
-        toggle("Language and region", .languages)
-        toggle("12 or 24-hour time", .hour24)
+        toggle("Appearance", [.appearance])
+        toggle("Text size", [.fontScale])
+        toggle("Language and region", [.languages])
+        toggle("12 or 24-hour time", [.hour24])
+        toggle("Reduce Motion and Increase Contrast", [.reduceMotion, .increaseContrast])
       }
       .disabled(!canEdit)
       Picker("Android text size", selection: $matcher.textSize) {
@@ -189,6 +197,9 @@ struct MatchMacSection: View {
         "Language and region, and the time format, are off until you turn them on. Every Android app can read them. Each Android instance has its own switches."
       )
       Text(
+        "Reduce Motion and Increase Contrast start on. Android apps can see both of these settings."
+      )
+      Text(
         "If you change one of these in Android’s settings, the Mac leaves it alone. Turn its switch on again to match the Mac. Changing the language restarts open Android apps."
       )
       if !matcher.isSupported {
@@ -202,21 +213,36 @@ struct MatchMacSection: View {
     .onAppear { matcher.send() }
   }
 
-  private func toggle(_ title: String, _ item: GuestHostState.Item) -> some View {
+  private func toggle(_ title: String, _ items: [GuestHostState.Item]) -> some View {
     Toggle(
       isOn: Binding(
-        get: { matcher.following.isOn(item) },
-        set: { matcher.set(item, on: $0) }
+        get: { items.allSatisfy(matcher.following.isOn) },
+        set: { matcher.set(items, on: $0) }
       )
     ) {
       VStack(alignment: .leading, spacing: 4) {
         Text(title)
-        if matcher.following.held.contains(item), !matcher.following.off.contains(item) {
-          Text("Changed in Android.")
+        if let note = note(items) {
+          Text(note)
             .font(.callout)
             .foregroundStyle(.secondary)
         }
       }
     }
+  }
+
+  private func note(_ items: [GuestHostState.Item]) -> String? {
+    let on = items.filter { !matcher.following.off.contains($0) }
+    if on.contains(where: matcher.following.unsupported.contains) {
+      return "This Android image is too old to match these. Use a newer build."
+    }
+    let held = on.filter(matcher.following.held.contains)
+    if held.isEmpty { return nil }
+    // One switch covers two settings, so say which of them Android keeps.
+    if held.count < items.count {
+      let name = held[0] == .reduceMotion ? "Reduce Motion" : "Increase Contrast"
+      return "\(name) changed in Android."
+    }
+    return "Changed in Android."
   }
 }

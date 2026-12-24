@@ -5,7 +5,12 @@
 
   @testable import PlayerCore
 
-  private let everything =
+  private let everything = """
+    {"v":1,"ok":true,"held":[],"following":["appearance","hour24","fontScale","languages",\
+    "reduceMotion","increaseContrast"]}
+    """
+  /// A guest from before motion and contrast: no `held`, and neither name.
+  private let older =
     #"{"v":1,"ok":true,"following":["appearance","hour24","fontScale","languages"]}"#
   private let unknown = #"{"v":1,"ok":false,"error":"unknown operation"}"#
 
@@ -16,15 +21,17 @@
         script: { guest in
           try guest.expectRequest([
             "v": 1, "op": "host.state", "appearance": "dark", "languages": ["en-AU", "fr-FR"],
-            "hour24": false, "fontScale": 1.25, "resume": ["appearance", "hour24"],
+            "hour24": false, "fontScale": 1.25, "reduceMotion": true, "increaseContrast": false,
+            "resume": ["appearance", "hour24", "reduceMotion"],
           ])
           try guest.reply(everything)
         },
         test: { client in
           let result = try await client.setHostState(
             GuestHostState(
-              appearance: .dark, languages: ["en-AU", "fr-FR"], hour24: false, fontScale: 1.25),
-            resume: [.hour24, .appearance])
+              appearance: .dark, languages: ["en-AU", "fr-FR"], hour24: false, fontScale: 1.25,
+              reduceMotion: true, increaseContrast: false),
+            resume: [.reduceMotion, .hour24, .appearance])
           #expect(result == .applied(following: Set(GuestHostState.Item.allCases)))
         })
     }
@@ -33,11 +40,87 @@
       try await withGuest(
         script: { guest in
           try guest.expectRequest(["v": 1, "op": "host.state", "hour24": true])
-          try guest.reply(#"{"v":1,"ok":true,"following":["hour24","wallpaper"]}"#)
+          try guest.reply(
+            #"{"v":1,"ok":true,"following":["hour24","wallpaper"],"#
+              + #""held":["reduceMotion","increaseContrast"]}"#)
         },
         test: { client in
           let result = try await client.setHostState(GuestHostState(hour24: true))
           #expect(result == .applied(following: [.hour24]))
+        })
+    }
+
+    @Test func anOlderGuestLacksMotionAndContrast() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "host.state", "reduceMotion": true])
+          try guest.reply(older)
+        },
+        test: { client in
+          let result = try await client.setHostState(GuestHostState(reduceMotion: true))
+          #expect(
+            result
+              == .applied(
+                following: [.appearance, .languages, .hour24, .fontScale],
+                unsupported: GuestHostState.Item.accessibility))
+          var following = HostStateFollowing(off: [])
+          following.received(result, resumed: [])
+          // Not knowing an item is different from the user changing it.
+          #expect(following.held.isEmpty)
+          #expect(following.unsupported == GuestHostState.Item.accessibility)
+          following.disconnected()
+          #expect(following.unsupported.isEmpty)
+        })
+    }
+
+    @Test func dropsResumeNamesThatAnOlderGuestRejects() async throws {
+      let attempts = Mutex(0)
+      try await withTemporaryFolder { runtime in
+        try await withGuest(
+          in: runtime, connections: 2,
+          script: { guest in
+            let attempt = attempts.withLock {
+              $0 += 1
+              return $0
+            }
+            let resume =
+              attempt == 1 ? ["hour24", "reduceMotion", "increaseContrast"] : ["hour24"]
+            try guest.expectRequest([
+              "v": 1, "op": "host.state", "hour24": true, "resume": resume,
+            ])
+            try guest.reply(
+              attempt == 1
+                ? #"{"v":1,"ok":false,"error":"resume holds an unknown item"}"# : older)
+          },
+          test: { client in
+            let result = try await client.setHostState(
+              GuestHostState(hour24: true),
+              resume: [.hour24, .reduceMotion, .increaseContrast])
+            #expect(
+              result
+                == .applied(
+                  following: [.appearance, .languages, .hour24, .fontScale],
+                  unsupported: GuestHostState.Item.accessibility))
+          })
+      }
+      #expect(attempts.withLock { $0 } == 2)
+    }
+
+    @Test func aStoppedAccessibilityItemIsHeldNotUnsupported() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "host.state", "increaseContrast": true])
+          try guest.reply(
+            #"{"v":1,"ok":true,"held":["increaseContrast"],"following":["appearance","#
+              + #""hour24","fontScale","languages","reduceMotion"]}"#)
+        },
+        test: { client in
+          let result = try await client.setHostState(GuestHostState(increaseContrast: true))
+          var following = HostStateFollowing(off: [])
+          following.received(result, resumed: [])
+          #expect(following.held == [.increaseContrast])
+          #expect(following.unsupported.isEmpty)
+          #expect(following.isOn(.reduceMotion))
         })
     }
 
@@ -120,7 +203,7 @@
     @Test func guestReportTurnsHeldItemsOff() {
       var following = HostStateFollowing(off: [])
       following.received(.applied(following: [.appearance, .hour24]), resumed: [])
-      #expect(following.held == [.languages, .fontScale])
+      #expect(following.held == [.languages, .fontScale, .reduceMotion, .increaseContrast])
       #expect(following.isOn(.appearance))
       #expect(!following.isOn(.languages))
       following.disconnected()
@@ -167,6 +250,18 @@
       #expect(following.outgoing(state) == GuestHostState(appearance: .dark, fontScale: 1.0))
     }
 
+    @Test func motionAndContrastStartOn() {
+      let following = HostStateFollowing()
+      #expect(following.isOn(.reduceMotion))
+      #expect(following.isOn(.increaseContrast))
+      var off = following
+      off.set(.reduceMotion, on: false)
+      off.set(.increaseContrast, on: false)
+      let state = GuestHostState(reduceMotion: true, increaseContrast: true)
+      #expect(following.outgoing(state) == state)
+      #expect(off.outgoing(state) == GuestHostState())
+    }
+
     @Test func languagesAndTheTimeFormatAreOptIn() {
       let following = HostStateFollowing()
       #expect(following.isOn(.appearance))
@@ -187,10 +282,13 @@
       var first = store[one]
       first.set(.languages, on: true)
       first.set(.appearance, on: false)
+      first.set(.reduceMotion, on: false)
       store[one] = first
       let reopened = HostStateStore(defaults: defaults)
       #expect(reopened[one].isOn(.languages))
       #expect(!reopened[one].isOn(.appearance))
+      #expect(!reopened[one].isOn(.reduceMotion))
+      #expect(reopened[one].isOn(.increaseContrast))
       #expect(reopened[one].pendingResume == [.languages])
       #expect(reopened[two] == HostStateFollowing())
     }
