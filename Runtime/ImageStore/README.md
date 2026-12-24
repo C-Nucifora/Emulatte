@@ -68,7 +68,7 @@ set is visible and may not survive a power loss. Check the volume and retry.
 Space estimates count disk blocks for missing chunks, nonzero extents and
 the record. They exclude filesystem metadata. Reinstalling the same image set
 checks each file in staging through a hard link. The installer rebuilds only
-missing or damaged images.
+missing or damaged images. It also rebuilds an image that has another hard link.
 
 ## Transfer and decoding
 

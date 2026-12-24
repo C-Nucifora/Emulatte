@@ -63,4 +63,19 @@ struct PlantedFileTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path) == ["keep"])
     #expect(try Data(contentsOf: file) == Data([1]))
   }
+
+  @Test func reusedImageKeepsNoOutsideLink() async throws {
+    let fixture = try Fixture()
+    let store = fixture.store(try fixture.make())
+    _ = try await store.install(from: base)
+    let image = store.images.appending(path: "boot.img")
+    let outside = fixture.root.appending(path: "outside.img")
+    try FileManager.default.linkItem(at: image, to: outside)
+
+    _ = try await store.install(from: base)
+    let handle = try FileHandle(forWritingTo: outside)
+    try handle.write(contentsOf: Data("evil".utf8))
+    try handle.close()
+    try fixture.check(store, sequence: 1)
+  }
 }

@@ -133,7 +133,9 @@ struct Storage {
     // Without a trusted record, Images itself can be a link to another folder.
     guard lstat(current.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
       lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-      info.st_size == image.size else { return false }
+      // A second name elsewhere could still change the file after this check.
+      info.st_nlink == 1, info.st_size == image.size
+    else { return false }
     try FileManager.default.linkItem(at: source, to: target)
     do {
       try verify(image, progress: progress)
