@@ -59,7 +59,8 @@ extension GuestClient {
     let summary = archive.summary
     let package = summary.packageName
     var confirmed = 0
-    var copied: Set<String> = []
+    // Kept if this try fails before it can list the files.
+    var copied = earlier?.copied ?? []
     var current: String?
     progress(0)
     do {

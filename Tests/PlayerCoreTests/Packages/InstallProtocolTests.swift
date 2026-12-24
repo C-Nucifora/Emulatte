@@ -166,11 +166,12 @@
         listing: permissionReply, imports: []
       ) { client, archive in
         do {
-          try await client.install(archive)
+          try await client.install(archive, resuming: earlier(copied: ["main.obb"]))
           Issue.record("Expected a setup failure.")
         } catch let failure as GameDataFailure {
           #expect(failure.reason == .needsPermission)
           #expect(failure.file == nil)
+          #expect(failure.copied == ["main.obb"])
         }
       }
     }
