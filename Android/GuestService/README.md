@@ -389,7 +389,7 @@ A clip produces a `changed` event only if all of these hold:
 - The text is at most 1,048,576 UTF-8 bytes (1 MiB). Longer clips are skipped silently without advancing `seq` and without ending the watch; explicit `clipboard.get` can still pull them up to the Mac's 16 MiB reply frame cap.
 - Its `ClipDescription.getTimestamp()` differs from the last seen timestamp (when non-zero), which suppresses the duplicate callback Android's text classifier fires after classifying a clip.
 
-Only one `clipboard.watch` can run at a time. A second request gets an error reply with `"code":"busy"` and leaves the active watch untouched. The socket sets a 5-second send timeout so a stalled host cannot hold the slot.
+Only one `clipboard.watch` can run at a time. A second request gets an error reply with `"code":"busy"` and leaves the active watch untouched. Each frame has a 5-second write deadline, including partial writes. A timeout or loss of access during a write closes the stream. Discard any incomplete frame and reconnect.
 
 ### File import
 

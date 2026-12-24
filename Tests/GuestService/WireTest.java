@@ -73,6 +73,31 @@ final class WireTest {
             Wire.writeReply(out, "a".repeat(MIB + 1));
             bytes(frame(filled(MIB + 1)), out.toByteArray());
         });
+        test("reply: short writes and retries share the original deadline", () -> {
+            long[] clock = {100};
+            Sink out = new Sink();
+            Wire.writeTimedReply("é😀", 5_000, () -> clock[0], (data, offset, remaining) -> {
+                equal(5_100, (int) clock[0] + remaining);
+                clock[0] += 10;
+                if (clock[0] == 110) {
+                    return 0;
+                }
+                out.write(data, offset, 1);
+                return 1;
+            });
+            bytes(frame(utf8("é😀")), out.toByteArray());
+        });
+        test("reply: a trickle of progress cannot renew the timeout", () -> {
+            long[] clock = {0};
+            Sink out = new Sink();
+            fails(IOException.class, () -> Wire.writeTimedReply("hello", 5_000, () -> clock[0],
+                    (data, offset, remaining) -> {
+                        clock[0] += 1_000;
+                        out.write(data, offset, 1);
+                        return 1;
+                    }));
+            equal(5, out.size());
+        });
 
         test("copy: short reads deliver the exact length and no more", () -> {
             Source in = new Source(utf8("0123456789NEXT"), 3);
