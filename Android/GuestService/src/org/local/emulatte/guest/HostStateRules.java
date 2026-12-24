@@ -60,6 +60,16 @@ final class HostStateRules {
     /** The memory to keep, and whether to write the wanted value and then remember the result. */
     record Decision(Memory memory, boolean write) {}
 
+    record Write(String previous, String wanted) {
+        Memory confirm(String current) throws RequestException {
+            if (current.equals(previous)) {
+                throw new RequestException("Android refused the change");
+            }
+            // A different value can be a user edit that raced the write. Leave it alone.
+            return new Memory(!current.equals(wanted), wanted, current);
+        }
+    }
+
     /**
      * Takes raw JSON values, with arrays as lists, or null for a missing field. Checks all of them
      * before anything changes.

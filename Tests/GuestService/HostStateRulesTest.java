@@ -89,6 +89,18 @@ final class HostStateRulesTest {
                 equal(true, decide(followed(DARK), DARK, LIGHT).write()));
         test("follow: the same value again writes nothing", () ->
                 equal(false, decide(followed(DARK), DARK, DARK).write()));
+        test("follow: consecutive font updates use the live value", () -> {
+            HostStateRules.Write first = new HostStateRules.Write("1.0", "1.15");
+            HostStateRules.Memory applied = first.confirm("1.15");
+            checkWrite(applied, "1.15", "1.3", true);
+            checkWrite(applied, "1.3", "1.15", false);
+            rejected("refused", () -> first.confirm("1.0"));
+        });
+        test("follow: a third value at readback belongs to Android", () -> {
+            HostStateRules.Memory changed = new HostStateRules.Write("1.0", "1.15").confirm("1.3");
+            equal(true, changed.held());
+            checkWrite(changed, "1.3", "1.0", false);
+        });
         test("follow: a change in Android stops the item", () -> {
             HostStateRules.Decision decision = decide(followed(DARK), LIGHT, DARK);
             equal(false, decision.write());
@@ -150,6 +162,11 @@ final class HostStateRulesTest {
 
     private static HostStateRules.Memory followed(String value) {
         return new HostStateRules.Memory(false, value, value);
+    }
+
+    private static void checkWrite(HostStateRules.Memory memory, String current, String wanted,
+            boolean expected) {
+        equal(expected, HostStateRules.decide(memory, current, "1.0", wanted, false).write());
     }
 
     private interface Body {
