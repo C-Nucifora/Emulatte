@@ -92,6 +92,24 @@
       }
     }
 
+    @Test func readsLargeExpansionSizesWithoutInflatingThePayload() throws {
+      let name = String(repeating: "é", count: 125) + "a.obb"
+      let size = 3 << 30
+      let bundle = try zip([
+        ZipFile("base.apk", try makeAPK()),
+        ZipFile(
+          "Android/obb/\(playerPackage)/\(name)", Data([1]), deflated: true, claimedSize: size),
+      ])
+      try withFiles([("player.xapk", bundle)]) { urls in
+        let archive = try PackageArchive(url: urls[0])
+        let file = try #require(archive.summary.obbFiles.first)
+        #expect(file.name == name)
+        #expect(file.size == UInt64(size))
+        // Only streaming can reveal that the payload is shorter than the directory claims.
+        #expect(throws: PackageError.self) { try archive.stream(file) { _ in } }
+      }
+    }
+
     @Test func missingDeclaredExpansionNamesTheMissingEntry() throws {
       let manifest = #"{"expansions":[{"file":"missing.obb"}]}"#
       let bundle = try zip([

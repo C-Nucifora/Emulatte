@@ -139,13 +139,29 @@
       }
     }
 
-    @Test func reportsPermissionFailureAfterAnEarlierFileSucceeded() async throws {
+    @Test func detectsMissingPermissionWhenListingGameData() async throws {
+      try await withGame(
+        files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data())],
+        listing: permissionReply, imports: []
+      ) { client, archive in
+        do {
+          try await client.install(archive)
+          Issue.record("Expected a setup failure.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.reason == .needsPermission)
+          #expect(failure.file == nil)
+        }
+      }
+    }
+
+    @Test func countsBothExistingAndCopiedFilesOnFailure() async throws {
       try await withGame(
         files: [
           ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 1)),
           ZipFile("Android/obb/\(playerPackage)/patch.obb", Data()),
+          ZipFile("Android/obb/\(playerPackage)/old.obb", Data(count: 5)),
         ],
-        listing: #"{"v":1,"ok":true,"files":[]}"#,
+        listing: #"{"v":1,"ok":true,"files":[{"name":"old.obb","size":5}]}"#,
         imports: [
           { guest in
             try guest.expectRequest([
@@ -158,10 +174,7 @@
             try guest.expectRequest([
               "v": 1, "op": "obb.import", "package": playerPackage, "name": "patch.obb", "size": 0,
             ])
-            try guest.reply("""
-              {"v":1,"ok":false,"error":"Allow Emulatte Guest Service to install unknown apps \
-              in Android Settings, then restart Android for expansion file access."}
-              """)
+            try guest.reply(permissionReply)
           },
         ]
       ) { client, archive in
@@ -170,7 +183,8 @@
           Issue.record("Expected a setup failure.")
         } catch let failure as GameDataFailure {
           #expect(failure.reason == .needsPermission)
-          #expect(failure.confirmed == 1)
+          #expect(failure.confirmed == 2)
+          #expect(failure.total == 3)
           #expect(failure.file == "patch.obb")
         }
       }
@@ -218,6 +232,11 @@
       }
     }
   }
+
+  private let permissionReply = """
+    {"v":1,"ok":false,"error":"Allow Emulatte Guest Service to install unknown apps \
+    in Android Settings, then restart Android for expansion file access."}
+    """
 
   private func withGame(
     files: [ZipFile], listing: String,

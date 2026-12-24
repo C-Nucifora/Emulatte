@@ -61,19 +61,20 @@ extension GuestClient {
     do {
       try Task.checkCancellation()
       let existing = Set(try await listObb(package: package))
-      var completed: UInt64 = 0
-      for file in summary.obbFiles {
+      let pending = summary.obbFiles.filter { file in
+        !existing.contains(GuestObbFile(name: file.name, size: file.size))
+      }
+      confirmed = summary.obbFiles.count - pending.count
+      var completed = summary.obbBytes - pending.reduce(UInt64(0)) { $0 + $1.size }
+      if completed > 0 { progress(completed) }
+      for file in pending {
         current = file.name
         try Task.checkCancellation()
-        if existing.contains(GuestObbFile(name: file.name, size: file.size)) {
-          progress(completed + file.size)
-        } else {
-          try await importObb(
-            package: package, name: file.name, size: file.size,
-            progress: { [completed] sent in progress(completed + sent) }
-          ) { write in
-            try archive.stream(file, write)
-          }
+        try await importObb(
+          package: package, name: file.name, size: file.size,
+          progress: { [completed] sent in progress(completed + sent) }
+        ) { write in
+          try archive.stream(file, write)
         }
         completed += file.size
         confirmed += 1
