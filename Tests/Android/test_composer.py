@@ -570,7 +570,9 @@ class Cache(Scratch):
 
         def base(args, pins, aosp, path):
             calls.append("base")
-            path.mkdir(parents=True)
+            (path / "out/lib").mkdir(parents=True)
+            (path / "out/lib/libyuv_static.a").write_bytes(b"proven")
+            (path / "tree-id").write_text(inputs.tree_id(path / "out").hex() + "\n")
 
         def patched(args, pins, aosp, base, result):
             calls.append("patched")
@@ -607,6 +609,54 @@ class Cache(Scratch):
         self.assertEqual(len(calls), 5)
         self.assertTrue((cache / "lock").is_file())
 
+    def run_cached(self, *options):
+        """Run main with a stand-in compiler. Returns the calls it made."""
+        stock, change = self.write("stock.apex", "stock"), self.work / "change.patch"
+        calls = []
+
+        def base(args, pins, aosp, path):
+            calls.append("base")
+            (path / "out/lib").mkdir(parents=True)
+            (path / "out/lib/libyuv_static.a").write_bytes(b"proven")
+            (path / "tree-id").write_text(inputs.tree_id(path / "out").hex() + "\n")
+
+        def patched(args, pins, aosp, base, result):
+            calls.append("patched")
+            result.mkdir(parents=True)
+            for name in (apex.NAME, build.MODULE):
+                (result / name).write_bytes(b"built")
+            (result / "sha256").write_text("".join(
+                f"{inputs.sha256(result / name)}  {name}\n" for name in (apex.NAME, build.MODULE)))
+
+        pins = {"stock": {"apex": hashlib.sha256(b"stock").hexdigest()}}
+        with patch("inputs.load", return_value=pins), patch("inputs.fetch"), \
+                patch("build.build_base", side_effect=base), patch("build.build_patched", side_effect=patched), \
+                contextlib.redirect_stdout(io.StringIO()):
+            build.main([str(self.work / "cache"), "--stock-apex", str(stock), "--otatools", str(self.work),
+                        "--patch", str(change), *options])
+        return calls
+
+    def test_changed_base_is_refused(self):
+        self.write("change.patch", "1")
+        self.assertEqual(self.run_cached(), ["base", "patched"])
+        self.write("change.patch", "2")
+        self.assertEqual(self.run_cached(), ["patched"])
+        base, = (self.work / "cache/base").iterdir()
+        library = base / "out/lib/libyuv_static.a"
+        self.write("change.patch", "3")
+        library.write_bytes(b"planted")
+        with self.assertRaisesRegex(ValueError, "cached base differs"):
+            self.run_cached()
+        library.unlink()
+        with self.assertRaisesRegex(ValueError, "cached base differs"):
+            self.run_cached()
+        library.write_bytes(b"proven")
+        self.assertEqual(self.run_cached(), ["patched"])
+        self.write("change.patch", "4")
+        (base / "tree-id").unlink()
+        with self.assertRaisesRegex(ValueError, "cached base differs"):
+            self.run_cached()
+
     def test_tree_links_inputs_and_patches_a_copy(self):
         aosp = self.work / "aosp"
         self.write("aosp/device/generic/goldfish/hals/hwc3/Display.cpp", "stock\n")
@@ -615,15 +665,21 @@ class Cache(Scratch):
                                             "@@ -1 +1 @@\n-stock\n+patched\n")
         pins = {"trees": {"device/generic/goldfish": (), "external/demo": ()}, "files": {"prebuilts/tool": ()}}
         base = build.tree(self.work / "base", aosp, pins)
-        (base / "out/lib").mkdir()
+        for name in build.SHARED:
+            (base / "out" / name).mkdir()
+        (base / "out/lib/libyuv_static.a").write_text("shared")
         patched = build.tree(self.work / "patched/tree", aosp, pins, [change], base)
         self.assertEqual((base / "device/generic/goldfish/hals/hwc3/Display.cpp").read_text(), "stock\n")
         self.assertEqual((patched / "device/generic/goldfish/hals/hwc3/Display.cpp").read_text(), "patched\n")
         self.assertEqual((aosp / "device/generic/goldfish/hals/hwc3/Display.cpp").read_text(), "stock\n")
         # Relative links keep a cache usable after it moves.
         self.assertEqual(os.readlink(patched / "external"), "../../aosp/external")
-        self.assertEqual(os.readlink(patched / "out/lib"), "../../../base/out/lib")
-        self.assertTrue((patched / "out/lib").is_dir())
+        self.assertEqual(os.readlink(patched / "out/gen"), "../../../base/out/gen")
+        self.assertTrue((patched / "out/gen").is_dir())
+        self.assertEqual((patched / "out/lib/libyuv_static.a").read_text(), "shared")
+        # An archive that only this patch needs stays with the patch.
+        (patched / "out/lib/libextra.a").write_text("")
+        self.assertEqual([p.name for p in (base / "out/lib").iterdir()], ["libyuv_static.a"])
         with self.assertRaisesRegex(ValueError, "change.patch does not apply"):
             build.tree(self.work / "again", aosp, pins, [change, change])
         with self.assertRaises(ValueError):

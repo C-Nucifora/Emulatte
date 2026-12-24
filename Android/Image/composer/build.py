@@ -92,7 +92,13 @@ def tree(root, aosp, pins, patches=(), shared=None):
     out = root / soong.OUT
     out.mkdir()
     for name in SHARED if shared else ():
-        (out / name).symlink_to(os.path.relpath(shared / soong.OUT / name, out))
+        if name == "lib":
+            # A patch can name one more static library. Its archive must stay out of the shared base.
+            (out / name).mkdir()
+            for library in (shared / soong.OUT / name).iterdir():
+                (out / name / library.name).symlink_to(os.path.relpath(library, out / name))
+        else:
+            (out / name).symlink_to(os.path.relpath(shared / soong.OUT / name, out))
     return root
 
 
@@ -135,7 +141,20 @@ def build_base(args, pins, aosp, base):
         raise ValueError("repacking the stock service does not reproduce the stock APEX")
     print("Repacking the stock service reproduces the stock APEX byte for byte.")
     (partial / apex.NAME).unlink()
+    (partial / "tree-id").write_text(base_id(partial) + "\n")
     partial.rename(base)
+
+
+def base_id(base):
+    return (inputs.tree_id(base / soong.OUT) or b"").hex()
+
+
+def check_base(base):
+    """Refuse a base that changed after its control builds passed."""
+    recorded = base / "tree-id"
+    if not recorded.is_file() or base_id(base) != recorded.read_text().strip():
+        raise ValueError(f"cached base differs from the one the control builds proved: {base}\n"
+                         "Look at it, then remove it to build it again.")
 
 
 def build_patched(args, pins, aosp, base, result):
@@ -193,7 +212,9 @@ def main(argv):
             # Every run that compiles checks the inputs again. A finished result carries its own hashes.
             with step("Check the pinned inputs"):
                 inputs.fetch(aosp, pins, args.jobs)
-            if not base.exists():
+            if base.exists():
+                check_base(base)
+            else:
                 build_base(args, pins, aosp, base)
             build_patched(args, pins, aosp, base, result)
         for line in (result / "sha256").read_text().splitlines():
