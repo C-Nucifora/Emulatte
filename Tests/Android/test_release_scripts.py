@@ -216,6 +216,16 @@ class VerifyTests(ScriptCase):
                 self.info(**{key: None})
                 self.fails("Info.plist has no " + key)
 
+    def test_a_bad_file_does_not_cut_the_report_short(self):
+        self.answer("libvulkan.dylib.unsigned", "")
+        self.fails("libvulkan.dylib: signature does not verify[^$]*Gatekeeper")
+        (self.stubs / "libvulkan.dylib.unsigned").unlink()
+        self.answer("libvulkan.dylib.old", "")
+        self.fails("libvulkan.dylib: does not say which macOS it needs")
+        (self.stubs / "libvulkan.dylib.old").unlink()
+        self.info(LSMinimumSystemVersion=None)
+        self.fails("Info.plist has no LSMinimumSystemVersion[^$]*Gatekeeper")
+
 
 if __name__ == "__main__":
     unittest.main()

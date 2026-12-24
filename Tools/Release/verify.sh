@@ -104,7 +104,7 @@ rpaths() {
 }
 
 team=
-minimum=$(plist_value "$contents/Info.plist" LSMinimumSystemVersion)
+minimum=$(plist_value "$contents/Info.plist" LSMinimumSystemVersion) || fail 'Info.plist has no LSMinimumSystemVersion'
 echo
 echo 'Signature and entitlements of each Mach-O'
 count=0
@@ -122,7 +122,7 @@ import plistlib, sys
 data = sys.stdin.buffer.read()
 for key, value in sorted(plistlib.loads(data).items() if data else []):
     print(key if value is True else "%s=%r" % (key, value), end=" ")
-')
+') || found=unreadable
     wanted=$(expected_entitlements "$relative" | tr -d '\n')
     [[ $found == "$wanted" ]] || fail "$relative: entitlements [$found] expected [$wanted]"
     if [[ $kind == developerid ]]; then
@@ -134,11 +134,13 @@ for key, value in sorted(plistlib.loads(data).items() if data else []):
     fi
 
     lipo "$file" -verify_arch arm64 2>/dev/null || fail "$relative: no arm64 code"
-    minos=$(otool -arch arm64 -l "$file" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && !seen++ { print $2 }')
-    if [[ -n $minos && $(printf '%s\n%s\n' "$minos" "$minimum" | sort -V | tail -n 1) != "$minimum" ]]; then
+    minos=$(otool -arch arm64 -l "$file" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && !seen++ { print $2 }') || minos=
+    if [[ -z $minos ]]; then
+        fail "$relative: does not say which macOS it needs"
+    elif [[ -n $minimum && $(printf '%s\n%s\n' "$minos" "$minimum" | sort -V | tail -n 1) != "$minimum" ]]; then
         fail "$relative: needs macOS $minos, the app says $minimum"
     fi
-    own=$(otool -D "$file" | tail -n +2)
+    own=$(otool -D "$file" | tail -n +2) || own=
     while IFS= read -r library; do
         [[ -n $library ]] || continue
         if grep -qxF -- "$library" <<< "$own"; then continue; fi
