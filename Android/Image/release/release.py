@@ -133,6 +133,10 @@ def main(argv):
     inputs, _, stock = remix.pins(args)
     inputs.pop(next(n for n in inputs if "-img-" in n))
     manifest = payload.load(PAYLOAD)
+    # replace_composer installs --composer before signing. The repacker's option names patches to
+    # build, and payload.install would look for an APEX that nothing here builds.
+    manifest["composer"] = None
+    print(f"Composer: {args.composer or 'stock, without the resize patch. See --composer.'}")
     remix.stamp(manifest, args.build, PAYLOAD)
     variant = args.target.rsplit("-", 1)[1]
     manifest["properties"]["system_ext"]["ro.emulatte.stock_variant"] = variant

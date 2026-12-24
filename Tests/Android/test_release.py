@@ -117,6 +117,28 @@ class Command(Scratch):
                     release.arguments(wrong)
         self.assertEqual(release.arguments(base + ["--version", "3"]).version, 3)
 
+    def test_composer_option_of_the_repacker_does_not_reach_install(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        self.addCleanup(os.umask, os.umask(0o022))
+        (self.work / "new.apex").touch()
+        seen = []
+
+        def stop(archive, args, manifest, directory):
+            seen.append(args.composer)
+            # payload.install would take the APEX from this option.
+            self.assertIsNone(manifest["composer"])
+            raise ValueError("stop")
+
+        base = [str(self.work / "out"), "--keys", str(self.work), "--version", "1"]
+        for options, note in (([], "Composer: stock, without the resize patch"),
+                              (["--composer", str(self.work / "new.apex")], f"Composer: {self.work}/new.apex")):
+            with patch.dict(os.environ), patch("keys.check"), patch("remix.stamp"), patch("remix.prepare"), \
+                    patch("packages.build"), patch("release.prepare_tree", side_effect=stop), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaisesRegex(ValueError, "stop"):
+                release.main(base + options)
+            self.assertIn(note, out.getvalue())
+        self.assertEqual(seen, [None, self.work / "new.apex"])
+
 
 class Tree(Scratch):
     def test_identity(self):
