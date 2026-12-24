@@ -12,7 +12,9 @@ ANDROID = Path(__file__).resolve().parents[2] / "Android"
 IMAGE = ANDROID / "Image"
 TOOL = IMAGE / "remix"
 GUEST = ANDROID / "GuestService"
-sys.path.insert(0, str(TOOL))
+sys.path[:0] = [str(TOOL), str(IMAGE / "composer")]
+import blueprint
+import packages
 import payload
 import policy
 import remix
@@ -354,14 +356,31 @@ esac
             "package": "org.local.emulatte.guest",
             "allowlist": GUEST / "privapp-permissions-org.local.emulatte.guest.xml",
         })
-        bp = (GUEST / "Android.bp").read_text()
-        self.assertIn(f'name: "{app["name"]}"', bp)
-        self.assertEqual(bp.count("system_ext_specific: true"), 3)
-        self.assertIn("privileged: true", bp)
-        self.assertIn('certificate: "platform"', bp)
-        self.assertIn(f'jni_libs: ["{payload.LIBRARY.removesuffix(".so")}"]', bp)
-        self.assertIn(f'required: ["{app["allowlist"].stem}"]', bp)
-        self.assertIn(f'src: "{app["allowlist"].name}"', bp)
+        tree = blueprint.Tree(GUEST)
+        service = tree.module(app["name"])
+        library = tree.module(packages.LIBRARY.removesuffix(".so"))
+        permissions = tree.module(app["allowlist"].stem)
+        for module in (service, library, permissions):
+            self.assertTrue(module["system_ext_specific"])
+            self.assertEqual(module["_dir"], ".")
+        self.assertEqual(service["_type"], "android_app")
+        self.assertTrue(service["privileged"])
+        self.assertTrue(service["platform_apis"])
+        self.assertEqual(service["certificate"], "platform")
+        self.assertEqual(service["java_version"], "17")
+        self.assertEqual(service["srcs"], [packages.JAVA_SOURCES])
+        self.assertEqual(service["jni_libs"], [library["name"]])
+        self.assertEqual(library["srcs"], [packages.JNI_SOURCE])
+        self.assertFalse(library.get("exclude_srcs"))
+        # Soong defaults to the manifest and res directory beside Android.bp.
+        self.assertEqual(service.get("manifest", "AndroidManifest.xml"), packages.MANIFEST)
+        self.assertEqual(service.get("resource_dirs", ["res"]), [packages.RESOURCES])
+        for key in ("exclude_srcs", "exclude_resource_dirs", "additional_manifests", "static_libs"):
+            self.assertFalse(service.get(key), key)
+        self.assertEqual(service["required"], [permissions["name"]])
+        self.assertEqual(permissions["src"], app["allowlist"].name)
+        self.assertEqual(permissions["sub_dir"], "permissions")
+        self.assertTrue(permissions["filename_from_src"])
         self.assertEqual(self.product["SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS"],
                          "vendor/emulatte/GuestService/sepolicy/private")
         self.assertCountEqual(self.data["policy"], (GUEST / "sepolicy/private").glob("*"))

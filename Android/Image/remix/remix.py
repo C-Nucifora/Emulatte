@@ -120,6 +120,17 @@ def prepare(cache, inputs, target):
     for name in inputs:
         if name.endswith(".b64"):
             Path(name).with_suffix("").write_bytes(base64.b64decode((cache / name).read_bytes()))
+    extract_framework(cache / target)
+    unpack_tools(cache, inputs)
+
+
+def extract_framework(archive):
+    with ZipFile(archive) as z:
+        z.extract("SYSTEM/framework/framework-res.apk")
+    Path("SYSTEM/framework/framework-res.apk").rename("framework-res.apk")
+
+
+def unpack_tools(cache, inputs):
     Path("jdk").mkdir()
     subprocess.run(["tar", "-xf", cache / "jdk.tar.gz", "--strip-components=1", "-C", "jdk"], check=True)
     subprocess.run(["unzip", "-q", cache / "sdk37.zip", "-d", "sdk"], check=True)
@@ -127,9 +138,6 @@ def prepare(cache, inputs, target):
                     "android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/*"], check=True)
     if "otatools.zip" in inputs:
         subprocess.run(["unzip", "-q", cache / "otatools.zip", "-d", "ota"], check=True)
-    with ZipFile(cache / target) as z:
-        z.extract("SYSTEM/framework/framework-res.apk")
-    Path("SYSTEM/framework/framework-res.apk").rename("framework-res.apk")
     Path("android.jar").symlink_to(cache / "android.jar")
     home = Path.cwd()
     os.environ["JAVA_HOME"] = str(home / "jdk")

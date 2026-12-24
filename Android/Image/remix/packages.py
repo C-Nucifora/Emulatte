@@ -7,6 +7,10 @@ from pathlib import Path
 
 GUEST = "EmulatteGuestService"
 LIBRARY = "libplayerguest_jni.so"
+JAVA_SOURCES = "src/**/*.java"
+JNI_SOURCE = "jni/vsock_peer.c"
+MANIFEST = "AndroidManifest.xml"
+RESOURCES = "res"
 
 
 def certificate(apk):
@@ -17,7 +21,7 @@ def certificate(apk):
     return digests[0]
 
 
-def build_one(entry, platform):
+def build_unsigned(entry):
     name = entry["name"]
     work = Path(name)
     work.mkdir()
@@ -39,8 +43,8 @@ def build_one(entry, platform):
         link += ["--auto-add-overlay", "--no-resource-deduping", "--no-resource-removal"]
     else:
         source = entry["source"]
-        manifest = source / "AndroidManifest.xml"
-        resources = source / "res"
+        manifest = source / MANIFEST
+        resources = source / RESOURCES
         link += ["--java", "generated"]
     if resources.is_dir():
         run("aapt2", "compile", "--dir", resources, "-o", "resources.zip")
@@ -48,7 +52,7 @@ def build_one(entry, platform):
     run(*link, "--manifest", manifest)
 
     if "source" in entry:
-        sources = sorted((source / "src").rglob("*.java"))
+        sources = sorted(source.glob(JAVA_SOURCES))
         sources += sorted((work.absolute() / "generated").rglob("*.java"))
         run("javac", "--release", "17", "-classpath", "../android.jar", "-d", "classes", *sources)
         run("jar", "cf", "app.jar", "-C", "classes", ".")
@@ -61,18 +65,27 @@ def build_one(entry, platform):
             run("../android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang",
                 "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
                 "-Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384", f"-Wl,-soname,{LIBRARY}",
-                "-o", lib, source / "jni/vsock_peer.c")
+                "-o", lib, source / JNI_SOURCE)
             files.append(lib)
         # Match mkfs.erofs' fixed timestamp so rebuilds don't change signed bytes.
         for path in files:
             os.utime(work / path, (1230768000, 1230768000))
         run("zip", "-q", "-X", "-0", "raw.apk", *files)
 
-    apk = Path("packages").absolute() / f"{name}.apk"
     run("zipalign", "-P", "16", "4", "raw.apk", "aligned.apk")
-    run("apksigner", "sign", "--key", "../keys/platform.pk8", "--cert", "../keys/platform.x509.pem",
-        "--v4-signing-enabled", "false", "--out", apk, "aligned.apk")
-    run("zipalign", "-c", "-P", "16", "4", apk)
+    return work / "aligned.apk"
+
+
+def check_alignment(apk):
+    subprocess.run(["zipalign", "-c", "-P", "16", "4", apk], check=True)
+
+
+def build_one(entry, platform):
+    aligned = build_unsigned(entry)
+    apk = Path("packages") / f"{entry['name']}.apk"
+    subprocess.run(["apksigner", "sign", "--key", "keys/platform.pk8", "--cert", "keys/platform.x509.pem",
+                    "--v4-signing-enabled", "false", "--out", apk, aligned], check=True)
+    check_alignment(apk)
     if certificate(apk) != platform:
         raise ValueError(f"{apk} does not match the stock framework signer")
 
