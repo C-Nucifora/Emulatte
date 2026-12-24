@@ -74,7 +74,7 @@ Embed the public key in the app. Accept a list, so a new key can be shipped in a
 4. Refuse if `minimumAppVersion` is newer than the app, and say that an app update is needed. Refuse a `sequence` lower than the installed one unless the user asks for the older image. An old package keeps its valid signature, so nothing else stops a server from offering it again. `verify --installed-sequence` makes the same check.
 5. If an instance already has this `identity`, there is nothing to download.
 6. Check free space for the chunks and the unpacked images.
-7. For each distinct chunk, skip it if a finished file has the right size and hash. Otherwise download to a `.part` file, continuing with a `Range` request if the server answers 206 and starting over if not. Check size and hash, then rename it. A dropped connection costs at most one chunk.
+7. For each distinct chunk, skip it if a finished file has the right size and hash. Otherwise download to a `.part` file, continuing with a `Range` request if the server answers 206 and starting over if not. Check the size and hash of the whole file, not only the new part, then rename it. A dropped connection costs at most one chunk. If the `.part` file is already `compressedSize` bytes long, check it without another request. If it is longer or the hash is wrong, delete it and start that chunk over.
 8. Write each image into a new folder, putting chunk `i` at `i × chunkSize`. Seek past zero chunks so they take no space. Set the final length, flush the file with `F_FULLFSYNC`, then read it back and check its `sha256`.
 9. Flush the folder and rename it into place only when all nine match, then make it the app's image folder. Save its `sequence` for step 4, also when step 5 found nothing to download. Delete the chunks.
 
@@ -88,9 +88,9 @@ Chunk files never change under a given name, so they can be cached for good. Upl
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| Chunk size | 64 MiB by default, `--chunk-mib` up to 256 | How much one dropped connection costs, and memory per chunk. |
+| Chunk size | 64 MiB by default, `--chunk-mib` up to 256 | How much one dropped connection costs, and memory per chunk. Nothing limits the number of chunks except the manifest's size. |
 | Compressors at once | Every CPU, `--jobs` to change | Each holds one chunk and about 100 MiB of compressor state. |
 | Manifest | 16 MiB | Read into memory before the signature is checked. |
 | Signature | 1 KiB | The same. |
 | Image | 1 TiB each | Rejects nonsense sizes. |
-| Decoder memory | 128 MiB | Enough for the xz preset used here. |
+| Decoder memory | 128 MiB, in this tool only | Enough for the xz preset used here. Apple's decoder has no such setting. |
