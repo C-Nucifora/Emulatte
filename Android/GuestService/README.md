@@ -561,7 +561,7 @@ Offsets and lengths are UTF-16 units. `text` holds at most 16,384 of them and ma
 
 The guest reports no editor, and the Mac keeps using raw keys, in these cases:
 
-- The focused view is not a text editor, or its input type is `TYPE_NULL`. Games and terminals ask for raw keys this way.
+- The focused view is not a text editor. It gave no input connection of its own, or its input type is `TYPE_NULL`. Games and terminals ask for raw keys this way. Android offers a fallback connection for a view without one, and the guest does not type into it.
 - Android is locked, under the rule in [Lock state](#lock-state).
 - The field is a password in `com.android.systemui` or `com.android.settings`. That covers the screen lock password or PIN where it is chosen, confirmed and entered. The lock screen also appears before this service starts, when only the raw keyboard works. A raw key types what Android's key map says and the session types what the Mac's layout says. Typing one secret both ways could lock a user out, so the lock credential always uses raw keys.
 - Another input method is selected.

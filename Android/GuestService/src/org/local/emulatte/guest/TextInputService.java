@@ -23,6 +23,7 @@ import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputBinding;
 import android.view.inputmethod.InputConnection;
 
 import org.json.JSONArray;
@@ -99,7 +100,7 @@ public final class TextInputService extends InputMethodService {
             return;
         }
         try {
-            InputConnection connection = service.getCurrentInputConnection();
+            InputConnection connection = service.editorConnection();
             if (connection != null && GuestApplication.sharingAllowed(service)) {
                 service.perform(connection, operation);
             }
@@ -191,8 +192,19 @@ public final class TextInputService extends InputMethodService {
         }
     }
 
-    private void enter(EditorInfo info, boolean restarting) {
+    /**
+     * The editor's own connection, or null if the focused view gave none. For such a view Android
+     * hands out the window's fallback connection instead, which turns text into key events and
+     * drops what the key map cannot type.
+     */
+    private InputConnection editorConnection() {
         InputConnection connection = getCurrentInputConnection();
+        InputBinding binding = getCurrentInputBinding();
+        return binding != null && connection == binding.getConnection() ? null : connection;
+    }
+
+    private void enter(EditorInfo info, boolean restarting) {
+        InputConnection connection = editorConnection();
         int port = connection == null || info == null || !typable(info) ? NONE : port();
         if (port == NONE) {
             leave();
