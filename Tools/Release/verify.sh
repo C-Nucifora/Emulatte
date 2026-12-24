@@ -66,14 +66,28 @@ known() {
     esac
 }
 
+# True if a path stays inside the bundle once links and .. are resolved. It need not exist.
+within() {
+    [[ $(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")/ == "$app/"* ]]
+}
+
+# Replaces the loader's variables in a path. $1 is the file that holds it.
+expand() {
+    local exe="$contents/MacOS"
+    if [[ $1 == "$contents/Helpers/"* ]]; then exe="$contents/Helpers"; fi
+    case $2 in
+        @executable_path*) echo "$exe${2#@executable_path}" ;;
+        @loader_path*) echo "$(dirname "$1")${2#@loader_path}" ;;
+        *) echo "$2" ;;
+    esac
+}
+
 # True if a loader path names a file inside the bundle. $1 is the file that
 # refers to it, $2 the reference.
 inside() {
-    local from=$1 ref=$2 exe="$contents/MacOS" path rpath
-    if [[ $from == "$contents/Helpers/"* ]]; then exe="$contents/Helpers"; fi
+    local from=$1 ref=$2 path rpath
     case $ref in
-        @executable_path*) path="$exe${ref#@executable_path}" ;;
-        @loader_path*) path="$(dirname "$from")${ref#@loader_path}" ;;
+        @executable_path* | @loader_path*) path=$(expand "$from" "$ref") ;;
         @rpath/*)
             while IFS= read -r rpath; do
                 [[ $rpath == @executable_path* || $rpath == @loader_path* ]] || continue
@@ -83,8 +97,7 @@ inside() {
             ;;
         *) return 1 ;;
     esac
-    [[ -e $path ]] || return 1
-    [[ $(realpath "$path") == "$app/"* ]]
+    [[ -e $path ]] && within "$path"
 }
 rpaths() {
     otool -l "$1" | awk '/cmd LC_RPATH/ { r = 1 } r && $1 == "path" { print $2; r = 0 }' | sort -u
@@ -130,6 +143,7 @@ for key, value in sorted(plistlib.loads(data).items() if data else []):
         [[ -n $library ]] || continue
         if grep -qxF -- "$library" <<< "$own"; then continue; fi
         case $library in
+            /*/../*) fail "$relative: links $library, which hides where it leads" ;;
             /usr/lib/* | /System/Library/*) ;;
             *) inside "$file" "$library" || fail "$relative: links $library, outside the bundle and the system" ;;
         esac
@@ -137,8 +151,7 @@ for key, value in sorted(plistlib.loads(data).items() if data else []):
     while IFS= read -r path; do
         case $path in
             '' | /usr/lib/swift) ;;
-            @executable_path* | @loader_path*) ;;
-            *) fail "$relative: search path $path is outside the bundle" ;;
+            *) within "$(expand "$file" "$path")" || fail "$relative: search path $path is outside the bundle" ;;
         esac
     done < <(rpaths "$file")
     if grep -qaF -- "$HOME/" "$file"; then fail "$relative: contains a path into this user's home folder"; fi

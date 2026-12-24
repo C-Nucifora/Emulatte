@@ -1,0 +1,201 @@
+"""Runs the release scripts on any system, with stand-ins for the macOS tools.
+
+This shows what the scripts do with an answer. It doesn't show that codesign,
+spctl and the rest give that answer. Only a Mac can.
+"""
+
+import importlib.util
+import os
+import plistlib
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RELEASE = ROOT / "Tools/Release"
+SOURCES = ROOT / "Tools/Engine/renderer.sources"
+SPEC = importlib.util.spec_from_file_location("check_licenses", RELEASE / "check-licenses.py")
+check_licenses = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(check_licenses)
+
+LIBRARIES = ("libgfxstream_backend", "libvulkan", "libMoltenVK", "libVkLayer_avo_native_astc")
+TOOLS = ("codesign", "ditto", "hdiutil", "lipo", "otool", "plutil", "spctl", "stat", "xattr", "xcrun", "xmllint", "xxd")
+# Answers come from files in $STUBS.
+STUB = r"""#!/bin/sh
+for last; do :; done
+file=${last##*/}
+case ${0##*/} in
+    xxd) od -An -tx1 | tr -d ' \n' ;;
+    stat) echo 600 ;;
+    ditto) cp -R "$1" "$2" ;;
+    hdiutil) if [ "$1" = create ]; then echo image > "$last"; fi ;;
+    spctl)
+        if [ "$1" = --status ]; then cat "$STUBS/gatekeeper"; exit; fi
+        cat "$STUBS/verdict" >&2
+        grep -q accepted "$STUBS/verdict" ;;
+    xcrun) test -e "$STUBS/stapled" ;;
+    codesign)
+        if [ -e "$STUBS/$file.unsigned" ]; then echo 'code object is not signed at all' >&2; exit 1; fi
+        case "$*" in
+            *--entitlements*) if [ -e "$STUBS/$file.entitlements" ]; then cat "$STUBS/$file.entitlements"; fi ;;
+            -dvv*) echo "Identifier=$file" >&2; cat "$STUBS/signature" >&2 ;;
+        esac ;;
+    otool)
+        case $1 in
+            -arch) if [ ! -e "$STUBS/$file.old" ]; then printf 'cmd LC_BUILD_VERSION\n minos 15.0\n'; fi ;;
+            -l) while read -r path; do printf 'cmd LC_RPATH\n path %s (offset 12)\n' "$path"; done < "$STUBS/rpaths" ;;
+            -D) printf '%s:\n@rpath/%s\n' "$last" "$file" ;;
+            -L) while read -r path; do printf '\t%s (compatibility version 1.0.0)\n' "$path"; done < "$STUBS/libraries" ;;
+        esac ;;
+    plutil)
+        # plutil reports a missing key on standard output.
+        python3 -I -c '
+import plistlib, sys
+value = plistlib.load(open(sys.argv[2], "rb")).get(sys.argv[1])
+if value is None: sys.exit(print("Could not extract value, error: No value at that key path") or 1)
+print(str(value).lower() if isinstance(value, bool) else value)' "$2" "$last" ;;
+esac
+"""
+
+
+def write(path, data="text"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def make_licences(folder):
+    for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
+        write(folder / "Engine/avo" / name)
+    write(folder / "Engine/crates/libc-0.2.1/LICENSE-MIT")
+    write(folder / "Engine/rust/COPYRIGHT.html")
+    write(folder / "Engine/rust/vendor/addr2line-0.1.0/LICENSE-MIT")
+    write(folder / "Engine/INDEX.txt", "\n".join([
+        "crates/ covers the Cargo dependencies", "libc-0.2.1    MIT    crates.io", "",
+        "These notices cover installed target libraries", "COPYRIGHT.html", "addr2line-0.1.0", ""]))
+    index = ["Licence directory and source revision"]
+    for line in SOURCES.read_text().splitlines():
+        directory, repository, revision = line.split()[:3]
+        index.append("%s/  %s@%s" % (directory, repository, revision))
+        write(folder / "Renderer" / directory / "LICENSE")
+    for name in getattr(check_licenses, "BORROWED", ()):
+        write(folder / "Renderer" / name)
+    for name in ("INDEX.txt", "loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
+        write(folder / "Renderer" / name, "\n".join(index) + "\n")
+
+
+class ScriptCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.stubs, self.bin = self.folder / "stubs", self.folder / "bin"
+        self.home = self.folder / "home"
+        self.home.mkdir()
+        self.app = self.folder / "Emulatte.app"
+        write(self.bin / "tool", STUB)
+        (self.bin / "tool").chmod(0o755)
+        for name in TOOLS:
+            (self.bin / name).symlink_to("tool")
+        self.answer("signature", "CodeDirectory v=20500 flags=0x10002(adhoc,runtime)\nSignature=adhoc\n")
+        self.answer("verdict", "rejected\n")
+        self.answer("gatekeeper", "assessments enabled\n")
+        self.answer("rpaths", "/usr/lib/swift\n@loader_path\n@executable_path/../Frameworks\n")
+        self.answer("libraries", "/usr/lib/libSystem.B.dylib\n")
+
+    def answer(self, name, text):
+        write(self.stubs / name, text)
+
+    def run_script(self, name, *arguments):
+        environment = {
+            "PATH": "%s:%s" % (self.bin, os.environ["PATH"]), "HOME": str(self.home), "STUBS": str(self.stubs)}
+        return subprocess.run(
+            ["bash", str(RELEASE / name), *map(str, arguments)], env=environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+
+    def info(self, **changes):
+        path = self.app / "Contents/Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        info.update(changes)
+        path.write_bytes(plistlib.dumps({key: value for key, value in info.items() if value is not None}))
+
+    def make_app(self):
+        contents = self.app / "Contents"
+        info = plistlib.loads((ROOT / "macOS/Bundle/Info.plist").read_bytes())
+        write(contents / "Info.plist", plistlib.dumps(info))
+        write(contents / "MacOS/Emulatte", bytes.fromhex("cffaedfe") + b"VK_ADD_LAYER_PATH")
+        write(contents / "Helpers/avo-vmm", bytes.fromhex("cffaedfe"))
+        for name in LIBRARIES:
+            write(contents / "Frameworks" / (name + ".dylib"), bytes.fromhex("cffaedfe"))
+        view = contents / "Resources/Renderer"
+        for name in ("source.properties", "lib64/vulkan/MoltenVK_icd.json", "avo-layer/VkLayer_avo_native_astc.json"):
+            write(view / name)
+        for folder, name in zip(("lib64", "lib64/vulkan", "lib64/vulkan", "avo-layer"), LIBRARIES):
+            up = "../" * (3 + folder.count("/"))
+            (view / folder / (name + ".dylib")).symlink_to("%sFrameworks/%s.dylib" % (up, name))
+        for name in ("LICENSE", "NOTICE", "AvoPackages/LICENSE", "AvoPackages/NOTICE", "AvoPackages/README.md"):
+            write(contents / "Resources" / name)
+        make_licences(contents / "Resources/Licenses")
+        self.answer("Emulatte.entitlements", (RELEASE / "app.entitlements").read_text())
+        self.answer("avo-vmm.entitlements", (RELEASE / "adhoc-engine.entitlements").read_text())
+
+    def make_notarized(self):
+        self.answer("signature", "\n".join([
+            "CodeDirectory v=20500 flags=0x10000(runtime)", "Authority=Developer ID Application: Example (TEAM)",
+            "Timestamp=1 Jan 2026", "TeamIdentifier=TEAM", ""]))
+        self.answer("avo-vmm.entitlements", (RELEASE / "engine.entitlements").read_text())
+        self.answer("verdict", "accepted\nsource=Notarized Developer ID\n")
+        self.answer("stapled", "")
+
+
+class VerifyTests(ScriptCase):
+    def setUp(self):
+        super().setUp()
+        self.make_app()
+
+    def fails(self, pattern, *arguments):
+        result = self.run_script("verify.sh", *arguments, self.app)
+        self.assertRegex(result.stdout, pattern)
+        self.assertRegex(result.stdout, r"\d+ check\(s\) failed")
+        self.assertEqual(result.returncode, 1)
+
+    def test_good_apps_pass(self):
+        result = self.run_script("verify.sh", self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.make_notarized()
+        result = self.run_script("verify.sh", "--notarized", self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_each_claim_fails_when_it_is_wrong(self):
+        extra = (RELEASE / "adhoc-app.entitlements").read_text()
+        cases = {
+            "entitlements .*expected": lambda contents: self.answer("Emulatte.entitlements", extra),
+            "no hardened runtime": lambda contents: self.answer("signature", "CodeDirectory flags=0x2(adhoc)\nSignature=adhoc\n"),
+            "unexpected Mach-O": lambda contents: write(contents / "Resources/tool", bytes.fromhex("cffaedfe")),
+            "links /opt/lib/a.dylib": lambda contents: self.answer("libraries", "/opt/lib/a.dylib\n"),
+            "search path /opt": lambda contents: self.answer("rpaths", "/opt/lib\n"),
+            "not a relative link": lambda contents: (contents / "Resources/link").symlink_to("/etc/hosts"),
+            "LSFileQuarantineEnabled": lambda contents: self.info(LSFileQuarantineEnabled=True),
+            "no licence text": lambda contents: (contents / "Resources/Licenses/Engine/crates/libc-0.2.1/LICENSE-MIT").unlink(),
+        }
+        for pattern, change in cases.items():
+            with self.subTest(pattern):
+                self.doCleanups()
+                self.setUp()
+                change(self.app / "Contents")
+                self.fails(pattern)
+
+    def test_paths_that_climb_out_of_the_bundle_fail(self):
+        self.answer("rpaths", "@executable_path/../../../evil\n")
+        self.fails("search path @executable_path/../../../evil is outside")
+        self.answer("rpaths", "/usr/lib/swift\n")
+        self.answer("libraries", "/usr/lib/../local/lib/a.dylib\n")
+        self.fails("links /usr/lib/../local/lib/a.dylib")
+        self.answer("libraries", "@executable_path/../Frameworks/libvulkan.dylib\n")
+        self.answer("rpaths", "@executable_path/../Frameworks\n")
+        result = self.run_script("verify.sh", self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
