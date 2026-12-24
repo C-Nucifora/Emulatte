@@ -9,6 +9,8 @@ struct LibraryView: View {
   @State private var dropping = false
   @State private var search = ""
   @AppStorage("groupLibraryByCategory") private var grouped = true
+  @State private var shownError: String?
+  @State private var showingError = false
 
   var body: some View {
     NavigationSplitView {
@@ -99,25 +101,36 @@ struct LibraryView: View {
       dropping = $0
     }
     .frame(minWidth: 720, minHeight: 470)
-    .alert(
-      "Emulatte",
-      isPresented: Binding(
-        get: { model.error != nil || session.error != nil },
-        set: {
-          if !$0 {
-            model.error = nil
-            session.error = nil
-          }
-        }
-      )
-    ) {
-      Button("OK") {
-        model.error = nil
-        session.error = nil
-      }
+    .onChange(of: [session.error, model.error], initial: true) { updateAlert() }
+    .onChange(of: showingError) { if !showingError { alertClosed() } }
+    .alert("Emulatte", isPresented: $showingError) {
+      Button("OK") {}
     } message: {
-      Text(model.error ?? session.error ?? "")
+      Text(shownError ?? "")
     }
+  }
+
+  /// Shows one error at a time. The session's comes first, because a stopped engine
+  /// is often the reason that an install or refresh failed too.
+  private func updateAlert() {
+    let errors = [session.error, model.error].compactMap { $0 }
+    if showingError {
+      // The cause can go away by itself, such as a full disk that has room again.
+      if let shownError, !errors.contains(shownError) { showingError = false }
+    } else if let next = errors.first {
+      shownError = next
+      showingError = true
+    }
+  }
+
+  private func alertClosed() {
+    if session.error == shownError {
+      session.error = nil
+    } else if model.error == shownError {
+      model.error = nil
+    }
+    shownError = nil
+    updateAlert()
   }
 
   private var statusColor: Color {

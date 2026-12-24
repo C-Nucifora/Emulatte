@@ -627,10 +627,9 @@ final class RuntimeManager: NSObject, ObservableObject {
         if phase == .running { restoreMicrophoneIfRemembered() }
       }
       error = failure.localizedDescription
-      if resuming && !waiting.isEmpty {
-        onShowLibrary?()
-        failWaitingLaunchers()
-      }
+      // The request can come from the menu bar while the library is closed.
+      onShowLibrary?()
+      if resuming { failWaitingLaunchers() }
       // Asking for the pause cancelled any sync that was under way.
       if phase == .running { syncClock() }
     }
