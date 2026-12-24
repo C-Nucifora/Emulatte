@@ -137,11 +137,12 @@ struct Manifest: Sendable {
     self.images = images
   }
 
-  // Foundation accepts trailing commas and can auto-detect UTF-16 or UTF-32.
-  // Neither is valid in the signed UTF-8 package. It also keeps the first of two
+  // Foundation accepts trailing commas and a byte order mark, and can auto-detect UTF-16 or UTF-32.
+  // None is valid in the signed UTF-8 package. It also keeps the first of two
   // equal names, while the reference verifier keeps the last, so refuse both.
   private static func isStrictJSON(_ bytes: Data) -> Bool {
-    guard String(data: bytes, encoding: .utf8) != nil else { return false }
+    guard String(data: bytes, encoding: .utf8) != nil, !bytes.starts(with: [0xef, 0xbb, 0xbf])
+    else { return false }
     var quoted = false
     var escaped = false
     var comma = false
