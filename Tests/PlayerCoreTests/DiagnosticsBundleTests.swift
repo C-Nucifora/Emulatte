@@ -207,11 +207,18 @@ struct DiagnosticsBundleTests {
 
   @Test func missingLogsAndCrashOptIn() async throws {
     try await withTemporaryFolder { root in
+      let uuid = UUID().uuidString
       let report = """
         {"app_name":"private"}
         {"exception":{"type":"EXC_BAD_ACCESS"},"procPath":"private","threads":[
           {"triggered":true,"frames":[{"imageIndex":0,"imageOffset":44,"symbol":"render"},
-            {"imageIndex":1,"imageOffset":45,"symbol":"net.example.reader"}]}
+            {"imageIndex":1,"imageOffset":45,"symbol":"net.example.reader"},
+            {"imageIndex":3,"imageOffset":46}]}
+        ],"usedImages":[
+          {"name":"PlayerLauncher","path":"/Users/private/PlayerLauncher","uuid":"\(uuid)","source":"P"},
+          {"name":"libnotify.dylib","path":"/usr/lib/libnotify.dylib","uuid":"private"},
+          {"name":"unused.dylib","path":"/opt/private/unused.dylib","uuid":"\(uuid)"},
+          {"path":"/opt/private/\(NSUserName())/plugin.dylib","uuid":"\(uuid)"}
         ]}
         """
       try Data(report.utf8).write(to: root.appending(path: "PlayerLauncher-2026.ips"))
@@ -238,6 +245,10 @@ struct DiagnosticsBundleTests {
       #expect(summary.contains("EXC_BAD_ACCESS"))
       #expect(summary.contains("render"))
       #expect(summary.contains("Image 1 + 45"))
+      #expect(summary.contains("Image 0 is PlayerLauncher \(uuid)"))
+      #expect(summary.contains("Image 1 is libnotify.dylib no UUID"))
+      #expect(summary.contains("Image 3 is plugin.dylib \(uuid)"))
+      #expect(!summary.contains("unused.dylib"))
       #expect(!summary.contains("private"))
       #expect(!summary.contains("net.example.reader"))
     }

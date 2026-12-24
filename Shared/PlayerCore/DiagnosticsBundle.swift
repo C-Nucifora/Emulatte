@@ -171,7 +171,7 @@ public struct DiagnosticsBundle: Sendable {
       if matches.count > Self.crashCount {
         manifest.omitted.append("Only the newest \(Self.crashCount) crash reports are included.")
       }
-      manifest.omitted.append("Crash reports exclude paths, identifiers and free-form metadata.")
+      manifest.omitted.append("Crash reports exclude paths and free-form metadata. A UUID in them names a build of a file, not this Mac.")
       for (index, match) in matches.prefix(Self.crashCount).enumerated() {
         let name = "\(match.process)-\(index + 1).txt"
         guard let data = Self.read(match.url, limit: Self.crashBytes)?.data,
@@ -536,8 +536,22 @@ extension DiagnosticsBundle {
     }.sorted { $0.date > $1.date }
   }
 
+  /// One entry of a crash report's image list. The UUID finds the matching symbols.
+  private static func imageLine(_ number: Int, _ image: [String: Any]) -> String {
+    let path = image["path"] as? String ?? ""
+    var name = image["name"] as? String ?? (path as NSString).lastPathComponent
+    // The rules for logs would drop system names such as libnotify.dylib.
+    if !["/System/", "/usr/lib/"].contains(where: { path.hasPrefix($0) }) {
+      name = redact(name, includeApps: true, excludePaths: true)
+    }
+    let uuid = (image["uuid"] as? String).flatMap(UUID.init(uuidString:))
+    let details = [name.isEmpty ? "unnamed" : name, uuid?.uuidString ?? "no UUID"]
+    return "Image \(number) is " + details.joined(separator: " ")
+  }
+
   private func crashSummary(_ data: Data, extension type: String) -> String? {
     var lines = [String]()
+    var images = [String]()
     if type == "crash" {
       let text = String(decoding: data, as: UTF8.self)
       for line in text.split(whereSeparator: \.isNewline) {
@@ -562,17 +576,22 @@ extension DiagnosticsBundle {
           if let value = exception[key] as? String { lines.append("\(key) \(value)") }
         }
       }
+      var used = Set<Int>()
       for (number, thread) in (report["threads"] as? [Object] ?? []).enumerated() {
         lines.append("Thread \(number)" + (thread["triggered"] as? Bool == true ? " crashed" : ""))
         for frame in thread["frames"] as? [Object] ?? [] {
           guard let image = frame["imageIndex"] as? Int, let offset = frame["imageOffset"] as? Int
           else { continue }
+          used.insert(image)
           let symbol = clean(frame["symbol"] as? String ?? "")
           lines.append("Image \(image) + \(offset) \(symbol)")
         }
       }
+      // Only the files a thread was in. A full list would show what else is installed.
+      images = (report["usedImages"] as? [Object] ?? []).enumerated()
+        .filter { used.contains($0.offset) }.map { Self.imageLine($0.offset, $0.element) }
     }
     let result = clean(lines.joined(separator: "\n"))
-    return result.isEmpty ? nil : result
+    return result.isEmpty ? nil : ([result] + images).joined(separator: "\n")
   }
 }
