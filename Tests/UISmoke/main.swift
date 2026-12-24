@@ -219,7 +219,8 @@ case "press":
     }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
-  fail("No button \(args[3])")
+  let found = appWindows(pid).map { "\(title($0)): \(children($0).map(title))" }
+  fail("No button \(args[3]) in \(found)")
 case "colour":
   // The middle of a captured window. Black means that it has no picture.
   guard let image = NSImage(contentsOfFile: args[2]), let data = image.tiffRepresentation,

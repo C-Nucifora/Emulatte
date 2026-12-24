@@ -110,15 +110,19 @@ def exercise(driver, output, home, stack):
         print(f"Started {name} pid {process.pid}")
         return process.pid
 
+    def sample(name, pid):
+        """Where a process is stuck says more than the fact that it is."""
+        subprocess.run(["sudo", "-n", "/usr/bin/sample", str(pid), "2", "-file",
+                        output / f"{name}.log"], timeout=60)
+        subprocess.run(["/usr/sbin/screencapture", "-x", output / f"{name}-screen.png"], timeout=10)
+
     def gone(name, timeout):
         process = running.pop(name)
         begun = time.monotonic()
         try:
             check(process.wait(timeout=timeout) == 0, f"{name} exited with {process.returncode}")
         except subprocess.TimeoutExpired:
-            # Where the process is stuck says more than the fact that it is.
-            subprocess.run(["sudo", "-n", "/usr/bin/sample", str(process.pid), "2", "-file",
-                            output / f"{name}.log"], timeout=60)
+            sample(name, process.pid)
             raise RuntimeError(f"{name} is still running after {timeout} seconds")
         print(f"{name} exited normally after {time.monotonic() - begun:.1f} s")
 
@@ -365,7 +369,11 @@ def exercise(driver, output, home, stack):
     open_app("Fig")
     wait("Fig reported its error", lambda: "Cannot open Fig" in texts("Fig"))
     tool("quit", manager)
-    tool("press", manager, "Quit Emulatte")
+    try:
+        tool("press", manager, "Quit Emulatte")
+    except subprocess.CalledProcessError:
+        sample("manager", manager)
+        raise
     gone("manager", 20)
     for label in ("Lime", "Plum", "Fig"):
         gone(label, LAUNCHER_EXIT)
