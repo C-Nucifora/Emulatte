@@ -36,6 +36,8 @@ public struct EngineFrameLayout: Equatable, Sendable {
 public enum EngineEvent: Equatable, Sendable {
   /// A display has a new layout. It replaces any earlier one.
   case layout(EngineFrameLayout)
+  case surfacePool(EngineSurfacePool)
+  case surfaceFrame(EngineSurfaceFrame)
   /// A frame is ready in the display's current layout. The sequence starts
   /// at 1 for each layout.
   case frame(display: Int, sequence: UInt64)
@@ -54,6 +56,7 @@ extension EngineEvent {
     let fields = line.split(separator: " ", maxSplits: 7, omittingEmptySubsequences: false)
     let event: EngineEvent? =
       switch fields.first {
+      case "surfaces", "surface": Self.surfaceEvent(fields)
       case "frames": Self.layout(fields)
       case "frame": Self.frame(fields)
       case "frames-off": Self.display(fields, count: 2).map { .framesOff(display: $0) }

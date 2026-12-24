@@ -8,8 +8,11 @@ let package = Package(
   targets: [
     .target(name: "APKInspector", path: "Shared/APKInspector"),
     .target(name: "EngineClient", path: "Runtime/Engine"),
-    .target(name: "FrameMemory", path: "Runtime/FrameMemory"),
-    .target(name: "FrameDisplay", dependencies: ["FrameMemory"], path: "Runtime/Graphics"),
+    .target(
+      name: "FrameMemory", path: "Runtime/FrameMemory",
+      linkerSettings: [.linkedLibrary("bsm"), .linkedFramework("IOSurface")]),
+    .target(
+      name: "FrameDisplay", dependencies: ["FrameMemory", "EngineClient"], path: "Runtime/Graphics"),
     .target(name: "PlayerInput", dependencies: ["EngineClient"], path: "Runtime/Input"),
     .target(name: "PlayerWindows", path: "Runtime/Windows"),
     .target(name: "AppLaunchers", path: "Runtime/Launchers"),
@@ -22,12 +25,16 @@ let package = Package(
         "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
         "PlayerWindows",
       ], path: "macOS/Player"),
+    .executableTarget(
+      name: "SurfaceProbe", dependencies: ["EngineClient", "FrameDisplay", "FrameMemory"],
+      path: "Tests/SurfaceProbe"),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
     .testTarget(
-      name: "FrameDisplayTests", dependencies: ["FrameDisplay", "FrameMemoryTestSupport"]),
+      name: "FrameDisplayTests",
+      dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),
     .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore", "APKInspector"]),
   ])

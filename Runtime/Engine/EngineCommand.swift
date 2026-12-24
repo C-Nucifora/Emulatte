@@ -35,6 +35,7 @@ public enum EngineCommand: Equatable, Sendable {
   case pause
   /// Lets the guest's CPUs run again.
   case resume
+  case surface(SurfaceCommand)
 }
 
 extension EngineCommand {
@@ -61,6 +62,8 @@ extension EngineCommand {
       return report.encoded
     case .pause:
       return "pause"
+    case .surface(let command):
+      return try command.encoded()
     case .resume:
       return "resume"
     }

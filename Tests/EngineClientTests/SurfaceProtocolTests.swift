@@ -1,0 +1,52 @@
+import Foundation
+import Testing
+
+@testable import EngineClient
+
+@Suite("Surface protocol v1")
+struct SurfaceProtocolTests {
+  private let uuid = UUID(uuidString: "13519D1E-3988-4BAC-A4DD-C00199870EDB")!
+
+  @Test func opaqueWindowAndLease() throws {
+    let id = SurfaceGeneration(window: .max, generation: .max, pool: uuid)
+    let offer = EngineSurfacePool(id: id, producer: 123, width: 63, height: 72, bytesPerRow: 256)
+    let frame = EngineSurfaceFrame(id: id, sequence: .max, slot: 2)
+    let fields = "1 18446744073709551615 4294967295 \(uuid.uuidString)"
+    #expect(offer.line == "surfaces \(fields) 123 63 72 256")
+    #expect(frame.line == "surface \(fields) 18446744073709551615 2")
+    #expect(try EngineEvent(line: offer.line) == .surfacePool(offer))
+    #expect(try EngineEvent(line: frame.line) == .surfaceFrame(frame))
+
+    let commands: [(SurfaceCommand, String)] = [
+      (.enable(window: 0, session: uuid), "surface-enable 1 0 \(uuid.uuidString)"),
+      (.accept(id), "surface-accept \(fields)"),
+      (.release(frame), "surface-release \(fields) 18446744073709551615 2"),
+      (.refresh(id), "surface-refresh \(fields)"),
+      (.fallback(id), "surface-fallback \(fields)"),
+    ]
+    for (command, line) in commands {
+      #expect(try EngineCommand.surface(command).encoded() == line)
+    }
+  }
+
+  @Test(arguments: [
+    "surfaces", "surfaces 2 0 1 ID 123 64 64 256", "surfaces 1 1 1 bad 123 64 64 256",
+    "surfaces 1 0 1 ID 1 64 64 256", "surfaces 1 0 1 ID 123 0 64 256",
+    "surfaces 1 0 1 ID 123 64 0 256", "surfaces 1 0 1 ID 123 64 64 255",
+    "surfaces 1 0 1 ID 123 64 64 256 0", "surface", "surface 1 -1 1 ID 1 1",
+    "surface 1 18446744073709551616 1 ID 1 1", "surface 1 0 4294967296 ID 1 1",
+    "surface 1 0 1 ID 0 0", "surface 1 0 1 ID 1 3", "surface 1 0 1 ID 1 -1",
+    "surface 1 0 1 ID 1 1 ", "surface 1 0 1 ID 1", "surface 1 0 1 ID 1  1",
+  ])
+  func malformed(_ template: String) {
+    let line = template.replacingOccurrences(of: "ID", with: uuid.uuidString)
+    #expect(throws: EngineError.protocolViolation(line: line)) { try EngineEvent(line: line) }
+  }
+
+  @Test(arguments: [(0, 0), (1, -1), (1, 3)])
+  func invalidRelease(sequence: Int, slot: Int) {
+    let id = SurfaceGeneration(window: 31, generation: 0, pool: uuid)
+    let frame = EngineSurfaceFrame(id: id, sequence: UInt64(sequence), slot: slot)
+    #expect(throws: EngineError.self) { try EngineCommand.surface(.release(frame)).encoded() }
+  }
+}

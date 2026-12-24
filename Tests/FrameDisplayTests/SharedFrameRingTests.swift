@@ -129,7 +129,7 @@ private func smallLayout(_ format: FrameLayout.PixelFormat = .bgra) -> FrameLayo
   FrameLayout(generation: 0x8000_0007, width: 2, height: 2, bytesPerRow: 8, pixelFormat: format)
 }
 
-private func withFrameMemory<Result>(
+func withFrameMemory<Result>(
   _ layout: FrameLayout = smallLayout(), slotLength: Int = framePage, slotCount: Int = 3,
   _ body: (String, UnsafeMutableRawPointer) throws -> Result
 ) throws -> Result {

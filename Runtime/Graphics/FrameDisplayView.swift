@@ -1,8 +1,9 @@
 import AppKit
+import EngineClient
 import Metal
 import QuartzCore
 
-/// Shows the newest frame of a shared memory frame ring, aspect fitted on black.
+/// Shows the newest ring or IOSurface frame, aspect fitted on black.
 ///
 /// The view knows nothing about how events arrive. The host maps a layout when
 /// one is announced, signals each new frame, and blanks or releases it. Nothing
@@ -12,7 +13,9 @@ public final class FrameDisplayView: NSView {
   private let commandQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
   private let renderQueue = DispatchQueue(
     label: "FrameDisplay.render", qos: .userInteractive, autoreleaseFrequency: .workItem)
-  private var presenter: FramePresenter?
+  private(set) var presenter: FramePresenter?
+  private var offered: SurfaceGeneration?
+  private var fallbackRing: SharedFrameRing?
   // A previous generation can stay visible while the replacement is empty.
   // Keep only its layer. The ring and staging buffers can be released.
   private var visibleLayer: CAMetalLayer?
@@ -46,29 +49,99 @@ public final class FrameDisplayView: NSView {
   public func map(sharedMemoryName: String, layout: FrameLayout) throws {
     guard let commandQueue else { throw FrameDisplayError.metalUnavailable }
     let ring = try SharedFrameRing(name: sharedMemoryName, layout: layout)
-    show(FramePresenter(ring: ring, commandQueue: commandQueue), keepPicture: true)
+    offered = nil
+    fallbackRing = ring
+    show(FramePresenter(source: .ring(ring), commandQueue: commandQueue), keepPicture: true)
     render()
   }
 
-  /// Call for every frame event. Extra, late and coalesced calls are harmless:
-  /// the frame counter in shared memory decides what is drawn. Does nothing
-  /// while no layout is mapped.
+  /// Forward offers for this window in event order. A slow broker must
+  /// neither block AppKit nor replace a layout announced in the meantime.
+  public func map(
+    surfacePool offer: EngineSurfacePool, session: UUID, control: EngineControl,
+    onFirstFrame: (@MainActor @Sendable () -> Void)? = nil
+  ) {
+    guard offered != offer.id, let commandQueue else { return }
+    offered = offer.id
+    let send: @Sendable (SurfaceCommand) -> Void = { [weak self] command in
+      if case .fallback = command {
+        Task { @MainActor in self?.fallback(from: offer.id) }
+        control.post(.surface(command))
+      } else {
+        control.post(.surface(command)) { [weak self] result in
+          if case .failure = result {
+            Task { @MainActor in
+              guard let self, self.offered == offer.id else { return }
+              self.fallback(from: offer.id)
+              control.post(.surface(.fallback(offer.id)))
+            }
+          }
+        }
+      }
+    }
+    let device = SurfaceDevice(device: commandQueue.device)
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let frames = try? SurfaceFrames.connect(
+        offer, session: session, device: device.device, send: send)
+      Task { @MainActor in
+        guard let self, self.offered == offer.id else { return }
+        guard let frames else { return send(.fallback(offer.id)) }
+        if let onFirstFrame { self.onFirstFrame = { onFirstFrame() } }
+        self.install(frames)
+        send(.accept(offer.id))
+      }
+    }
+  }
+
+  func install(_ frames: SurfaceFrames) {
+    guard let commandQueue else { return }
+    offered = frames.id
+    if presenter?.source.pool != nil || fallbackRing?.layout.generation != frames.id.generation
+      || fallbackRing?.layout.width != frames.layout.width
+      || fallbackRing?.layout.height != frames.layout.height
+    {
+      fallbackRing = nil
+    }
+    show(FramePresenter(source: .surfaces(frames), commandQueue: commandQueue), keepPicture: true)
+  }
+
+  func fallback(from id: SurfaceGeneration) {
+    guard offered == id, let commandQueue else { return }
+    offered = nil
+    guard case .surfaces = presenter?.source else { return }
+    // The old ring may still contain an image older than the last blit.
+    // Wait for a fresh publication or the engine's replacement layout.
+    let next = fallbackRing.map {
+      FramePresenter(
+        source: .ring($0), commandQueue: commandQueue, blankedThrough: $0.publishedSequence)
+    }
+    show(next, keepPicture: true)
+  }
+
   public func signalNewFrame() {
-    render()
+    if case .ring = presenter?.source { render() }
   }
 
-  /// Turns black and keeps the mapping. The next frame published after this
-  /// call is shown when signalled.
+  /// Forward every lease, even while occluded. Only the newest waits for a draw.
+  public func signalNewFrame(_ frame: EngineSurfaceFrame) {
+    if case .surfaces(let pool) = presenter?.source, pool.publish(frame) { render() }
+  }
+
   public func blank() {
-    guard let commandQueue, let ring = presenter?.ring else { return }
-    show(
-      FramePresenter(ring: ring, commandQueue: commandQueue, blankedThrough: ring.publishedSequence)
-    )
+    guard let commandQueue, let source = presenter?.source else { return show(nil) }
+    let through: UInt64
+    switch source {
+    case .ring(let ring): through = ring.publishedSequence
+    case .surfaces(let frames):
+      frames.discardPending(retiring: false)
+      through = 0
+    }
+    show(FramePresenter(source: source, commandQueue: commandQueue, blankedThrough: through))
   }
 
-  /// Turns black and drops the mapping. Memory is unmapped once any render
-  /// already under way has finished.
   public func releaseLayout() {
+    offered = nil
+    fallbackRing = nil
     show(nil)
   }
 
@@ -87,6 +160,7 @@ public final class FrameDisplayView: NSView {
     cancelRetry()
     let center = NotificationCenter.default
     center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+    presenter?.setVisible(false)
     guard let window else { return }
     center.addObserver(
       self, selector: #selector(occlusionChanged(_:)),
@@ -94,9 +168,20 @@ public final class FrameDisplayView: NSView {
     render(force: true)
   }
 
+  public override func viewDidHide() {
+    super.viewDidHide()
+    cancelRetry()
+    presenter?.setVisible(false)
+  }
+
+  public override func viewDidUnhide() {
+    super.viewDidUnhide()
+    render(force: true)
+  }
+
   @objc private func occlusionChanged(_ note: Notification) {
     cancelRetry()
-    if window?.occlusionState.contains(.visible) == true { render(force: true) }
+    render(force: true)
   }
 
   private func cancelRetry() {
@@ -130,6 +215,10 @@ public final class FrameDisplayView: NSView {
     // Blanking can reuse the same ring and layout generation. Give every
     // presenter its own observation, even when the old layer stays visible.
     observation = onPresentation.map(PresentationObservation.init)
+    presenter?.setVisible(false)
+    if let old = presenter?.source.pool, old !== next?.source.pool {
+      old.discardPending(retiring: true)
+    }
     presenter = next
     if let next {
       next.layer.isOpaque = visibleLayer == nil
@@ -141,6 +230,9 @@ public final class FrameDisplayView: NSView {
 
   private func render(force: Bool = false) {
     guard let presenter else { return }
+    let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+    presenter.setVisible(visible)
+    guard visible else { return }
     let first: (@Sendable (Bool) -> Void)?
     if visibleLayer === presenter.layer {
       first = nil
@@ -184,14 +276,15 @@ public final class FrameDisplayView: NSView {
   /// The drawable keeps the source's size; Core Animation scales it to this
   /// frame, so resizing needs no new frame.
   private func fitVideo() {
-    guard let presenter else { return }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if let visibleLayer, visibleLayer !== presenter.layer {
+    if let visibleLayer, visibleLayer !== presenter?.layer {
       fit(visibleLayer, source: visibleLayer.drawableSize)
     }
-    let layout = presenter.ring.layout
-    fit(presenter.layer, source: CGSize(width: layout.width, height: layout.height))
+    if let presenter {
+      let layout = presenter.source.layout
+      fit(presenter.layer, source: CGSize(width: layout.width, height: layout.height))
+    }
     CATransaction.commit()
   }
 
@@ -218,4 +311,9 @@ private struct PresentationObservation {
       if token != nil { handler(time) }
     }
   }
+}
+
+// Metal devices are thread safe. Importing handles can wait for a peer.
+private struct SurfaceDevice: @unchecked Sendable {
+  let device: any MTLDevice
 }

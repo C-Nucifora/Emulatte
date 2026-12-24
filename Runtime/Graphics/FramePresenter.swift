@@ -1,5 +1,6 @@
 import Metal
 import QuartzCore
+import Synchronization
 
 /// Draws one mapping's frames into its own layer. Replacing the presenter and
 /// layer together means work still queued for an old one can never appear.
@@ -7,7 +8,8 @@ import QuartzCore
 /// The layer is configured on the main thread before rendering starts. The
 /// mutable state below is used only on the view's serial render queue.
 final class FramePresenter: @unchecked Sendable {
-  let ring: SharedFrameRing
+  let source: FrameSource
+  private let visible = Mutex(false)
   let layer: CAMetalLayer
   private let commandQueue: any MTLCommandQueue
   /// Frames up to this one were blanked and stay hidden.
@@ -16,8 +18,8 @@ final class FramePresenter: @unchecked Sendable {
   private var staging: [(buffer: any MTLBuffer, commands: (any MTLCommandBuffer)?)] = []
 
   @MainActor
-  init(ring: SharedFrameRing, commandQueue: any MTLCommandQueue, blankedThrough: UInt64 = 0) {
-    self.ring = ring
+  init(source: FrameSource, commandQueue: any MTLCommandQueue, blankedThrough: UInt64 = 0) {
+    self.source = source
     self.commandQueue = commandQueue
     self.blankedThrough = blankedThrough
 
@@ -27,45 +29,50 @@ final class FramePresenter: @unchecked Sendable {
     layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
     layer.framebufferOnly = false  // a blit writes the drawable
     layer.isOpaque = true
-    layer.drawableSize = CGSize(width: ring.layout.width, height: ring.layout.height)
+    layer.drawableSize = CGSize(width: source.layout.width, height: source.layout.height)
   }
 
-  /// Presents the newest frame. `force` draws it again even if it was
-  /// presented before, for a window that has just become visible.
-  /// A skipped drawable reports false to the retry path and has no timing.
+  func setVisible(_ value: Bool) {
+    visible.withLock { $0 = value }
+  }
+
   func render(
     force: Bool, onPresented: (@Sendable (Bool) -> Void)? = nil,
     reportTime: (@Sendable (TimeInterval) -> Void)? = nil
   ) {
-    let available = ring.publishedSequence
-    guard available > blankedThrough, force || available > presented else { return }
-    let layout = ring.layout
-    // nextDrawable can wait for the compositor. Sample the ring after that
-    // wait to avoid spending a frame showing an older guest image.
-    guard let drawable = layer.nextDrawable(),
-      drawable.texture.width == layout.width, drawable.texture.height == layout.height,
-      let slot = freeStagingSlot()
+    guard visible.withLock({ $0 }) else { return }
+    switch source {
+    case .ring(let ring):
+      let available = ring.publishedSequence
+      guard available > blankedThrough, available > presented || (force && available == presented)
+      else { return }
+    case .surfaces(let pool):
+      guard pool.hasFrame else {
+        if force { pool.refresh() }
+        return
+      }
+    }
+
+    // nextDrawable can wait for the compositor. Sample the source again
+    // after that wait, including the visibility of the window.
+    guard let drawable = layer.nextDrawable(), visible.withLock({ $0 }),
+      drawable.texture.width == source.layout.width,
+      drawable.texture.height == source.layout.height,
+      let commands = commandQueue.makeCommandBuffer()
     else {
+      if case .surfaces(let pool) = source, visible.withLock({ $0 }) { pool.fail() }
       onPresented?(false)
       return
     }
-    let source = staging[slot].buffer
-    let sequence = ring.publishedSequence
-    guard ring.copyFrame(sequence, into: source.contents()),
-      let commands = commandQueue.makeCommandBuffer(),
-      let blit = commands.makeBlitCommandEncoder()
-    else {
-      onPresented?(false)
-      return
+    switch source {
+    case .ring(let ring):
+      guard encode(ring, to: drawable.texture, commands: commands) else {
+        onPresented?(false)
+        return
+      }
+    case .surfaces(let pool):
+      guard pool.encode(to: drawable.texture, commands: commands) else { return }
     }
-    blit.copy(
-      from: source, sourceOffset: 0,
-      sourceBytesPerRow: layout.bytesPerRow,
-      sourceBytesPerImage: layout.bytesPerRow * layout.height,
-      sourceSize: MTLSize(width: layout.width, height: layout.height, depth: 1),
-      to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
-      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-    blit.endEncoding()
     if onPresented != nil || reportTime != nil {
       drawable.addPresentedHandler { displayed in
         let time = displayed.presentedTime
@@ -75,9 +82,30 @@ final class FramePresenter: @unchecked Sendable {
     }
     commands.present(drawable)
     commands.commit()
+  }
 
+  private func encode(
+    _ ring: SharedFrameRing, to target: any MTLTexture, commands: any MTLCommandBuffer
+  ) -> Bool {
+    guard let slot = freeStagingSlot() else { return false }
+    let source = staging[slot].buffer
+    let layout = ring.layout
+    let sequence = ring.publishedSequence
+    guard sequence > blankedThrough, sequence >= presented,
+      ring.copyFrame(sequence, into: source.contents()),
+      let blit = commands.makeBlitCommandEncoder()
+    else { return false }
+    blit.copy(
+      from: source, sourceOffset: 0,
+      sourceBytesPerRow: layout.bytesPerRow,
+      sourceBytesPerImage: layout.bytesPerRow * layout.height,
+      sourceSize: MTLSize(width: layout.width, height: layout.height, depth: 1),
+      to: target, destinationSlice: 0, destinationLevel: 0,
+      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+    blit.endEncoding()
     staging[slot].commands = commands
     presented = sequence
+    return true
   }
 
   /// A buffer the GPU has finished with, or a new one.
@@ -87,7 +115,7 @@ final class FramePresenter: @unchecked Sendable {
       return status == .completed || status == .error
     }
     if let free { return free }
-    let length = ring.layout.bytesPerRow * ring.layout.height
+    let length = source.layout.bytesPerRow * source.layout.height
     guard let buffer = commandQueue.device.makeBuffer(length: length, options: .storageModeShared)
     else {
       return nil
