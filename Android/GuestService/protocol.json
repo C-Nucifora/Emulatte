@@ -7,11 +7,11 @@
   "unknown_operation": "unknown operation",
   "operations": {
     "list": {
-      "reply": {"sdk": "integer", "apps": [{"package": "string", "activity": "string", "label": "string", "category": "integer", "versionName": "string", "versionCode": "integer"}]},
+      "reply": {"sdk": "integer", "apps": [{"package": "string", "activity": "string", "label": "string", "category": "integer", "system": "boolean", "versionName": "string", "versionCode": "integer"}]},
       "lock": "any"
     },
     "image.info": {
-      "reply": {"image": {"revision": "string", "payloadSHA256": "string", "stockBuild": "string", "fingerprint": "string", "release": "string", "sdk": "string", "type": "string", "securityPatch": "string"}},
+      "reply": {"image": {"revision": "string", "payloadSHA256": "string", "stockBuild": "string", "features": ["string"], "fingerprint": "string", "release": "string", "sdk": "string", "type": "string", "securityPatch": "string"}},
       "lock": "any"
     },
     "displays": {

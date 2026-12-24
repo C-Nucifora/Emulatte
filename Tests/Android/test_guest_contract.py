@@ -72,7 +72,10 @@ class GuestPackageTests(unittest.TestCase):
     def test_locked_image_reply_uses_only_build_properties(self):
         source = self.source(self.application).with_name("ImageInfo.java").read_text()
         fields = re.findall(r'\.put\("([^"]+)", SystemProperties\.get\("([^"]+)"\)\)', source)
-        self.assertEqual(len(fields), source.count(".put("))
+        features = re.findall(r'\.put\("features", new JSONArray\(Wire\.imageFeatures\(\s*'
+                              r'SystemProperties\.get\("([^"]+)"\)\)\)\)', source)
+        self.assertEqual(features, ["ro.emulatte.features"])
+        self.assertEqual(len(fields) + len(features), source.count(".put("))
         self.assertCountEqual(fields, [
             ("revision", "ro.emulatte.revision"),
             ("payloadSHA256", "ro.emulatte.payload_sha256"),
@@ -98,6 +101,10 @@ class GuestPackageTests(unittest.TestCase):
         types = [name for path in policy.glob("*.te")
                  for name in re.findall(r"^type\s+(\w+)", path.read_text(), re.M)]
         self.assertIn(domains[0], types)
+
+    def test_list_uses_the_same_system_check_as_app_details(self):
+        apps = self.source(self.application).with_name("Apps.java").read_text()
+        self.assertIn('.put("system", AppPackages.isSystem(info.activityInfo.applicationInfo))', apps)
 
     def test_components_resolve(self):
         # The build accepts a missing class. Android fails when it instantiates the component.

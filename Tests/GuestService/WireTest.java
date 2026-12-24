@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 
 /** Host-JVM regression tests for Wire. Run them with run.sh, which needs only a JDK. */
 final class WireTest {
@@ -18,6 +19,13 @@ final class WireTest {
     private static int sFailed;
 
     public static void main(String[] args) {
+        test("image.info: missing and blank properties give an empty array", () -> {
+            equal(List.of(), Wire.imageFeatures(""));
+            equal(List.of(), Wire.imageFeatures("   "));
+        });
+        test("image.info: keep every word including unknown ones", () ->
+                equal(List.of("external-camera", "keyboard", "virtio-balloon", "future"),
+                        Wire.imageFeatures(" external-camera  keyboard virtio-balloon future ")));
         test("request: fragmented UTF-8 frame leaves the body unread", () -> {
             String json = "{\"text\":\"hé 日本 😀\"}";
             Source in = new Source(join(frame(utf8(json)), utf8("BODY")), 1);

@@ -53,6 +53,7 @@ final class Apps {
                     .put("activity", info.activityInfo.name)
                     .put("label", info.loadLabel(mPackageManager).toString())
                     .put("category", info.activityInfo.applicationInfo.category)
+                    .put("system", AppPackages.isSystem(info.activityInfo.applicationInfo))
                     .put("versionName", Objects.toString(version.versionName, ""))
                     .put("versionCode", version.getLongVersionCode()));
         }

@@ -131,8 +131,8 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 
 | `op` | Request fields | Success reply fields |
 | --- | --- | --- |
-| `list` | none | `sdk`, `apps` as `{package, activity, label, category, versionName, versionCode}` |
-| `image.info` | none | `image` with the eight strings below |
+| `list` | none | `sdk`, `apps` as `{package, activity, label, category, system, versionName, versionCode}` |
+| `image.info` | none | `image` with the fields under [Image identity](#image-identity) |
 | `displays` | none | `displays` as `{id, uniqueID, width, height, port, rotation, density}` |
 | `displays.watch` | none | event stream |
 | `display.density` | `display`, `port`, `density` | none |
@@ -173,6 +173,8 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 
 `category` is the integer `ApplicationInfo.category`, or -1 if the app does not declare one. `versionName` is a string, empty if the package has none. `versionCode` is the long version code as a JSON integer, so read it as 64 bits.
 
+`system` is true for apps that came on a system partition, including their updates. Older guests omit this field.
+
 `icon` takes `size` in pixels, an integer from 48 to 1024. The default is 192. Any other value gets an error reply. `adaptive` says how to treat the image:
 
 - `true` means the app has an adaptive icon. The guest draws the background and foreground layers over black and applies no mask, so the square is opaque to its edges. It shows the area a launcher would cut its shape from, which is the middle two thirds of each layer. Apply your own shape.
@@ -206,20 +208,29 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 
 ### Image identity
 
-`image.info` takes no arguments. `GuestClient.imageInfo()` sends it, but nothing in the Mac app calls that yet. The reply's `image` object contains only build metadata, so the service can return it while locked. All fields are strings, including `sdk`. A missing property gives an empty string.
+`image.info` takes no arguments. The Mac calls `GuestClient.imageInfo()`. The reply's `image` object contains only build metadata, so the service can return it while locked. `features` lists the space-separated words in `ro.emulatte.features` as a JSON array. A missing property gives `[]`. Older guests omit the field. Ignore unknown words.
+
+| Word | What the image includes |
+| --- | --- |
+| `external-camera` | The external camera configuration in `vendor/etc` |
+| `keyboard` | Both input method files for Emulatte Keyboard |
+| `virtio-balloon` | An init command to load `virtio_balloon.ko` |
+
+The other fields are strings, including `sdk`. A missing property gives an empty string.
 
 | Field | Android property |
 | --- | --- |
 | `revision` | `ro.emulatte.revision` |
 | `payloadSHA256` | `ro.emulatte.payload_sha256` |
 | `stockBuild` | `ro.emulatte.stock_build` |
+| `features` | `ro.emulatte.features` |
 | `fingerprint` | `ro.build.fingerprint` |
 | `release` | `ro.build.version.release` |
 | `sdk` | `ro.build.version.sdk` |
 | `type` | `ro.build.type` |
 | `securityPatch` | `ro.build.version.security_patch` |
 
-[SystemProperties.get](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/os/SystemProperties.java#138) reads each key. The [system_ext mappings](sepolicy/private/property_contexts) label just the three Emulatte keys as `build_prop`. [Android init](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/property_service.cpp#1292) loads this file. [Platform policy](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/private/domain.te#528) already allows all domains to read `build_prop` and `fingerprint_prop`.
+[SystemProperties.get](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/os/SystemProperties.java#138) reads each key. The [system_ext mappings](sepolicy/private/property_contexts) label the four Emulatte keys as `build_prop`. [Android init](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/property_service.cpp#1292) loads this file. [Platform policy](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r2/private/domain.te#528) already allows all domains to read `build_prop` and `fingerprint_prop`.
 
 ### Package installs
 

@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.function.LongSupplier;
 
 /** Wire format v1: a big-endian uint32 length, then that many bytes of UTF-8 JSON. */
@@ -20,6 +21,11 @@ final class Wire {
     private static final int COPY_BUFFER_BYTES = 1 << 20;
 
     private Wire() {}
+
+    static List<String> imageFeatures(String property) {
+        String words = property.trim();
+        return words.isEmpty() ? List.of() : List.of(words.split("\\s+"));
+    }
 
     static String readRequest(InputStream in) throws IOException, RequestException {
         DataInputStream data = new DataInputStream(in);
