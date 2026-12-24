@@ -117,9 +117,11 @@ class WindowSimulator(Simulator):
         self.log(command=line)
         if line == "features":
             # The driver makes this file partway through. Windows opened after that ask
-            # for surface frames. This engine agrees and never offers a pool.
+            # for surface frames, which takes both words. This engine agrees and never
+            # offers a pool.
             offers = Path(self.trace.name).with_name("offer-surfaces").exists()
-            return FEATURES + (" surfaces" if offers else "")
+            words = " surfaces surface-subscriptions" if offers else ""
+            return FEATURES + words
         if line.startswith("surface-enable 1 "):
             return
         if line == "stats":

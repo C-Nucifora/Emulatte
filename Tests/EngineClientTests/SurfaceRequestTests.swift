@@ -17,14 +17,35 @@ private final class Asking {
 @Suite("Asking for surface frames")
 struct SurfaceRequestTests {
   private let session = UUID()
-  private let modern: Set<String> = ["stats", "subscribe-displays", "surfaces"]
+  private let modern: Set<String> = [
+    "stats", "subscribe-displays", "surfaces", "surface-subscriptions",
+  ]
 
   private func pool(window: UInt64) -> SurfaceGeneration {
     SurfaceGeneration(window: window, generation: 1, pool: UUID())
   }
 
-  @Test(arguments: [[], ["stats", "subscribe-displays"], ["surface", "Surfaces"]] as [Set<String>])
-  func anEngineWithoutTheWordIsNeverAsked(features: Set<String>) {
+  /// The two words, each present or absent: four engines. Only the one with both is asked.
+  @Test(arguments: [false, true], [false, true])
+  func asksOnlyAnEngineThatListsBothWords(surfaces: Bool, subscriptions: Bool) {
+    var features: Set<String> = ["stats", "subscribe-displays"]
+    if surfaces { features.insert("surfaces") }
+    if subscriptions { features.insert("surface-subscriptions") }
+    let asks = surfaces && subscriptions
+    let expected: SurfaceCommand? = asks ? .enable(window: 3, session: session) : nil
+    let owner: UUID? = asks ? session : nil
+
+    let window = Asking(window: 3)
+    #expect(window.found(session: session) == nil)
+    #expect(window.found(features: features) == expected)
+    // Without the request, an offer is not this window's to take.
+    #expect(window.session(for: pool(window: 3)) == owner)
+  }
+
+  @Test(arguments: [
+    [], ["stats", "subscribe-displays"], ["surface", "Surfaces", "surface-subscription"],
+  ] as [Set<String>])
+  func anEngineWithoutTheWordsIsNeverAsked(features: Set<String>) {
     let window = Asking(window: 3)
     #expect(window.found(features: features) == nil)
     #expect(window.found(session: session) == nil)
@@ -54,7 +75,7 @@ struct SurfaceRequestTests {
   @Test func androidSystemAsksLikeAnyWindow() {
     let window = Asking(window: 0)
     #expect(window.found(session: session) == nil)
-    #expect(window.found(features: ["surfaces"]) == .enable(window: 0, session: session))
+    #expect(window.found(features: modern) == .enable(window: 0, session: session))
   }
 
   @Test func keepsTheFirstSession() {

@@ -115,13 +115,27 @@ final class FramePresenter: @unchecked Sendable {
       let pool = source.pool
       drawable.addPresentedHandler { [weak self] displayed in
         let time = displayed.presentedTime
-        if time > 0, let sequence { pool?.presented(sequence) }
-        onPresented?(time > 0 || self?.countUnreported(time) == true)
+        if let self {
+          onPresented?(self.settle(time, sequence: sequence))
+        } else {
+          // The presenter is gone. A blanked view shows the same pool in its next one.
+          if time > 0, let sequence { pool?.presented(sequence) }
+          onPresented?(time > 0)
+        }
         if time > 0 { reportTime?(time) }
       }
     }
     commands.present(drawable)
     commands.commit()
+  }
+
+  /// Whether a drawable with this presentation time counts as shown. A pool
+  /// hears of it then, and stops asking for that frame again.
+  func settle(_ time: TimeInterval, sequence: UInt64?) -> Bool {
+    // Every time is counted, so that one real time starts the misses afresh.
+    let isShown = countUnreported(time) || time > 0
+    if isShown, let sequence { source.pool?.presented(sequence) }
+    return isShown
   }
 
   /// Whether to take the picture as shown although its time never came.

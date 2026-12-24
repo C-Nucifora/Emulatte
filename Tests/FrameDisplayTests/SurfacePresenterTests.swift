@@ -145,4 +145,40 @@ struct SurfacePresenterTests {
     #expect(!presenter.countUnreported(5))
     #expect(!presenter.countUnreported(0))
   }
+
+  /// What the drawable's handler calls. A time that arrives must reach the count.
+  @Test func aRealTimeBetweenMissesStartsTheCountAfresh() throws {
+    let presenter = FramePresenter(source: .surfaces(try pool()), commandQueue: queue)
+    func misses(_ count: Int) -> [Bool] {
+      (0..<count).map { _ in presenter.settle(0, sequence: nil) }
+    }
+    #expect(misses(FramePresenter.unreportedLimit - 1).allSatisfy { !$0 })
+    #expect(presenter.settle(5, sequence: nil))
+    #expect(misses(FramePresenter.unreportedLimit - 1).allSatisfy { !$0 })
+    #expect(presenter.settle(0, sequence: nil))
+  }
+
+  @Test func aPoolHearsOfAFrameThatCountsAsShownWithoutATime() throws {
+    let frames = try pool()
+    let presenter = FramePresenter(source: .surfaces(frames), commandQueue: queue)
+    func refreshes() -> Int {
+      frames.refresh()
+      return log.commands.filter { $0 == .refresh(frames.id) }.count
+    }
+    for _ in 1..<FramePresenter.unreportedLimit {
+      #expect(!presenter.settle(0, sequence: 1))
+    }
+    // Nobody can say yet that the frame was shown, so the pool asks for it again.
+    #expect(refreshes() == 1)
+    #expect(presenter.settle(0, sequence: 1))
+    #expect(refreshes() == 1)
+  }
+
+  @Test func aPoolHearsOfAFrameShownAtARealTime() throws {
+    let frames = try pool()
+    let presenter = FramePresenter(source: .surfaces(frames), commandQueue: queue)
+    #expect(presenter.settle(5, sequence: 1))
+    frames.refresh()
+    #expect(log.commands.isEmpty)
+  }
 }

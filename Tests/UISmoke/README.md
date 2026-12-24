@@ -43,7 +43,8 @@ boots and the simulator checks no image signatures.
   The manager's Pause Android and Resume Android actions reach the simulator.
 * The simulator's `features` answer has no `surfaces` word for the first two
   windows, and neither sends a `surface-` command. Before Lime reopens, the
-  driver makes the simulator list `surfaces`. That window sends one
+  driver makes the simulator list `surfaces` and `surface-subscriptions`, which
+  a window needs both of. That window sends one
   `surface-enable` with its own display and the session ID. The simulator
   never offers a pool, so its frames still come through the ring. The
   Android System window later asks the same way for display 0.

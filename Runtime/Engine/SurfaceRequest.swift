@@ -5,13 +5,14 @@ import Foundation
 ///
 /// Two things must be known first. The session must be published, because the
 /// engine hands surfaces only to the holder of that session's lock on the
-/// window's display. And the engine must list `surfaces` among its features,
-/// because an older engine does not know the command. Without the word the
-/// window never asks, takes no offer, and keeps getting its frames through the
-/// shared memory ring.
+/// window's display. And the engine must list both words of `features` below.
+/// Without either word the window never asks, takes no offer, and keeps getting
+/// its frames through the shared memory ring.
 public struct SurfaceRequest: Equatable, Sendable {
-  /// The word in the engine's answer to `features`.
-  public static let feature = "surfaces"
+  /// The words the engine's answer to `features` must hold. `surfaces` says that
+  /// it knows the `surface-` commands. `surface-subscriptions` says that it
+  /// follows the rules for a display with a pool and no subscriber.
+  public static let features: Set<String> = ["surfaces", "surface-subscriptions"]
 
   /// The display index, 0 to 15. Display 0 is Android System.
   public let window: Int
@@ -35,9 +36,14 @@ public struct SurfaceRequest: Equatable, Sendable {
     return next()
   }
 
-  /// The command is due once, when both are known and the engine has the feature.
+  /// The command is due once, when both are known and the engine has both words.
   private mutating func next() -> SurfaceCommand? {
-    guard !isSent, let session, let features, features.contains(Self.feature),
+    // The gate. An engine that lists `surfaces` alone loses slots: a frame that
+    // finishes just after a window hides keeps its slot for good, a frame lent on
+    // a connection that drops is never seen, a hidden window that changes size
+    // stays on the ring, and a replayed layout retires a pool silently. Windows
+    // on such an engine freeze after a few hides, so it is never asked.
+    guard !isSent, let session, let features, features.isSuperset(of: Self.features),
       EngineCommand.displays.contains(window)
     else { return nil }
     isSent = true
