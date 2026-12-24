@@ -74,9 +74,9 @@ public struct ImageStore: Sendable {
         progress?.yield(ImageProgress(step: step, bytesDone: done, bytesTotal: total))
       }
       try storage.prepare()
-      // Once publication starts, Staging may contain the previous installation.
-      var publishing = false
-      defer { if !publishing { try? storage.remove(storage.stage) } }
+      // After the rename, Staging may contain the previous installation.
+      var published = false
+      defer { if !published { try? storage.remove(storage.stage) } }
       try checkpoint(.prepared)
       report(.manifest)
       let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
@@ -139,8 +139,13 @@ public struct ImageStore: Sendable {
       try checkpoint(.recorded)
       try Task.checkCancellation()
       report(.publishing)
-      publishing = true
-      try storage.publish(replacing: old != nil, rootFD: fd)
+      do {
+        try storage.publish(replacing: old != nil, rootFD: fd)
+      } catch ImageStoreError.publicationUnconfirmed {
+        published = true
+        throw ImageStoreError.publicationUnconfirmed
+      }
+      published = true
       try checkpoint(.published)
       // A crash or cleanup failure here leaves the old set in Staging.
       try? storage.remove(storage.stage)
@@ -153,6 +158,7 @@ public struct ImageStore: Sendable {
   }
 
   private static func failure(_ error: any Error) -> ImageStoreError {
+    if case ImageStoreError.publicationUnconfirmed = error { return .publicationUnconfirmed }
     if error is CancellationError || Task.isCancelled { return .cancelled }
     return error as? ImageStoreError ?? .storage
   }

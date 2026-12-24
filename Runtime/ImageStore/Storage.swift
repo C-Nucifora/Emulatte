@@ -218,7 +218,7 @@ struct Storage {
     guard renamex_np(stage.path, current.path, UInt32(flags)) == 0 else {
       throw ImageStoreError.storage
     }
-    try sync(rootFD)
+    do { try sync(rootFD) } catch { throw ImageStoreError.publicationUnconfirmed }
   }
 
   private func sync(_ fd: Int32) throws {

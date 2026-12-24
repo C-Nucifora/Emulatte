@@ -48,6 +48,10 @@ in use and finish the import before installing another release.
   `Staging/`. The next install removes anything left there after a crash.
   Success removes the cache and old set.
 
+If the rename fails, the current set stays in place. If the rename succeeds
+but flushing the parent folder fails, `publicationUnconfirmed` means the new
+set is visible and may not survive a power loss. Check the volume and retry.
+
 Space estimates count disk blocks for missing chunks, nonzero extents and
 the record. They exclude filesystem metadata. Reinstalling the same image set
 checks each file in staging through a hard link. The installer rebuilds only

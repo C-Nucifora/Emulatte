@@ -146,6 +146,22 @@ struct InstallTests {
     }
   }
 
+  @Test func failedDirectorySyncReportsTheCompletedSwap() throws {
+    let fixture = try Fixture()
+    let storage = Storage(root: fixture.storeRoot)
+    let fd = try storage.lock()
+    defer { storage.unlock(fd) }
+    try storage.prepare()
+    try FileManager.default.createDirectory(at: storage.current, withIntermediateDirectories: false)
+    try Data([1]).write(to: storage.current.appending(path: "old"))
+    try Data([2]).write(to: storage.stage.appending(path: "new"))
+    #expect(throws: ImageStoreError.publicationUnconfirmed) {
+      try storage.publish(replacing: true, rootFD: -1)
+    }
+    #expect(try Data(contentsOf: storage.current.appending(path: "new")) == Data([2]))
+    #expect(try Data(contentsOf: storage.stage.appending(path: "old")) == Data([1]))
+  }
+
   @Test func crashRecoveryAndRollback() async throws {
     let fixture = try Fixture()
     let first = try fixture.make()
