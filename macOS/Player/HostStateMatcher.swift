@@ -28,6 +28,7 @@ final class HostStateMatcher: NSObject, ObservableObject {
   private var session: GuestHostStateSession?
   private var appearanceObservation: NSKeyValueObservation?
   private var task: Task<Void, Never>?
+  private var retry: Task<Void, Never>?
   private var changed = false
   private var paused = false
 
@@ -78,6 +79,8 @@ final class HostStateMatcher: NSObject, ObservableObject {
     changed = false
     task?.cancel()
     task = nil
+    retry?.cancel()
+    retry = nil
   }
 
   func resume() {
@@ -91,21 +94,31 @@ final class HostStateMatcher: NSObject, ObservableObject {
   }
 
   /// One request at a time, so an older one can never overtake a newer one.
-  func send() {
+  func send() { send(failures: 0) }
+
+  /// `failures` counts the attempts in a row that Android did not answer.
+  private func send(failures: Int) {
     guard session != nil, !paused else { return }
+    retry?.cancel()
+    retry = nil
     changed = true
     guard task == nil else { return }
-    task = Task { [weak self] in await self?.deliver() }
+    task = Task { [weak self] in await self?.deliver(failures: failures) }
   }
 
-  private func deliver() async {
+  private func deliver(failures: Int) async {
+    var failures = failures
     while changed, !Task.isCancelled, let session {
       changed = false
       let resume = following.pendingResume
       let result = await session.sync(following.outgoing(current()), resume: resume)
       // A cancelled request belongs to an earlier pause or session.
       guard !Task.isCancelled else { return }
-      guard let result else { continue }
+      guard let result else {
+        failures += 1
+        continue
+      }
+      failures = 0
       following.received(result, resumed: resume)
       isSupported = result != .unsupported
       if case .rejected(let reason) = result { failure = reason } else { failure = nil }
@@ -113,6 +126,17 @@ final class HostStateMatcher: NSObject, ObservableObject {
     // Once cancelled, `task` may already belong to a newer request.
     guard !Task.isCancelled else { return }
     task = nil
+    if failures > 0 { sendAgain(failures: failures) }
+  }
+
+  /// A pause, a disconnect or a newer change ends the wait.
+  private func sendAgain(failures: Int) {
+    retry = Task { [weak self] in
+      let delay = GuestClockSession.retryDelay(afterFailures: failures)
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.send(failures: failures)
+    }
   }
 
   private func current() -> GuestHostState {

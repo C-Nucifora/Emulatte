@@ -8,7 +8,22 @@ public enum GuestLocationSwitch: Equatable, Sendable {
 extension GuestClient {
   /// Turns Android's location setting on or off with `location.set`. Returns
   /// `.unsupported` if the guest image does not know the operation.
-  public func setLocationEnabled(_ enabled: Bool) async throws -> GuestLocationSwitch {
+  public func setLocationEnabled(
+    _ enabled: Bool, timeout: Duration = .seconds(10)
+  ) async throws -> GuestLocationSwitch {
+    try await withThrowingTaskGroup(of: GuestLocationSwitch.self) { group in
+      group.addTask { try await requestLocation(enabled) }
+      group.addTask {
+        try await Task.sleep(for: timeout)
+        throw GuestError.unavailable
+      }
+      defer { group.cancelAll() }
+      guard let result = try await group.next() else { throw CancellationError() }
+      return result
+    }
+  }
+
+  private func requestLocation(_ enabled: Bool) async throws -> GuestLocationSwitch {
     let payload = try JSONEncoder().encode(LocationRequest(enabled: enabled))
     let socket = try GuestSocket()
     return try await withTaskCancellationHandler {
@@ -58,26 +73,36 @@ private struct LocationReply: Decodable, Sendable {
 /// Works through changes to Android's location setting, in order.
 @MainActor
 public enum LocationSwitcher {
-  /// Reports each step. The first one that does not apply ends the run and is
-  /// reported for the last step too, because that is the setting the user chose.
+  /// Reports each answer. A lost reply is tried again until the task is
+  /// cancelled. A refusal ends the run. Any failure is reported for the last
+  /// step too, because that is the setting the user chose.
   public static func run(
     _ steps: [Bool],
     request: @Sendable (Bool) async throws -> GuestLocationSwitch,
+    wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     answered: (Bool, AndroidLocationSetting) -> Void
   ) async {
     for enabled in steps {
-      guard !Task.isCancelled else { return }
-      let answer: AndroidLocationSetting
-      do {
-        answer = try await request(enabled) == .applied ? .applied : .unsupported
-      } catch {
-        answer = .failed
-      }
-      guard !Task.isCancelled else { return }
-      answered(enabled, answer)
-      guard answer == .applied else {
+      var failures = 0
+      while true {
+        guard !Task.isCancelled else { return }
+        let answer: AndroidLocationSetting
+        var refused = false
+        do {
+          answer = try await request(enabled) == .applied ? .applied : .unsupported
+        } catch {
+          answer = .failed
+          if case GuestError.rejected = error { refused = true }
+        }
+        guard !Task.isCancelled else { return }
+        answered(enabled, answer)
+        if answer == .applied { break }
         if let last = steps.last, last != enabled { answered(last, answer) }
-        return
+        guard answer == .failed, !refused else { return }
+        failures += 1
+        do {
+          try await wait(GuestClockSession.retryDelay(afterFailures: failures))
+        } catch { return }
       }
     }
   }

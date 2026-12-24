@@ -1,5 +1,6 @@
 import EngineClient
 import Foundation
+import Synchronization
 import Testing
 
 @testable import PlayerCore
@@ -167,7 +168,6 @@ struct LocationFeedTests {
   }
 
   @Test @MainActor func switchesAndroidInOrderAndStopsAtTheFirstRefusal() async {
-    struct Lost: Error {}
     var answers: [String] = []
     await LocationSwitcher.run([false, true]) { _ in .applied } answered: {
       answers.append("\($0) \($1)")
@@ -179,10 +179,34 @@ struct LocationFeedTests {
     }
     #expect(answers == ["false unsupported", "true unsupported"])
     answers = []
-    await LocationSwitcher.run([false]) { _ in throw Lost() } answered: {
+    await LocationSwitcher.run([false]) { _ in throw GuestError.rejected("No") } answered: {
       answers.append("\($0) \($1)")
     }
     #expect(answers == ["false failed"])
+  }
+
+  @Test @MainActor func triesAgainAfterALostReply() async {
+    let calls = Mutex(0)
+    let waits = Mutex<[Duration]>([])
+    var answers: [String] = []
+    await LocationSwitcher.run([false, true]) { _ in
+      let call = calls.withLock {
+        $0 += 1
+        return $0
+      }
+      if call < 3 { throw GuestError.unavailable }
+      return .applied
+    } wait: { delay in
+      waits.withLock { $0.append(delay) }
+    } answered: {
+      answers.append("\($0) \($1)")
+    }
+    #expect(waits.withLock { $0 } == [.seconds(1), .seconds(2)])
+    #expect(
+      answers == [
+        "false failed", "true failed", "false failed", "true failed", "false applied",
+        "true applied",
+      ])
   }
 
   @Test func pausingStopsTheMacAndResumingRestartsIt() {
