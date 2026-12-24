@@ -57,6 +57,10 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
 
   func windowShouldClose(_ sender: NSWindow) -> Bool { confirmClose() }
 
+  func windowDidResignKey(_ notification: Notification) {
+    model.stopCapture()
+  }
+
   /// Closes without asking, for when the display window goes away.
   func close() { window.close() }
 

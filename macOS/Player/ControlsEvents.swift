@@ -21,6 +21,8 @@ final class ControlsEvents: NSObject {
   private weak var view: NSView?
   private var monitor: Any?
   private var link: CADisplayLink?
+  private var trackingMenus = Set<ObjectIdentifier>()
+  private weak var capturedWindow: NSWindow?
   private var isCursorHeld = false
   private var hadMouseMoved = false
   private var skipsNextMove = false
@@ -66,7 +68,10 @@ final class ControlsEvents: NSObject {
       name: NSApplication.didResignActiveNotification, object: nil)
     // AppKit drops key ups while a menu is open.
     center.addObserver(
-      self, selector: #selector(appTookOver(_:)), name: NSMenu.didBeginTrackingNotification,
+      self, selector: #selector(menuTracking(_:)), name: NSMenu.didBeginTrackingNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(menuTracking(_:)), name: NSMenu.didEndTrackingNotification,
       object: nil)
     session.onChange = { [weak self] in self?.sync() }
     sync()
@@ -74,10 +79,10 @@ final class ControlsEvents: NSObject {
 
   /// Releases everything and gives the cursor back.
   func stop() {
-    guard let monitor else { return }
-    NSEvent.removeMonitor(monitor)
+    if let monitor { NSEvent.removeMonitor(monitor) }
     self.monitor = nil
     NotificationCenter.default.removeObserver(self)
+    trackingMenus = []
     releaseAll()
     session.onChange = nil
     link?.invalidate()
@@ -87,7 +92,15 @@ final class ControlsEvents: NSObject {
 
   /// A controller's state, for the host that reads it.
   func controller(_ state: ControllerState) -> Bool {
-    session.handle(state, at: now)
+    guard isListening else { return false }
+    return session.handle(state, at: now)
+  }
+
+  private var isListening: Bool {
+    guard monitor != nil, trackingMenus.isEmpty, NSApp.isActive,
+      let view, let window = view.window else { return false }
+    return window.isKeyWindow && window.attachedSheet == nil && window.firstResponder === view
+      && isAllowed()
   }
 
   private func releaseAll() {
@@ -105,6 +118,16 @@ final class ControlsEvents: NSObject {
 
   @objc private func appTookOver(_ note: Notification) { releaseAll() }
 
+  @objc private func menuTracking(_ note: Notification) {
+    guard let menu = note.object as? NSMenu else { return }
+    if note.name == NSMenu.didBeginTrackingNotification {
+      trackingMenus.insert(ObjectIdentifier(menu))
+      releaseAll()
+    } else {
+      trackingMenus.remove(ObjectIdentifier(menu))
+    }
+  }
+
   // MARK: - Events
 
   /// Nil when the session used the event.
@@ -116,11 +139,9 @@ final class ControlsEvents: NSObject {
       case .keyUp, .leftMouseUp, .rightMouseUp, .otherMouseUp, .flagsChanged: true
       default: false
       }
-    let isListening =
-      window.isKeyWindow && window.attachedSheet == nil && window.firstResponder === view
-      && isAllowed()
-    guard isRelease || isListening else { return event }
-    return uses(event, in: view, isListening: isListening) ? nil : event
+    let listening = isListening
+    guard isRelease || listening else { return event }
+    return uses(event, in: view, isListening: listening) ? nil : event
   }
 
   private func uses(_ event: NSEvent, in view: NSView, isListening: Bool) -> Bool {
@@ -237,7 +258,7 @@ final class ControlsEvents: NSObject {
 
   private func sync() {
     setCursorHeld(session.isPointerCaptured)
-    let wantsTicks = session.needsTicks || !watchedKeys.isEmpty
+    let wantsTicks = session.needsTicks || !watchedKeys.isEmpty || isCursorHeld
     if !wantsTicks {
       link?.invalidate()
       link = nil
@@ -249,11 +270,12 @@ final class ControlsEvents: NSObject {
   }
 
   @objc private func step(_ sender: CADisplayLink) {
+    guard isListening else { return releaseAll() }
     // AppKit can swallow a key up while it tracks something else.
     for code in watchedKeys where !CGEventSource.keyState(.combinedSessionState, key: code) {
       _ = key(code, isDown: false, flags: [])
     }
-    session.tick(at: now)
+    if session.needsTicks { session.tick(at: now) }
   }
 
   private func setCursorHeld(_ hold: Bool) {
@@ -262,19 +284,24 @@ final class ControlsEvents: NSObject {
       isCursorHeld = false
       CGAssociateMouseAndMouseCursorPosition(1)
       NSCursor.unhide()
-      view?.window?.acceptsMouseMovedEvents = hadMouseMoved
+      capturedWindow?.acceptsMouseMovedEvents = hadMouseMoved
+      capturedWindow = nil
+      skipsNextMove = false
       return
     }
     // Never hold the cursor for a window the user is not in.
-    guard let view, let window = view.window, window.isKeyWindow, NSApp.isActive,
+    guard isListening, let view, let window = view.window,
       let primary = NSScreen.screens.first
     else { return session.releasePointerCapture() }
-    isCursorHeld = true
     // Clicks go to the window under the cursor, so park it on the picture.
     let middle = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
     let onScreen = window.convertPoint(toScreen: middle)
-    CGWarpMouseCursorPosition(CGPoint(x: onScreen.x, y: primary.frame.maxY - onScreen.y))
-    CGAssociateMouseAndMouseCursorPosition(0)
+    let point = CGPoint(x: onScreen.x, y: primary.frame.maxY - onScreen.y)
+    guard CGWarpMouseCursorPosition(point) == .success,
+      CGAssociateMouseAndMouseCursorPosition(0) == .success
+    else { return session.releasePointerCapture() }
+    isCursorHeld = true
+    capturedWindow = window
     NSCursor.hide()
     hadMouseMoved = window.acceptsMouseMovedEvents
     window.acceptsMouseMovedEvents = true
