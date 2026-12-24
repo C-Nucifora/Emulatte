@@ -1,0 +1,185 @@
+"""Run the live runner over real sockets and shared memory in Linux CI."""
+
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import re
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from device_suite import Suite, main, parse_args
+from frames import Unavailable
+from sim import Simulator
+from sim.guest import DEFAULTS
+
+
+class DeviceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.report = self.root / "report"
+        self.output = io.StringIO()
+
+    def start(self, **options):
+        self.sim = Simulator(self.root, primary=True, **options)
+        self.sim.__enter__()
+        self.addCleanup(self.sim.__exit__)
+        self.sim.clipboard = "original"
+        self.sim.obb["local.emulatte.lime"] = {"keep.obb": b"keep"}
+        self.sim.downloads["keep"] = b"keep"
+        self.sim.offset = -60
+
+    def run_suite(self, *extra, expected=0):
+        args = parse_args(["--runtime", str(self.root), "--output", str(self.report), *extra])
+        with redirect_stdout(self.output):
+            status = Suite(args, self.sim).run()
+        self.assertEqual(status, expected, self.output.getvalue())
+        data = json.loads((self.report / "results.json").read_text())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["target"], "simulator")
+        rows = data["results"]
+        index = {r["check"]: r for r in rows}
+        self.assertEqual(len(index), len(rows))
+        md = (self.report / "results.md").read_text()
+        self.assertEqual(len([line for line in md.splitlines() if line.startswith("|")]), len(rows) + 2)
+        for row in rows:
+            self.assertGreaterEqual(row["seconds"], 0)
+            self.assertTrue(row["expected"])
+            self.assertIn(f"| {row['check']} |", md)
+            if row["status"] == "fail":
+                self.assertIn(f"Expected {row['expected']}. Got ", md)
+        return index
+
+    def assert_restored(self):
+        self.assertEqual(self.sim.settings, DEFAULTS)
+        self.assertFalse(self.sim.held)
+        self.assertFalse(self.sim.location)
+        self.assertAlmostEqual(self.sim.offset, -60, delta=0.1)
+        self.assertEqual(self.sim.clipboard, "original")
+        self.assertEqual(self.sim.screens, {})
+        self.assertEqual(self.sim.downloads, {"keep": b"keep"})
+        self.assertEqual(self.sim.obb["local.emulatte.lime"], {"keep.obb": b"keep"})
+        self.assertEqual(self.sim.installed, {})
+        self.assertIsNone(self.sim.paused)
+        self.assertTrue(all(value == "off" for value in self.sim.inputs.values()))
+
+    def test_every_operation_and_lock_rule(self):
+        self.start()
+        apk = self.root / "test.apk"
+        apk.write_bytes(b"test")
+        rows = self.run_suite("--interactive", "--apk", str(apk), "--install-package",
+                              "org.example.app", "--shutdown", "locked")
+        readme = (Path(__file__).resolve().parents[2] / "Android/GuestService/README.md").read_text()
+        table = readme.split("| `op` | Request fields |")[1].split("\n\n")[0]
+        documented = set(re.findall(r"^\| `([\w.]+)`", table, re.M))
+        self.assertEqual(documented, set(self.sim.operations))
+        for op in documented:
+            self.assertEqual(rows["locked." + op]["status"], "pass", op)
+            if op == "shutdown":  # The CLI test runs shutdown without the lock.
+                continue
+            self.assertTrue(any((name == op or name.startswith(op + ".")) and row["status"] == "pass"
+                                for name, row in rows.items()), op)
+        self.assertEqual({name for name, row in rows.items() if row["status"] == "skipped"},
+                         {"adb.focus", "adb.denials", "shutdown.parent", "shutdown.sigterm", "shutdown.guest"})
+        self.assertTrue((self.report / "launch.png").read_bytes().startswith(b"\x89PNG"))
+        self.assertEqual(self.sim.shutdown, "guest")
+        self.assert_restored()
+
+    def test_default_restores_without_prompts_or_shutdown(self):
+        self.start()
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            rows = self.run_suite()
+        self.assertEqual({r["group"] for r in rows.values() if r["status"] == "pass"},
+                         {"safe", "restore"})
+        self.assertIsNone(self.sim.shutdown)
+        self.assertFalse(self.sim.locked)
+        self.assertNotIn("microphone on", self.sim.commands)
+        self.assertNotIn("shutdown", self.sim.operations)
+        self.assertEqual(self.sim.operations.count("file.export"), 1)  # Locked denial only.
+        self.assert_restored()
+
+    def test_runtime_without_observer_or_prompts(self):
+        self.start()
+        with redirect_stdout(self.output), patch("builtins.input", side_effect=AssertionError):
+            status = main(["--runtime", str(self.root), "--output", str(self.report),
+                           "--package", self.sim.app["package"]])
+        self.assertEqual(status, 0, self.output.getvalue())
+        self.assertEqual(self.sim.clipboard, "original")
+        self.assertNotIn("clipboard.set", self.sim.operations)
+        self.assertNotIn("file.export", self.sim.operations)
+        self.assertNotIn("notifications.request", self.sim.operations)
+        self.assertNotIn("shutdown", self.sim.operations)
+        self.assertNotIn("microphone on", self.sim.commands)
+        self.assert_restored()
+
+    def test_wrong_peers_fail_and_restore(self):
+        self.start(faults={"density", "frozen", "echo"})
+        rows = self.run_suite("--timeout", "1", expected=1)
+        failures = {name for name, row in rows.items() if row["status"] == "fail"}
+        self.assertEqual(failures, {"launch", "clipboard.set", "display.density.72",
+                                    "display.density.240", "display.density.480", "display.density.640"})
+        self.assert_restored()
+
+    def test_unknown_engine_commands_are_distinct_from_errors(self):
+        self.start(unsupported={"motion", "stats", "location", "display", "pause"})
+        rows = self.run_suite()
+        for name in ("engine.motion", "engine.stats", "engine.location", "display.attach",
+                     "engine.pause.resume"):
+            self.assertEqual(rows[name]["status"], "not supported")
+            self.assertIn("not supported by this engine", rows[name]["evidence"])
+        self.assertEqual(rows["launch"]["status"], "skipped")
+        self.assert_restored()
+
+    def test_real_engine_errors_fail(self):
+        self.start()
+        command = self.sim.command
+        def busy(line):
+            if line.startswith("location ") and line != "location off":
+                raise ValueError("location busy")
+            return command(line)
+        with patch.object(self.sim, "command", side_effect=busy):
+            rows = self.run_suite(expected=1)
+        self.assertEqual(rows["engine.location"]["status"], "fail")
+        self.assertIn("location busy", rows["engine.location"]["evidence"])
+        self.assert_restored()
+
+    def test_existing_port_and_package_survive(self):
+        self.start()
+        self.sim.installed["org.example.app"] = [("base.apk", "existing")]
+        with self.sim.lock:
+            self.sim.command("display 1 96 80 60")
+        rows = self.run_suite("--interactive", "--apk", "unused", "--install-package",
+                              "org.example.app", expected=1)
+        self.assertEqual(rows["display.attach"]["status"], "skipped")
+        self.assertEqual(rows["install"]["status"], "fail")
+        self.assertEqual(rows["uninstall"]["status"], "skipped")
+        self.assertEqual(self.sim.installed["org.example.app"], [("base.apk", "existing")])
+        self.assertEqual([cmd for cmd in self.sim.commands if cmd.startswith("display")],
+                         ["display 1 96 80 60"])
+
+    def test_cli_and_adb_guard(self):
+        with redirect_stdout(self.output), patch("subprocess.run") as run:
+            result = main(["--simulate", "--interactive", "--shutdown", "guest",
+                           "--output", str(self.report)])
+        self.assertEqual(result, 0, self.output.getvalue())
+        run.assert_not_called()
+        rows = json.loads((self.report / "results.json").read_text())["results"]
+        self.assertEqual(next(r["status"] for r in rows if r["check"] == "shutdown.guest"), "pass")
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            parse_args(["--simulate", "--adb", "test"])
+
+    def test_observation_or_restoration_only(self):
+        args = parse_args(["--runtime", str(self.root), "--adb", "fixture"])
+        suite = Suite(args)
+        with patch.object(suite, "adb") as adb:
+            adb.return_value = "0"
+            self.assertEqual(suite.setting("global", "auto_time"), "0")
+            adb.assert_called_once_with("shell", "settings", "get", "global", "auto_time")
+            with self.assertRaises(ValueError):
+                suite.delete_download("keep")
+            self.assertEqual(adb.call_count, 1)
+        with self.assertRaises(Unavailable):
+            Suite(parse_args(["--runtime", str(self.root)])).location()

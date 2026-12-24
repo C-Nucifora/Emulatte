@@ -1,10 +1,138 @@
 # Emulatte acceptance checks
 
 Run these checks from the repository root with Python 3.9 or later. They use
-the standard library and connect to an existing engine. They never boot or
-shut down a VM.
+the standard library. Neither runner boots Android.
 
-## Try the simulator
+## Run the device suite
+
+Use a disposable, running guest. Unlock user 0. Disable automatic pause, close
+app windows and stop other display managers and clipboard watches. Start with
+motion, GPS sharing and the microphone off. The engine cannot report their
+previous values. Keep Android System available on display 0. Set `RUNTIME` to
+the private engine socket directory and `SERIAL` to this same guest.
+
+```sh
+python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME" --adb "$SERIAL"
+```
+
+Budget one to three minutes for the default run on a responsive guest. This
+is an estimate. Nobody has timed the live path. A simulator run takes about
+1.5 seconds on Linux. Each missing event can add a full timeout. Human prompts
+have no deadline.
+
+The default runs safe checks and checks that restore their changes. It sends
+invalid requests and tests protected packages, including refusal of removal.
+It never approves prompts. It unplugs only the display it added, restores its
+density before removal, resumes after pause, turns feeds off, and removes its
+own test files. Use a fresh guest because opening activities can affect task
+history. The engine cannot restore a previous GPS fix. Keep reports private.
+
+For OBB access, allow the guest service to install unknown apps on an ongoing
+basis and restart Android first. Grant notification access to test the listener.
+See the [guest instructions](../../Android/GuestService/README.md).
+
+### Options
+
+- Omit `--adb` to run without adb. The runner skips checks that cannot observe
+  or restore state. It reads settings, time, package names, Downloads, resumed
+  activities and logcat. It uses adb writes only to restore automatic time,
+  remove a previously absent time format and delete this run's Downloads.
+  It sends operations under test through the guest and engine sockets.
+- `--port` selects an unused port from 1 to 15. It defaults to 1. The suite
+  uses 720 by 1280 and 960 by 720 at 60 Hz. `--package` selects a launcher
+  package. The default is Android Settings, or Lime in the simulator.
+- `--rotate-package` names an installed launcher locked to portrait. Secondary
+  displays ignore the rotation sensor. After resizing to landscape the runner
+  closes one watch, launches this app and checks the surviving watch for a
+  quarter turn. Rotation leaves panel dimensions unchanged.
+- `--receiver` names a disposable installed app that accepts plain text, a
+  text file and mixed files. The suite also offers text to the guest service,
+  which has no share handler and should return `unsupported`.
+- `--interactive` enables microphone capture, notification settings, clipboard
+  replacement, a manual time-format change, keyguard checks and file picking.
+  Follow the terminal instructions. Keep clipboard sync off. The guest cannot
+  restore the original clipboard metadata. Without adb, delete the imported
+  files when prompted.
+- Add `--apk` and `--install-package` together for a trusted, disposable APK
+  absent from the guest. Cancel any unexpected update on first install.
+  Android can hide packages. The runner starts a second install of the same
+  test app under keyguard. Unlock for that confirmation. It tests force-stop,
+  cancellation and confirmed uninstall only on the new package. Check for
+  leftover installs and files after a disconnect.
+- `--shutdown guest` requests Android shutdown last. `--shutdown locked` also
+  needs `--interactive` and asks you to lock first. `--shutdown sigterm` signals
+  the control peer after checking its executable. With `--shutdown parent`,
+  exit the engine's parent when prompted. Each path needs its own boot.
+  The runner checks socket closure and process exit. It cannot observe exit
+  status or prove that the engine reached Android before it exited.
+- `--timeout` defaults to 10 seconds per socket, event, observation or adb
+  command. It bounds stalls. The suite polls changing state every 0.1 seconds
+  and checks for unwanted watch events for 0.25 seconds. The shutdown wait is
+  30 seconds, the engine's longest grace period. SIGTERM gives Android 10
+  seconds. The clock test sets host time plus 10 seconds so an ignored write
+  is visible. It allows 3 seconds for Android's 2-second adjustment threshold
+  and whole-second readings. It restores the original offset.
+- `--output` takes a new directory. The default is `device-<timestamp>` in the
+  current directory. The runner creates it with mode 0700.
+
+For a full interactive run, set the package and file variables first.
+
+```sh
+python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME" --adb "$SERIAL" \
+  --receiver "$RECEIVER" --rotate-package "$PORTRAIT" --interactive \
+  --apk "$APK" --install-package "$TEST_PACKAGE" --shutdown guest
+```
+
+### Read device results
+
+The terminal and `results.md` show one row per check. `results.json` has
+`schema_version` 1, UTC ISO 8601 `started`, `target` of `live` or `simulator`,
+and an ordered `results` array. Each entry has these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `check` | Unique check name |
+| `group` | `safe`, `restore`, `interactive` or `destructive` |
+| `status` | `pass`, `fail`, `skipped` or `not supported` |
+| `seconds` | Elapsed seconds as a number |
+| `expected` | Expected result as text |
+| `evidence` | Reply, observation, relative PNG path in text, skip reason or actual error |
+
+A completed run exits 1 if any check failed and 0 otherwise. Review skips.
+An explicit unknown engine command counts as unsupported. Other errors fail.
+A launch pass means pixels changed. Check `launch.png` and the optional adb
+activity observation to rule out unrelated redraws.
+
+### Simulator and manual gaps
+
+```sh
+python3 -B Tests/Acceptance/device_suite.py --simulate --interactive --shutdown guest
+python3 -B -m unittest discover -s Tests/Acceptance
+```
+
+The private simulator supplies Android actions and observations. It records
+shutdown requests without signalling a process. The tests also inject frozen
+frames, ignored density changes and sensitive clipboard echoes. CI uses the
+same test discovery command. Simulation cannot establish Android behaviour.
+
+- Check typing, VoiceOver, pointer input, rotation layout and visual quality
+  in the Mac windows. Check actual sensor readings and microphone audio.
+- At `39d8ad3`, the guest README lists `text.attach`. The Java dispatcher
+  lacks that case. Commit `e3178a8` adds it. A rejection fails the check.
+- Copying inside Android produces clipboard events. Mac writes must stay
+  private. A clip over 1 MiB needs an Android source. Only the simulator
+  supplies one. Check public notification delivery and Mac folder access
+  from an Android app, including while locked.
+- The guest has no private follow-history reader. Use a fresh guest for
+  first use. Check app pages, share delivery, OBB ownership and game access
+  in Android. A successful reply cannot establish those outcomes.
+
+## Focused acceptance and performance checks
+
+The older `emulatte_acceptance.py` command below measures individual actions.
+It never shuts down the VM and has its own report format.
+
+### Try the simulator
 
 Run the tests on Linux or macOS.
 
@@ -32,7 +160,7 @@ on each attach, alternates RGBA and BGRA and draws a pattern after launch.
 Its timings and `ps` readings describe the simulator. Its install and export
 replies need no Android UI.
 
-## Run against Android
+### Run against Android
 
 Use a disposable guest. Follow [First run](../../Docs/FirstRun.md) to start
 the engine. Unlock Android, turn off automatic pause and close app windows.
@@ -69,11 +197,11 @@ contain personal content and the JSON can contain the guest app list.
 
 For a cold sample, force-stop the chosen app in Android Settings before the
 run. For the warm sample the runner closes and reattaches the display, then
-launches the same activity again. Protocol v1 cannot force-stop an app or
-check whether Android kept its process alive. Run the same command again
+launches the same activity again. This runner cannot tell whether Android
+kept the process alive. Run the same command again
 after another force-stop for another pair of samples.
 
-## Choose checks
+### Choose checks
 
 Use `--all` or one or more names. The runner adds prerequisites in execution
 order. For example, `type` needs a successful tap to focus the shared keyboard.
@@ -109,7 +237,7 @@ sample lasts five seconds. Socket and event waits default to ten seconds
 each. During startup, `list` retries connection failures every 500 ms for up
 to 60 seconds. Adjust `--timeout` and `--startup-timeout` for a slower boot.
 
-## Checks with Android prompts
+### Checks with Android prompts
 
 Without `--interactive`, the runner skips install and export. Run these
 separately to make the prompts easier to follow.
@@ -134,7 +262,7 @@ The diagnostic paints solid colours and lacks Android sharing services.
 Use `engine pause list displays attach launch frame resize replug warm locked`
 for that guest.
 
-## Read the report
+### Read the report
 
 Every run creates a new private directory with `report.md` and `report.json`.
 Choose a new path with `--output`. Add `--png` for snapshots of the first
