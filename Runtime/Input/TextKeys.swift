@@ -107,8 +107,10 @@ enum TextKeyRouter {
 /// that went since the operation before it. The guest holds the operation back until it has
 /// seen those keys pass. `TextInputOrder.java` in the guest service is the other half.
 ///
-/// Everything a window types goes through one of these. Nothing else may send a key to the
-/// engine or an operation to the guest, or the order is lost.
+/// Everything a window types goes through one of these. Nothing else may send a key that an app
+/// can see to the engine, or an operation to the guest, or the order is lost. The one key that
+/// goes around it is `EngineControl.wakeDisplay`. Android's window policy keeps that key, so
+/// neither the app nor the guest's input method sees it pass.
 struct KeyGate {
   struct Key: Equatable {
     var code: UInt16
@@ -131,8 +133,12 @@ struct KeyGate {
     var skipped = 0
   }
 
-  /// A key waits this long at most. The session may have died with the text.
-  static let patience = Duration.milliseconds(150)
+  /// A key waits this long at most. The guest may have stopped answering.
+  ///
+  /// It has to outlast the guest's own waits, 100 ms for a key and 250 ms for an editor, and a
+  /// busy app. The guest holds text until such an app answers, and a key let go before that
+  /// overtakes the text. The app could not have acted on the key any sooner.
+  static let patience = Duration.seconds(1)
   /// An operation names this many keys at most. `TextInputOrder.MAX_KEYS` is the guest's copy.
   static let maxKeys = 32
   /// Control, Shift, Option, Caps Lock and Meta, as the engine's key codes. They do not

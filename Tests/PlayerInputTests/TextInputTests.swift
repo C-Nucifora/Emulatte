@@ -593,6 +593,16 @@
     }
   }
 
+  extension KeyGateTests {
+    /// The guest can hold text for its two waits, one after the other, with a busy app between
+    /// them. `TextInputOrder.java` has the numbers. A key let go sooner overtakes that text.
+    @Test func aKeyOutwaitsTheGuest() {
+      let keyWait = Duration.milliseconds(100)
+      let editorWait = Duration.milliseconds(250)
+      #expect(KeyGate.patience > (keyWait + editorWait) * 2)
+    }
+  }
+
   @MainActor
   private final class RecordingChannel: TextInputChannel {
     enum Call: Equatable {
@@ -706,7 +716,7 @@
       typing.insert("a", replacing: noRange)
       typing.post(enterDown)
       #expect(keys.values.isEmpty)
-      try await Task.sleep(for: KeyGate.patience * 4)
+      try await Task.sleep(for: KeyGate.patience * 2)
       #expect(keys.values == [enterDown])
       // And the next key does not wait for the same text again.
       typing.post(enterUp)
@@ -763,7 +773,7 @@
       typing.post(enterUp)
       #expect(keys.values.isEmpty)
       // Android never answers. Each wait ends by itself.
-      try await Task.sleep(for: KeyGate.patience * 6)
+      try await Task.sleep(for: KeyGate.patience * 3)
       #expect(keys.values == [enterDown, enterUp])
       #expect(channel.calls == [.commit("a", 0), .commit("b", 0)])
     }
@@ -837,7 +847,7 @@
         typing.command(#selector(NSResponder.insertNewline(_:)))
       }
       typing.editorChanged(search, restarted: false)
-      #expect(channel.calls == [.compose("ni", 2..<2, 0)])
+      #expect(channel.calls == [.compose("ni", 2..<2, 0), .finish])
       #expect(!typing.isComposing)
       #expect(typing.composer.selectedRange.location == 0)
 
@@ -857,6 +867,29 @@
       typing.post(enterDown)
       #expect(keys.values.isEmpty)
       typing.editorLost()
+    /// Tab, then a letter at once. The guest types the letter into the next field, and only
+    /// then does the Mac hear of that field. Left open, the letter would be replaced.
+    @Test func openTextThatFollowsAKeyIntoTheNextFieldIsKeptThere() {
+      typing.editorChanged(notes, restarted: false)
+      typing.post(KeyGate.Key(code: 15, isDown: true))
+      typing.mark("n", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      typing.editorChanged(search, restarted: false)
+      typing.mark("i", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      #expect(channel.calls == [.compose("n", 1..<1, 0), .finish, .compose("i", 1..<1, 0)])
+
+      // The same when the editor starts over, and when the next field takes a password.
+      typing.editorChanged(search, restarted: true)
+      #expect(channel.calls.last == .finish)
+      typing.mark("p", selection: NSRange(location: 1, length: 0), replacing: noRange)
+      typing.editorChanged(bank, restarted: false)
+      typing.type("w")
+      #expect(channel.calls.suffix(3) == [.compose("p", 1..<1, 0), .finish, .commit("w", 0)])
+
+      // Without open text a new editor gets nothing.
+      typing.editorChanged(notes, restarted: false)
+      #expect(channel.calls.last == .commit("w", 0))
+    }
+
       #expect(changes == 2)
       #expect(!typing.hasEditor)
       #expect(!typing.isComposing)
@@ -1110,6 +1143,53 @@
       #expect(us.type(kVK_ANSI_U, .option) == .pending)
       us.reset()
       #expect(us.type(kVK_ANSI_U) == .text("u"))
+    }
+
+    @Test func deleteTakesBackADeadKeyAndNothingElse() throws {
+      let us = try typist("US")
+      #expect(us.type(kVK_ANSI_E, .option) == .pending)
+      // Not a key for Android, which would delete the letter before the accent.
+      #expect(us.type(kVK_Delete) == .pending)
+      #expect(us.type(kVK_ANSI_E) == .text("e"))
+      #expect(us.type(kVK_Delete) == .none)
+    }
+
+    /// A layout can put a whole phrase on one key. macOS ships none that does.
+    @Test func aKeyCanTypeAPhrase() {
+      let phrase = "correct horse battery"
+      let custom = Typist(LayoutKeys.Layout(table: layoutTable(typing: phrase)))
+      #expect(custom.type(kVK_ANSI_A) == .text(phrase))
+      #expect(custom.type(kVK_ANSI_S) == .none)
+    }
+
+    /// The smallest `UCKeyboardLayout`: one table of two keys, the first of which types `text`.
+    private func layoutTable(typing text: String) -> Data {
+      var data = Data()
+      func add(_ values: UInt16...) {
+        for value in values { withUnsafeBytes(of: value) { data.append(contentsOf: $0) } }
+      }
+      func add32(_ values: UInt32...) {
+        for value in values { withUnsafeBytes(of: value) { data.append(contentsOf: $0) } }
+      }
+      let units = Array(text.utf16)
+      // The header, then one keyboard type that covers all of them.
+      add(UInt16(kUCKeyLayoutHeaderFormat), 0)
+      add32(0, 1)
+      add32(0, .max, 40, 52, 0, 0, 68)
+      // At 40: every combination of modifiers uses table 0.
+      add(UInt16(kUCKeyModifiersToTableNumFormat), 0)
+      add32(1)
+      add(0, 0)
+      // At 52: one table of two keys, at 64.
+      add(UInt16(kUCKeyToCharTableIndexFormat), 2)
+      add32(1, 64)
+      // 0x8000 names the first sequence below, and 0xFFFE types nothing.
+      add(0x8000, 0xFFFE)
+      // At 68: one sequence, from its start to its end, counted from here.
+      let start = UInt16(8)
+      add(UInt16(kUCKeySequenceDataIndexFormat), 1, start, start + UInt16(units.count * 2))
+      for unit in units { add(unit) }
+      return data
     }
 
     /// A password with German, Cyrillic or Greek letters has to stay typeable.
@@ -1461,6 +1541,29 @@
       view.removeFromSuperview()
       #expect(held(calls) == 0)
       center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+      #expect(held(calls) == 0)
+    }
+
+    /// Nothing may come later to correct a window or an app that has yet to catch up with its
+    /// own notification.
+    @Test func losingTheKeyboardGivesSecureInputBackWhateverTheWindowSays() {
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 100, height: 200), styleMask: [.borderless],
+        backing: .buffered, defer: true)
+      window.contentView?.addSubview(view)
+      let calls = watchSecureInput()
+      let center = NotificationCenter.default
+      focusEditor(bank)
+      #expect(held(calls) == 1)
+      center.post(name: NSWindow.didResignKeyNotification, object: window)
+      #expect(held(calls) == 0)
+      center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+      #expect(held(calls) == 1)
+      center.post(name: NSApplication.didResignActiveNotification, object: nil)
+      #expect(held(calls) == 0)
+      center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+      #expect(held(calls) == 1)
+      view.removeFromSuperview()
       #expect(held(calls) == 0)
     }
 

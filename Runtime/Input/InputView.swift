@@ -353,8 +353,16 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   @objc private func menuOpened(_ note: Notification) { releaseHeldInput() }
-  @objc private func windowResignedKey(_ note: Notification) { releaseInput() }
-  @objc private func keyboardFocusChanged(_ note: Notification) { updateSecureInput() }
+  /// The two notifications that take the keyboard away settle secure event input themselves,
+  /// whatever the window and the app still say. Nothing else might come to correct it.
+  @objc private func windowResignedKey(_ note: Notification) {
+    releaseInput()
+    secureInput.set(false)
+  }
+  @objc private func keyboardFocusChanged(_ note: Notification) {
+    updateSecureInput()
+    if note.name == NSApplication.didResignActiveNotification { secureInput.set(false) }
+  }
 
   // MARK: - Keyboard
 

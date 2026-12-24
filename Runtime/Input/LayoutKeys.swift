@@ -12,7 +12,7 @@ import Carbon.HIToolbox
 struct LayoutKeys {
   enum Typed: Equatable {
     case text(String)
-    /// A dead key. It types together with the next press.
+    /// A dead key, which types together with the next press, or the Delete that takes it back.
     case pending
     /// The press types nothing. It is a key such as an arrow, Return or Delete.
     case none
@@ -20,7 +20,8 @@ struct LayoutKeys {
 
   /// The table of one keyboard layout.
   struct Layout {
-    fileprivate let table: Data
+    /// A `UCKeyboardLayout`.
+    let table: Data
 
     /// The layout in use now. With an input method selected, the one it types through.
     /// macOS answers questions about input sources on the main thread only.
@@ -47,7 +48,12 @@ struct LayoutKeys {
       else { return nil }
       table = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
     }
+
+    init(table: Data) { self.table = table }
   }
+
+  /// The most that `UCKeyTranslate` can return. It refuses a key that types more than fits.
+  private static let maxUnits = 255
 
   /// What the layout remembers between a dead key and the press after it.
   private var deadKeys: UInt32 = 0
@@ -57,12 +63,17 @@ struct LayoutKeys {
     -> Typed
   {
     guard let layout else { return .none }
+    if deadKeys != 0, Int(keyCode) == kVK_Delete {
+      // Android has nothing of the dead key yet. The key would delete the letter before it.
+      deadKeys = 0
+      return .pending
+    }
     var state = 0
     if modifiers.contains(.shift) { state |= shiftKey }
     if modifiers.contains(.option) { state |= optionKey }
     if modifiers.contains(.capsLock) { state |= alphaLock }
     var dead = deadKeys
-    var units = [UniChar](repeating: 0, count: 8)
+    var units = [UniChar](repeating: 0, count: Self.maxUnits)
     var count = 0
     let status = layout.table.withUnsafeBytes { bytes -> OSStatus in
       guard let table = bytes.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self)

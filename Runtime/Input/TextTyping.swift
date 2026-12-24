@@ -54,11 +54,16 @@ final class TextTyping {
   func editorChanged(_ new: TextInputEditor, restarted: Bool) {
     let had = hasEditor
     let usedTextSystem = usesTextSystem
+    // The last change to the open text may still be on its way, and then it opens that text in
+    // this editor. Whatever is typed next would replace it. An editor without open text does
+    // nothing with this.
+    let finish: [TextComposer.Edit] = composer.hasMarkedText ? [.finish] : []
     dropMarkedText()
     if restarted, had {
       // The app changed its own text. It keeps what was being composed as ordinary text.
-      send(composer.abandonMarkedText())
+      send(finish + composer.abandonMarkedText())
     } else {
+      send(finish)
       composer = TextComposer()
       caret = nil
     }
