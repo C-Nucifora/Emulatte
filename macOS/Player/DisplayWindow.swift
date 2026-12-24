@@ -424,6 +424,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var launched = false
   private var hasFrame = false
   private var paused = false
+  private var streamFailing = false
+
+  /// The engine keeps dropping this window's events. The last picture stays,
+  /// under a message, while `WindowEvents` goes on trying.
+  func setStreamFailing(_ value: Bool) {
+    guard streamFailing != value else { return }
+    streamFailing = value
+    updateMessage()
+  }
 
   func setPaused(_ value: Bool) {
     paused = value
@@ -434,13 +443,16 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   private func updateMessage() {
     guard !closing else { return }
-    let active = !paused && hasFrame && (index == 0 || launched)
+    let active = !paused && !streamFailing && hasFrame && (index == 0 || launched)
     input.isInputEnabled = active && editor == nil
     if paused {
       message.stringValue = "Android is paused"
     } else if waitingForUnlock {
       message.stringValue =
         "Unlock Android System to open \(window.title).\nChoose Window > Show Android System to return to it."
+    } else if streamFailing {
+      message.stringValue =
+        "The engine keeps closing this window's connection, so the picture has stopped.\nEmulatte is trying again."
     } else if !launched && waitingForPort {
       message.stringValue =
         "Waiting for Android display \(index)…\nCheck Android System for prompts."
