@@ -21,6 +21,7 @@ import fetch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from emulatte_acceptance import dimensions, elapsed, field
 from frames import save_png, Unavailable
+from launch import LaunchLog, adb, baseline, foreground, observe as observe_frames, oriented_size
 from protocol import Engine, Guest, Rejected, require
 
 
@@ -125,70 +126,9 @@ def resolve(guest, port, attached):
         time.sleep(DISPLAY_POLL)
 
 
-def baseline(engine):
-    # Some displays only start publishing once Android launches an activity.
-    while not engine.events.empty():
-        engine.event(time.monotonic())
-    return engine.ring.snapshot() if engine.ring else None
-
-
-def blank(rgb):
-    return rgb.count(rgb[:3]) == len(rgb) // 3
-
-
 def observe(engine, start, before, row):
-    end = start + OBSERVE
-    last = layout = None
-    changing = False
-    while time.monotonic() < end:
-        try:
-            when, fields = engine.event(end)
-        except TimeoutError:
-            break
-        if when >= end:
-            break
-        if fields[0] != "frame" or when < start or not engine.ring:
-            continue
-        rgb = engine.ring.snapshot(int(fields[2]), exact=True)
-        if rgb is None:
-            continue
-        if row["first_change_ms"] is None and (
-                rgb != before if before is not None else not blank(rgb)):
-            row["first_change_ms"] = round((when - start) * 1000, 3)
-        if when >= end - FINAL_WINDOW and last is not None and rgb != last:
-            changing = True
-        last, layout = rgb, engine.layout
-
-    if last is not None:
-        row["frames"] = "blank" if blank(last) else "changing" if changing else "static"
-    return layout, last
-
-
-def adb(args, *command):
-    result = subprocess.run(["adb", "-s", args.adb, *command], capture_output=True,
-                            timeout=args.timeout, text=True, errors="replace")
-    require(result.returncode == 0, result.stderr.strip() or result.stdout.strip() or "adb failed")
-    return result.stdout.strip()
-
-
-def foreground(dump, display, package):
-    # The summary below the last display includes activities from every display.
-    dump = re.split(r"(?m)^\s*Resumed activities in task display areas\b", dump, maxsplit=1)[0]
-    sections = re.split(r"(?m)^\s*Display #(\d+)\b", dump)
-    for number, body in zip(sections[1::2], sections[2::2]):
-        if int(number) == display:
-            records = re.findall(
-                r"(?m)^[ \t]*(?:Resumed|(?:top|m)?ResumedActivity)[ \t]*[:=](.*)$", body)
-            resumed = []
-            for record in records:
-                if record.strip() == "null":
-                    continue
-                component = re.search(r"\b([\w.]+)/", record)
-                require(component, f"Unreadable resumed activity for display {display}")
-                resumed.append(component[1])
-            require(records, f"No resumed activity information for display {display}")
-            return package in resumed
-    raise ValueError(f"No activity dump for display {display}")
+    return observe_frames(engine, start, before, row, OBSERVE, size=row.get("size"),
+                          final_window=FINAL_WINDOW)
 
 
 def crash_lines(args, since, package):
@@ -238,7 +178,8 @@ def run_app(args, guest, port, app):
     package = app["package_name"]
     row = dict(id=app["id"], package=package, version=app["version"], sha256=app["sha256"], port=port,
                display=None, activity=None, install=None, install_ms=None, launch=None,
-               launch_ms=None, first_change_ms=None, foreground=None, frames=None,
+               launch_ms=None, first_change_ms=None, frame_draw_ms=None, displayed_ms=None,
+               draw_ms=None, size=None, foreground=None, frames=None,
                png=None, logcat=None, closed=None, removal="not_attempted", errors=[])
     engine = since = None
     attaching = acknowledged = False
@@ -262,7 +203,8 @@ def run_app(args, guest, port, app):
         row["activity"] = launcher(guest, app)
         engine = Engine(args.runtime, port, args.timeout)
         require(port not in displays(guest), f"Port {port} already in use")
-        width, height = args.size
+        width, height = oriented_size(args.size, package, app)
+        row["size"] = (width, height)
         attaching = True
         try:
             engine.send(f"display {port} {width} {height} {args.hz}")
@@ -271,6 +213,7 @@ def run_app(args, guest, port, app):
             attaching = False  # The engine explicitly rejected the command.
             raise
         row["display"] = resolve(guest, port, True)
+        log = LaunchLog(args)
         before = baseline(engine)
         start = None
 
@@ -289,6 +232,9 @@ def run_app(args, guest, port, app):
 
         stage = "observation"
         layout, rgb = observe(engine, start, before, row)
+        log.finish(package, row)
+        if log.error:
+            row["errors"].append("Displayed: " + log.error)
         if args.adb:
             row["foreground"] = attempt(row, "foreground", lambda: foreground(
                 adb(args, "shell", "dumpsys", "activity", "activities"), row["display"], package))
@@ -303,6 +249,7 @@ def run_app(args, guest, port, app):
                 temporary.unlink(missing_ok=True)
             row["png"] = str(image)
         row["outcome"] = ("not_foreground" if row["foreground"] is False
+                          else "healthy_stable" if row["foreground"] and row["frames"] == "stable"
                           else row["frames"] or "no_frame")
     except ERRORS as error:
         row["errors"].append(str(error))
@@ -315,6 +262,8 @@ def run_app(args, guest, port, app):
             attempt(row, "close sockets", engine.close)
         if row["install"]:
             row["removal"] = remove(args, row, since)
+            if row["logcat"] and row["outcome"] == "healthy_stable":
+                row["outcome"] = "crash_or_anr"
     return row
 
 
@@ -323,13 +272,16 @@ def markdown(records):
     lines = ["# Compatibility results", "", "Outcome | Apps", "--- | ---:"]
     lines.extend(f"{key} | {totals[key]}" for key in sorted(totals))
     lines.append(f"Total apps | {len(records)}")
-    lines.extend(["", "Outcome | App | Install ms | Launch ms | First change ms | Foreground | "
-                  "Frames | Last frame | Removal | Errors",
-                  "--- | --- | ---: | ---: | ---: | --- | --- | --- | --- | ---:"])
+    lines.extend(["", "Outcome | App | Size | Install ms | Launch ms | First change ms | "
+                  "Frame draw ms | Displayed ms | Draw ms | Foreground | Frames | Last frame | Removal | Errors",
+                  "--- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---:"])
     for row in sorted(records, key=lambda r: (r["outcome"], r["id"])):
         png = f"[PNG]({row['png']})" if row["png"] else None
-        values = [row[key] for key in ("outcome", "id", "install_ms", "launch_ms",
-                                       "first_change_ms", "foreground", "frames")]
+        size = "x".join(map(str, row["size"])) if row.get("size") else None
+        values = [row["outcome"], row["id"], size]
+        values.extend(row.get(key) for key in ("install_ms", "launch_ms", "first_change_ms",
+                                               "frame_draw_ms", "displayed_ms", "draw_ms",
+                                               "foreground", "frames"))
         values.extend([png, row["removal"], len(row["errors"])])
         lines.append(" | ".join("-" if v is None else str(v) for v in values))
     return "\n".join(lines) + "\n"

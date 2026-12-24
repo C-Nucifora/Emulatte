@@ -81,9 +81,8 @@ Resume checks the package, version and pinned SHA-256 for each selected record.
 Use a fresh output folder for another build or guest, or if an older report
 lacks the hash and you want to keep it.
 
-Without adb, omit `--adb "$SERIAL"`. Guest protocol v1 cannot identify the
-foreground app, force-stop it or uninstall it. The runner still unplugs its
-display. The app stays installed and may keep running. With adb, the runner
+Without adb, omit `--adb "$SERIAL"`. The runner cannot identify the
+foreground app and only unplugs its display. The app stays installed and may keep running. With adb, the runner
 reads the resumed activity on that display, collects crash and ANR events,
 force-stops the package and uninstalls it after a confirmed install.
 
@@ -93,8 +92,10 @@ force-stops the package and uninstalls it after a confirmed install.
   Use `--parallel N` for up to N pending apps on separate free displays.
   The engine has 15 app ports, numbered 1 to 15. The run stops before
   installing if it cannot fit the requested workers.
-- `--size 720x1280 --hz 60` matches the default engine mode. Change these
-  to test another mode. The engine accepts 64 to 8192 pixels per side
+- `--size 720x1280 --hz 60` sets the default dimensions and rate. The runner
+  orders the sides to match each app's `landscape_only` or `portrait_only`
+  tag in `apps.json`. For example, SuperTuxKart gets 1280 by 720. Apps with
+  neither tag keep the requested shape. The engine accepts 64 to 8192 pixels per side
   and 24 to 240 Hz.
 - `--timeout 10` gives each socket operation, display lookup loop and adb
   command 10 seconds to respond. The install reply is exempt. The runner
@@ -108,9 +109,16 @@ force-stops the package and uninstalls it after a confirmed install.
 ### Read the reports
 
 Open `results.md` for totals and a table sorted by outcome and app ID.
-Follow the PNG links to inspect the last frames. A static menu may be
-healthy. A changing splash screen can hide a failed startup. Check the
-foreground result and logs before trying the manual checks in `apps.json`.
+Follow the PNG links to inspect the last frames. A stable nonblank app with
+a resumed activity on its display is `healthy_stable`. It can be waiting at
+a menu or a first-run dialog. The runner cannot identify a particular dialog
+or prove that it responds. Without foreground evidence it reports `stable`.
+A recorded crash or ANR overrides `healthy_stable`. A changing splash can
+still hide a failed startup. Use `--redo` to replace old timing records.
+
+The runners share the [launch measurement rules](../Acceptance/README.md#launch-measurements).
+Prefer `draw_ms`. Android reports when the activity drew. The fallback uses
+150 ms of visible content after excluding grey transitions and edge bars.
 
 `results.json` has `schema_version` 1 and a `results` array sorted by ID.
 Each object contains the fields below. A JSON null or a dash in the table
@@ -120,18 +128,20 @@ means the measurement was unavailable or the step did not run.
 | --- | --- |
 | `id`, `package`, `version` | Manifest ID, Android package and pinned version strings. |
 | `sha256` | Expected SHA-256 of the pinned download. A cache failure can mean the file did not match. |
+| `size` | Actual ordered width and height in pixels. |
 | `port`, `display`, `activity` | Engine port number, Android display ID and launcher activity. The runner picks the pinned activity or the only launcher listed for the package. |
 | `install`, `launch` | Boolean results of the guest requests. Launch success means Android accepted the request. |
 | `install_ms`, `launch_ms` | Elapsed milliseconds for each operation. Install includes archive preparation and confirmation. Launch starts after the connection handshake, just before sending the request. |
 | `first_change_ms` | Milliseconds from launch to the first observed RGB change from the prelaunch frame. If no baseline exists, the first nonuniform frame counts. |
+| `frame_draw_ms`, `displayed_ms`, `draw_ms` | Sustained picture estimate, Android duration from the package's `Displayed` log, and the preferred duration. The first change can precede both. |
 | `foreground` | Whether the package has a resumed activity on this display when adb checks after observation. Missing or unreadable activity details leave this unknown. |
-| `frames` | `blank` for one solid colour, `changing` for RGB changes in the final window, otherwise `static`. Repeated identical frames do not count as changes. |
+| `frames` | `blank` for one solid colour, `transition` for no sustained content, `changing` for content that changes in the final window, otherwise `stable`. |
 | `png` | Relative path `frames/<id>.png` for the last readable post-launch frame. |
 | `logcat` | Array of `am_crash` and `am_anr` event lines for the package and its subprocesses since install began. An empty array means no matches in the available log. |
 | `closed` | Whether the engine accepted unplugging the display and Android stopped listing it. If the attach reply was lost, the runner sends the unplug request on a fresh connection. |
 | `removal` | `not_attempted` without a confirmed install, `left_installed` without adb, `removed` on success or `failed` if removal could not be confirmed. |
 | `errors` | Array of error strings, including failed diagnostics and cleanup. |
-| `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, then the frame classification or `no_frame` if no frame was readable. |
+| `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, `healthy_stable` or `crash_or_anr` for stable foreground content, the frame classification, or `no_frame` if none was readable. |
 
 A completed run exits successfully even when individual apps fail. Check
 the records for those failures. A setup or report error stops the run.

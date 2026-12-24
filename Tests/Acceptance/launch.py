@@ -1,0 +1,191 @@
+"""Shared launch observations for the acceptance and compatibility runners."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from protocol import require
+
+
+VISIBLE_SECONDS = 0.15
+PAUSE_SECONDS = 0.1
+
+
+def oriented_size(size, package, app=None):
+    """Use the pinned manifest's orientation tags. Leave flexible apps alone."""
+    if app is None:
+        manifest = Path(__file__).resolve().parents[1] / "Compatibility" / "apps.json"
+        apps = json.loads(manifest.read_text(encoding="utf-8"))["apps"]
+        app = next((item for item in apps if item["package_name"] == package), {})
+    tags = app.get("exercises", [])
+    landscape, portrait = "landscape_only" in tags, "portrait_only" in tags
+    require(not (landscape and portrait), f"Conflicting orientations for {package}")
+    if landscape or portrait:
+        return tuple(sorted(size, reverse=landscape))
+    return size
+
+
+def check_pause(engine):
+    start = time.monotonic()
+    try:
+        engine.send("pause")
+        engine.wait("paused", start)
+        time.sleep(PAUSE_SECONDS)
+    finally:
+        resume = time.monotonic()
+        engine.send("resume")
+    reported = int(engine.wait("resumed", resume)[1])
+    elapsed = (time.monotonic() - start) * 1000
+    require(PAUSE_SECONDS * 1000 - 1 <= reported <= elapsed + 1,
+            f"Expected a 100 ms hold within {elapsed:.1f} ms, got {reported} ms")
+    return f"Engine reported {reported} ms paused"
+
+
+def adb(args, *command):
+    result = subprocess.run(["adb", "-s", args.adb, *command], capture_output=True,
+                            timeout=args.timeout, text=True, errors="replace")
+    require(result.returncode == 0, result.stderr.strip() or result.stdout.strip() or "adb failed")
+    return result.stdout.strip()
+
+
+def displayed_ms(output, package):
+    """Use the first launch of this exact package after the guest time marker."""
+    pattern = re.compile(r"\bDisplayed " + re.escape(package)
+                         + r"/\S+?(?: for user 0)?: \+(?:(\d+)m(?!s))?(?:(\d+)s)?(?:(\d+)ms)?(?=\s|$)")
+    for line in output.splitlines():
+        match = pattern.search(line)
+        if match and any(match.groups()):
+            minutes, seconds, millis = map(int, match.groups("0"))
+            return (minutes * 60 + seconds) * 1000 + millis
+
+
+class LaunchLog:
+    """Keep adb optional. A lost diagnostic must not suppress the frame check."""
+
+    def __init__(self, args):
+        self.args = args
+        self.error = None
+        self.since = None
+        if args.adb:
+            self.since = self.read("shell", "date", "+%s.%N")
+
+    def read(self, *command):
+        try:
+            return adb(self.args, *command)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.error = str(error)
+
+    def finish(self, package, timings):
+        android = None
+        if self.since:
+            lines = self.read("logcat", "-b", "system", "-d", "-T", self.since, "-v", "brief",
+                              "ActivityTaskManager:I", "ActivityManager:I", "*:S")
+            android = displayed_ms(lines or "", package)
+        timings["displayed_ms"] = android
+        timings["draw_ms"] = android if android is not None else timings["frame_draw_ms"]
+        if self.error:
+            timings["displayed_error"] = self.error
+
+
+def baseline(engine):
+    # A display may publish nothing until the first launch.
+    until = time.monotonic()
+    while not engine.events.empty():
+        when, _ = engine.event(until)
+        if when >= until:
+            break
+    return engine.ring.snapshot() if engine.ring else None
+
+
+def has_content(layout, rgb):
+    """Ignore the edge bars and the small colour spread of grey transitions."""
+    width, height = layout.width, layout.height
+    x, y = width // 10, height // 10
+    inner = b"".join(rgb[(row * width + x) * 3:((row + 1) * width - x) * 3]
+                     for row in range(y, height - y))
+    for offset in range(3):
+        channel = inner[offset::3]
+        if max(channel) - min(channel) >= 24:
+            return True
+    return False
+
+
+def observe(engine, start, before, row, seconds, *, size=None, final_window=None):
+    """Time the start of sustained content, even if the engine deduplicates frames.
+
+    A final window requests a full compatibility sample. Other callers can
+    return once content persists. Keep the diagnostic first change separate.
+    """
+    end = start + seconds
+    last = layout = visible = None
+    changing = False
+    row.update(first_change_ms=None, frame_draw_ms=None, frames=None)
+    while True:
+        deadline = end
+        if final_window is None and visible is not None:
+            deadline = min(end, visible + VISIBLE_SECONDS)
+        try:
+            when, event = engine.event(deadline)
+        except TimeoutError:
+            when, event = deadline, None
+        if visible is not None and min(when, end) >= visible + VISIBLE_SECONDS:
+            if row["frame_draw_ms"] is None:
+                row["frame_draw_ms"] = round((visible - start) * 1000, 3)
+            if final_window is None:
+                break
+        if event is None or when >= end:
+            break
+        if when < start or event[0] != "frame" or not engine.ring:
+            continue
+        current = engine.layout
+        if size and (current.width, current.height) != size:
+            continue
+        rgb = engine.ring.snapshot(int(event[2]), exact=True)
+        if rgb is None or rgb == last:
+            continue
+        if final_window is not None and when >= end - final_window and last is not None:
+            changing = True
+        last, layout = rgb, current
+        solid = rgb.count(rgb[:3]) == len(rgb) // 3
+        if row["first_change_ms"] is None and (rgb != before if before is not None else not solid):
+            row["first_change_ms"] = round((when - start) * 1000, 3)
+        if solid or rgb == before or not has_content(layout, rgb):
+            visible = None
+        elif visible is None:
+            visible = when
+    if last is not None:
+        if visible is None or row["frame_draw_ms"] is None:
+            row["frames"] = "blank" if solid else "transition"
+        else:
+            row["frames"] = "changing" if changing else "stable"
+    return layout, last
+
+
+def app_picture(engine, start, before, size, package, log):
+    result = {}
+    layout, rgb = observe(engine, start, before, result, engine.timeout, size=size)
+    log.finish(package, result)
+    require(result["frame_draw_ms"] is not None, f"No sustained app picture: {result}")
+    return layout, rgb, result
+
+
+def foreground(dump, display, package):
+    # The summary below the last display includes activities from every display.
+    dump = re.split(r"(?m)^\s*Resumed activities in task display areas\b", dump, maxsplit=1)[0]
+    sections = re.split(r"(?m)^\s*Display #(\d+)\b", dump)
+    for number, body in zip(sections[1::2], sections[2::2]):
+        if int(number) == display:
+            records = re.findall(
+                r"(?m)^[ \t]*(?:Resumed|(?:top|m)?ResumedActivity)[ \t]*[:=](.*)$", body)
+            resumed = []
+            for record in records:
+                if record.strip() == "null":
+                    continue
+                component = re.search(r"\b([\w.]+)/", record)
+                require(component, f"Unreadable resumed activity for display {display}")
+                resumed.append(component[1])
+            require(records, f"No resumed activity information for display {display}")
+            return package in resumed
+    raise ValueError(f"No activity dump for display {display}")

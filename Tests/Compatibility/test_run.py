@@ -14,10 +14,25 @@ import zipfile
 
 import run
 from frames import Layout, Ring
+from launch import displayed_ms, oriented_size
 from sim import Screen, Simulator
 
 
 class ObservationTests(unittest.TestCase):
+    def test_displayed_uses_first_matching_package_and_duration(self):
+        output = ("Displayed org.example.extra/.Main: +7ms\n"
+                  "Displayed org.example/.Main for user 10: +9ms\n"
+                  "Displayed org.example/.Main: +482ms\n"
+                  "Displayed org.example/.Other: +2s")
+        self.assertEqual(displayed_ms(output, "org.example"), 482)
+        self.assertIsNone(displayed_ms(output, "org.missing"))
+        self.assertEqual(displayed_ms("Displayed p.q/.A: +1m3s4ms", "p.q"), 63004)
+
+    def test_manifest_sizes_for_the_other_runners(self):
+        self.assertEqual(oriented_size((720, 1280), "org.supertuxkart.stk"), (1280, 720))
+        self.assertEqual(oriented_size((1280, 720), "ch.logixisland.anuto"), (720, 1280))
+        self.assertEqual(oriented_size((1280, 720), "org.example"), (1280, 720))
+
     def test_foreground_uses_only_the_requested_display(self):
         local = "Display #3 (activities from top to bottom):\n"
         summary = ("  Resumed activities in task display areas (from top to bottom):\n"
@@ -31,7 +46,7 @@ class ObservationTests(unittest.TestCase):
 
     def observe(self, events, ring):
         class Display:
-            layout = None
+            layout = getattr(ring, "layout", None)
 
             def event(self, deadline):
                 if not events:
@@ -131,8 +146,11 @@ class RunnerTests(unittest.TestCase):
         with self.sim.lock:
             self.sim.command("display 1 96 80 60")
         rows = self.invoke("--all", "--parallel", "2")
-        self.assertEqual(rows["still"]["outcome"], "static")
+        self.assertEqual(rows["still"]["outcome"], "stable")
         self.assertEqual(rows["moving"]["outcome"], "changing")
+        for name in ("still", "moving"):
+            self.assertLess(rows[name]["first_change_ms"], rows[name]["frame_draw_ms"])
+            self.assertEqual(rows[name]["draw_ms"], rows[name]["frame_draw_ms"])
         self.assertEqual(rows["empty"]["outcome"], "blank")
         self.assertIsNone(rows["empty"]["first_change_ms"])
         self.assertEqual({rows["still"]["port"], rows["moving"]["port"]}, {2, 3})
@@ -157,8 +175,22 @@ class RunnerTests(unittest.TestCase):
         self.sim.behaviours["org.example.empty"] = "static"
         updated = self.invoke("--apps", "empty", "--redo")
         self.assertEqual(len(self.sim.launches), 4)
-        self.assertEqual(updated["empty"]["outcome"], "static")
+        self.assertEqual(updated["empty"]["outcome"], "stable")
         self.assertEqual(updated["moving"], rows["moving"])
+
+    def test_manifest_orientation_and_transition_only(self):
+        self.need_ring()
+        self.add("portrait")
+        self.apps[-1]["exercises"] = ["portrait_only"]
+        self.add("game", "transition")
+        self.apps[-1]["exercises"] = ["landscape_only"]
+        rows = self.invoke("--all", "--size", "80x96")
+        self.assertEqual(rows["portrait"]["size"], [80, 96])
+        self.assertEqual(rows["game"]["size"], [96, 80])
+        self.assertIn("display 1 96 80 60", self.sim.commands)
+        self.assertEqual(rows["game"]["outcome"], "transition")
+        self.assertIsNone(rows["game"]["draw_ms"])
+        self.assertIsNotNone(rows["game"]["first_change_ms"])
 
     def test_split_install_bytes_and_order(self):
         self.need_ring()
@@ -168,7 +200,7 @@ class RunnerTests(unittest.TestCase):
                  ("config.hdpi.apk", b"density")]
         self.add("bundle", parts=parts)
         row = self.invoke("--apps", "bundle")["bundle"]
-        self.assertEqual(row["outcome"], "static")
+        self.assertEqual(row["outcome"], "stable")
         expected = [("base.apk", b"base"), ("split_config.arm64_v8a.apk", b"arm"),
                     ("split_config.en.apk", b"language"), ("split_config.hdpi.apk", b"density")]
         self.assertEqual(self.sim.installed[row["package"]],
@@ -333,6 +365,10 @@ class RunnerTests(unittest.TestCase):
                         else:
                             output += "    topResumedActivity=null\n"
                 output += "Display #0\n    topResumedActivity=ActivityRecord{a u0 org.example.gone/.Main}"
+            elif args[:3] == ["logcat", "-b", "system"]:
+                self.assertIn("1234567890.123456789", args)
+                output = ("I/ActivityTaskManager: Displayed org.example.live.other/.Main: +19ms\n"
+                          "I/ActivityTaskManager: Displayed org.example.live/.Main for user 0: +1s82ms")
             elif args[0] == "logcat":
                 self.assertIn("1234567890.123456789", args)
                 output = ("I/am_crash( 13): [0,42,org.example.gone,0,Error]\n"
@@ -345,6 +381,11 @@ class RunnerTests(unittest.TestCase):
         with patch.object(subprocess, "run", side_effect=device):
             rows = self.invoke("--all", "--adb", "test", "--parallel", "2")
         self.assertTrue(rows["live"]["foreground"])
+        self.assertEqual(rows["live"]["outcome"], "healthy_stable")
+        self.assertEqual(rows["live"]["displayed_ms"], 1082)
+        self.assertEqual(rows["live"]["draw_ms"], 1082)
+        self.assertIsNotNone(rows["live"]["frame_draw_ms"])
+        self.assertIsNone(rows["gone"]["displayed_ms"])
         self.assertEqual(rows["live"]["logcat"], [])
         self.assertFalse(rows["gone"]["foreground"])
         self.assertEqual(rows["gone"]["outcome"], "not_foreground")
