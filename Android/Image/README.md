@@ -16,6 +16,7 @@ Use `refs/tags/android-17.0.0_r2`, Android 17 QPR2, build `CP4A.261205.010` with
 | `platform/build` | `db2af4273fbe327f4d082f92e42193fbbedc3d1b` |
 | `platform/build/release` | `1dd4bb079b8d31788dded6bb16758b868944e225` |
 | `platform/build/soong` | `dd2b84ae971545ef09410d658e19cc83722e4c9a` |
+| `platform/frameworks/base` | `008444ab4b0b846a884dcbe6de97d8d5cd4e7451` |
 | `device/google/cuttlefish` | `2258630a0f683a875b0d84c387e9c4cddd69c406` |
 | `device/generic/goldfish` | `6d6774dfaa9afa24226c088e2a454e864b253c28` |
 
@@ -61,10 +62,14 @@ The following function checks each upstream commit and recognises an already app
 player_patches() (
   set -e
   mode=$1
-  for entry in \
-    'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 cuttlefish' \
+  entries=(
+    'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 cuttlefish'
     'device/generic/goldfish 6d6774dfaa9afa24226c088e2a454e864b253c28 goldfish-hwc3'
-  do
+  )
+  if [[ ${2:-} == microg ]]; then
+    entries=('device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 microg/cuttlefish-microg')
+  fi
+  for entry in "${entries[@]}"; do
     read -r project pin name <<< "$entry"
     if [[ $(git -C "$project" rev-parse HEAD) != "$pin" ]]; then
       echo "Unexpected revision in $project" >&2
@@ -189,6 +194,46 @@ git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
 ```
 
 Soong chooses build parallelism. Keep both patches with the recorded revisions. A repo manifest omits working tree edits and the copied product.
+
+## Optional microG image
+
+The [second product](microg/aosp_player_cf_arm64_microg.mk) inherits the player and installs microG Services (GmsCore) and microG Companion as privileged apps on `system_ext`. The default build needs neither the APKs nor the extra [Cuttlefish patch](microg/cuttlefish-microg.patch). That patch extends the player's adb and provisioning settings to the new product name.
+
+Android reports the real microG signer. The signature checks in microG Self-Check will fail. Apps that require Google's signing certificate can reject both packages before using any service. For apps that accept microG, try these checks after boot.
+
+- For push, open microG Settings, enable Google device registration and Cloud Messaging, then start the client app. Test delivery again after the guest goes idle. GmsCore is exempt from power saving. A suspended VM cannot receive messages.
+- Test map display and a location request separately. Maps support varies by API. A location fix depends on the guest's available providers and data. The image adds no Mac location feed.
+- For basic Google sign-in, add an account in microG Settings. Some apps need unsupported sign-in flows. The image does not support Play Store downloads or in-app billing. Play Integrity will not pass.
+
+Registration, push and sign-in contact Google. Map and location providers can receive requests too. The image gives GmsCore [privileged access](microg/privapp-permissions-microg.xml) for push and location. The [revocable defaults](microg/default-permissions-microg.xml) cover notifications, account access and location, including in the background. These are a subset of [microG's self-checks](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-core/src/main/java/org/microg/gms/ui/SelfCheckFragment.java). Companion cannot silently install or delete apps.
+
+Use a fresh AOSP checkout and follow the instructions through `player_patches apply`. Use the following build commands in place of the default build above. Put `curl`, `sha256sum`, `unzip`, Java and Android SDK Build Tools' `apksigner` on `PATH`.
+
+[microG builds with Gradle](https://github.com/microg/GmsCore/wiki/Building). The pinned Cuttlefish product ignores Android.mk, and microG has no Soong build for the two apps. [fetch.sh](microg/fetch.sh) downloads the standard APKs from [v0.3.19.252432](https://github.com/microg/GmsCore/releases/tag/v0.3.19.252432). It checks each SHA-256 digest, verifies the APK signature and pins the signing certificate before installing either file under `vendor/emulatte/Image/microg/prebuilts` in AOSP. Keep this directory out of the Emulatte repository. See the [licence notes](../../ThirdParty/microG/README.md).
+
+```bash
+player_patches apply microg
+vendor/emulatte/Image/microg/fetch.sh
+source build/envsetup.sh
+lunch aosp_player_cf_arm64_microg-cp4a-user
+build/soong/soong_ui.bash --dumpvar-mode TARGET_DEVICE
+m selinux_policy EmulatteGuestService EmulatteGmsCore EmulatteMicroGCompanion
+m dist
+repo manifest -r -o out/dist/manifest-pinned.xml
+git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
+```
+
+Expect `player_arm64`. Use `aosp_player_cf_arm64_microg` for both archive prefixes below. The verifier hard-codes the default product name. Run its checks with the variant name in memory.
+
+```bash
+sed 's/^PRODUCT = "aosp_player_cf_arm64"$/PRODUCT = "aosp_player_cf_arm64_microg"/' \
+  vendor/emulatte/Image/verify-images.sh | bash -s -- player-images \
+  out/dist/aosp_player_cf_arm64_microg-target_files-*.zip
+```
+
+Check both APKs in `SYSTEM_EXT/priv-app` against the downloaded files after release signing. Both have compressed dex. Soong copies them intact and skips its compression check. Android skips native library extraction for bundled apps, so the fetch step also extracts GmsCore's ARM64 libraries. Check that `EmulatteGmsCore/lib/arm64` resolves to `/system_ext/lib/EmulatteGmsCore` on the guest.
+
+To undo the patches, run `player_patches remove microg` before `player_patches remove`. Keep the variant's output and writable VM state separate from the default image. This variant has yet to be built or booted.
 
 ## Check the output before boot
 
