@@ -313,6 +313,20 @@ def read_chunk(package, chunk):
     return block
 
 
+def flush(file):
+    """A power cut after the rename must not leave a finished folder with unfinished files."""
+    file.flush()
+    os.fsync(file.fileno())
+
+
+def flush_folder(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def load(package, public_key, openssl="openssl"):
     package = Path(package)
     data = read_bounded(package / "manifest.json", MAX_MANIFEST)
@@ -345,19 +359,23 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
     try:
         for entry in manifest["files"]:
             whole = hashlib.sha256()
-            output = open(staging / entry["name"], "xb") if staging else None
+            output = open(staging / entry["name"], "xb+") if staging else None
             try:
                 for chunk in entry["chunks"]:
                     block = read_chunk(package, chunk)
-                    whole.update(block)
                     if not output:
-                        continue
-                    if chunk.get("zero"):
+                        whole.update(block)
+                    elif chunk.get("zero"):
                         output.seek(len(block), os.SEEK_CUR)  # leaves a hole
                     else:
                         output.write(block)
                 if output:
                     output.truncate(entry["size"])
+                    flush(output)
+                    # Hash the file itself, since that is what gets published.
+                    output.seek(0)
+                    for block in iter(lambda: output.read(1 << 20), b""):
+                        whole.update(block)
             finally:
                 if output:
                     output.close()
@@ -365,7 +383,9 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
                 raise PackageError("%s does not match its SHA-256." % entry["name"])
         if staging:
             staging.chmod(0o755)
+            flush_folder(staging)
             os.rename(staging, extract)
+            flush_folder(extract.parent)
     finally:
         if staging:
             shutil.rmtree(staging, ignore_errors=True)

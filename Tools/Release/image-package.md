@@ -75,8 +75,8 @@ Embed the public key in the app. Accept a list, so a new key can be shipped in a
 5. If an instance already has this `identity`, there is nothing to download.
 6. Check free space for the chunks and the unpacked images.
 7. For each distinct chunk, skip it if a finished file has the right size and hash. Otherwise download to a `.part` file, continuing with a `Range` request if the server answers 206 and starting over if not. Check size and hash, then rename it. A dropped connection costs at most one chunk.
-8. Write each image into a new folder, putting chunk `i` at `i × chunkSize`. Seek past zero chunks so they take no space. Set the final length, then check the file's `sha256`.
-9. Rename the folder into place only when all nine match, then make it the app's image folder. Save its `sequence` for step 4, also when step 5 found nothing to download. Delete the chunks.
+8. Write each image into a new folder, putting chunk `i` at `i × chunkSize`. Seek past zero chunks so they take no space. Set the final length, flush the file with `F_FULLFSYNC`, then read it back and check its `sha256`.
+9. Flush the folder and rename it into place only when all nine match, then make it the app's image folder. Save its `sequence` for step 4, also when step 5 found nothing to download. Delete the chunks.
 
 Apple's Compression framework reads the chunks with `COMPRESSION_LZMA`. Give `compression_decode_buffer` room for `size + 1` bytes and require it to return `size`, because it stops silently when the output is full. On a mismatch delete the chunk and fetch it again.
 

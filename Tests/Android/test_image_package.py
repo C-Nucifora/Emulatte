@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("image_package", ROOT / "Tools/Release/image-package.py")
@@ -110,6 +111,32 @@ class ImagePackageTests(unittest.TestCase):
     def test_rejects_another_key(self):
         with self.assertRaisesRegex(image_package.PackageError, "signature"):
             image_package.verify(self.package, self.other_public)
+
+    def test_checks_the_file_it_wrote(self):
+        def bad_open(path, mode):
+            file = open(path, mode)
+            if "x" not in mode:
+                return file
+            disk = mock.MagicMock(wraps=file)
+            disk.write.side_effect = lambda data: file.write(bytes(len(data)))
+            return disk
+
+        with mock.patch.object(image_package, "open", bad_open, create=True):
+            self.rejects("does not match its SHA-256", extract=self.folder / "out")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["package"])
+
+    def test_flushes_every_image_before_the_folder_appears(self):
+        output, flushed = self.folder / "out", []
+        real = os.fsync
+
+        def fsync(descriptor):
+            flushed.append((os.fstat(descriptor).st_ino, output.exists()))
+            real(descriptor)
+
+        with mock.patch.object(image_package.os, "fsync", fsync):
+            image_package.verify(self.package, self.public, extract=output)
+        before = {inode for inode, published in flushed if not published}
+        self.assertLessEqual({p.stat().st_ino for p in [output, *output.iterdir()]}, before)
 
     def test_rejects_a_damaged_chunk(self):
         path = self.stored_chunk()
