@@ -234,6 +234,27 @@
       }
     }
 
+    /// Anybody can copy the publisher's signing block. A file without a manifest
+    /// opens as a bundle, and Android then sees only the APK inside it.
+    @Test func refusesASignedWrapperAroundAnotherAPK() async throws {
+      let inner = try signedAPK([scheme(v2, [stranger]), scheme(v3, [stranger])])
+      let wrapper = try inserting(
+        signingBlock([scheme(v2, [publisher]), scheme(v3, [publisher])]),
+        into: zip([ZipFile("base.apk", inner)]))
+      try withFiles([("App.apk", wrapper)]) { urls in
+        let package = try PackageArchive(url: urls[0])
+        #expect(package.summary.packageName == "org.example.app")
+        #expect(package.summary.parts.map(\.entryPath) == ["base.apk"])
+      }
+      try await withTemporaryFolder { folder in
+        await #expect(throws: AppSourceError.self) {
+          _ = try await serving(wrapper).fetch(source(), into: folder) { _ in }
+        }
+        let left = try names(in: folder)
+        #expect(left.isEmpty)
+      }
+    }
+
     @Test func cancelsADownload() async throws {
       try await withTemporaryFolder { folder in
         let (started, signal) = AsyncStream<Void>.makeStream()

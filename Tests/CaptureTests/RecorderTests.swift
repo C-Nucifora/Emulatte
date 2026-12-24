@@ -192,6 +192,70 @@ struct RecorderTests {
     movie.expectColors([.green, .green])
   }
 
+  /// Runs `body` on a thread of its own, so that a hang fails one test.
+  private func returnsSoon(_ body: @escaping @Sendable () -> Void) async -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      body()
+      done.signal()
+    }
+    return await withCheckedContinuation { continuation in
+      Thread.detachNewThread {
+        continuation.resume(returning: done.wait(timeout: .now() + 5) == .success)
+      }
+    }
+  }
+
+  @Test func stoppingHoldsUpNoOtherCallerWhileTheEncoderIsBusy() async throws {
+    let gate = Flag(true)
+    let recorder = try makeRecorder(url, inputGate: { gate.value })
+    try await recorder.appendAndSettle(solid(.red), at: 0)
+    gate.value = false
+    try solid(.green).withFrame { try recorder.append($0, at: 1) }
+    let stopping = Task { try await recorder.stop(at: 2) }
+    try await Task.sleep(for: .milliseconds(200))
+    // The render queue still delivers frames and the menu asks for the state.
+    let late = solid(.blue)
+    let returned = await returnsSoon {
+      _ = recorder.isRecording
+      try? late.withFrame { try recorder.append($0, at: 3) }
+    }
+    gate.value = true
+    #expect(returned)
+    #expect(try await stopping.value.frameCount == 3)
+    try await Movie.read(url).expectColors([.red, .green, .green])
+  }
+
+  @Test func releasingARecorderDoesNotWaitForTheEncoder() async throws {
+    final class Owner: @unchecked Sendable {
+      var recorder: WindowRecorder?
+      init(_ recorder: WindowRecorder) { self.recorder = recorder }
+    }
+    let gate = Flag(true)
+    let owner = Owner(try makeRecorder(url, now: { 3 }, inputGate: { gate.value }))
+    try await owner.recorder?.appendAndSettle(solid(.red), at: 0)
+    gate.value = false
+    try solid(.green).withFrame { try owner.recorder?.append($0, at: 1) }
+    let ending = try #require(owner.recorder?.ending)
+    let returned = await returnsSoon { owner.recorder = nil }
+    gate.value = true
+    #expect(returned)
+    #expect(try await ending.value().frameCount == 3)
+    try await Movie.read(url).expectColors([.red, .green, .green])
+  }
+
+  @Test func keepsAStillStretchOfManyHours() async throws {
+    let recorder = try makeRecorder(url)
+    try await recorder.appendAndSettle(solid(.red), at: 0)
+    try await recorder.appendAndSettle(solid(.green), at: 50_000)
+    let summary = try await recorder.stop(at: 100_000)
+    #expect(abs(summary.duration - 100_000) < 0.001)
+    let movie = try await Movie.read(url)
+    #expect(abs(movie.duration - 100_000) < 0.05)
+    movie.expectTimes([0, 50_000, 100_000 - 1.0 / 60])
+    movie.expectColors([.red, .green, .green])
+  }
+
   @Test func copiesBorrowedMemoryBeforeReturning() async throws {
     let recorder = try makeRecorder(url)
     let surface = try solid(.red).surface()
