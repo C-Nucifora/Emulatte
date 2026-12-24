@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 17's lists without bt. That tile's switch waits for a state change that never
+         comes. Compare both lists when the Android build changes. -->
+    <string name="quick_settings_tiles_default_split" translatable="false">wifi,cell,cast,dnd,wallet,airplane,rotation,flashlight,battery,alarm,controls,screenrecord</string>
+    <string name="quick_settings_tiles_stock" translatable="false">internet,wifi,flashlight,dnd,modes_dnd,alarm,airplane,controls,wallet,rotation,battery,cast,screenrecord,mictoggle,cameratoggle,location,hotspot,inversion,saver,dark,work,night,reverse,reduce_brightness,qr_code_scanner,onehanded,color_correction,font_scaling,record_issue,hearing_devices,notes,cell,battery_charging,ime,wireless_connected_displays,camera</string>
+</resources>

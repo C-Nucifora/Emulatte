@@ -40,6 +40,12 @@ PRODUCT_VENDOR_PROPERTIES += ro.boot.vendor.apex.com.android.hardware.nfc=none
 PRODUCT_COPY_FILES += \
     vendor/emulatte/Image/permissions/emulatte-absent-hardware.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/emulatte-absent-hardware.xml
 
+# Without these Settings offers LE audio sharing while Bluetooth is off.
+# Cuttlefish sets both to true on vendor. init reads product last.
+PRODUCT_PRODUCT_PROPERTIES += \
+    bluetooth.profile.bap.broadcast.assist.enabled=false \
+    bluetooth.profile.bap.broadcast.source.enabled=false
+
 # Remove the A+B key chord that starts a bug report.
 PRODUCT_COPY_FILES += \
     vendor/emulatte/Image/init/init.emulatte.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.emulatte.rc
@@ -63,7 +69,7 @@ PRODUCT_SOONG_ONLY := $(RELEASE_SOONG_ONLY_CUTTLEFISH)
 PRODUCT_PACKAGES += EmulatteGuestService
 
 # Let each physical scanout host tasks independently of the phone display. Start
-# with Bluetooth off.
+# with Bluetooth off and without its Quick Settings tile.
 PRODUCT_PACKAGE_OVERLAYS += vendor/emulatte/Image/overlay
 
 # A separate APK, so it can also be added to a prebuilt image.

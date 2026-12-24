@@ -272,6 +272,13 @@ class RepackParity(unittest.TestCase):
                         [item.text for item in node] or node.text)
         self.assertEqual(values["android", "config_defaultFirstUserRestrictions"], ["no_bluetooth"])
         self.assertEqual(values["com.android.providers.settings", "def_bluetooth_on"], "false")
+        for name in ("quick_settings_tiles_default_split", "quick_settings_tiles_stock"):
+            tiles = values["com.android.systemui", name].split(",")
+            self.assertIn("wifi", tiles)
+            self.assertNotIn("bt", tiles)
+        for role in ("assist", "source"):
+            key = f"bluetooth.profile.bap.broadcast.{role}.enabled"
+            self.assertEqual(self.data["properties"]["product"][key], "false")
 
     def test_external_camera_config(self):
         destination = "vendor/etc/external_camera_config.xml"
@@ -332,18 +339,21 @@ class RepackParity(unittest.TestCase):
         base = IMAGE / "overlay/frameworks/base"
         display = base / "core/res/res"
         settings = base / "packages/SettingsProvider/res"
+        tiles = base / "packages/SystemUI/res"
         self.assertCountEqual(self.data["overlays"], [
             dict(name="EmulatteDisplays", package="org.local.emulatte.displays",
                  resources=display, partition="system_ext"),
             dict(name="EmulatteSettingsDefaults", package="org.local.emulatte.settings",
                  resources=settings, partition="system_ext", target="com.android.providers.settings"),
+            dict(name="EmulatteQuickSettings", package="org.local.emulatte.quicksettings",
+                 resources=tiles, partition="system_ext", target="com.android.systemui"),
             dict(name=overlay.name, package=manifest.get("package"), resources=overlay / "res",
                  partition="system_ext", priority=int(attrs[android + "priority"])),
         ])
         self.assertEqual(attrs[android + "targetPackage"], "android")
         self.assertCountEqual((IMAGE / "overlay").rglob("res/values*/*.xml"),
                               [display / "values/config.xml", overlay / "res/values/config.xml",
-                               settings / "values/defaults.xml"])
+                               settings / "values/defaults.xml", tiles / "values/config.xml"])
         resources = [(node.tag, node.get("name"), node.text) for folder in (display, overlay / "res")
                      for node in ET.parse(folder / "values/config.xml").getroot()
                      if node.tag != "string-array"]

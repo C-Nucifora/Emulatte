@@ -32,6 +32,13 @@
             "target": "com.android.providers.settings"
         },
         {
+            "name": "EmulatteQuickSettings",
+            "package": "org.local.emulatte.quicksettings",
+            "resources": "Android/Image/overlay/frameworks/base/packages/SystemUI/res",
+            "partition": "system_ext",
+            "target": "com.android.systemui"
+        },
+        {
             "name": "EmulatteFrameworkOverlay",
             "package": "org.local.emulatte.overlay.framework",
             "resources": "Android/Image/overlay/EmulatteFrameworkOverlay/res",
