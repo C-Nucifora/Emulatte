@@ -57,6 +57,8 @@ public final class TextInputService extends InputMethodService {
     /** What a session that attaches now needs to hear about the editor and its caret. */
     private String mEditor;
     private String mCaret;
+    /** The session whose composing text the editor holds, or null. */
+    private TextInputSession mComposer;
 
     /**
      * The editor under the lock screen can start input before Android counts as unlocked. It
@@ -91,6 +93,10 @@ public final class TextInputService extends InputMethodService {
 
     static void detached(TextInputSession session) {
         sSessions.remove(session);
+        TextInputService service = sService;
+        if (service != null && service.mComposer == session) {
+            service.settle();
+        }
     }
 
     /** Does nothing unless the session's display has the editor and Android is unlocked. */
@@ -103,6 +109,7 @@ public final class TextInputService extends InputMethodService {
             InputConnection connection = service.editorConnection();
             if (connection != null && GuestApplication.sharingAllowed(service)) {
                 service.perform(connection, operation);
+                service.mComposer = service.mTracker.composing() ? session : null;
             }
         } catch (RuntimeException e) {
             // The exception can hold what the Mac typed.
@@ -225,6 +232,8 @@ public final class TextInputService extends InputMethodService {
         if (!same) {
             mTracker.start(info.initialSelStart, info.initialSelEnd);
         }
+        // A new editor has no composing text, and one that started over kept it as ordinary text.
+        mComposer = null;
         mPort = port;
         mCaret = null;
         mEditor = editor(info, false);
@@ -249,6 +258,8 @@ public final class TextInputService extends InputMethodService {
         mPort = NONE;
         mEditor = null;
         mCaret = null;
+        // Finishing input already turned the composing text into ordinary text.
+        mComposer = null;
         mMain.post(mSendIdle);
     }
 
@@ -406,6 +417,27 @@ public final class TextInputService extends InputMethodService {
             connection.setSelection(origin + end, origin + end);
             mTracker.selected(origin + end, origin + end, now);
         }
+    }
+
+    /**
+     * The session that had composing text open has gone, so nothing will finish that text. Left
+     * open, it would be replaced by whatever any session commits next. This makes it ordinary
+     * text, as the Mac does when its window stops being key.
+     */
+    private void settle() {
+        mComposer = null;
+        if (mPort == NONE || !mTracker.composing()) {
+            return;
+        }
+        try {
+            InputConnection connection = editorConnection();
+            if (connection != null) {
+                connection.finishComposingText();
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "text input could not settle: " + e.getClass().getSimpleName());
+        }
+        mTracker.finished();
     }
 
     private void moved(boolean composing) {

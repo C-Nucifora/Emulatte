@@ -110,6 +110,27 @@ final class TextInputTest {
             finished.finished();
             check(finished.canDelete(2, 1), "both units");
         });
+        test("tracker: composing text is open until something ends it", () -> {
+            TextInputTracker tracker = at(5);
+            check(!tracker.composing(), "nothing composed yet");
+            tracker.composed(2, 0);
+            check(tracker.composing(), "composed");
+            tracker.finished();
+            check(!tracker.composing(), "finished");
+            tracker.composed(2, 1);
+            tracker.committed(3, 2);
+            check(!tracker.composing(), "a commit replaces it");
+            tracker.composed(2, 3);
+            tracker.disturbed();
+            check(!tracker.composing(), "a key may have ended it");
+            tracker.composed(2, 4);
+            tracker.start(0, 0);
+            check(!tracker.composing(), "a new editor has none");
+            // An editor that started over keeps the text as ordinary text.
+            tracker.composed(2, 5);
+            tracker.restart(2, 2);
+            check(!tracker.composing(), "the same editor started over");
+        });
         test("tracker: a caret inside the composing text", () -> {
             TextInputTracker tracker = at(0);
             tracker.composed(4, 0);

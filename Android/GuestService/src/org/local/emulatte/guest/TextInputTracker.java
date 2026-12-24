@@ -98,6 +98,11 @@ final class TextInputTracker {
         expect(start, end, now);
     }
 
+    /** Whether the editor holds composing text that an operation put there. */
+    boolean composing() {
+        return mComposing != UNKNOWN;
+    }
+
     /** Where the composing text starts, or -1 if that is not known. */
     int composingStart() {
         return mComposing == UNKNOWN ? UNKNOWN : mComposingStart;
