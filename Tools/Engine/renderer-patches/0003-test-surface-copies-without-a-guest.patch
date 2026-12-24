@@ -1,0 +1,972 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 20:55:27 +1000
+Subject: [PATCH] test surface copies without a guest
+
+surface_copy_test starts a built renderer the way the VMM does, with no
+window and no virtual machine. It makes color buffer resources, fills them
+through transfer_write_iov, copies them into surface pools and compares every
+pixel of the IOSurfaces on the CPU, for sizes from 1x1 to 3840x2160.
+
+It also covers what the process that shows a pool relies on: the layout of
+the surfaces, alpha 255 from a source whose alpha is zero, a slot that stays
+untouched until its copy is reported, a pool that is retired while a copy is
+in flight, and a source that is freed or resized before its copy finishes.
+Three threads then make buffers, pools and copies at once.
+
+At 2560x1440 it prints the CPU and GPU time of a copy beside those of
+transfer_read_iov, the path it replaces. --idle counts the wakeups of a
+renderer with nothing to do, also for a build without surface copies.
+
+The file is built by hand or by a build script. No build target compiles it.
+---
+ host/tests/surface_copy_test.cpp | 940 +++++++++++++++++++++++++++++++
+ 1 file changed, 940 insertions(+)
+ create mode 100644 host/tests/surface_copy_test.cpp
+
+diff --git a/host/tests/surface_copy_test.cpp b/host/tests/surface_copy_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..20ad72bde042b4eca37f01e2537b3c3ad166c981
+--- /dev/null
++++ b/host/tests/surface_copy_test.cpp
+@@ -0,0 +1,940 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// Checks the surface copies of a built renderer with no guest and no window.
++// It starts the renderer as a VMM does, makes color buffer resources, fills
++// them through transfer_write_iov, copies them into surface pools and reads
++// every pixel of the IOSurfaces back on the CPU.
++//
++//   surface_copy_test [--verbose] <renderer dir> [backend dylib]
++//   surface_copy_test --idle <seconds> <renderer dir> [backend dylib]
++//
++// The renderer dir holds lib64/ as the VMM expects it. Name a backend dylib
++// to test another build of it with that folder's Vulkan loader and driver.
++// --idle counts the wakeups of a renderer that has nothing to do. It needs no
++// surface entry points, so it also measures a build without them.
++//
++//   clang++ -std=c++17 -O2 -I host/include host/tests/surface_copy_test.cpp
++//       -framework IOSurface -framework IOKit -framework CoreFoundation -o surface_copy_test
++
++#include <CoreFoundation/CoreFoundation.h>
++#include <IOKit/IOKitLib.h>
++#include <IOSurface/IOSurfaceRef.h>
++#include <dlfcn.h>
++#include <mach/mach.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cerrno>
++#include <condition_variable>
++#include <cstdarg>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h"
++#include "gfxstream/virtio-gpu-gfxstream-renderer-unstable.h"
++#include "gfxstream/virtio-gpu-gfxstream-renderer.h"
++
++namespace {
++
++// From host/virtio_gpu_format_utils.h and the gallium texture targets.
++constexpr uint32_t kBgra = 1;
++constexpr uint32_t kBgrx = 2;
++constexpr uint32_t kRgb565 = 7;
++constexpr uint32_t kRgba = 67;
++constexpr uint32_t kRgbx = 134;
++constexpr uint32_t kTexture2d = 2;
++constexpr uint32_t kBindRenderTargetAndSampler = (1u << 1) | (1u << 3);
++
++std::mutex gLogMutex;
++std::deque<std::string> gLog;
++bool gVerbose = false;
++
++void rendererLog(void*, struct stream_renderer_debug* debug) {
++    std::lock_guard<std::mutex> lock(gLogMutex);
++    if (gVerbose) fprintf(stderr, "[gfxstream %u] %s\n", debug->debug_type, debug->message);
++    if (debug->debug_type > STREAM_RENDERER_DEBUG_WARN) return;
++    gLog.emplace_back(debug->message);
++    if (gLog.size() > 40) gLog.pop_front();
++}
++
++void rendererFence(void*, struct stream_renderer_fence*) {}
++
++[[noreturn]] void fail(const char* file, int line, const char* format, ...) {
++    fprintf(stderr, "FAILED %s:%d: ", file, line);
++    va_list arguments;
++    va_start(arguments, format);
++    vfprintf(stderr, format, arguments);
++    va_end(arguments);
++    fprintf(stderr, "\n");
++    std::lock_guard<std::mutex> lock(gLogMutex);
++    for (const std::string& message : gLog) fprintf(stderr, "  renderer: %s\n", message.c_str());
++    _exit(1);
++}
++
++#define CHECK(condition, ...)                                    \
++    do {                                                         \
++        if (!(condition)) fail(__FILE__, __LINE__, __VA_ARGS__); \
++    } while (0)
++#define CHECK_RESULT(call, expected)                                                            \
++    do {                                                                                        \
++        const int checkedResult = (call);                                                       \
++        CHECK(checkedResult == (expected), "%s returned %d, expected %d", #call, checkedResult, \
++              static_cast<int>(expected));                                                      \
++    } while (0)
++
++// The entry points, looked up as a VMM looks them up.
++struct Renderer {
++    decltype(&stream_renderer_init) init = nullptr;
++    decltype(&stream_renderer_resource_create) resource_create = nullptr;
++    decltype(&stream_renderer_resource_unref) resource_unref = nullptr;
++    decltype(&stream_renderer_transfer_write_iov) transfer_write_iov = nullptr;
++    decltype(&stream_renderer_transfer_read_iov) transfer_read_iov = nullptr;
++    decltype(&stream_renderer_surface_version) surface_version = nullptr;
++    decltype(&stream_renderer_surface_pool_create) surface_pool_create = nullptr;
++    decltype(&stream_renderer_surface_copy) surface_copy = nullptr;
++    decltype(&stream_renderer_surface_pool_destroy) surface_pool_destroy = nullptr;
++    bool hasSurfaces = false;
++} gRenderer;
++
++void startRenderer(const std::string& directory, const std::string& backend) {
++    setenv("ANDROID_EMULATOR_LAUNCHER_DIR", directory.c_str(), 1);
++    setenv("ANDROID_EMU_VK_LOADER_PATH", (directory + "/lib64/vulkan/libvulkan.dylib").c_str(), 1);
++    setenv("ANDROID_EMU_VK_ICD", "moltenvk", 0);
++    setenv("ANDROID_EMU_HEADLESS", "1", 0);
++
++    void* library = dlopen(backend.c_str(), RTLD_NOW | RTLD_LOCAL);
++    CHECK(library, "%s", dlerror());
++#define LOOK_UP(name) \
++    gRenderer.name =  \
++        reinterpret_cast<decltype(gRenderer.name)>(dlsym(library, "stream_renderer_" #name))
++    LOOK_UP(init);
++    LOOK_UP(resource_create);
++    LOOK_UP(resource_unref);
++    LOOK_UP(transfer_write_iov);
++    LOOK_UP(transfer_read_iov);
++    LOOK_UP(surface_version);
++    LOOK_UP(surface_pool_create);
++    LOOK_UP(surface_copy);
++    LOOK_UP(surface_pool_destroy);
++#undef LOOK_UP
++    CHECK(gRenderer.init && gRenderer.resource_create && gRenderer.resource_unref &&
++              gRenderer.transfer_write_iov && gRenderer.transfer_read_iov,
++          "%s lacks a stream_renderer function", backend.c_str());
++    gRenderer.hasSurfaces = gRenderer.surface_version && gRenderer.surface_pool_create &&
++                            gRenderer.surface_copy && gRenderer.surface_pool_destroy;
++
++    // Vulkan with no window and no host GLES, and the features avo-vmm sets.
++    static int user;
++    static const char features[] = "AsyncComposeSupport:disabled";
++    struct stream_renderer_param parameters[] = {
++        {STREAM_RENDERER_PARAM_USER_DATA, reinterpret_cast<uint64_t>(&user)},
++        {STREAM_RENDERER_PARAM_RENDERER_FLAGS,
++         STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT | STREAM_RENDERER_FLAGS_USE_VK_BIT},
++        {STREAM_RENDERER_PARAM_FENCE_CALLBACK, reinterpret_cast<uint64_t>(&rendererFence)},
++        {STREAM_RENDERER_PARAM_DEBUG_CALLBACK, reinterpret_cast<uint64_t>(&rendererLog)},
++        {STREAM_RENDERER_PARAM_WIN0_WIDTH, 720},
++        {STREAM_RENDERER_PARAM_WIN0_HEIGHT, 1280},
++        {STREAM_RENDERER_PARAM_RENDERER_FEATURES, reinterpret_cast<uint64_t>(features)},
++    };
++    CHECK_RESULT(gRenderer.init(parameters, sizeof(parameters) / sizeof(parameters[0])), 0);
++}
++
++double seconds() { return static_cast<double>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9; }
++
++double threadCpuSeconds() {
++    return static_cast<double>(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) * 1e-9;
++}
++
++double processCpuSeconds() {
++    return static_cast<double>(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)) * 1e-9;
++}
++
++uint64_t wakeups() {
++    task_power_info_data_t info = {};
++    mach_msg_type_number_t count = TASK_POWER_INFO_COUNT;
++    CHECK(task_info(mach_task_self(), TASK_POWER_INFO, reinterpret_cast<task_info_t>(&info),
++                    &count) == KERN_SUCCESS,
++          "task_info failed");
++    return info.task_interrupt_wakeups + info.task_platform_idle_wakeups;
++}
++
++// The GPU time the kernel's graphics driver has accounted to this process, in
++// seconds, or a negative number when the IO registry does not say. Each
++// connection a process opens to the GPU is a child of the accelerator there,
++// named after the process and holding one usage record per Metal device.
++double gpuSeconds() {
++    char creator[64];
++    const int prefix = snprintf(creator, sizeof(creator), "pid %d,", getpid());
++    uint64_t nanoseconds = 0;
++    bool found = false;
++    io_iterator_t accelerators = IO_OBJECT_NULL;
++    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"),
++                                     &accelerators) != KERN_SUCCESS) {
++        return -1;
++    }
++    while (io_service_t accelerator = IOIteratorNext(accelerators)) {
++        io_iterator_t clients = IO_OBJECT_NULL;
++        if (IORegistryEntryGetChildIterator(accelerator, kIOServicePlane, &clients) ==
++            KERN_SUCCESS) {
++            while (io_registry_entry_t client = IOIteratorNext(clients)) {
++                char name[128] = "";
++                const CFTypeRef owner = IORegistryEntryCreateCFProperty(
++                    client, CFSTR("IOUserClientCreator"), kCFAllocatorDefault, 0);
++                if (owner && CFGetTypeID(owner) == CFStringGetTypeID()) {
++                    CFStringGetCString(static_cast<CFStringRef>(owner), name, sizeof(name),
++                                       kCFStringEncodingUTF8);
++                }
++                if (owner) CFRelease(owner);
++                const CFTypeRef usage = strncmp(name, creator, static_cast<size_t>(prefix)) == 0
++                                            ? IORegistryEntryCreateCFProperty(
++                                                  client, CFSTR("AppUsage"), kCFAllocatorDefault, 0)
++                                            : nullptr;
++                if (usage && CFGetTypeID(usage) == CFArrayGetTypeID()) {
++                    const CFArrayRef records = static_cast<CFArrayRef>(usage);
++                    for (CFIndex i = 0; i < CFArrayGetCount(records); i++) {
++                        const CFTypeRef record = CFArrayGetValueAtIndex(records, i);
++                        if (CFGetTypeID(record) != CFDictionaryGetTypeID()) continue;
++                        const CFTypeRef time = CFDictionaryGetValue(
++                            static_cast<CFDictionaryRef>(record), CFSTR("accumulatedGPUTime"));
++                        int64_t value = 0;
++                        if (time && CFGetTypeID(time) == CFNumberGetTypeID() &&
++                            CFNumberGetValue(static_cast<CFNumberRef>(time), kCFNumberSInt64Type,
++                                             &value)) {
++                            nanoseconds += static_cast<uint64_t>(value);
++                            found = true;
++                        }
++                    }
++                }
++                if (usage) CFRelease(usage);
++                IOObjectRelease(client);
++            }
++            IOObjectRelease(clients);
++        }
++        IOObjectRelease(accelerator);
++    }
++    IOObjectRelease(accelerators);
++    return found ? static_cast<double>(nanoseconds) * 1e-9 : -1;
++}
++
++// "0.123 ms GPU", or that it could not be measured.
++std::string gpuPerCopy(double before, double after, int copies) {
++    if (before < 0 || after < 0) return "GPU time unmeasured";
++    char text[64];
++    snprintf(text, sizeof(text), "%.3f ms GPU", (after - before) / copies * 1e3);
++    return text;
++}
++
++// One color per pixel. Each channel changes along another direction, and the
++// blocks of 256 differ, so a swap, a shift or a flip shows up.
++struct Color {
++    uint8_t red, green, blue, alpha;
++};
++
++Color pattern(uint32_t x, uint32_t y, uint32_t seed, bool transparent) {
++    return {
++        static_cast<uint8_t>(x * 7 + seed),
++        static_cast<uint8_t>(y * 13 + seed * 3),
++        static_cast<uint8_t>((x ^ y) + (x >> 8) * 29 + (y >> 8) * 31 + seed * 5),
++        static_cast<uint8_t>(transparent ? 0 : x + y * 3 + seed),
++    };
++}
++
++// A color buffer resource with guest memory behind it.
++struct Resource {
++    uint32_t id = 0;
++    uint32_t width = 0;
++    uint32_t height = 0;
++    uint32_t format = 0;
++    std::vector<uint8_t> memory;
++
++    Resource(uint32_t id, uint32_t width, uint32_t height, uint32_t format)
++        : id(id), width(width), height(height), format(format), memory(size_t{width} * height * 4) {
++        struct stream_renderer_resource_create_args arguments = {};
++        arguments.handle = id;
++        arguments.target = kTexture2d;
++        arguments.format = format;
++        arguments.bind = kBindRenderTargetAndSampler;
++        arguments.width = width;
++        arguments.height = height;
++        arguments.depth = 1;
++        arguments.array_size = 1;
++        struct iovec backing = {memory.data(), memory.size()};
++        CHECK_RESULT(gRenderer.resource_create(&arguments, &backing, 1), 0);
++    }
++
++    void fill(uint32_t seed, bool transparent = false) {
++        const bool redFirst = format == kRgba || format == kRgbx;
++        for (uint32_t y = 0; y < height; y++) {
++            uint8_t* row = memory.data() + size_t{y} * width * 4;
++            for (uint32_t x = 0; x < width; x++) {
++                const Color color = pattern(x, y, seed, transparent);
++                row[x * 4 + 0] = redFirst ? color.red : color.blue;
++                row[x * 4 + 1] = color.green;
++                row[x * 4 + 2] = redFirst ? color.blue : color.red;
++                row[x * 4 + 3] = color.alpha;
++            }
++        }
++        struct stream_renderer_box box = {0, 0, 0, width, height, 1};
++        CHECK_RESULT(gRenderer.transfer_write_iov(id, 0, 0, width * 4, 0, &box, 0, nullptr, 0), 0);
++    }
++
++    void unref() {
++        if (id) gRenderer.resource_unref(id);
++        id = 0;
++    }
++
++    ~Resource() { unref(); }
++};
++
++struct Report {
++    uint64_t pool;
++    uint32_t slot;
++    uint64_t tag;
++    int status;
++    double time;
++};
++
++// Collects the reports of the done callback.
++struct Reports {
++    std::mutex mutex;
++    std::condition_variable arrived;
++    std::deque<Report> reports;
++    // A test can hold the renderer's thread inside the callback.
++    bool hold = false;
++    bool holding = false;
++    // What destroying a pool from the callback returned.
++    uint64_t destroyInside = 0;
++    int destroyResult = 0;
++
++    static void done(void* user, uint64_t pool, uint32_t slot, uint64_t tag, int status) {
++        Reports* self = static_cast<Reports*>(user);
++        std::unique_lock<std::mutex> lock(self->mutex);
++        self->reports.push_back({pool, slot, tag, status, seconds()});
++        if (self->destroyInside) {
++            self->destroyResult = gRenderer.surface_pool_destroy(self->destroyInside);
++            self->destroyInside = 0;
++        }
++        self->holding = self->hold;
++        self->arrived.notify_all();
++        self->arrived.wait(lock, [self] { return !self->hold; });
++        self->holding = false;
++    }
++
++    Report take(uint64_t tag) {
++        std::unique_lock<std::mutex> lock(mutex);
++        const bool inTime = arrived.wait_for(lock, std::chrono::seconds(30), [&] {
++            return std::any_of(reports.begin(), reports.end(),
++                               [&](const Report& report) { return report.tag == tag; });
++        });
++        CHECK(inTime, "no report for copy %llu", static_cast<unsigned long long>(tag));
++        const auto found = std::find_if(reports.begin(), reports.end(),
++                                        [&](const Report& report) { return report.tag == tag; });
++        const Report report = *found;
++        reports.erase(found);
++        return report;
++    }
++} gReports;
++
++std::atomic<uint64_t> gNextTag{1};
++
++struct stream_renderer_surface_copy request(uint64_t pool, uint32_t slot, uint32_t resource,
++                                            uint32_t x = 0, uint32_t y = 0, uint32_t flags = 0) {
++    struct stream_renderer_surface_copy copy = {};
++    copy.pool = pool;
++    copy.tag = gNextTag++;
++    copy.done = &Reports::done;
++    copy.user_data = &gReports;
++    copy.slot = slot;
++    copy.resource = resource;
++    copy.x = x;
++    copy.y = y;
++    copy.flags = flags;
++    return copy;
++}
++
++// Starts a copy that must be accepted and waits for its report.
++void copyAndWait(uint64_t pool, uint32_t slot, uint32_t resource, uint32_t x = 0, uint32_t y = 0,
++                 uint32_t flags = 0) {
++    const struct stream_renderer_surface_copy copy = request(pool, slot, resource, x, y, flags);
++    CHECK_RESULT(gRenderer.surface_copy(&copy), 0);
++    const Report report = gReports.take(copy.tag);
++    CHECK(report.status == 0 && report.pool == pool && report.slot == slot,
++          "copy reported pool %llu slot %u status %d", static_cast<unsigned long long>(report.pool),
++          report.slot, report.status);
++}
++
++// The surface must hold the pattern's region that starts at (x, y), in BGRA
++// byte order and opaque.
++void verifySurface(IOSurfaceRef surface, uint32_t width, uint32_t height, uint32_t seed,
++                   bool transparent, uint32_t x = 0, uint32_t y = 0, bool flipped = false) {
++    CHECK(IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) == KERN_SUCCESS, "lock failed");
++    const uint8_t* base = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface));
++    const size_t stride = IOSurfaceGetBytesPerRow(surface);
++    std::vector<uint8_t> expected(size_t{width} * 4);
++    for (uint32_t row = 0; row < height; row++) {
++        const uint32_t sourceRow = flipped ? y + height - 1 - row : y + row;
++        for (uint32_t column = 0; column < width; column++) {
++            const Color color = pattern(x + column, sourceRow, seed, transparent);
++            expected[column * 4 + 0] = color.blue;
++            expected[column * 4 + 1] = color.green;
++            expected[column * 4 + 2] = color.red;
++            expected[column * 4 + 3] = 255;
++        }
++        const uint8_t* actual = base + row * stride;
++        if (memcmp(actual, expected.data(), expected.size()) == 0) continue;
++        uint32_t column = 0;
++        while (memcmp(actual + column * 4, expected.data() + column * 4, 4) == 0) column++;
++        fail(__FILE__, __LINE__,
++             "%ux%u pixel (%u, %u) is %02x %02x %02x %02x, expected %02x %02x %02x %02x", width,
++             height, column, row, actual[column * 4], actual[column * 4 + 1],
++             actual[column * 4 + 2], actual[column * 4 + 3], expected[column * 4],
++             expected[column * 4 + 1], expected[column * 4 + 2], expected[column * 4 + 3]);
++    }
++    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
++}
++
++struct Pool {
++    uint64_t id = 0;
++    uint32_t width = 0;
++    uint32_t height = 0;
++    uint32_t bytesPerRow = 0;
++    IOSurfaceRef surfaces[STREAM_RENDERER_SURFACE_SLOTS] = {};
++
++    Pool(uint32_t width, uint32_t height) : width(width), height(height) {
++        CHECK_RESULT(gRenderer.surface_pool_create(width, height, surfaces, &bytesPerRow, &id), 0);
++        CHECK(id != 0, "pool id 0");
++    }
++
++    void destroy() {
++        if (id) CHECK_RESULT(gRenderer.surface_pool_destroy(id), 0);
++        id = 0;
++    }
++
++    ~Pool() {
++        destroy();
++        for (IOSurfaceRef surface : surfaces) {
++            if (surface) CFRelease(surface);
++        }
++    }
++
++    // Overwrites a slot, so that a copy which writes nothing cannot pass.
++    void scribble(uint32_t slot) const {
++        CHECK(IOSurfaceLock(surfaces[slot], 0, nullptr) == KERN_SUCCESS, "lock failed");
++        memset(IOSurfaceGetBaseAddress(surfaces[slot]), 0x5a,
++               IOSurfaceGetBytesPerRow(surfaces[slot]) * height);
++        IOSurfaceUnlock(surfaces[slot], 0, nullptr);
++    }
++
++    void verify(uint32_t slot, uint32_t seed, bool transparent, uint32_t x = 0, uint32_t y = 0,
++                bool flipped = false) const {
++        verifySurface(surfaces[slot], width, height, seed, transparent, x, y, flipped);
++    }
++};
++
++uint32_t gNextResource = 100;
++
++// What the process that shows a pool checks on each surface it receives.
++void checkSurfaces(const Pool& pool) {
++    CHECK(pool.bytesPerRow >= pool.width * 4, "bytes per row %u", pool.bytesPerRow);
++    for (uint32_t i = 0; i < STREAM_RENDERER_SURFACE_SLOTS; i++) {
++        const IOSurfaceRef surface = pool.surfaces[i];
++        CHECK(surface, "slot %u has no surface", i);
++        for (uint32_t j = 0; j < i; j++) {
++            CHECK(IOSurfaceGetID(surface) != IOSurfaceGetID(pool.surfaces[j]), "a surface repeats");
++        }
++        uint32_t purgeable = 0;
++        CHECK(IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableKeepCurrent, &purgeable) ==
++                      KERN_SUCCESS &&
++                  purgeable == kIOSurfacePurgeableNonVolatile,
++              "slot %u is purgeable", i);
++        CHECK(IOSurfaceGetWidth(surface) == pool.width &&
++                  IOSurfaceGetHeight(surface) == pool.height &&
++                  IOSurfaceGetPlaneCount(surface) == 0 &&
++                  IOSurfaceGetBytesPerElement(surface) == 4 &&
++                  IOSurfaceGetPixelFormat(surface) == 'BGRA' &&
++                  IOSurfaceGetBytesPerRow(surface) == pool.bytesPerRow &&
++                  IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, pool.bytesPerRow) ==
++                      pool.bytesPerRow &&
++                  IOSurfaceGetAllocSize(surface) >= size_t{pool.bytesPerRow} * pool.height,
++              "slot %u has the wrong layout", i);
++    }
++}
++
++void checkSize(uint32_t width, uint32_t height) {
++    for (uint32_t format : {kBgra, kRgba, kBgrx, kRgbx}) {
++        Resource resource(gNextResource++, width, height, format);
++        Pool pool(width, height);
++        checkSurfaces(pool);
++        // Each slot gets a frame of its own, as three frames in a row would.
++        for (uint32_t slot = 0; slot < STREAM_RENDERER_SURFACE_SLOTS; slot++) {
++            resource.fill(slot + 1);
++            pool.scribble(slot);
++            copyAndWait(pool.id, slot, resource.id);
++            pool.verify(slot, slot + 1, false);
++        }
++        // An earlier slot keeps its frame while later ones are written.
++        pool.verify(0, 1, false);
++
++        resource.fill(9);
++        copyAndWait(pool.id, 1, resource.id, 0, 0, STREAM_RENDERER_SURFACE_FLIP_ROWS);
++        pool.verify(1, 9, false, 0, 0, true);
++        // The same frame again with no new guest write, as for a refresh.
++        copyAndWait(pool.id, 2, resource.id);
++        pool.verify(2, 9, false);
++
++        // Android leaves alpha at zero in buffers it treats as opaque.
++        resource.fill(11, true);
++        pool.scribble(0);
++        copyAndWait(pool.id, 0, resource.id);
++        pool.verify(0, 11, true);
++    }
++
++    // A scanout that shows part of a larger buffer.
++    Resource larger(gNextResource++, width + 5, height + 3, kBgra);
++    Pool pool(width, height);
++    larger.fill(21);
++    copyAndWait(pool.id, 0, larger.id, 5, 3);
++    pool.verify(0, 21, false, 5, 3);
++    copyAndWait(pool.id, 1, larger.id, 2, 1, STREAM_RENDERER_SURFACE_FLIP_ROWS);
++    pool.verify(1, 21, false, 2, 1, true);
++    struct stream_renderer_surface_copy outside = request(pool.id, 2, larger.id, 6, 0);
++    CHECK_RESULT(gRenderer.surface_copy(&outside), -ERANGE);
++    outside = request(pool.id, 2, larger.id, 0, 4);
++    CHECK_RESULT(gRenderer.surface_copy(&outside), -ERANGE);
++    outside = request(pool.id, 2, larger.id, UINT32_MAX, 0);
++    CHECK_RESULT(gRenderer.surface_copy(&outside), -ERANGE);
++    printf("ok   %ux%u: four formats, three slots, flipped, alpha 0 and a region\n", width, height);
++}
++
++IOSurfaceRef makeSurface(uint32_t width, uint32_t height, uint32_t format = 'BGRA') {
++    const size_t stride = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, size_t{width} * 4);
++    const int64_t numbers[] = {width, height, 4, static_cast<int64_t>(stride), format};
++    const void* keys[] = {kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement,
++                          kIOSurfaceBytesPerRow, kIOSurfacePixelFormat};
++    const void* values[5];
++    for (int i = 0; i < 5; i++) {
++        values[i] = CFNumberCreate(nullptr, kCFNumberSInt64Type, &numbers[i]);
++    }
++    const CFDictionaryRef properties = CFDictionaryCreate(
++        nullptr, keys, values, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++    const IOSurfaceRef surface = IOSurfaceCreate(properties);
++    CFRelease(properties);
++    for (const void* value : values) CFRelease(value);
++    CHECK(surface, "IOSurfaceCreate failed");
++    return surface;
++}
++
++// Surfaces the caller made, and the ones the renderer must refuse.
++void checkGivenSurfaces() {
++    const uint32_t width = 321, height = 123;
++    IOSurfaceRef surfaces[3] = {makeSurface(width, height), makeSurface(width, height),
++                                makeSurface(width, height)};
++    uint32_t bytesPerRow = 0;
++    uint64_t pool = 0;
++    CHECK_RESULT(gRenderer.surface_pool_create(width, height, surfaces, &bytesPerRow, &pool), 0);
++    CHECK(bytesPerRow == IOSurfaceGetBytesPerRow(surfaces[0]), "bytes per row %u", bytesPerRow);
++    {
++        Resource resource(gNextResource++, width, height, kRgba);
++        resource.fill(31);
++        const struct stream_renderer_surface_copy copy = request(pool, 2, resource.id);
++        CHECK_RESULT(gRenderer.surface_copy(&copy), 0);
++        CHECK(gReports.take(copy.tag).status == 0, "copy failed");
++    }
++    CHECK_RESULT(gRenderer.surface_pool_destroy(pool), 0);
++    // The caller's references outlive the pool, and so do the pixels.
++    verifySurface(surfaces[2], width, height, 31, false);
++
++    uint64_t none = 0;
++    IOSurfaceRef partly[3] = {surfaces[0], nullptr, surfaces[2]};
++    CHECK_RESULT(gRenderer.surface_pool_create(321, 123, partly, nullptr, &none), -EINVAL);
++    IOSurfaceRef repeated[3] = {surfaces[0], surfaces[1], surfaces[0]};
++    CHECK_RESULT(gRenderer.surface_pool_create(321, 123, repeated, nullptr, &none), -EINVAL);
++    CHECK_RESULT(gRenderer.surface_pool_create(320, 123, surfaces, nullptr, &none), -EINVAL);
++    IOSurfaceRef otherFormat[3] = {surfaces[0], surfaces[1], makeSurface(321, 123, 'RGBA')};
++    CHECK_RESULT(gRenderer.surface_pool_create(321, 123, otherFormat, nullptr, &none), -EINVAL);
++    CFRelease(otherFormat[2]);
++    CHECK(IOSurfaceSetPurgeable(surfaces[1], kIOSurfacePurgeableVolatile, nullptr) == KERN_SUCCESS,
++          "could not make a surface purgeable");
++    CHECK_RESULT(gRenderer.surface_pool_create(321, 123, surfaces, nullptr, &none), -EINVAL);
++    CHECK(none == 0, "a refused pool got an id");
++    for (IOSurfaceRef surface : surfaces) CFRelease(surface);
++    printf("ok   surfaces from the caller are used, and unfit ones are refused\n");
++}
++
++void checkRefusals() {
++    CHECK(gRenderer.surface_version() == STREAM_RENDERER_SURFACE_VERSION, "version %u",
++          gRenderer.surface_version());
++    IOSurfaceRef surfaces[3] = {};
++    uint64_t none = 0;
++    CHECK_RESULT(gRenderer.surface_pool_create(0, 16, surfaces, nullptr, &none), -EINVAL);
++    CHECK_RESULT(gRenderer.surface_pool_create(16, 0, surfaces, nullptr, &none), -EINVAL);
++    CHECK_RESULT(gRenderer.surface_pool_create(1u << 20, 16, surfaces, nullptr, &none), -EINVAL);
++    CHECK_RESULT(gRenderer.surface_pool_create(16, 16, nullptr, nullptr, &none), -EINVAL);
++    CHECK_RESULT(gRenderer.surface_pool_create(16, 16, surfaces, nullptr, nullptr), -EINVAL);
++    CHECK(!surfaces[0] && !surfaces[1] && !surfaces[2] && none == 0, "a refused pool left traces");
++
++    Resource resource(gNextResource++, 64, 48, kBgra);
++    resource.fill(41);
++    Pool pool(64, 48);
++    CHECK_RESULT(gRenderer.surface_copy(nullptr), -EINVAL);
++    struct stream_renderer_surface_copy copy = request(pool.id, 3, resource.id);
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -EINVAL);
++    copy = request(pool.id, 0, resource.id, 0, 0, 1u << 5);
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -EINVAL);
++    copy = request(pool.id, 0, resource.id);
++    copy.done = nullptr;
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -EINVAL);
++    copy = request(pool.id, 0, resource.id);
++    copy.reserved = 1;
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -EINVAL);
++    copy = request(pool.id + 1000, 0, resource.id);
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -ENOENT);
++    copy = request(pool.id, 0, 9999);
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -ENOENT);
++    {
++        Resource smaller(gNextResource++, 63, 48, kBgra);
++        copy = request(pool.id, 0, smaller.id);
++        CHECK_RESULT(gRenderer.surface_copy(&copy), -ERANGE);
++        Resource packed(gNextResource++, 64, 48, kRgb565);
++        copy = request(pool.id, 0, packed.id);
++        CHECK_RESULT(gRenderer.surface_copy(&copy), -ENOTSUP);
++    }
++
++    // A slot takes no second copy until the first one's report has returned.
++    {
++        std::lock_guard<std::mutex> lock(gReports.mutex);
++        gReports.hold = true;
++    }
++    const struct stream_renderer_surface_copy first = request(pool.id, 0, resource.id);
++    CHECK_RESULT(gRenderer.surface_copy(&first), 0);
++    {
++        std::unique_lock<std::mutex> lock(gReports.mutex);
++        gReports.arrived.wait(lock, [] { return gReports.holding; });
++    }
++    copy = request(pool.id, 0, resource.id);
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -EBUSY);
++    // Another slot is free, though its report waits behind the held one.
++    const struct stream_renderer_surface_copy second = request(pool.id, 1, resource.id);
++    CHECK_RESULT(gRenderer.surface_copy(&second), 0);
++    {
++        std::lock_guard<std::mutex> lock(gReports.mutex);
++        gReports.hold = false;
++        // The report of the second copy tries to destroy the pool.
++        gReports.destroyInside = pool.id;
++        gReports.destroyResult = 0;
++    }
++    gReports.arrived.notify_all();
++    CHECK(gReports.take(first.tag).status == 0, "held copy failed");
++    CHECK(gReports.take(second.tag).status == 0, "second copy failed");
++    CHECK(gReports.destroyResult == -EDEADLK, "destroy inside the report returned %d",
++          gReports.destroyResult);
++    pool.verify(0, 41, false);
++    pool.verify(1, 41, false);
++
++    // Destroying a pool waits for its copies and their reports.
++    const struct stream_renderer_surface_copy last = request(pool.id, 2, resource.id);
++    CHECK_RESULT(gRenderer.surface_copy(&last), 0);
++    const uint64_t retired = pool.id;
++    pool.destroy();
++    {
++        std::lock_guard<std::mutex> lock(gReports.mutex);
++        CHECK(!gReports.reports.empty() && gReports.reports.back().tag == last.tag,
++              "the pool was destroyed before its copy was reported");
++    }
++    CHECK(gReports.take(last.tag).status == 0, "last copy failed");
++    pool.verify(2, 41, false);
++    // Late calls for a retired pool do nothing.
++    copy = request(retired, 0, resource.id);
++    CHECK_RESULT(gRenderer.surface_copy(&copy), -ENOENT);
++    CHECK_RESULT(gRenderer.surface_pool_destroy(retired), -ENOENT);
++    CHECK_RESULT(gRenderer.surface_pool_destroy(0), -ENOENT);
++    printf("ok   refusals: arguments, range, format, busy slot, retired pool\n");
++}
++
++// The guest lets go of a buffer, or replaces it, while its copy is in flight.
++void checkSourceLifetime() {
++    Pool pool(640, 360);
++    const uint32_t id = gNextResource++;
++    for (uint32_t round = 0; round < 60; round++) {
++        Resource resource(id, 640, 360, round % 2 ? kRgba : kBgra);
++        resource.fill(round);
++        const uint32_t slot = round % STREAM_RENDERER_SURFACE_SLOTS;
++        pool.scribble(slot);
++        const struct stream_renderer_surface_copy copy = request(pool.id, slot, id);
++        CHECK_RESULT(gRenderer.surface_copy(&copy), 0);
++        // Gone before the GPU can have finished.
++        resource.unref();
++        if (round % 3 == 0) {
++            // The same id comes back at another size at once, as on a resize.
++            Resource resized(id, 800 + round, 450, kBgra);
++            resized.fill(200 + round);
++            CHECK(gReports.take(copy.tag).status == 0, "copy failed");
++            pool.verify(slot, round, false);
++            const uint32_t next = (slot + 1) % STREAM_RENDERER_SURFACE_SLOTS;
++            copyAndWait(pool.id, next, id, 100, 50);
++            pool.verify(next, 200 + round, false, 100, 50);
++        } else {
++            CHECK(gReports.take(copy.tag).status == 0, "copy failed");
++            pool.verify(slot, round, false);
++        }
++    }
++    printf("ok   60 copies whose source was freed or resized before they finished\n");
++}
++
++// One thread plays the VMM's render thread, which makes every frontend call.
++// Two more copy and make pools at the same time, as other VMM threads may.
++void checkThreads() {
++    const uint32_t id = gNextResource++;
++    std::atomic<bool> stop{false};
++    std::atomic<uint64_t> accepted{0}, refused{0}, pools{0};
++    Pool pool(200, 100);
++    Reports reports;
++
++    std::thread copier([&] {
++        uint32_t slot = 0;
++        while (!stop) {
++            struct stream_renderer_surface_copy copy = request(pool.id, slot, id);
++            copy.user_data = &reports;
++            const int result = gRenderer.surface_copy(&copy);
++            // The resource may be gone or too small, and the slot may be busy.
++            CHECK(result == 0 || result == -ENOENT || result == -ERANGE || result == -EBUSY,
++                  "copy returned %d", result);
++            (result == 0 ? accepted : refused)++;
++            slot = (slot + 1) % STREAM_RENDERER_SURFACE_SLOTS;
++        }
++    });
++    std::thread poolMaker([&] {
++        while (!stop) {
++            Pool other(64 + pools % 7, 33);
++            struct stream_renderer_surface_copy copy = request(other.id, 0, id);
++            copy.user_data = &reports;
++            if (gRenderer.surface_copy(&copy) == 0) accepted++;
++            pools++;
++        }
++    });
++
++    const double end = seconds() + 1.5;
++    uint32_t rounds = 0;
++    while (seconds() < end) {
++        // Sometimes smaller than the pool, so that copies meet a resize.
++        Resource resource(id, rounds % 5 == 4 ? 100 : 200 + rounds % 9, 100, kBgra);
++        resource.fill(rounds);
++        usleep(200);
++        rounds++;
++    }
++    stop = true;
++    copier.join();
++    poolMaker.join();
++    pool.destroy();
++
++    std::lock_guard<std::mutex> lock(reports.mutex);
++    CHECK(reports.reports.size() == accepted, "%zu reports for %llu accepted copies",
++          reports.reports.size(), static_cast<unsigned long long>(accepted.load()));
++    for (const Report& report : reports.reports) {
++        CHECK(report.status == 0, "a copy reported %d", report.status);
++    }
++    printf(
++        "ok   three threads: %u buffers made and freed, %llu copies done, %llu refused, "
++        "%llu pools\n",
++        rounds, static_cast<unsigned long long>(accepted.load()),
++        static_cast<unsigned long long>(refused.load()),
++        static_cast<unsigned long long>(pools.load()));
++}
++
++struct Samples {
++    std::vector<double> values;
++
++    void add(double value) { values.push_back(value); }
++
++    // Median and 95th percentile, in milliseconds.
++    std::string summary() {
++        std::sort(values.begin(), values.end());
++        char text[64];
++        snprintf(text, sizeof(text), "%.3f/%.3f", values[values.size() / 2] * 1e3,
++                 values[values.size() * 95 / 100] * 1e3);
++        return text;
++    }
++};
++
++void measure(uint32_t width, uint32_t height) {
++    constexpr int kWarmUp = 30;
++    constexpr int kCopies = 300;
++    // The display format of the Android guest.
++    Resource resource(gNextResource++, width, height, kBgra);
++    resource.fill(51);
++    Pool pool(width, height);
++
++    Samples call, callCpu, latency;
++    double cpuStart = 0;
++    double gpuStart = 0;
++    double wallStart = 0;
++    for (int i = -kWarmUp; i < kCopies; i++) {
++        if (i == 0) {
++            cpuStart = processCpuSeconds();
++            gpuStart = gpuSeconds();
++            wallStart = seconds();
++        }
++        const struct stream_renderer_surface_copy copy =
++            request(pool.id, static_cast<uint32_t>(i + kWarmUp) % 3, resource.id);
++        const double cpu = threadCpuSeconds();
++        const double start = seconds();
++        CHECK_RESULT(gRenderer.surface_copy(&copy), 0);
++        const double returned = seconds();
++        const double cpuEnd = threadCpuSeconds();
++        const Report report = gReports.take(copy.tag);
++        CHECK(report.status == 0, "copy failed");
++        if (i >= 0) {
++            call.add(returned - start);
++            callCpu.add(cpuEnd - cpu);
++            latency.add(report.time - start);
++        }
++    }
++    const double wall = seconds() - wallStart;
++    const double cpu = processCpuSeconds() - cpuStart;
++    const double gpuEnd = gpuSeconds();
++    pool.verify(2, 51, false);
++    printf(
++        "time %ux%u surface copy, %d in a row, median/p95 ms: call %s, call CPU %s, "
++        "until reported %s\n",
++        width, height, kCopies, call.summary().c_str(), callCpu.summary().c_str(),
++        latency.summary().c_str());
++    printf(
++        "time %ux%u surface copy, mean per copy: %.3f ms process CPU on all threads, "
++        "%s, %.3f ms wall\n",
++        width, height, cpu / kCopies * 1e3, gpuPerCopy(gpuStart, gpuEnd, kCopies).c_str(),
++        wall / kCopies * 1e3);
++
++    // Without surface copies a VMM reads each frame back into its own memory.
++    std::vector<uint8_t> frame(size_t{width} * height * 4);
++    Samples read;
++    for (int i = -kWarmUp; i < kCopies; i++) {
++        if (i == 0) {
++            cpuStart = processCpuSeconds();
++            gpuStart = gpuSeconds();
++        }
++        struct stream_renderer_box box = {0, 0, 0, width, height, 1};
++        struct iovec target = {frame.data(), frame.size()};
++        const double start = seconds();
++        CHECK_RESULT(
++            gRenderer.transfer_read_iov(resource.id, 0, 0, width * 4, 0, &box, 0, &target, 1), 0);
++        if (i >= 0) read.add(seconds() - start);
++    }
++    const double readCpu = processCpuSeconds() - cpuStart;
++    const double readGpu = gpuSeconds();
++    printf(
++        "time %ux%u transfer_read_iov for comparison: call %s ms median/p95, mean per read "
++        "%.3f ms process CPU, %s\n",
++        width, height, read.summary().c_str(), readCpu / kCopies * 1e3,
++        gpuPerCopy(gpuStart, readGpu, kCopies).c_str());
++
++    // Four windows that each show a new frame mean four copies started together.
++    Pool more[3] = {Pool(width, height), Pool(width, height), Pool(width, height)};
++    const uint64_t pools[4] = {pool.id, more[0].id, more[1].id, more[2].id};
++    Samples set;
++    for (int i = -kWarmUp; i < 100; i++) {
++        struct stream_renderer_surface_copy copies[4];
++        const double start = seconds();
++        for (int window = 0; window < 4; window++) {
++            copies[window] =
++                request(pools[window], static_cast<uint32_t>(i + kWarmUp) % 3, resource.id);
++            CHECK_RESULT(gRenderer.surface_copy(&copies[window]), 0);
++        }
++        double finished = 0;
++        for (const struct stream_renderer_surface_copy& copy : copies) {
++            const Report report = gReports.take(copy.tag);
++            CHECK(report.status == 0, "copy failed");
++            finished = std::max(finished, report.time);
++        }
++        if (i >= 0) set.add(finished - start);
++    }
++    more[2].verify(1, 51, false);
++    printf("time %ux%u four pools copied together, until the last report: %s ms median/p95\n",
++           width, height, set.summary().c_str());
++}
++
++int measureIdle(double duration) {
++    // Threads that start with the renderer settle first, and its vsync thread
++    // takes a second to notice that it has nothing to do.
++    sleep(2);
++    const uint64_t wakeupsBefore = wakeups();
++    const double cpuBefore = processCpuSeconds();
++    const double start = seconds();
++    usleep(static_cast<useconds_t>(duration * 1e6));
++    const double elapsed = seconds() - start;
++    printf("idle %.1f s: %.1f wakeups/s, %.3f ms CPU/s\n", elapsed,
++           static_cast<double>(wakeups() - wakeupsBefore) / elapsed,
++           (processCpuSeconds() - cpuBefore) / elapsed * 1e3);
++    return 0;
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++    // A renderer that hangs must not hang whoever runs this.
++    alarm(300);
++    setvbuf(stdout, nullptr, _IOLBF, 0);
++    std::vector<std::string> arguments(argv + 1, argv + argc);
++    double idle = 0;
++    if (!arguments.empty() && arguments[0] == "--verbose") {
++        gVerbose = true;
++        arguments.erase(arguments.begin());
++    }
++    if (arguments.size() >= 2 && arguments[0] == "--idle") {
++        idle = atof(arguments[1].c_str());
++        arguments.erase(arguments.begin(), arguments.begin() + 2);
++    }
++    if (arguments.empty() || arguments.size() > 2 || arguments[0].rfind("--", 0) == 0) {
++        fprintf(stderr,
++                "usage: %s [--verbose] <renderer dir> [backend dylib]\n"
++                "       %s --idle <seconds> <renderer dir> [backend dylib]\n",
++                argv[0], argv[0]);
++        return 2;
++    }
++    startRenderer(arguments[0], arguments.size() == 2
++                                    ? arguments[1]
++                                    : arguments[0] + "/lib64/libgfxstream_backend.dylib");
++    if (idle > 0) return measureIdle(idle);
++
++    CHECK(gRenderer.hasSurfaces, "the backend has no stream_renderer_surface functions");
++    checkRefusals();
++    checkGivenSurfaces();
++    for (const auto& [width, height] : std::vector<std::pair<uint32_t, uint32_t>>{{1, 1},
++                                                                                  {3, 5},
++                                                                                  {17, 33},
++                                                                                  {255, 257},
++                                                                                  {720, 1280},
++                                                                                  {1281, 721},
++                                                                                  {1921, 1081},
++                                                                                  {2560, 1440},
++                                                                                  {3840, 2160}}) {
++        checkSize(width, height);
++    }
++    checkSourceLifetime();
++    checkThreads();
++    measure(2560, 1440);
++    printf("all passed\n");
++    // Leave as the VMM does. stream_renderer_teardown is not part of its life.
++    fflush(stdout);
++    _exit(0);
++}

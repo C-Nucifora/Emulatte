@@ -1,0 +1,325 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 21:08:18 +1000
+Subject: [PATCH] sleep while a decoder waits for its turn
+
+A guest process numbers its Vulkan commands, and each decoder thread waits
+until the command before its own has run. That wait was a loop with a pause
+instruction for x86 only. On arm64 it spun at full speed and held a core for
+as long as the earlier command took to arrive: through a slow command on
+another thread, or for good when a guest thread took a number and never sent
+its command.
+
+The count now lives in SequenceNumber. A decoder watches it for 100
+microseconds, which covers a command that is running right now, and then
+sleeps until the count moves. Adding to the count wakes the sleepers and
+costs one more load while there are none.
+
+sequence_number_test checks the order with up to eight decoders, and passes
+under ThreadSanitizer too. In a loop outside the renderer, a decoder half a
+second behind used 510 ms of CPU before and 0.8 ms after. Two decoders that
+alternate short commands are no slower. With commands of about 150
+microseconds each, where every wait now ends in a sleep, they ran 6 commands
+a millisecond instead of 7.
+---
+ .../gfxstream/host/process_resources.h        |  89 +++++++++++-
+ host/tests/sequence_number_test.cpp           | 135 ++++++++++++++++++
+ host/vulkan/vk_decoder.cpp                    |  21 +--
+ 3 files changed, 228 insertions(+), 17 deletions(-)
+ create mode 100644 host/tests/sequence_number_test.cpp
+
+diff --git a/host/common/include/gfxstream/host/process_resources.h b/host/common/include/gfxstream/host/process_resources.h
+index 7964db018723f0bf69dd7175c480e7c0323bae7a..e290bd59beacd65c64cf82d90f882be45750861d 100644
+--- a/host/common/include/gfxstream/host/process_resources.h
++++ b/host/common/include/gfxstream/host/process_resources.h
+@@ -17,12 +17,95 @@
+ #define _PROCESS_RESOURCES_H
+ 
+ #include <atomic>
++#include <chrono>
++#include <condition_variable>
+ #include <memory>
++#include <mutex>
+ #include "gfxstream/Compiler.h"
+ 
++#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
++#include <intrin.h>
++#endif
++
+ namespace gfxstream {
+ namespace host {
+ 
++// How many of a guest process's Vulkan commands have run. Each command
++// carries the number the guest gave it, and the decoder that holds number n
++// runs it once the count has reached n - 1.
++class SequenceNumber {
++   public:
++    uint32_t load(std::memory_order order = std::memory_order_seq_cst) const {
++        return mCount.load(order);
++    }
++
++    void store(uint32_t count) {
++        mCount.store(count, std::memory_order_seq_cst);
++        wakeSleepers();
++    }
++
++    uint32_t fetch_add(uint32_t commands, std::memory_order order = std::memory_order_seq_cst) {
++        const uint32_t before = mCount.fetch_add(commands, order);
++        wakeSleepers();
++        return before;
++    }
++
++    // Returns true once the command numbered `sequenceNumber` is next, or
++    // false when `shouldExit` was set first.
++    //
++    // The command before it is usually running on another decoder at this
++    // moment, so the count is watched for a short while first. A command that
++    // takes long, or whose guest thread has not sent it yet, would keep a
++    // core busy for as long as it takes. After the short while the decoder
++    // sleeps until the count moves.
++    bool waitForTurn(uint32_t sequenceNumber, const std::atomic<bool>& shouldExit) {
++        const auto watchUntil = std::chrono::steady_clock::now() + kWatch;
++        for (uint32_t looks = 1;; looks++) {
++            if (sequenceNumber - mCount.load(std::memory_order_seq_cst) == 1) return true;
++            if (shouldExit.load(std::memory_order_relaxed)) return false;
++#if defined(__aarch64__) || defined(__arm__)
++            __asm__ __volatile__("yield");
++#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
++            _mm_pause();
++#elif defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
++            __asm__ __volatile__("pause;");
++#endif
++            if ((looks & 63) == 0 && std::chrono::steady_clock::now() >= watchUntil) break;
++        }
++
++        std::unique_lock<std::mutex> lock(mMutex);
++        // Announced before the count is read again. fetch_add() reads the
++        // sleepers after it has moved the count, so either it sees this
++        // sleeper or this sleeper sees its count.
++        mSleepers.fetch_add(1, std::memory_order_seq_cst);
++        bool next = false;
++        while (!(next = sequenceNumber - mCount.load(std::memory_order_seq_cst) == 1) &&
++               !shouldExit.load(std::memory_order_relaxed)) {
++            // Nobody wakes a sleeper when its process exits, so it looks now and then.
++            mMoved.wait_for(lock, kExitCheck);
++        }
++        mSleepers.fetch_sub(1, std::memory_order_seq_cst);
++        return next;
++    }
++
++   private:
++    static constexpr std::chrono::microseconds kWatch{100};
++    static constexpr std::chrono::milliseconds kExitCheck{10};
++
++    void wakeSleepers() {
++        if (mSleepers.load(std::memory_order_seq_cst) == 0) return;
++        // With the lock, the wake cannot fall between a sleeper's last look
++        // at the count and its wait.
++        std::lock_guard<std::mutex> lock(mMutex);
++        mMoved.notify_all();
++    }
++
++    std::atomic<uint32_t> mCount{0};
++    std::atomic<uint32_t> mSleepers{0};
++    std::mutex mMutex;
++    std::condition_variable mMoved;
++};
++
+ class ProcessResources {
+    public:
+     // We only allow ProcessResources to be created on the heap, because the pointer to
+@@ -33,11 +116,11 @@ class ProcessResources {
+     DISALLOW_COPY_ASSIGN_AND_MOVE(ProcessResources);
+ 
+     ~ProcessResources() = default;
+-    std::atomic<uint32_t>* getSequenceNumberPtr() const { return &mSequenceNumber; }
++    SequenceNumber* getSequenceNumberPtr() const { return &mSequenceNumber; }
+ 
+    private:
+-    ProcessResources() : mSequenceNumber(0) {}
+-    mutable std::atomic<uint32_t> mSequenceNumber;
++    ProcessResources() = default;
++    mutable SequenceNumber mSequenceNumber;
+ };
+ 
+ }  // namespace host
+diff --git a/host/tests/sequence_number_test.cpp b/host/tests/sequence_number_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..90f3db51c5fe9d6e0fe9d105a18160012851e8d5
+--- /dev/null
++++ b/host/tests/sequence_number_test.cpp
+@@ -0,0 +1,135 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// Checks SequenceNumber::waitForTurn() by itself: decoders take their turns
++// in order whether the wait is short or long, a decoder whose process exits
++// gives up, and a long wait costs next to no CPU time.
++//
++//   clang++ -std=c++17 -O2 -I host/common/include -I common/base/include
++//       host/tests/sequence_number_test.cpp -o sequence_number_test
++
++#include <time.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <thread>
++#include <vector>
++
++#include "gfxstream/host/process_resources.h"
++
++using gfxstream::host::SequenceNumber;
++
++#define CHECK(condition)                                                   \
++    do {                                                                   \
++        if (!(condition)) {                                                \
++            fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #condition); \
++            _exit(1);                                                      \
++        }                                                                  \
++    } while (0)
++
++static double threadCpuSeconds() {
++    return static_cast<double>(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) * 1e-9;
++}
++
++// Guest threads take numbers in order and send their commands late by
++// varying amounts. Every command must run after the one numbered before it.
++static void checkOrder(uint32_t decoders, uint32_t commands, uint32_t start) {
++    SequenceNumber count;
++    count.store(start);
++    std::atomic<uint32_t> taken{start};
++    std::atomic<bool> shouldExit{false};
++    // Written only by the decoder whose turn it is.
++    uint32_t ran = start;
++    std::vector<std::thread> threads;
++    for (uint32_t decoder = 0; decoder < decoders; decoder++) {
++        threads.emplace_back([&, decoder] {
++            uint32_t random = decoder * 2654435761u + 1;
++            while (true) {
++                const uint32_t number = taken.fetch_add(1) + 1;
++                if (number - start > commands) return;
++                random = random * 1664525u + 1013904223u;
++                // Most commands follow at once. Some come after the short
++                // watch is over, and a few long after.
++                const uint32_t kind = (random >> 16) % 100;
++                if (kind >= 99) {
++                    usleep(3000);
++                } else if (kind >= 85) {
++                    usleep(150);
++                }
++                CHECK(count.waitForTurn(number, shouldExit));
++                CHECK(ran == number - 1);
++                ran = number;
++                count.fetch_add(1, std::memory_order_seq_cst);
++            }
++        });
++    }
++    for (std::thread& thread : threads) thread.join();
++    CHECK(ran - start == commands && count.load() - start == commands);
++}
++
++int main() {
++    // A lost wakeup would leave a decoder asleep until its next look, so the
++    // whole run would take far longer than this.
++    alarm(120);
++
++    checkOrder(1, 5000, 0);
++    checkOrder(2, 20000, 0);
++    checkOrder(8, 20000, 0);
++    // Numbers wrap around.
++    checkOrder(4, 5000, UINT32_MAX - 2000);
++    printf("ok   commands of 1, 2, 4 and 8 decoders ran in order\n");
++
++    // A number that never comes: the decoder sleeps, and leaves on exit.
++    SequenceNumber count;
++    std::atomic<bool> shouldExit{false};
++    double cpu = 0;
++    bool turn = true;
++    std::thread stuck([&] {
++        const double before = threadCpuSeconds();
++        turn = count.waitForTurn(5, shouldExit);
++        cpu = threadCpuSeconds() - before;
++    });
++    usleep(500 * 1000);
++    shouldExit = true;
++    stuck.join();
++    CHECK(!turn);
++    // Spinning would have used all of the half second.
++    CHECK(cpu < 0.05);
++    printf("ok   a decoder half a second behind used %.2f ms of CPU and left on exit\n", cpu * 1e3);
++
++    // A sleeper wakes when the count reaches it. Without the wake it would
++    // sleep on until its next look, 8 ms later.
++    SequenceNumber late;
++    std::atomic<bool> never{false};
++    int prompt = 0;
++    for (uint32_t number = 1; number <= 50; number++) {
++        double woke = 0;
++        std::thread sleeper([&] {
++            CHECK(late.waitForTurn(number + 1, never));
++            woke = static_cast<double>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9;
++        });
++        usleep(2000);
++        const double moved = static_cast<double>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9;
++        late.fetch_add(1, std::memory_order_seq_cst);
++        sleeper.join();
++        if (woke - moved < 0.005) prompt++;
++    }
++    // A busy Mac delays a wakeup now and then.
++    CHECK(prompt >= 40);
++    printf("ok   a sleeping decoder woke within 5 ms of its turn in %d of 50 tries\n", prompt);
++    printf("all passed\n");
++    return 0;
++}
+diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
+index 3174d32565558ae1feee22533eabb6f5c8668c7c..7d155c339382c78d237546c0c5d36abcc94bf27f 100644
+--- a/host/vulkan/vk_decoder.cpp
++++ b/host/vulkan/vk_decoder.cpp
+@@ -146,7 +146,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+         uint8_t** readStreamPtrPtr = &readStreamPtr;
+         vkReadStream->setHandleMapping(&m_boxedHandleUnwrapMapping);
+ 
+-        std::atomic<uint32_t>* seqnoPtr =
++        SequenceNumber* seqnoPtr =
+             processResources ? processResources->getSequenceNumberPtr() : nullptr;
+ 
+         if (m_queueSubmitWithCommandsEnabled &&
+@@ -163,19 +163,12 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+             }
+             if (seqnoPtr && !m_forSnapshotLoad) {
+                 {
+-                    while ((seqno - seqnoPtr->load(std::memory_order_seq_cst) != 1)) {
+-                        if (shouldExit.load(std::memory_order_relaxed)) {
+-                            GFXSTREAM_WARNING(
+-                                "Process=%s is exitting. Skip processing seqno=%d on thread=0x%x.",
+-                                processName ? processName : "null", seqno,
+-                                gfxstream::base::getCurrentThreadId());
+-                            return 0;
+-                        }
+-#if (defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)))
+-                        _mm_pause();
+-#elif (defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__)))
+-                        __asm__ __volatile__("pause;");
+-#endif
++                    if (!seqnoPtr->waitForTurn(seqno, shouldExit)) {
++                        GFXSTREAM_WARNING(
++                            "Process=%s is exitting. Skip processing seqno=%d on thread=0x%x.",
++                            processName ? processName : "null", seqno,
++                            gfxstream::base::getCurrentThreadId());
++                        return 0;
+                     }
+                     m_prevSeqno = seqno;
+                 }

@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 21:05:11 +1000
+Subject: [PATCH] let the vsync thread sleep while it has no tasks
+
+The thread woke at every vsync, 60 times a second, whether or not a task was
+queued. Only the GLES render control path queues tasks, so with a Vulkan-only
+guest every one of those wakeups found nothing, also while Android sat idle.
+
+After 60 vsyncs in a row with nothing to do, the thread now waits for a
+command. Tasks that keep arriving run on the vsyncs they ran on before. A
+task that ends such a wait runs on the next vsync of the same grid and gets
+the count it would have had.
+
+surface_copy_test --idle on an M3 Pro with no guest: 60.6 wakeups a second
+before, 0.6 after.
+---
+ host/vsync_thread.cpp | 31 +++++++++++++++++++++++++++----
+ 1 file changed, 27 insertions(+), 4 deletions(-)
+
+diff --git a/host/vsync_thread.cpp b/host/vsync_thread.cpp
+index e2bdc117506d30ac444ed1f616c0cd7c3955583f..8a6d745a954ae8d73e6bb4e21da430180732a6cb 100644
+--- a/host/vsync_thread.cpp
++++ b/host/vsync_thread.cpp
+@@ -17,6 +17,10 @@
+ 
+ namespace gfxstream {
+ 
++// The vsyncs in a row that may find nothing to do before the thread stops
++// waking for them. A second at 60 Hz.
++static constexpr uint64_t kIdleVsyncsBeforeWaiting = 60;
++
+ VsyncThread::VsyncThread(uint64_t vsyncPeriodNs)
+     : mPeriodNs(vsyncPeriodNs), mThread([this] { threadFunc(); }) {}
+ 
+@@ -42,24 +46,43 @@ void VsyncThread::threadFunc() {
+     uint64_t lastTimeUs = ~0ULL;
+     uint64_t phasedWaitTimeUs;
+     uint64_t currentUs;
++    uint64_t idleVsyncs = 0;
+ 
+     while (true) {
++        // Once nothing has been due for a while, wait for a command instead
++        // of waking at every vsync to find none. While tasks keep arriving
++        // nothing changes: they run on the vsyncs they ran on before.
++        bool waited = false;
++        if (idleVsyncs >= kIdleVsyncsBeforeWaiting) {
++            if (!mChannel.receive(&currentCommand)) {
++                return;
++            }
++            waited = true;
++        }
++
+         uint64_t periodUs = mPeriodNs / 1000ULL;
+         currentUs = gfxstream::base::getHighResTimeUs();
+ 
+         if (lastTimeUs == ~0ULL) {
+             phasedWaitTimeUs = currentUs + periodUs;
+         } else {
+-            phasedWaitTimeUs =
+-                periodUs * ((currentUs - lastTimeUs) / periodUs + 1) +
+-                lastTimeUs;
++            uint64_t missedVsyncs = (currentUs - lastTimeUs) / periodUs;
++            phasedWaitTimeUs = periodUs * (missedVsyncs + 1) + lastTimeUs;
++            if (waited) {
++                // The vsyncs slept through count as if the thread had woken
++                // for each, and the next one falls where it would have.
++                mCount += missedVsyncs;
++            }
+         }
+ 
+         gfxstream::base::sleepToUs(phasedWaitTimeUs);
+ 
+         lastTimeUs = phasedWaitTimeUs;
+ 
+-        while (mChannel.tryReceive(&currentCommand)) {
++        idleVsyncs++;
++        while (waited || mChannel.tryReceive(&currentCommand)) {
++            waited = false;
++            idleVsyncs = 0;
+             switch (currentCommand.type) {
+                 case CommandType::Exit:
+                     return;

@@ -1,0 +1,1688 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 20:55:04 +1000
+Subject: [PATCH] copy color buffers into iosurface pools
+
+Each Android window is shown by its own Mac process. A frame reaches that
+process through a GPU read back into shared memory and two CPU passes, and
+with four 1440p windows at 144 Hz that misses the frame budget. The entry
+points in virtio-gpu-gfxstream-renderer-surfaces.h let the VMM keep three
+IOSurfaces per window and have the GPU write a scanout straight into one.
+
+A slot's IOSurface is imported as a VkImage through VK_EXT_metal_objects and
+filled by one draw. The fragment shader fetches the matching source texel,
+which turns RGBA or BGRA into the surface's BGRA order without changing a
+value. It writes alpha 255, because Android leaves alpha at zero in buffers
+it treats as opaque, and the layer that shows a new pool is not opaque until
+its first frame.
+
+The draw goes to the queue VkEmulation reads color buffers back on. It runs
+after every earlier host write to the source, and the queue wait in
+teardownVkColorBufferLocked() keeps the source image until the copy is done.
+The guest may therefore free or resize the buffer at any moment. One thread
+waits for the fences and reports each copy. It sleeps while none is pending.
+
+The calls take VkEmulation's lock and one of their own, never the
+frontend's, so any thread may make them while the render thread works.
+
+scripts/generate-surface-copy-shader-headers.sh writes
+surface_copy_shaders.h from the two shaders. The copy in the tree came from
+glslang 16.0.0.
+---
+ host/frame_buffer.cpp                         |   4 +
+ host/frame_buffer.h                           |   6 +
+ .../virtio-gpu-gfxstream-renderer-surfaces.h  | 144 ++++
+ host/virtio_gpu_gfxstream_renderer.cpp        |  73 ++
+ host/vulkan/CMakeLists.txt                    |   3 +
+ host/vulkan/surface_copy.frag                 |  36 +
+ host/vulkan/surface_copy.vert                 |  22 +
+ host/vulkan/surface_copy_shaders.h            | 111 +++
+ host/vulkan/surface_copy_vk.cpp               | 771 ++++++++++++++++++
+ host/vulkan/surface_copy_vk.h                 | 167 ++++
+ host/vulkan/vk_common_operations.cpp          |  69 ++
+ host/vulkan/vk_common_operations.h            |  20 +
+ .../generate-surface-copy-shader-headers.sh   |  52 ++
+ 13 files changed, 1478 insertions(+)
+ create mode 100644 host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
+ create mode 100644 host/vulkan/surface_copy.frag
+ create mode 100644 host/vulkan/surface_copy.vert
+ create mode 100644 host/vulkan/surface_copy_shaders.h
+ create mode 100644 host/vulkan/surface_copy_vk.cpp
+ create mode 100644 host/vulkan/surface_copy_vk.h
+ create mode 100755 scripts/generate-surface-copy-shader-headers.sh
+
+diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+index 579679079b58cf3d89a43342625af937f307fb5c..bff2c1cb11f8a094e3b89cbb37aa6d5009ca2ec9 100644
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -5487,6 +5487,10 @@ bool FrameBuffer::hasEmulationGl() const { return mImpl->hasEmulationGl(); }
+ 
+ bool FrameBuffer::hasEmulationVk() const { return mImpl->hasEmulationVk(); }
+ 
++vk::VkEmulation* FrameBuffer::emulationVk() {
++    return mImpl->hasEmulationVk() ? &mImpl->getEmulationVk() : nullptr;
++}
++
+ bool FrameBuffer::setColorBufferVulkanMode(HandleType colorBufferHandle, uint32_t mode) {
+     return mImpl->setColorBufferVulkanMode(colorBufferHandle, mode);
+ }
+diff --git a/host/frame_buffer.h b/host/frame_buffer.h
+index 0b18ceb6db9e5405fe3202d3a4f1a934d526f74f..e11588dc03b1d61e49637fcc09804f07ec2d500e 100644
+--- a/host/frame_buffer.h
++++ b/host/frame_buffer.h
+@@ -60,6 +60,10 @@
+ namespace gfxstream {
+ namespace host {
+ 
++namespace vk {
++class VkEmulation;
++}  // namespace vk
++
+ // The FrameBuffer class holds the global state of the emulation library on
+ // top of the underlying EGL/GLES implementation. It should probably be
+ // named "Display" instead of "FrameBuffer".
+@@ -436,6 +440,8 @@ class FrameBuffer : public gfxstream::base::EventNotificationSupport<FrameBuffer
+ 
+     bool hasEmulationGl() const;
+     bool hasEmulationVk() const;
++    // Null without Vulkan emulation. For callers that need none of the state here.
++    vk::VkEmulation* emulationVk();
+ 
+     bool setColorBufferVulkanMode(HandleType colorBufferHandle, uint32_t mode);
+     int32_t mapGpaToBufferHandle(uint32_t bufferHandle, uint64_t gpa, uint64_t size = 0);
+diff --git a/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h b/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5c7393cb60ad3313ae7dcb8ffbcecbb316d84dc
+--- /dev/null
++++ b/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
+@@ -0,0 +1,144 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#ifndef VIRTGPU_GFXSTREAM_RENDERER_SURFACES_H
++#define VIRTGPU_GFXSTREAM_RENDERER_SURFACES_H
++
++// Copies of a scanout into IOSurfaces, made on the GPU, for a VMM that hands
++// the surfaces to the process that shows them. macOS with MoltenVK only.
++//
++// A pool is three surfaces of one size, numbered 0 to 2. The VMM decides which
++// slot a frame goes into and when a slot is free again. The renderer writes a
++// slot only inside a copy the VMM asked for, and tells the VMM when the GPU
++// has finished that copy.
++//
++// Threads. Any thread may call any function here at any time after
++// stream_renderer_init(), also while another thread is inside one of them or
++// inside any other stream_renderer function. The done callback runs on a
++// thread the renderer owns.
++//
++// Every function returns 0 or a negative errno value.
++
++#include "gfxstream/virtio-gpu-gfxstream-renderer.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct __IOSurface* IOSurfaceRef;
++
++// What stream_renderer_surface_version() returns for the interface below. A
++// library without these symbols has no surface copies.
++#define STREAM_RENDERER_SURFACE_VERSION 1
++#define STREAM_RENDERER_SURFACE_SLOTS 3
++
++VG_EXPORT uint32_t stream_renderer_surface_version(void);
++
++// Makes a pool for scanouts of `width` by `height` pixels.
++//
++// `surfaces` points at STREAM_RENDERER_SURFACE_SLOTS entries. All null: the
++// renderer makes the surfaces and stores them there, and the caller owns one
++// reference to each (CFRelease). All set: the renderer uses the caller's
++// surfaces and keeps its own references. Either way the pool holds every
++// surface until it is destroyed.
++//
++// Each surface is private to this process until the caller shares it, is not
++// purgeable, has no planes, pixel format 'BGRA', four bytes per element and
++// exactly `width` by `height` pixels. All three have the same bytes per row,
++// which is stored in `bytes_per_row` when that is not null. It is at least
++// four times the width and may be more.
++//
++// -EINVAL: a size of zero or beyond the device, or surfaces that are partly
++//          given, repeated, or not as described above.
++// -ENOTSUP: no Vulkan renderer, or one that cannot import IOSurfaces.
++// -EIO: Vulkan or Metal refused. Nothing was made.
++VG_EXPORT int stream_renderer_surface_pool_create(uint32_t width, uint32_t height,
++                                                  IOSurfaceRef* surfaces, uint32_t* bytes_per_row,
++                                                  uint64_t* pool);
++
++// Reverse the row order: the source's last row lands on the slot's first.
++#define STREAM_RENDERER_SURFACE_FLIP_ROWS (1 << 0)
++
++// Reports one accepted copy. `status` is 0 when the GPU has written every
++// pixel of the slot, -EIO when it failed and -ETIMEDOUT when it never
++// answered. After a status other than 0 the pool takes no more copies.
++//
++// Called once for every copy that stream_renderer_surface_copy() accepted,
++// never from inside that call, and in the order the copies were accepted. It
++// may start another copy. It must not destroy a pool, and it should return
++// soon, because later reports wait behind it.
++typedef void (*stream_renderer_surface_done)(void* user_data, uint64_t pool, uint32_t slot,
++                                             uint64_t tag, int status);
++
++struct stream_renderer_surface_copy {
++    uint64_t pool;
++    // Handed back to `done` unchanged.
++    uint64_t tag;
++    stream_renderer_surface_done done;
++    void* user_data;
++    uint32_t slot;
++    // The res_handle of a color buffer resource.
++    uint32_t resource;
++    // The source pixel that lands on the slot's top-left pixel. The pool's
++    // width and height from there must lie inside the resource.
++    uint32_t x;
++    uint32_t y;
++    // STREAM_RENDERER_SURFACE_ bits.
++    uint32_t flags;
++    // Zero.
++    uint32_t reserved;
++};
++
++// Starts a copy of a resource's color buffer into one slot and returns
++// without waiting for the GPU.
++//
++// The slot gets the source's rows in transfer_read_iov order, as B8G8R8A8
++// bytes with the source's own color values and with alpha 255 in every pixel,
++// whatever the source's fourth channel holds. The same resource may be copied
++// again and again, with or without a new guest frame in between.
++//
++// The copy is queued behind every write the renderer itself has started on
++// the color buffer, such as host composition and transfer_write_iov. Guest
++// rendering runs on other queues. As with transfer_read_iov, start the copy
++// when the guest has finished drawing the frame.
++//
++// The resource may be unreferenced, or its id reused for another size, as
++// soon as this call has returned: the renderer finishes the copy before it
++// frees the old image. The slot's pixels are undefined from this call until
++// `done` reports status 0.
++//
++// -EINVAL: a null argument, a slot out of range, unknown flags or a reserved
++//          field that is not zero.
++// -ENOENT: no such pool, or no such color buffer. A destroyed pool's id is
++//          never given to another pool, so a late call does nothing.
++// -EBUSY: the slot's previous copy has not been reported yet. Nothing changed.
++// -ERANGE: the region does not lie inside the color buffer, as after a resize.
++// -ENOTSUP: a color buffer that is neither R8G8B8A8 nor B8G8R8A8.
++// -EIO: Vulkan refused, or an earlier copy into this pool failed.
++// In each of these cases `done` is not called.
++VG_EXPORT int stream_renderer_surface_copy(const struct stream_renderer_surface_copy* copy);
++
++// Destroys a pool. It waits until every copy into the pool has been reported
++// and its `done` has returned, then drops the pool's surface references.
++// Surfaces the caller or another process still holds stay valid.
++//
++// -ENOENT: no such pool. Destroying a pool twice is harmless.
++// -EDEADLK: called from `done`. The pool is untouched.
++VG_EXPORT int stream_renderer_surface_pool_destroy(uint64_t pool);
++
++#ifdef __cplusplus
++}  // extern "C"
++#endif
++
++#endif
+diff --git a/host/virtio_gpu_gfxstream_renderer.cpp b/host/virtio_gpu_gfxstream_renderer.cpp
+index 3f58cca621a743ba5e7499e49efd39aed31660c1..ec2c302e63e7a1ce88079ac063b4e49b8d481d19 100644
+--- a/host/virtio_gpu_gfxstream_renderer.cpp
++++ b/host/virtio_gpu_gfxstream_renderer.cpp
+@@ -15,6 +15,9 @@
+ extern "C" {
+ #include "gfxstream/virtio-gpu-gfxstream-renderer-unstable.h"
+ #include "gfxstream/virtio-gpu-gfxstream-renderer.h"
++#if defined(__APPLE__)
++#include "gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h"
++#endif
+ }  // extern "C"
+ 
+ #include <cstdint>
+@@ -35,6 +38,7 @@ extern "C" {
+ #include "render-utils/Renderer.h"
+ #include "render-utils/RenderLib.h"
+ #include "virtio_gpu_frontend.h"
++#include "vulkan/vk_common_operations.h"
+ #include "vulkan/vk_utils.h"
+ #include "vulkan/vulkan_dispatch.h"
+ 
+@@ -383,6 +387,75 @@ VG_EXPORT int stream_renderer_transfer_write_iov(uint32_t handle, uint32_t ctx_i
+     return sFrontend()->transferWriteIov(handle, offset, box, iovec, iovec_cnt);
+ }
+ 
++#if defined(__APPLE__)
++// The surface copies go straight to VkEmulation, which has its own lock: the
++// frontend above has none, and these may run while its thread is at work.
++static gfxstream::host::vk::VkEmulation* sSurfaceEmulation() {
++    FrameBuffer* frameBuffer = FrameBuffer::getFB();
++    return frameBuffer ? frameBuffer->emulationVk() : nullptr;
++}
++
++VG_EXPORT uint32_t stream_renderer_surface_version(void) { return STREAM_RENDERER_SURFACE_VERSION; }
++
++VG_EXPORT int stream_renderer_surface_pool_create(uint32_t width, uint32_t height,
++                                                  IOSurfaceRef* surfaces, uint32_t* bytes_per_row,
++                                                  uint64_t* pool) {
++    GFXSTREAM_TRACE_EVENT(GFXSTREAM_TRACE_STREAM_RENDERER_CATEGORY,
++                          "stream_renderer_surface_pool_create()");
++
++    if (!surfaces || !pool) return -EINVAL;
++    auto* emulation = sSurfaceEmulation();
++    if (!emulation) return -ENOTSUP;
++    return emulation->createSurfacePool(width, height, surfaces, bytes_per_row, pool);
++}
++
++VG_EXPORT int stream_renderer_surface_copy(const struct stream_renderer_surface_copy* copy) {
++    GFXSTREAM_TRACE_EVENT(GFXSTREAM_TRACE_STREAM_RENDERER_CATEGORY,
++                          "stream_renderer_surface_copy()");
++
++    if (!copy || !copy->done || copy->slot >= STREAM_RENDERER_SURFACE_SLOTS ||
++        (copy->flags & ~STREAM_RENDERER_SURFACE_FLIP_ROWS) || copy->reserved) {
++        return -EINVAL;
++    }
++    auto* emulation = sSurfaceEmulation();
++    if (!emulation) return -ENOENT;
++    const gfxstream::host::vk::SurfaceCopyVk::Request request = {
++        .pool = copy->pool,
++        .slot = copy->slot,
++        .x = copy->x,
++        .y = copy->y,
++        .flipRows = (copy->flags & STREAM_RENDERER_SURFACE_FLIP_ROWS) != 0,
++        .tag = copy->tag,
++        .done = copy->done,
++        .user = copy->user_data,
++    };
++    return emulation->copyColorBufferToSurface(copy->resource, request);
++}
++
++VG_EXPORT int stream_renderer_surface_pool_destroy(uint64_t pool) {
++    GFXSTREAM_TRACE_EVENT(GFXSTREAM_TRACE_STREAM_RENDERER_CATEGORY,
++                          "stream_renderer_surface_pool_destroy()");
++
++    auto* emulation = sSurfaceEmulation();
++    return emulation ? emulation->destroySurfacePool(pool) : -ENOENT;
++}
++
++static_assert(STREAM_RENDERER_SURFACE_SLOTS == gfxstream::host::vk::SurfaceCopyVk::kSlots,
++              "the interface and the copier must agree on the slot count");
++static_assert(sizeof(struct stream_renderer_surface_copy) == 56,
++              "stream_renderer_surface_copy must be 56 bytes");
++static_assert(offsetof(struct stream_renderer_surface_copy, tag) == 8,
++              "stream_renderer_surface_copy.tag must be at offset 8");
++static_assert(offsetof(struct stream_renderer_surface_copy, done) == 16,
++              "stream_renderer_surface_copy.done must be at offset 16");
++static_assert(offsetof(struct stream_renderer_surface_copy, user_data) == 24,
++              "stream_renderer_surface_copy.user_data must be at offset 24");
++static_assert(offsetof(struct stream_renderer_surface_copy, slot) == 32,
++              "stream_renderer_surface_copy.slot must be at offset 32");
++static_assert(offsetof(struct stream_renderer_surface_copy, flags) == 48,
++              "stream_renderer_surface_copy.flags must be at offset 48");
++#endif  // defined(__APPLE__)
++
+ VG_EXPORT void stream_renderer_get_cap_set(uint32_t set, uint32_t* max_ver, uint32_t* max_size) {
+     GFXSTREAM_TRACE_EVENT(GFXSTREAM_TRACE_STREAM_RENDERER_CATEGORY,
+                           "stream_renderer_get_cap_set()");
+diff --git a/host/vulkan/CMakeLists.txt b/host/vulkan/CMakeLists.txt
+index 1c2412621024018f63bfb94e5bf6642a021fcf34..7e7a6537b355bf0460f274eb9bbdb2e441ec2eda 100644
+--- a/host/vulkan/CMakeLists.txt
++++ b/host/vulkan/CMakeLists.txt
+@@ -52,6 +52,9 @@ add_library(gfxstream-vulkan-server
+             vulkan_handle_mapping.cpp
+             vulkan_stream.cpp
+             )
++if (APPLE)
++    target_sources(gfxstream-vulkan-server PRIVATE surface_copy_vk.cpp)
++endif()
+ set_source_files_properties(vk_decoder.cpp PROPERTIES COMPILE_FLAGS -Wno-unused-variable)
+ set_source_files_properties(vk_sub_decoder.cpp PROPERTIES COMPILE_FLAGS -Wno-unused-variable)
+ set_source_files_properties(vk_decoder_snapshot.cpp PROPERTIES COMPILE_FLAGS -Wno-unused-variable)
+diff --git a/host/vulkan/surface_copy.frag b/host/vulkan/surface_copy.frag
+new file mode 100644
+index 0000000000000000000000000000000000000000..2faa1b32420b4c6863f8208d2fa140c00eb7c25c
+--- /dev/null
++++ b/host/vulkan/surface_copy.frag
+@@ -0,0 +1,36 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#version 450
++// texelFetch on a texture with no sampler.
++#extension GL_EXT_samplerless_texture_functions : require
++
++layout(set = 0, binding = 0) uniform texture2D source;
++
++layout(push_constant) uniform Region {
++    // The source texel that lands on the target's top-left pixel.
++    ivec2 origin;
++    // 1 keeps the row order. -1 reverses it, and origin then names the last row.
++    int rowStep;
++} region;
++
++layout(location = 0) out vec4 color;
++
++void main() {
++    ivec2 pixel = ivec2(gl_FragCoord.xy);
++    ivec2 texel = region.origin + ivec2(pixel.x, pixel.y * region.rowStep);
++    // A fetch reads one texel exactly, so the bytes arrive unchanged. A scanout
++    // is shown opaque whatever its fourth channel holds.
++    color = vec4(texelFetch(source, texel, 0).rgb, 1.0);
++}
+diff --git a/host/vulkan/surface_copy.vert b/host/vulkan/surface_copy.vert
+new file mode 100644
+index 0000000000000000000000000000000000000000..21fac34d89a50dd518c62e41bb6fe511344f6203
+--- /dev/null
++++ b/host/vulkan/surface_copy.vert
+@@ -0,0 +1,22 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#version 450
++
++// One triangle that covers the whole target. The fragment shader finds its
++// texel from the pixel position, so nothing is passed on.
++void main() {
++    vec2 corner = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
++    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
++}
+diff --git a/host/vulkan/surface_copy_shaders.h b/host/vulkan/surface_copy_shaders.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9db535f9d25292b674dc5f3ff28d960bc67c1e67
+--- /dev/null
++++ b/host/vulkan/surface_copy_shaders.h
+@@ -0,0 +1,111 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// Written by scripts/generate-surface-copy-shader-headers.sh from
++// host/vulkan/surface_copy.vert and host/vulkan/surface_copy.frag.
++// Change the shaders and run the script again. Don't edit this file.
++
++#pragma once
++
++#include <stdint.h>
++
++// glslang 1116.0.0
++static const uint32_t kSurfaceCopyVertexShader[] = {
++	0x07230203,0x00010000,0x0008000b,0x0000002b,0x00000000,0x00020011,0x00000001,0x0006000b,
++	0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,0x00000000,0x00000001,
++	0x0007000f,0x00000000,0x00000004,0x6e69616d,0x00000000,0x0000000c,0x0000001d,0x00030003,
++	0x00000002,0x000001c2,0x00040005,0x00000004,0x6e69616d,0x00000000,0x00040005,0x00000009,
++	0x6e726f63,0x00007265,0x00060005,0x0000000c,0x565f6c67,0x65747265,0x646e4978,0x00007865,
++	0x00060005,0x0000001b,0x505f6c67,0x65567265,0x78657472,0x00000000,0x00060006,0x0000001b,
++	0x00000000,0x505f6c67,0x7469736f,0x006e6f69,0x00070006,0x0000001b,0x00000001,0x505f6c67,
++	0x746e696f,0x657a6953,0x00000000,0x00070006,0x0000001b,0x00000002,0x435f6c67,0x4470696c,
++	0x61747369,0x0065636e,0x00070006,0x0000001b,0x00000003,0x435f6c67,0x446c6c75,0x61747369,
++	0x0065636e,0x00030005,0x0000001d,0x00000000,0x00040047,0x0000000c,0x0000000b,0x0000002a,
++	0x00030047,0x0000001b,0x00000002,0x00050048,0x0000001b,0x00000000,0x0000000b,0x00000000,
++	0x00050048,0x0000001b,0x00000001,0x0000000b,0x00000001,0x00050048,0x0000001b,0x00000002,
++	0x0000000b,0x00000003,0x00050048,0x0000001b,0x00000003,0x0000000b,0x00000004,0x00020013,
++	0x00000002,0x00030021,0x00000003,0x00000002,0x00030016,0x00000006,0x00000020,0x00040017,
++	0x00000007,0x00000006,0x00000002,0x00040020,0x00000008,0x00000007,0x00000007,0x00040015,
++	0x0000000a,0x00000020,0x00000001,0x00040020,0x0000000b,0x00000001,0x0000000a,0x0004003b,
++	0x0000000b,0x0000000c,0x00000001,0x0004002b,0x0000000a,0x0000000e,0x00000001,0x0004002b,
++	0x0000000a,0x00000010,0x00000002,0x00040017,0x00000017,0x00000006,0x00000004,0x00040015,
++	0x00000018,0x00000020,0x00000000,0x0004002b,0x00000018,0x00000019,0x00000001,0x0004001c,
++	0x0000001a,0x00000006,0x00000019,0x0006001e,0x0000001b,0x00000017,0x00000006,0x0000001a,
++	0x0000001a,0x00040020,0x0000001c,0x00000003,0x0000001b,0x0004003b,0x0000001c,0x0000001d,
++	0x00000003,0x0004002b,0x0000000a,0x0000001e,0x00000000,0x0004002b,0x00000006,0x00000020,
++	0x40000000,0x0004002b,0x00000006,0x00000022,0x3f800000,0x0004002b,0x00000006,0x00000025,
++	0x00000000,0x00040020,0x00000029,0x00000003,0x00000017,0x00050036,0x00000002,0x00000004,
++	0x00000000,0x00000003,0x000200f8,0x00000005,0x0004003b,0x00000008,0x00000009,0x00000007,
++	0x0004003d,0x0000000a,0x0000000d,0x0000000c,0x000500c4,0x0000000a,0x0000000f,0x0000000d,
++	0x0000000e,0x000500c7,0x0000000a,0x00000011,0x0000000f,0x00000010,0x0004006f,0x00000006,
++	0x00000012,0x00000011,0x0004003d,0x0000000a,0x00000013,0x0000000c,0x000500c7,0x0000000a,
++	0x00000014,0x00000013,0x00000010,0x0004006f,0x00000006,0x00000015,0x00000014,0x00050050,
++	0x00000007,0x00000016,0x00000012,0x00000015,0x0003003e,0x00000009,0x00000016,0x0004003d,
++	0x00000007,0x0000001f,0x00000009,0x0005008e,0x00000007,0x00000021,0x0000001f,0x00000020,
++	0x00050050,0x00000007,0x00000023,0x00000022,0x00000022,0x00050083,0x00000007,0x00000024,
++	0x00000021,0x00000023,0x00050051,0x00000006,0x00000026,0x00000024,0x00000000,0x00050051,
++	0x00000006,0x00000027,0x00000024,0x00000001,0x00070050,0x00000017,0x00000028,0x00000026,
++	0x00000027,0x00000025,0x00000022,0x00050041,0x00000029,0x0000002a,0x0000001d,0x0000001e,
++	0x0003003e,0x0000002a,0x00000028,0x000100fd,0x00010038
++};
++
++// glslang 1116.0.0
++static const uint32_t kSurfaceCopyFragmentShader[] = {
++	0x07230203,0x00010000,0x0008000b,0x00000038,0x00000000,0x00020011,0x00000001,0x0006000b,
++	0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,0x00000000,0x00000001,
++	0x0007000f,0x00000004,0x00000004,0x6e69616d,0x00000000,0x0000000d,0x0000002a,0x00030010,
++	0x00000004,0x00000007,0x00030003,0x00000002,0x000001c2,0x000b0004,0x455f4c47,0x735f5458,
++	0x6c706d61,0x656c7265,0x745f7373,0x75747865,0x665f6572,0x74636e75,0x736e6f69,0x00000000,
++	0x00040005,0x00000004,0x6e69616d,0x00000000,0x00040005,0x00000009,0x65786970,0x0000006c,
++	0x00060005,0x0000000d,0x465f6c67,0x43676172,0x64726f6f,0x00000000,0x00040005,0x00000012,
++	0x65786574,0x0000006c,0x00040005,0x00000013,0x69676552,0x00006e6f,0x00050006,0x00000013,
++	0x00000000,0x6769726f,0x00006e69,0x00050006,0x00000013,0x00000001,0x53776f72,0x00706574,
++	0x00040005,0x00000015,0x69676572,0x00006e6f,0x00040005,0x0000002a,0x6f6c6f63,0x00000072,
++	0x00040005,0x0000002d,0x72756f73,0x00006563,0x00040047,0x0000000d,0x0000000b,0x0000000f,
++	0x00030047,0x00000013,0x00000002,0x00050048,0x00000013,0x00000000,0x00000023,0x00000000,
++	0x00050048,0x00000013,0x00000001,0x00000023,0x00000008,0x00040047,0x0000002a,0x0000001e,
++	0x00000000,0x00040047,0x0000002d,0x00000021,0x00000000,0x00040047,0x0000002d,0x00000022,
++	0x00000000,0x00020013,0x00000002,0x00030021,0x00000003,0x00000002,0x00040015,0x00000006,
++	0x00000020,0x00000001,0x00040017,0x00000007,0x00000006,0x00000002,0x00040020,0x00000008,
++	0x00000007,0x00000007,0x00030016,0x0000000a,0x00000020,0x00040017,0x0000000b,0x0000000a,
++	0x00000004,0x00040020,0x0000000c,0x00000001,0x0000000b,0x0004003b,0x0000000c,0x0000000d,
++	0x00000001,0x00040017,0x0000000e,0x0000000a,0x00000002,0x0004001e,0x00000013,0x00000007,
++	0x00000006,0x00040020,0x00000014,0x00000009,0x00000013,0x0004003b,0x00000014,0x00000015,
++	0x00000009,0x0004002b,0x00000006,0x00000016,0x00000000,0x00040020,0x00000017,0x00000009,
++	0x00000007,0x00040015,0x0000001a,0x00000020,0x00000000,0x0004002b,0x0000001a,0x0000001b,
++	0x00000000,0x00040020,0x0000001c,0x00000007,0x00000006,0x0004002b,0x0000001a,0x0000001f,
++	0x00000001,0x0004002b,0x00000006,0x00000022,0x00000001,0x00040020,0x00000023,0x00000009,
++	0x00000006,0x00040020,0x00000029,0x00000003,0x0000000b,0x0004003b,0x00000029,0x0000002a,
++	0x00000003,0x00090019,0x0000002b,0x0000000a,0x00000001,0x00000000,0x00000000,0x00000000,
++	0x00000001,0x00000000,0x00040020,0x0000002c,0x00000000,0x0000002b,0x0004003b,0x0000002c,
++	0x0000002d,0x00000000,0x00040017,0x00000031,0x0000000a,0x00000003,0x0004002b,0x0000000a,
++	0x00000033,0x3f800000,0x00050036,0x00000002,0x00000004,0x00000000,0x00000003,0x000200f8,
++	0x00000005,0x0004003b,0x00000008,0x00000009,0x00000007,0x0004003b,0x00000008,0x00000012,
++	0x00000007,0x0004003d,0x0000000b,0x0000000f,0x0000000d,0x0007004f,0x0000000e,0x00000010,
++	0x0000000f,0x0000000f,0x00000000,0x00000001,0x0004006e,0x00000007,0x00000011,0x00000010,
++	0x0003003e,0x00000009,0x00000011,0x00050041,0x00000017,0x00000018,0x00000015,0x00000016,
++	0x0004003d,0x00000007,0x00000019,0x00000018,0x00050041,0x0000001c,0x0000001d,0x00000009,
++	0x0000001b,0x0004003d,0x00000006,0x0000001e,0x0000001d,0x00050041,0x0000001c,0x00000020,
++	0x00000009,0x0000001f,0x0004003d,0x00000006,0x00000021,0x00000020,0x00050041,0x00000023,
++	0x00000024,0x00000015,0x00000022,0x0004003d,0x00000006,0x00000025,0x00000024,0x00050084,
++	0x00000006,0x00000026,0x00000021,0x00000025,0x00050050,0x00000007,0x00000027,0x0000001e,
++	0x00000026,0x00050080,0x00000007,0x00000028,0x00000019,0x00000027,0x0003003e,0x00000012,
++	0x00000028,0x0004003d,0x0000002b,0x0000002e,0x0000002d,0x0004003d,0x00000007,0x0000002f,
++	0x00000012,0x0007005f,0x0000000b,0x00000030,0x0000002e,0x0000002f,0x00000002,0x00000016,
++	0x0008004f,0x00000031,0x00000032,0x00000030,0x00000030,0x00000000,0x00000001,0x00000002,
++	0x00050051,0x0000000a,0x00000034,0x00000032,0x00000000,0x00050051,0x0000000a,0x00000035,
++	0x00000032,0x00000001,0x00050051,0x0000000a,0x00000036,0x00000032,0x00000002,0x00070050,
++	0x0000000b,0x00000037,0x00000034,0x00000035,0x00000036,0x00000033,0x0003003e,0x0000002a,
++	0x00000037,0x000100fd,0x00010038
++};
+diff --git a/host/vulkan/surface_copy_vk.cpp b/host/vulkan/surface_copy_vk.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..70d1611ffc13f4724ab7dce795f4add9529ae9f3
+--- /dev/null
++++ b/host/vulkan/surface_copy_vk.cpp
+@@ -0,0 +1,771 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "surface_copy_vk.h"
++
++#include <CoreFoundation/CoreFoundation.h>
++#include <IOSurface/IOSurfaceRef.h>
++#include <mach/kern_return.h>
++#include <pthread.h>
++#include <vulkan/vk_enum_string_helper.h>
++
++#include <cerrno>
++#include <iterator>
++
++#include "gfxstream/common/logging.h"
++#include "goldfish_vk_dispatch.h"
++#include "surface_copy_shaders.h"
++
++namespace gfxstream {
++namespace host {
++namespace vk {
++namespace {
++
++constexpr VkFormat kSurfaceFormat = VK_FORMAT_B8G8R8A8_UNORM;
++constexpr uint32_t kSurfacePixelFormat = 'BGRA';
++constexpr size_t kBytesPerPixel = 4;
++constexpr VkImageLayout kReadLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++// Longer than any healthy copy. The read back in VkEmulation waits as long.
++constexpr uint64_t kFenceWaitNs = 5ULL * 1000ULL * 1000ULL * 1000ULL;
++
++// Matches the Region block in surface_copy.frag.
++struct Region {
++    int32_t origin[2];
++    int32_t rowStep;
++};
++
++// The fetch converts to the target's channel order. Formats of another width
++// or encoding would change the values on the way, so they are left out.
++bool canCopy(VkFormat format) {
++    return format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B8G8R8A8_UNORM;
++}
++
++IOSurfaceRef retained(IOSurfaceRef surface) {
++    CFRetain(surface);
++    return surface;
++}
++
++CFNumberRef number(size_t value) {
++    const int64_t wide = static_cast<int64_t>(value);
++    return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &wide);
++}
++
++// A surface no other process can look up by id, in the layout Metal wants.
++IOSurfaceRef newSurface(uint32_t width, uint32_t height) {
++    const size_t bytesPerRow =
++        IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * kBytesPerPixel);
++    const size_t size = IOSurfaceAlignProperty(kIOSurfaceAllocSize, bytesPerRow * height);
++    const CFStringRef keys[] = {
++        kIOSurfaceWidth,       kIOSurfaceHeight,    kIOSurfaceBytesPerElement,
++        kIOSurfaceBytesPerRow, kIOSurfaceAllocSize, kIOSurfacePixelFormat,
++    };
++    const CFNumberRef values[] = {
++        number(width),       number(height), number(kBytesPerPixel),
++        number(bytesPerRow), number(size),   number(kSurfacePixelFormat),
++    };
++    const CFDictionaryRef properties = CFDictionaryCreate(
++        kCFAllocatorDefault, reinterpret_cast<const void**>(const_cast<CFStringRef*>(keys)),
++        reinterpret_cast<const void**>(const_cast<CFNumberRef*>(values)), std::size(keys),
++        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++    for (CFNumberRef value : values) CFRelease(value);
++    const IOSurfaceRef surface = IOSurfaceCreate(properties);
++    CFRelease(properties);
++    return surface;
++}
++
++// What the process that shows the surface checks before it gives it to Metal.
++bool surfaceFits(IOSurfaceRef surface, uint32_t width, uint32_t height, size_t bytesPerRow) {
++    uint32_t purgeable = kIOSurfacePurgeableNonVolatile;
++    return IOSurfaceGetWidth(surface) == width && IOSurfaceGetHeight(surface) == height &&
++           IOSurfaceGetPixelFormat(surface) == kSurfacePixelFormat &&
++           IOSurfaceGetBytesPerElement(surface) == kBytesPerPixel &&
++           IOSurfaceGetPlaneCount(surface) == 0 &&
++           IOSurfaceGetBytesPerRow(surface) == bytesPerRow &&
++           bytesPerRow >= width * kBytesPerPixel &&
++           IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, bytesPerRow) == bytesPerRow &&
++           IOSurfaceGetAllocSize(surface) >= bytesPerRow * height &&
++           IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableKeepCurrent, &purgeable) ==
++               KERN_SUCCESS &&
++           purgeable == kIOSurfacePurgeableNonVolatile;
++}
++
++}  // namespace
++
++std::unique_ptr<SurfaceCopyVk> SurfaceCopyVk::create(
++    VulkanDispatch* vk, VkDevice device, const VkPhysicalDeviceLimits& limits,
++    const VkPhysicalDeviceMemoryProperties& memory, VkQueue queue,
++    std::shared_ptr<gfxstream::base::Lock> queueLock, uint32_t queueFamilyIndex) {
++    std::unique_ptr<SurfaceCopyVk> copier(new SurfaceCopyVk(
++        vk, device, limits, memory, queue, std::move(queueLock), queueFamilyIndex));
++    if (!copier->setUp()) {
++        return nullptr;
++    }
++    return copier;
++}
++
++SurfaceCopyVk::SurfaceCopyVk(VulkanDispatch* vk, VkDevice device,
++                             const VkPhysicalDeviceLimits& limits,
++                             const VkPhysicalDeviceMemoryProperties& memory, VkQueue queue,
++                             std::shared_ptr<gfxstream::base::Lock> queueLock,
++                             uint32_t queueFamilyIndex)
++    : mVk(vk),
++      mDevice(device),
++      mLimits(limits),
++      mMemory(memory),
++      mQueue(queue),
++      mQueueLock(std::move(queueLock)),
++      mQueueFamilyIndex(queueFamilyIndex) {}
++
++SurfaceCopyVk::~SurfaceCopyVk() {
++    {
++        std::unique_lock<std::mutex> lock(mMutex);
++        mStopping = true;
++    }
++    mSubmitted.notify_all();
++    if (mCompletionThread.joinable()) {
++        // It leaves once every copy in flight has been reported.
++        mCompletionThread.join();
++    }
++
++    std::unique_lock<std::mutex> lock(mMutex);
++    for (auto& [id, pool] : mPools) {
++        releasePool(*pool);
++    }
++    mPools.clear();
++    if (mCommandPool != VK_NULL_HANDLE) mVk->vkDestroyCommandPool(mDevice, mCommandPool, nullptr);
++    if (mPipeline != VK_NULL_HANDLE) mVk->vkDestroyPipeline(mDevice, mPipeline, nullptr);
++    if (mPipelineLayout != VK_NULL_HANDLE) {
++        mVk->vkDestroyPipelineLayout(mDevice, mPipelineLayout, nullptr);
++    }
++    if (mSetLayout != VK_NULL_HANDLE) {
++        mVk->vkDestroyDescriptorSetLayout(mDevice, mSetLayout, nullptr);
++    }
++    if (mRenderPass != VK_NULL_HANDLE) mVk->vkDestroyRenderPass(mDevice, mRenderPass, nullptr);
++}
++
++bool SurfaceCopyVk::setUp() {
++    if (!mVk->vkExportMetalObjectsEXT) {
++        GFXSTREAM_ERROR("Surface copies need VK_EXT_metal_objects.");
++        return false;
++    }
++
++    const VkAttachmentDescription attachment = {
++        .flags = 0,
++        .format = kSurfaceFormat,
++        .samples = VK_SAMPLE_COUNT_1_BIT,
++        // Every pixel is written, so nothing of the old frame is kept.
++        .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
++        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
++        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
++        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++        .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++    };
++    const VkAttachmentReference target = {
++        .attachment = 0,
++        .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++    };
++    const VkSubpassDescription subpass = {
++        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
++        .colorAttachmentCount = 1,
++        .pColorAttachments = &target,
++    };
++    const VkRenderPassCreateInfo renderPassCi = {
++        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
++        .attachmentCount = 1,
++        .pAttachments = &attachment,
++        .subpassCount = 1,
++        .pSubpasses = &subpass,
++    };
++    VkResult result = mVk->vkCreateRenderPass(mDevice, &renderPassCi, nullptr, &mRenderPass);
++
++    const VkDescriptorSetLayoutBinding binding = {
++        .binding = 0,
++        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
++        .descriptorCount = 1,
++        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
++    };
++    const VkDescriptorSetLayoutCreateInfo setLayoutCi = {
++        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
++        .bindingCount = 1,
++        .pBindings = &binding,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateDescriptorSetLayout(mDevice, &setLayoutCi, nullptr, &mSetLayout);
++    }
++
++    const VkPushConstantRange region = {
++        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
++        .offset = 0,
++        .size = sizeof(Region),
++    };
++    const VkPipelineLayoutCreateInfo pipelineLayoutCi = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
++        .setLayoutCount = 1,
++        .pSetLayouts = &mSetLayout,
++        .pushConstantRangeCount = 1,
++        .pPushConstantRanges = &region,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreatePipelineLayout(mDevice, &pipelineLayoutCi, nullptr, &mPipelineLayout);
++    }
++
++    VkShaderModule vertex = VK_NULL_HANDLE;
++    VkShaderModule fragment = VK_NULL_HANDLE;
++    const VkShaderModuleCreateInfo vertexCi = {
++        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
++        .codeSize = sizeof(kSurfaceCopyVertexShader),
++        .pCode = kSurfaceCopyVertexShader,
++    };
++    const VkShaderModuleCreateInfo fragmentCi = {
++        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
++        .codeSize = sizeof(kSurfaceCopyFragmentShader),
++        .pCode = kSurfaceCopyFragmentShader,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateShaderModule(mDevice, &vertexCi, nullptr, &vertex);
++    }
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateShaderModule(mDevice, &fragmentCi, nullptr, &fragment);
++    }
++
++    const VkPipelineShaderStageCreateInfo stages[] = {
++        {
++            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++            .stage = VK_SHADER_STAGE_VERTEX_BIT,
++            .module = vertex,
++            .pName = "main",
++        },
++        {
++            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
++            .module = fragment,
++            .pName = "main",
++        },
++    };
++    const VkPipelineVertexInputStateCreateInfo vertexInput = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
++    };
++    const VkPipelineInputAssemblyStateCreateInfo inputAssembly = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
++        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
++    };
++    // Pools differ in size, so each copy sets both.
++    const VkPipelineViewportStateCreateInfo viewport = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
++        .viewportCount = 1,
++        .scissorCount = 1,
++    };
++    const VkPipelineRasterizationStateCreateInfo rasterization = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
++        .polygonMode = VK_POLYGON_MODE_FILL,
++        .cullMode = VK_CULL_MODE_NONE,
++        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
++        .lineWidth = 1.0f,
++    };
++    const VkPipelineMultisampleStateCreateInfo multisample = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
++        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
++    };
++    const VkPipelineColorBlendAttachmentState blendAttachment = {
++        .blendEnable = VK_FALSE,
++        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
++                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
++    };
++    const VkPipelineColorBlendStateCreateInfo blend = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
++        .attachmentCount = 1,
++        .pAttachments = &blendAttachment,
++    };
++    const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
++    const VkPipelineDynamicStateCreateInfo dynamic = {
++        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
++        .dynamicStateCount = static_cast<uint32_t>(std::size(dynamicStates)),
++        .pDynamicStates = dynamicStates,
++    };
++    const VkGraphicsPipelineCreateInfo pipelineCi = {
++        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
++        .stageCount = static_cast<uint32_t>(std::size(stages)),
++        .pStages = stages,
++        .pVertexInputState = &vertexInput,
++        .pInputAssemblyState = &inputAssembly,
++        .pViewportState = &viewport,
++        .pRasterizationState = &rasterization,
++        .pMultisampleState = &multisample,
++        .pColorBlendState = &blend,
++        .pDynamicState = &dynamic,
++        .layout = mPipelineLayout,
++        .renderPass = mRenderPass,
++        .subpass = 0,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateGraphicsPipelines(mDevice, VK_NULL_HANDLE, 1, &pipelineCi, nullptr,
++                                                &mPipeline);
++    }
++    if (vertex != VK_NULL_HANDLE) mVk->vkDestroyShaderModule(mDevice, vertex, nullptr);
++    if (fragment != VK_NULL_HANDLE) mVk->vkDestroyShaderModule(mDevice, fragment, nullptr);
++
++    const VkCommandPoolCreateInfo commandPoolCi = {
++        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++        .queueFamilyIndex = mQueueFamilyIndex,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateCommandPool(mDevice, &commandPoolCi, nullptr, &mCommandPool);
++    }
++    if (result != VK_SUCCESS) {
++        GFXSTREAM_ERROR("Failed to set up surface copies: %s.", string_VkResult(result));
++        return false;
++    }
++
++    mCompletionThread = std::thread([this] { completeCopies(); });
++    return true;
++}
++
++bool SurfaceCopyVk::setUpSlot(const Pool& pool, Slot& slot) {
++    // The export entry lets the check below ask for the Metal texture.
++    const VkExportMetalObjectCreateInfoEXT exportCi = {
++        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
++        .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT,
++    };
++    const VkImportMetalIOSurfaceInfoEXT importCi = {
++        .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_IO_SURFACE_INFO_EXT,
++        .pNext = &exportCi,
++        .ioSurface = slot.surface,
++    };
++    const VkImageCreateInfo imageCi = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++        .pNext = &importCi,
++        .imageType = VK_IMAGE_TYPE_2D,
++        .format = kSurfaceFormat,
++        .extent = {pool.extent.width, pool.extent.height, 1},
++        .mipLevels = 1,
++        .arrayLayers = 1,
++        .samples = VK_SAMPLE_COUNT_1_BIT,
++        .tiling = VK_IMAGE_TILING_OPTIMAL,
++        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++    };
++    VkResult result = mVk->vkCreateImage(mDevice, &imageCi, nullptr, &slot.image);
++    if (result != VK_SUCCESS) {
++        slot.image = VK_NULL_HANDLE;
++        GFXSTREAM_ERROR("Failed to import an IOSurface: %s.", string_VkResult(result));
++        return false;
++    }
++
++    // The pixels live in the IOSurface. Vulkan still wants memory bound, and a
++    // dedicated allocation of device memory costs nothing more on MoltenVK.
++    VkMemoryRequirements requirements;
++    mVk->vkGetImageMemoryRequirements(mDevice, slot.image, &requirements);
++    uint32_t type = mMemory.memoryTypeCount;
++    for (uint32_t i = 0; i < mMemory.memoryTypeCount; i++) {
++        const VkMemoryPropertyFlags flags = mMemory.memoryTypes[i].propertyFlags;
++        // Not shared with the CPU, and not Metal's memoryless kind either.
++        if ((requirements.memoryTypeBits & (1u << i)) &&
++            (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
++            !(flags &
++              (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT))) {
++            type = i;
++            break;
++        }
++    }
++    if (type == mMemory.memoryTypeCount) {
++        GFXSTREAM_ERROR("No device memory type for an IOSurface image.");
++        return false;
++    }
++    const VkMemoryDedicatedAllocateInfo dedicated = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++        .image = slot.image,
++    };
++    const VkMemoryAllocateInfo allocation = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++        .pNext = &dedicated,
++        .allocationSize = requirements.size,
++        .memoryTypeIndex = type,
++    };
++    result = mVk->vkAllocateMemory(mDevice, &allocation, nullptr, &slot.memory);
++    if (result != VK_SUCCESS) {
++        slot.memory = VK_NULL_HANDLE;
++    } else {
++        result = mVk->vkBindImageMemory(mDevice, slot.image, slot.memory, 0);
++    }
++
++    // MoltenVK makes the texture on first use. Ask for it now, so that a
++    // surface Metal refuses fails here and not inside a later draw.
++    if (result == VK_SUCCESS) {
++        VkExportMetalTextureInfoEXT texture = {
++            .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
++            .image = slot.image,
++            .plane = VK_IMAGE_ASPECT_PLANE_0_BIT,
++        };
++        VkExportMetalObjectsInfoEXT objects = {
++            .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT,
++            .pNext = &texture,
++        };
++        mVk->vkExportMetalObjectsEXT(mDevice, &objects);
++        if (!texture.mtlTexture) {
++            GFXSTREAM_ERROR("Metal made no texture for an IOSurface.");
++            return false;
++        }
++    }
++
++    const VkImageViewCreateInfo viewCi = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++        .image = slot.image,
++        .viewType = VK_IMAGE_VIEW_TYPE_2D,
++        .format = kSurfaceFormat,
++        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateImageView(mDevice, &viewCi, nullptr, &slot.view);
++        if (result != VK_SUCCESS) slot.view = VK_NULL_HANDLE;
++    }
++    const VkFramebufferCreateInfo framebufferCi = {
++        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
++        .renderPass = mRenderPass,
++        .attachmentCount = 1,
++        .pAttachments = &slot.view,
++        .width = pool.extent.width,
++        .height = pool.extent.height,
++        .layers = 1,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateFramebuffer(mDevice, &framebufferCi, nullptr, &slot.framebuffer);
++        if (result != VK_SUCCESS) slot.framebuffer = VK_NULL_HANDLE;
++    }
++    const VkDescriptorSetAllocateInfo setAi = {
++        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
++        .descriptorPool = pool.descriptors,
++        .descriptorSetCount = 1,
++        .pSetLayouts = &mSetLayout,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkAllocateDescriptorSets(mDevice, &setAi, &slot.source);
++    }
++    const VkFenceCreateInfo fenceCi = {
++        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
++    };
++    if (result == VK_SUCCESS) {
++        result = mVk->vkCreateFence(mDevice, &fenceCi, nullptr, &slot.fence);
++        if (result != VK_SUCCESS) slot.fence = VK_NULL_HANDLE;
++    }
++    if (result != VK_SUCCESS) {
++        GFXSTREAM_ERROR("Failed to set up a surface slot: %s.", string_VkResult(result));
++        return false;
++    }
++    return true;
++}
++
++void SurfaceCopyVk::releasePool(Pool& pool) {
++    if (pool.lost) {
++        // The GPU may still hold these. Leaking them is the safe choice.
++        GFXSTREAM_ERROR("Surface pool %llu is not freed: a copy never finished.",
++                        static_cast<unsigned long long>(pool.id));
++        return;
++    }
++    for (Slot& slot : pool.slots) {
++        if (slot.fence != VK_NULL_HANDLE) mVk->vkDestroyFence(mDevice, slot.fence, nullptr);
++        if (slot.commands != VK_NULL_HANDLE) {
++            mVk->vkFreeCommandBuffers(mDevice, mCommandPool, 1, &slot.commands);
++        }
++        if (slot.framebuffer != VK_NULL_HANDLE) {
++            mVk->vkDestroyFramebuffer(mDevice, slot.framebuffer, nullptr);
++        }
++        if (slot.view != VK_NULL_HANDLE) mVk->vkDestroyImageView(mDevice, slot.view, nullptr);
++        if (slot.image != VK_NULL_HANDLE) mVk->vkDestroyImage(mDevice, slot.image, nullptr);
++        if (slot.memory != VK_NULL_HANDLE) mVk->vkFreeMemory(mDevice, slot.memory, nullptr);
++        if (slot.surface) CFRelease(slot.surface);
++        slot = Slot{};
++    }
++    // Frees the three descriptor sets with it.
++    if (pool.descriptors != VK_NULL_HANDLE) {
++        mVk->vkDestroyDescriptorPool(mDevice, pool.descriptors, nullptr);
++        pool.descriptors = VK_NULL_HANDLE;
++    }
++}
++
++int SurfaceCopyVk::createPool(uint32_t width, uint32_t height, IOSurfaceRef* surfaces,
++                              uint32_t* bytesPerRow, uint64_t* outPool) {
++    if (!surfaces || !outPool || width == 0 || height == 0 || width > mLimits.maxFramebufferWidth ||
++        height > mLimits.maxFramebufferHeight || width > mLimits.maxImageDimension2D ||
++        height > mLimits.maxImageDimension2D) {
++        return -EINVAL;
++    }
++    const bool given = surfaces[0] != nullptr;
++    for (uint32_t i = 0; i < kSlots; i++) {
++        if ((surfaces[i] != nullptr) != given) return -EINVAL;
++        for (uint32_t j = 0; given && j < i; j++) {
++            if (surfaces[i] == surfaces[j]) return -EINVAL;
++        }
++    }
++
++    auto pool = std::make_shared<Pool>();
++    pool->extent = {width, height};
++    for (uint32_t i = 0; i < kSlots; i++) {
++        pool->slots[i].surface = given ? retained(surfaces[i]) : newSurface(width, height);
++    }
++    const IOSurfaceRef first = pool->slots[0].surface;
++    const size_t stride = first ? IOSurfaceGetBytesPerRow(first) : 0;
++    bool usable = stride <= UINT32_MAX;
++    for (const Slot& slot : pool->slots) {
++        usable = usable && slot.surface && surfaceFits(slot.surface, width, height, stride);
++    }
++
++    // Making the images takes a moment, so copies into other pools go on
++    // meanwhile. Only the command buffers need the lock.
++    const VkDescriptorPoolSize size = {
++        .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
++        .descriptorCount = kSlots,
++    };
++    const VkDescriptorPoolCreateInfo descriptorsCi = {
++        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
++        .maxSets = kSlots,
++        .poolSizeCount = 1,
++        .pPoolSizes = &size,
++    };
++    bool made = usable && mVk->vkCreateDescriptorPool(mDevice, &descriptorsCi, nullptr,
++                                                      &pool->descriptors) == VK_SUCCESS;
++    for (Slot& slot : pool->slots) {
++        made = made && setUpSlot(*pool, slot);
++    }
++
++    std::unique_lock<std::mutex> lock(mMutex);
++    const VkCommandBufferAllocateInfo commandsAi = {
++        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++        .commandPool = mCommandPool,
++        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++        .commandBufferCount = 1,
++    };
++    for (Slot& slot : pool->slots) {
++        if (made &&
++            mVk->vkAllocateCommandBuffers(mDevice, &commandsAi, &slot.commands) != VK_SUCCESS) {
++            slot.commands = VK_NULL_HANDLE;
++            made = false;
++        }
++    }
++    if (!made) {
++        releasePool(*pool);
++        // A surface that does not fit is the caller's mistake. The rest is ours.
++        return usable ? -EIO : -EINVAL;
++    }
++
++    pool->id = mNextPool++;
++    mPools.emplace(pool->id, pool);
++    for (uint32_t i = 0; i < kSlots; i++) {
++        // A surface made here goes to the caller with a reference of its own.
++        if (!given) surfaces[i] = retained(pool->slots[i].surface);
++    }
++    if (bytesPerRow) *bytesPerRow = static_cast<uint32_t>(stride);
++    *outPool = pool->id;
++    return 0;
++}
++
++VkResult SurfaceCopyVk::record(const Pool& pool, const Slot& slot, const Request& request,
++                               const Source& source) {
++    const VkDescriptorImageInfo image = {
++        .sampler = VK_NULL_HANDLE,
++        .imageView = source.view,
++        .imageLayout = kReadLayout,
++    };
++    const VkWriteDescriptorSet write = {
++        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
++        .dstSet = slot.source,
++        .dstBinding = 0,
++        .descriptorCount = 1,
++        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
++        .pImageInfo = &image,
++    };
++    mVk->vkUpdateDescriptorSets(mDevice, 1, &write, 0, nullptr);
++
++    // The pool resets a command buffer when it begins again.
++    const VkCommandBufferBeginInfo begin = {
++        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++    };
++    const VkResult result = mVk->vkBeginCommandBuffer(slot.commands, &begin);
++    if (result != VK_SUCCESS) return result;
++
++    // Borrow the source for one read and hand it back as it was, as the read
++    // back in VkEmulation does.
++    VkImageMemoryBarrier borrow = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
++        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
++        .oldLayout = source.layout,
++        .newLayout = kReadLayout,
++        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++        .image = source.image,
++        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++    };
++    if (source.layout != kReadLayout) {
++        mVk->vkCmdPipelineBarrier(slot.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
++                                  1, &borrow);
++    }
++
++    const VkRect2D area = {{0, 0}, pool.extent};
++    const VkRenderPassBeginInfo pass = {
++        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
++        .renderPass = mRenderPass,
++        .framebuffer = slot.framebuffer,
++        .renderArea = area,
++    };
++    const VkViewport viewport = {
++        .x = 0.0f,
++        .y = 0.0f,
++        .width = static_cast<float>(pool.extent.width),
++        .height = static_cast<float>(pool.extent.height),
++        .minDepth = 0.0f,
++        .maxDepth = 1.0f,
++    };
++    const Region region = {
++        .origin = {static_cast<int32_t>(request.x),
++                   static_cast<int32_t>(request.flipRows ? request.y + pool.extent.height - 1
++                                                         : request.y)},
++        .rowStep = request.flipRows ? -1 : 1,
++    };
++    mVk->vkCmdBeginRenderPass(slot.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
++    mVk->vkCmdBindPipeline(slot.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipeline);
++    mVk->vkCmdSetViewport(slot.commands, 0, 1, &viewport);
++    mVk->vkCmdSetScissor(slot.commands, 0, 1, &area);
++    mVk->vkCmdBindDescriptorSets(slot.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 0,
++                                 1, &slot.source, 0, nullptr);
++    mVk->vkCmdPushConstants(slot.commands, mPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
++                            sizeof(region), &region);
++    mVk->vkCmdDraw(slot.commands, 3, 1, 0, 0);
++    mVk->vkCmdEndRenderPass(slot.commands);
++
++    if (source.layout != kReadLayout) {
++        borrow.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
++        borrow.dstAccessMask = 0;
++        borrow.oldLayout = kReadLayout;
++        borrow.newLayout = source.layout;
++        mVk->vkCmdPipelineBarrier(slot.commands, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++                                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
++                                  &borrow);
++    }
++    return mVk->vkEndCommandBuffer(slot.commands);
++}
++
++int SurfaceCopyVk::copy(const Request& request, const Source& source) {
++    if (request.slot >= kSlots || !request.done) return -EINVAL;
++    if (!canCopy(source.format) || source.view == VK_NULL_HANDLE) return -ENOTSUP;
++
++    std::unique_lock<std::mutex> lock(mMutex);
++    const auto found = mPools.find(request.pool);
++    if (found == mPools.end()) return -ENOENT;
++    const std::shared_ptr<Pool> pool = found->second;
++    if (pool->failed) return -EIO;
++    Slot& slot = pool->slots[request.slot];
++    if (slot.busy) return -EBUSY;
++    // Outside the source the fetch has no defined result.
++    if (request.x > source.extent.width || request.y > source.extent.height ||
++        pool->extent.width > source.extent.width - request.x ||
++        pool->extent.height > source.extent.height - request.y) {
++        return -ERANGE;
++    }
++
++    // An idle slot has no waiter on its fence.
++    VkResult result = mVk->vkResetFences(mDevice, 1, &slot.fence);
++    if (result == VK_SUCCESS) {
++        result = record(*pool, slot, request, source);
++    }
++    if (result == VK_SUCCESS) {
++        const VkSubmitInfo submit = {
++            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++            .commandBufferCount = 1,
++            .pCommandBuffers = &slot.commands,
++        };
++        gfxstream::base::AutoLock queueLock(*mQueueLock);
++        result = mVk->vkQueueSubmit(mQueue, 1, &submit, slot.fence);
++    }
++    if (result != VK_SUCCESS) {
++        GFXSTREAM_ERROR("Failed to submit a surface copy: %s.", string_VkResult(result));
++        pool->failed = true;
++        return -EIO;
++    }
++
++    slot.busy = true;
++    pool->busy++;
++    mPending.push_back({pool, request});
++    lock.unlock();
++    mSubmitted.notify_one();
++    return 0;
++}
++
++int SurfaceCopyVk::destroyPool(uint64_t id) {
++    // A callback that waited here for itself would never return.
++    if (std::this_thread::get_id() == mCompletionThread.get_id()) return -EDEADLK;
++
++    std::unique_lock<std::mutex> lock(mMutex);
++    const auto found = mPools.find(id);
++    if (found == mPools.end()) return -ENOENT;
++    const std::shared_ptr<Pool> pool = found->second;
++    // From here no new copy finds the pool. The ones in flight still report.
++    mPools.erase(found);
++    mCompleted.wait(lock, [&] { return pool->busy == 0; });
++    releasePool(*pool);
++    return 0;
++}
++
++void SurfaceCopyVk::completeCopies() {
++    pthread_setname_np("Gfxstream Surface Copies");
++
++    std::unique_lock<std::mutex> lock(mMutex);
++    while (true) {
++        // Asleep until a copy is submitted. An idle renderer never wakes it.
++        mSubmitted.wait(lock, [this] { return mStopping || !mPending.empty(); });
++        if (mPending.empty()) return;
++        const Pending pending = std::move(mPending.front());
++        mPending.pop_front();
++        const VkFence fence = pending.pool->slots[pending.request.slot].fence;
++        lock.unlock();
++
++        VkResult result = mVk->vkWaitForFences(mDevice, 1, &fence, VK_TRUE, kFenceWaitNs);
++        if (result == VK_TIMEOUT) {
++            GFXSTREAM_ERROR("A surface copy has waited 5 s for the GPU, retrying...");
++            result = mVk->vkWaitForFences(mDevice, 1, &fence, VK_TRUE, kFenceWaitNs * 2);
++        }
++        if (result != VK_SUCCESS) {
++            GFXSTREAM_ERROR("A surface copy did not finish: %s.", string_VkResult(result));
++        }
++
++        lock.lock();
++        if (result != VK_SUCCESS) {
++            pending.pool->failed = true;
++            // Without a signal the GPU may still be writing.
++            pending.pool->lost = pending.pool->lost || result == VK_TIMEOUT;
++        }
++        lock.unlock();
++
++        const Request& request = pending.request;
++        request.done(request.user, request.pool, request.slot, request.tag,
++                     result == VK_SUCCESS   ? 0
++                     : result == VK_TIMEOUT ? -ETIMEDOUT
++                                            : -EIO);
++
++        // Only now is the slot free again: destroyPool() returns after the
++        // last callback, and the slot takes no copy while one is running.
++        lock.lock();
++        pending.pool->slots[request.slot].busy = false;
++        pending.pool->busy--;
++        mCompleted.notify_all();
++    }
++}
++
++}  // namespace vk
++}  // namespace host
++}  // namespace gfxstream
+diff --git a/host/vulkan/surface_copy_vk.h b/host/vulkan/surface_copy_vk.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6247d8b5740f1f5b576618030ab26d26168c1a6d
+--- /dev/null
++++ b/host/vulkan/surface_copy_vk.h
+@@ -0,0 +1,167 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++#pragma once
++
++#include <vulkan/vulkan.h>
++
++#include <array>
++#include <condition_variable>
++#include <cstdint>
++#include <deque>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++
++#include "gfxstream/synchronization/Lock.h"
++
++typedef struct __IOSurface* IOSurfaceRef;
++
++namespace gfxstream {
++namespace host {
++namespace vk {
++
++struct VulkanDispatch;
++
++// Copies color buffers into pools of three IOSurfaces on the GPU, so that
++// another process can show a scanout without the pixels passing through the
++// CPU. See gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h for the
++// interface and its rules.
++//
++// A slot's IOSurface is imported as a VkImage and written by one draw: a
++// triangle over the whole target whose fragment shader fetches the matching
++// source texel and sets alpha to one. The draw goes to the queue that
++// VkEmulation reads color buffers back on, so it runs after every earlier
++// host write to the source, and VkEmulation's wait for that queue before it
++// destroys a color buffer covers a copy still in flight.
++class SurfaceCopyVk {
++   public:
++    static constexpr uint32_t kSlots = 3;
++
++    using Done = void (*)(void* user, uint64_t pool, uint32_t slot, uint64_t tag, int status);
++
++    // The color buffer to read. The caller keeps it alive and its layout
++    // unchanged until copy() returns.
++    struct Source {
++        VkImage image = VK_NULL_HANDLE;
++        VkImageView view = VK_NULL_HANDLE;
++        VkFormat format = VK_FORMAT_UNDEFINED;
++        VkExtent3D extent = {};
++        // What the image is in now and is returned to.
++        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
++    };
++
++    struct Request {
++        uint64_t pool = 0;
++        uint32_t slot = 0;
++        // The source texel that lands on the slot's top-left pixel.
++        uint32_t x = 0;
++        uint32_t y = 0;
++        bool flipRows = false;
++        uint64_t tag = 0;
++        Done done = nullptr;
++        void* user = nullptr;
++    };
++
++    // Null when the device cannot import an IOSurface.
++    static std::unique_ptr<SurfaceCopyVk> create(VulkanDispatch* vk, VkDevice device,
++                                                 const VkPhysicalDeviceLimits& limits,
++                                                 const VkPhysicalDeviceMemoryProperties& memory,
++                                                 VkQueue queue,
++                                                 std::shared_ptr<gfxstream::base::Lock> queueLock,
++                                                 uint32_t queueFamilyIndex);
++
++    // Waits for the copies in flight, then releases every pool.
++    ~SurfaceCopyVk();
++
++    // 0 or a negative errno, like the entry points that call them.
++    int createPool(uint32_t width, uint32_t height, IOSurfaceRef* surfaces, uint32_t* bytesPerRow,
++                   uint64_t* pool);
++    int copy(const Request& request, const Source& source);
++    int destroyPool(uint64_t pool);
++
++   private:
++    struct Slot {
++        IOSurfaceRef surface = nullptr;
++        VkImage image = VK_NULL_HANDLE;
++        VkDeviceMemory memory = VK_NULL_HANDLE;
++        VkImageView view = VK_NULL_HANDLE;
++        VkFramebuffer framebuffer = VK_NULL_HANDLE;
++        VkDescriptorSet source = VK_NULL_HANDLE;
++        VkCommandBuffer commands = VK_NULL_HANDLE;
++        VkFence fence = VK_NULL_HANDLE;
++        // Submitted, and its callback has not returned yet.
++        bool busy = false;
++    };
++
++    struct Pool {
++        uint64_t id = 0;
++        VkExtent2D extent = {};
++        VkDescriptorPool descriptors = VK_NULL_HANDLE;
++        std::array<Slot, kSlots> slots;
++        uint32_t busy = 0;
++        // A copy failed, or its fence never signalled. Nothing more is copied
++        // into this pool, and after a lost fence its objects are never freed.
++        bool failed = false;
++        bool lost = false;
++    };
++
++    struct Pending {
++        std::shared_ptr<Pool> pool;
++        Request request;
++    };
++
++    SurfaceCopyVk(VulkanDispatch* vk, VkDevice device, const VkPhysicalDeviceLimits& limits,
++                  const VkPhysicalDeviceMemoryProperties& memory, VkQueue queue,
++                  std::shared_ptr<gfxstream::base::Lock> queueLock, uint32_t queueFamilyIndex);
++
++    bool setUp();
++    // Everything of a slot but its command buffer, which needs mMutex.
++    bool setUpSlot(const Pool& pool, Slot& slot);
++    void releasePool(Pool& pool);
++    VkResult record(const Pool& pool, const Slot& slot, const Request& request,
++                    const Source& source);
++    void completeCopies();
++
++    VulkanDispatch* const mVk;
++    const VkDevice mDevice;
++    const VkPhysicalDeviceLimits mLimits;
++    const VkPhysicalDeviceMemoryProperties mMemory;
++    const VkQueue mQueue;
++    const std::shared_ptr<gfxstream::base::Lock> mQueueLock;
++    const uint32_t mQueueFamilyIndex;
++
++    VkRenderPass mRenderPass = VK_NULL_HANDLE;
++    VkDescriptorSetLayout mSetLayout = VK_NULL_HANDLE;
++    VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
++    VkPipeline mPipeline = VK_NULL_HANDLE;
++
++    // Guards everything below, and the Vulkan objects of every pool. Taken
++    // after VkEmulation's mutex and before the queue lock. Never held while a
++    // callback runs or a fence is waited on.
++    std::mutex mMutex;
++    VkCommandPool mCommandPool = VK_NULL_HANDLE;
++    uint64_t mNextPool = 1;
++    std::unordered_map<uint64_t, std::shared_ptr<Pool>> mPools;
++    // In submission order, which is also the order the queue finishes them in.
++    std::deque<Pending> mPending;
++    bool mStopping = false;
++    std::condition_variable mSubmitted;
++    std::condition_variable mCompleted;
++    std::thread mCompletionThread;
++};
++
++}  // namespace vk
++}  // namespace host
++}  // namespace gfxstream
+diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
+index aba4ea23e2a007d94d65b5910f1bea99577473f4..f1d8b88f3d41c0da5f94f031305650080d43486f 100644
+--- a/host/vulkan/vk_common_operations.cpp
++++ b/host/vulkan/vk_common_operations.cpp
+@@ -1472,6 +1472,10 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
+     for (const std::string& name : selectedDeviceExtensionNames) {
+         selectedDeviceExtensionNamesC.push_back(name.c_str());
+     }
++#if defined(__APPLE__)
++    emulation->mMetalObjectsEnabled =
++        selectedDeviceExtensionNames.count(VK_EXT_METAL_OBJECTS_EXTENSION_NAME) != 0;
++#endif
+ 
+     VkDeviceCreateInfo dCi = {
+         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+@@ -1766,6 +1770,10 @@ void VkEmulation::initFeatures(Features features) {
+ }
+ 
+ VkEmulation::~VkEmulation() {
++#if defined(__APPLE__)
++    // It waits for its copies and frees its images while the device is whole.
++    mSurfaceCopy.reset();
++#endif
+     std::lock_guard<std::mutex> lock(mMutex);
+ 
+     mCompositorVk.reset();
+@@ -3595,6 +3603,67 @@ bool VkEmulation::readColorBufferToBytesLocked(uint32_t colorBufferHandle, uint3
+     return true;
+ }
+ 
++#if defined(__APPLE__)
++int VkEmulation::createSurfacePool(uint32_t width, uint32_t height, IOSurfaceRef* surfaces,
++                                   uint32_t* bytesPerRow, uint64_t* pool) {
++    SurfaceCopyVk* copier = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(mMutex);
++        if (!mSurfaceCopy && mMetalObjectsEnabled) {
++            mSurfaceCopy = SurfaceCopyVk::create(mDvk, mDevice, mDeviceInfo.physdevProps.limits,
++                                                 mDeviceInfo.memProps, mQueue, mQueueLock,
++                                                 mQueueFamilyIndex);
++        }
++        copier = mSurfaceCopy.get();
++    }
++    // Outside the lock, so read backs and copies go on while the pool is made.
++    return copier ? copier->createPool(width, height, surfaces, bytesPerRow, pool) : -ENOTSUP;
++}
++
++int VkEmulation::copyColorBufferToSurface(uint32_t colorBufferHandle,
++                                          const SurfaceCopyVk::Request& request) {
++    // Held until the copy is on the queue. teardownVkColorBufferLocked() takes
++    // this lock and then waits for the queue, so the image outlives the copy.
++    std::lock_guard<std::mutex> lock(mMutex);
++    if (!mSurfaceCopy) {
++        return -ENOENT;
++    }
++    auto colorBufferInfo = gfxstream::base::find(mColorBuffers, colorBufferHandle);
++    if (!colorBufferInfo || !colorBufferInfo->initialized || !colorBufferInfo->image) {
++        return -ENOENT;
++    }
++    if (!(colorBufferInfo->imageCreateInfoShallow.usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
++        return -ENOTSUP;
++    }
++
++    // As in readColorBufferToBytesLocked(): a transition from UNDEFINED may
++    // discard the image, so the layout it is read in becomes its layout.
++    const bool unset = colorBufferInfo->currentLayout == VK_IMAGE_LAYOUT_UNDEFINED;
++    const SurfaceCopyVk::Source source = {
++        .image = colorBufferInfo->image,
++        .view = colorBufferInfo->imageView,
++        .format = colorBufferInfo->imageCreateInfoShallow.format,
++        .extent = colorBufferInfo->imageCreateInfoShallow.extent,
++        .layout = unset ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : colorBufferInfo->currentLayout,
++    };
++    const int result = mSurfaceCopy->copy(request, source);
++    if (result == 0 && unset) {
++        colorBufferInfo->currentLayout = source.layout;
++    }
++    return result;
++}
++
++int VkEmulation::destroySurfacePool(uint64_t pool) {
++    SurfaceCopyVk* copier = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(mMutex);
++        copier = mSurfaceCopy.get();
++    }
++    // It waits for the pool's copies, which must not hold up the renderer.
++    return copier ? copier->destroyPool(pool) : -ENOENT;
++}
++#endif  // defined(__APPLE__)
++
+ bool VkEmulation::readColorBufferPixelsScaled(
+     uint32_t colorBufferHandle, int pixelsWidth, int pixelsHeight, GFXSTREAM_ROTATION pixelsRotation,
+     const Rect& rect, GfxstreamFormat pixelsFormat, void* outPixels,
+diff --git a/host/vulkan/vk_common_operations.h b/host/vulkan/vk_common_operations.h
+index 840d6f155230b8d19aa58b8c24fac33bd5dbc6fe..36b2283725a1f576d072a259507747010f108b14 100644
+--- a/host/vulkan/vk_common_operations.h
++++ b/host/vulkan/vk_common_operations.h
+@@ -42,6 +42,9 @@
+ #include "goldfish_vk_private_defs.h"
+ #include "host/framework_formats.h"
+ #include "render-utils/Renderer.h"
++#if defined(__APPLE__)
++#include "surface_copy_vk.h"
++#endif
+ #include "vk_format_support.h"
+ #include "vk_utils.h"
+ 
+@@ -410,6 +413,15 @@ class VkEmulation {
+     bool updateColorBufferFromBytes(uint32_t colorBufferHandle, uint32_t x, uint32_t y, uint32_t w,
+                                     uint32_t h, const void* pixels);
+ 
++#if defined(__APPLE__)
++    // Copies of color buffers into IOSurfaces on the GPU (surface_copy_vk.h).
++    // Any thread may call these. Each returns 0 or a negative errno.
++    int createSurfacePool(uint32_t width, uint32_t height, IOSurfaceRef* surfaces,
++                          uint32_t* bytesPerRow, uint64_t* pool);
++    int copyColorBufferToSurface(uint32_t colorBufferHandle, const SurfaceCopyVk::Request& request);
++    int destroySurfacePool(uint64_t pool);
++#endif
++
+     // Data buffer operations
+     bool getBufferAllocationInfo(uint32_t bufferHandle, VkDeviceSize* outSize,
+                                  uint32_t* outMemoryTypeIndex, bool* outMemoryIsDedicatedAlloc);
+@@ -728,6 +740,14 @@ class VkEmulation {
+     // signaled only if the command buffer completes.
+     std::vector<std::tuple<VkCommandBuffer, VkFence>> mTransferQueueCommandBufferPool GUARDED_BY(mMutex);
+ 
++#if defined(__APPLE__)
++    // VK_EXT_metal_objects is enabled on mDevice.
++    bool mMetalObjectsEnabled = false;
++    // Made with the first surface pool and kept until the end. The pointer is
++    // read under mMutex. Calls through it need no lock of ours.
++    std::unique_ptr<SurfaceCopyVk> mSurfaceCopy;
++#endif
++
+     std::unique_ptr<CompositorVk> mCompositorVk;
+ 
+     // The implementation for Vulkan native swapchain. Only initialized in initVkEmulationFeatures
+diff --git a/scripts/generate-surface-copy-shader-headers.sh b/scripts/generate-surface-copy-shader-headers.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..4faabdfb375c53d59c881fcb19d2689afd5128ee
+--- /dev/null
++++ b/scripts/generate-surface-copy-shader-headers.sh
+@@ -0,0 +1,52 @@
++#!/bin/bash
++# Copyright 2026 Emulatte contributors
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++# http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++# Compiles host/vulkan/surface_copy.vert and surface_copy.frag into
++# host/vulkan/surface_copy_shaders.h. Needs glslang, from PATH or named in
++# GLSLANG. The header in the tree came from glslang 16.0.0.
++set -euo pipefail
++
++cd "$(dirname "$0")/.."
++glslang=${GLSLANG:-glslang}
++out=host/vulkan/surface_copy_shaders.h
++work=$(mktemp -d "${TMPDIR:-/tmp}/surface-copy-shaders.XXXXXXXX")
++trap 'rm -rf "$work"' EXIT
++
++{
++    # The licence text is the comment block that opens the vertex shader.
++    sed -n '/^$/q;p' host/vulkan/surface_copy.vert
++    cat <<'HEADER'
++
++// Written by scripts/generate-surface-copy-shader-headers.sh from
++// host/vulkan/surface_copy.vert and host/vulkan/surface_copy.frag.
++// Change the shaders and run the script again. Don't edit this file.
++
++#pragma once
++
++#include <stdint.h>
++
++HEADER
++    for stage in Vertex:vert Fragment:frag; do
++        "$glslang" -V --quiet --vn "kSurfaceCopy${stage%:*}Shader" \
++            -o "$work/${stage#*:}.h" "host/vulkan/surface_copy.${stage#*:}" >&2
++        # glslang starts its output with its own version and an include guard.
++        sed -e 's/^[[:space:]]*\/\/ \(.*\)$/\/\/ glslang \1/' -e '/#pragma once/d' \
++            -e 's/^const uint32_t/static const uint32_t/' "$work/${stage#*:}.h"
++        echo
++    done
++} > "$work/header"
++# Drop the blank line after the last array.
++sed -e '$d' "$work/header" > "$out"
++echo "Wrote $out"

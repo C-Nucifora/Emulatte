@@ -120,14 +120,156 @@ RENDERER_ARCHIVES=/path/to/renderer-archives Tools/Engine/build-renderer.sh
 | Vulkan-Headers | `c46850864f46` | Headers for the loader |
 | Vulkan-Loader | `f866657ff687` | `libvulkan.dylib`, version 1.4.365 |
 | MoltenVK | `458870543b9b` | Vulkan on Metal, version 1.4.0 |
-| Avo | `8758854f168b` | ASTC sampling patch and notices |
+| Avo | `8758854f168b` | The original of patch 0001, and notices |
 | cereal, SPIRV-Cross, SPIRV-Tools, SPIRV-Headers, a second Vulkan-Headers | See `renderer.sources` | MoltenVK dependencies |
 
 The script also checks each MoltenVK dependency against the revision MoltenVK records for it.
 
+It applies the patches in [renderer-patches](renderer-patches) to gfxstream in order.
+
+| Patch | Change |
+| --- | --- |
+| 0001 | Avo's fix that hides linear ASTC sampling from the guest. Each build applies Avo's own file to a second copy of gfxstream and stops unless both copies come out the same. |
+| 0002 | Surface copies. The GPU writes a scanout into an IOSurface that a window's process shows. See [Surface copies](#surface-copies). |
+| 0003 | `surface_copy_test`, which checks 0002 with no guest and no window. |
+| 0004 | The vsync thread sleeps while it has no tasks. It woke 60 times a second for nothing. |
+| 0005 | A decoder thread that waits for another thread's command sleeps. On arm64 it spun and held a core. |
+
+With patch 0001 alone the script builds the same three libraries, byte for byte, as it did when it applied Avo's file directly.
+
+### Tests in the build
+
+After signing the libraries, the script compiles `surface_copy_test` and `sequence_number_test` from the patched source and runs them against the new renderer. They use this Mac's GPU. They open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs are not installed.
+
+Set `RENDERER_SKIP_TESTS=1` on a Mac whose GPU the tests can't use.
+
+`surface_copy_test` also times a 2560 × 1440 frame against `transfer_read_iov`, the read back the engine uses today. These are the medians of two builds on an M3 Pro that was busy with other work.
+
+| Per frame | Surface copy | `transfer_read_iov` |
+| --- | --- | --- |
+| The call returns after | 0.02 ms | 1.0 to 1.1 ms |
+| The GPU has finished after | 0.46 to 0.47 ms | 1.0 to 1.1 ms |
+| CPU time on all threads | 0.07 to 0.08 ms | 0.71 to 0.72 ms |
+| GPU time | 0.40 to 0.41 ms | 0.32 to 0.36 ms |
+
+Four pools copied at once finished in 1.2 ms, and in 1.4 ms at the 95th percentile. The GPU time is what the kernel's graphics driver accounts to the process.
+
+Run with `--idle 10`, the same program counts the wakeups of a renderer that has no guest. Before patch 0004 it measured 60.7 a second and 0.7 ms of CPU a second. After it, 0.6 and 0.02 ms. Patch 0005 changes nothing for a renderer without a guest. In a loop outside the renderer, a decoder left waiting for half a second used 510 ms of CPU before and 0.8 ms after.
+
 ### Licence files
 
-The script copies licences, notices, source headers and an index into `build/Renderer/licenses/`. The index records the source pins and the scope of the Avo change. `copyright-holders.txt` lists the copyright lines found in the gfxstream, loader, MoltenVK, SPIRV-Cross and SPIRV-Tools source trees, including some files the macOS build skips. `source-notices.txt` includes comments that credit Wine and ANGLE without naming a licence. Some upstream SGI notices lack first-publication dates. When changing a pin, check the actual library inputs again and update the hash, `Pkg.BuildId` and the notice list in [build-renderer.sh](build-renderer.sh).
+The script copies licences, notices, source headers and an index into `build/Renderer/licenses/`. The index records the source pins and the scope of the Avo change, and lists every patch with the files it changes. `copyright-holders.txt` lists the copyright lines found in the gfxstream, loader, MoltenVK, SPIRV-Cross and SPIRV-Tools source trees, including some files the macOS build skips. It picks up the lines of the files our patches add. `source-notices.txt` includes comments that credit Wine and ANGLE without naming a licence. Some upstream SGI notices lack first-publication dates. When changing a pin, check the actual library inputs again and update the hash, `Pkg.BuildId` and the notice list in [build-renderer.sh](build-renderer.sh). The script ends `Pkg.BuildId` with a checksum of the patches.
+
+## Change the renderer source
+
+The patches in [renderer-patches](renderer-patches) are the source of our changes to gfxstream. Edit them through a Git tree, not by hand.
+
+```sh
+Tools/Engine/renderer-source.sh checkout /path/to/renderer-tree
+cd /path/to/renderer-tree
+```
+
+`checkout` makes a throwaway repository outside this one. Its first commit is gfxstream at the pin, tagged `upstream`, and each patch is one commit after that. The tag `series` marks the last patch. Everyone who checks out the same patches gets the same commit hashes. With `RENDERER_ARCHIVES` set, `checkout` reads the saved gfxstream archive.
+
+Build the backend in the tree and test it with the Vulkan loader and MoltenVK of an existing `build/Renderer`. The first build takes about half a minute on an M3 Pro. Later ones take seconds.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DBUILD_STANDALONE=ON -DDEPENDENCY_RESOLUTION=AOSP \
+    -DCMAKE_CXX_FLAGS=-Wno-error=deprecated-declarations \
+    -DCMAKE_OBJCXX_FLAGS=-Wno-error=deprecated-declarations
+cmake --build build --target gfxstream_backend
+xcrun clang++ -std=c++17 -O2 -I host/include host/tests/surface_copy_test.cpp \
+    -framework IOSurface -framework IOKit -framework CoreFoundation -o build/surface_copy_test
+build/surface_copy_test /path/to/android-player/build/Renderer build/libgfxstream_backend.dylib
+```
+
+Edit the source and commit it. To change an existing patch, make a fixup commit and fold it in.
+
+```sh
+git commit -a --fixup <commit>
+git rebase --autosquash upstream
+```
+
+Then write the patches from the project root.
+
+```sh
+Tools/Engine/renderer-source.sh export /path/to/renderer-tree
+```
+
+`export` replaces the files in `renderer-patches`. With no edits it writes the same bytes. Review the result with `git diff` and commit it here.
+
+- Keep one concern per commit. The first line becomes the file name.
+- Keep Avo's commit first and unchanged. `export` refuses another first commit, and the build compares the patch with Avo's file.
+- `export` also refuses uncommitted files, merge commits and a tree made from another gfxstream pin.
+- If someone else changed the patches after your checkout, `export` stops so it can't undo their work. Make a new tree and run `git -C old-tree diff series HEAD | git -C new-tree apply`, then commit there.
+- After changing `host/vulkan/surface_copy.vert` or `surface_copy.frag`, run `scripts/generate-surface-copy-shader-headers.sh` in the tree and commit the header with the shader. It needs `glslang` in `PATH`. The header in the series came from glslang 16.0.0.
+
+To move to a newer gfxstream commit, update the pin in [renderer.sources](renderer.sources) and check out a tree. If a patch no longer applies, `checkout` leaves the tree for you to resolve with `git am --continue`.
+
+## Surface copies
+
+Patch 0002 adds four entry points to `libgfxstream_backend.dylib`. With them the engine can keep three IOSurfaces for a window and have the GPU write each frame into one, so no pixel passes through the CPU. The engine does not call them yet. This section is for whoever wires them in. The full contract is in `host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h` of the patched source.
+
+```c
+uint32_t stream_renderer_surface_version(void);  /* 1 */
+int stream_renderer_surface_pool_create(uint32_t width, uint32_t height, IOSurfaceRef *surfaces,
+                                        uint32_t *bytes_per_row, uint64_t *pool);
+int stream_renderer_surface_copy(const struct stream_renderer_surface_copy *copy);
+int stream_renderer_surface_pool_destroy(uint64_t pool);
+
+typedef void (*stream_renderer_surface_done)(void *user_data, uint64_t pool, uint32_t slot,
+                                             uint64_t tag, int status);
+
+struct stream_renderer_surface_copy {  /* 56 bytes, no padding */
+    uint64_t pool;
+    uint64_t tag;        /* handed back to done */
+    stream_renderer_surface_done done;
+    void *user_data;
+    uint32_t slot;       /* 0 to 2 */
+    uint32_t resource;   /* the virtio-gpu resource id */
+    uint32_t x, y;       /* the source pixel that lands on the slot's top-left */
+    uint32_t flags;      /* 1 reverses the row order */
+    uint32_t reserved;   /* 0 */
+};
+```
+
+Each function returns 0 or a negative errno. Look the symbols up the way `Readback::find` looks up Avo's pair. Stay on the frame ring when one is missing or the version is not 1.
+
+### Call order
+
+1. A window sends `surface-enable`. Its scanout must show a renderer resource of virtio format 1, 2, 67 or 134. Call `pool_create` with the size of the scanout rectangle and three null entries. The renderer fills in three surfaces, each with a reference that is yours to release, and their bytes per row.
+2. Pass the surfaces to `player_broker_send` and announce the pool with that bytes per row. IOSurface rounds a row up to 64 bytes, so a row of 720 pixels has 2944 bytes, not 2880.
+3. After `surface-accept`, on each flush of the scanout's resource, take a slot that your own list holds as free and call `surface_copy` with the resource id, the rectangle's origin and the frame's sequence as the tag. With no free slot, make no call. Keep the newest flush and copy it when a slot comes back.
+4. `done` runs on a renderer thread. Post its values to the render thread and return. On status 0, publish the frame as its sequence and slot. Leave the slot alone until the window releases that exact pool, sequence and slot.
+5. For `surface-refresh`, copy the scanout's current resource again into a free slot with a higher sequence. It needs no new guest frame.
+6. To retire a pool, stop starting copies into it, call `pool_destroy`, release your surface references and announce a new pool under a new UUID. Do this when the scanout changes size, on guest reset, when the window's lease ends and on `surface-fallback`.
+
+### Rules
+
+- Any thread may call the four functions at any time after `stream_renderer_init`, also while the render thread is inside another renderer call. They take the Vulkan emulation's lock and never touch the frontend, which has no lock. Every other entry point stays on the render thread.
+- `done` runs on one thread the renderer owns, once for each accepted copy, in the order the copies were accepted, and never inside `surface_copy`. It may start a copy. It must not call `pool_destroy`, which returns `-EDEADLK` there. Later reports wait behind it, so keep it short.
+- The guest may unref a resource, or reuse its id at another size, as soon as `surface_copy` has returned. The renderer finishes the copy before it frees the image, and the engine holds nothing for it.
+- `pool_destroy` waits until every copy into the pool has reported and its `done` has returned. That takes about half a millisecond when a copy is in flight. Afterwards no `done` names the pool, and its `user_data` may go. The window's process keeps the surfaces it received alive by itself.
+- Pool ids are never used twice. A copy or a destroy for a retired pool returns `-ENOENT` and changes nothing.
+- The renderer writes a slot only inside a copy the engine asked for, and refuses a second copy into a slot whose first has not reported. It knows nothing about leases. Only the engine's own list keeps a slot that a window still reads from being written.
+- A slot gets the rows in the order `transfer_read_iov` gives them, top row first, as BGRA bytes with the guest's values unchanged and alpha 255. The engine's red and blue swap for dumb buffers has no part in this.
+
+### Results
+
+| Result | Meaning | What the engine does |
+| --- | --- | --- |
+| `pool_create` gives `-ENOTSUP` | No Vulkan renderer, or one without `VK_EXT_metal_objects` | Uses the frame ring for the session |
+| `pool_create` gives `-EIO` | Vulkan or Metal refused | Uses the ring for this window |
+| `surface_copy` gives `-ENOENT` | The guest already freed the resource, or the pool is retired | Skips the frame |
+| `surface_copy` gives `-EBUSY` | The slot's last copy has not reported | Skips the frame. Its slot list is wrong |
+| `surface_copy` gives `-ERANGE` | The rectangle no longer lies inside the resource | Retires the pool and makes one at the new size |
+| `surface_copy` gives `-ENOTSUP` | The resource is not 8-bit RGBA or BGRA | Uses the ring for this scanout |
+| `surface_copy` gives `-EIO`, or `done` reports a status other than 0 | The GPU failed or never answered. The pool takes no more copies | Does not publish the slot. Retires the pool and announces a ring layout |
+
+On a guest reset the engine's purge unrefs every resource. A copy in flight finishes first, so the purge needs no wait of its own. Destroy the pools after it, and make new ones under new UUIDs when the next boot's windows ask.
+
+No guest has used these entry points yet. The tests fill color buffers through `transfer_write_iov`. They show the copy itself and its lifetime rules, not that a frame Android drew is complete when the engine starts the copy. The engine starts it on the same flush that triggers a read back today.
 
 ## Outputs and app settings
 

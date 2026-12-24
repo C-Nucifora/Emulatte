@@ -56,7 +56,18 @@ while read -r directory repo revision sha256; do
     printf '%s/  %s@%s\n' "$directory" "$repo" "$revision" >> "$work/pins.txt"
 done < "$root/Tools/Engine/renderer.sources"
 
-patch -d gfxstream -p1 -F 0 < avo/scripts/gfxstream-patches/0002-hide-linear-astc-sampling.patch
+# gfxstream gets the series in renderer-patches. Patch 0001 is Avo's fix as a
+# mail, and must leave the tree as the pinned original leaves it.
+series=("$root"/Tools/Engine/renderer-patches/*.patch)
+[[ -f ${series[0]} ]] || { echo 'No patches in Tools/Engine/renderer-patches' >&2; exit 1; }
+cp -R gfxstream expected
+patch -d expected -p1 -F 0 < avo/scripts/gfxstream-patches/0002-hide-linear-astc-sampling.patch
+patch -d gfxstream -p1 -F 0 < "${series[0]}"
+diff -r expected gfxstream || { echo "${series[0]##*/} no longer matches Avo's patch" >&2; exit 1; }
+rm -rf expected
+for file in "${series[@]:1}"; do
+    patch -d gfxstream -p1 -F 0 < "$file"
+done
 common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
         -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 "-DCMAKE_OSX_SYSROOT=$sdk")
 cmake -S headers -B headers-build "${common[@]}"
@@ -104,6 +115,25 @@ for file in "$out"/lib64/*.dylib "$out"/lib64/vulkan/*.dylib; do
     codesign --force --sign - --timestamp=none "$file"
     codesign --verify --strict "$file"
 done
+
+# Run the tests the series brings against the libraries just built. A renderer
+# that fails them does not replace the last one. They need this Mac's GPU but
+# no window and no guest, and are not installed. A series without a test's
+# patch builds without that test.
+tests=gfxstream/host/tests
+compile=(xcrun clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=15.0 -isysroot "$sdk")
+if [[ -z ${RENDERER_SKIP_TESTS:-} && -f $tests/sequence_number_test.cpp ]]; then
+    "${compile[@]}" -I gfxstream/host/common/include -I gfxstream/common/base/include \
+        "$tests/sequence_number_test.cpp" -o "$work/sequence_number_test"
+    "$work/sequence_number_test"
+fi
+if [[ -z ${RENDERER_SKIP_TESTS:-} && -f $tests/surface_copy_test.cpp ]]; then
+    "${compile[@]}" -I gfxstream/host/include "$tests/surface_copy_test.cpp" \
+        -framework IOSurface -framework IOKit -framework CoreFoundation -o "$work/surface_copy_test"
+    # MoltenVK lists its extensions on stderr. Show the end of that only on failure.
+    "$work/surface_copy_test" "$out" 2> "$work/surface_copy_test.log" ||
+        { tail -n 30 "$work/surface_copy_test.log" >&2; exit 1; }
+fi
 
 # Keep the full set of top-level third-party licences from this gfxstream pin.
 for item in gfxstream/LICENSE \
@@ -204,6 +234,15 @@ It changes gfxstream/host/vulkan/vk_decoder_global_state.cpp to hide sampling
 of linear-tiled ASTC LDR formats on macOS. avo/NOTICE covers the wider Avo
 project, including the app and engine that this renderer excludes.
 
+Emulatte applies that change as patch 0001 of its gfxstream series, and each
+build checks that the patch still does what Avo's file does. The later patches
+are Emulatte's own changes to gfxstream, Copyright 2026 Emulatte contributors,
+under the Apache License 2.0 in gfxstream/LICENSE. The end of this file lists
+every patch with the files it changes. A file that a patch adds carries its
+own notice, and copyright-holders.txt repeats its copyright line.
+gfxstream/host/vulkan/surface_copy_shaders.h holds the two shaders beside it
+as glslang compiled them. It contains no glslang code.
+
 loader/cJSON-LICENSE and source-notices.txt retain notices from the pinned files.
 source-notices.txt also quotes comments crediting Boost, Wine and ANGLE for code in
 cereal, MoltenVK and a gfxstream shader. The Wine and ANGLE comments name no licence.
@@ -218,11 +257,23 @@ These notices do not establish clearance for redistribution.
 Licence directory and source revision
 INDEX
 cat "$work/pins.txt" >> "$out/licenses/INDEX.txt"
+{
+    printf '\ngfxstream patches in the order applied, each with the files it changes\n'
+    for file in "${series[@]}"; do
+        number=${file##*/}
+        awk -v number="${number%%-*}" '
+            /^Subject: \[PATCH\] / && !subject { subject = substr($0, 18); print number " " subject }
+            /^diff --git a\// { print "  " substr($3, 3) }
+            END { if (!subject) exit 1 }
+        ' "$file" || { echo "No subject in $file" >&2; exit 1; }
+    done
+} >> "$out/licenses/INDEX.txt"
 
-cat > "$out/source.properties" <<'METADATA'
+# The last part names the series, so renderers with other patches never look alike.
+cat > "$out/source.properties" <<METADATA
 Pkg.Desc=Emulatte local Metal renderer
 Pkg.Revision=emulatte.1
-Pkg.BuildId=gfxstream-ec3143b4ac34.loader-1.4.365.moltenvk-1.4.0.avo-8758854-astc
+Pkg.BuildId=gfxstream-ec3143b4ac34.loader-1.4.365.moltenvk-1.4.0.avo-8758854-astc.patches-$(cat "${series[@]}" | shasum -a 256 | cut -c 1-12)
 METADATA
 
 mkdir -p "$root/build"
