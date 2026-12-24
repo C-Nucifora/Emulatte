@@ -1,6 +1,6 @@
 # Game controls
 
-This library turns keyboard, mouse, trackpad and controller input into touch contacts. The app does not use it yet. This page lists the lines that connect it.
+This library turns keyboard, mouse, trackpad and controller input into touch contacts and motion readings. The app does not use it yet. This page lists the lines that connect it.
 
 ## What is here
 
@@ -9,7 +9,7 @@ This library turns keyboard, mouse, trackpad and controller input into touch con
 | `ControlEngine` | `ControlEngine.swift`, `ControlMotion.swift` | Inputs to contacts |
 | `ControlProfile` | `ControlProfile.swift`, `ProfileFile.swift` | The controls of one app and their file format |
 | `ProfileStore` | `ProfileStore.swift` | One profile per Android package, in a folder you pass |
-| `ControlPresets` | `ControlPresets.swift` | Three generic starting layouts |
+| `ControlPresets` | `ControlPresets.swift` | Four generic starting layouts |
 | `ControlsSession` | `ControlsSession.swift` | What one display window owns |
 | `ProfileHistory` and editing helpers | `ProfileEditing.swift` | Undo, dragging and warnings for the editor |
 | `ControlsEvents` | `macOS/Player/ControlsEvents.swift` | `NSEvent` in, cursor capture, ticks |
@@ -131,6 +131,7 @@ private func startControls() {
     let session = try ControlsSession(
       profile: profile, width: input.sourceSize.width, height: input.sourceSize.height,
       sink: self, toggleKey: ControlsEvents.toggleKey)
+    session.motionSink = self
     session.setEnabled(UserDefaults.standard.object(forKey: "usesGameControls") as? Bool ?? true)
     let events = ControlsEvents(session: session, view: input)
     events.isAllowed = { [weak self] in self?.input.isInputEnabled == true }
@@ -228,9 +229,79 @@ if !controller.confirmQuit() { return .terminateCancel }
 
 `preview` is nil because `FrameDisplayView` cannot return its last frame yet. The editor then draws a plain rectangle of the display's shape. A `snapshot() -> NSImage?` on `FrameDisplayView` is all it needs.
 
+## Motion and the Shake menu item
+
+Android has one set of sensors across all windows. The focused window drives them.
+The line `session.motionSink = self` above uses this extension in `DisplayWindow.swift`.
+
+```swift
+extension DisplayWindow: MotionSink {
+  func setMotion(_ reading: MotionReading?) {
+    guard let reading else { return control.post(.motionOff) }
+    control.post(.motion(
+      acceleration: reading.acceleration, gyroscope: reading.gyroscope, magnetic: reading.magnetic))
+  }
+
+  var canShake: Bool { canEditGameControls && controls?.isEnabled == true }
+  func shake() {
+    if canShake { controls?.shake(at: ProcessInfo.processInfo.systemUptime) }
+  }
+}
+```
+
+Add this item in `installMenus` beside Enable Game Controls.
+
+```swift
+game.addItem(
+  withTitle: "Shake", action: #selector(LauncherDelegate.shake(_:)), keyEquivalent: ""
+).target = NSApp.delegate
+```
+
+Add the action to `LauncherDelegate` and the case to its menu validation switch.
+
+```swift
+@objc func shake(_ sender: Any?) { controller?.shake() }
+
+// In validateMenuItem(_:)
+case #selector(shake(_:)): return controller?.canShake == true
+```
+
+The menu plays one default shake even with an empty profile. Keep the existing
+`focusLost()` and `controlEvents?.stop()` calls. Stop before closing the control
+socket. Stop calls `session.close()`. Disabling controls, losing focus, loading a
+profile and closing the window all cancel active motion and send `motion off`.
+
+### Steering and shake
+
+Choose **Tilt with A, D and the arrow keys** to steer. A and left lean left.
+D and right lean right. Up pushes the top away. Down pulls it closer.
+In the editor, select Tilt or Shake in the Control picker. Neither has a touch
+point. Version 2 adds both kinds. Version 1 files keep their bindings and
+settings. The next save writes version 2.
+
+| Setting | Default | Range and effect |
+| --- | --- | --- |
+| Maximum tilt | 30° | 1° to 90° from upright. Diagonal input shares the angle. |
+| Response | 0.18 s | 0.1 to 2 s. Large angles can take longer so a reversal fits the gyro range. |
+| Return to rest | On | Off keeps the last target after release. Opposite directions together center that axis. |
+| Mouse steering | Unbound | Hold the binding to steer. Move 200 points for full tilt. Release it to resume the keys. |
+| Shake strength | 18 m/s² | 0.1 to 29 m/s² sideways. This leaves room for gravity at a steady tilt. |
+| Shake duration | 0.5 s | 0.1 to 5 s. Each press starts a fresh burst of whole cycles near 6 Hz. |
+
+One tilt control sets the phone's orientation. Shake adds to it. The sensor
+sits 2 cm above the pivot so turns also accelerate it. The axes follow
+[Android's sensor coordinates](https://developer.android.com/develop/sensors-and-location/sensors/sensors_overview#sensors-coords).
+X points right, Y up and Z out of the screen. Upright gravity reads +9.80665
+on Y. The magnetic field reads (0, 5.9, -48.4) µT. The controls keep the
+heading fixed.
+
+Samples use the window's event and refresh clock. They are at least 10 ms
+apart. A reset goes out immediately, even between ticks. The engine clamps
+each axis to ±39.3 m/s², ±16.46 rad/s and ±2000 µT respectively.
+
 ## Menu items
 
-The Game menu in `installMenus` already has both items. They need no new selectors.
+The Game menu already has these two items.
 
 | Item | Action | State |
 | --- | --- | --- |
@@ -245,4 +316,4 @@ Remove it once the lines above are in. The new editor replaces it, and `startCon
 
 ## Limits
 
-The engine allows ten contacts per display. The editor's ranges are the ones `ControlProfile.validate()` enforces. The editor window opens at 1040 by 700 points and its content cannot go below 760 by 480.
+For touches the engine allows ten contacts per display. The editor's ranges are the ones `ControlProfile.validate()` enforces. The editor window opens at 1040 by 700 points and its content cannot go below 760 by 480.

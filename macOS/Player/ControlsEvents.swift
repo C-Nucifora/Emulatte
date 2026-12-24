@@ -83,7 +83,8 @@ final class ControlsEvents: NSObject {
     self.monitor = nil
     NotificationCenter.default.removeObserver(self)
     trackingMenus = []
-    releaseAll()
+    watchedKeys = []
+    session.close()
     session.onChange = nil
     link?.invalidate()
     link = nil

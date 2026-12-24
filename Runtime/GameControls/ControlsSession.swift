@@ -57,6 +57,12 @@ public protocol ControlsSink: AnyObject {
   func touchesDidChange()
 }
 
+/// A nil reading tells the engine to restore the upright phone.
+@MainActor
+public protocol MotionSink: AnyObject {
+  func setMotion(_ reading: MotionReading?)
+}
+
 /// The game controls of one display window.
 ///
 /// `handle` returns true when the event was used. The window treats any other
@@ -79,6 +85,8 @@ public final class ControlsSession {
   public var onChange: (() -> Void)?
   public private(set) weak var sink: (any ControlsSink)?
 
+  public weak var motionSink: (any MotionSink)?
+
   private var engine = ControlEngine()
   /// Buttons whose press went to the window, whose release must follow it.
   private var passedButtons: Set<MouseButton> = []
@@ -97,8 +105,8 @@ public final class ControlsSession {
   }
 
   public var profile: ControlProfile { engine.profile }
-  /// Whether mouse-look holds the pointer. The host then hides and locks it.
-  public var isPointerCaptured: Bool { engine.isMouseLookCaptured }
+  /// The host hides and locks the pointer for mouse-look and mouse tilt.
+  public var isPointerCaptured: Bool { engine.isMouseLookCaptured || engine.mouseTiltIndex != nil }
   /// Whether anything moves with time alone, so `tick` is due each refresh.
   public var needsTicks: Bool { engine.needsTicks }
   /// Fingers the controls have down.
@@ -119,7 +127,9 @@ public final class ControlsSession {
   /// Lifts everything and replaces the profile. An invalid profile changes
   /// nothing.
   public func load(_ profile: ControlProfile) throws(ProfileError) {
+    let wasMoving = engine.motion.isActive
     let updates = try engine.load(profile)
+    if wasMoving { motionSink?.setMotion(nil) }
     deliver(updates, width: engine.width, height: engine.height)
     onChange?()
   }
@@ -129,7 +139,9 @@ public final class ControlsSession {
   public func setDisplaySize(width: Double, height: Double) {
     // The lifts are at positions of the old size.
     let old = (width: engine.width, height: engine.height)
+    let wasMoving = engine.motion.isActive
     deliver(engine.setDisplaySize(width: width, height: height), width: old.width, height: old.height)
+    if wasMoving && !engine.motion.isActive { motionSink?.setMotion(nil) }
     onChange?()
   }
 
@@ -153,6 +165,17 @@ public final class ControlsSession {
     takenKeys = []
     isPointerReserved = false
     run(.focusLost, at: 0)
+  }
+
+  /// Called by the window before it disconnects the engine.
+  public func close() {
+    focusLost()
+    motionSink = nil
+  }
+
+  /// The Game menu works even when the profile has no shake binding.
+  public func shake(at time: TimeInterval) {
+    if isEnabled { run(.shake, at: time) }
   }
 
   public func releasePointerCapture() {
@@ -257,7 +280,14 @@ public final class ControlsSession {
 
   @discardableResult
   private func run(_ input: GameInput, at time: TimeInterval) -> Bool {
+    let wasMoving = engine.motion.isActive
     let response = engine.handle(input, at: time)
+    // A window that never drove motion must leave the other windows alone.
+    if wasMoving && !engine.motion.isActive {
+      motionSink?.setMotion(nil)
+    } else if let reading = response.motion {
+      motionSink?.setMotion(reading)
+    }
     deliver(response.updates, width: engine.width, height: engine.height)
     onChange?()
     return response.consumed
