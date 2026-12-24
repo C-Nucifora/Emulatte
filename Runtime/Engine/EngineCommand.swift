@@ -44,6 +44,10 @@ public enum EngineCommand: Equatable, Sendable {
   /// Stops answering Android's GPS. Android then repeats the last position it
   /// read since booting, or its built-in one in Mountain View.
   case locationOff
+  /// Android device axes, in m/s² including gravity, rad/s and µT.
+  case motion(acceleration: SIMD3<Double>, gyroscope: SIMD3<Double>, magnetic: SIMD3<Double>)
+  /// Restores the engine's upright readings.
+  case motionOff
   case surface(SurfaceCommand)
 }
 
@@ -96,6 +100,14 @@ extension EngineCommand {
       return enabled ? "microphone on" : "microphone off"
     case .location(let fix):
       return try fix.encoded()
+    case .motion(let a, let g, let m):
+      let values = [a.x, a.y, a.z, g.x, g.y, g.z, m.x, m.y, m.z]
+      guard values.allSatisfy({ Float($0).isFinite }) else {
+        throw .invalidCommand("motion needs nine finite sensor values")
+      }
+      return "motion " + values.map { String($0) }.joined(separator: " ")
+    case .motionOff:
+      return "motion off"
     case .locationOff:
       return "location off"
     }
