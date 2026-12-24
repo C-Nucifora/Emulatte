@@ -17,7 +17,7 @@ import payload
 import policy
 
 # Source build only. These select the product, device and build graph. Stock
-# stays a userdebug phone with its real fingerprints and compiled composer.
+# stays a userdebug phone with its real fingerprints.
 BUILD_ONLY = {
     "PRODUCT_MAKEFILES": "aosp_player_cf_arm64:vendor/emulatte/Image/aosp_player_cf_arm64.mk",
     "COMMON_LUNCH_CHOICES": "aosp_player_cf_arm64-cp4a-user",
@@ -135,9 +135,20 @@ class RepackParity(unittest.TestCase):
             "PRODUCT_BUILD_PVMFW_IMAGE": "false",
         })
         self.assertEqual({p.name for p in IMAGE.glob("*.patch")}, {
-            "cuttlefish.patch", "goldfish-hwc3.patch",  # HWC3 needs a rebuilt Ranchu APEX.
+            "cuttlefish.patch", "goldfish-hwc3.patch",  # The repack compiles HWC3 into the Ranchu APEX.
             "goldfish-external-display.patch",  # Opt-in C++ patch, absent from both defaults.
         })
+
+    def test_composer_patches(self):
+        # player_patches in the README applies the source build's patches by name.
+        readme = (IMAGE / "README.md").read_text()
+        applied = re.findall(r"^    'device/generic/goldfish ([0-9a-f]{40}) ([\w-]+)'", readme, re.M)
+        self.assertEqual(len(applied), 1)
+        revision, name = applied[0]
+        self.assertEqual(self.data["composer"], {"patches": [IMAGE / f"{name}.patch"]})
+        # The repack compiles the same goldfish revision the source build checks.
+        pins = (IMAGE / "composer/inputs.ini").read_text()
+        self.assertIn(f"/device/generic/goldfish/+archive/{revision}.tar.gz", pins)
 
     def test_external_displays_stay_opt_in(self):
         patch = (IMAGE / "goldfish-external-display.patch").read_text()

@@ -4,7 +4,7 @@ Use a disposable instance on an isolated network. Never distribute these images 
 
 ## Build on Linux
 
-Use x86-64 Linux with a case-sensitive filesystem that supports sparse files and hard links. Allow about 30 GB free for the first run. You need a Git checkout, Python 3.10 or newer, Bash, curl, GNU tar, gzip, zip, unzip, coreutils, diffutils, binutils and OpenSSL. The tool downloads its own JDK, Android tools, platform classes and test keys. It needs no root access or AOSP checkout.
+Use x86-64 Linux with a case-sensitive filesystem that supports sparse files and hard links. Allow about 40 GB free for the first run. You need a Git checkout, Python 3.10 or newer, Bash, curl, GNU tar, gzip, zip, unzip, coreutils, diffutils, binutils and OpenSSL. The tool downloads its own JDK, Android tools, platform classes and test keys, and the sources and toolchains for [the composer](../composer/README.md). It needs no root access or AOSP checkout.
 
 Run from the Emulatte root. Choose a private directory outside the repository.
 
@@ -15,7 +15,7 @@ Android/Image/remix/remix.py "$work"
 
 The command prints nine SHA-256 values and the path to a new `images-17174557-*` folder. Copy that folder to the Mac and [boot a fresh instance](../README.md#boot-on-apple-silicon). Keep the files together. Never copy the userdata template over an existing disk.
 
-Each run reads the checkout, including uncommitted edits. It checks every input against [inputs.ini](inputs.ini) before unpacking anything. Downloads go under `$work/cache`. If curl fails through a proxy it retries directly over HTTPS. A digest mismatch stops the run. Check the source before removing a bad cached file. A failed build leaves previous image folders alone. Remove old folders when you no longer need them.
+Each run reads the checkout, including uncommitted edits. It checks every input against [inputs.ini](inputs.ini) before unpacking anything. Downloads go under `$work/cache`. The composer build checks its sources against [its own pins](../composer/inputs.ini) and keeps them and its results in `$work/cache/composer`. If curl fails through a proxy it retries directly over HTTPS. A digest mismatch stops the run. Check the source before removing a bad cached file. A failed build leaves previous image folders alone. Remove old folders when you no longer need them.
 
 The equivalent explicit command is
 
@@ -26,14 +26,16 @@ Android/Image/remix/remix.py --build 17174557 \
 
 Only pinned pairs work. For another compatible CI build, add a section with the image, target-files and OTA tools URLs and SHA-256 values. Check the archive names, EROFS layout, AVB chains, platform signer and policy versions before changing the default. The tool assumes Android 17 arm64, virtual A/B and this Cuttlefish partition layout.
 
-On the 12.9 GB Ubuntu builder two runs with cached downloads took 91 and 101 seconds. The first run also transfers about 5.7 GB. Download time depends on the connection.
+On the 12.9 GB Ubuntu builder a run with cached downloads and a cached composer took about 100 seconds. The first run also transfers about 5.7 GB for the images and tools and 2.7 GB for the composer's inputs. Download time depends on the connection. The first composer build took 7 minutes with its downloads. A changed composer patch costs the next run about 22 seconds.
 
 | Step | Seconds |
 | --- | ---: |
-| Check hashes and unpack tools | 18 |
-| Build and sign both APKs | 2 |
-| Unpack stock, install files and compile policy | 32 |
-| Rebuild EROFS, sign and assemble super | 6 |
+| Check hashes and unpack tools | 20 |
+| Build and sign both APKs | 3 to 4 |
+| Unpack stock | 22 to 23 |
+| Build the composer, cached | under 1 |
+| Install files and compile policy | 10 to 12 |
+| Rebuild EROFS, sign and assemble super | 8 to 9 |
 | Read back, verify and hash images | 33 to 42 |
 
 ## Identify a booted image
@@ -94,7 +96,7 @@ The table lists changes from CI build 17174557. Product variables come from [aos
 | [cuttlefish.patch](../cuttlefish.patch) | Remove product `ro.com.google.locationfeatures` and vendor `remote_provisioning.hostname` and `remote_provisioning.tee.rkp_only` |
 | Same patch and board adb checks | Development exception. Keep stock `set_adb`, product `persist.adb.tcp.port` and stock behaviour for product `ro.adb.secure` and system `service.adb.listen_addrs` |
 | [AndroidProducts.mk](../AndroidProducts.mk), `PRODUCT_NAME`, `PRODUCT_DEVICE`, `PRODUCT_SOONG_ONLY` | Source build only. The lunch target selects the user variant, board and build graph. Repack keeps the stock userdebug identity |
-| [goldfish-hwc3.patch](../goldfish-hwc3.patch) | Source build only. Resizing needs a recompiled composer in the Ranchu APEX. [External displays](../goldfish-external-display.patch) also need compiled code and are opt-in on the source build |
+| [goldfish-hwc3.patch](../goldfish-hwc3.patch) | Compile the patched composer [outside AOSP](../composer/README.md) and replace vendor `com.android.hardware.graphics.composer.ranchu.apex`, signed with the same AOSP test key as stock. [External displays](../goldfish-external-display.patch) stay opt-in on both paths. They need that patch and vendor `ro.vendor.emulatte.external_displays=true` |
 
 ## Add a payload
 
@@ -104,6 +106,7 @@ For settings outside the product makefiles, edit [payload.json](payload.json). S
 - Set `properties` to a partition map such as `{"product":{"persist.example.enabled":"true"}}`. Use strings to set values and `null` to remove a stock property. The tool rejects duplicate keys from the product makefiles. It replaces matching assignments in that partition's build.prop and appends missing ones. Other partitions and saved persistent settings may override them.
 - Add an `overlays` entry such as `{"name":"LocalDefaults","package":"org.local.defaults","partition":"product","resources":"Android/Defaults/res","priority":500}`. Supply an Android resource directory. The tool generates a static overlay targeting `android` by default. Set `target` for a different package. Priority defaults to 999. Check activation in the running guest.
 - Add an `apps` entry such as `{"name":"LocalIme","source":"Android/Ime","partition":"system_ext","allowlist":"Android/Ime/grants.xml"}`. Supply AndroidManifest.xml, Java under src and optional res. The tool signs the APK with the platform key and puts it in priv-app. The optional permissions XML must name the manifest package. Grants merge into the same partition's privapp-permissions file for that package. Conflicting grants and denials fail. Only GuestService has a native build step.
+- Set `composer` to `{"patches":["Android/Image/goldfish-hwc3.patch"]}` to compile the hardware composer from the pinned goldfish source with those patches, applied in order. The tool replaces the Ranchu composer APEX on vendor and keeps its stock file name, owner and label. `null` keeps the stock composer. [The composer build](../composer/README.md) describes the cache and the checks.
 - Append paths to `policy` for system_ext rules and app mappings. Use CIL files ending in `.cil`, files named `seapp_contexts` or `property_contexts`, or the small TE subset used by GuestService. The translator accepts a type with one attribute, typeattribute, app_domain and simple allow rules. It rejects unknown syntax. [app_domain.cil](app_domain.cil) expands the userdebug app_domain and userfaultfd_use macros at [system/sepolicy 7e7e42e3](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/public/te_macros). Review it when changing builds.
 - List vendor TE files under `vendor_policy`. The translator also accepts `allowxperm` for an explicit list of hexadecimal route message numbers on the domain's own socket.
 
@@ -115,9 +118,9 @@ The tool updates the system_ext CIL and mapping digest. The old ODM digest makes
 
 The repack omits the pvmfw descriptor because the Mac has no firmware disk. It signs the four vbmeta images with the AOSP test key. During assembly lpmake can print `Invalid sparse file format at header magic` while probing raw EROFS inputs. Check the command's exit status and final verification.
 
-[verify-images.sh](../verify-images.md) checks the nine files and chain layout. The tool then unpacks the new super image, checks the AVB signatures, hashes and five chain slots, compares both slots against the assembly inputs and compares the extracted trees. It reads back each payload file, removal and property, including the image stamp. It checks the four unchanged top-level images against target-files, APK signatures against the framework, alignment, JNI bytes and symbol, and the display overlay's mirroring value.
+[verify-images.sh](../verify-images.md) checks the nine files and chain layout. The tool then unpacks the new super image, checks the AVB signatures, hashes and five chain slots, compares both slots against the assembly inputs and compares the extracted trees. It reads back each payload file, removal and property, including the image stamp and the composer APEX. It checks the four unchanged top-level images against target-files, APK signatures against the framework, alignment, JNI bytes and symbol, and the display overlay's mirroring value.
 
-The original target-files ZIP describes stock. The repack produces no matching distribution archive. A boot test still needs to check grants, SELinux enforcement, service startup, overlay activation and touch routing. Use the [full source build](../README.md) for the player product, its adb settings and the composer resize patch. Repacking keeps Google's stock composer and product identity.
+The original target-files ZIP describes stock. The repack produces no matching distribution archive. A boot test still needs to check grants, SELinux enforcement, service startup, overlay activation, touch routing and [the rebuilt composer](../composer/README.md#what-a-device-still-has-to-show). Use the [full source build](../README.md) for the player product and its adb settings. Repacking keeps Google's product identity.
 
 Run the offline tests with Python and GNU Make from the repository root.
 

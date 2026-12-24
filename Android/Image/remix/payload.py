@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import composer
 import policy
 import product
 from packages import GUEST, LIBRARY
@@ -31,16 +32,26 @@ def destination(path):
 
 def load(path, guest_only=False):
     data = json.loads(path.read_text())
-    if set(data) != {"apps", "overlays", "files", "policy", "vendor_policy", "properties",
-                     "product_makefiles", "remove_files"}:
+    if set(data) != {"apps", "composer", "overlays", "files", "policy", "vendor_policy",
+                     "properties", "product_makefiles", "remove_files"}:
         raise ValueError(f"unexpected or missing payload section in {path}")
     if guest_only:
         apps = [a for a in data["apps"] if a["name"] == GUEST]
         for app in apps:
             app.pop("allowlist", None)
-        data = dict(apps=apps, overlays=[], files=[], policy=[], vendor_policy=[],
+        data = dict(apps=apps, composer=None, overlays=[], files=[], policy=[], vendor_policy=[],
                     properties={}, remove_files=[])
     else:
+        option = data["composer"]
+        if option is not None:
+            # null keeps the stock composer. Otherwise name the goldfish patches to build with.
+            patches = option.get("patches") if isinstance(option, dict) else None
+            if (not isinstance(patches, list) or not patches or set(option) != {"patches"}
+                    or not all(isinstance(p, str) for p in patches)):
+                raise ValueError(f"invalid composer option: {option}")
+            option["patches"] = [source(p) for p in patches]
+            if not all(p.is_file() for p in option["patches"]):
+                raise ValueError(f"expected patch files in the composer option: {patches}")
         for makefile in data.pop("product_makefiles"):
             product.add_settings(data, source(makefile))
         for name in data["remove_files"]:
@@ -165,6 +176,8 @@ def install(data):
         claim(name).unlink()
     for entry in data["files"]:
         write(entry["destination"], entry["source"])
+    if data.get("composer"):
+        write(composer.APEX, data["composer"]["apex"])
     for part, updates in data["properties"].items():
         path = write(f"{part}/build.prop" if part == "vendor" else f"{part}/etc/build.prop")
         path.write_text(properties(path.read_text(), updates))

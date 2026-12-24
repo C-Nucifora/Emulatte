@@ -7,6 +7,7 @@ from shlex import split
 from subprocess import check_output, run
 from zipfile import ZipFile
 
+import composer
 import packages
 import policy
 import product
@@ -127,6 +128,9 @@ def verify_settings(fs, manifest):
     for entry in manifest["files"]:
         if (fs / entry["destination"]).read_bytes() != entry["source"].read_bytes():
             raise ValueError(f"wrong file: {entry['destination']}")
+    option = manifest["composer"]
+    if option and (fs / composer.APEX).read_bytes() != option["apex"].read_bytes():
+        raise ValueError(f"wrong composer: {composer.APEX}")
     for name in product.STOCK_AUDIO:
         if not (fs / "vendor/etc" / name).is_file():
             raise ValueError(f"missing stock audio policy: {name}")

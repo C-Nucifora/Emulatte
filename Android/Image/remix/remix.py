@@ -20,6 +20,7 @@ from zipfile import ZipFile
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import composer
 import images
 import packages
 import payload
@@ -180,8 +181,13 @@ def main(argv):
             print(f"adb install -r --allow-persistent {shlex.quote(str(apk))} && adb reboot")
             print("This requires the matching preinstalled app and policy. Repack for partition changes.")
             return
-        with step("Unpack stock and install payload"):
+        with step("Unpack stock"):
             images.unpack(cache / archive, cache / target)
+        if manifest["composer"]:
+            with step("Build the composer"):
+                manifest["composer"]["apex"] = composer.build(manifest["composer"],
+                                                              args.work / "cache/composer")
+        with step("Install payload and compile policy"):
             changed = payload.install(manifest)
         with step("Rebuild partitions and sign images"):
             images.pack(changed)

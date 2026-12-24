@@ -4,7 +4,7 @@ The player adds a [guest service](../GuestService/README.md), display settings a
 
 To make a release image without an AOSP build, [re-sign Google's CI build](release/README.md) with private keys. That path has named gaps and has not booted yet.
 
-For guest development, [repack a stock CI image](remix/README.md) in about two minutes with cached inputs. It keeps userdebug, automatic adb and public test keys. Never distribute it.
+For guest development, [repack a stock CI image](remix/README.md) in about two minutes with cached inputs. It keeps userdebug, automatic adb and public test keys. Never distribute it. The repack compiles the composer patch [without an AOSP checkout](composer/README.md).
 
 ## Source revisions
 
@@ -89,7 +89,7 @@ player_patches apply
 
 [goldfish-external-display.patch](goldfish-external-display.patch) makes Android treat the player's secondary scanouts as external displays. Android 17 may keep a new external display disabled until the user gives consent. This patch stays opt-in until tested on a booted guest. The patched composer reports a secondary display as external only while `ro.vendor.emulatte.external_displays` is true, and nothing sets that property by default.
 
-To try it, add `ro.vendor.emulatte.external_displays=true` to `PRODUCT_VENDOR_PROPERTIES` in [the product](aosp_player_cf_arm64.mk). Both image paths take vendor properties from there. For a source build, also apply the patch to `device/generic/goldfish` after `player_patches apply` and reverse it before `player_patches remove`. [The parity test](../../Tests/Android/test_remix_parity.py) fails while the property is set, which keeps it out of the defaults.
+To try it, add `ro.vendor.emulatte.external_displays=true` to `PRODUCT_VENDOR_PROPERTIES` in [the product](aosp_player_cf_arm64.mk). Both image paths take vendor properties from there. For a source build, also apply the patch to `device/generic/goldfish` after `player_patches apply` and reverse it before `player_patches remove`. For a repack, also append the patch to `composer.patches` in [payload.json](remix/payload.json). [The parity test](../../Tests/Android/test_remix_parity.py) fails while the property is set, which keeps it out of the defaults.
 
 Before changing source revisions, running another `repo sync` or building a different product, run `player_patches remove` against the same two patch files. Check both repositories with `git status --short`. Preserve unrelated edits. To update the player sources, compare the old overlay with the new checkout and replace only the files from this project.
 

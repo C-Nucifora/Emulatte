@@ -4,6 +4,11 @@
         "Android/Image/input/input.mk",
         "Android/Image/keyboard/keyboard.mk"
     ],
+    "composer": {
+        "patches": [
+            "Android/Image/goldfish-hwc3.patch"
+        ]
+    },
     "apps": [
         {
             "name": "EmulatteGuestService",

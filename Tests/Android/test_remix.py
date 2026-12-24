@@ -14,10 +14,15 @@ from xml.etree import ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOL = ROOT / "Android/Image/remix"
-sys.path.insert(0, str(TOOL))
+IMAGE = ROOT / "Android/Image"
+TOOL = IMAGE / "remix"
+sys.path[:0] = [str(TOOL), str(IMAGE / "composer")]
+import build as composer_build
+import composer
+import images
 import payload
 import policy
+import product
 import remix
 
 
@@ -138,6 +143,56 @@ class Payload(Scratch):
         self.assertIn("product/priv-app/Extra/Extra.apk 0 0 644", config)
         self.assertNotIn("build.prop", config)
 
+    def test_composer_option(self):
+        text = (TOOL / "payload.json").read_text()
+        path = self.work / "payload.json"
+        hwc3 = "Android/Image/goldfish-hwc3.patch"
+
+        def load(option):
+            data = json.loads(text)
+            data["composer"] = option
+            path.write_text(json.dumps(data))
+            return payload.load(path)["composer"]
+
+        # The development image builds the resize patch by default. null keeps the stock composer.
+        self.assertEqual(payload.load(TOOL / "payload.json")["composer"], {"patches": [ROOT / hwc3]})
+        self.assertIsNone(payload.load(TOOL / "payload.json", guest_only=True)["composer"])
+        self.assertIsNone(load(None))
+        both = [hwc3, "Android/Image/goldfish-external-display.patch"]
+        self.assertEqual(load({"patches": both}), {"patches": [ROOT / p for p in both]})
+        for option in ({}, [], "stock", False, {"patches": []}, {"patches": hwc3}, {"patches": [1]},
+                       {"patches": ["Android/Image/missing.patch"]}, {"patches": ["Android/Image"]},
+                       {"patches": ["../outside.patch"]}, {"patches": [hwc3], "apex": "prebuilt.apex"}):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                load(option)
+        data = json.loads(text)
+        del data["composer"]
+        path.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            payload.load(path)
+
+    def test_install_replaces_the_stock_composer(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        Path("META").mkdir()
+        stock = Path("fs") / composer.APEX
+        stock.parent.mkdir(parents=True)
+        stock.write_bytes(b"stock")
+        Path("built.apex").write_bytes(b"patched")
+        data = {"files": [], "properties": {}, "apps": [], "overlays": [], "policy": [],
+                "composer": {"apex": Path("built.apex")}}
+        with patch("policy.compile_policy"):
+            self.assertEqual(payload.install({**data, "composer": None}), {"system_ext"})
+            self.assertEqual(stock.read_bytes(), b"stock")
+            self.assertEqual(payload.install(data), {"system_ext", "vendor"})
+        self.assertEqual(stock.read_bytes(), b"patched")
+        # The stock entry keeps its owner, mode and label.
+        self.assertEqual(Path("META/vendor_filesystem_config.txt").read_text(), "")
+        # A loose file for the same path would hide which composer the image carries.
+        data["files"] = [{"source": Path("built.apex"), "destination": composer.APEX}]
+        with patch("policy.compile_policy"), self.assertRaisesRegex(ValueError, "duplicate"):
+            payload.install(data)
+
     def test_checkout_sources(self):
         data = payload.load(TOOL / "payload.json")
         app = next(a for a in data["apps"] if a["name"] == "EmulatteGuestService")
@@ -218,6 +273,45 @@ class Payload(Scratch):
             payload.merge_allowlist(b"", xml, "other")
         with self.assertRaises(ValueError):
             payload.merge_allowlist(xml, xml.replace(b"<permission ", b"<deny-permission "), "app")
+
+
+class Composer(Scratch):
+    def test_build_runs_the_standalone_build_on_the_unpacked_image(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        cache = self.work / "cache/composer"
+        patches = [IMAGE / "goldfish-hwc3.patch", IMAGE / "goldfish-external-display.patch"]
+        with patch("subprocess.run") as run:
+            output = composer.build({"patches": patches}, cache)
+        self.assertEqual(output, self.work / "composer.apex")
+        self.assertEqual(run.call_args.kwargs, {"check": True})
+        command = [str(c) for c in run.call_args.args[0]]
+        self.assertEqual(command[:3], [sys.executable, "-B", str(IMAGE / "composer/build.py")])
+        self.assertTrue(os.access(command[2], os.X_OK))
+        # The build's own parser accepts the command and sees the same inputs.
+        args = composer_build.arguments(command[3:])
+        self.assertEqual((args.cache, args.patches, args.apex), (cache, patches, output))
+        self.assertEqual(args.stock_apex, Path("fs") / composer.APEX)
+        self.assertEqual(args.otatools, self.work / "ota")
+        self.assertEqual(args.system_lib64, Path("fs/system/system/lib64"))
+        # The repacker and the standalone build name the same APEX.
+        self.assertEqual(Path(composer.APEX).name, composer_build.apex.NAME)
+
+    def test_verify_reads_back_the_composer(self):
+        fs = self.work / "fs"
+        (fs / composer.APEX).parent.mkdir(parents=True)
+        (fs / composer.APEX).write_bytes(b"patched")
+        (fs / "vendor/etc").mkdir()
+        for name in product.STOCK_AUDIO:
+            (fs / "vendor/etc" / name).touch()
+        built = self.work / "built.apex"
+        built.write_bytes(b"patched")
+        manifest = {"remove_files": [], "files": [], "properties": {}, "composer": {"apex": built}}
+        images.verify_settings(fs, manifest)
+        built.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "wrong composer"):
+            images.verify_settings(fs, manifest)
+        images.verify_settings(fs, {**manifest, "composer": None})
 
 
 class Policy(Scratch):
