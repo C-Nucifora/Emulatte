@@ -1,0 +1,206 @@
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import lzma
+import os
+import re
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("image_package", ROOT / "Tools/Release/image-package.py")
+image_package = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(image_package)
+
+CHUNK = 1024
+
+
+def contents():
+    """Nine small images: random data, a long run of zeros, repeats and odd sizes."""
+    images = {name: name.encode() * 40 for name in image_package.IMAGE_NAMES}
+    noise = b"".join(hashlib.sha256(bytes([n])).digest() for n in range(100))
+    images["super.img"] = noise[:CHUNK] + bytes(3 * CHUNK) + noise[:CHUNK] + b"tail"
+    images["userdata.img"] = bytes(2 * CHUNK)
+    images["boot.img"] = b"x"
+    return images
+
+
+@unittest.skipUnless(shutil.which("openssl"), "signatures need openssl")
+class ImagePackageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shared = tempfile.TemporaryDirectory()
+        base = Path(cls.shared.name)
+        cls.key, cls.public = base / "key.pem", base / "key.pub.pem"
+        cls.other_key, cls.other_public = base / "other.pem", base / "other.pub.pem"
+        image_package.keygen(cls.key, cls.public)
+        image_package.keygen(cls.other_key, cls.other_public)
+        cls.images = base / "images"
+        cls.images.mkdir()
+        for name, data in contents().items():
+            (cls.images / name).write_bytes(data)
+        cls.built = base / "package"
+        image_package.build(cls.images, cls.built, cls.key, "test-1", 1, "0.1.0", chunk_size=CHUNK)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shared.cleanup()
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.package = self.folder / "package"
+        shutil.copytree(self.built, self.package)
+
+    def manifest(self):
+        return json.loads((self.package / "manifest.json").read_bytes())
+
+    def resign(self, manifest):
+        """A validly signed manifest with whatever a test put in it."""
+        path = self.package / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        image_package.sign(path, self.package / "manifest.json.sig", self.key)
+
+    def rejects(self, pattern, **options):
+        with self.assertRaisesRegex(image_package.PackageError, pattern):
+            image_package.verify(self.package, self.public, **options)
+
+    def stored_chunk(self, name="super.img", number=0):
+        entry = next(f for f in self.manifest()["files"] if f["name"] == name)
+        return self.package / "chunks" / (entry["chunks"][number]["compressedSha256"] + ".xz")
+
+    def test_extracts_the_same_bytes(self):
+        output = self.folder / "out"
+        manifest = image_package.verify(self.package, self.public, extract=output)
+        self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, contents())
+        self.assertEqual(manifest["version"], "test-1")
+
+    def test_identity_matches_the_apps_instance_digest(self):
+        listing = "".join(
+            "%s\0%s\n" % (name, hashlib.sha256(data).hexdigest()) for name, data in sorted(contents().items()))
+        self.assertEqual(self.manifest()["identity"], hashlib.sha256(listing.encode()).hexdigest())
+
+    def test_image_names_match_the_app(self):
+        source = (ROOT / "Shared/PlayerCore/RuntimeConfiguration.swift").read_text()
+        block = re.search(r"let imageNames = \[(.*?)\]", source, re.DOTALL)[1]
+        self.assertEqual(tuple(sorted(re.findall(r'"([^"]+)"', block))), image_package.IMAGE_NAMES)
+
+    def test_zero_runs_and_repeats_are_not_stored_twice(self):
+        files = {f["name"]: f for f in self.manifest()["files"]}
+        chunks = files["super.img"]["chunks"]
+        self.assertEqual([c.get("zero", False) for c in chunks], [False, True, True, True, False, False])
+        self.assertEqual(chunks[0]["compressedSha256"], chunks[4]["compressedSha256"])
+        self.assertTrue(all(c["zero"] for c in files["userdata.img"]["chunks"]))
+
+    def test_building_twice_gives_the_same_manifest(self):
+        again = self.folder / "again"
+        image_package.build(self.images, again, self.key, "test-1", 1, "0.1.0", chunk_size=CHUNK, jobs=1)
+        self.assertEqual((again / "manifest.json").read_bytes(), (self.built / "manifest.json").read_bytes())
+
+    def test_rejects_a_changed_manifest(self):
+        path = self.package / "manifest.json"
+        path.write_bytes(path.read_bytes().replace(b'"test-1"', b'"test-2"'))
+        self.rejects("signature")
+
+    def test_rejects_another_key(self):
+        with self.assertRaisesRegex(image_package.PackageError, "signature"):
+            image_package.verify(self.package, self.other_public)
+
+    def test_rejects_a_damaged_chunk(self):
+        path = self.stored_chunk()
+        path.write_bytes(path.read_bytes()[:-1] + b"?")
+        self.rejects("damaged")
+
+    def test_rejects_a_partial_chunk(self):
+        path = self.stored_chunk()
+        path.write_bytes(path.read_bytes()[:10])
+        self.rejects("incomplete")
+
+    def test_rejects_a_missing_chunk_and_leaves_no_output(self):
+        self.stored_chunk("vendor_boot.img").unlink()
+        self.rejects("Cannot read", extract=self.folder / "out")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["package"])
+
+    def test_rejects_a_chunk_that_inflates_past_its_size(self):
+        manifest = self.manifest()
+        chunk = manifest["files"][0]["chunks"][0]
+        bomb = lzma.compress(bytes(1 << 24), format=lzma.FORMAT_XZ)
+        # Small enough to pass the bound on compressed size, so only inflating it can tell.
+        self.assertLessEqual(len(bomb), image_package.compressed_limit(chunk["size"]))
+        chunk.update(compressedSize=len(bomb), compressedSha256=hashlib.sha256(bomb).hexdigest())
+        (self.package / "chunks" / (chunk["compressedSha256"] + ".xz")).write_bytes(bomb)
+        self.resign(manifest)
+        self.rejects("size the manifest gives")
+
+    def test_rejects_signed_manifests_that_are_unsafe(self):
+        def change(edit):
+            manifest = self.manifest()
+            edit(manifest)
+            return manifest
+
+        cases = {
+            "nine images": lambda m: m["files"][0].update(name="../boot.img"),
+            "number of chunks": lambda m: m["files"][2]["chunks"].pop(),
+            "chunk size": lambda m: m["files"][2]["chunks"][0].update(size=CHUNK + 1),
+            "chunkSize": lambda m: m.update(chunkSize=1 << 40),
+            "SHA-256": lambda m: m["files"][2]["chunks"][0].update(compressedSha256="../../etc/passwd"),
+            "identity": lambda m: m.update(identity="0" * 64),
+            "format": lambda m: m.update(format=2),
+            "sequence": lambda m: m.update(sequence=True),
+        }
+        original = (self.package / "manifest.json").read_bytes()
+        for pattern, edit in cases.items():
+            with self.subTest(pattern):
+                (self.package / "manifest.json").write_bytes(original)
+                self.resign(change(edit))
+                self.rejects(pattern)
+
+    def test_requires_a_new_enough_app(self):
+        image_package.verify(self.package, self.public, app_version="0.1.0")
+        image_package.verify(self.package, self.public, app_version="1.0")
+        self.rejects("app version 0.1.0", app_version="0.0.9")
+
+    def test_build_refuses_bad_inputs(self):
+        images = self.folder / "images"
+        shutil.copytree(self.images, images)
+        output = self.folder / "out"
+
+        def refuses(pattern, key=self.key, target=output):
+            with self.assertRaisesRegex(image_package.PackageError, pattern):
+                image_package.build(images, target, key, "v", 1, "0.1.0", chunk_size=CHUNK)
+
+        refuses("already exists", target=self.package)
+        (images / "boot.img").write_bytes(b"")
+        refuses("empty")
+        (images / "boot.img").unlink()
+        os.symlink(self.images / "boot.img", images / "boot.img")
+        refuses("regular file")
+        (images / "boot.img").unlink()
+        refuses("missing boot.img")
+        self.assertFalse(output.exists())
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["images", "package"])
+
+    def test_keygen_keeps_an_existing_key(self):
+        before = self.key.read_bytes()
+        with self.assertRaisesRegex(image_package.PackageError, "never overwritten"):
+            image_package.keygen(self.key, self.folder / "new.pub")
+        self.assertEqual(self.key.read_bytes(), before)
+        self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
+
+    def test_command_line(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            image_package.main(["verify", str(self.package), "--public-key", str(self.public)])
+        self.assertIn("all nine images match", output.getvalue())
+        with self.assertRaises(SystemExit) as failure:
+            image_package.main(["verify", str(self.package), "--public-key", str(self.other_public)])
+        self.assertIn("signature", str(failure.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
