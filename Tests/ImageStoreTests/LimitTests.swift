@@ -105,4 +105,84 @@ struct LimitTests {
     memory[16] = 30
     #expect(throws: ImageStoreError.decoderMemory) { try decode(memory, as: size) }
   }
+
+  @Test func signatureForms() throws {
+    let fixture = try Fixture()
+    let bytes = try #require(try fixture.make().files["manifest.json"])
+    let signature = try fixture.signature(bytes)
+    func parse(_ signature: Data) throws {
+      _ = try Manifest(
+        bytes: bytes, signature: signature, keys: [fixture.key.publicKey], appVersion: "1.2")
+    }
+    try parse(signature)
+    let raw = try P256.Signing.ECDSASignature(derRepresentation: signature).rawRepresentation
+    let longLength: Data = Data([0x30, 0x81] as [UInt8]) + signature.dropFirst()
+    let zeros: [UInt8] = [0x30, 6, 2, 1, 0, 2, 1, 0]
+    let otherCurve = try P384.Signing.PrivateKey().signature(for: bytes).derRepresentation
+    let refused: [Data] = [
+      Data(), raw, signature + Data([0]), signature.dropLast(), longLength, Data(zeros), otherCurve,
+    ]
+    for form in refused {
+      #expect(throws: ImageStoreError.badSignature) { try parse(form) }
+    }
+    #expect(throws: ImageStoreError.badSignature) {
+      try Manifest(bytes: bytes, signature: signature, keys: [], appVersion: "1.2")
+    }
+  }
+
+  /// Every block has its own dictionary size, so the first header is not enough.
+  @Test func laterXZBlocks() throws {
+    let fixture = try Fixture()
+    try fixture.run(["python3", "-B", "-c", Self.twoBlocks])
+    func decode(_ data: Data) throws -> Data {
+      let path = fixture.root.appending(path: "test.xz")
+      try data.write(to: path)
+      let file = try FileHandle(forReadingFrom: path)
+      defer { try? file.close() }
+      var output = Data()
+      try XZ.decode(file, size: 2) { output.append($0) }
+      return output
+    }
+    func load(_ bits: Int) throws -> Data {
+      try Data(contentsOf: fixture.root.appending(path: "\(bits).xz"))
+    }
+    let good = try load(22)
+    #expect(try decode(good) == Data("ab".utf8))
+    #expect(try decode(load(29)) == Data("ab".utf8))
+    for bits in [30, 40] {
+      #expect(throws: ImageStoreError.decoderMemory) { try decode(load(bits)) }
+    }
+    #expect(throws: ImageStoreError.invalidXZ) { try decode(good + Data(count: 4)) }
+    for count in 0..<good.count {
+      #expect(throws: ImageStoreError.invalidXZ) { try decode(good.prefix(count)) }
+    }
+    for bit in 0..<good.count * 8 {
+      var damaged = good
+      damaged[bit / 8] ^= 1 << (bit % 8)
+      #expect(throws: ImageStoreError.self) { try decode(damaged) }
+    }
+  }
+
+  private static let twoBlocks = """
+    import lzma, struct, sys, zlib
+    def number(n):
+        out = b""
+        while n > 127:
+            out, n = out + bytes([n & 127 | 128]), n >> 7
+        return out + bytes([n])
+    def crc(data): return data + struct.pack("<I", zlib.crc32(data))
+    def pad(data): return data + bytes(-len(data) % 4)
+    def stream(blocks):
+        body, index = b"", b"\\0" + number(len(blocks))
+        for bits, raw in blocks:
+            packed = lzma.compress(raw, lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 16}])
+            header = crc(b"\\x02\\0\\x21\\x01" + bytes([bits]) + bytes(3))
+            body += pad(header + packed) + struct.pack("<I", zlib.crc32(raw))
+            index += number(len(header) + len(packed) + 4) + number(len(raw))
+        index = crc(pad(index))
+        footer = struct.pack("<I", len(index) // 4 - 1) + b"\\0\\x01"
+        return b"\\xfd7zXZ\\0" + crc(b"\\0\\x01") + body + index + struct.pack("<I", zlib.crc32(footer)) + footer + b"YZ"
+    for bits in (22, 29, 30, 40):
+        open("%d.xz" % bits, "wb").write(stream([(22, b"a"), (bits, b"b")]))
+    """
 }
