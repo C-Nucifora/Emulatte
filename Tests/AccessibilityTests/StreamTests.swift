@@ -153,6 +153,39 @@ struct StreamTests {
     #expect(received == true)
   }
 
+  @Test func waitsForLiveRegionEventsAndDropsOldProxiesOnReconnect() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (spoken, sink) = AsyncStream.makeStream(of: Bool.self)
+    let mirror = DisplayMirror(
+      tree: tree, perform: { _ in Issue.record("An old proxy acted on a new watch.") },
+      announce: { text, high in sink.yield(text == "Update" && !high) })
+    defer { mirror.clear() }
+    func region(_ seq: Int) throws -> GuestAccessibilityEvent {
+      let json = """
+        {"seq":\(seq),"roots":[7],"focus":null,"truncated":false,"nodes":[
+         {"id":7,"role":"button","bounds":[0,0,40,40],"children":[],
+          "live":"assertive","label":"Step \(seq)","actions":["click"]}]}
+        """
+      return .snapshot(try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8)))
+    }
+    mirror.receive(try region(8))
+    let old = try #require(tree.roots.first)
+    mirror.receive(try region(9))
+    #expect(tree.roots.first === old)
+    mirror.receive(.announce(text: "Update", highPriority: false))
+    var iterator = spoken.makeAsyncIterator()
+    let guestOnly = await iterator.next()
+    #expect(guestOnly == true)
+    mirror.receive(.disconnected)
+    mirror.receive(.ready)
+    mirror.receive(try region(1))
+    #expect(tree.roots.count == 1)
+    #expect(tree.roots.first !== old)
+    #expect(!old.accessibilityPerformPress())
+  }
+
   @Test func dropsSpeechUntilTheFirstUnlockedSnapshot() async throws {
     let host = NSView(frame: .zero)
     let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }

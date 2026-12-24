@@ -186,6 +186,68 @@ struct AccessibilityTests {
     #expect(image.accessibilityFrame() == .zero)
   }
 
+  @Test func mapsRotatedBoundsOnceWhenTheFirstLandscapeFrameArrives() throws {
+    final class Video {
+      var geometry = DisplayGeometry(
+        video: CGRect(x: 80, y: 10, width: 300, height: 600),
+        pixels: CGSize(width: 600, height: 1200))
+    }
+    let video = Video()
+    let tree = AccessibilityTree(host: host) { video.geometry }
+    tree.post = { _, _ in }
+    tree.apply(try snapshot(#"{"id":1,"role":"button","bounds":[20,50,120,150],"children":[]}"#))
+    let button = try #require(tree.roots.first)
+    #expect(button.accessibilityFrame() == CGRect(x: 90, y: 535, width: 50, height: 50))
+
+    // DisplayWindow clears sourceSize until the new layout presents its first frame.
+    video.geometry = DisplayGeometry(video: .zero, pixels: .zero)
+    tree.apply(
+      try snapshot(
+        #"{"id":1,"role":"button","bounds":[1050,20,1150,120],"children":[]}"#, seq: 2))
+    #expect(button.accessibilityFrame() == .zero)
+    #expect(tree.hitTest(CGPoint(x: 590, y: 300)) == nil)
+
+    video.geometry = DisplayGeometry(
+      video: CGRect(x: 40, y: 60, width: 600, height: 300),
+      pixels: CGSize(width: 1200, height: 600))
+    #expect(button.accessibilityFrame() == CGRect(x: 565, y: 300, width: 50, height: 50))
+    #expect(tree.hitTest(CGPoint(x: 590, y: 325)) === button)
+    #expect(tree.hitTest(CGPoint(x: 590, y: 370)) == nil)
+  }
+
+  @Test func respectsMaskedValuesSeparateLabelsAndOmittedRanges() throws {
+    let tree = makeTree()
+    tree.apply(
+      try snapshot("""
+        {"id":1,"role":"window","bounds":[0,0,200,400],"children":[2,3,4,5]},
+        {"id":2,"role":"text","bounds":[0,0,40,20],"children":[],"value":"Name"},
+        {"id":3,"role":"textField","bounds":[0,20,40,40],"children":[],"password":true,
+         "value":"••","selection":[0,2],"hint":"Enter text"},
+        {"id":4,"role":"progress","bounds":[0,40,40,60],"children":[]},
+        {"id":5,"role":"checkbox","bounds":[0,60,40,80],"children":[],"checked":1}
+        """))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    let items = window.state.children
+    try #require(items.count == 4)
+    #expect(items[0].accessibilityRole() == .staticText)
+    let field = items[1]
+    #expect(field.accessibilitySubrole() == .secureTextField)
+    #expect(field.accessibilityLabel() == nil)
+    #expect(field.accessibilityPlaceholderValue() != nil)
+    #expect(field.accessibilityNumberOfCharacters() == 2)
+    guard field.accessibilityValue() as? String == "••", field.accessibilitySelectedText() == "••"
+    else {
+      Issue.record("The secure field lost its masking.")
+      return
+    }
+    #expect(items[2].accessibilityMinValue() == nil)
+    #expect(items[2].accessibilityMaxValue() == nil)
+    #expect(items[2].accessibilityValue() == nil)
+    #expect(items[3].accessibilityRole() == .checkBox)
+    #expect(items[3].accessibilitySubrole() == nil)
+    #expect(items[3].accessibilityValue() as? Int == 1)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(

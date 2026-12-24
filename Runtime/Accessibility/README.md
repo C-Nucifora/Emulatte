@@ -16,14 +16,15 @@ Both processes observe the VoiceOver and Switch Control properties of
 `NSWorkspace` with KVO. Either setting enables the streams. Turning off both
 cancels the tasks and shuts down their sockets. The session socket keeps
 Android's service enabled. Pause and shutdown close it too. A watch can start
-before the manager connects. On a disabled watch, busy or unavailable service,
-or lost connection, retry after one second. Stop on an unknown operation,
-an unrecognized rejection or a malformed reply.
+before the manager connects. Turning the service off in Android Settings
+ends the session with `disconnected`. The manager reopens it after one second
+if either Mac feature still needs it. The same retry applies to a disabled
+watch, a busy or unavailable service and a lost connection. An unknown
+operation, an unrecognized rejection or a malformed reply stops retries.
 
 ## Wiring
 
-The call sites below still need to be added when integrating the player.
-Import `AccessibilityBridge` in both files.
+Import `AccessibilityBridge` in both player files.
 
 In `LibraryModel.swift`, store the session next to the notification relay.
 Connect before the `ownsEngine` guard so an attached guest works too.
@@ -80,17 +81,18 @@ Adding children alone would leave AppKit hitting the video view and reporting
 the first responder as the focused element. The hook exposes a group while
 attached. It falls back to AppKit for native status content.
 
-A successful field focus or press and a snapshot showing input focus on the
-same proxy let the key window's input view take keyboard events. The reply
-and snapshot can arrive in either order. Losing field focus, losing the key
-window, pausing or clearing the watch revokes that permission. A normal mouse
-click still works independently.
+A successful field focus or press lets the key window take keyboard events
+once the snapshot shows input focus on the same proxy. Either can arrive
+first. Android skips unchanged snapshots, so an already focused field can
+use the cached focus immediately. Losing field focus, losing the key window,
+pausing or clearing the watch revokes that permission. A normal mouse click
+still works independently.
 
 ## Mapping
 
 | Android | AppKit |
 | --- | --- |
-| window, group, unknown | AXGroup inside the real Mac window |
+| window, group, unknown | AXGroup inside the real Mac window. Window nodes have no actions. |
 | dialog | AXGroup with AXApplicationDialog |
 | button, popup | AXButton, AXPopUpButton |
 | checkbox, switch | AXCheckBox, with AXSwitch for a switch |
@@ -107,35 +109,65 @@ click still works independently.
 | checked, expanded, selected, enabled | Numeric value 0, 1 or 2, expansion, selection and enabled state |
 | selection | UTF-16 offsets converted to a location and length |
 | click, longClick, increment, decrement | AXPress first, AXShowMenu, AXIncrement, AXDecrement |
-| focus, a11yFocus | Input focus for fields, accessibility focus for other controls |
+| focus, a11yFocus | Keyboard focus and AXScrollToVisible respectively. Revealing a view never grants typing. |
 | scroll actions | Page actions and named custom actions for VoiceOver |
 | setText, setSelection | AXValue and AXSelectedTextRange setters on fields |
 | expand, collapse, dismiss, custom | Expansion setter and named actions. Custom requests carry only the id. |
 
 See Chromium's [Mac accessibility implementation](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/ax_platform_node_cocoa.mm)
-for the press order, table role and naming conventions. The guest supplies
-password bullets and generates announcements for live regions. Do not log
-nodes, action payloads, announcements or free-form guest errors.
+for the press order, table role and naming conventions.
+
+## Guest behavior
+
+- A truncated snapshot can contain a shortened value. The guest gives no
+  per-field flag. Disable `setText` on all fields in that snapshot and check
+  again before sending queued edits. A complete snapshot restores the setter
+  where Android offers it. Selection within the visible prefix and ordinary
+  keyboard input still work. A per-value flag from Android would let complete
+  fields stay writable when a different node caused truncation.
+- Android masks even revealed passwords, including ordinary fields that use
+  `textVisiblePassword`. Keep the secure subrole and the supplied bullets.
+  Selection offsets are sorted UTF-16 positions within the supplied text.
+  An absent range leaves the current value and endpoints unknown.
+- Compose can report a switch or tab through a localized description. The
+  guest recognizes English and otherwise picks a fallback role. Keep that
+  role. Leave a separate label view in traversal order. Only the guest can
+  reliably supply localized roles or link a label to its field.
+- Only `announce` events trigger speech. The guest compares live regions.
+  It omits general Android announcements that may contain keyboard input.
+  Never log nodes, action payloads, announcements or free-form guest errors.
 
 ## Threading and bounds
 
 Socket reads and JSON decoding run on a dispatch worker. A watch waits for
 the main actor to apply each event. Only the main actor touches the mirror
 and AppKit. Getters read local state. Frames use the current aspect-fitted
-`InputView.videoRect` in screen points and flip Android's Y axis. No window
-move or resize needs another snapshot.
+`InputView.videoRect` in screen points and flip Android's Y axis. Android
+already rotates the bounds. The Mac turns the window and updates
+`input.sourceSize` on the first new frame. Use that size directly. The
+panel dimensions in `displays` ignore rotation. No window move or resize
+needs another snapshot.
 
-Keep one proxy per reachable id within a watch. Post changes after replacing
-all relationships. A removed proxy loses its data and cannot perform actions.
+Android assigns ids for the session. Keep a proxy for each reachable id
+within a watch. A new watch restarts sequence numbers and may belong to a
+new session, so discard old proxies on disconnect. Post changes after
+replacing all relationships. A removed proxy loses its data and cannot act.
 Lock and disconnect clear the tree and cancel edits and speech. Send actions
 in order, one in flight per display, with no queue cap. Only snapshot changes
 trigger value notifications. A 150 ms debounce keeps the last announcement
 in a burst and retains high priority if any message requested it.
 
-The transport uses the existing 1 MiB request and 16 MiB reply bounds. The
-guest sends up to about 1,500 nodes per snapshot at intervals of at least
-100 ms. The Mac adds no node cap or snapshot throttle. The test suites
-allow one minute per test to catch stalled reads.
+The transport uses the existing 1 MiB request and 16 MiB reply bounds.
+Android reads up to 6,000 views at depth 100. Each snapshot holds up to
+1,500 nodes at depth 32, with 4 KiB per UTF-8 string and a 1 MiB text budget.
+Each custom action costs another 40 bytes. After 100,000 numbered views the
+guest keeps ids only for views still shown. It never reuses a number.
+
+Android waits at least 100 ms between reads and checks again after 500 ms
+of quiet for animation changes. Idle watches check the lock and connection
+every second. The service waits up to 10 seconds to connect and 5 seconds
+to disconnect. The Mac adds no node cap, polling or snapshot throttle.
+The test suites allow one minute per test to catch stalled reads.
 
 ## Checks on a Mac
 
@@ -156,3 +188,8 @@ allow one minute per test to catch stalled reads.
 6. Pause, resume, reopen an app and restart the guest. Test an older guest.
    Leave Switch Control on while turning VoiceOver off. Turn off the last
    feature and confirm all watches close and Android disables the service.
+7. With VoiceOver on, disable the service in Android Settings. Check that it
+   reconnects. Rotate a window and check the corners and hit targets again.
+8. Open a field longer than 4 KiB. Verify that AXValue is read-only and
+   keyboard edits preserve the unseen suffix. Try a revealed password,
+   a localized Compose switch and a field with a separate label.
