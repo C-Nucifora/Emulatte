@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
+FEATURES = "stats subscribe-displays verified-boot"
+
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
 socketserver.ThreadingUnixStreamServer.daemon_threads = True
@@ -114,7 +116,7 @@ class WindowSimulator(Simulator):
     def command(self, line):
         self.log(command=line)
         if line == "features":
-            return "stats subscribe-displays"
+            return FEATURES
         if line == "stats":
             fields = [f"display{s.port}.published={s.sequence} display{s.port}.read=0 "
                       f"display{s.port}.skipped=0 display{s.port}.unchanged=0"
@@ -158,13 +160,19 @@ class WindowSimulator(Simulator):
 
 def main():
     if sys.argv[1:] == ["--version"]:
-        print("avo-vmm 0.1.0 developer")
+        print("avo-vmm 0.1.0 release")
+        return
+    if sys.argv[1:] == ["--features"]:
+        print(FEATURES)
         return
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["cuttlefish"])
     parser.add_argument("images", type=Path)
     parser.add_argument("--runtime", required=True, type=Path)
+    parser.add_argument("--avb-key", required=True, type=Path)
     args, _ = parser.parse_known_args()
+    if args.avb_key.read_bytes() != b"smoke public key":
+        parser.error("Wrong public key")
     with open(os.environ["SMOKE_TRACE"], "x") as trace:
         engine = WindowSimulator(args.runtime)
         engine.trace = trace

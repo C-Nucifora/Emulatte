@@ -76,8 +76,11 @@ def configuration(home):
     images.mkdir()
     for name in IMAGES:
         (images / f"{name}.img").write_bytes(name.encode())
+    key = home / "smoke.avbpubkey"
+    key.write_bytes(b"smoke public key")
     settings = dict(mode="managed", executable=(HERE / "avo-vmm").as_uri(), images=images.as_uri(),
-                    cpus=4, memoryMiB=4096, displayWidth=720, displayHeight=1280, refreshRate=60)
+                    avbKey=key.as_uri(), cpus=4, memoryMiB=4096, displayWidth=720,
+                    displayHeight=1280, refreshRate=60)
     # NSArgumentDomain interprets a hexadecimal property list value as Data.
     return "<" + json.dumps(settings).encode().hex() + ">"
 
@@ -219,7 +222,10 @@ def exercise(driver, output, home, stack):
     record = json.loads(session.read_text())
     check(record["manager"] == manager, "Wrong session owner")
     version, = session.parent.glob("Instances/*/EngineVersion.txt")
-    check(version.read_text() == "avo-vmm 0.1.0 developer", "Missing engine identity")
+    check(version.read_text() == "avo-vmm 0.1.0 release", "Missing engine identity")
+    boot = json.loads(version.with_name("BootState.json").read_text())
+    check(boot["release"]["keyDigest"] == hashlib.sha256(b"smoke public key").hexdigest(),
+          "Wrong instance boot state")
     apps = next(event["apps"] for event in events() if "apps" in event)
     library = {app["label"]: app for app in apps}
     check(set(library) == {"Lime", "Plum"}, library)

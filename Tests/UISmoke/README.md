@@ -20,7 +20,10 @@ The manager starts [avo-vmm](avo-vmm), an executable Python wrapper around
 the [acceptance simulator](../Acceptance/sim). It uses the manager's
 `--runtime` directory for both Unix sockets and publishes real shared memory
 frame rings for the app displays. It also keeps the display watch open for each
-window and accepts density changes, like a current guest. No VM boots.
+window and accepts density changes, like a current guest. It reports a release
+engine with verified boot and checks that `--avb-key` supplies the test bytes.
+The driver checks the public key digest in the instance's boot record. No VM
+boots and the simulator checks no image signatures.
 
 ## What a pass means
 
