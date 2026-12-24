@@ -89,6 +89,20 @@ final class HostStateRulesTest {
                 equal(true, decide(followed(DARK), DARK, LIGHT).write()));
         test("follow: the same value again writes nothing", () ->
                 equal(false, decide(followed(DARK), DARK, DARK).write()));
+        test("configuration: send changes together and leave held or omitted items out", () -> {
+            var scale = new HostStateRules.Write("1.0", "1.15");
+            var locales = new HostStateRules.Write("en-US", "fr-FR,en-US");
+            equal(new HostStateRules.ConfigurationChange(1.15f, "fr-FR,en-US"),
+                    HostStateRules.ConfigurationChange.from(Map.of(
+                            HostStateRules.Item.FONT_SCALE, scale,
+                            HostStateRules.Item.LANGUAGES, locales)));
+            equal(new HostStateRules.ConfigurationChange(0, "fr-FR,en-US"),
+                    HostStateRules.ConfigurationChange.from(Map.of(
+                            HostStateRules.Item.LANGUAGES, locales)));
+            equal(new HostStateRules.ConfigurationChange(1.15f, null),
+                    HostStateRules.ConfigurationChange.from(Map.of(
+                            HostStateRules.Item.FONT_SCALE, scale)));
+        });
         test("follow: consecutive font updates use the live value", () -> {
             HostStateRules.Write first = new HostStateRules.Write("1.0", "1.15");
             HostStateRules.Memory applied = first.confirm("1.15");

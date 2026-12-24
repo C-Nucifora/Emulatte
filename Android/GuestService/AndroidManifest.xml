@@ -29,8 +29,8 @@
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <!-- host.state. Android locks night mode to holders of MODIFY_DAY_NIGHT_MODE. Changing the
-         system languages needs CHANGE_CONFIGURATION and WRITE_SETTINGS. The time format and font
-         scale settings need WRITE_SETTINGS. -->
+         system languages or font scale needs CHANGE_CONFIGURATION and WRITE_SETTINGS. The time
+         format setting needs WRITE_SETTINGS. -->
     <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE" />
     <uses-permission android:name="android.permission.CHANGE_CONFIGURATION" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
