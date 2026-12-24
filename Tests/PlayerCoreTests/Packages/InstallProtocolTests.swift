@@ -1,6 +1,7 @@
 #if os(macOS)
   import APKInspector
   import Foundation
+  import Synchronization
   import Testing
 
   @testable import PlayerCore
@@ -75,6 +76,186 @@
           },
           test: { client in try await client.install(archive) })
       }
+    }
+
+    @Test func installsDeclaredDataAndSkipsOnlyMatchingFiles() async throws {
+      let manifest = """
+        {"expansions":[
+          {"file":"old","install_path":"Android/obb/\(playerPackage)/old.obb"},
+          {"file":"payload","install_path":"Android/obb/\(playerPackage)/main.obb","size":1},
+          {"file":"Android/obb/\(playerPackage)/empty.obb"}
+        ]}
+        """
+      let data = Data(repeating: 42, count: 8192)
+      let counts = Mutex<[UInt64]>([])
+      try await withGame(
+        files: [
+          ZipFile("manifest.json", Data(manifest.utf8)), ZipFile("old", Data(count: 5)),
+          ZipFile("payload", data, deflated: true),
+          ZipFile("Android/obb/\(playerPackage)/empty.obb", Data()),
+        ],
+        listing: """
+          {"v":1,"ok":true,"files":[{"name":"old.obb","size":5},{"name":"main.obb","size":1}]}
+          """,
+        imports: [
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage,
+              "name": "main.obb", "size": data.count,
+            ])
+            guard try guest.read(data.count) == data else {
+              throw GuestPeerError("The game data changed.")
+            }
+            try guest.reply(#"{"v":1,"ok":true}"#)
+          },
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage,
+              "name": "empty.obb", "size": 0,
+            ])
+            try guest.reply(#"{"v":1,"ok":true}"#)
+            try guest.waitForClose()
+          },
+        ]
+      ) { client, archive in
+        #expect(archive.summary.obbBytes == 8197)
+        try await client.install(archive) { bytes in counts.withLock { $0.append(bytes) } }
+        #expect(counts.withLock { $0 } == [0, 5, 8197])
+      }
+    }
+
+    @Test func olderGuestKeepsTheInstalledApp() async throws {
+      try await withGame(
+        files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 1))],
+        listing: #"{"v":1,"ok":false,"error":"unknown operation"}"#, imports: []
+      ) { client, archive in
+        do {
+          try await client.install(archive)
+          Issue.record("Expected a warning about missing game data.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.reason == .unsupported)
+          #expect(failure.localizedDescription.contains("No game data was copied."))
+        }
+      }
+    }
+
+    @Test func reportsPermissionFailureAfterAnEarlierFileSucceeded() async throws {
+      try await withGame(
+        files: [
+          ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 1)),
+          ZipFile("Android/obb/\(playerPackage)/patch.obb", Data()),
+        ],
+        listing: #"{"v":1,"ok":true,"files":[]}"#,
+        imports: [
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage, "name": "main.obb", "size": 1,
+            ])
+            _ = try guest.read(1)
+            try guest.reply(#"{"v":1,"ok":true}"#)
+          },
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage, "name": "patch.obb", "size": 0,
+            ])
+            try guest.reply("""
+              {"v":1,"ok":false,"error":"Allow Emulatte Guest Service to install unknown apps \
+              in Android Settings, then restart Android for expansion file access."}
+              """)
+          },
+        ]
+      ) { client, archive in
+        do {
+          try await client.install(archive)
+          Issue.record("Expected a setup failure.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.reason == .needsPermission)
+          #expect(failure.confirmed == 1)
+          #expect(failure.file == "patch.obb")
+        }
+      }
+    }
+
+    @Test func cancellingGameDataClosesTheUploadBeforeTheLastByte() async throws {
+      let chunk = 1 << 20
+      let (sent, signal) = AsyncStream.makeStream(of: Void.self)
+      let resume = DispatchSemaphore(value: 0)
+      try await withGame(
+        files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: chunk + 1))],
+        listing: #"{"v":1,"ok":true,"files":[]}"#,
+        imports: [
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage,
+              "name": "main.obb", "size": chunk + 1,
+            ])
+            _ = try guest.read(chunk)
+            try guest.waitForClose()
+          }
+        ]
+      ) { client, archive in
+        let install = Task {
+          defer { signal.finish() }
+          try await client.install(archive) { bytes in
+            if bytes == chunk {
+              signal.yield()
+              resume.wait()
+            }
+          }
+        }
+        var iterator = sent.makeAsyncIterator()
+        _ = await iterator.next()
+        install.cancel()
+        resume.signal()
+        do {
+          try await install.value
+          Issue.record("Expected a cancelled game data transfer.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.reason == .cancelled)
+          #expect(failure.confirmed == 0)
+          #expect(failure.file == "main.obb")
+        }
+      }
+    }
+  }
+
+  private func withGame(
+    files: [ZipFile], listing: String,
+    imports: [@Sendable (GuestConnection) throws -> Void],
+    test: (GuestClient, PackageArchive) async throws -> Void
+  ) async throws {
+    let base = try makeAPK()
+    let bundle = try zip([ZipFile("base.apk", base)] + files)
+    try await withTemporaryFolder { folder in
+      let url = folder.appending(path: "game.xapk")
+      try bundle.write(to: url)
+      let archive = try PackageArchive(url: url)
+      let index = Mutex(0)
+      try await withGuest(
+        in: folder, connections: 2 + imports.count,
+        script: { guest in
+          let step = index.withLock { value in
+            defer { value += 1 }
+            return value
+          }
+          switch step {
+          case 0:
+            let parts: [[String: Any]] = [["name": "base.apk", "size": base.count]]
+            try guest.expectRequest([
+              "v": 1, "op": "install", "package": playerPackage, "parts": parts,
+            ])
+            guard try guest.read(base.count) == base else {
+              throw GuestPeerError("The game APK changed.")
+            }
+            try guest.reply(#"{"v":1,"ok":true}"#)
+          case 1:
+            try guest.expectRequest(["v": 1, "op": "obb.list", "package": playerPackage])
+            try guest.reply(listing)
+          default:
+            try imports[step - 2](guest)
+          }
+        },
+        test: { client in try await test(client, archive) })
     }
   }
 #endif

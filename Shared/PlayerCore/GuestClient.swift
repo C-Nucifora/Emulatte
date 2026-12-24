@@ -158,16 +158,17 @@ public struct GuestClient: Sendable {
     return GuestIcon(png: png, adaptive: reply.adaptive ?? false)
   }
 
-  public func install(_ archive: PackageArchive, guestSDK: Int = PackageArchive.guestSDK)
-    async throws
-  {
+  /// Game data progress starts after Android confirms the APKs. It includes files already present.
+  public func install(
+    _ archive: PackageArchive, guestSDK: Int = PackageArchive.guestSDK,
+    gameDataProgress: @escaping @Sendable (UInt64) -> Void = { _ in }
+  ) async throws {
     let summary = archive.summary
     if let issue = summary.compatibility(forSDK: guestSDK).first(where: \.isBlocking) {
       throw PlayerError(issue.message)
     }
-    guard summary.obbFiles.isEmpty else {
-      throw PlayerError(
-        "This bundle includes OBB expansion files. The installer cannot transfer them yet.")
+    if summary.hasLooseExpansions {
+      throw PlayerError("Choose an XAPK that includes the game data.")
     }
     let parts = summary.parts.map { Part(name: $0.installName, size: $0.size) }
     guard !parts.isEmpty, Set(parts.map(\.name)).count == parts.count,
@@ -176,6 +177,9 @@ public struct GuestClient: Sendable {
     try Task.checkCancellation()
     _ = try await call(
       Request(op: "install", package: summary.packageName, parts: parts), archive: archive)
+    if !summary.obbFiles.isEmpty {
+      try await installGameData(archive, progress: gameDataProgress)
+    }
   }
 
   struct Part: Encodable, Sendable {

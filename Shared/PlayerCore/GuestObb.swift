@@ -1,11 +1,103 @@
+import APKInspector
 import Foundation
 
-public struct GuestObbFile: Decodable, Equatable, Sendable {
+public struct GuestObbFile: Decodable, Hashable, Sendable {
   public let name: String
   public let size: UInt64
 }
 
+/// Android has confirmed the APK install. A lost reply can leave the last rename unconfirmed.
+public struct GameDataFailure: LocalizedError, Sendable {
+  public enum Reason: Equatable, Sendable {
+    case unsupported
+    case needsPermission
+    case cancelled
+    case failed(String)
+  }
+
+  public let reason: Reason
+  public let confirmed: Int
+  public let total: Int
+  public let file: String?
+
+  public var errorDescription: String? {
+    let detail: String
+    switch reason {
+    case .unsupported:
+      detail = "This Android image cannot copy game data. Update the image."
+    case .needsPermission:
+      detail = """
+        Android needs permission to copy game data. In Emulatte Guest Service settings, \
+        open Install unknown apps and allow this source. Then restart Android.
+        """
+    case .cancelled:
+      detail = "You cancelled the game data transfer."
+    case .failed(let message):
+      detail = message
+    }
+    let state: String
+    if let file {
+      let count = total > 1 ? "Android confirmed \(confirmed) of \(total) game data files. " : ""
+      state = "\(count)Could not confirm \(file)."
+    } else {
+      state = "No game data was copied."
+    }
+    return """
+      The app is installed. \(state) \(detail) \
+      Click Install again to retry. Files with the same name and size will be skipped.
+      """
+  }
+}
+
 extension GuestClient {
+  func installGameData(
+    _ archive: PackageArchive, progress: @escaping @Sendable (UInt64) -> Void
+  ) async throws {
+    let summary = archive.summary
+    let package = summary.packageName
+    var confirmed = 0
+    var current: String?
+    progress(0)
+    do {
+      try Task.checkCancellation()
+      let existing = Set(try await listObb(package: package))
+      var completed: UInt64 = 0
+      for file in summary.obbFiles {
+        current = file.name
+        try Task.checkCancellation()
+        if existing.contains(GuestObbFile(name: file.name, size: file.size)) {
+          progress(completed + file.size)
+        } else {
+          try await importObb(
+            package: package, name: file.name, size: file.size,
+            progress: { [completed] sent in progress(completed + sent) }
+          ) { write in
+            try archive.stream(file, write)
+          }
+        }
+        completed += file.size
+        confirmed += 1
+      }
+    } catch {
+      let reason: GameDataFailure.Reason
+      if error is CancellationError || Task.isCancelled {
+        reason = .cancelled
+      } else if case GuestError.rejected(let message) = error,
+        message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unknown operation"
+      {
+        reason = .unsupported
+      } else if case GuestError.rejected(let message) = error,
+        message.contains("Allow Emulatte Guest Service to install unknown apps")
+      {
+        reason = .needsPermission
+      } else {
+        reason = .failed(error.localizedDescription)
+      }
+      throw GameDataFailure(
+        reason: reason, confirmed: confirmed, total: summary.obbFiles.count, file: current)
+    }
+  }
+
   public func listObb(package: String) async throws -> [GuestObbFile] {
     let reply = try await call(Request(op: "obb.list", package: package))
     guard let files = reply.files,
