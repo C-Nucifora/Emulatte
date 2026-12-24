@@ -29,6 +29,8 @@ import android.view.inputmethod.InputConnection;
 import org.json.JSONArray;
 
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Emulatte Keyboard, the input method. It has no keyboard to show. It types what the Mac sends
@@ -36,7 +38,8 @@ import java.util.ArrayList;
  * is. It never reads an editor's text.
  *
  * Android creates one instance at a time, on the display of the editor that has input. Every
- * method here runs on the main thread.
+ * method here runs on the main thread. Calls that wait for the editor's answer run on one other
+ * thread, so that an app with a busy main thread cannot hold this one up.
  */
 public final class TextInputService extends InputMethodService {
     private static final String TAG = "EmulatteGuestService";
@@ -46,6 +49,11 @@ public final class TextInputService extends InputMethodService {
 
     private static final ArrayList<TextInputSession> sSessions = new ArrayList<>();
     private static TextInputService sService;
+    private static final ExecutorService sConfirms = Executors.newSingleThreadExecutor(work -> {
+        Thread thread = new Thread(work, "text-input-confirm");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final Runnable mSendIdle = this::sendIdle;
@@ -244,9 +252,15 @@ public final class TextInputService extends InputMethodService {
         // Not every editor can report its caret. The Mac then places its panels by the last
         // click. The form that also takes a filter would ask for less, but an editor that only
         // implements this one refuses it. Android answers only if the editor is on this
-        // instance's display.
-        connection.requestCursorUpdates(
-                InputConnection.CURSOR_UPDATE_IMMEDIATE | InputConnection.CURSOR_UPDATE_MONITOR);
+        // instance's display. The call waits for the app, for up to two seconds.
+        sConfirms.execute(() -> {
+            try {
+                connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE
+                        | InputConnection.CURSOR_UPDATE_MONITOR);
+            } catch (RuntimeException e) {
+                // The editor went away meanwhile.
+            }
+        });
     }
 
     /** Waits a turn of the main thread before telling the Mac, in case another editor starts. */
