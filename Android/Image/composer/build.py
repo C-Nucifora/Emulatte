@@ -206,7 +206,8 @@ def main(argv):
     base = args.cache / "base" / base_key[:16]
     result = args.cache / "patched" / patch_key[:16]
     args.cache.mkdir(parents=True, exist_ok=True)
-    with open(args.cache / "lock", "w") as lock:
+    # Appending keeps the content of a file that a planted link points to.
+    with open(args.cache / "lock", "a") as lock:
         # One build per cache at a time. A second run waits, then finds the result.
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not result.exists():

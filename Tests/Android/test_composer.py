@@ -668,6 +668,14 @@ class Cache(Scratch):
         self.assertEqual(self.run_cached("--system-lib64", str(self.work)), ["patched"])
         self.assertEqual(self.run_cached("--system-lib64", str(self.work)), [])
 
+    def test_planted_lock_link_keeps_its_target(self):
+        self.write("change.patch", "1")
+        target = self.write("precious", "user data")
+        (self.work / "cache").mkdir()
+        (self.work / "cache/lock").symlink_to(target)
+        self.run_cached()
+        self.assertEqual(target.read_text(), "user data")
+
     def test_tree_links_inputs_and_patches_a_copy(self):
         aosp = self.work / "aosp"
         self.write("aosp/device/generic/goldfish/hals/hwc3/Display.cpp", "stock\n")
