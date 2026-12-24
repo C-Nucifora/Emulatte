@@ -1,3 +1,4 @@
+import Foundation
 import Metal
 import QuartzCore
 import Synchronization
@@ -14,7 +15,13 @@ final class FramePresenter: @unchecked Sendable {
   /// row and six cannot be a leftover from an earlier size.
   static let mismatchLimit = 6
 
+  /// Drawables in a row without a presentation time after which the display
+  /// counts as one that never reports it. A virtual display does not. That is
+  /// half a second at 60 Hz, and a layer still being attached misses only a few.
+  static let unreportedLimit = 30
+
   private let visible = Mutex(false)
+  private let unreported = Mutex(0)
   let layer: CAMetalLayer
   private let commandQueue: any MTLCommandQueue
   /// Frames up to this one were blanked and stay hidden.
@@ -106,15 +113,23 @@ final class FramePresenter: @unchecked Sendable {
     }
     if onPresented != nil || reportTime != nil || sequence != nil {
       let pool = source.pool
-      drawable.addPresentedHandler { displayed in
+      drawable.addPresentedHandler { [weak self] displayed in
         let time = displayed.presentedTime
         if time > 0, let sequence { pool?.presented(sequence) }
-        onPresented?(time > 0)
+        onPresented?(time > 0 || self?.countUnreported(time) == true)
         if time > 0 { reportTime?(time) }
       }
     }
     commands.present(drawable)
     commands.commit()
+  }
+
+  /// Whether to take the picture as shown although its time never came.
+  func countUnreported(_ time: TimeInterval) -> Bool {
+    unreported.withLock { count in
+      count = time > 0 ? 0 : count + 1
+      return count >= Self.unreportedLimit
+    }
   }
 
   private func fits(_ texture: any MTLTexture) -> Bool {

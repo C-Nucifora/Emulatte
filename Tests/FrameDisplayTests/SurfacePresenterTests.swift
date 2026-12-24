@@ -135,4 +135,14 @@ struct SurfacePresenterTests {
     #expect(outcomes.withLock { $0 } == [false])
     #expect(!log.commands.contains(.fallback(frames.id)))
   }
+
+  @Test func aDisplayThatNeverReportsTimesStillCountsAsShowingThePicture() throws {
+    let presenter = FramePresenter(source: .surfaces(try pool()), commandQueue: queue)
+    let early = (1..<FramePresenter.unreportedLimit).map { _ in presenter.countUnreported(0) }
+    #expect(early.allSatisfy { !$0 })
+    #expect(presenter.countUnreported(0))
+    // One real time shows that the display does report, so misses count afresh.
+    #expect(!presenter.countUnreported(5))
+    #expect(!presenter.countUnreported(0))
+  }
 }
