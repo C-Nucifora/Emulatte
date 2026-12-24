@@ -136,10 +136,32 @@ def prepare(cache, inputs, target):
     os.environ["PATH"] = os.pathsep.join([*tools, os.environ["PATH"]])
 
 
+def stamp(manifest, build, path):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+    if git("rev-parse", "--show-prefix"):
+        raise ValueError("build from an Emulatte Git checkout to stamp the revision")
+    revision = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        revision += "-dirty"
+    props = manifest["properties"].setdefault("system_ext", {})
+    for key, value in (("ro.emulatte.revision", revision),
+                       ("ro.emulatte.payload_sha256", sha256(path)),
+                       ("ro.emulatte.stock_build", build)):
+        if any(key in section for section in manifest["properties"].values()):
+            raise ValueError(f"reserved image property: {key}")
+        props[key] = value
+        print(f"{key}={value}")
+
+
 def main(argv):
     args = arguments(argv)
     inputs, archive, target = pins(args)
-    manifest = payload.load(HERE / "payload.json", args.guest_only)
+    path = HERE / "payload.json"
+    manifest = payload.load(path, args.guest_only)
+    if not args.guest_only:
+        stamp(manifest, args.build, path)
     print(f"Development only. {args.target} build {args.build} uses public keys and starts adb.")
     os.umask(0o077)
     args.work.mkdir(parents=True, exist_ok=True)

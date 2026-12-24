@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 import packages
 import policy
+import product
 
 VERIFY = Path(__file__).resolve().parents[1] / "verify-images.sh"
 KEY = "keys/rsa4096.pem"
@@ -119,6 +120,28 @@ def verify_avb():
          "--follow_chain_partitions", *args)
 
 
+def verify_settings(fs, manifest):
+    for name in manifest["remove_files"]:
+        if (fs / name).exists():
+            raise ValueError(f"stock file still present: {name}")
+    for entry in manifest["files"]:
+        if (fs / entry["destination"]).read_bytes() != entry["source"].read_bytes():
+            raise ValueError(f"wrong file: {entry['destination']}")
+    for name in product.STOCK_AUDIO:
+        if not (fs / "vendor/etc" / name).is_file():
+            raise ValueError(f"missing stock audio policy: {name}")
+    for part, updates in manifest["properties"].items():
+        path = fs / part / ("build.prop" if part == "vendor" else "etc/build.prop")
+        actual = {}
+        for line in path.read_text().splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                actual.setdefault(key.strip().rstrip("? "), []).append(value)
+        for key, value in updates.items():
+            if actual.get(key, []) != ([] if value is None else [value]):
+                raise ValueError(f"{path}: unexpected assignments for {key}: {actual.get(key)}")
+
+
 def verify(target, manifest):
     call(VERIFY, "result")
     with ZipFile(target) as stock:
@@ -137,6 +160,7 @@ def verify(target, manifest):
         call("cmp", image, Path("audit/lp") / image.name)
     fs = Path("audit/fs")
     call("diff", "-qr", "--no-dereference", "fs", fs)
+    verify_settings(fs, manifest)
     policy.compile_policy(fs)
     framework = fs / "system/system/framework/framework-res.apk"
     platform = packages.certificate(framework)

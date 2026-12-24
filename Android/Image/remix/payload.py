@@ -7,6 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import policy
+import product
 from packages import GUEST, LIBRARY
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -30,13 +31,19 @@ def destination(path):
 
 def load(path, guest_only=False):
     data = json.loads(path.read_text())
-    if set(data) != {"apps", "overlays", "files", "policy", "properties"}:
+    if set(data) != {"apps", "overlays", "files", "policy", "properties",
+                     "product_makefiles", "remove_files"}:
         raise ValueError(f"unexpected or missing payload section in {path}")
     if guest_only:
         apps = [a for a in data["apps"] if a["name"] == GUEST]
         for app in apps:
             app.pop("allowlist", None)
-        data = dict(apps=apps, overlays=[], files=[], policy=[], properties={})
+        data = dict(apps=apps, overlays=[], files=[], policy=[], properties={}, remove_files=[])
+    else:
+        for makefile in data.pop("product_makefiles"):
+            product.add_settings(data, source(makefile))
+        for name in data["remove_files"]:
+            destination(name)
     names = set()
     for kind, required, optional in (
         ("apps", {"name", "partition", "source"}, {"allowlist"}),
@@ -74,8 +81,8 @@ def load(path, guest_only=False):
         if part not in PARTITIONS or not isinstance(props, dict):
             raise ValueError(f"invalid property partition: {part}")
         for key, value in props.items():
-            if (not re.fullmatch("[A-Za-z0-9_.-]+", key) or not isinstance(value, str)
-                    or re.search(r"[\0\r\n]", value)):
+            if (not re.fullmatch("[A-Za-z0-9_.-]+", key) or
+                    value is not None and (not isinstance(value, str) or re.search(r"[\0\r\n]", value))):
                 raise ValueError(f"invalid property: {key}")
     data["policy"] = [source(p) for p in data["policy"]]
     return data
@@ -117,7 +124,7 @@ def properties(text, updates):
         key = line.partition("=")[0].strip().rstrip("? ")
         if key not in updates:
             lines.append(line)
-    lines.extend(f"{key}={value}" for key, value in updates.items())
+    lines.extend(f"{key}={value}" for key, value in updates.items() if value is not None)
     return "\n".join(lines) + "\n"
 
 
@@ -125,7 +132,7 @@ def install(data):
     changed = {"system_ext"}
     written = set()
 
-    def write(name, source=None):
+    def claim(name):
         rel = destination(name)
         path = Path("fs") / rel
         if rel in written or any(p.is_symlink() for p in [path, *path.parents]):
@@ -133,6 +140,12 @@ def install(data):
         written.add(rel)
         partition = rel.parts[0]
         changed.add(partition)
+        return path
+
+    def write(name, source=None):
+        path = claim(name)
+        rel = path.relative_to("fs")
+        partition = rel.parts[0]
         # Record only new paths. Stock entries carry their own IDs and capabilities.
         config = Path(f"META/{partition}_filesystem_config.txt")
         with config.open("a") as out:
@@ -146,6 +159,8 @@ def install(data):
             shutil.copyfile(source, path)
         return path
 
+    for name in data.get("remove_files", []):
+        claim(name).unlink()
     for entry in data["files"]:
         write(entry["destination"], entry["source"])
     for part, updates in data["properties"].items():

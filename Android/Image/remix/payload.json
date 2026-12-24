@@ -1,4 +1,8 @@
 {
+    "product_makefiles": [
+        "Android/Image/aosp_player_cf_arm64.mk",
+        "Android/Image/input/input.mk"
+    ],
     "apps": [
         {
             "name": "EmulatteGuestService",
@@ -18,41 +22,41 @@
             "name": "EmulatteFrameworkOverlay",
             "package": "org.local.emulatte.overlay.framework",
             "resources": "Android/Image/overlay/EmulatteFrameworkOverlay/res",
-            "partition": "system_ext"
+            "partition": "system_ext",
+            "priority": 1
         }
     ],
     "files": [
         {
-            "source": "Android/Image/input/input-port-associations.xml",
-            "destination": "vendor/etc/input-port-associations.xml"
-        },
-        {
-            "source": "Android/Image/permissions/emulatte-absent-hardware.xml",
-            "destination": "system_ext/etc/permissions/emulatte-absent-hardware.xml"
-        },
-        {
-            "source": "Android/Image/init/init.emulatte.rc",
-            "destination": "vendor/etc/init/init.emulatte.rc"
-        },
-        {
-            "source": "Android/Image/audio/primary_audio_policy_configuration.xml",
-            "destination": "vendor/etc/primary_audio_policy_configuration.xml"
+            "source": "Android/Image/remix/bluetooth_excluded_hardware.xml",
+            "destination": "vendor/etc/permissions/bluetooth_excluded_hardware.xml"
         }
     ],
     "properties": {
         "product": {
-            "aaudio.mmap_policy": "1",
-            "aaudio.mmap_exclusive_policy": "1"
+            "aaudio.hw_burst_min_usec": null,
+            "ro.com.google.locationfeatures": null
         },
         "vendor": {
-            "ro.boot.vendor.apex.com.google.cf.bt": "none",
-            "ro.boot.vendor.apex.com.android.hardware.nfc": "none",
-            "ro.boot.vendor.apex.com.android.hardware.threadnetwork": "none",
-            "ro.boot.vendor.apex.com.android.hardware.uwb": "none"
+            "vendor.ser.bt-uart": null,
+            "ro.vendor.uwb.dev": null,
+            "remote_provisioning.hostname": null,
+            "remote_provisioning.tee.rkp_only": null
         }
     },
     "policy": [
         "Android/GuestService/sepolicy/private/player_guest_app.te",
         "Android/GuestService/sepolicy/private/seapp_contexts"
+    ],
+    "remove_files": [
+        "vendor/apex/com.google.cf.bt.apex",
+        "vendor/etc/permissions/android.hardware.bluetooth_le.channel_sounding.xml",
+        "vendor/apex/com.android.hardware.uwb.apex",
+        "vendor/etc/permissions/android.hardware.uwb.xml",
+        "vendor/overlay/cuttlefish_overlay_uwb_gsi.apk",
+        "product/overlay/cuttlefish_overlay_uwb.apk",
+        "vendor/apex/com.android.hardware.threadnetwork.apex",
+        "system_ext/priv-app/ThreadNetworkDemoApp/ThreadNetworkDemoApp.apk",
+        "system_ext/etc/permissions/privapp-permissions-com.android.threadnetwork.demoapp.xml"
     ]
 }

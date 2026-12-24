@@ -1,0 +1,229 @@
+"""Inventory the player on top of Cuttlefish and compare both directions offline."""
+
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+ANDROID = Path(__file__).resolve().parents[2] / "Android"
+IMAGE = ANDROID / "Image"
+TOOL = IMAGE / "remix"
+GUEST = ANDROID / "GuestService"
+sys.path.insert(0, str(TOOL))
+import payload
+
+# Source build only. These select the product, device and build graph. Stock
+# stays a userdebug phone with its real fingerprints and compiled composer.
+BUILD_ONLY = {
+    "PRODUCT_MAKEFILES": "aosp_player_cf_arm64:vendor/emulatte/Image/aosp_player_cf_arm64.mk",
+    "COMMON_LUNCH_CHOICES": "aosp_player_cf_arm64-cp4a-user",
+    "PRODUCT_NAME": "aosp_player_cf_arm64",
+    "PRODUCT_DEVICE": "player_arm64",
+    "PRODUCT_SOONG_ONLY": "release_value",
+}
+# The board rejects these in a user build. Development retains stock adb.
+KEEP_ADB = {
+    "PRODUCT_PACKAGES": ["set_adb"],
+    "PRODUCT_SYSTEM_PROPERTIES": ["service.adb.listen_addrs=vsock:8382,vsock:5555"],
+    "PRODUCT_PRODUCT_PROPERTIES": ["persist.adb.tcp.port=5555", "ro.adb.secure=0"],
+}
+# Cuttlefish 2258630a shared/device.mk and shared/bluetooth/device_vendor.mk.
+# These inputs are outside the checkout. Each flag suppresses stock outputs.
+OMITTED = {
+    "BOARD_HAVE_BLUETOOTH": ("false", [
+        "vendor/apex/com.google.cf.bt.apex",
+        "vendor/etc/permissions/android.hardware.bluetooth_le.channel_sounding.xml",
+    ]),
+    "CF_VENDOR_NO_UWB": ("true", [
+        "vendor/apex/com.android.hardware.uwb.apex",
+        "vendor/etc/permissions/android.hardware.uwb.xml",
+        "vendor/overlay/cuttlefish_overlay_uwb_gsi.apk",
+        "product/overlay/cuttlefish_overlay_uwb.apk",
+    ]),
+    "CF_VENDOR_NO_THREADNETWORK": ("true", [
+        "vendor/apex/com.android.hardware.threadnetwork.apex",
+        "system_ext/priv-app/ThreadNetworkDemoApp/ThreadNetworkDemoApp.apk",
+        "system_ext/etc/permissions/privapp-permissions-com.android.threadnetwork.demoapp.xml",
+    ]),
+}
+# Replacing LOCAL_AUDIO_PRODUCT_PACKAGE also drops the stock burst minimum.
+OMITTED_PROPERTIES = {
+    "product": {"aaudio.hw_burst_min_usec": None},
+    "vendor": {"vendor.ser.bt-uart": None, "ro.vendor.uwb.dev": None},
+}
+# Stock already ships both audio packages, these vendor files and the effects.
+STOCK_AUDIO = ["audio_policy_configuration.xml", "bluetooth_with_le_audio_policy_configuration_7_0.xml"]
+STOCK_PACKAGES = ["android.hardware.audio.parameter_parser.example_service", "com.android.hardware.audio"]
+
+
+def product_settings():
+    # Let Make expand the real includes, assignments and partition names
+    # independently of the Python repacker. Record calls into absent AOSP.
+    script = """
+LOCAL_DIR := vendor/emulatte/Image
+RELEASE_SOONG_ONLY_CUTTLEFISH := release_value
+TARGET_COPY_OUT_VENDOR := vendor
+TARGET_COPY_OUT_PRODUCT := product
+TARGET_COPY_OUT_SYSTEM_EXT := system_ext
+inherit-product = $(info inherit=$(strip $(1)))
+soong_config_set = $(info soong=$(strip $(1)) $(strip $(2)) $(strip $(3)))
+before := $(.VARIABLES) before
+include $(LOCAL_DIR)/AndroidProducts.mk
+include $(LOCAL_DIR)/aosp_player_cf_arm64.mk
+include $(LOCAL_DIR)/player_arm64/BoardConfig.mk
+$(foreach v,$(filter-out $(before),$(.VARIABLES)),$(if $(filter file,$(origin $(v))),$(info $(v)=$(strip $($(v))))))
+all: ; @:
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "vendor/emulatte").mkdir(parents=True)
+        (root / "vendor/emulatte/Image").symlink_to(IMAGE, target_is_directory=True)
+        base = root / "device/google/cuttlefish/vsoc_arm64_only/BoardConfig.mk"
+        base.parent.mkdir(parents=True)
+        base.touch()
+        result = subprocess.run(["make", "-s", "-f", "-"], cwd=root, input=script,
+                                text=True, capture_output=True, check=True)
+    settings = {}
+    for line in result.stdout.splitlines():
+        name, value = line.split("=", 1)
+        settings.setdefault(name, []).append(value)
+    return {k: " ".join(v) for k, v in settings.items()}
+
+
+def patch_exclusions():
+    # The patch wraps stock assignments in player exclusions. A new exclusion
+    # needs a matching removal or an explicit development exception.
+    patch = (IMAGE / "cuttlefish.patch").read_text()
+    blocks = re.findall(r"^\+ifneq \(\$\(TARGET_PRODUCT\),aosp_player_cf_arm64\)\n(.*?)^\+endif",
+                        patch, re.M | re.S)
+    result = {}
+    for block in blocks:
+        body = "\n".join(line[1:] for line in block.splitlines() if line.startswith((" ", "+")))
+        for line in body.replace("\\\n", " ").splitlines():
+            if line.startswith(("ifneq ", "endif")):
+                continue
+            name, values = line.split("+=")
+            result.setdefault(name.strip(), []).extend(values.split())
+    return result
+
+
+class RepackParity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.product = product_settings()
+        cls.data = payload.load(TOOL / "payload.json")
+        cls.maxDiff = None
+
+    def test_every_make_setting_has_a_destination_or_exception(self):
+        settings = self.product.copy()
+        for key in ("PRODUCT_COPY_FILES", "LOCAL_AUDIO_PRODUCT_COPY_FILES", "PRODUCT_PACKAGES",
+                    "PRODUCT_PACKAGE_OVERLAYS", "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS",
+                    "PRODUCT_PRODUCT_PROPERTIES", "PRODUCT_VENDOR_PROPERTIES", "PRODUCT_SYSTEM_EXT_PROPERTIES"):
+            settings.pop(key)
+        self.assertEqual(settings, {
+            **BUILD_ONLY,
+            **{flag: value for flag, (value, _) in OMITTED.items()},
+            "LOCAL_AUDIO_PRODUCT_PACKAGE": " ".join(STOCK_PACKAGES),
+            "inherit": ("hardware/interfaces/audio/aidl/default/audio_effects.mk "
+                        "device/google/cuttlefish/vsoc_arm64_only/phone/aosp_cf.mk"),
+            "soong": "audio_hal fcm_version SYSTEM",
+            # images.pack drops the firmware descriptor and emits only the nine Mac disks.
+            "PRODUCT_BUILD_PVMFW_IMAGE": "false",
+        })
+        self.assertEqual({p.name for p in IMAGE.glob("*.patch")}, {
+            "cuttlefish.patch", "goldfish-hwc3.patch",  # HWC3 needs a rebuilt Ranchu APEX.
+            "goldfish-external-display.patch",  # Opt-in C++ patch, absent from both defaults.
+        })
+
+    def test_properties_and_patch(self):
+        expected = {part: props.copy() for part, props in OMITTED_PROPERTIES.items()}
+        excluded = patch_exclusions()
+        for name, keep in KEEP_ADB.items():
+            for item in keep:
+                excluded[name].remove(item)
+        for name, items in excluded.items():
+            if items:
+                part = re.fullmatch(r"PRODUCT_(\w+)_PROPERTIES", name)[1].lower()
+                for item in items:
+                    expected.setdefault(part, {})[item.split("=", 1)[0]] = None
+        for part in ("system_ext", "vendor", "product"):
+            for item in self.product[f"PRODUCT_{part.upper()}_PROPERTIES"].split():
+                key, value = item.split("=", 1)
+                self.assertNotIn(key, expected.setdefault(part, {}))
+                expected[part][key] = value
+        self.assertEqual(self.data["properties"], expected)
+        # A null removes every assignment, including an optional stock default.
+        self.assertEqual(payload.properties("a?=1\na=2\nb=3\n", {"a": None}), "b=3\n")
+
+    def test_files_and_init(self):
+        copies = (self.product["PRODUCT_COPY_FILES"] + " " +
+                  self.product["LOCAL_AUDIO_PRODUCT_COPY_FILES"]).split()
+        for name in STOCK_AUDIO:
+            copies.remove(f"device/google/cuttlefish/shared/config/audio/policy/{name}:vendor/etc/{name}")
+        expected = [(TOOL / "bluetooth_excluded_hardware.xml",
+                     "vendor/etc/permissions/bluetooth_excluded_hardware.xml")]
+        for entry in copies:
+            source, destination = entry.split(":")
+            self.assertTrue(source.startswith("vendor/emulatte/"), entry)
+            expected.append((ANDROID / source.removeprefix("vendor/emulatte/"), destination))
+        self.assertCountEqual([(f["source"], f["destination"]) for f in self.data["files"]], expected)
+        self.assertCountEqual(self.data["remove_files"], [p for _, paths in OMITTED.values() for p in paths])
+
+    def test_packages_and_policy(self):
+        app, = self.data["apps"]
+        self.assertEqual(app, {
+            "name": "EmulatteGuestService", "partition": "system_ext", "source": GUEST,
+            "package": "org.local.emulatte.guest",
+            "allowlist": GUEST / "privapp-permissions-org.local.emulatte.guest.xml",
+        })
+        bp = (GUEST / "Android.bp").read_text()
+        self.assertIn(f'name: "{app["name"]}"', bp)
+        self.assertEqual(bp.count("system_ext_specific: true"), 3)
+        self.assertIn("privileged: true", bp)
+        self.assertIn('certificate: "platform"', bp)
+        self.assertIn(f'jni_libs: ["{payload.LIBRARY.removesuffix(".so")}"]', bp)
+        self.assertIn(f'required: ["{app["allowlist"].stem}"]', bp)
+        self.assertIn(f'src: "{app["allowlist"].name}"', bp)
+        self.assertEqual(self.product["SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS"],
+                         "vendor/emulatte/GuestService/sepolicy/private")
+        self.assertCountEqual(self.data["policy"], (GUEST / "sepolicy/private").glob("*"))
+        self.assertCountEqual(self.product["PRODUCT_PACKAGES"].split(),
+                              [app["name"], "EmulatteFrameworkOverlay"])
+
+    def test_framework_resources(self):
+        self.assertEqual(self.product["PRODUCT_PACKAGE_OVERLAYS"], "vendor/emulatte/Image/overlay")
+        overlay = IMAGE / "overlay/EmulatteFrameworkOverlay"
+        manifest = ET.parse(overlay / "AndroidManifest.xml").getroot()
+        attrs = manifest.find("overlay").attrib
+        android = "{http://schemas.android.com/apk/res/android}"
+        self.assertEqual(attrs[android + "isStatic"], "true")
+        bp = (overlay / "Android.bp").read_text()
+        self.assertIn(f'name: "{overlay.name}"', bp)
+        self.assertIn("system_ext_specific: true", bp)
+        # The source build overlays framework-res directly. Remix uses a
+        # second, platform-signed static APK with the same resource directory.
+        display = IMAGE / "overlay/frameworks/base/core/res/res"
+        self.assertCountEqual(self.data["overlays"], [
+            dict(name="EmulatteDisplays", package="org.local.emulatte.displays",
+                 resources=display, partition="system_ext"),
+            dict(name=overlay.name, package=manifest.get("package"), resources=overlay / "res",
+                 partition="system_ext", priority=int(attrs[android + "priority"])),
+        ])
+        self.assertEqual(attrs[android + "targetPackage"], "android")
+        self.assertCountEqual((IMAGE / "overlay").rglob("res/values*/*.xml"),
+                              [display / "values/config.xml", overlay / "res/values/config.xml"])
+        resources = [(node.tag, node.get("name"), node.text) for entry in self.data["overlays"]
+                     for node in ET.parse(entry["resources"] / "values/config.xml").getroot()]
+        self.assertCountEqual(resources, [
+            ("bool", "config_localDisplaysMirrorContent", "false"),
+            ("bool", "config_disableLockscreenByDefault", "true"),
+            ("integer", "config_multiuserMaximumUsers", "1"),
+            ("bool", "config_enableMultiUserUI", "false"),
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

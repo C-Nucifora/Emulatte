@@ -4,7 +4,7 @@ Use a disposable instance on an isolated network. Never distribute these images 
 
 ## Build on Linux
 
-Use x86-64 Linux with a case-sensitive filesystem that supports sparse files and hard links. Allow about 30 GB free for the first run. You need Python 3.10 or newer, Bash, curl, GNU tar, gzip, zip, unzip, coreutils, diffutils, binutils and OpenSSL. The tool downloads its own JDK, Android tools, platform classes and test keys. It needs no root access or AOSP checkout.
+Use x86-64 Linux with a case-sensitive filesystem that supports sparse files and hard links. Allow about 30 GB free for the first run. You need a Git checkout, Python 3.10 or newer, Bash, curl, GNU tar, gzip, zip, unzip, coreutils, diffutils, binutils and OpenSSL. The tool downloads its own JDK, Android tools, platform classes and test keys. It needs no root access or AOSP checkout.
 
 Run from the Emulatte root. Choose a private directory outside the repository.
 
@@ -36,6 +36,20 @@ On the 12.9 GB Ubuntu builder two runs with cached downloads took 91 and 101 sec
 | Rebuild EROFS, sign and assemble super | 6 |
 | Read back, verify and hash images | 33 to 42 |
 
+## Identify a booted image
+
+The repacker prints three read-only properties and writes them to `system_ext/etc/build.prop`. Read them on the Mac with adb connected to the guest.
+
+```sh
+adb shell getprop ro.emulatte.revision
+adb shell getprop ro.emulatte.payload_sha256
+adb shell getprop ro.emulatte.stock_build
+```
+
+The revision is the full Git commit. A `-dirty` suffix means the checkout had staged, unstaged or untracked changes. The hash covers the bytes of [payload.json](payload.json). Use the commit to recover the referenced makefiles, resources and guest code. A dirty build cannot be reconstructed from the stamp alone. The stock build is the Android CI number, such as `17174557`. An APK update leaves the image stamp alone.
+
+The guest protocol has no image query. A proposed `{"v":1,"op":"image.info"}` could return `revision`, `payloadSha256` and `stockBuild`. The source build still records the checkout in `out/dist/player-revision.txt` when you follow the [build instructions](../README.md#build-and-record-the-inputs).
+
 ## Update the guest service
 
 For a guest already running this development image, build just the APK on Linux.
@@ -52,12 +66,38 @@ adb install -r --allow-persistent "$work/EmulatteGuestService.apk" && adb reboot
 
 Android 17 requires `--allow-persistent` for this update on userdebug. Unlock user 0 after reboot. The package manager stores the signed update on the data partition. It needs the same package and signer as the preinstalled app. Use it for Java, resources and the bundled JNI library. It cannot add a privileged app to the base image, grant new allowlisted permissions, change SELinux rules or replace partition files. Repack for those changes. An installed update can mask a new system APK when reusing userdata.
 
+## Product parity
+
+[product.py](product.py) reads literal `PRODUCT_*_PROPERTIES`, `PRODUCT_COPY_FILES` and `LOCAL_AUDIO_PRODUCT_COPY_FILES` from the makefiles listed in [payload.json](payload.json). Change a property or local file mapping there once. The repacker handles line continuations and the partition macros in copy destinations. It does not evaluate Make expressions. [The parity test](../../../Tests/Android/test_remix_parity.py) uses GNU Make to evaluate the product independently, with stubs for the AOSP tree. It checks the resolved payload in both directions. Review the stock exceptions when changing the [Cuttlefish pin](../README.md#source-revisions).
+
+The table lists changes from CI build 17174557. Product variables come from [aosp_player_cf_arm64.mk](../aosp_player_cf_arm64.mk) unless another file is named.
+
+| Product setting or source | Repacked image |
+| --- | --- |
+| `PRODUCT_SYSTEM_EXT_PROPERTIES` | Set `ro.egl.blobcache.multifile=true`, `ro.egl.blobcache.multifile_limit=134217728` and keep `ro.audio.ihaladaptervendorextension_enabled=true` on system_ext |
+| `PRODUCT_PRODUCT_PROPERTIES`, `LOCAL_AUDIO_PRODUCT_PACKAGE` | Set `aaudio.mmap_policy=1` and `aaudio.mmap_exclusive_policy=1` on product. Drop the inherited `aaudio.hw_burst_min_usec` |
+| `audio_hal.fcm_version=SYSTEM`, `audio_effects.mk` and audio packages | Stock already built the system_ext `android.hardware.audio.parameter_parser.example_service`, vendor `com.android.hardware.audio` APEX and effects |
+| `LOCAL_AUDIO_PRODUCT_COPY_FILES` | Keep stock `vendor/etc/audio_policy_configuration.xml` and `bluetooth_with_le_audio_policy_configuration_7_0.xml`. Replace `primary_audio_policy_configuration.xml` there from [audio](../audio) |
+| `BOARD_HAVE_BLUETOOTH=false` | Remove vendor `com.google.cf.bt`, `vendor.ser.bt-uart` and the channel sounding feature XML. Install [Cuttlefish's exclusion](https://android.googlesource.com/device/google/cuttlefish/+/2258630a0f683a875b0d84c387e9c4cddd69c406/shared/bluetooth/excluded_hardware.xml) at `vendor/etc/permissions/bluetooth_excluded_hardware.xml` |
+| `CF_VENDOR_NO_UWB=true` | Remove vendor `com.android.hardware.uwb`, `ro.vendor.uwb.dev`, the UWB feature XML and `cuttlefish_overlay_uwb_gsi`. Remove product `cuttlefish_overlay_uwb` |
+| `CF_VENDOR_NO_THREADNETWORK=true` | Remove vendor `com.android.hardware.threadnetwork` and system_ext `ThreadNetworkDemoApp` with its privileged grants |
+| `PRODUCT_VENDOR_PROPERTIES` | Set `ro.boot.vendor.apex.com.android.hardware.nfc=none` on vendor |
+| `PRODUCT_COPY_FILES`, [input/input.mk](../input/input.mk) | Install `system_ext/etc/permissions/emulatte-absent-hardware.xml`, `vendor/etc/init/init.emulatte.rc` and `vendor/etc/input-port-associations.xml` |
+| `PRODUCT_PACKAGE_OVERLAYS`, [framework resources](../overlay/frameworks/base/core/res/res/values/config.xml) | Set `config_localDisplaysMirrorContent=false` via the static system_ext `EmulatteDisplays` APK |
+| `PRODUCT_PACKAGES`, [EmulatteFrameworkOverlay](../overlay/EmulatteFrameworkOverlay/res/values/config.xml) | Install on system_ext with priority 1, `config_disableLockscreenByDefault=true`, `config_multiuserMaximumUsers=1` and `config_enableMultiUserUI=false` |
+| `PRODUCT_PACKAGES`, [GuestService](../../GuestService/Android.bp), [BoardConfig.mk](../player_arm64/BoardConfig.mk) | Install system_ext privileged `EmulatteGuestService`, `libplayerguest_jni.so`, permission allowlist and private SELinux rules and app mapping from `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS` |
+| `PRODUCT_BUILD_PVMFW_IMAGE=false` | Omit the firmware disk and its AVB descriptors |
+| [cuttlefish.patch](../cuttlefish.patch) | Remove product `ro.com.google.locationfeatures` and vendor `remote_provisioning.hostname` and `remote_provisioning.tee.rkp_only` |
+| Same patch and board adb checks | Development exception. Keep stock `set_adb`, product `persist.adb.tcp.port` and stock behaviour for product `ro.adb.secure` and system `service.adb.listen_addrs` |
+| [AndroidProducts.mk](../AndroidProducts.mk), `PRODUCT_NAME`, `PRODUCT_DEVICE`, `PRODUCT_SOONG_ONLY` | Source build only. The lunch target selects the user variant, board and build graph. Repack keeps the stock userdebug identity |
+| [goldfish-hwc3.patch](../goldfish-hwc3.patch) | Source build only. Resizing needs a recompiled composer in the Ranchu APEX. [External displays](../goldfish-external-display.patch) also need compiled code and are opt-in on the source build |
+
 ## Add a payload
 
-Edit [payload.json](payload.json). Source paths start at the checkout root. The tool rebuilds only affected logical partitions. Destinations start with `system_ext`, `product` or `vendor`.
+For settings outside the product makefiles, edit [payload.json](payload.json). Source paths start at the checkout root. The tool rebuilds only affected logical partitions. Destinations start with `system_ext`, `product` or `vendor`.
 
-- Add a `files` entry such as `{"source":"Android/Audio/policy.xml","destination":"vendor/etc/audio_policy_configuration.xml"}`. Existing paths keep their stock filesystem configuration. New files use root ownership and mode 0644, directories 0755. The stock file contexts supply labels. Check that a loose file is actually used on this device, especially when an APEX provides the same service.
-- Set `properties` to a partition map such as `{"product":{"persist.example.enabled":"true"}}`. Use string values. This replaces matching assignments in that partition's build.prop and appends missing ones. Other partitions and saved persistent settings may override them.
+- Add a `files` entry such as `{"source":"Android/Audio/policy.xml","destination":"vendor/etc/audio_policy_configuration.xml"}`. Existing paths keep their stock filesystem configuration. List individual stock files to omit under `remove_files`. A missing path stops the build. New files use root ownership and mode 0644, directories 0755. The stock file contexts supply labels. Check that a loose file is actually used on this device, especially when an APEX provides the same service.
+- Set `properties` to a partition map such as `{"product":{"persist.example.enabled":"true"}}`. Use strings to set values and `null` to remove a stock property. The tool rejects duplicate keys from the product makefiles. It replaces matching assignments in that partition's build.prop and appends missing ones. Other partitions and saved persistent settings may override them.
 - Add an `overlays` entry such as `{"name":"LocalDefaults","package":"org.local.defaults","partition":"product","resources":"Android/Defaults/res","priority":500}`. Supply an Android resource directory. The tool generates a static overlay targeting `android` by default. Set `target` for a different package. Priority defaults to 999. Check activation in the running guest.
 - Add an `apps` entry such as `{"name":"LocalIme","source":"Android/Ime","partition":"system_ext","allowlist":"Android/Ime/grants.xml"}`. Supply AndroidManifest.xml, Java under src and optional res. The tool signs the APK with the platform key and puts it in priv-app. The optional permissions XML must name the manifest package. Grants merge into the same partition's privapp-permissions file for that package. Conflicting grants and denials fail. Only GuestService has a native build step.
 - Append paths to `policy` for system_ext rules and app mappings. Use CIL files ending in `.cil`, files named `seapp_contexts`, or the small TE subset used by GuestService. The translator accepts a type with one attribute, typeattribute, app_domain and simple allow rules. It rejects unknown syntax. [app_domain.cil](app_domain.cil) expands the userdebug app_domain and userfaultfd_use macros at [system/sepolicy 7e7e42e3](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/public/te_macros). Review it when changing builds.
@@ -70,11 +110,11 @@ The tool updates the system_ext CIL and mapping digest. The old ODM digest makes
 
 The repack omits the pvmfw descriptor because the Mac has no firmware disk. It signs the four vbmeta images with the AOSP test key. During assembly lpmake can print `Invalid sparse file format at header magic` while probing raw EROFS inputs. Check the command's exit status and final verification.
 
-[verify-images.sh](../verify-images.md) checks the nine files and chain layout. The tool then unpacks the new super image, checks the AVB signatures, hashes and five chain slots, compares both slots against the assembly inputs and compares the extracted trees. It checks the four unchanged top-level images against target-files, APK signatures against the framework, alignment, JNI bytes and symbol, and the display overlay's mirroring value.
+[verify-images.sh](../verify-images.md) checks the nine files and chain layout. The tool then unpacks the new super image, checks the AVB signatures, hashes and five chain slots, compares both slots against the assembly inputs and compares the extracted trees. It reads back each payload file, removal and property, including the image stamp. It checks the four unchanged top-level images against target-files, APK signatures against the framework, alignment, JNI bytes and symbol, and the display overlay's mirroring value.
 
 The original target-files ZIP describes stock. The repack produces no matching distribution archive. A boot test still needs to check grants, SELinux enforcement, service startup, overlay activation and touch routing. Use the [full source build](../README.md) for the player product, its adb settings and the composer resize patch. Repacking keeps Google's stock composer and product identity.
 
-Run the offline tests without downloads from the repository root.
+Run the offline tests with Python and GNU Make from the repository root.
 
 ```sh
 python3 -B -m unittest discover -s Tests/Android
