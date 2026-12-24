@@ -141,6 +141,10 @@ class Guest:
             return total
 
 
+class Unsupported(Unavailable):
+    """The engine explicitly rejected an unknown control command."""
+
+
 def command(sock, stream, line):
     sock.sendall((line + "\n").encode())
     reply = stream.readline()
@@ -148,6 +152,11 @@ def command(sock, stream, line):
         raise ConnectionError(f"Engine closed during {line}")
     if reply == b"error simulator lacks shared memory\n":
         raise Unavailable("Simulator cannot create shared memory")
+    if re.match(rb"error (?:unknown|unsupported|unrecognized|unrecognised|not supported)\b",
+                reply, re.I):
+        raise Unsupported(f"{line}: not supported by this engine ({reply.decode().strip()})")
+    if line == "stats" and reply.startswith(b"ok "):
+        return reply[3:].decode().strip()
     require(reply == b"ok\n", f"{line} returned {reply.decode().strip()}")
 
 
@@ -195,7 +204,7 @@ class Engine:
         raise Unavailable("Specify --pid for this host")
 
     def send(self, line):
-        command(self.control, self.replies, line)
+        return command(self.control, self.replies, line)
 
     def _listen(self, stream):
         # Timestamp events while launch and display requests are still in flight.
