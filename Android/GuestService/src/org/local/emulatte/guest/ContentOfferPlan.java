@@ -5,6 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -34,9 +35,6 @@ final class ContentOfferPlan {
             boolean needsReadGrant,
             boolean dataUri,
             List<String> requiredFileMimeTypes) {}
-
-    /** Either one explicit activity name, or package-scoped resolution across matching activities. */
-    record Target(String componentName, boolean usePackageResolver) {}
 
     private ContentOfferPlan() {}
 
@@ -144,20 +142,19 @@ final class ContentOfferPlan {
                 ACTION_SEND_MULTIPLE, common, true, false, List.copyOf(distinct)));
     }
 
-    /**
-     * Picks the target activity after resolving a candidate intent. Returns null if no exported
-     * activity in the package accepts every file.
-     */
-    static Target chooseTarget(List<String> allExported, List<String> compatible) {
-        if (compatible == null || compatible.isEmpty()) {
-            return null;
+    /** A wildcard can match activities that accept only some of the offered files. */
+    static String chooseTarget(Candidate candidate, List<String> exported,
+            Function<String, Set<String>> matchingType) {
+        List<String> compatible = new ArrayList<>(exported);
+        if (candidate.mimeType().contains("*")) {
+            for (String type : candidate.requiredFileMimeTypes()) {
+                if (compatible.isEmpty()) {
+                    return null;
+                }
+                compatible.retainAll(matchingType.apply(type));
+            }
         }
-        if (compatible.size() == 1) {
-            return new Target(compatible.get(0), false);
-        }
-        if (allExported != null && compatible.size() == allExported.size()) {
-            return new Target(null, true);
-        }
-        return new Target(compatible.get(0), false);
+        // Even a package-scoped intent can resolve to Android's resolver on a tie.
+        return compatible.isEmpty() ? null : compatible.get(0);
     }
 }

@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import java.util.List;
+import java.util.Set;
 
 /** Host-JVM tests for ContentOfferPlan. Run them with run.sh, which needs only a JDK. */
 final class ContentOfferPlanTest {
@@ -125,29 +126,20 @@ final class ContentOfferPlanTest {
             equal(List.of("text/plain"), identical.get(0).requiredFileMimeTypes());
         });
 
-        test("target: picks explicit component, package resolver or null", () -> {
-            check(ContentOfferPlan.chooseTarget(List.of("A"), List.of()) == null);
-            check(ContentOfferPlan.chooseTarget(List.of(), List.of()) == null);
+        test("target: pin the first compatible activity even when several match", () -> {
+            ContentOfferPlan.Candidate text = ContentOfferPlan.planForText().get(0);
+            check(ContentOfferPlan.chooseTarget(text, List.of(), type -> Set.of()) == null);
+            equal("A", ContentOfferPlan.chooseTarget(text, List.of("A"), type -> Set.of()));
+            equal("B", ContentOfferPlan.chooseTarget(text, List.of("B", "A"), type -> Set.of()));
+        });
 
-            ContentOfferPlan.Target single =
-                    ContentOfferPlan.chooseTarget(List.of("A"), List.of("A"));
-            equal("A", single.componentName());
-            check(!single.usePackageResolver());
-
-            ContentOfferPlan.Target filteredSingle =
-                    ContentOfferPlan.chooseTarget(List.of("A", "B"), List.of("B"));
-            equal("B", filteredSingle.componentName());
-            check(!filteredSingle.usePackageResolver());
-
-            ContentOfferPlan.Target allMatch =
-                    ContentOfferPlan.chooseTarget(List.of("A", "B"), List.of("A", "B"));
-            check(allMatch.componentName() == null);
-            check(allMatch.usePackageResolver());
-
-            ContentOfferPlan.Target partialMulti =
-                    ContentOfferPlan.chooseTarget(List.of("A", "B", "C"), List.of("B", "C"));
-            equal("B", partialMulti.componentName());
-            check(!partialMulti.usePackageResolver());
+        test("target: a mixed offer requires every MIME type in one activity", () -> {
+            ContentOfferPlan.Candidate mixed = ContentOfferPlan.planForFiles(
+                    List.of("image/png", "video/mp4")).get(0);
+            equal("B", ContentOfferPlan.chooseTarget(mixed, List.of("A", "B", "C"),
+                    type -> type.equals("image/png") ? Set.of("A", "B") : Set.of("B", "C")));
+            check(ContentOfferPlan.chooseTarget(mixed, List.of("A", "B"),
+                    type -> type.equals("image/png") ? Set.of("A") : Set.of("B")) == null);
         });
 
         System.out.println((sRun - sFailed) + "/" + sRun + " passed");
