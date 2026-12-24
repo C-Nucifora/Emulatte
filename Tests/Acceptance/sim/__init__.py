@@ -29,6 +29,9 @@ class Screen:
         self.next_frame = 0
         self.pattern = False
         self.touched = False
+        self.transition = False
+        self.editor = False
+        self.text = ""
         self.density = 320
         self.rotation = 0
         self.package = None
@@ -66,8 +69,17 @@ class Screen:
         index = self.sequence % 3
         offset = 16384 + index * self.slot
         self.data[offset:offset + len(self.background)] = self.background
-        if self.pattern:
-            self.data[offset:offset+4] = b"\x99\xaa\xbb\xff" if self.touched else b"\xff" * 4
+        if self.transition:
+            # Grey launch surface with a bright system bar and a slight gradient.
+            middle = len(self.background) // 8
+            self.data[offset:offset + len(self.background)] = (
+                b"\x80" * (4 * middle) + b"\x81" * (len(self.background) - 4 * middle))
+            self.data[offset:offset + self.width * 4] = b"\xff" * (self.width * 4)
+            self.transition = self.behaviour == "transition"
+        elif self.pattern:
+            center = offset + (self.width * (self.height // 2) + self.width // 2) * 4
+            pixel = b"\x99\xaa\xbb\xff" if self.touched else b"\xff" * 4
+            self.data[offset:offset+4] = self.data[center:center+4] = pixel
             if self.behaviour == "exit":
                 self.pattern = False
                 self.package = None
@@ -121,15 +133,26 @@ class Service(socketserver.StreamRequestHandler):
     def reply(self, fields):
         self.send(json.dumps({"v": 1, "ok": True, **fields}).encode())
 
-    def stream(self, op):
+    def stream(self, req):
+        op = req["op"]
         sim = self.server.sim
         try:
             with sim.lock:
-                failure = sim.watch(op, self)
+                failure = sim.watch(req, self)
                 if failure:
                     self.reply(failure)
                     return
-            self.rfile.read(1)
+            if op == "text.attach":
+                while True:
+                    try:
+                        operation = self.read()
+                    except (struct.error, ValueError, KeyError):
+                        return
+                    with sim.lock:
+                        if not sim.type_operation(self, operation):
+                            return
+            else:
+                self.rfile.read(1)
         finally:
             with sim.lock:
                 sim.watchers[op].discard(self)
@@ -154,8 +177,8 @@ class Service(socketserver.StreamRequestHandler):
                 self.reply(denial)
                 return
             if op in ("clipboard.watch", "displays.watch", "notifications.watch",
-                      "folder.attach", "text.attach"):
-                self.stream(op)
+                      "folder.attach", "text.attach", "a11y.session", "a11y.watch"):
+                self.stream(req)
                 return
             if op == "install":
                 if not req["parts"]:
@@ -311,7 +334,8 @@ class Simulator(Android):
         elif op == "resume":
             duration = time.monotonic() - (self.paused or time.monotonic())
             self.paused = None
-            self.event(f"resumed {max(0, int(duration * 1000))}")
+            millis = 0 if "zero_pause" in self.faults else max(0, int(duration * 1000))
+            self.event(f"resumed {millis}")
         elif op == "display":
             port = int(args[0])
             if port in self.screens:
@@ -330,13 +354,16 @@ class Simulator(Android):
             screen = self.screens[int(args[0])]
             if len(args) > 1:
                 screen.touched = not screen.touched
+                screen.editor = True
                 self.event(screen.paint())
-        elif op != "key" or len(args) != 2 or args[1] not in ("0", "1"):
+        elif op == "key" and len(args) == 2 and args[1] in ("0", "1"):
+            self.key(int(args[0]), args[1] == "1")
+        else:
             raise ValueError("Bad command")
 
     def request(self, op, req):
         if op == "list":
-            return dict(sdk=37, apps=self.apps(), fixture="acceptance")
+            return dict(sdk=37, apps=self.launcher_entries(), fixture="acceptance")
         if op == "displays":
             return dict(displays=self.displays())
         if op == "launch":
@@ -344,21 +371,21 @@ class Simulator(Android):
                 return dict(ok=False, code="locked", error="Unlock Android System to launch apps.")
             for screen in self.screens.values():
                 package = req["package"]
-                if (screen.display == req["display"] and package in self.installed
-                        and req["activity"] == package + ".Main"):
-                    self.launches.append(screen.display)
-                    screen.package = package
-                    screen.behaviour = self.behaviours.get(package, "static")
-                    screen.pattern = screen.behaviour != "blank"
-                    self.event(screen.paint())
-                    return {}
-                if (screen.display == req["display"] and req["package"] == self.app["package"]
-                        and req["activity"] == self.app["activity"]):
-                    self.launches.append(screen.display)
-                    screen.pattern = False
-                    self.event(screen.paint())
-                    screen.pattern = "frozen" not in self.faults
-                    return {}
+                if screen.display != req["display"]:
+                    continue
+                if package in self.installed and req["activity"] == package + ".Main":
+                    behaviour = self.behaviours.get(package, "static")
+                elif package == self.app["package"] and req["activity"] == self.app["activity"]:
+                    behaviour = "transition" if "frozen" in self.faults else "static"
+                else:
+                    continue
+                self.launches.append(screen.display)
+                screen.package = package
+                screen.behaviour = behaviour
+                screen.pattern = behaviour != "blank"
+                screen.transition = screen.pattern
+                self.event(screen.paint())
+                return {}
             raise ValueError("Unknown activity or display")
         if op == "test.lock":
             self.locked = req["locked"]

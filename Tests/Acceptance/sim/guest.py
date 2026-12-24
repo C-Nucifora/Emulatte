@@ -47,6 +47,8 @@ class Android:
         self.location = False
         self.offset = 0
         self.cancel = False
+        self.shift = False
+        self.text_operations = []
         self.stopped = set()
         self.shutdown = None
 
@@ -91,8 +93,24 @@ class Android:
                 peer.sequence += 1
                 self.emit("clipboard.watch", event="changed", seq=peer.sequence, text=text)
 
-    def watch(self, op, peer):
+    def watch(self, req, peer):
+        op = req["op"]
         peers = self.watchers.setdefault(op, set())
+        if op == "a11y.session":
+            if "unavailable" in self.faults:
+                return error("Bridge unavailable", "unavailable")
+            if peers:
+                return error("Already open", "busy")
+        if op == "a11y.watch":
+            if not self.watchers.get("a11y.session"):
+                return error("Bridge off", "disabled")
+            peer.display = req["display"]
+            if not any(d["id"] == peer.display for d in self.displays()):
+                return error("Missing display")
+        if op == "text.attach":
+            peer.port = req["port"]
+            if not 0 <= peer.port <= 15:
+                return error("Invalid port")
         if op == "notifications.watch" and not self.notifications:
             return error("Grant access")
         if peers and op in ("clipboard.watch", "folder.attach"):
@@ -105,8 +123,63 @@ class Android:
             peer.reply({})
         else:
             peer.reply(dict(event="ready"))
-            if op == "text.attach":
-                peer.reply(dict(event="idle"))
+            if op == "a11y.watch":
+                self.tree(peer)
+            elif op == "text.attach":
+                screen = self.screens.get(peer.port)
+                if screen and screen.editor and not self.locked:
+                    peer.reply(dict(event="editor", display=screen.display, package=screen.package,
+                                    inputType=1, imeOptions=0, password=False, restart=False))
+                else:
+                    peer.reply(dict(event="idle"))
+
+    def tree(self, peer):
+        if self.locked:
+            peer.reply(dict(event="locked"))
+            return
+        screen = next((s for s in self.screens.values() if s.display == peer.display), None)
+        editor = screen and screen.editor
+        bounds = [0, 0, screen.width, screen.height] if screen else [0, 0, 720, 1280]
+        root = dict(id=1, role="window", bounds=bounds, children=[2])
+        child = dict(id=2, role="textField" if editor else "button", bounds=bounds,
+                     children=[], actions=["a11yFocus", "focus"])
+        if editor:
+            child.update(focused=True, value=screen.text)
+        peer.sequence += 1
+        peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=2 if editor else None,
+                        truncated=False, nodes=[root, child]))
+
+    def key(self, code, down):
+        if code == 42:
+            self.shift = down
+            return
+        if not down or self.locked or "ignore_keys" in self.faults:
+            return
+        from emulatte_acceptance import KEYS, SHIFT
+        letter = next((char for char, key in KEYS.items() if key == code), "")
+        if self.shift:
+            letter = next((char for char, base in SHIFT.items() if base == letter), letter.upper())
+        for screen in self.screens.values():
+            if screen.editor:
+                screen.text += letter
+                for peer in list(self.watchers.get("a11y.watch", ())):
+                    if peer.display == screen.display:
+                        try:
+                            self.tree(peer)
+                        except OSError:
+                            self.watchers["a11y.watch"].discard(peer)
+
+    def type_operation(self, peer, req):
+        if req["seq"] <= peer.sequence or req["op"] not in (
+                "commit", "compose", "finish", "delete", "action", "key"):
+            return False
+        peer.sequence = req["seq"]
+        screen = self.screens.get(peer.port)
+        if screen and screen.editor and not self.locked and req["op"] == "commit":
+            screen.text += req["text"]
+        self.text_operations.append((peer.port, req["op"], peer.sequence))
+        peer.reply(dict(event="applied", seq=peer.sequence))
+        return True
 
     def host_state(self, fields):
         if (fields.get("appearance", "light") not in ("light", "dark")
@@ -126,12 +199,23 @@ class Android:
                 self.settings[key] = self.last[key] = fields[key]
         return dict(following=sorted(DEFAULTS.keys() - self.held))
 
-    def apps(self):
+    def launcher_entries(self):
         apps = [dict(package=p, activity=p + ".Main", label=p) for p in self.installed]
         return [dict(a, versionName="1", versionCode=1, category=-1) for a in [self.app, *apps]]
 
     def operation(self, op, req):
         package = req.get("package")
+        if op == "a11y.action":
+            if not self.watchers.get("a11y.session"):
+                return error("Bridge off", "disabled")
+            if self.locked:
+                return error("Unlock Android", "locked")
+            if req["node"] not in (1, 2) or not any(
+                    peer.display == req["display"] for peer in self.watchers.get("a11y.watch", ())):
+                return error("Element gone", "stale")
+            if req["node"] == 1 or req["action"] not in ("focus", "a11yFocus"):
+                return error("Action refused", "refused")
+            return {}
         if op == "image.info":
             return dict(image=dict(revision="test", payloadSHA256="", stockBuild="", fingerprint="",
                                    release="17", sdk="37", type="userdebug", securityPatch=""))
@@ -139,7 +223,7 @@ class Android:
             return icon(req.get("size", 192))
         if op == "app.info":
             activities = [dict(activity=a["activity"], label=a["label"])
-                          for a in self.apps() if a["package"] == package]
+                          for a in self.launcher_entries() if a["package"] == package]
             return dict(label=package, versionName="1", versionCode=1, installed=1, updated=1,
                         targetSdk=37, minSdk=26, system=package not in self.installed, enabled=True,
                         activities=activities, permissions=[])
