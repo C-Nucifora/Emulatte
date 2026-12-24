@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -185,6 +186,30 @@ def exercise(driver, output, home, stack):
         else:
             start(label, bundle / "Contents/MacOS/PlayerLauncher", "--session", record["id"])
         return "org.local.emulatte.launcher.h" + key
+
+    # The development build has no bundled engine. Give a disposable copy
+    # the two paths a packaged app uses to decide whether to show setup.
+    app = home / "Emulatte.app"
+    shutil.copytree(PROGRAM.parents[2], app, symlinks=True)
+    (app / "Contents/Helpers").mkdir(exist_ok=True)
+    (app / "Contents/Helpers/avo-vmm").touch()
+    (app / "Contents/Resources/Renderer").mkdir()
+    for configured in (False, True):
+        if configured:
+            env["EMULATTE_IMAGE_MANIFEST_URL"] = "https://example.invalid/manifest.json"
+            env["EMULATTE_IMAGE_PUBLIC_KEY"] = tool("image-key")
+        else:
+            env.pop("EMULATTE_IMAGE_MANIFEST_URL", None)
+            env.pop("EMULATTE_IMAGE_PUBLIC_KEY", None)
+        manager = start("manager", app / "Contents/MacOS/Emulatte", "--wake")
+        wait("Setup status item", lambda: inspect("manager") and tool("status", manager))
+        tool("menu", manager, "Set Up Android…")
+        wait("Image setup", lambda: "Choose Image Folder…" in json.loads(tool("buttons", manager)))
+        buttons = json.loads(tool("buttons", manager))
+        check(("Download Android" in buttons) == configured, buttons)
+        print("Image setup buttons", buttons)
+        quit("manager")
+    del env["EMULATTE_IMAGE_MANIFEST_URL"], env["EMULATTE_IMAGE_PUBLIC_KEY"]
 
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
                     "-pauseAfterLastApp", "YES")

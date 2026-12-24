@@ -1,0 +1,180 @@
+import CryptoKit
+import Foundation
+import ImageStore
+import Testing
+
+@testable import PlayerCore
+
+@Suite("Android image setup")
+@MainActor
+struct ImageSourceTests {
+  private func source(_ fixture: Fixture, _ server: Server, minimum: Int = 1) throws -> ImageSource {
+    let info: [String: Any] = [
+      "CFBundleShortVersionString": "1.2.0",
+      "EmulatteImageManifestURL": base.appending(path: "manifest.json").absoluteString,
+      "EmulatteImagePublicKeys": [
+        P256.Signing.PrivateKey().publicKey.pemRepresentation, fixture.key.publicKey.pemRepresentation,
+      ],
+    ]
+    return try #require(ImageSource(
+      info: info, environment: [:], support: fixture.root.appending(path: "Support"),
+      transport: server, minimum: minimum))
+  }
+
+  @Test func noSourceWithoutBothSettings() {
+    let info = ["CFBundleShortVersionString": "1.2"]
+    let url = base.appending(path: "manifest.json").absoluteString
+    #expect(ImageSource(info: info, environment: [:]) == nil)
+    #expect(ImageSource(info: info, environment: ["EMULATTE_IMAGE_MANIFEST_URL": url]) == nil)
+    let override = [
+      "EMULATTE_IMAGE_MANIFEST_URL": url,
+      "EMULATTE_IMAGE_PUBLIC_KEY": P256.Signing.PrivateKey().publicKey.pemRepresentation,
+    ]
+    #expect(ImageSource(info: info, environment: override)?.base == base)
+  }
+
+  @Test func previewAndImport() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let source = try source(fixture, server)
+    let model = ImageSourceModel(source: source)
+    await model.check(selection: nil)
+    let offer = try #require(model.offer)
+    #expect(await server.requests.chunks.isEmpty)
+    let compressed = server.files.filter { $0.key.hasSuffix(".xz") }.values.reduce(0) { $0 + $1.count }
+    #expect(offer.downloadBytes == compressed)
+    // Two copies of the same data, with holes in super and userdata.
+    #expect(offer.spaceBytes >= compressed + (2 << 20))
+    #expect(offer.spaceBytes < compressed + (5 << 20))
+    var settings = RuntimeConfiguration()
+    settings.dataSizeGiB = 32
+    let task = model.install(settings: settings) { images, selection in
+      settings.images = images
+      settings.selection = selection
+    }
+    await task?.value
+    let selected = try #require(settings.selection)
+    #expect(model.message == nil)
+    #expect(!model.installing)
+    #expect(model.manages(settings.images))
+    #expect(selected.digest == offer.release.identity)
+    #expect(selected.dataSizeGiB == 32)
+    let snapshot = InstanceStore(support: source.support).directory(for: selected)
+    let copy = snapshot.appending(path: "Images/super.img")
+    let original = fixture.root.appending(path: "source-1/super.img")
+    #expect(FileManager.default.contentsEqual(atPath: copy.path, andPath: original.path))
+    await model.check(selection: selected)
+    #expect(model.offer == nil)
+    #expect(model.message == nil)
+  }
+
+  @Test func cancelThenResumeOnNextLaunch() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    let (paused, signal) = AsyncStream.makeStream(of: Void.self)
+    server.pause = signal
+    let first = try source(fixture, server)
+    let model = ImageSourceModel(source: first)
+    await model.check(selection: nil)
+    let task = model.install(settings: RuntimeConfiguration()) { _, _ in
+      Issue.record("Cancelled setup selected an instance")
+    }
+    let download = try #require(task)
+    for await _ in paused { break }
+    model.cancel()
+    await download.value
+    #expect(model.message == ImageSourceModel.explain(ImageStoreError.cancelled))
+    #expect(!FileManager.default.fileExists(atPath: first.images.path))
+    #expect(!FileManager.default.fileExists(atPath: first.root.appending(path: "Staging").path))
+
+    server.pause = nil
+    server.requests = Requests()
+    let resumed = ImageSourceModel(source: try source(fixture, server))
+    await resumed.check(selection: nil)
+    var selected: InstanceSelection?
+    let retry = resumed.install(settings: RuntimeConfiguration()) { _, selection in selected = selection }
+    await retry?.value
+    #expect(selected != nil)
+    let chunks = await server.requests.chunks
+    #expect(chunks.first?.value(forHTTPHeaderField: "Range") == "bytes=10-")
+  }
+
+  @Test func rejectOldOrUnsignedOffersBeforeDownloading() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    let model = ImageSourceModel(source: try source(fixture, server, minimum: 2))
+    await model.check(selection: nil)
+    #expect(model.message == ImageSourceModel.explain(ImageStoreError.downgrade))
+    #expect(model.offer == nil)
+    server.files["manifest.json.sig"] = Data()
+    let invalid = ImageSourceModel(source: try source(fixture, server))
+    await invalid.check(selection: nil)
+    #expect(invalid.message == ImageSourceModel.explain(ImageStoreError.badSignature))
+    #expect(invalid.offer == nil)
+    #expect(await server.requests.chunks.isEmpty)
+  }
+
+  @Test func updateKeepsTheSelectedDisk() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let initial = try source(fixture, server)
+    let model = ImageSourceModel(source: initial)
+    await model.check(selection: nil)
+    var settings = RuntimeConfiguration()
+    let task = model.install(settings: settings) { images, selection in
+      settings.images = images
+      settings.selection = selection
+    }
+    await task?.value
+    let original = try #require(settings.selection)
+    let disk = InstanceStore(support: initial.support).directory(for: original)
+      .appending(path: "userdata.img")
+    let marker = Data("saved data".utf8)
+    try marker.write(to: disk)
+
+    let changed = try fixture.make(2)
+    let notice = ImageSourceModel(source: try source(fixture, changed))
+    await notice.check(selection: original)
+    let update = try #require(notice.offer)
+    #expect(update.isUpdate && !update.canInstall)
+    #expect(update.sequence == 2)
+    let denied = notice.install(settings: settings) { _, _ in Issue.record("Changed disks") }
+    #expect(denied == nil)
+    #expect(await changed.requests.chunks.isEmpty)
+
+    let same = try fixture.renumber(server, to: 3)
+    let safe = ImageSourceModel(source: try source(fixture, same))
+    await safe.check(selection: original)
+    #expect(safe.offer?.canInstall == true)
+    var selected: InstanceSelection?
+    let install = safe.install(settings: settings) { _, selection in selected = selection }
+    await install?.value
+    #expect(selected == original)
+    #expect(await same.requests.chunks.isEmpty)
+    #expect(try Data(contentsOf: disk) == marker)
+    await model.check(selection: original)
+    #expect(model.message == ImageSourceModel.explain(ImageStoreError.downgrade))
+    #expect(model.offer == nil)
+  }
+
+  @Test func storeErrorsGiveNextSteps() {
+    let cases: [(ImageStoreError, String)] = [
+      (.insecureURL, "HTTPS"), (.download, "Check your connection"),
+      (.tooLarge, "Check for a newer release"), (.badSignature, "Update Emulatte"),
+      (.badManifest, "Check for a newer release"), (.updateRequired("2.1"), "version 2.1"),
+      (.downgrade, "Check for a newer release"), (.releaseChanged, "Check the new download size"),
+      (.sequenceConflict(41), "Release 41"), (.damagedChunk, "Try the download again"),
+      (.invalidXZ, "Check for a newer release"), (.decoderMemory, "Check for a newer release"),
+      (.imageMismatch("boot.img"), "boot.img"), (.insufficientSpace(required: 50, available: 25),
+        "50 bytes and 25 are free"),
+      (.busy, "Wait for it to finish"), (.untrustedRecord, "Restore the image folder"),
+      (.publicationUnconfirmed, "Check the disk"), (.storage, "Check disk space"),
+      (.cancelled, "resume"),
+    ]
+    for (error, advice) in cases {
+      let text = ImageSourceModel.explain(error)
+      #expect(text.contains(advice))
+      #expect(text.hasSuffix("."))
+    }
+  }
+}

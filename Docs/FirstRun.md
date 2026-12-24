@@ -8,6 +8,36 @@ You'll need an Apple silicon Mac running macOS 15 or later, the [player and engi
 
 Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
 
+### Test a signed download
+
+There is no public image host yet. The app ships with an empty `EmulatteImageManifestURL`
+string and an empty `EmulatteImagePublicKeys` array in Info.plist. Set the string to
+the HTTPS URL of `manifest.json` and the array to one or more P-256 public keys in PEM
+format. Raise `ImageSource.minimumSequence` from 1 before shipping a release that must
+reject older packages on a new Mac.
+
+To test a [signed package](../Tools/Release/image-package.md) without editing the bundle,
+quit the app and run the executable with both variables set. Use your own HTTPS host.
+
+```sh
+EMULATTE_IMAGE_MANIFEST_URL=https://example.invalid/android/manifest.json \
+EMULATTE_IMAGE_PUBLIC_KEY="$(cat image-key.pub.pem)" \
+build/Emulatte.app/Contents/MacOS/Emulatte
+```
+
+The override has its own image store. Use the same variables to resume or check for
+updates. Open **Android Runtime**. Check the download size and free space estimate
+before choosing **Download Android**. The estimate covers a fresh install on a volume
+that supports sparse files and clones. It excludes filesystem metadata and future
+data disk writes. Cancel partway through, relaunch and choose **Download Android**
+again. The store reuses saved parts if the server supports range requests.
+
+After import, choose **Start Android**. A development build still needs a local engine.
+To use your own images, choose **Choose Image Folder…** instead of downloading.
+For an update with identical images, stop Android and choose **Install Update**.
+The instance keeps its data disk. If any image changes, the app shows a notice.
+It cannot migrate the data disk to the new build.
+
 ### Local engine
 
 1. Set **Engine** to `build/Engine/avo-vmm` and **Android images** to the unpacked image folder. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.

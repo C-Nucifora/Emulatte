@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CryptoKit
 
 func fail(_ message: String) -> Never {
   FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -28,6 +29,14 @@ func appWindow(_ pid: pid_t, title wanted: String? = nil) -> AXUIElement {
 
 func children(_ element: AXUIElement) -> [AXUIElement] {
   attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+}
+
+func buttonNames(_ element: AXUIElement) -> [String] {
+  if attribute(element, kAXRoleAttribute) as? String == kAXButtonRole {
+    return [title(element), attribute(element, kAXDescriptionAttribute) as? String ?? ""]
+      .filter { !$0.isEmpty }
+  }
+  return children(element).flatMap(buttonNames)
 }
 
 /// One look, without waiting, for callers that poll.
@@ -109,6 +118,11 @@ func readStatusMenu(_ pid: pid_t) -> [String] {
 
 let args = CommandLine.arguments
 switch args[1] {
+case "image-key":
+  print(P256.Signing.PrivateKey().publicKey.pemRepresentation)
+case "buttons":
+  let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
+  print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
 case "make":
   let launcher = try AppLauncher.make(
     in: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications/Emulatte"),
