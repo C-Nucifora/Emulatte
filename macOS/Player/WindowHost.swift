@@ -1,5 +1,6 @@
 import AppKit
 import ColorSync
+import PlayerCore
 import PlayerWindows
 
 extension NSScreen {
@@ -61,8 +62,33 @@ final class WindowHost: NSWindow, NSWindowRestoration {
       // Pick up the previous launcher's AppKit autosave on the first run.
       setFrameUsingName("Display-" + bundleID)
     }
+    if let visible = (screen ?? NSScreen.main)?.visibleFrame {
+      setFrame(
+        WindowGeometry.cascaded(frame, among: Self.otherAppFrames(), in: visible), display: false)
+    }
     preferenceKey = key
     rememberFrame()
+  }
+
+  /// The Android app windows on screen. Each belongs to a process of its own, so
+  /// AppKit's cascading never sees them. Window bounds need no permission.
+  private static func otherAppFrames() -> [CGRect] {
+    let windows =
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[CFString: Any]] ?? []
+    // Core Graphics counts down from the top of the first screen.
+    guard let top = NSScreen.screens.first?.frame.maxY else { return [] }
+    return windows.compactMap { window in
+      guard window[kCGWindowLayer] as? Int == 0,
+        let pid = window[kCGWindowOwnerPID] as? pid_t, pid != getpid(),
+        let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+        app.hasPrefix(PlayerPaths.identifier + ".launcher."),
+        let bounds = window[kCGWindowBounds] as? NSDictionary,
+        let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+      else { return nil }
+      return CGRect(
+        x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
+    }
   }
 
   /// AppKit may never report the end of a drag that sleep interrupts, so ask it for

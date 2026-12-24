@@ -17,6 +17,25 @@ struct WindowGeometryTests {
     #expect(landscape == CGRect(x: -1200, y: 120, width: 1200, height: 630))
   }
 
+  @Test func newWindowsCascadeFromTheOnesAlreadyOpen() {
+    let first = CGRect(x: -900, y: 120, width: 400, height: 700)
+    var open = [first]
+    for _ in 1..<15 {
+      let next = WindowGeometry.cascaded(first, among: open, in: visible)
+      #expect(visible.contains(next))
+      #expect(next.size == first.size)
+      #expect(!open.contains { $0.origin == next.origin })
+      open.append(next)
+    }
+    #expect(open[1].origin == CGPoint(x: -872, y: 92))
+    // A window with a place of its own stays there.
+    let moved = CGRect(x: -500, y: 60, width: 400, height: 700)
+    #expect(WindowGeometry.cascaded(moved, among: [first], in: visible) == moved)
+    // The size does not matter, only a title bar in the same spot.
+    let taller = CGRect(x: -895, y: 20, width: 500, height: 802)
+    #expect(WindowGeometry.cascaded(first, among: [taller], in: visible) != first)
+  }
+
   @Test func actualSizeUsesBackingPixelsAndKeepsTitleBarReachable() {
     let pixels = CGSize(width: 802, height: 1800)
     let frame = CGRect(x: -750, y: 550, width: 300, height: 300)

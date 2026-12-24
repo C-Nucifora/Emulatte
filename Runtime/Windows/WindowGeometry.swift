@@ -47,6 +47,29 @@ package enum WindowGeometry {
     return position(centered(size, in: frame), in: visible)
   }
 
+  /// About the height of a title bar, so every window below keeps one in reach.
+  static let cascadeStep: CGFloat = 28
+
+  /// Moves a new window down and to the right until its top left corner is clear
+  /// of `others`. At the edge of the screen the next column starts at the top.
+  package static func cascaded(_ frame: CGRect, among others: [CGRect], in visible: CGRect)
+    -> CGRect
+  {
+    var result = frame
+    // Each step rules out one corner, so this many always find a free one.
+    for _ in others {
+      let isTaken = others.contains {
+        abs($0.minX - result.minX) < cascadeStep / 2 && abs($0.maxY - result.maxY) < cascadeStep / 2
+      }
+      guard isTaken else { break }
+      result.origin.x += cascadeStep
+      result.origin.y -= cascadeStep
+      if result.minY < visible.minY { result.origin.y = visible.maxY - result.height }
+      if result.maxX > visible.maxX { result.origin.x = visible.minX }
+    }
+    return result
+  }
+
   static func centered(_ size: CGSize, in rect: CGRect) -> CGRect {
     CGRect(
       x: (rect.midX - size.width / 2).rounded(), y: (rect.midY - size.height / 2).rounded(),
