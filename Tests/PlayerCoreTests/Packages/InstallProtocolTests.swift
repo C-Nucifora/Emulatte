@@ -78,7 +78,7 @@
       }
     }
 
-    @Test func installsDeclaredDataAndSkipsOnlyMatchingFiles() async throws {
+    @Test func aRetrySkipsOnlyMatchingFilesThatItCopied() async throws {
       let manifest = """
         {"expansions":[
           {"file":"old","install_path":"Android/obb/\(playerPackage)/old.obb"},
@@ -119,7 +119,9 @@
         ]
       ) { client, archive in
         #expect(archive.summary.obbBytes == 8197)
-        try await client.install(archive) { bytes in counts.withLock { $0.append(bytes) } }
+        try await client.install(archive, resuming: earlier(copied: ["old.obb", "main.obb"])) {
+          bytes in counts.withLock { $0.append(bytes) }
+        }
         #expect(counts.withLock { $0 } == [0, 5, 8197])
       }
     }
@@ -239,11 +241,12 @@
         ]
       ) { client, archive in
         do {
-          try await client.install(archive)
+          try await client.install(archive, resuming: earlier(copied: ["old.obb"]))
           Issue.record("Expected a setup failure.")
         } catch let failure as GameDataFailure {
           #expect(failure.reason == .needsPermission)
           #expect(failure.confirmed == 2)
+          #expect(failure.copied == ["main.obb", "old.obb"])
           #expect(failure.total == 3)
           #expect(failure.file == "patch.obb")
         }
@@ -291,6 +294,11 @@
         }
       }
     }
+  }
+
+  private func earlier(copied: Set<String>) -> GameDataFailure {
+    GameDataFailure(
+      reason: .cancelled, confirmed: copied.count, total: 3, file: nil, copied: copied)
   }
 
   private let permissionReply = """

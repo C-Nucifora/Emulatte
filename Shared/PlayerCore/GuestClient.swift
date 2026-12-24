@@ -175,9 +175,11 @@ public struct GuestClient: Sendable {
     return GuestIcon(png: png, adaptive: reply.adaptive ?? false)
   }
 
-  /// Game data progress starts after Android confirms the APKs. It includes files already present.
+  /// Game data progress starts after Android confirms the APKs. Pass the failure of an earlier try
+  /// with this archive to skip the files it copied. Progress includes them.
   public func install(
     _ archive: PackageArchive, guestSDK: Int = PackageArchive.guestSDK,
+    resuming earlier: GameDataFailure? = nil,
     gameDataProgress: @escaping @Sendable (UInt64) -> Void = { _ in }
   ) async throws {
     let summary = archive.summary
@@ -195,7 +197,7 @@ public struct GuestClient: Sendable {
     _ = try await call(
       Request(op: "install", package: summary.packageName, parts: parts), archive: archive)
     if !summary.obbFiles.isEmpty {
-      try await installGameData(archive, progress: gameDataProgress)
+      try await installGameData(archive, resuming: earlier, progress: gameDataProgress)
     }
   }
 

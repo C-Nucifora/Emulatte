@@ -278,7 +278,9 @@ final class LibraryModel: ObservableObject {
       }
       let gameDataFailure: GameDataFailure?
       do {
-        try await record.guest.install(archive, guestSDK: session.sdk) { bytes in
+        try await record.guest.install(
+          archive, guestSDK: session.sdk, resuming: item.gameDataFailure
+        ) { bytes in
           Task { @MainActor in
             guard self.installPresentation == presentation, bytes >= (self.gameDataBytes ?? 0)
             else { return }

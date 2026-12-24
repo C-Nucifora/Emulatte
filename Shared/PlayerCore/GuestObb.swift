@@ -19,6 +19,8 @@ public struct GameDataFailure: LocalizedError, Sendable {
   public let confirmed: Int
   public let total: Int
   public let file: String?
+  /// Names that this archive has copied. Only these can be skipped by a retry.
+  let copied: Set<String>
 
   public var errorDescription: String? {
     let detail: String
@@ -44,27 +46,31 @@ public struct GameDataFailure: LocalizedError, Sendable {
     }
     return """
       The app is installed. \(state) \(detail) \
-      Click Install again to retry. Files with the same name and size will be skipped.
+      Click Install again to retry. Files that were already copied will be skipped.
       """
   }
 }
 
 extension GuestClient {
   func installGameData(
-    _ archive: PackageArchive, progress: @escaping @Sendable (UInt64) -> Void
+    _ archive: PackageArchive, resuming earlier: GameDataFailure?,
+    progress: @escaping @Sendable (UInt64) -> Void
   ) async throws {
     let summary = archive.summary
     let package = summary.packageName
     var confirmed = 0
+    var copied: Set<String> = []
     var current: String?
     progress(0)
     do {
       try Task.checkCancellation()
       let (existing, free) = try await expansions(package: package)
-      let present = Set(existing)
+      // Another archive can have left a file with this name and size and different contents.
+      let present = Set(existing.filter { earlier?.copied.contains($0.name) == true })
       let pending = summary.obbFiles.filter { file in
         !present.contains(GuestObbFile(name: file.name, size: file.size))
       }
+      copied = Set(summary.obbFiles.map(\.name)).subtracting(pending.map(\.name))
       if let free { try Self.requireRoom(for: pending, replacing: existing, free: free) }
       confirmed = summary.obbFiles.count - pending.count
       var completed = summary.obbBytes - pending.reduce(UInt64(0)) { $0 + $1.size }
@@ -80,6 +86,7 @@ extension GuestClient {
         }
         completed += file.size
         confirmed += 1
+        copied.insert(file.name)
       }
     } catch {
       let reason: GameDataFailure.Reason
@@ -97,7 +104,8 @@ extension GuestClient {
         reason = .failed(error.localizedDescription)
       }
       throw GameDataFailure(
-        reason: reason, confirmed: confirmed, total: summary.obbFiles.count, file: current)
+        reason: reason, confirmed: confirmed, total: summary.obbFiles.count, file: current,
+        copied: copied)
     }
   }
 
