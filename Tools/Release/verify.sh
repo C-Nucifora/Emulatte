@@ -1,6 +1,7 @@
 #!/bin/bash
 # Check a packaged app: signatures, entitlements, linked libraries, layout,
-# licences and Gatekeeper's verdict. Reads only. Exit 1 if any check fails.
+# licences and Gatekeeper's verdict. Changes nothing. It runs the packaged engine
+# with --version, if its signature is intact. Exit 1 if any check fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -165,6 +166,16 @@ for key, value in sorted(plistlib.loads(data).items() if data else []):
 done < <(machos "$app")
 (( count > 0 )) || fail 'no Mach-O files found'
 if [[ $kind == developerid ]]; then ok "team identifier $team"; fi
+
+echo
+echo 'Engine'
+if ! codesign --verify --strict "$contents/Helpers/avo-vmm" 2>/dev/null; then
+    fail 'the engine is missing or its signature does not verify, so it was not run'
+elif answer=$(check_release_engine "$contents/Helpers/avo-vmm"); then
+    ok "$answer"
+else
+    fail "$answer"
+fi
 
 echo
 echo 'Layout'

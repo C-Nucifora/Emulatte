@@ -20,7 +20,7 @@ check_licenses = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_licenses)
 
 LIBRARIES = ("libgfxstream_backend", "libvulkan", "libMoltenVK", "libVkLayer_avo_native_astc")
-TOOLS = ("codesign", "ditto", "hdiutil", "lipo", "otool", "plutil", "spctl", "stat", "xattr", "xcrun", "xmllint", "xxd")
+TOOLS = ("codesign", "ditto", "hdiutil", "lipo", "otool", "plutil", "spctl", "stat", "uname", "xattr", "xcrun", "xmllint", "xxd")
 # Answers come from files in $STUBS.
 STUB = r"""#!/bin/sh
 for last; do :; done
@@ -28,6 +28,7 @@ file=${last##*/}
 case ${0##*/} in
     xxd) od -An -tx1 | tr -d ' \n' ;;
     stat) echo 600 ;;
+    uname) echo Darwin arm64 ;;
     ditto) cp -R "$1" "$2" ;;
     hdiutil)
         if [ "$1" = create ]; then echo image > "$last"; fi
@@ -64,6 +65,12 @@ esac
 def write(path, data="text"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def write_engine(path, answer="avo-vmm 0.1.0 release"):
+    """Starts like a Mach-O file. The system can't load it, so the shell runs the rest."""
+    write(path, bytes.fromhex("cffaedfe") + b"\necho $0 >> \"$STUBS/ran\"\n[ \"$1\" = --version ] && echo " + answer.encode())
+    path.chmod(0o755)
 
 
 def make_licences(folder):
@@ -126,7 +133,7 @@ class ScriptCase(unittest.TestCase):
         info = plistlib.loads((ROOT / "macOS/Bundle/Info.plist").read_bytes())
         write(contents / "Info.plist", plistlib.dumps(info))
         write(contents / "MacOS/Emulatte", bytes.fromhex("cffaedfe") + b"VK_ADD_LAYER_PATH")
-        write(contents / "Helpers/avo-vmm", bytes.fromhex("cffaedfe"))
+        write_engine(contents / "Helpers/avo-vmm")
         for name in LIBRARIES:
             write(contents / "Frameworks" / (name + ".dylib"), bytes.fromhex("cffaedfe"))
         view = contents / "Resources/Renderer"
@@ -225,6 +232,34 @@ class VerifyTests(ScriptCase):
         write(self.app / "Contents/Resources/Renderer/source.properties")
         write(self.app / "Contents/Helpers/avo-vmm", bytes.fromhex("cffaedfe") + str(self.home).encode() + b"/src")
         self.fails("avo-vmm: contains a path into this user")
+
+    def test_only_a_release_engine_passes(self):
+        engine = self.app / "Contents/Helpers/avo-vmm"
+        for answer in ("avo-vmm 0.1.0 developer", "", "avo-vmm 0.1.0 release developer"):
+            with self.subTest(answer):
+                write_engine(engine, answer)
+                self.fails("avo-vmm is not a release engine")
+        write_engine(engine)
+        (self.stubs / "ran").unlink()
+        self.answer("avo-vmm.unsigned", "")
+        self.fails("so it was not run")
+        self.assertFalse((self.stubs / "ran").exists())
+
+    def test_package_refuses_a_developer_engine(self):
+        write(self.app / "Contents/MacOS/Emulatte")
+        (self.app / "Contents/MacOS/Emulatte").chmod(0o755)
+        engine = self.folder / "Engine"
+        write(engine / "licenses/INDEX.txt")
+        for answer, pattern in (
+            ("avo-vmm 0.1.0 developer", "is not a release engine"), ("avo-vmm 0.1.0 release", "The renderer is missing"),
+        ):
+            with self.subTest(answer):
+                write_engine(engine / "avo-vmm", answer)
+                result = self.run_script(
+                    "package.sh", "--app", self.app, "--engine", engine, "--renderer", self.folder / "none",
+                    "--output", self.folder / "out/Emulatte.app")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(pattern, result.stdout)
 
     def test_a_missing_usage_text_fails(self):
         for key in (

@@ -57,6 +57,7 @@ done
     die "No development app at $app. Run Tools/build-macos.sh."
 [[ -f $engine/avo-vmm && -f $engine/licenses/INDEX.txt ]] ||
     die "No engine and licences in $engine. Run Tools/Engine/build-avo-vmm.sh."
+answer=$(check_release_engine "$engine/avo-vmm") || die "$answer"
 libraries=(lib64/libgfxstream_backend.dylib lib64/vulkan/libvulkan.dylib lib64/vulkan/libMoltenVK.dylib)
 for file in "${libraries[@]}" lib64/vulkan/MoltenVK_icd.json source.properties licenses/INDEX.txt; do
     [[ -f $renderer/$file ]] || die "The renderer is missing $renderer/$file. Run Tools/Engine/build-renderer.sh."
