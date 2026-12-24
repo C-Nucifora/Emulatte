@@ -182,6 +182,21 @@ class RepackParity(unittest.TestCase):
                          r"(?m)^on early-init\n\s+exec_background u:r:modprobe:s0 root root -- "
                          r"/system/bin/modprobe -d /system/lib/modules virtio_balloon\.ko$")
 
+    def test_window_removal_and_input_share_each_app_port(self):
+        destination = "product/etc/display_settings.xml"
+        source = IMAGE / "keyboard/display_settings.xml"
+        self.assertIn(f"vendor/emulatte/Image/keyboard/{source.name}:{destination}",
+                      self.product["PRODUCT_COPY_FILES"].split())
+        self.assertEqual([f["source"] for f in self.data["files"] if f["destination"] == destination],
+                         [source])
+        root = ET.parse(source).getroot()
+        self.assertEqual(root.tag, "display-settings")
+        self.assertEqual([node.attrib for node in root.findall("config")], [{"identifier": "1"}])
+        self.assertCountEqual([node.attrib for node in root.findall("display")], [
+            {"name": f"port:{port}", "imePolicy": "0", "removeContentMode": "2"}
+            for port in range(1, 16)
+        ])
+
     def test_external_camera_config(self):
         destination = "vendor/etc/external_camera_config.xml"
         source = IMAGE / "camera/external_camera_config.xml"

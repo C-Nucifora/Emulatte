@@ -1,15 +1,21 @@
-# Keyboard defaults
+# Keyboard and app window defaults
 
 Two files make Emulatte Keyboard the input method on every display. It is part of the [guest service](../../GuestService/README.md#text-input) and types what the Mac sends. Neither file needs root, adb or a step at run time.
-
-**Status: checked against source, not built or booted.**
 
 | File | Installed as | Effect |
 | --- | --- | --- |
 | `emulatte-keyboard.xml` | `/system_ext/etc/sysconfig/emulatte-keyboard.xml` | Turns off the input method in AOSP's keyboard package |
-| `display_settings.xml` | `/product/etc/display_settings.xml` | Puts the input method on the display whose editor has input |
+| `display_settings.xml` | `/product/etc/display_settings.xml` | Keeps input local and removes tasks when an app display closes |
 
 [keyboard.mk](keyboard.mk) installs both in the product. [The repack payload](../remix/payload.json) installs the same two files in a stock image.
+
+## Closing an app window
+
+Android 17 [reads the product file first](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayWindowSettingsProvider.java#424). With [identifier 1](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayWindowSettingsProvider.java#293), it looks up each physical display by `port:N`. The [parser](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayWindowSettingsXmlHelper.java#276) reads both policies from the same entry.
+
+On ports 1 to 15, [`removeContentMode="2"`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/WindowManager.java#652) tells [TaskDisplayArea](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/TaskDisplayArea.java#1790) to remove tasks when the display disappears. This keeps them off the primary display and prevents an old task from returning when the port is reused. Android can keep the process alive for a warm start. The display file has no setting for how long it retains foreground priority.
+
+To check this default, use fresh userdata so a saved override cannot mask it. Close a window with an editor open. Check that its task disappears from `adb shell dumpsys activity activities`, that Android System stays on port 0 and that reconnecting the port without launching an app leaves it empty. Then check typing in the next app on that port.
 
 ## How Android comes to pick it
 

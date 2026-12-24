@@ -83,6 +83,7 @@ The table lists changes from CI build 17174557. Product variables come from [aos
 | `CF_VENDOR_NO_THREADNETWORK=true` | Remove vendor `com.android.hardware.threadnetwork` and system_ext `ThreadNetworkDemoApp` with its privileged grants |
 | `PRODUCT_VENDOR_PROPERTIES` | Set `ro.boot.vendor.apex.com.android.hardware.nfc=none` on vendor |
 | `PRODUCT_COPY_FILES`, [camera sharing](../README.md#camera-sharing) | Install `vendor/etc/external_camera_config.xml` for the virtio-media provider selected by `--cameras` |
+| `PRODUCT_COPY_FILES`, [keyboard/keyboard.mk](../keyboard/keyboard.mk) | Install `system_ext/etc/sysconfig/emulatte-keyboard.xml` and `product/etc/display_settings.xml`. Ports 1 to 15 keep input local and drop tasks on removal |
 | `PRODUCT_COPY_FILES`, [init.emulatte.rc](../init/init.emulatte.rc) | Install `vendor/etc/init/init.emulatte.rc` to [load the balloon driver](../README.md#return-free-memory-to-the-mac) and remove the bug report shortcut |
 | `PRODUCT_COPY_FILES`, [input/input.mk](../input/input.mk) | Install `system_ext/etc/permissions/emulatte-absent-hardware.xml` and `vendor/etc/input-port-associations.xml` |
 | `PRODUCT_PACKAGE_OVERLAYS`, [framework resources](../overlay/frameworks/base/core/res/res/values/config.xml) | Set `config_localDisplaysMirrorContent=false` via the static system_ext `EmulatteDisplays` APK |
