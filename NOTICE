@@ -2,10 +2,28 @@ Emulatte
 Copyright 2026 Emulatte contributors
 
 The package inspector includes modified code from Avo.
-Copyright 2026 Avo contributors. See ThirdParty/AvoPackages in the source
-or AvoPackages in the application resources for the licence and notices.
+Copyright 2026 Avo contributors. Apache License 2.0. See ThirdParty/AvoPackages
+in the source or AvoPackages in the application resources.
 
-The optional engine is built separately. See ThirdParty/AvoEngine and
-the licences installed alongside the engine and renderer.
+The engine, avo-vmm, is built from Avo and changed by Emulatte contributors.
+This product includes software developed by the Avo contributors and is
+licensed under the Apache License, Version 2.0. The engine crates in
+engine/hvf are licensed under the BSD 3-Clause License.
+The engine also contains the Rust standard library and the crates smoltcp, mio,
+libc, bitflags, byteorder, cfg-if, heapless, hash32, managed,
+stable_deref_trait and log.
+
+The GPU renderer is built from gfxstream, the Vulkan loader, the Vulkan headers
+and MoltenVK with cereal, SPIRV-Cross, SPIRV-Tools and SPIRV-Headers. Emulatte
+contributors changed gfxstream, which also carries one fix from Avo.
+
+A release application carries the engine and renderer, with their licence texts
+in the application resources under Licenses/Engine and Licenses/Renderer. A
+development application from Tools/build-macos.sh carries neither. The build
+scripts put the same texts in build/Engine/licenses, or licenses-dev for the
+developer engine, and in build/Renderer/licenses.
+
+The Android image is separate from the application. It contains the Linux kernel
+and other software under the GPL and LGPL. See Docs/Licences.md in the source.
 
 Android is a trademark of Google LLC.
