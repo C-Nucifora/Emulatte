@@ -254,6 +254,16 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(self.sim.launches), 5)
         self.assertEqual(rows["keep"], original["keep"])
 
+    def test_resume_checks_the_pinned_build(self):
+        self.need_ring()
+        path = self.add("changed")
+        self.invoke("--all")
+        path.write_bytes(b"replacement")
+        app = self.apps[0]
+        app["size"], app["sha256"] = run.fetch.compute_size_and_sha256(path)
+        self.assertIn("--redo", self.invoke("--all", expected=1))
+        self.assertEqual(self.invoke("--all", "--redo")["changed"]["sha256"], app["sha256"])
+
     def test_missing_frame_is_distinct_from_blank(self):
         self.need_ring()
         self.add("missing")

@@ -74,7 +74,9 @@ The runner saves each completed app. A repeat skips every recorded ID,
 including failures. After checking for free ports, `--redo` removes the selected
 records and pictures before testing those apps again. If interrupted, repeat
 the selection without `--redo` to finish the missing rows.
-Use a fresh output folder for another build or guest.
+Resume checks the package, version and pinned SHA-256 for each selected record.
+Use a fresh output folder for another build or guest, or if an older report
+lacks the hash and you want to keep it.
 
 Without adb, omit `--adb "$SERIAL"`. Guest protocol v1 cannot identify the
 foreground app, force-stop it or uninstall it. The runner still unplugs its
@@ -114,6 +116,7 @@ means the measurement was unavailable or the step did not run.
 | Fields | Meaning |
 | --- | --- |
 | `id`, `package`, `version` | Manifest ID, Android package and pinned version strings. |
+| `sha256` | Expected SHA-256 of the pinned download. A cache failure can mean the file did not match. |
 | `port`, `display`, `activity` | Engine port number, Android display ID and launcher activity. The runner picks the pinned activity or the only launcher listed for the package. |
 | `install`, `launch` | Boolean results of the guest requests. Launch success means Android accepted the request. |
 | `install_ms`, `launch_ms` | Elapsed milliseconds for each request. Install includes confirmation time. |

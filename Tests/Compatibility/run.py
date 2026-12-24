@@ -199,7 +199,7 @@ def remove(args, row, since):
 
 def run_app(args, guest, port, app):
     package = app["package_name"]
-    row = dict(id=app["id"], package=package, version=app["version"], port=port,
+    row = dict(id=app["id"], package=package, version=app["version"], sha256=app["sha256"], port=port,
                display=None, activity=None, install=None, install_ms=None, launch=None,
                launch_ms=None, first_change_ms=None, foreground=None, frames=None,
                png=None, logcat=None, closed=None, removal="not_attempted", errors=[])
@@ -310,6 +310,15 @@ def run(args):
         records = field(data, "results", list)
         results = {field(row, "id", str): row for row in records}
         require(len(results) == len(records), "Duplicate app in results")
+    if not args.redo:
+        for app in apps:
+            old = results.get(app["id"])
+            if old is not None:
+                require(old.get("package") == app["package_name"]
+                        and old.get("version") == app["version"]
+                        and old.get("sha256") == app["sha256"],
+                        f"Cannot verify the recorded build for {app['id']}. "
+                        "Use --redo for this app or choose a new output folder.")
     pending = [app for app in apps if args.redo or app["id"] not in results]
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     (args.output / "frames").mkdir(exist_ok=True)
