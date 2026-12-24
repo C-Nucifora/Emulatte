@@ -30,7 +30,9 @@ PRIVILEGED = {
     "android.permission.MODIFY_DAY_NIGHT_MODE": True,
     "android.permission.CHANGE_CONFIGURATION": True,
     "android.permission.WRITE_SETTINGS": False,
+    "android.permission.FORCE_STOP_PACKAGES": True,
     "android.permission.REQUEST_INSTALL_PACKAGES": False,
+    "android.permission.REQUEST_DELETE_PACKAGES": False,
     "android.permission.READ_CLIPBOARD_IN_BACKGROUND": False,
     "android.permission.ACCESS_WIFI_STATE": False,
     "android.permission.CHANGE_WIFI_STATE": False,
@@ -59,6 +61,13 @@ class GuestPackageTests(unittest.TestCase):
         allowed = {p.get("name") for block in allowlist.findall("privapp-permissions")
                    if block.get("package") == self.package for p in block.findall("permission")}
         self.assertEqual(allowed, {p for p in requested if PRIVILEGED[p]})
+
+    def test_no_silent_power_over_other_apps(self):
+        # Each has a route that asks the user. Holding one would remove the question.
+        requested = {p.get(NAME) for p in self.manifest.findall("uses-permission")}
+        for name in ("INSTALL_PACKAGES", "DELETE_PACKAGES", "CLEAR_APP_USER_DATA",
+                     "DELETE_CACHE_FILES", "INTERNAL_DELETE_CACHE_FILES"):
+            self.assertNotIn("android.permission." + name, requested)
 
     def test_selinux_selects_the_guest_domain(self):
         # Otherwise the service runs as platform_app, which cannot listen on vsock.

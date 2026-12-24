@@ -2,13 +2,13 @@
 
 `EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
 
-It lists and launches apps, reports displays and icons, installs APKs, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock, matches some Android settings to the Mac and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
+It lists and launches apps, reports displays and icons, installs and uninstalls apps, reports an app's details, force-stops apps, opens their pages and some general pages in Android's settings, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, sets Android's clock, matches some Android settings to the Mac, switches its location setting and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
 
 ## Status
 
-The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes, `clock.set` and the display changes came later. They have been compiled on x86-64 Linux only and have not run on an Android device.
+The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes, `clock.set`, the display changes, `uninstall`, the `app.` operations, `settings.open` and `location.set` came later. They have been compiled on x86-64 Linux only and have not run on an Android device.
 
-The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
+The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)`, `ActivityManager.forceStopPackage()`, `LocationManager.setLocationEnabledForUser()` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
 
 The service policy compiled on x86-64 Linux with Android 17's `checkpolicy` and `secilc`. `checkseapp` accepted the app-to-domain mapping. This standalone check used [platform policy](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/), [AOSP SELinux tools](https://android.googlesource.com/platform/external/selinux/+/f43d51bda8d1d2e81b20af3d7cf0feb768d57d9f/), the player rules and `cp4a` release flags. The full device policy, permission grants, JNI loading and end-to-end behaviour still need a product build.
 
@@ -45,6 +45,7 @@ File export and folder access use Android's file picker.
 | --- | --- | --- |
 | `GuestApplication` | persistent | Starts the vsock listener. |
 | `ExportPickerActivity` | not exported | Temporary, translucent activity that runs one export's file picker and holds its read grant. |
+| `UninstallPromptActivity` | not exported | Temporary, translucent activity that holds one uninstall confirmation, so closing the connection can remove it. |
 | `MacFolderProvider` | exported, requires `MANAGE_DOCUMENTS`, grants URI permissions | Shows the shared Mac folder through the Storage Access Framework. |
 | `PublicNotifications` | not exported, requires `BIND_NOTIFICATION_LISTENER_SERVICE` | Notification listener, bound by Android after the user grants access. |
 | `TextInputService` | not exported, requires `BIND_INPUT_METHOD` | Emulatte Keyboard, the input method. It shows no keyboard and types what the Mac sends. Needs no permission of its own. |
@@ -52,13 +53,15 @@ File export and folder access use Android's file picker.
 | Permission | Use |
 | --- | --- |
 | `START_ACTIVITIES_FROM_BACKGROUND` | Open apps, pickers, prompts and settings. Listed in the privapp allowlist. |
+| `FORCE_STOP_PACKAGES` | Force-stop an app for `app.stop`, with no prompt. Listed in the privapp allowlist. |
 | `REBOOT` | Shut down. The protocol has no reboot operation. Listed in the privapp allowlist. |
 | `MANAGE_TIME_AND_ZONE_DETECTION` | Turn off automatic time detection and set the clock and time zone for `clock.set`. Listed in the privapp allowlist. |
-| `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager. Listed in the privapp allowlist. |
+| `WRITE_SECURE_SETTINGS` | Set the density of a secondary display through WindowManager, and switch Android's location setting for `location.set`. The permission covers every secure setting, and the service uses it only for these two. Listed in the privapp allowlist. |
 | `MODIFY_DAY_NIGHT_MODE` | Set light or dark for `host.state`. Listed in the privapp allowlist. |
 | `CHANGE_CONFIGURATION` | Set the system languages for `host.state`. Listed in the privapp allowlist. |
 | `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. |
+| `REQUEST_DELETE_PACKAGES` | Request a user-confirmed uninstall. The app does not ask for `DELETE_PACKAGES`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get` and background `clipboard.watch`. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
 
@@ -102,8 +105,8 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `host.state`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
+| Service running, with no further lock check | `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
+| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `content.offer`, Mac folder access, notification content, and typing or hearing about an editor through `text.attach` |
 
 `GuestApplication.sharingAllowed` checks both `isDeviceLocked()` and `isKeyguardLocked()`. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
 
@@ -132,6 +135,12 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `launch` | `package`, `activity`, `display` | none |
 | `icon` | `package`, optional `size` | `png`, a square PNG in Base64, and `adaptive` |
 | `install` | `package`, `parts` as `{name, size}`, then raw bytes | none |
+| `uninstall` | `package` | none |
+| `app.info` | `package` | see [App details](#app-details) |
+| `app.stop` | `package` | none |
+| `app.settings` | `package`, `display` | none |
+| `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
+| `settings.open` | `page`, `display` | none |
 | `clipboard.get` | none | `text` |
 | `clipboard.set` | `text` | none |
 | `clipboard.watch` | none | event stream |
@@ -145,6 +154,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `text.attach` | `port` | event stream, with operations from the Mac |
 | `clock.set` | `millis`, optional `timezone` | none |
 | `host.state` | optional `appearance`, `languages`, `hour24`, `fontScale`, `resume` | `following` |
+| `location.set` | `enabled` | none |
 | `shutdown` | none | none |
 
 ### Apps and displays
@@ -197,6 +207,91 @@ The guest uses a full-install session with the expected package name and require
 Close the connection to cancel. `requireConnected` checks the connection before commit, before opening a prompt and about once a second while waiting. If it finds the connection closed, or unexpected bytes after the last APK, the guest abandons the session.
 
 These checks cannot rule out a race. The connection can close just after a check, so a commit or prompt may still go ahead, and a confirmed install may finish. Call `list` afterwards to see whether the app was installed.
+
+### App details
+
+`app.info` describes one installed package.
+
+```json
+{"v":1,"op":"app.info","package":"com.example.app"}
+```
+
+| Field | Value |
+| --- | --- |
+| `label`, `versionName`, `versionCode` | As in `list`, but the label is the app's own, not an activity's. |
+| `installed`, `updated` | First install and last update, in milliseconds since the epoch. |
+| `targetSdk`, `minSdk` | Integers. |
+| `system` | True if the app came with Android, updated or not. `uninstall` refuses these. |
+| `enabled` | False if the whole app is disabled. |
+| `activities` | Launcher activities as `{activity, label}`, the same set that `list` reports. It can be empty. |
+| `permissions` | Requested permissions as `{name, granted}`. `granted` is Android's permission grant. It does not show the separate on or off switches that some special access has. |
+| `storage` | `{appBytes, dataBytes, cacheBytes}`. `dataBytes` includes `cacheBytes`. Android keeps these figures with some delay. Optional. |
+
+`storage` is left out when the service does not hold `PACKAGE_USAGE_STATS`, or Android refuses it the figures. The rest of the reply is the same. This build does not request the permission, so `storage` is always missing. The storage page that `app.clear.request` opens still shows the sizes.
+
+### Removing apps
+
+`uninstall` removes one package for user 0, with its data. If the app declares that its data is worth keeping, Android's prompt offers a box for that.
+
+```json
+{"v":1,"op":"uninstall","package":"com.example.app"}
+```
+
+The guest refuses its own package and every system app, including an updated one, with `"code":"refused"`. It then asks `PackageInstaller.uninstall()`, which answers a caller without `DELETE_PACKAGES` with a confirmation. The guest opens it on display 0. It replies after Android reports the result, with no deadline or progress frame. If the user presses Cancel or Back, or taps outside the prompt, the error has `"code":"cancelled"`.
+
+Pressing Home takes the prompt off the screen and Android reports nothing, so the request waits until the Mac closes the connection. If the prompt closes in front of the guest's own activity and no result follows within about 5 seconds, the request fails.
+
+Close the connection to cancel. Android cannot withdraw a pending uninstall, so the guest removes the prompt's task instead, within about a second. A confirmation tapped just before that still removes the app, and so can one followed at once by Cancel. Call `list` after any failure to see what happened.
+
+### Stopping apps
+
+`app.stop` force-stops one package, as the Force stop button in Android's settings does. Android asks the user nothing.
+
+```json
+{"v":1,"op":"app.stop","package":"com.example.app"}
+```
+
+The app stays stopped, without its alarms and notifications, until something starts it again. The guest refuses its own package and persistent apps, which Android would leave running, with `"code":"refused"`. Other system apps are allowed. Android ignores a few protected packages without saying so, so the guest reads the stopped flag back and reports `"code":"refused"` if it is not set.
+
+### Settings pages
+
+`app.settings` opens Android's own details page for a package, where the user can see and change permissions, storage, notifications and more.
+
+```json
+{"v":1,"op":"app.settings","package":"com.example.app","display":2}
+```
+
+`display` takes the same IDs as `launch`. Each request opens a new task, so an earlier page stays where it is. The reply comes once Android accepts `startActivity()`. The guest does not learn what the user does on the page. Opening it needs no permission beyond the one for background starts.
+
+`settings.open` does the same for one of these general pages. Any other `page` is refused.
+
+```json
+{"v":1,"op":"settings.open","page":"wifi","display":2}
+```
+
+| `page` | Android action |
+| --- | --- |
+| `wifi` | `android.settings.WIFI_SETTINGS` |
+| `apps` | `android.settings.APPLICATION_SETTINGS` |
+| `notifications` | `android.settings.NOTIFICATION_SETTINGS` |
+| `display` | `android.settings.DISPLAY_SETTINGS` |
+| `languages` | `android.settings.LOCALE_SETTINGS` |
+| `datetime` | `android.settings.DATE_SETTINGS` |
+| `storage` | `android.settings.INTERNAL_STORAGE_SETTINGS` |
+| `accessibility` | `android.settings.ACCESSIBILITY_SETTINGS` |
+| `about` | `android.settings.DEVICE_INFO_SETTINGS` |
+
+### Clearing data
+
+`app.clear.request` opens the storage page for a package. The user then taps Clear storage or Clear cache.
+
+```json
+{"v":1,"op":"app.clear.request","package":"com.example.app","display":2}
+```
+
+Android has no confirmation that another app can request for clearing one package. The calls that clear directly need `CLEAR_APP_USER_DATA` or `INTERNAL_DELETE_CACHE_FILES`, and the service holds neither. So `ok` means only that the page opened. If `app.info` reports `storage`, call it afterwards to see the new sizes.
+
+Clear storage asks the user to confirm. Clear cache does not. Android can disable either button, for example for a system app or a device admin, and an app can replace Clear storage with its own screen. The guest refuses its own package with `"code":"refused"`.
 
 ### Clipboard
 
@@ -452,13 +547,32 @@ The Mac sends the request when the guest first answers, when one of these settin
 
 These platform calls were read in the `android-17.0.0_r2` sources and compiled against Android 17's platform classes. None of this has run on a device.
 
+### Location
+
+`location.set` turns Android's location setting on or off for user 0.
+
+```json
+{"v":1,"op":"location.set","enabled":false}
+```
+
+`enabled` must be `true` or `false`. The Mac sends `false` when its location sharing is off, so that apps get no fix. Android still lets privileged requests that ignore location settings, such as emergency ones, through. Android has no prompt for this. It works while Android is locked, so turning location off never waits for an unlock. A user can change the setting back in Android.
+
 ### Shutdown
 
 `shutdown` calls `PowerManager.shutdown(false)` and replies once Android accepts it. The Mac resumes a paused VM before sending it, then waits for the engine to exit.
 
 ## Errors and logs
 
-`error` is text for people, not a stable code. Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.
+`error` is text for people, not a stable code. Some failures also carry a stable `code` at the top level:
+
+| `code` | Meaning |
+| --- | --- |
+| `locked` | Android is locked. |
+| `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
+| `refused` | The guest will not do this to that package. |
+| `cancelled` | The user cancelled the uninstall in Android. |
+
+Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.
 
 Unexpected request failures return `Android could not complete the request.` and log only the exception class. Malformed JSON is not echoed back. Clipboard, import, export and folder paths also hide provider exception details. Listener failures and a failure to open an install prompt log the full exception.
 
@@ -485,7 +599,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones and `host.state` fields, the notification and follow rules, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They need no Android device or VM.
+It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They need no Android device or VM.
 
 ## Checking a running VM
 

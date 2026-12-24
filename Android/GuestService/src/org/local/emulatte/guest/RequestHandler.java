@@ -24,6 +24,8 @@ final class RequestHandler {
     private final ContentOffer mContentOffer;
     private final Clock mClock;
     private final HostState mHostState;
+    private final SettingsPages mSettingsPages;
+    private final LocationSwitch mLocation;
 
     RequestHandler(Context context) {
         mContext = context;
@@ -35,6 +37,8 @@ final class RequestHandler {
         mContentOffer = new ContentOffer(context, mDisplays);
         mClock = new Clock(context);
         mHostState = new HostState(context);
+        mSettingsPages = new SettingsPages(context, mDisplays);
+        mLocation = new LocationSwitch(context);
     }
 
     /** Returns true when a streaming operation has already sent its own replies. */
@@ -62,6 +66,18 @@ final class RequestHandler {
             case "icon" -> mApps.icon(
                     requireString(request, "package"), request.opt("size"), reply);
             case "install" -> mInstaller.install(request, in);
+            case "uninstall" -> Uninstaller.uninstall(
+                    mContext, requireString(request, "package"), in.getFD());
+            case "app.info" -> AppDetails.info(
+                    mContext, mApps, requireString(request, "package"), reply);
+            case "app.stop" -> AppControl.stop(mContext, requireString(request, "package"));
+            case "app.settings" -> mSettingsPages.openApp(
+                    requireString(request, "package"), requireInteger(request, "display"));
+            case "app.clear.request" -> mSettingsPages.openStorage(
+                    requireString(request, "package"), requireInteger(request, "display"));
+            case "settings.open" -> mSettingsPages.openPage(
+                    requireString(request, "page"), requireInteger(request, "display"));
+            case "location.set" -> mLocation.set(request.opt("enabled"));
             case "clipboard.get" -> reply.put("text", mClipboard.read());
             case "clipboard.set" -> mClipboard.write(requireString(request, "text"));
             case "clipboard.watch" -> {

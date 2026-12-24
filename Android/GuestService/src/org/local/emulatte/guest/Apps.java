@@ -149,7 +149,7 @@ final class Apps {
     }
 
     /** Pass null for every package. Activities that are not exported cannot be launched by us. */
-    private List<ResolveInfo> launcherActivities(String packageName) {
+    List<ResolveInfo> launcherActivities(String packageName) {
         return mPackageManager.queryIntentActivities(launcherIntent().setPackage(packageName),
                         PackageManager.ResolveInfoFlags.of(0)).stream()
                 .filter(info -> info.activityInfo.exported)

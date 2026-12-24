@@ -9,6 +9,13 @@
          prompt, so the service does not ask for it. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Lets the service ask to remove an app. The user confirms. DELETE_PACKAGES would skip the
+         prompt, so the service does not ask for it. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+    <!-- ActivityManager.forceStopPackage checks this for app.stop. Android has no prompt for it. -->
+    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
+
     <!-- PowerManager uses the same permission for a clean shutdown and a reboot.
          The host protocol exposes shutdown only. -->
     <uses-permission android:name="android.permission.REBOOT" />
@@ -25,7 +32,8 @@
          time and time zone. SET_TIME and SET_TIME_ZONE are for AlarmManager and are not needed. -->
     <uses-permission android:name="android.permission.MANAGE_TIME_AND_ZONE_DETECTION" />
 
-    <!-- WindowManager checks this for per-display density changes. -->
+    <!-- WindowManager checks this for per-display density changes. LocationManager checks it
+         to switch Android's location setting for location.set. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <!-- host.state. Android locks night mode to holders of MODIFY_DAY_NIGHT_MODE. Changing the
@@ -67,6 +75,11 @@
         android:persistent="true">
         <activity
             android:name=".ExportPickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name=".UninstallPromptActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
