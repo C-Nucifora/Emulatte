@@ -25,15 +25,17 @@ final class Arguments {
     // the package check with it, so malformed names must be rejected here.
     private static final Pattern PACKAGE_NAME =
             Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
-    private static final int MAX_PACKAGE_NAME_LENGTH = 255;
+    // FrameworkParsingPackageUtils reserves 32 bytes of a 255-byte filename.
+    private static final int MAX_PACKAGE_NAME_LENGTH = 223;
 
     private Arguments() {}
 
-    static void packageName(String packageName) throws RequestException {
+    static String packageName(String packageName) throws RequestException {
         if (packageName.length() > MAX_PACKAGE_NAME_LENGTH
                 || !PACKAGE_NAME.matcher(packageName).matches()) {
             throw new RequestException("package is not a valid package name");
         }
+        return packageName;
     }
 
     static int density(long id, long port, long dpi, int enabledPort) throws RequestException {

@@ -223,7 +223,7 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 
 `install` takes the complete APK set for one package:
 
-- `package` is a valid Android package name of at most 255 characters.
+- `package` is a valid Android package name of at most 223 ASCII characters. The same check applies to app management and OBB requests. [PackageInstallerService](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/pm/PackageInstallerService.java#841) drops names that fail [Android's filename check](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/content/pm/parsing/FrameworkParsingPackageUtils.java#100).
 - `parts` is non-empty. Each `name` is a unique, plain `.apk` file name matching `[A-Za-z0-9_][A-Za-z0-9._-]*\.apk`. Each `size` is positive.
 - Send each part's bytes in array order, straight after the JSON frame.
 

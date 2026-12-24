@@ -1,17 +1,11 @@
 package org.local.emulatte.guest;
 
-import java.util.regex.Pattern;
-
 /**
  * Argument checks and refusal rules for managing apps. They use no Android classes, so the host
  * tests can run them.
  */
 final class ManageRules {
     static final String REFUSED = "refused";
-
-    private static final Pattern PACKAGE_NAME =
-            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
-    private static final int MAX_PACKAGE_NAME_LENGTH = 255;
 
     private ManageRules() {}
 
@@ -72,14 +66,6 @@ final class ManageRules {
             case "about" -> "android.settings.DEVICE_INFO_SETTINGS";
             default -> throw new RequestException("unknown settings page " + page);
         };
-    }
-
-    /** Also rejects {@code android}, the framework's own package, which has no dot. */
-    static String packageName(String name) throws RequestException {
-        if (name.length() > MAX_PACKAGE_NAME_LENGTH || !PACKAGE_NAME.matcher(name).matches()) {
-            throw new RequestException("package is not a valid package name");
-        }
-        return name;
     }
 
     /** The Mac must not stop or damage the service that it is talking to. */

@@ -46,7 +46,7 @@ final class SettingsPages {
     }
 
     private Intent appPage(String action, String name) throws RequestException {
-        String packageName = ManageRules.packageName(name);
+        String packageName = Arguments.packageName(name);
         AppPackages.requireUnlocked(mContext);
         AppPackages.require(mContext, packageName);
         return new Intent(action, Uri.fromParts("package", packageName, null));

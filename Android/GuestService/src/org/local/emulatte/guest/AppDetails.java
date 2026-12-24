@@ -23,7 +23,7 @@ final class AppDetails {
 
     static void info(Context context, Apps apps, String name, JSONObject reply)
             throws RequestException, JSONException, IOException {
-        String packageName = ManageRules.packageName(name);
+        String packageName = Arguments.packageName(name);
         PackageManager packages = context.getPackageManager();
         PackageInfo info;
         try {

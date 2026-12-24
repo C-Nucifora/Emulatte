@@ -22,17 +22,17 @@ final class ManageRulesTest {
         });
         test("package: ordinary names pass through", () -> {
             for (String name : new String[] {"com.example", "org.example.app_2", OWN}) {
-                equal(name, ManageRules.packageName(name));
+                equal(name, Arguments.packageName(name));
             }
         });
         test("package: malformed names and the framework package are rejected", () -> {
             for (String name : new String[] {
                 "android", "com", ".com.example", "com.example.", "com..example", "com.1example",
                 "com.example/x", "com.example x", "package:com.example", "com.example\n",
-                "com." + "a".repeat(252)}) {
-                rejected("valid package name", null, () -> ManageRules.packageName(name));
+                "com." + "a".repeat(220)}) {
+                rejected("valid package name", null, () -> Arguments.packageName(name));
             }
-            ManageRules.packageName("com." + "a".repeat(251));
+            Arguments.packageName("com." + "a".repeat(219));
         });
         test("uninstall: wait only after the prompt is gone", () -> {
             ManageRules.UninstallWait wait = new ManageRules.UninstallWait();

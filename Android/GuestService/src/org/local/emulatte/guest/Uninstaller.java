@@ -33,7 +33,7 @@ final class Uninstaller {
     /** Returns only once the package is gone. */
     static void uninstall(Context context, String name, FileDescriptor connection)
             throws RequestException, IOException {
-        String packageName = ManageRules.packageName(name);
+        String packageName = Arguments.packageName(name);
         AppPackages.requireUnlocked(context);
         ApplicationInfo app = AppPackages.require(context, packageName);
         ManageRules.refuseRemoval(

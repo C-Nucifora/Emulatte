@@ -10,7 +10,7 @@ final class AppControl {
     private AppControl() {}
 
     static void stop(Context context, String name) throws RequestException {
-        String packageName = ManageRules.packageName(name);
+        String packageName = Arguments.packageName(name);
         AppPackages.requireUnlocked(context);
         boolean persistent = (AppPackages.require(context, packageName).flags
                 & ApplicationInfo.FLAG_PERSISTENT) != 0;
