@@ -80,9 +80,12 @@ enum LauncherName {
 
   /// The bundle's file name for a display name: no separators, never hidden.
   static func file(_ name: String) -> String {
-    let safe = String(
-      name.map { $0 == "/" || $0 == ":" ? "-" : $0 }
-        .drop { $0 == "." || $0 == " " })
+    // A combining mark can make a separator part of a larger Character.
+    var scalars = String.UnicodeScalarView()
+    for scalar in name.unicodeScalars.drop(while: { $0 == "." || $0 == " " }) {
+      scalars.append(scalar == "/" || scalar == ":" ? "-" : scalar)
+    }
+    let safe = String(scalars)
     return (isVisible(safe) ? safe : fallback) + ".app"
   }
 
