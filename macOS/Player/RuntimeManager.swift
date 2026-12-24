@@ -975,7 +975,11 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func engineExited(token: UUID, status: Int32) {
     guard identifier == token else { return }
     let restart = status == 77 && record != nil && phase != .stopping && onTermination == nil
-    if !restart, phase != .stopping, status != 0 || record == nil {
+    if let failure = BootFailure.message(
+      status: status, lastError: plan?.log?.lastError, wasRunning: record != nil)
+    {
+      error = failure
+    } else if !restart, phase != .stopping, status != 0 || record == nil {
       switch status {
       case 0:
         error = "The engine stopped before Android was ready. Check the engine logs."
