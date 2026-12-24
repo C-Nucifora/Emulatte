@@ -15,6 +15,8 @@ public final class AccessibilityWatch {
         return DisplayGeometry(video: .zero, pixels: .zero)
       }
       let video = window.convertToScreen(input.convert(input.videoRect, to: nil))
+      // The window has already turned. Use the displayed frame's dimensions,
+      // since the panel mode from guest.displays() ignores rotation.
       return DisplayGeometry(video: video, pixels: input.sourceSize)
     }
     let mirror = DisplayMirror(
@@ -126,7 +128,8 @@ final class DisplayMirror {
       sender = Task { [weak self, perform] in
         for await request in queue {
           guard !Task.isCancelled else { return }
-          guard request.element.tree != nil else { continue }
+          // A newer snapshot may have cut the value while an earlier edit ran.
+          guard request.element.offers(request.action) else { continue }
           do {
             try await perform(request)
             guard !Task.isCancelled, request.element.tree != nil else { continue }
@@ -144,8 +147,10 @@ final class DisplayMirror {
   }
 
   private func accepted(_ request: ElementAction) {
+    // a11yFocus only asks Android to reveal the view. It can succeed without
+    // moving input focus, even when the field already reports focus.
     guard request.element.node?.role.isField == true,
-      case .named(let name) = request.action, ["focus", "click", "a11yFocus"].contains(name)
+      request.action == .named("focus") || request.action == .named("click")
     else { return }
     if typingEnabled && tree.focusedElement !== request.element.proxy { setTyping(false) }
     typingField = request.element

@@ -55,6 +55,18 @@ final class ElementState {
     node = nil
   }
 
+  var availableActions: [GuestAccessibilityAction]? {
+    guard let node, node.isEnabled, node.role != .window else { return nil }
+    return node.actions
+  }
+
+  func offers(_ action: GuestAccessibilityAction) -> Bool {
+    guard let tree, availableActions?.contains(action) == true else { return false }
+    // The guest marks the snapshot, not the field whose value lost its suffix.
+    if action == .named("setText") { return node?.role.isField == true && !tree.truncated }
+    return true
+  }
+
   func cell(column: Int, row: Int) -> AndroidElement? {
     var pending = Array(children.reversed())
     while let cell = pending.popLast() {
@@ -217,7 +229,7 @@ final class AndroidElement: NSAccessibilityElement {
   }
 
   private func offers(_ action: GuestAccessibilityAction) -> Bool {
-    isAccessibilityEnabled() && cached?.actions?.contains(action) == true
+    onMain(false) { $0.offers(action) }
   }
 
   private func firstAction(_ names: String...) -> GuestAccessibilityAction? {
@@ -234,6 +246,7 @@ final class AndroidElement: NSAccessibilityElement {
     add(.showMenu, showMenu)
     add(.increment, firstAction("increment"))
     add(.decrement, firstAction("decrement"))
+    add(.init(rawValue: "AXScrollToVisible"), firstAction("a11yFocus"))
     add(.init(rawValue: "AXScrollDownByPage"), firstAction("scrollDown", "scrollForward"))
     add(.init(rawValue: "AXScrollUpByPage"), firstAction("scrollUp", "scrollBackward"))
     add(.init(rawValue: "AXScrollLeftByPage"), firstAction("scrollLeft"))
@@ -250,8 +263,7 @@ final class AndroidElement: NSAccessibilityElement {
   }
 
   private var focus: GuestAccessibilityAction? {
-    cached?.role.isField == true
-      ? firstAction("focus", "click", "a11yFocus") : firstAction("a11yFocus", "focus")
+    cached?.role.isField == true ? firstAction("focus", "click") : firstAction("focus")
   }
 
   @discardableResult
@@ -303,7 +315,7 @@ final class AndroidElement: NSAccessibilityElement {
     case "setAccessibilityFocused:": return focus != nil
     case "setAccessibilitySelected:": return cached?.role == .tab && press != nil
     case "setAccessibilityExpanded:": return firstAction("expand", "collapse") != nil
-    case "setAccessibilityValue:": return cached?.role.isField == true && offers(.named("setText"))
+    case "setAccessibilityValue:": return offers(.named("setText"))
     case "setAccessibilitySelectedTextRange:":
       return cached?.role.isField == true && offers(.named("setSelection"))
     case "isAccessibilityExpanded": return cached?.expanded != nil
@@ -321,7 +333,7 @@ final class AndroidElement: NSAccessibilityElement {
   }
 
   override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-    guard isAccessibilityEnabled(), let available = cached?.actions else { return nil }
+    guard let available = onMain(nil, { $0.availableActions }) else { return nil }
     return available.compactMap { action in
       let name: String
       switch action {

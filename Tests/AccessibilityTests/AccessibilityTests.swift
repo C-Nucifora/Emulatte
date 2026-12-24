@@ -20,13 +20,72 @@ struct AccessibilityTests {
   }
 
   private func snapshot(
-    _ nodes: String, roots: [Int] = [1], focus: Int? = nil, seq: Int = 1
+    _ nodes: String, roots: [Int] = [1], focus: Int? = nil, seq: Int = 1,
+    truncated: Bool = false
   ) throws -> GuestAccessibilitySnapshot {
     let json = """
       {"seq":\(seq),"roots":\(roots),"focus":\(focus.map { String($0) } ?? "null"),
-       "truncated":false,"nodes":[\(nodes)]}
+       "truncated":\(truncated),"nodes":[\(nodes)]}
       """
     return try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+  }
+
+  @Test(arguments: ["textField", "textArea"])
+  func protectsPartialValuesWhileKeepingSelection(role: String) throws {
+    let tree = makeTree()
+    // A four-byte scalar would not fit in the last three bytes of the guest's budget.
+    let prefix = String(repeating: "x", count: 4093)
+    let field = """
+      {"id":1,"role":"\(role)","bounds":[0,0,100,90],"children":[],
+       "value":"\(prefix)","selection":[4092,4093],"actions":["setText","setSelection"]}
+      """
+    let setter = NSSelectorFromString("setAccessibilityValue:")
+    var actions: [GuestAccessibilityAction] = []
+    tree.send = { actions.append($0.action) }
+    tree.apply(try snapshot(field))
+    let element = try #require(tree.roots.first as? AndroidElement)
+    #expect(element.isAccessibilitySelectorAllowed(setter))
+    var layoutChanged = false
+    tree.post = { _, name in if name == .layoutChanged { layoutChanged = true } }
+    tree.apply(try snapshot(field, seq: 2, truncated: true))
+    #expect(layoutChanged)
+    #expect(!element.isAccessibilitySelectorAllowed(setter))
+    #expect(element.accessibilitySelectedTextRange() == NSRange(location: 4092, length: 1))
+    element.setAccessibilityValue(prefix)
+    element.setAccessibilitySelectedTextRange(NSRange(location: 4, length: 1))
+    #expect(actions == [.named("setSelection")])
+    tree.apply(try snapshot(field, seq: 3))
+    #expect(tree.roots.first === element)
+    #expect(element.isAccessibilitySelectorAllowed(setter))
+    element.setAccessibilityValue("new")
+    #expect(actions == [.named("setSelection"), .named("setText")])
+  }
+
+  @Test func windowActionsAreUnavailableAndRevealDoesNotSetInputFocus() throws {
+    let tree = makeTree()
+    tree.apply(
+      try snapshot("""
+        {"id":1,"role":"window","bounds":[0,0,200,400],"children":[2,3],
+         "actions":["click","focus","a11yFocus","scrollDown",{"id":3,"label":"Pin"}]},
+        {"id":2,"role":"textField","bounds":[0,0,20,20],"children":[],"actions":["a11yFocus"]},
+        {"id":3,"role":"button","bounds":[0,30,20,50],"children":[],"actions":["a11yFocus","focus"]}
+        """))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    var actions: [GuestAccessibilityAction] = []
+    tree.send = { actions.append($0.action) }
+    #expect(window.actions.isEmpty)
+    #expect(window.accessibilityCustomActions() == nil)
+    #expect(!window.accessibilityPerformPress())
+    window.setAccessibilityFocused(true)
+    let field = try #require(window.state.children.first)
+    field.setAccessibilityFocused(true)
+    #expect(actions.isEmpty)
+    #expect(field.actions.first?.0.rawValue == "AXScrollToVisible")
+    #expect(field.actions.first?.1 == .named("a11yFocus"))
+    let button = try #require(window.state.children.last)
+    button.setAccessibilityFocused(true)
+    #expect(actions == [.named("focus")])
+    #expect(tree.focusedElement == nil)
   }
 
   @Test func keepsIdentityAndPostsOnlyAfterTheSnapshotChanges() throws {

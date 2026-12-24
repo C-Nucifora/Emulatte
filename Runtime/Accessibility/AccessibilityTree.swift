@@ -42,6 +42,7 @@ final class AccessibilityTree: InputAccessibility {
   private var elements: [Int: AndroidElement] = [:]
   private var rootElements: [AndroidElement] = []
   private var sequence: Int?
+  private(set) var truncated = false
   var roots: [NSAccessibilityElement] { rootElements }
   private(set) var focusedElement: NSAccessibilityElement?
 
@@ -72,7 +73,9 @@ final class AccessibilityTree: InputAccessibility {
     let previousFocus = focusedElement
     let previousRoots = rootElements.map(\.state.id)
     var changes: [(Any, NSAccessibility.Notification)] = []
-    var layoutChanged = false
+    // AppKit must recheck which fields allow a whole-value replacement.
+    var layoutChanged = truncated != snapshot.truncated
+    truncated = snapshot.truncated
     var next: [Int: AndroidElement] = [:]
     let nodes = Dictionary(snapshot.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     rootElements = []
@@ -132,6 +135,7 @@ final class AccessibilityTree: InputAccessibility {
 
   func clear() {
     sequence = nil
+    truncated = false
     let removed = elements.values
     elements = [:]
     rootElements = []

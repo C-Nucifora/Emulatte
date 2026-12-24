@@ -72,6 +72,46 @@ struct StreamTests {
     #expect(tree.roots.isEmpty)
   }
 
+  @Test func rechecksQueuedEditsAndAcceptsFocusWithoutANewSnapshot() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (events, sink) = AsyncStream.makeStream(of: Bool.self)
+    var sent: [GuestAccessibilityAction] = []
+    var typing = false
+    let mirror = DisplayMirror(
+      tree: tree, perform: { request in
+        sent.append(request.action)
+        if request.action == .named("setSelection") { sink.yield(typing) }
+      }, announce: { _, _ in Issue.record("Unexpected announcement.") })
+    defer { mirror.clear() }
+    mirror.setTyping = { typing = $0 }
+    func field(seq: Int, truncated: Bool) throws -> GuestAccessibilityEvent {
+      let json = """
+        {"seq":\(seq),"roots":[1],"focus":1,"truncated":\(truncated),"nodes":[
+        {"id":1,"role":"textArea","bounds":[0,0,40,40],"children":[],"value":"a",
+         "actions":["a11yFocus","focus","setText","setSelection"]}]}
+        """
+      return .snapshot(try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8)))
+    }
+    mirror.receive(try field(seq: 1, truncated: false))
+    let element = try #require(tree.roots.first as? AndroidElement)
+    tree.send(ElementAction(element: element.state, action: .named("a11yFocus")))
+    element.setAccessibilityValue("b")
+    // The sender cannot start until this main actor turn yields.
+    mirror.receive(try field(seq: 2, truncated: true))
+    element.setAccessibilitySelectedTextRange(NSRange(location: 0, length: 1))
+    var iterator = events.makeAsyncIterator()
+    let afterReveal = await iterator.next()
+    #expect(afterReveal == false)
+    #expect(sent == [.named("a11yFocus"), .named("setSelection")])
+    element.setAccessibilityFocused(true)
+    element.setAccessibilitySelectedTextRange(NSRange(location: 1, length: 0))
+    let afterFocus = await iterator.next()
+    #expect(afterFocus == true)
+    #expect(!sent.contains(.named("setText")))
+  }
+
   @Test func coalescesAnnouncementsWithoutLosingPriority() async {
     let host = NSView(frame: .zero)
     let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
