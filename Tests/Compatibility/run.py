@@ -4,13 +4,15 @@
 import argparse
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 import json
 import math
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 
@@ -27,6 +29,41 @@ FINAL_WINDOW = 2
 DISPLAY_POLL = 0.15
 ERRORS = (OSError, ValueError, Rejected, Unavailable, fetch.FetchError,
           zipfile.BadZipFile, subprocess.SubprocessError)
+
+
+class RunGuest(Guest):
+    """Keep track of prompts that otherwise have no deadline during shutdown."""
+
+    def __init__(self, runtime, timeout):
+        super().__init__(runtime, timeout)
+        self.lock = threading.Lock()
+        self.stopping = False
+        self.prompts = set()
+
+    @contextmanager
+    def request(self, op, **fields):
+        if op != "install":
+            with super().request(op, **fields) as connection:
+                yield connection
+            return
+        with super().request(op, **fields) as (sock, stream):
+            with self.lock:
+                require(not self.stopping, "Run interrupted")
+                self.prompts.add(sock)
+            try:
+                yield sock, stream
+            finally:
+                with self.lock:
+                    self.prompts.discard(sock)
+
+    def cancel_installs(self):
+        with self.lock:
+            self.stopping = True
+            for sock in self.prompts:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # Android already closed the connection.
 
 
 def install(guest, app, path):
@@ -325,7 +362,7 @@ def run(args):
     if not pending:
         save(args.output, results)
         return
-    guest = Guest(args.runtime, args.timeout)
+    guest = RunGuest(args.runtime, args.timeout)
     taken = displays(guest)
     ports = [p for p in range(1, 16) if p not in taken]
     workers = min(args.parallel, len(pending))
@@ -350,7 +387,9 @@ def run(args):
             record(run_app(args, guest, ports[0], app))
         return
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool, ExitStack() as cleanup:
+        # On Ctrl-C or a report error, close unanswered prompts before joining.
+        cleanup.callback(guest.cancel_installs)
         remaining = iter(pending)
         active = {pool.submit(run_app, args, guest, port, next(remaining)): port
                   for port in ports[:workers]}

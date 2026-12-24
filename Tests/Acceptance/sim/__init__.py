@@ -154,7 +154,10 @@ class Service(socketserver.StreamRequestHandler):
             result = {"v": 1, "ok": True, **reply}
         except (ValueError, KeyError, struct.error) as error:
             result = dict(v=1, ok=False, error=str(error))
-        self.send(json.dumps(result).encode())
+        try:
+            self.send(json.dumps(result).encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The client cancelled while the guest was handling the request.
 
 
 class Simulator:

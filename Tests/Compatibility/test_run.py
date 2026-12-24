@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import queue
 import subprocess
 import tempfile
 import unittest
@@ -234,6 +235,32 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in saved["results"]], ["first"])
         self.assertEqual(set(self.invoke("--all")), {"first", "second"})
         self.assertEqual(len(self.sim.launches), 2)
+
+    def test_interrupt_closes_parallel_installs_before_joining(self):
+        self.add("first")
+        self.add("second")
+        waiting = queue.Queue()
+        closed = queue.Queue()
+
+        def blocked(guest, app, path):
+            # Hold the guest at the last byte of the transfer.
+            with guest.request("install", package=app["package_name"],
+                               parts=[dict(name="base.apk", size=1)]) as (_, stream):
+                waiting.put(app["id"])
+                if stream.read(1) == b"":
+                    closed.put(app["id"])
+                    raise ConnectionError("cancelled")
+
+        def interrupt(*args, **kwargs):
+            waiting.get()
+            waiting.get()
+            raise KeyboardInterrupt
+
+        with patch.object(run, "install", blocked), patch.object(run, "wait", interrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.invoke("--all", "--parallel", "2")
+        self.assertEqual({closed.get_nowait(), closed.get_nowait()}, {"first", "second"})
+        self.assertEqual(self.sim.installed, {})
 
     def test_interrupted_redo_does_not_skip_unfinished_apps(self):
         self.need_ring()

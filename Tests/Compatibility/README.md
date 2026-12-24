@@ -59,6 +59,9 @@ python3 -B Tests/Compatibility/run.py --runtime "$RUNTIME" --cache-dir "$CACHE" 
 
 Confirm each install in Android System. Android 17 may also ask you to allow
 the source for that session. The runner waits for your answer with no deadline.
+Ctrl-C closes pending install connections before waiting for workers to exit.
+Android can still finish an install you already confirmed. Check the disposable
+guest for leftover apps before restarting an interrupted run.
 It checks each cached file's size and SHA-256 before sending it. For App Manager
 it sends the base, ARM64, language and density APKs in one guest request.
 
