@@ -557,16 +557,16 @@ Events carry `v`, `ok: true` and `event`.
 | `applied` | `seq` |
 | `moved` | `seq`, `composing` |
 
-Operations carry `v`, `op` and `seq`, a number that grows with every operation on the connection. Any of them may also carry `keys` and `skipped`, which [Order](#order-of-keys-and-text) explains.
+Operations carry `v`, `op` and `seq`, a number that grows with every operation on the connection. [Order](#order-of-keys-and-text) explains `keys` and `skipped`, which any of them may carry.
 
 | `op` | Other fields | Effect |
 | --- | --- | --- |
-| `commit` | `text`, optional `replace` | `commitText`. Replaces the composing text if there is some. The caret ends up after the text. |
-| `compose` | `text`, optional `selection` as `[start, end]`, optional `replace` | `setComposingText`. An empty `text` removes the composing text. |
-| `finish` | none | `finishComposingText` |
-| `delete` | `before` | `deleteSurroundingText(before, 0)` |
-| `action` | `id` | `performEditorAction` |
-| `key` | `code`, optional `meta` | `sendKeyEvent`, down then up, as a virtual keyboard |
+| `commit` | `text`, optional `replace`, optional `keys`, optional `skipped` | `commitText`. Replaces the composing text if there is some. The caret ends up after the text. |
+| `compose` | `text`, optional `selection` as `[start, end]`, optional `replace`, optional `keys`, optional `skipped` | `setComposingText`. An empty `text` removes the composing text. |
+| `finish` | optional `keys`, optional `skipped` | `finishComposingText` |
+| `delete` | `before`, optional `keys`, optional `skipped` | `deleteSurroundingText(before, 0)` |
+| `action` | `id`, optional `keys`, optional `skipped` | `performEditorAction` |
+| `key` | `code`, optional `meta`, optional `keys`, optional `skipped` | `sendKeyEvent`, down then up, as a virtual keyboard |
 
 Offsets and lengths are UTF-16 units. `text` holds at most 16,384 of them and may be empty. The guest answers each operation with `applied` once the app has run it. It also answers for one it dropped because the editor had gone or Android was locked. There are no error replies after `ready`. A frame the guest cannot read ends the session.
 
