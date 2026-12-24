@@ -31,7 +31,7 @@ final class ObbFilesTest {
         System.out.println("ok   OBB names and packages");
 
         Files.writeString(target, "old");
-        ObbFiles.receive(target, bytes(), 3, ALLOW, () -> {
+        ObbFiles.receive(target, bytes(), 3, 0, ALLOW, () -> {
             try {
                 check(Files.readString(target).equals("old"));
                 check(directory.toFile().list().length == 2);
@@ -43,40 +43,73 @@ final class ObbFilesTest {
         checkPublished(target);
         System.out.println("ok   OBB replacement publishes only after the full stream");
 
-        expect(EOFException.class, () -> ObbFiles.receive(target, bytes(), 4, ALLOW, ALLOW));
+        expect(EOFException.class, () -> ObbFiles.receive(target, bytes(), 4, 0, ALLOW, ALLOW));
         checkPublished(target);
         InputStream broken = new InputStream() {
             @Override public int read() throws IOException {
                 throw new IOException("disconnected");
             }
         };
-        expect(IOException.class, () -> ObbFiles.receive(target, broken, 3, ALLOW, ALLOW));
+        expect(IOException.class, () -> ObbFiles.receive(target, broken, 3, 0, ALLOW, ALLOW));
         checkPublished(target);
         Wire.AccessCheck denied = () -> { throw new RequestException("locked"); };
-        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, denied));
+        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, denied));
         checkPublished(target);
         System.out.println("ok   short, failed and cancelled streams preserve the old OBB");
 
         InputStream unread = bytes();
         expect(RequestException.class, () ->
-                ObbFiles.receive(target, unread, Long.MAX_VALUE, ALLOW, ALLOW));
-        expect(RequestException.class, () -> ObbFiles.receive(target, unread, -1, ALLOW, ALLOW));
+                ObbFiles.receive(target, unread, Long.MAX_VALUE, 0, ALLOW, ALLOW));
+        expect(RequestException.class, () -> ObbFiles.receive(target, unread, -1, 0, ALLOW, ALLOW));
         check(unread.available() == 3);
         checkPublished(target);
         System.out.println("ok   OBB space and size checks precede the first read");
+
+        long usable = directory.toFile().getUsableSpace();
+        expect(RequestException.class, () ->
+                ObbFiles.receive(target, unread, 3, usable * 2, ALLOW, ALLOW));
+        check(unread.available() == 3);
+        check(ObbFiles.room(directory, usable * 2) == 0);
+        check(ObbFiles.room(directory, 0) > 0);
+        checkPublished(target);
+        System.out.println("ok   OBB transfers leave Android its reserve");
+
+        String abandoned = ".01234567-89ab-cdef-0123-456789abcdef.tmp";
+        Files.writeString(directory.resolve(abandoned), "half");
+        ObbFiles.receive(target, bytes(), 3, 0, ALLOW, ALLOW);
+        checkPublished(target);
+        Files.writeString(directory.resolve(abandoned), "half");
+        check(list(directory).equals(List.of(new Entry(NAME, 3))));
+        checkPublished(target);
+        // The game can keep files of its own here.
+        Path own = Files.writeString(directory.resolve(".cache.tmp"), "own");
+        Path second = ObbFiles.destination(directory, "patch.obb");
+        ObbFiles.receive(target, bytes(), 3, 0, ALLOW, () -> {
+            try {
+                ObbFiles.receive(second, bytes(), 3, 0, ALLOW, ALLOW);
+                list(directory);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        });
+        check(Files.readString(second).equals("new") && Files.readString(own).equals("own"));
+        Files.delete(second);
+        Files.delete(own);
+        checkPublished(target);
+        System.out.println("ok   abandoned OBB transfers are removed and running ones are kept");
 
         Path folder = Files.createDirectory(directory.resolve("folder.obb"));
         Path link = Files.createSymbolicLink(directory.resolve("link.obb"), target);
         check(list(directory).equals(List.of(new Entry(NAME, 3))));
         expect(RequestException.class, () -> ObbFiles.remove(folder, ALLOW));
         expect(RequestException.class, () -> ObbFiles.remove(link, ALLOW));
-        expect(IOException.class, () -> ObbFiles.receive(folder, bytes(), 3, ALLOW, ALLOW));
+        expect(IOException.class, () -> ObbFiles.receive(folder, bytes(), 3, 0, ALLOW, ALLOW));
         Files.delete(folder);
         Files.delete(link);
         checkPublished(target);
         Path elsewhere = Files.createDirectory(directory.resolveSibling("other"));
         Path moved = directory.resolveSibling("moved");
-        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, () -> {
+        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, () -> {
             try {
                 Files.move(directory, moved);
                 Files.createSymbolicLink(directory, elsewhere);
@@ -89,11 +122,11 @@ final class ObbFilesTest {
         Files.writeString(elsewhere.resolve(NAME), "other");
         expect(IOException.class, () -> list(directory));
         expect(IOException.class, () -> ObbFiles.remove(target, ALLOW));
-        expect(IOException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, ALLOW));
+        expect(IOException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, ALLOW));
         check(Files.readString(elsewhere.resolve(NAME)).equals("other"));
         Files.delete(directory);
         Files.move(moved, directory);
-        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, () -> {
+        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, () -> {
             try (var entries = Files.newDirectoryStream(directory, "*.tmp")) {
                 Path temp = entries.iterator().next();
                 Files.delete(temp);
@@ -112,14 +145,14 @@ final class ObbFilesTest {
                 new ObbFiles.Owner(10021, 100), new ObbFiles.Owner(10020, 200))) {
             Wire.AccessCheck changed = () -> owner.requireSame(replacement);
             expect(RequestException.class, () -> ObbFiles.remove(target, changed));
-            expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, ALLOW, changed));
+            expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, changed));
             checkPublished(target);
         }
         System.out.println("ok   an app change cancels OBB removal and publication");
 
         ObbFiles.remove(target, ALLOW);
         check(list(directory).isEmpty());
-        ObbFiles.receive(target, bytes(), 0, ALLOW, ALLOW);
+        ObbFiles.receive(target, bytes(), 0, 0, ALLOW, ALLOW);
         check(Files.size(target) == 0);
         System.out.println("ok   list and remove skip links and directories and rename failures clean up");
     }

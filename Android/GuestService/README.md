@@ -145,7 +145,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `app.settings` | `package`, `display` | none |
 | `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
 | `settings.open` | `page`, `display` | none |
-| `obb.list` | `package` | `files` as `{name, size}` |
+| `obb.list` | `package` | `files` as `{name, size}`, `free` |
 | `obb.import` | `package`, `name`, `size`, then raw bytes | none |
 | `obb.remove` | `package`, `name` | none |
 | `clipboard.get` | none | `text` |
@@ -361,7 +361,9 @@ Android 17 makes these checks:
 
 ### List expansion files
 
-`obb.list` takes `package`. It returns `files`, an array of regular `.obb` files directly in `Android/obb/<package>/`. Each entry has a `name` and a 64-bit byte `size`. A missing package directory gives an empty array. The guest skips links, subdirectories and unfinished transfers.
+`obb.list` takes `package`. It returns `files`, an array of regular `.obb` files directly in `Android/obb/<package>/`. Each entry has a `name` and a 64-bit byte `size`. A missing package directory gives an empty array. The guest skips links, subdirectories and unfinished transfers. It deletes temporary files that no running transfer owns, which a restart can leave behind. Import does the same before it checks the free space.
+
+`free` is the number of bytes that new files may use: the usable space less Android's own low storage mark, and never below zero. That mark is 5% of the disk or 500 MB, whichever is less. The Mac compares it with all the files it is about to send, so that a set that cannot fit is refused before the first one.
 
 ### Import an expansion file
 
@@ -371,7 +373,7 @@ Send the frame followed immediately by exactly `size` raw bytes.
 {"v":1,"op":"obb.import","package":"org.example.game","name":"main.12.org.example.game.obb","size":5368709120}
 ```
 
-Use a single file name with a nonempty stem and the suffix `.obb`. The whole name must fit in 255 UTF-8 bytes. Slash, backslash, NUL and unpaired surrogates are invalid. The size is a non-negative signed 64-bit integer. There is no separate transfer limit. The guest checks usable space for the entire new file, even when replacing one. This check does not reserve space.
+Use a single file name with a nonempty stem and the suffix `.obb`. The whole name must fit in 255 UTF-8 bytes. Slash, backslash, NUL and unpaired surrogates are invalid. The size is a non-negative signed 64-bit integer. There is no separate transfer limit. The entire new file must fit in the space that `obb.list` reports as `free`, even when it replaces one. This check does not reserve space.
 
 The guest opens the package directory without following links. It uses that directory handle for file creation, rename and cleanup. The new file belongs to the service. On the primary volume, vold sets the directory's group to `ext_obb_rw` and gives the game access through the inherited ACL. The guest streams to a temporary file in the same directory. It checks the lock before and after each read. After syncing the file it rechecks the package, connection and lock, then renames the file over the destination. A failed stream or rename removes the temporary file and preserves the old expansion. If the reply is lost after rename, use `obb.list` to check the result.
 

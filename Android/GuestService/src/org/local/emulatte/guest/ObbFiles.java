@@ -16,10 +16,16 @@ import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /** File operations in one installed package's expansion directory. */
 final class ObbFiles {
     private static final int NAME_MAX_BYTES = 255;
+    private static final Pattern TEMPORARY =
+            Pattern.compile("\\.[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.tmp");
+    /** Temporary files that a transfer in this process still owns. */
+    private static final Set<String> RECEIVING = ConcurrentHashMap.newKeySet();
 
     // Android can reuse the UID after an uninstall and reinstall.
     record Owner(int uid, long installed) {
@@ -73,10 +79,35 @@ final class ObbFiles {
                 .readAttributes();
     }
 
+    /** What new files may use without going below the reserve. Never negative. */
+    static long room(Path directory, long reserve) {
+        return Math.max(0, directory.toFile().getUsableSpace() - reserve);
+    }
+
+    /**
+     * A restart or a crash stops a transfer before it can delete its temporary file. Only this
+     * service makes these names, so one that no transfer owns is left over.
+     */
+    private static void removeAbandoned(SecureDirectoryStream<Path> dir, Path leaf)
+            throws IOException {
+        String name = leaf.toString();
+        if (!TEMPORARY.matcher(name).matches() || RECEIVING.contains(name)) {
+            return;
+        }
+        try {
+            if (attributes(dir, leaf).isRegularFile()) {
+                dir.deleteFile(leaf);
+            }
+        } catch (NoSuchFileException gone) {
+            // Its transfer ended, or another request removed it.
+        }
+    }
+
     static void list(Path directory, EntryWriter writer) throws IOException {
         try (SecureDirectoryStream<Path> dir = open(directory)) {
             for (Path child : dir) {
                 Path leaf = child.getFileName();
+                removeAbandoned(dir, leaf);
                 String name = leaf.toString();
                 if (!validName(name) || !leaf.equals(Path.of(name))) {
                     continue;
@@ -111,45 +142,61 @@ final class ObbFiles {
         throw new RequestException("No such expansion file.");
     }
 
-    static void receive(Path target, InputStream in, long size, Wire.AccessCheck access,
-            Wire.AccessCheck beforeRename) throws IOException, RequestException {
+    static void receive(Path target, InputStream in, long size, long reserve,
+            Wire.AccessCheck access, Wire.AccessCheck beforeRename)
+            throws IOException, RequestException {
         if (size < 0) {
             throw new RequestException("size must be non-negative");
         }
         Path directory = target.getParent();
         access.check();
         try (SecureDirectoryStream<Path> dir = open(directory)) {
-            if (size > directory.toFile().getUsableSpace()) {
+            for (Path child : dir) {
+                removeAbandoned(dir, child.getFileName());
+            }
+            if (size > room(directory, reserve)) {
                 throw new RequestException("Not enough free space for the expansion file.");
             }
             Path temp = Path.of("." + UUID.randomUUID() + ".tmp");
-            // CREATE_NEW lets the file inherit vold's package ACL. A private 0600
-            // temporary file would prevent the game from reading the result.
-            var channel = dir.newByteChannel(temp,
-                    Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE));
-            boolean published = false;
-            try (channel) {
-                Object key = attributes(dir, temp).fileKey();
-                Wire.copyExactly(in, Channels.newOutputStream(channel), size, access);
-                ((FileChannel) channel).force(true);
-                beforeRename.check();
-                access.check();
-                BasicFileAttributes current = Files.readAttributes(directory,
-                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                Object opened = dir.getFileAttributeView(BasicFileAttributeView.class)
-                        .readAttributes().fileKey();
-                if (!opened.equals(current.fileKey()) || !key.equals(attributes(dir, temp).fileKey())) {
-                    throw new RequestException("The expansion changed during the transfer.");
-                }
-                dir.move(temp, dir, target.getFileName());
-                published = true;
+            RECEIVING.add(temp.toString());
+            try {
+                write(dir, target, temp, in, size, access, beforeRename);
             } finally {
-                if (!published) {
-                    try {
-                        dir.deleteFile(temp);
-                    } catch (NoSuchFileException gone) {
-                        // The package or its temporary file was removed during transfer.
-                    }
+                RECEIVING.remove(temp.toString());
+            }
+        }
+    }
+
+    private static void write(SecureDirectoryStream<Path> dir, Path target, Path temp,
+            InputStream in, long size, Wire.AccessCheck access, Wire.AccessCheck beforeRename)
+            throws IOException, RequestException {
+        Path directory = target.getParent();
+        // CREATE_NEW lets the file inherit vold's package ACL. A private 0600
+        // temporary file would prevent the game from reading the result.
+        var channel = dir.newByteChannel(temp,
+                Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE));
+        boolean published = false;
+        try (channel) {
+            Object key = attributes(dir, temp).fileKey();
+            Wire.copyExactly(in, Channels.newOutputStream(channel), size, access);
+            ((FileChannel) channel).force(true);
+            beforeRename.check();
+            access.check();
+            BasicFileAttributes current = Files.readAttributes(directory,
+                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            Object opened = dir.getFileAttributeView(BasicFileAttributeView.class)
+                    .readAttributes().fileKey();
+            if (!opened.equals(current.fileKey()) || !key.equals(attributes(dir, temp).fileKey())) {
+                throw new RequestException("The expansion changed during the transfer.");
+            }
+            dir.move(temp, dir, target.getFileName());
+            published = true;
+        } finally {
+            if (!published) {
+                try {
+                    dir.deleteFile(temp);
+                } catch (NoSuchFileException gone) {
+                    // The package or its temporary file was removed during transfer.
                 }
             }
         }

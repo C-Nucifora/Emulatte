@@ -225,6 +225,7 @@ public struct GuestClient: Sendable {
     let apps: [GuestApp]?
     let image: GuestImageInfo?
     let files: [GuestObbFile]?
+    let free: UInt64?
     let displays: [GuestDisplay]?
     let png: Data?
     let adaptive: Bool?

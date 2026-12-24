@@ -79,7 +79,7 @@
     },
     "obb.list": {
       "request": {"package": "string"},
-      "reply": {"files": [{"name": "string", "size": "integer"}]},
+      "reply": {"files": [{"name": "string", "size": "integer"}], "free": "integer"},
       "codes": ["locked", "not_installed"],
       "lock": "unlocked"
     },

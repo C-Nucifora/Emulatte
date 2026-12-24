@@ -36,6 +36,9 @@ final class Obb {
         ObbFiles.list(expansion.path(), (name, size) -> json.beginObject()
                 .name("name").value(name).name("size").value(size).endObject());
         json.endArray();
+        // The directory may not exist yet. Its parent does and is on the same disk.
+        Path root = expansion.path().getParent();
+        json.name("free").value(ObbFiles.room(root, reserve(context, root)));
         expansion.verify(context);
     }
 
@@ -73,10 +76,16 @@ final class Obb {
         } catch (ErrnoException e) {
             throw new RequestException("Android could not check the expansion directory.");
         }
-        ObbFiles.receive(target, in, size, () -> AppPackages.requireUnlocked(context), () -> {
+        ObbFiles.receive(target, in, size, reserve(context, directory),
+                () -> AppPackages.requireUnlocked(context), () -> {
             expansion.verify(context);
             DownloadImport.requireConnected(in);
         });
+    }
+
+    /** The free space below which Android considers itself low on storage. */
+    private static long reserve(Context context, Path path) {
+        return context.getSystemService(StorageManager.class).getStorageLowBytes(path.toFile());
     }
 
     private static Folder directory(Context context, JSONObject request) throws RequestException {

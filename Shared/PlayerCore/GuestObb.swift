@@ -60,10 +60,12 @@ extension GuestClient {
     progress(0)
     do {
       try Task.checkCancellation()
-      let existing = Set(try await listObb(package: package))
+      let (existing, free) = try await expansions(package: package)
+      let present = Set(existing)
       let pending = summary.obbFiles.filter { file in
-        !existing.contains(GuestObbFile(name: file.name, size: file.size))
+        !present.contains(GuestObbFile(name: file.name, size: file.size))
       }
+      if let free { try Self.requireRoom(for: pending, replacing: existing, free: free) }
       confirmed = summary.obbFiles.count - pending.count
       var completed = summary.obbBytes - pending.reduce(UInt64(0)) { $0 + $1.size }
       if completed > 0 { progress(completed) }
@@ -99,12 +101,38 @@ extension GuestClient {
     }
   }
 
+  /// Android checks each file again. This refuses a set that cannot fit before copying any of it.
+  private static func requireRoom(
+    for files: [OBBFile], replacing existing: [GuestObbFile], free: UInt64
+  ) throws {
+    let old = Dictionary(existing.map { ($0.name, $0.size) }, uniquingKeysWith: min)
+    var room = free
+    for file in files {
+      guard file.size <= room else {
+        let needed = files.reduce(UInt64(0)) { $0 + $1.size }
+        let sizes = [free, needed].map {
+          ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file)
+        }
+        throw PlayerError(
+          "Android has \(sizes[0]) free for game data, and this needs \(sizes[1]).")
+      }
+      room -= file.size
+      // The file it replaces goes away once the copy is complete.
+      room += min(old[file.name] ?? 0, UInt64.max - room)
+    }
+  }
+
   public func listObb(package: String) async throws -> [GuestObbFile] {
+    try await expansions(package: package).files
+  }
+
+  /// Older guests do not say how much space is free.
+  private func expansions(package: String) async throws -> (files: [GuestObbFile], free: UInt64?) {
     let reply = try await call(Request(op: "obb.list", package: package))
     guard let files = reply.files,
       files.allSatisfy({ !$0.name.isEmpty && $0.size <= Int64.max })
     else { throw GuestError.invalidReply }
-    return files
+    return (files, reply.free)
   }
 
   public func removeObb(package: String, name: String) async throws {
