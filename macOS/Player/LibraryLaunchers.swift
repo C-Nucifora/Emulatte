@@ -8,6 +8,9 @@ extension LibraryModel {
   static let iconPoints = 84
   private static let ledgerKey = "launcherApps"
   private static let attached = "attached"
+  /// macOS allows the change again within moments. Longer than this and
+  /// something else is wrong, which the user should hear about.
+  private nonisolated static let repairPatience = Duration.seconds(5)
 
   /// An Emulatte update leaves the old program in every launcher, including
   /// ones pinned to the Dock, so look at them all when the app starts.
@@ -138,12 +141,10 @@ extension LibraryModel {
 
   /// A launcher whose code is not this copy of Emulatte's never gets a session.
   /// It may only be out of date, so rebuild it and open the new one, but only
-  /// once. If that one fails as well, opening it again would never end.
+  /// once. If that one fails as well, opening it again would never end. The
+  /// count starts over when a launcher at the same place passes.
   func replace(_ process: NSRunningApplication, launcher: URL) {
-    let pid = process.processIdentifier
-    // A launcher repeats its request until someone answers.
-    guard repaired[launcher] != pid else { return }
-    let isFirst = repaired.updateValue(pid, forKey: launcher) == nil
+    let isFirst = rebuilt.insert(launcher.path).inserted
     Task {
       do {
         process.terminate()
@@ -153,7 +154,8 @@ extension LibraryModel {
         }
         let fresh = try await Self.offPool {
           let fresh = try AppLauncher.repair(
-            launcher, in: PlayerPaths.launchers, executable: AppLauncher.program)
+            launcher, in: PlayerPaths.launchers, executable: AppLauncher.program,
+            patience: Self.repairPatience)
           if let fresh, fresh.changed { AppLauncher.announce(fresh.url) }
           return fresh
         }

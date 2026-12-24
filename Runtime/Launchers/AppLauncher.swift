@@ -61,6 +61,24 @@ public enum AppLauncher {
   /// Rebuilds a launcher from its own name, version and icon. This is for when
   /// Android is not running to supply them, such as after an Emulatte update.
   /// Returns nil if the bundle does not say which app it is for.
+  ///
+  /// - Parameter patience: How long to keep trying after an error. macOS refuses
+  ///   changes inside a bundle for a moment after its program first starts.
+  public static func repair(
+    _ launcher: URL, in directory: URL, executable: URL, patience: Duration
+  ) throws -> Launcher? {
+    let deadline = ContinuousClock.now + patience
+    while true {
+      do {
+        return try repair(launcher, in: directory, executable: executable)
+      } catch {
+        guard ContinuousClock.now < deadline else { throw error }
+        Thread.sleep(forTimeInterval: 0.25)
+      }
+    }
+  }
+
+  /// Tries once.
   public static func repair(
     _ launcher: URL, in directory: URL, executable: URL
   ) throws -> Launcher? {

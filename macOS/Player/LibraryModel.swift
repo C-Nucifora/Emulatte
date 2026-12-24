@@ -56,7 +56,8 @@ final class LibraryModel: ObservableObject {
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
   var iconTasks: [String: Task<LauncherIconCache.Rendered?, Never>] = [:]
-  var repaired: [URL: pid_t] = [:]
+  /// Launchers rebuilt after a failed check, until one there passes.
+  var rebuilt: Set<String> = []
   let iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
   init() {
@@ -117,6 +118,9 @@ final class LibraryModel: ObservableObject {
     session.onShowLibrary = { [weak self] in self?.configure() }
     session.onRejectedLauncher = { [weak self] process, launcher in
       self?.replace(process, launcher: launcher)
+    }
+    session.onAcceptedLauncher = { [weak self] launcher in
+      self?.rebuilt.remove(launcher.path)
     }
     Self.repairLaunchers()
   }

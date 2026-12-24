@@ -94,6 +94,27 @@
         }
       }
 
+      @Test func repairWaitsUntilTheBundleCanBeChanged() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          let genuine = try code(of: app)
+          try apply(.executable, to: app)
+          let program = try TestProgram.genuine.get()
+          // Stands in for macOS refusing changes to a launcher that just started.
+          let folder = app.deletingLastPathComponent().path
+          try #require(chmod(folder, 0o555) == 0)
+          defer { chmod(folder, 0o755) }
+          #expect(throws: (any Error).self) {
+            try AppLauncher.repair(app, in: root, executable: program)
+          }
+          DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { chmod(folder, 0o755) }
+          let repaired = try AppLauncher.repair(
+            app, in: root, executable: program, patience: .seconds(30))
+          #expect(repaired?.changed == true)
+          try #expect(code(of: app) == genuine)
+        }
+      }
+
       @Test func anythingButASignedArm64ProgramIsRefused() throws {
         // This one is universal, a script is no program, and a cut file is damaged.
         let program = try Data(contentsOf: TestProgram.genuine.get())

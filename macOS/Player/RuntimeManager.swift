@@ -107,6 +107,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   var onTermination: ((Bool) -> Void)?
   var onPause: ((Bool) -> Void)?
   var onRejectedLauncher: ((NSRunningApplication, URL) -> Void)?
+  var onAcceptedLauncher: ((URL) -> Void)?
 
   private var plan: RuntimePlan?
   private var preparing: Task<RuntimePlan, Error>?
@@ -328,6 +329,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         onRejectedLauncher?(source, bundle)
         return
       }
+      onAcceptedLauncher?(bundle)
       for held in waited { handle(held, from: source) }
     }
   }
