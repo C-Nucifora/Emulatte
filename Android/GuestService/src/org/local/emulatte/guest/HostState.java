@@ -89,12 +89,7 @@ final class HostState {
             return decision.memory();
         }
         write(item, wanted);
-        String applied = read(item);
-        // Some setters refuse by doing nothing.
-        if (!applied.equals(wanted) && applied.equals(current)) {
-            throw new RequestException("Android refused " + item.field);
-        }
-        return new HostStateRules.Memory(false, wanted, applied);
+        return new HostStateRules.Write(current, wanted).confirm(read(item));
     }
 
     private String read(HostStateRules.Item item) {

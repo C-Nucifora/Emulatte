@@ -631,6 +631,8 @@ A bad value in any field is rejected before anything changes. The guest writes o
 
 The Mac follows each item until the user changes it in Android. The guest remembers what Android reported after its last write. If the current value differs from that, it stops writing the item until a request names it in `resume`. Before the first write, a value that differs from both a new instance's default and the Mac's counts as the user's choice. The defaults are light, `en-US`, no time format and the device's font scale. The guest notices a change at the next request, so a user who changes a setting and changes it back before then goes unnoticed.
 
+If the guest reads back a third value after a write, it treats that as an Android change and stops following the item. If the old value remains, the guest reports a refusal.
+
 `following` lists the items that are not stopped, including any the request left out:
 
 ```json
