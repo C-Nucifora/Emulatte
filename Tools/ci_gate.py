@@ -8,10 +8,12 @@ import sys
 CI_EXCLUDED_DIRS = (
     "Android/", "Docs/", "ThirdParty/", "Tools/Engine/",
     "Tests/Android/", "Tests/Acceptance/", "Tests/Compatibility/", "Tests/GuestService/",
+    ".github/workflows/",
 )
 
-# Debug launchers read these notices from the checkout, including the README.
-LAUNCHER_NOTICES = {
+CI_EXCEPTIONS = {
+    ".github/workflows/ci.yml",
+    # Debug launchers read these notices from the checkout, including the README.
     "ThirdParty/AvoPackages/LICENSE",
     "ThirdParty/AvoPackages/NOTICE",
     "ThirdParty/AvoPackages/README.md",
@@ -36,14 +38,12 @@ PATHS = {
     ),
     "renderer": (*RENDERER, ".github/workflows/renderer.yml"),
 }
-OTHER_WORKFLOWS = {f".github/workflows/{name}.yml" for name in PATHS}
 
 
 def depends_on(workflow, path):
     if workflow == "ci":
-        return path in LAUNCHER_NOTICES or not (
+        return path in CI_EXCEPTIONS or not (
             path.startswith(CI_EXCLUDED_DIRS)
-            or path in OTHER_WORKFLOWS
             or path.lower().endswith((".md", ".markdown"))
         )
 

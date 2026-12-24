@@ -75,6 +75,14 @@ class BranchTests(unittest.TestCase):
         self.check_gate(False, "engine")
         self.check_gate(False, "renderer")
 
+    def test_only_ci_workflow_affects_ci(self):
+        self.commit(".github/workflows/guest.yml")
+        self.check_gate(False)
+        self.commit(".github/workflows/future.yaml")
+        self.check_gate(False)
+        self.commit(".github/workflows/ci.yml")
+        self.check_gate(True)
+
     def test_old_base_before_and_after_merging_main(self):
         self.commit("Android/only")
         self.git("switch", "main")
