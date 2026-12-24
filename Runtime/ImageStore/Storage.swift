@@ -43,11 +43,20 @@ struct Storage {
       at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let fd = open(root.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 else { throw ImageStoreError.storage }
-    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+    while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+      let code = errno
+      if code == EINTR { continue }
       close(fd)
-      throw ImageStoreError.busy
+      throw code == EWOULDBLOCK ? ImageStoreError.busy : ImageStoreError.storage
     }
     return fd
+  }
+
+  func unlock(_ fd: Int32) {
+    // A duplicate can outlive close(), including during a concurrent process
+    // launch. Release the lock on the open file description before returning.
+    while flock(fd, LOCK_UN) != 0 && errno == EINTR {}
+    close(fd)
   }
 
   func remove(_ url: URL) throws {

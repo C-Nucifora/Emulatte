@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -126,6 +127,23 @@ struct InstallTests {
     let calls = await server.requests.chunks
     #expect(calls[1].value(forHTTPHeaderField: "Range") == "bytes=10-")
     try fixture.check(reopened, sequence: 1)
+  }
+
+  @Test func immediateRetryWithAnotherReferenceToTheLock() throws {
+    let fixture = try Fixture()
+    let storage = Storage(root: fixture.storeRoot)
+    let first = try storage.lock()
+    let duplicate = dup(first)
+    storage.unlock(first)
+    try #require(duplicate >= 0)
+    defer { close(duplicate) }
+
+    let second = try storage.lock()
+    defer { storage.unlock(second) }
+    #expect(throws: ImageStoreError.busy) {
+      let unexpected = try storage.lock()
+      storage.unlock(unexpected)
+    }
   }
 
   @Test func crashRecoveryAndRollback() async throws {

@@ -68,7 +68,7 @@ public struct ImageStore: Sendable {
     do {
       try Task.checkCancellation()
       let fd = try storage.lock()
-      defer { close(fd) }
+      defer { storage.unlock(fd) }
       let downloader = downloader(base)
       func report(_ step: ImageProgress.Step, _ done: Int = 0, _ total: Int = 0) {
         progress?.yield(ImageProgress(step: step, bytesDone: done, bytesTotal: total))
