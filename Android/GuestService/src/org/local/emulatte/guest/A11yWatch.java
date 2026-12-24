@@ -90,8 +90,13 @@ final class A11yWatch {
                 if (work == A11ySchedule.Work.REREAD) {
                     mBridge.clearCache();
                 }
-                send(new A11yReader(mBridge).read(display));
+                A11yReader reader = new A11yReader(mBridge);
+                send(reader.read(display));
                 schedule.finished(SystemClock.elapsedRealtime());
+                if (reader.anyHung()) {
+                    // An app can recover without an event.
+                    schedule.changed(SystemClock.elapsedRealtime());
+                }
             }
         } catch (RuntimeException ignored) {
             // Fail closed. An exception from Android can contain text from an app.

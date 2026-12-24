@@ -679,6 +679,7 @@ The code logs no text, description or value from any app. It logs the class name
 | All text in a snapshot | 1 MiB of UTF-8 | Keeps the escaped frame under the Mac's 16 MiB. Later nodes are left out. Each custom action counts 40 bytes besides its label. |
 | Views read for a snapshot | 6,000 | Ends the reading of an app that never runs out of virtual views. |
 | Depth read | 100 | The later steps recurse to this depth. |
+| Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |
 | Snapshot interval | 100 ms | Counted from the end of one to the start of the next. |
 | Settling time | 500 ms | Android sends no event when an animation moves a view. Once events stop for this long, the guest reads the screen again without Android's cache. |
 | Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
@@ -686,7 +687,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Service disconnection | 5 seconds | The longest wait before another session may start. |
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. |
 
-`truncated` is true if any of the first six cut something. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+`truncated` is true if any of the first seven cut something. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
 
 #### Android 17 sources
 

@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.graphics.Rect;
+import android.os.SystemClock;
 import android.text.Spanned;
 import android.text.style.ClickableSpan;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -14,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** Copies the windows and views of one display into {@link A11yNode} objects. */
 final class A11yReader {
@@ -24,6 +26,9 @@ final class A11yReader {
     private static final int MAX_READ = 6_000;
     /** The later steps recurse to this depth. */
     private static final int MAX_READ_DEPTH = 100;
+
+    /** How long Android waits for an app to answer one call. Then the call returns null. */
+    private static final long CALL_TIMEOUT_MS = 5_000;
 
     /** Fetches children ahead of time. Without it each view is a separate call to the app. */
     private static final int PREFETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID;
@@ -55,6 +60,9 @@ final class A11yReader {
     private final A11yBridge mBridge;
     private final Set<A11yNode.Key> mSeen = new HashSet<>();
     private boolean mCut;
+    /** The app of the window being read let a call time out. */
+    private boolean mHung;
+    private boolean mAnyHung;
 
     A11yReader(A11yBridge bridge) {
         mBridge = bridge;
@@ -77,8 +85,10 @@ final class A11yReader {
             info.getBoundsInScreen(bounds);
             place(window, bounds);
             windows.add(window);
-            readViews(window, info.getRoot(PREFETCH));
+            readViews(window, info);
         }
+        // Hints only refine the order. Leave them out if an app has stopped answering.
+        mHung = mAnyHung;
         for (A11yNode window : windows) {
             hint(window);
         }
@@ -98,7 +108,32 @@ final class A11yReader {
         return false;
     }
 
-    private void readViews(A11yNode window, AccessibilityNodeInfo root) {
+    /** True if an app stopped answering, so the snapshot lacks some of its views. */
+    boolean anyHung() {
+        return mAnyHung;
+    }
+
+    /**
+     * Asks an app for a view. After one call has timed out this returns null at once. Otherwise
+     * an app that hangs could hold the watch for 5 seconds for each of its views.
+     */
+    private AccessibilityNodeInfo ask(Supplier<AccessibilityNodeInfo> call) {
+        if (mHung) {
+            return null;
+        }
+        long start = SystemClock.uptimeMillis();
+        AccessibilityNodeInfo info = call.get();
+        if (info == null && SystemClock.uptimeMillis() - start >= CALL_TIMEOUT_MS) {
+            mHung = true;
+            mAnyHung = true;
+            mCut = true;
+        }
+        return info;
+    }
+
+    private void readViews(A11yNode window, AccessibilityWindowInfo windowInfo) {
+        mHung = false;
+        AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
         Deque<Pending> pending = new ArrayDeque<>();
         if (root != null) {
             pending.push(new Pending(window, root, 1));
@@ -122,7 +157,8 @@ final class A11yReader {
             int count = Math.min(info.getChildCount(), MAX_READ - mSeen.size());
             mCut |= count < info.getChildCount();
             for (int i = count - 1; i >= 0; i--) {
-                AccessibilityNodeInfo child = info.getChild(i, PREFETCH);
+                int index = i;
+                AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
                 if (child != null) {
                     pending.push(new Pending(node, child, next.depth() + 1));
                 }
@@ -131,10 +167,10 @@ final class A11yReader {
     }
 
     /** Reads traversal hints last. By then the views they name are in Android's cache. */
-    private static void hint(A11yNode node) {
+    private void hint(A11yNode node) {
         if (node.handle instanceof AccessibilityNodeInfo info) {
-            AccessibilityNodeInfo before = info.getTraversalBefore();
-            AccessibilityNodeInfo after = info.getTraversalAfter();
+            AccessibilityNodeInfo before = ask(info::getTraversalBefore);
+            AccessibilityNodeInfo after = ask(info::getTraversalAfter);
             node.before = before == null ? null : key(before);
             node.after = after == null ? null : key(after);
         }
