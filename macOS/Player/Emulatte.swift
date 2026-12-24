@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import PlayerCore
 import PlayerInput
 import SwiftUI
@@ -42,6 +43,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   let model = LibraryModel()
   private var library: NSWindow?
   private var libraryIsOpen = false
+  private static let systemQuitLimit = Duration.seconds(60)
   private var status: MenuBar?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -145,6 +147,37 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   @objc func stop() { model.session.requestStop() }
   @objc func forceStop() { model.session.forceStop() }
 
+  /// Log out, restart and shut down send a quit event that carries a reason.
+  private var isSystemQuit: Bool {
+    let reason = AEKeyword(0x7768_793F)  // 'why?', which AERegistry.h calls kAEQuitReason
+    guard let event = NSAppleEventManager.shared().currentAppleEvent,
+      event.eventID == AEEventID(kAEQuitApplication)
+    else { return false }
+    return event.attributeDescriptor(forKeyword: reason) != nil
+      || event.paramDescriptor(forKeyword: reason) != nil
+  }
+
+  /// Cancelling would also call off the restart, so ask macOS to wait. AppKit
+  /// then runs a modal loop that hides the status menu, so there is a limit.
+  private func waitForAndroid(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    let session = model.session
+    let deadline = Task {
+      do { try await Task.sleep(for: Self.systemQuitLimit) } catch { return }
+      guard session.onTermination != nil else { return }
+      session.onTermination = nil
+      sender.reply(toApplicationShouldTerminate: false)
+      session.error = "Android is still stopping, so Emulatte cancelled the restart or logout."
+      showLibrary()
+    }
+    session.onTermination = { allowed in
+      deadline.cancel()
+      sender.reply(toApplicationShouldTerminate: allowed)
+    }
+    // A stop that is already under way only needs time.
+    if session.phase != .stopping { Task { session.requestStop() } }
+    return .terminateLater
+  }
+
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
     guard session.phase != .stopped else { return .terminateNow }
@@ -158,6 +191,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
       if session.phase == .stopped { return .terminateNow }
     }
+    if isSystemQuit { return waitForAndroid(sender) }
     // Keep the regular event loop running. If a shutdown stalls the user
     // can still reach the status menu and the explicit force-stop warning.
     session.onTermination = { allowed in
