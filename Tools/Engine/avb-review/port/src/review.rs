@@ -16,6 +16,9 @@ pub fn start(key: &Key, folder: &Path, instance: Option<&Path>) -> Checked<Verif
         Some(instance) => Rollback::read(instance)?,
         None => Rollback::default(),
     };
+    // What the app would pass as --avb-min-rollback, once avb.rs has it.
+    #[cfg(avb_floor)]
+    let stored = stored.at_least(std::env::var("AVB_REVIEW_MIN_ROLLBACK").ok().and_then(|floor| floor.parse().ok()).unwrap_or(0));
     let image = |name: &str| Some(folder.join(format!("{name}.img"))).filter(|path| path.exists());
     let mut verified = verify(key, &folder.join("vbmeta.img"), image, &stored)?;
     verify_system_other(key, &folder.join("super.img"), &stored, &mut verified.rollback)?;

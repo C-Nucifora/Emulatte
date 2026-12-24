@@ -8,6 +8,9 @@
 
 #![allow(dead_code)]
 
+// The fixes use it. The unchanged avb.rs does not.
+use libc as _;
+
 pub mod android;
 mod apple;
 pub mod avb;
