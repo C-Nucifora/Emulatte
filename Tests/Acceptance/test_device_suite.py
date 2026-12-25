@@ -98,7 +98,7 @@ class DeviceTests(unittest.TestCase):
         self.assertTrue((self.report / "launch.png").read_bytes().startswith(b"\x89PNG"))
         self.assertEqual(self.sim.shutdown, "guest")
         timings = rows["launch"]["evidence"]
-        self.assertLess(timings["first_change_ms"], timings["frame_draw_ms"])
+        self.assertLess(timings["first_rgb_change_ms"], timings["frame_draw_ms"])
         self.assertEqual(timings["frame_draw_ms"], timings["draw_ms"])
         self.assertEqual(self.sim.text_operations, [(1, "commit", 1), (1, "commit", 2)] * 2)
         for code in ("busy", "stale", "refused", "disabled"):

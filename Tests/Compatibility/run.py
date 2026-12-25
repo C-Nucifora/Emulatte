@@ -22,7 +22,7 @@ from inspect_apk import LANDSCAPE_ORIENTATIONS, PORTRAIT_ORIENTATIONS
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from emulatte_acceptance import dimensions, elapsed, field
 from frames import save_png, Unavailable
-from launch import LaunchLog, adb, baseline, foreground, observe as observe_frames, oriented_size
+from launch import LaunchLog, activity_state, adb, baseline, observe as observe_frames, oriented_size
 from protocol import Engine, Guest, Rejected, require
 
 
@@ -193,7 +193,8 @@ def run_app(args, guest, port, app):
     package = app["package_name"]
     row = dict(id=app["id"], package=package, version=app["version"], sha256=app["sha256"], port=port,
                display=None, activity=None, install=None, install_ms=None, launch=None,
-               launch_ms=None, first_change_ms=None, frame_draw_ms=None, displayed_ms=None,
+               launch_ms=None, first_rgb_change_ms=None, first_change_ms=None, frame_draw_ms=None,
+               displayed_ms=None, permission_prompt=None,
                draw_ms=None, size=None, foreground=None, frames=None,
                png=None, logcat=None, closed=None, removal="not_attempted", errors=[])
     engine = since = None
@@ -252,8 +253,11 @@ def run_app(args, guest, port, app):
         if log.error:
             row["errors"].append("Displayed: " + log.error)
         if args.adb:
-            row["foreground"] = attempt(row, "foreground", lambda: foreground(
+            state = attempt(row, "foreground", lambda: activity_state(
                 adb(args, "shell", "dumpsys", "activity", "activities"), row["display"], package))
+            if state is not None:
+                row["permission_prompt"] = state == "permission_prompt"
+                row["foreground"] = state != "other"
         if rgb is not None:
             image = Path("frames") / (row["id"] + ".png")
             target = args.output / image
@@ -264,7 +268,8 @@ def run_app(args, guest, port, app):
             finally:
                 temporary.unlink(missing_ok=True)
             row["png"] = str(image)
-        row["outcome"] = ("not_foreground" if row["foreground"] is False
+        row["outcome"] = ("permission_prompt" if row["permission_prompt"]
+                          else "not_foreground" if row["foreground"] is False
                           else "healthy_stable" if row["foreground"] and row["frames"] == "stable"
                           else row["frames"] or "no_frame")
     except ERRORS as error:
@@ -278,7 +283,7 @@ def run_app(args, guest, port, app):
             attempt(row, "close sockets", engine.close)
         if row["install"]:
             row["removal"] = remove(args, row, since)
-            if row["logcat"] and row["outcome"] == "healthy_stable":
+            if row["logcat"] and row["outcome"] in ("healthy_stable", "permission_prompt"):
                 row["outcome"] = "crash_or_anr"
     return row
 
@@ -288,14 +293,14 @@ def markdown(records):
     lines = ["# Compatibility results", "", "Outcome | Apps", "--- | ---:"]
     lines.extend(f"{key} | {totals[key]}" for key in sorted(totals))
     lines.append(f"Total apps | {len(records)}")
-    lines.extend(["", "Outcome | App | Size | Install ms | Launch ms | First change ms | "
+    lines.extend(["", "Outcome | App | Size | Install ms | Launch ms | First RGB change ms | "
                   "Frame draw ms | Displayed ms | Draw ms | Foreground | Frames | Last frame | Removal | Errors",
                   "--- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---:"])
     for row in sorted(records, key=lambda r: (r["outcome"], r["id"])):
         png = f"[PNG]({row['png']})" if row["png"] else None
         size = "x".join(map(str, row["size"])) if row.get("size") else None
         values = [row["outcome"], row["id"], size]
-        values.extend(row.get(key) for key in ("install_ms", "launch_ms", "first_change_ms",
+        values.extend(row.get(key) for key in ("install_ms", "launch_ms", "first_rgb_change_ms",
                                                "frame_draw_ms", "displayed_ms", "draw_ms",
                                                "foreground", "frames"))
         values.extend([png, row["removal"], len(row["errors"])])
@@ -320,6 +325,11 @@ def run(args):
         data = json.loads(report.read_text(encoding="utf-8"))
         require(field(data, "schema_version", int) == 1, "Unknown results schema")
         records = field(data, "results", list)
+        for row in records:
+            # Older reports counted the raw transition as first_change_ms.
+            if "first_rgb_change_ms" not in row:
+                row["first_rgb_change_ms"] = row.get("first_change_ms")
+                row["first_change_ms"] = row.get("frame_draw_ms")
         results = {field(row, "id", str): row for row in records}
         require(len(results) == len(records), "Duplicate app in results")
     if not args.redo:

@@ -116,12 +116,12 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
     """Time the start of sustained content, even if the engine deduplicates frames.
 
     A final window requests a full compatibility sample. Other callers can
-    return once content persists. Keep the diagnostic first change separate.
+    return once content persists. Keep the raw RGB change separate.
     """
     end = start + seconds
     last = layout = visible = None
     changing = False
-    row.update(first_change_ms=None, frame_draw_ms=None, frames=None)
+    row.update(first_rgb_change_ms=None, first_change_ms=None, frame_draw_ms=None, frames=None)
     while True:
         deadline = end
         if final_window is None and visible is not None:
@@ -132,7 +132,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
             when, event = deadline, None
         if visible is not None and min(when, end) >= visible + VISIBLE_SECONDS:
             if row["frame_draw_ms"] is None:
-                row["frame_draw_ms"] = round((visible - start) * 1000, 3)
+                row["first_change_ms"] = row["frame_draw_ms"] = round((visible - start) * 1000, 3)
             if final_window is None:
                 break
         if event is None or when >= end:
@@ -149,8 +149,8 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
             changing = True
         last, layout = rgb, current
         solid = rgb.count(rgb[:3]) == len(rgb) // 3
-        if row["first_change_ms"] is None and (rgb != before if before is not None else not solid):
-            row["first_change_ms"] = round((when - start) * 1000, 3)
+        if row["first_rgb_change_ms"] is None and (rgb != before if before is not None else not solid):
+            row["first_rgb_change_ms"] = round((when - start) * 1000, 3)
         if solid or rgb == before or not has_content(layout, rgb):
             visible = None
         elif visible is None:
@@ -171,7 +171,35 @@ def app_picture(engine, start, before, size, package, log):
     return layout, rgb, result
 
 
-def foreground(dump, display, package):
+def permission_for(record, body, package):
+    """Tie a resumed permission dialog to the caller on this display."""
+    dialog = re.search(r"\b(?:com\.android|com\.google\.android)\.(?:permissioncontroller|packageinstaller)"
+                       r"/[\w.]*\.GrantPermissionsActivity\b", record)
+    if not dialog:
+        return False
+    component = re.escape(dialog[0])
+    task = re.search(r"\bt(\d+)\b", record)
+    target = re.escape(package)
+    # AOSP prints the caller in the activity history. Some builds only
+    # include the task number on the dialog and the activity underneath it.
+    history = re.split(r"(?m)^\s*\*?\s*Hist #\d+:\s*", body)[1:]
+    for entry in history:
+        header = entry.splitlines()[0]
+        if not re.search(component + r"\b", header):
+            continue
+        if task and not re.search(r"\bt" + task[1] + r"\b", header):
+            continue
+        caller = re.search(r"\blaunchedFromPackage=([\w.]+)", entry)
+        if caller:
+            return caller[1] == package
+        caller = re.search(r"\bresultTo=ActivityRecord\{[^\n}]*?\b([\w.]+)/", entry)
+        if caller:
+            return caller[1] == package
+    return bool(task and re.search(r"ActivityRecord\{[^\n}]*?\b" + target
+                                   + r"/[^\n}]*?\bt" + task[1] + r"\b", body))
+
+
+def activity_state(dump, display, package):
     # The summary below the last display includes activities from every display.
     dump = re.split(r"(?m)^\s*Resumed activities in task display areas\b", dump, maxsplit=1)[0]
     sections = re.split(r"(?m)^\s*Display #(\d+)\b", dump)
@@ -185,7 +213,13 @@ def foreground(dump, display, package):
                     continue
                 component = re.search(r"\b([\w.]+)/", record)
                 require(component, f"Unreadable resumed activity for display {display}")
+                if permission_for(record, body, package):
+                    return "permission_prompt"
                 resumed.append(component[1])
             require(records, f"No resumed activity information for display {display}")
-            return package in resumed
+            return "app" if package in resumed else "other"
     raise ValueError(f"No activity dump for display {display}")
+
+
+def foreground(dump, display, package):
+    return activity_state(dump, display, package) == "app"

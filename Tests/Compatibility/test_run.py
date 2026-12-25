@@ -14,7 +14,7 @@ import zipfile
 
 import run
 from frames import Layout, Ring
-from launch import displayed_ms, oriented_size
+from launch import activity_state, displayed_ms, foreground, oriented_size
 from sim import Screen, Simulator
 
 
@@ -38,11 +38,26 @@ class ObservationTests(unittest.TestCase):
         summary = ("  Resumed activities in task display areas (from top to bottom):\n"
                    "    Resumed: ActivityRecord{a u0 example.other/.Main}\n")
         dump = local + "    topResumedActivity=ActivityRecord{b u0 example.app/.Main}\n" + summary
-        self.assertTrue(run.foreground(dump, 3, "example.app"))
-        self.assertFalse(run.foreground(dump, 3, "example.other"))
-        self.assertFalse(run.foreground(local + "    mResumedActivity: null", 3, "example.app"))
+        self.assertTrue(foreground(dump, 3, "example.app"))
+        self.assertFalse(foreground(dump, 3, "example.other"))
+        self.assertFalse(foreground(local + "    mResumedActivity: null", 3, "example.app"))
         with self.assertRaisesRegex(ValueError, "resumed"):
-            run.foreground(local + "    Partial dump\n", 3, "example.app")
+            foreground(local + "    Partial dump\n", 3, "example.app")
+
+    def test_permission_dialog_needs_same_display_and_caller_or_task(self):
+        dialog = "com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity"
+        local = (f"Display #7\n  topResumedActivity=ActivityRecord{{a u0 {dialog} t31}}\n"
+                 f"  * Hist #1: ActivityRecord{{a u0 {dialog} t31}}\n")
+        other = "Display #0\n  * Hist #0: ActivityRecord{b u0 org.example/.Main t31}\n"
+        self.assertEqual(activity_state(local + other, 7, "org.example"), "other")
+        caller = "    launchedFromPackage=org.example launchedFromUid=1234\n"
+        self.assertEqual(activity_state(local + caller, 7, "org.example"), "permission_prompt")
+        task = "  * Hist #0: ActivityRecord{b u0 org.example/.Main t31}\n"
+        self.assertEqual(activity_state(local + task, 7, "org.example"), "permission_prompt")
+        self.assertEqual(activity_state(local + task.replace("t31", "t32"), 7, "org.example"), "other")
+        self.assertEqual(activity_state(local + caller + task, 7, "org.example.more"), "other")
+        self.assertEqual(activity_state(local.replace("GrantPermissionsActivity", "Settings")
+                                       + task, 7, "org.example"), "other")
 
     def observe(self, events, ring):
         class Display:
@@ -149,7 +164,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(rows["still"]["outcome"], "stable")
         self.assertEqual(rows["moving"]["outcome"], "changing")
         for name in ("still", "moving"):
-            self.assertLess(rows[name]["first_change_ms"], rows[name]["frame_draw_ms"])
+            self.assertLess(rows[name]["first_rgb_change_ms"], rows[name]["frame_draw_ms"])
+            self.assertEqual(rows[name]["first_change_ms"], rows[name]["frame_draw_ms"])
             self.assertEqual(rows[name]["draw_ms"], rows[name]["frame_draw_ms"])
         self.assertEqual(rows["empty"]["outcome"], "blank")
         self.assertIsNone(rows["empty"]["first_change_ms"])
@@ -192,7 +208,8 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("display 1 96 80 60", self.sim.commands)
         self.assertEqual(rows["game"]["outcome"], "transition")
         self.assertIsNone(rows["game"]["draw_ms"])
-        self.assertIsNotNone(rows["game"]["first_change_ms"])
+        self.assertIsNone(rows["game"]["first_change_ms"])
+        self.assertIsNotNone(rows["game"]["first_rgb_change_ms"])
 
     def test_orientation_field_mismatch_fails_instead_of_picking_one(self):
         self.need_ring()
@@ -413,6 +430,33 @@ class RunnerTests(unittest.TestCase):
             self.assertIn(["uninstall", row["package"]], commands)
             self.assertEqual(row["removal"], "removed")
             self.assertEqual(row["errors"], [])
+
+    def test_permission_prompt_is_reported_without_answering(self):
+        self.need_ring()
+        self.add("waiting")
+        commands = []
+
+        def device(command, **kwargs):
+            args = command[3:]
+            commands.append(args)
+            output = ""
+            if args == ["shell", "dumpsys", "activity", "activities"]:
+                display = next(iter(self.sim.screens.values())).display
+                output = (f"Display #{display}\n  Resumed: ActivityRecord{{a u0 "
+                          "com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t37}\n"
+                          "  * Hist #0: ActivityRecord{b u0 org.example.waiting/.Main t37}\n")
+            elif args[0] == "uninstall":
+                output = "Success"
+            return subprocess.CompletedProcess(command, 0, output, "")
+
+        with patch.object(subprocess, "run", side_effect=device):
+            row = self.invoke("--all", "--adb", "test")["waiting"]
+        self.assertTrue(row["foreground"])
+        self.assertTrue(row["permission_prompt"])
+        self.assertEqual(row["outcome"], "permission_prompt")
+        self.assertIn("permission_prompt", (self.output / "results.md").read_text())
+        self.assertFalse(any("input" in args or "grant" in args for args in commands))
+        self.assertFalse(any(cmd.startswith(("touch ", "key ")) for cmd in self.sim.commands))
 
     def test_missing_adb_does_not_claim_removal_or_foreground(self):
         self.need_ring()

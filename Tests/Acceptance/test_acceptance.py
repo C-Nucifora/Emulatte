@@ -69,7 +69,7 @@ class AcceptanceTests(unittest.TestCase):
         for prefix in ("cold_", "warm_"):
             self.assertIsNone(metrics[prefix + "displayed_ms"])
             self.assertEqual(metrics[prefix + "draw_ms"], metrics[prefix + "frame_draw_ms"])
-            self.assertLess(metrics[prefix + "first_change_ms"], metrics[prefix + "draw_ms"])
+            self.assertLess(metrics[prefix + "first_rgb_change_ms"], metrics[prefix + "draw_ms"])
         self.assertIn("exactly matched", cases["type"]["detail"])
         self.assertAlmostEqual(metrics["fps"], metrics["frame_events"] / 0.15, places=3)
         self.assertNotEqual((self.output / "picture.png").read_bytes(),

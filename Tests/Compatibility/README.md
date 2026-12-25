@@ -125,9 +125,12 @@ force-stops the package and uninstalls it after a confirmed install.
 Open `results.md` for totals and a table sorted by outcome and app ID.
 Follow the PNG links to inspect the last frames. A stable nonblank app with
 a resumed activity on its display is `healthy_stable`. It can be waiting at
-a menu or a first-run dialog. The runner cannot identify a particular dialog
-or prove that it responds. Without foreground evidence it reports `stable`.
-A recorded crash or ANR overrides `healthy_stable`. A changing splash can
+a menu or a first-run dialog. A resumed Android permission activity gives
+`permission_prompt` when its caller or task ties it to the tested app on
+that display. The runner never answers it. The current manifest has no
+permission response instructions. Other dialogs and responsiveness still
+need a person. Without foreground evidence the runner reports `stable`.
+A crash or ANR overrides either foreground outcome. A changing splash can
 still hide a failed startup. Use `--redo` to replace old timing records.
 
 The runners share the [launch measurement rules](../Acceptance/README.md#launch-measurements).
@@ -146,16 +149,17 @@ means the measurement was unavailable or the step did not run.
 | `port`, `display`, `activity` | Engine port number, Android display ID and launcher activity. The runner picks the pinned activity or the only launcher listed for the package. |
 | `install`, `launch` | Boolean results of the guest requests. Launch success means Android accepted the request. |
 | `install_ms`, `launch_ms` | Elapsed milliseconds for each operation. Install includes archive preparation and confirmation. Launch starts after the connection handshake, just before sending the request. |
-| `first_change_ms` | Milliseconds from launch to the first observed RGB change from the prelaunch frame. If no baseline exists, the first nonuniform frame counts. |
-| `frame_draw_ms`, `displayed_ms`, `draw_ms` | Sustained picture estimate, Android duration from the package's `Displayed` log, and the preferred duration. The first change can precede both. |
-| `foreground` | Whether the package has a resumed activity on this display when adb checks after observation. Missing or unreadable activity details leave this unknown. |
+| `first_rgb_change_ms` | First raw RGB change after launch. It can be a transition. |
+| `first_change_ms` | First sustained content change. This equals `frame_draw_ms`. When resuming old reports the runner moves the previous raw value to `first_rgb_change_ms`. |
+| `frame_draw_ms`, `displayed_ms`, `draw_ms` | Sustained picture estimate, Android duration from the package's `Displayed` log, and the preferred duration. A transition alone produces no frame estimate. |
+| `foreground`, `permission_prompt` | Whether the package or its permission prompt is foreground on the requested display, and whether that was a prompt. Missing or unreadable activity details leave both unknown. |
 | `frames` | `blank` for one solid colour, `transition` for no sustained content, `changing` for content that changes in the final window, otherwise `stable`. |
 | `png` | Relative path `frames/<id>.png` for the last readable post-launch frame. |
 | `logcat` | Array of `am_crash` and `am_anr` event lines for the package and its subprocesses since install began. An empty array means no matches in the available log. |
 | `closed` | Whether the engine accepted unplugging the display and Android stopped listing it. If the attach reply was lost, the runner sends the unplug request on a fresh connection. |
 | `removal` | `not_attempted` without a confirmed install, `left_installed` without adb, `removed` on success or `failed` if removal could not be confirmed. |
 | `errors` | Array of error strings, including failed diagnostics and cleanup. |
-| `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, `healthy_stable` or `crash_or_anr` for stable foreground content, the frame classification, or `no_frame` if none was readable. |
+| `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, `permission_prompt`, `healthy_stable` or `crash_or_anr` for stable foreground content, the frame classification, or `no_frame` if none was readable. |
 
 A completed run exits successfully even when individual apps fail. Check
 the records for those failures. A setup or report error stops the run.
