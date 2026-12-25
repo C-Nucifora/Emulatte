@@ -197,7 +197,10 @@ public struct EngineRefusal: Equatable, Sendable {
       let boot = "verified boot: "
       if rest.hasPrefix(boot) {
         rest = rest.dropFirst(boot.count)
-        fields = ["verified boot"] + Self.split(rest, into: 3).dropFirst()
+        let parts = Self.split(rest, into: 3)
+        if parts.count == 3, parts.allSatisfy({ !$0.isEmpty }) {
+          fields = ["verified boot"] + parts.dropFirst()
+        }
       } else {
         fields = Self.split(rest, into: 3)
       }
@@ -233,6 +236,18 @@ public struct EngineRefusal: Equatable, Sendable {
 
   /// The word, if the line named this subject.
   public func word(of subject: String) -> String? { self.subject == subject ? word : nil }
+
+  /// A missing key, an incomplete log or a new engine error cannot justify
+  /// discarding the disks on which Android has been running.
+  static let imageErrors: Set<String> = [
+    "missing", "malformed", "unsigned", "key", "signature", "hash", "flags", "rollback",
+  ]
+
+  var imageFailure: String? {
+    guard status == 78, let word = word(of: "verified boot"), Self.imageErrors.contains(word)
+    else { return nil }
+    return word
+  }
 }
 
 /// The engine's answer to `update-confirm <current>`.

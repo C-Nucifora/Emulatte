@@ -139,6 +139,24 @@ struct UpdateFlowTests {
     }
   }
 
+  @Test func anUnidentifiedFailureKeepsBothCopies() {
+    for line in [
+      nil, "error: update: hash: detail", "error: verified boot: boot: hash",
+      "error: verified boot: : hash: detail", "error: verified boot: boot: hash: ",
+      "error: verified boot: boot: future: detail",
+    ] {
+      var app = Harness()
+      _ = app.update(to: second)
+      let state = app.engine.state
+      app.send(.started(UUID()))
+      let refusal = EngineRefusal(status: 78, lastError: line)
+      app.send(.exited(refusal, asked: false, androidRan: false, state: state))
+      #expect(app.reverts == 0 && app.engine.deleted.isEmpty)
+      #expect(app.engine.state.kind == .pending && app.flow.waiting != nil)
+      #expect(app.told.map(UpdateText.notice).first?.contains("both versions") == true)
+    }
+  }
+
   @Test func aRendererFailureBeforeAndroidRanIsNotTheUpdatesFault() {
     var app = Harness()
     _ = app.update(to: second)

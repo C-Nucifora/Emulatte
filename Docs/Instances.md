@@ -159,8 +159,9 @@ Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.expla
 | After a start that ended | The app |
 | --- | --- |
 | Because somebody asked | Nothing. The update goes on waiting |
-| 78, with a word other than `no-key` | Goes back without asking, starts the old release and says so |
-| 78 again from `--revert` | Says that neither release can start, and that nothing was erased |
+| 78 with a recognized image failure | Goes back without asking, starts the old release and says so |
+| 78 with a missing, incomplete or unknown error | Keeps both versions and asks you to check the public key and try again |
+| 78 with a recognized image failure from `--revert` | Says that neither release can start, and that nothing was erased |
 | 79, 81, or 78 with `no-key` | Shows the usual message and says that it didn't go back |
 | 75 before Android ran | Handles the renderer as always |
 | 82 | Asks at once whether to go back |

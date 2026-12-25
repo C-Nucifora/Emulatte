@@ -58,6 +58,8 @@ public struct UpdateFlow: Equatable, Sendable {
     case wentBack(automatic: Bool, word: String?)
     /// The new release failed its check, and the old one did too.
     case neitherRuns
+    /// The engine exited with 78 but did not identify an image failure.
+    case unknownFailure
     case cannotGoBack(EngineRefusal)
     /// The update had already been confirmed.
     case tooLate
@@ -204,8 +206,9 @@ public struct UpdateFlow: Equatable, Sendable {
       case 0:
         // Android powered itself off.
         return []
-      case 78 where refusal.word != "no-key":
-        goingBack = .automatic(word: refusal.word)
+      case 78 where refusal.word(of: "verified boot") != "no-key":
+        guard let word = refusal.imageFailure else { return [.tell(.unknownFailure)] }
+        goingBack = .automatic(word: word)
         return [.revert(automatic: true)]
       case 78, 79, 81:
         return [.tell(.ownMistake(refusal))]
@@ -261,10 +264,10 @@ public struct UpdateFlow: Equatable, Sendable {
         waiting = nil
         return [.tell(.tooLate)]
       }
-      if refusal.status == 78, refusal.word == "rollback" {
+      if refusal.imageFailure == "rollback" {
         waiting?.previousTooOld = true
       }
-      if refusal.status == 78, refusal.word != "no-key", case .automatic = reason {
+      if refusal.imageFailure != nil, case .automatic = reason {
         return [.tell(.neitherRuns)]
       }
       return [.tell(.cannotGoBack(refusal))]
@@ -408,8 +411,10 @@ public enum UpdateText {
       return "Emulatte went back to the previous Android version. Your apps and data are as they were before the update."
     case .neitherRuns:
       return "The new Android version failed its check, and so did the previous one, so neither can start. Nothing was erased. Restore the instance's whole folder from a backup, or set it aside and start with an empty Android."
+    case .unknownFailure:
+      return "Emulatte couldn't tell why Android failed verification. It kept both versions. Check the public key in Runtime and try starting Android again."
     case .cannotGoBack(let refusal):
-      if refusal.status == 78, refusal.word == "rollback" { return previousTooOld }
+      if refusal.imageFailure == "rollback" { return previousTooOld }
       return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
     case .tooLate:
       return "The update had already finished, so the previous version is gone. Android stays on the new version."
@@ -470,9 +475,7 @@ public enum UpdateText {
 
   /// The engine's word for a failed check, for a report to the developers.
   private static func engineWord(_ word: String?) -> String {
-    guard let word, [
-      "no-key", "missing", "malformed", "unsigned", "key", "signature", "hash", "flags", "rollback",
-    ].contains(word) else { return "" }
+    guard let word, word == "no-key" || EngineRefusal.imageErrors.contains(word) else { return "" }
     return " The engine's word for the failure is \"\(word)\"."
   }
 
