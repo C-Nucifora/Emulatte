@@ -173,7 +173,8 @@
       "lock": "any"
     },
     "notifications.watch": {
-      "events": {"ready": {}, "posted": {"id": "string", "package": "string", "label": "string", "title": "string", "text": "string"}, "removed": {"id": "string"}, "disconnected": {}},
+      "events": {"ready": {}, "posted": {"id": "string", "package": "string", "label": "string", "title": "string", "text": "string"}, "removed": {"id": "string"}, "disconnected": {"code?": "string"}},
+      "codes": ["revoked"],
       "lock": "content"
     },
     "notifications.open": {

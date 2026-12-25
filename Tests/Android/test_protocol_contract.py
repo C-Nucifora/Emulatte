@@ -66,6 +66,8 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(events["posted"], {key: "string" for key in
                                             ("id", "package", "label", "title", "text")})
         self.assertEqual(events["removed"], {"id": "string"})
+        self.assertEqual(events["disconnected"], {"code?": "string"})
+        self.assertEqual(OPERATIONS["notifications.watch"]["codes"], ["revoked"])
         for action in ("open", "dismiss"):
             op = OPERATIONS["notifications." + action]
             fields = {"id": "string"}

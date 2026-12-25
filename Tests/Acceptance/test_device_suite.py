@@ -12,7 +12,7 @@ from unittest.mock import patch
 from device_common import OPERATIONS
 from device_state import SETTINGS
 from device_suite import PAGES, Suite, main, parse_args
-from protocol import Rejected
+from protocol import Guest, Rejected, receive
 from frames import Unavailable
 from sim import Simulator
 from sim.guest import DEFAULTS
@@ -68,6 +68,28 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(self.sim.installed, {})
         self.assertIsNone(self.sim.paused)
         self.assertTrue(all(value == "off" for value in self.sim.inputs.values()))
+
+    def test_revoking_notification_access_ends_the_watch_and_expires_its_ids(self):
+        self.start()
+        args = parse_args(["--runtime", str(self.root), "--output", str(self.report)])
+        guest = Guest(self.root, args.timeout)
+        with guest.request("notifications.watch") as (_, stream):
+            self.assertEqual(receive(stream)["event"], "ready")
+            self.sim.post_notification()
+            token = receive(stream)["id"]
+            self.sim.revoke_notifications()
+            end = receive(stream)
+            self.assertEqual((end["event"], end["code"]), ("disconnected", "revoked"))
+            self.assertEqual(stream.read(1), b"")
+            with self.assertRaises(Rejected) as denied:
+                guest.call("notifications.watch")
+            self.assertEqual(denied.exception.code, "revoked")
+
+            # A fresh grant must not restore action IDs issued before revocation.
+            self.sim.notifications = True
+            with self.assertRaises(Rejected) as expired:
+                guest.call("notifications.dismiss", id=token)
+            self.assertEqual(expired.exception.code, "stale")
 
     def test_every_operation_and_lock_rule(self):
         self.start()

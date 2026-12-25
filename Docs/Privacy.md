@@ -18,6 +18,8 @@ To switch instances, stop Android and choose **Android Runtime > Android instanc
 
 Clipboard sync, notification mirroring, camera and location start off. Emulatte remembers choices per instance. Development builds can resume camera and live location sharing when reopened. In builds signed with Developer ID, turn them on again each time you open Emulatte. Manage Mac permissions in **System Settings > Privacy & Security**.
 
+When Emulatte detects that Android has withdrawn notification access, it clears mirrored alerts and turns off mirroring. To resume, restore access in Android and choose **Turn On…** in **Sharing**.
+
 ## What Android can reach
 
 The current engine blocks local network access by default. **Sharing > Local network** lets apps reach nearby devices and services on your Mac's network addresses. Restart Android after turning it on or off for an instance. macOS may ask separately.
@@ -30,7 +32,7 @@ When you use VoiceOver or Switch Control, Emulatte asks once per instance for pe
 
 Turning both Mac features off pauses sharing. To withdraw permission, choose **Emulatte > Settings > Android accessibility > Stop Sharing Android Text and Controls**. You can do this while a local instance is stopped. Select it in **Android Runtime** first. If another program runs Android, connect to that instance first.
 
-You can also turn off Emulatte Guest Service in **Android Settings > Accessibility**. Sharing stays off until you choose **Share Android Text and Controls…** in Emulatte Settings and give permission again.
+You can also turn off Emulatte Guest Service in **Android Settings > Accessibility**. Once Emulatte detects the change, sharing stays off until you choose **Share Android Text and Controls…** in Emulatte Settings and give permission again. Android can miss a change made just as a session closes. To be sure sharing stays off, stop it in Emulatte Settings.
 
 [Going back to an earlier Android version](Instances.md) turns off sharing for that instance. If Android gets a new identity or you switch connection modes, Emulatte won’t repeat the prompt or carry over an approval. Use Settings to share again.
 

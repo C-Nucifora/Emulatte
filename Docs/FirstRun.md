@@ -118,6 +118,7 @@ Opting in grants Emulatte Guest Service broad notification access. It filters al
 2. With Android unlocked, trigger a new public alert. Check its app name, title and text in Notification Center. Dismissing it in Android should remove it on the Mac. Private, sensitive and local-only alerts should stay in Android. Click an alert. Its app window should open at the matching content. If no window opens within 60 seconds, the click is dropped.
 3. Trigger another public alert, then click **Pause** in **Android Runtime**. Check that mirrored alerts clear from Notification Center. Locking Android, stopping it or losing the connection should also clear them.
 4. Click **Resume** and unlock Android. Check that a fresh alert appears and old alerts stay cleared. Click **Turn Off** in **Sharing**. The alert should disappear and new ones should stay in Android. Revoke notification access separately in Android Settings.
+5. Turn mirroring back on and trigger a public alert. Revoke notification access in Android while the alert is visible. Check that the Mac clears the alert and turns mirroring off. Restoring access in Android should leave mirroring off until you click **Turn On…** again.
 
 ## Check game controls, media and splits
 

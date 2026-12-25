@@ -2,6 +2,7 @@
 
 import base64
 import shutil
+import socket
 import struct
 import time
 import uuid
@@ -128,7 +129,7 @@ class Android:
                 return error("Invalid port")
         if op == "notifications.watch":
             if not self.notifications:
-                return error("Grant access")
+                return error("Grant access", "revoked")
             peer.posts = {}
         if peers and op in ("clipboard.watch", "folder.attach"):
             return error("Already connected", "busy" if op == "clipboard.watch" else None)
@@ -149,6 +150,18 @@ class Android:
                                     inputType=1, imeOptions=0, password=False, restart=False))
                 else:
                     peer.reply(dict(event="idle"))
+
+    def revoke_notifications(self):
+        with self.lock:
+            self.notifications = False
+            self.emit("notifications.watch", event="disconnected", code="revoked")
+            peers = self.watchers.get("notifications.watch", set())
+            while peers:
+                peer = peers.pop()
+                try:
+                    peer.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # The client already closed the watch.
 
     def post_notification(self, ongoing=False):
         with self.lock:

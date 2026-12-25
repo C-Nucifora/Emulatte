@@ -552,16 +552,18 @@ If `package` has no accessible exported activity that accepts the content, the g
 
 `notifications.status` reports whether access is granted. `notifications.request` does the same, and also opens the settings screen if it is not. It returns without waiting for the user's choice.
 
-`notifications.watch` fails without access. Otherwise it sends frames containing `v`, `ok: true` and `event`:
+`notifications.watch` fails with code `revoked` if Android denies access. Otherwise it sends frames containing `v`, `ok: true` and `event`.
 
 | `event` | Other fields |
 | --- | --- |
 | `ready` | none |
 | `posted` | `id`, `package`, `label`, `title`, `text` |
 | `removed` | `id` |
-| `disconnected` | none. The watch is over. |
+| `disconnected` | The watch is over. The optional `code` is `revoked` if the guest detected loss of access. |
 
-If access is granted but Android has not bound the listener yet, the only frame is `disconnected`. An update reuses the notification's random `id`. Send nothing after the request. Close the connection to stop.
+On `revoked`, the Mac withdraws mirrored alerts and turns off mirroring for that instance. Restoring the grant alone does not restart it. A disconnect without a code allows the Mac to check access and reconnect. This can happen before Android binds the listener.
+
+An update reuses the notification's random `id`. Send nothing after the request. Close the connection to stop.
 
 A notification is mirrored only if all of these hold:
 
@@ -570,7 +572,7 @@ A notification is mirrored only if all of these hold:
 - It has a title or text. Only `EXTRA_TITLE` and `EXTRA_TEXT` are read.
 - It was posted after the watch started and after the latest unlock. There is no backlog.
 
-Locking or switching users removes what was mirrored and pauses new posts.
+Locking or switching users removes what was mirrored and pauses new posts. When Android hides a notification, the guest withdraws its mirrored alert and drops any pending update to it.
 
 Use the posted `id` as an opaque token on a separate connection. It is a random UUID for this watch. The Android key, tag and pending intent stay in the guest. Removing the notification or ending the watch invalidates the token.
 
@@ -999,7 +1001,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `unsupported` | No activity in the app accepts the offered content. |
 | `unavailable` | Android did not start the accessibility bridge, or must restart before the service can reach expansion files. |
 | `disabled` | No accessibility session is open with that grant. |
-| `revoked` | Android removed the bridge or the permission revision changed. |
+| `revoked` | Android denied notification access, removed the accessibility bridge or changed the permission revision. |
 | `stale` | The notification has expired, or the accessibility element or its view is gone. |
 
 Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.
