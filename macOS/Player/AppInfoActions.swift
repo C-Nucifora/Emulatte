@@ -108,6 +108,7 @@ extension LibraryModel {
       appManagement.tasks[selection.id] = nil
       if appManagement.sheet?.id == selection.id { appManagement.sheet = nil }
       if removed {
+        cancelLaunches { $0.package == package }
         session.removedPackage(package)
         clearInstalledFlag(for: package)
       } else if uninstall {

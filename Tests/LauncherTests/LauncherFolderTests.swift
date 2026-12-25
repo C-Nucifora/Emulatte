@@ -7,7 +7,7 @@
   @testable import AppLaunchers
 
   extension LauncherFiles {
-    /// Both tests need a call to be waiting for the folder's lock, and nothing
+    /// The tests need a call to be waiting for the folder's lock, and nothing
     /// tells when it is. If a busy Mac starts the call too late, they pass
     /// without having tried it.
     @Suite("Launcher folders")
@@ -52,6 +52,25 @@
           #expect(failure != nil)
           chmod(launchers.path, 0o700)
           try #expect(!make(in: launchers).changed)
+        }
+      }
+
+      @Test func aSupersededLaunchCannotReplaceTheNewerLauncher() throws {
+        try withFolder { root in
+          let launchers = root.appending(path: "Launchers")
+          let latest = notes(label: "Notebook", versionName: "9", versionCode: 90)
+          let app = try make(in: launchers, latest).url
+          let program = try TestProgram.genuine.get()
+          let current = Mutex(true)
+          let failure = try whileWaiting(for: app) {
+            _ = try AppLauncher.make(
+              in: launchers, executable: program, app: notes(), icns: nil,
+              isCurrent: { current.withLock { $0 } })
+          } change: {
+            current.withLock { $0 = false }
+          }
+          #expect(failure is CancellationError)
+          try #expect(!make(in: launchers, latest).changed)
         }
       }
 

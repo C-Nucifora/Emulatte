@@ -68,15 +68,19 @@ extension LibraryModel {
   }
 
   /// Checks or rebuilds the launcher, and returns the bundle that passed.
-  func makeLauncher(_ app: GuestApp, icns: Data?) async throws -> URL {
+  func makeLauncher(_ app: GuestApp, icns: Data?, task: Task<Void, Never>) async throws -> URL {
     if macNames == nil { await findMacNames() }
-    return try await makeLauncher(launcherApp(app), icns: icns)
+    try Task.checkCancellation()
+    return try await makeLauncher(launcherApp(app), icns: icns, task: task)
   }
 
-  private func makeLauncher(_ named: LauncherApp, icns: Data?) async throws -> URL {
+  private func makeLauncher(
+    _ named: LauncherApp, icns: Data?, task: Task<Void, Never>
+  ) async throws -> URL {
     try await Self.offPool {
       let launcher = try AppLauncher.make(
-        in: PlayerPaths.launchers, executable: AppLauncher.program, app: named, icns: icns)
+        in: PlayerPaths.launchers, executable: AppLauncher.program, app: named, icns: icns,
+        isCurrent: { !task.isCancelled })
       if launcher.changed { AppLauncher.announce(launcher.url) }
       return launcher.url
     }
@@ -131,7 +135,8 @@ extension LibraryModel {
           continue
         }
         // If this fails, opening the app tries again and reports the reason.
-        let launcher = try? await makeLauncher(name, icns: icon?.icns)
+        guard let task = syncTask else { return }
+        let launcher = try? await makeLauncher(name, icns: icon?.icns, task: task)
         guard !Task.isCancelled else { return }
         guard installation == settled.installation(of: app.package) else { continue }
         if icon != nil, launcher != nil { settled.settle(name) }

@@ -51,16 +51,20 @@ public enum AppLauncher {
   ///   - executable: The manager's self-contained arm64 program.
   ///   - icns: The finished icon from `LauncherIconCache`, or nil if Android
   ///     could not supply one. The launcher then keeps any icon it has.
+  ///   - isCurrent: Checked under the folder lock, before publishing a waiting
+  ///     request that a newer installation may have superseded.
   /// - Throws: If the manager's notices are unavailable, the destination is
   ///   unsafe, or the launcher cannot be built and signed.
   public static func make(
-    in directory: URL, executable: URL, app: LauncherApp, icns: Data?
+    in directory: URL, executable: URL, app: LauncherApp, icns: Data?,
+    isCurrent: @Sendable () -> Bool = { true }
   ) throws -> Launcher {
     let bundle = try LauncherBundle(
       app: app, program: LauncherProgram(contentsOf: executable), icns: icns)
     guard let folder = try LockedFolder(for: bundle.identity, in: directory, create: true)
     else { throw AppLauncherError.unsafeDirectory(directory) }
     defer { folder.unlock() }
+    guard isCurrent() else { throw CancellationError() }
     return try folder.publish(bundle)
   }
 

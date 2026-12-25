@@ -51,7 +51,7 @@ final class LibraryModel: ObservableObject {
   private var systemPresentation = UUID()
   private var installTask: Task<Void, Never>?
   private var refreshTask: Task<Void, Never>?
-  private var launchTasks: [String: Task<Void, Never>] = [:]
+  private var launchTasks: [GuestApp: Task<Void, Never>] = [:]
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
   let launcherWork = LatestTask()
@@ -313,6 +313,8 @@ final class LibraryModel: ObservableObject {
       }
       guard record.id == session.record?.id else { return }
       if let package = packages.recordInstall(result, for: item.id) {
+        // An earlier click used the previous label, version and icon.
+        cancelLaunches { $0.package == package }
         settled.installed(package)
         iconResults.forget(package)
         icons[package] = nil
@@ -346,6 +348,7 @@ final class LibraryModel: ObservableObject {
         try Task.checkCancellation()
         try await session.refresh()
         try Task.checkCancellation()
+        cancelLaunches { !session.library.contains($0) }
         // Ask Android again for the icons of the apps that changed.
         for app in settled.changed(in: session.library.map({ launcherApp($0) })) {
           iconResults.forget(app.package)
@@ -400,31 +403,38 @@ final class LibraryModel: ObservableObject {
     }
   }
 
-  func launch(_ app: GuestApp) {
-    guard let record = session.record, session.ready, opening.insert(app.id).inserted
+  func cancelLaunches(where obsolete: (GuestApp) -> Bool) {
+    for (app, task) in launchTasks where obsolete(app) {
+      task.cancel()
+      launchTasks[app] = nil
+      opening.remove(app.id)
+    }
+  }
+
+  func launch(_ selection: GuestApp) {
+    // An open Info sheet can outlive a change to the app's name or version.
+    guard let record = session.record, session.ready,
+      let app = session.library.first(where: { $0.id == selection.id }),
+      opening.insert(app.id).inserted
     else { return }
-    launchTasks[app.id] = Task {
+    launchTasks[app] = Task {
       defer {
         if !Task.isCancelled {
           opening.remove(app.id)
-          launchTasks[app.id] = nil
+          launchTasks[app] = nil
           session.pauseIfIdle()
         }
       }
       do {
-        // A reinstall can finish while we fetch the icon or sign the launcher.
-        let url: URL
-        while true {
-          let installation = settled.installation(of: app.package)
-          let icon = await icon(for: app)
-          guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
-          guard installation == settled.installation(of: app.package) else { continue }
-          let launcher = try await makeLauncher(app, icns: icon?.icns)
-          guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
-          guard installation == settled.installation(of: app.package) else { continue }
-          url = launcher
-          break
-        }
+        guard !Task.isCancelled, let task = launchTasks[app] else { return }
+        let icon = await icon(for: app)
+        guard !Task.isCancelled, record.id == session.record?.id, session.ready,
+          session.library.contains(app)
+        else { return }
+        let url = try await makeLauncher(app, icns: icon?.icns, task: task)
+        guard !Task.isCancelled, record.id == session.record?.id, session.ready,
+          session.library.contains(app)
+        else { return }
         let launch = NSWorkspace.OpenConfiguration()
         // A launch already submitted to Launch Services cannot be cancelled
         // when the user stops Android. Bind this launch to the original VM.
