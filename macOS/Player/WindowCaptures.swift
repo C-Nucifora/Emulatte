@@ -15,29 +15,6 @@ final class WindowCaptures {
   static let unavailable =
     "Android must hide protected content before Emulatte can capture this display."
 
-  /// A frame copied out of the render queue, so that encoding does not hold it up.
-  private struct Still: Sendable {
-    let pixels: Data
-    let width: Int
-    let height: Int
-    let bytesPerRow: Int
-
-    init(_ frame: LentFrame) {
-      pixels = Data(bytes: frame.pixels, count: frame.bytesPerRow * frame.height)
-      width = frame.width
-      height = frame.height
-      bytesPerRow = frame.bytesPerRow
-    }
-
-    func read<Value>(_ body: (CaptureFrame) throws -> Value) throws -> Value {
-      try pixels.withUnsafeBytes { buffer in
-        guard let base = buffer.baseAddress else { throw CaptureError.unreadableFrame }
-        return try body(
-          CaptureFrame(pixels: base, width: width, height: height, bytesPerRow: bytesPerRow))
-      }
-    }
-  }
-
   private enum Shot: Sendable {
     case png(Data)
     case file(URL)
@@ -77,11 +54,14 @@ final class WindowCaptures {
     let folder = Self.folder
     source.lendStill { [weak self] frame in
       // On the render queue. Copy the frame and encode it elsewhere.
-      let still = frame.map(Still.init)
+      let still = frame.map(FrameSnapshot.init)
       DispatchQueue.global(qos: .userInitiated).async {
         let shot = Result<Shot, any Error> {
           guard let still else { throw PlayerError("There is no picture to capture yet.") }
-          return try still.read { picture -> Shot in
+          return try still.pixels.withUnsafeBytes { buffer -> Shot in
+            guard let base = buffer.baseAddress else { throw CaptureError.unreadableFrame }
+            let picture = try CaptureFrame(
+              pixels: base, width: still.width, height: still.height, bytesPerRow: still.bytesPerRow)
             switch destination {
             case .pasteboard: return .png(try Screenshot.pngData(picture))
             case .file: return .file(try Screenshot.save(picture, to: folder, appName: name))

@@ -233,10 +233,7 @@ public final class FrameDisplayView: NSView {
   /// Renderer tap. Never expose the panel to capture clients.
   var onFrame: (@Sendable (LentFrame) -> Void)?
 
-  /// Lends the newest frame once, on the render queue, or nil if there is none.
-  /// It runs in order with `onFrame`, off the main thread. On the surface path
-  /// the frame may come from a slot that has gone back to the producer, and mix
-  /// two pictures. `lendStill` never does that for a window that can be seen.
+  /// An immediate read never borrows a slot the producer owns again.
   func lendNewestFrame(_ body: @escaping @Sendable (LentFrame?) -> Void) {
     let source = presenter?.source
     renderQueue.async {
@@ -248,17 +245,20 @@ public final class FrameDisplayView: NSView {
   /// within a refresh or two of the display.
   var stillPatience = Duration.milliseconds(250)
   private var stills: [StillRequest] = []
+  private final class Hidden: Sendable {}
+  private var hiddenInterval: Hidden?
 
-  /// Lends one whole frame, for a screenshot. It runs once, off the main thread,
-  /// with nil if there is no frame.
-  ///
-  /// The producer reuses the slot of a shown frame first, so reading that slot
-  /// while an app draws often finds two frames in it. This asks for the picture
-  /// again and lends the frame as it is drawn, while the slot is still lent to
-  /// this view. A window nobody sees is not written to, and neither is one whose
-  /// producer stays silent, so there the newest frame will do.
+  /// Pin before queuing the read. Otherwise a draw could return the slot while
+  /// the reader waited. If the producer owns it again, ask for a fresh loan.
   func lendStill(_ body: @escaping @Sendable (LentFrame?) -> Void) {
-    guard let pool = presenter?.source.pool, isOnScreen else { return lendNewestFrame(body) }
+    guard let pool = presenter?.source.pool else { return lendNewestFrame(body) }
+    if let pin = pool.pinNewest() {
+      renderQueue.async {
+        if !pin.lend({ body($0) }) { body(nil) }
+      }
+      return
+    }
+    guard isOnScreen else { return lendHiddenFrame(of: pool, body) }
     let request = StillRequest(body)
     stills.append(request)
     pool.requestPicture()
@@ -267,9 +267,29 @@ public final class FrameDisplayView: NSView {
       try? await Task.sleep(for: stillPatience)
       guard let self else { return request.answer(nil) }
       self.stills.removeAll { $0 === request }
+      // Silence does not prove that a visible slot is safe to read.
       if request.isOpen { self.lendNewestFrame { request.answer($0) } }
     }
   }
+
+  /// Rule 20 stops writes while unsubscribed. Discard the copy if the window
+  /// came back or changed layouts while we were making it.
+  private func lendHiddenFrame(
+    of pool: SurfaceFrames, _ body: @escaping @Sendable (LentFrame?) -> Void
+  ) {
+    let interval = hiddenInterval ?? Hidden()
+    hiddenInterval = interval
+    renderQueue.async { [weak interval] in
+      guard interval != nil, let slot = pool.drawnSlot else { return body(nil) }
+      var copy: FrameSnapshot?
+      _ = pool.lend(slot: slot) { copy = FrameSnapshot($0) }
+      guard interval != nil, let copy else { return body(nil) }
+      copy.lend(body)
+    }
+  }
+
+  /// Called before the host reopens the event stream for this display.
+  package func willSubscribe() { hiddenInterval = nil }
 
   /// The newest frame in the display's own pixels, for renderer checks.
   func snapshot() -> NSImage? {
@@ -362,6 +382,7 @@ public final class FrameDisplayView: NSView {
   }
 
   private func show(_ next: FramePresenter?, keepPicture: Bool = false) {
+    hiddenInterval = nil
     cancelRetry()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -398,6 +419,7 @@ public final class FrameDisplayView: NSView {
     let visible = isOnScreen
     presenter.setVisible(visible)
     guard visible else { return }
+    hiddenInterval = nil
     let isShown = visibleLayer === presenter.layer
     let outcome: (@Sendable (Bool) -> Void)?
     if isShown, presenter.source.pool == nil {

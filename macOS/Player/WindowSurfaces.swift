@@ -28,6 +28,7 @@ final class WindowSurfaces {
   func found(features: Set<String>) { send(request.found(features: features)) }
 
   func visibilityChanged(_ visible: Bool) {
+    if visible { frames.willSubscribe() }
     send(request.visibilityChanged(visible: visible, hasSurfaces: frames.hasSurfaces))
   }
 

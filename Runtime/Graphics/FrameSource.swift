@@ -30,9 +30,10 @@ package final class SurfaceFrames: @unchecked Sendable {
     var shown: UInt64 = 0
     var pending: EngineSurfaceFrame?
     /// The slot of the last frame handed to Metal.
-    var drawn: Int?
+    var drawn: EngineSurfaceFrame?
     var lastSequence: [UInt64] = [0, 0, 0]
-    var reading = Set<Int>()
+    /// One owner while pending or drawing, plus one for each still in progress.
+    var readers = [0, 0, 0]
     var blanked = false
     var retired = false
   }
@@ -123,14 +124,45 @@ package final class SurfaceFrames: @unchecked Sendable {
 
   var hasFrame: Bool { state.withLock { $0.pending != nil } }
 
-  /// The slot that holds the newest picture this pool has seen, for a snapshot.
-  var newestSlot: Int? {
-    state.withLock { $0.retired ? nil : ($0.pending?.slot ?? $0.drawn) }
+  /// A CPU reader must keep the lease even if a new publication displaces the
+  /// pending frame or Metal finishes while the reader copies its pixels.
+  final class Pin: Sendable {
+    private let pool: SurfaceFrames
+    private let frame: EngineSurfaceFrame
+
+    fileprivate init(pool: SurfaceFrames, frame: EngineSurfaceFrame) {
+      self.pool = pool
+      self.frame = frame
+    }
+
+    func lend(_ body: (LentFrame) -> Void) -> Bool {
+      withExtendedLifetime(self) { pool.lend(slot: frame.slot, body) }
+    }
+
+    deinit { pool.release(frame) }
+  }
+
+  func pinNewest() -> Pin? {
+    state.withLock { state in
+      guard !state.retired, !state.blanked, let frame = state.pending ?? state.drawn,
+        state.readers[frame.slot] > 0, state.lastSequence[frame.slot] == frame.sequence
+      else { return nil }
+      state.readers[frame.slot] += 1
+      return Pin(pool: self, frame: frame)
+    }
+  }
+
+  private func release(_ frame: EngineSurfaceFrame) {
+    let last = state.withLock { state in
+      state.readers[frame.slot] -= 1
+      return state.readers[frame.slot] == 0
+    }
+    if last { send(.release(frame)) }
   }
 
   /// The slot of the last frame handed to Metal. Until that command completes,
   /// the slot is lent to this pool and cannot change.
-  var drawnSlot: Int? { state.withLock { $0.drawn } }
+  var drawnSlot: Int? { state.withLock { $0.blanked ? nil : $0.drawn?.slot } }
 
   func surface(in slot: Int) -> IOSurfaceRef? {
     textures.indices.contains(slot) ? textures[slot].iosurface : nil
@@ -147,11 +179,12 @@ package final class SurfaceFrames: @unchecked Sendable {
     var conflict = false
     let accepted = state.withLock { state in
       guard !state.retired, frame.sequence > state.lastSequence[frame.slot] else { return false }
-      if state.reading.contains(frame.slot) || state.pending?.slot == frame.slot {
+      if state.readers[frame.slot] != 0 {
         conflict = true
         return false
       }
       state.lastSequence[frame.slot] = frame.sequence
+      state.readers[frame.slot] = 1
       guard frame.sequence > state.newest else {
         skipped = frame
         return false
@@ -162,7 +195,7 @@ package final class SurfaceFrames: @unchecked Sendable {
       state.pending = frame
       return true
     }
-    if let skipped { send(.release(skipped)) }
+    if let skipped { release(skipped) }
     if conflict { fail() }
     return accepted
   }
@@ -176,7 +209,7 @@ package final class SurfaceFrames: @unchecked Sendable {
       defer { state.pending = nil }
       return (true, state.pending)
     }
-    if let skipped { send(.release(skipped)) }
+    if let skipped { release(skipped) }
     return changed
   }
 
@@ -217,8 +250,7 @@ package final class SurfaceFrames: @unchecked Sendable {
       let frame = state.withLock({ state -> EngineSurfaceFrame? in
         guard let frame = state.pending else { return nil }
         state.pending = nil
-        state.reading.insert(frame.slot)
-        state.drawn = frame.slot
+        state.drawn = frame
         return frame
       })
     else { return nil }
@@ -241,8 +273,7 @@ package final class SurfaceFrames: @unchecked Sendable {
   }
 
   private func complete(_ frame: EngineSurfaceFrame, success: Bool) {
-    _ = state.withLock { $0.reading.remove(frame.slot) }
     if !success { fail() }
-    send(.release(frame))
+    release(frame)
   }
 }

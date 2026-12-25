@@ -16,6 +16,36 @@ public struct LentFrame {
   public let time: TimeInterval
 }
 
+/// An owned copy for work that outlives the loan, such as PNG encoding.
+package struct FrameSnapshot: Sendable {
+  package let pixels: Data
+  package let width: Int
+  package let height: Int
+  package let bytesPerRow: Int
+  private let time: TimeInterval
+
+  package init(_ frame: LentFrame) {
+    pixels = Data(bytes: frame.pixels, count: frame.bytesPerRow * frame.height)
+    width = frame.width
+    height = frame.height
+    bytesPerRow = frame.bytesPerRow
+    time = frame.time
+  }
+
+  package var image: CGImage? {
+    CGImage.opaqueBGRA(pixels, width: width, height: height, bytesPerRow: bytesPerRow)
+  }
+
+  func lend(_ body: (LentFrame?) -> Void) {
+    pixels.withUnsafeBytes { buffer in
+      body(
+        buffer.baseAddress.map {
+          LentFrame(pixels: $0, width: width, height: height, bytesPerRow: bytesPerRow, time: time)
+        })
+    }
+  }
+}
+
 /// One request for a picture. The first answer is passed on and later ones do
 /// nothing, so a drawn frame and a deadline can both try.
 final class StillRequest: Sendable {
@@ -41,18 +71,14 @@ extension FrameSource {
   func lendNewest(_ body: (LentFrame) -> Void) -> Bool {
     switch self {
     case .ring(let ring): ring.lendNewest(body)
-    case .surfaces(let frames): frames.newestSlot.map { frames.lend(slot: $0, body) } ?? false
+    case .surfaces(let frames): frames.pinNewest()?.lend(body) ?? false
     }
   }
 
   /// The newest frame as a still picture, or nil while there is none.
   func snapshot() -> CGImage? {
     var image: CGImage?
-    _ = lendNewest { frame in
-      image = CGImage.opaqueBGRA(
-        Data(bytes: frame.pixels, count: frame.bytesPerRow * frame.height), width: frame.width,
-        height: frame.height, bytesPerRow: frame.bytesPerRow)
-    }
+    _ = lendNewest { image = FrameSnapshot($0).image }
     return image
   }
 }
@@ -75,11 +101,8 @@ extension SharedFrameRing {
 }
 
 extension SurfaceFrames {
-  /// Lends one slot's pixels in place. Nothing here writes to a surface.
-  ///
-  /// The slot of a command that is not committed yet is lent to this pool and
-  /// cannot change. Any other slot has gone back to the producer, or can go
-  /// back during the call. The picture may then mix two frames.
+  /// The caller holds a pin, has not committed the draw yet or has stopped
+  /// subscribing to this display under rule 20.
   func lend(slot: Int, _ body: (LentFrame) -> Void) -> Bool {
     guard let surface = surface(in: slot), IOSurfaceLock(surface, .readOnly, nil) == 0 else {
       return false

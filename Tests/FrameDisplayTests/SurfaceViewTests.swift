@@ -238,6 +238,55 @@ struct SurfaceViewTests {
     #expect(view.presenter?.source.pool?.id == offer.id)
   }
 
+  @Test func aStillPinsAWaitingFrameWithoutARefresh() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let frames = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: device, send: log.append)
+    view.install(frames)
+    let waiting = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 1)
+    view.signalNewFrame(waiting)
+    view.visibility = { true }
+    let log = log
+    let read = await withCheckedContinuation { continuation in
+      view.lendStill { frame in
+        frames.discardPending(retiring: false)
+        continuation.resume(returning: frame != nil && log.commands.isEmpty)
+      }
+    }
+    #expect(read)
+    try await eventually { log.commands == [.release(waiting)] }
+  }
+
+  @Test func aReleasedSlotIsOnlySafeWhileHidden() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let frames = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: device, send: log.append)
+    view.install(frames)
+    let frame = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 0)
+    view.signalNewFrame(frame)
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+    descriptor.usage = .renderTarget
+    let destination = try #require(device.makeTexture(descriptor: descriptor))
+    let queue = try #require(device.makeCommandQueue())
+    let commands = try #require(queue.makeCommandBuffer())
+    #expect(frames.encode(to: destination, commands: commands) == 1)
+    commands.commit()
+    commands.waitUntilCompleted()
+    func hasPicture() async -> Bool {
+      await withCheckedContinuation { continuation in
+        view.lendStill { continuation.resume(returning: $0 != nil) }
+      }
+    }
+    #expect(await hasPicture())
+    #expect(log.commands == [.release(frame)])
+    view.visibility = { true }
+    view.stillPatience = .zero
+    let visiblePicture = await hasPicture()
+    #expect(!visiblePicture)
+    #expect(log.commands == [.release(frame), .refresh(frames.id)])
+  }
+
   /// The slot of the last frame may be the one the producer writes next.
   @Test func aScreenshotTakesAFrameThatIsStillLent() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())

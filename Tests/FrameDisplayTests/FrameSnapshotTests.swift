@@ -44,7 +44,7 @@ struct FrameSnapshotTests {
   }
 
   @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "This Mac has no Metal device"))
-  func aPoolGivesTheFrameThatWaitsAndThenTheOneItDrew() throws {
+  func aPoolLendsAPendingOrDrawingFrameUntilItGoesBack() throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let slots = surfaceSlots()
     #expect(slots[1].lock(options: [], seed: nil) == KERN_SUCCESS)
@@ -80,11 +80,12 @@ struct FrameSnapshotTests {
     let queue = try #require(device.makeCommandQueue())
     let commands = try #require(queue.makeCommandBuffer())
     #expect(frames.encode(to: destination, commands: commands) == 1)
-    commands.commit()
-    commands.waitUntilCompleted()
     #expect(!frames.hasFrame)
     let drawn = try #require(FrameSource.surfaces(frames).snapshot())
     #expect(try pixels(of: drawn) == expected)
+    commands.commit()
+    commands.waitUntilCompleted()
+    #expect(FrameSource.surfaces(frames).snapshot() == nil)
 
     frames.fail()
     #expect(FrameSource.surfaces(frames).snapshot() == nil)

@@ -128,6 +128,50 @@ struct SurfaceFramesTests {
     #expect(!frames.publish(EngineSurfaceFrame(id: frames.id, sequence: 11, slot: 0)))
   }
 
+  @Test func replacingAPendingFrameWaitsForEveryStillReader() throws {
+    let log = SurfaceLog()
+    let frames = try pool(surfaceOffer(), log)
+    let first = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 1)
+    let second = EngineSurfaceFrame(id: frames.id, sequence: 2, slot: 2)
+    #expect(frames.publish(first))
+    let lent = FrameSource.surfaces(frames).lendNewest { _ in
+      let other = FrameSource.surfaces(frames).lendNewest { _ in
+        #expect(frames.publish(second))
+        #expect(log.commands.isEmpty)
+      }
+      #expect(other)
+      #expect(log.commands.isEmpty)
+    }
+    #expect(lent)
+    #expect(log.commands == [.release(first)])
+    #expect(frames.hasFrame)
+    frames.discardPending(retiring: true)
+    #expect(log.commands == [.release(first), .release(second)])
+  }
+
+  @Test func theGPUCanFinishBeforeTheStillIsRead() throws {
+    let log = SurfaceLog()
+    let frames = try pool(surfaceOffer(), log)
+    let frame = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 2)
+    let queue = try #require(device.makeCommandQueue())
+    let commands = try #require(queue.makeCommandBuffer())
+    #expect(frames.publish(frame))
+    #expect(frames.encode(to: try target(), commands: commands) == 1)
+    do {
+      let pin = try #require(frames.pinNewest())
+      commands.commit()
+      commands.waitUntilCompleted()
+      #expect(log.commands.isEmpty)
+      let read = pin.lend { _ in
+        frames.discardPending(retiring: true)
+        #expect(log.commands.isEmpty)
+        #expect(frames.pinNewest() == nil)
+      }
+      #expect(read)
+    }
+    #expect(log.commands == [.release(frame)])
+  }
+
   @Test func coalescesUnreadAndRejectsOlderOrDuplicateLeases() throws {
     let log = SurfaceLog()
     let frames = try pool(surfaceOffer(), log)
