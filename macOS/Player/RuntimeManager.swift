@@ -150,6 +150,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var clockRetryTask: Task<Void, Never>?
   private var clockSyncGeneration = 0
   private var needsClockSyncBeforeLaunch = false
+  private var hostChanges: HostChanges?
   let hostState = HostStateMatcher()
 
   var runtime: URL? { plan?.runtime }
@@ -190,18 +191,10 @@ final class RuntimeManager: NSObject, ObservableObject {
       self, selector: #selector(launcherExited(_:)),
       name: NSWorkspace.didTerminateApplicationNotification,
       object: nil)
-    NSWorkspace.shared.notificationCenter.addObserver(
-      self, selector: #selector(hostClockOrWakeChanged(_:)),
-      name: NSWorkspace.didWakeNotification,
-      object: nil)
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(hostClockOrWakeChanged(_:)),
-      name: .NSSystemClockDidChange,
-      object: nil)
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(hostClockOrWakeChanged(_:)),
-      name: .NSSystemTimeZoneDidChange,
-      object: nil)
+    hostChanges = HostChanges([
+      (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+      (.default, .NSSystemClockDidChange), (.default, .NSSystemTimeZoneDidChange),
+    ]) { [weak self] in self?.hostClockOrWakeChanged($0) }
     NotificationCenter.default.addObserver(
       self, selector: #selector(becameActive),
       name: NSApplication.didBecomeActiveNotification,
@@ -1204,10 +1197,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     replyToQuit(true)
   }
 
-  @objc private func hostClockOrWakeChanged(_ note: Notification) {
-    if note.name == .NSSystemTimeZoneDidChange { NSTimeZone.resetSystemTimeZone() }
+  private func hostClockOrWakeChanged(_ name: Notification.Name) {
+    if name == .NSSystemTimeZoneDidChange { NSTimeZone.resetSystemTimeZone() }
     guard ready, record != nil else { return }
-    if note.name == NSWorkspace.didWakeNotification {
+    if name == NSWorkspace.didWakeNotification {
       needsClockSyncBeforeLaunch = true
       hostState.send()
     }
