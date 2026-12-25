@@ -1,0 +1,29 @@
+# Check Swift code on Linux
+
+Run these commands at the repository root. Repeat the first line in each new shell.
+
+```sh
+swift_bin=$(Tools/linux-swift.sh) && export PATH="$swift_bin:$PATH"
+swift build -Xswiftc -warnings-as-errors
+swift test -Xswiftc -warnings-as-errors
+```
+
+The installer verifies Swift 6.4.4 with the [Swift 6 release key](https://www.swift.org/keys/active/)
+and installs it under `~/.local/share/emulatte/swift`. It needs Bash, curl, tar and
+either sqv or GnuPG. It supports Debian 12 and 13 and Ubuntu 22.04, 24.04 and
+26.04 on x86-64 and ARM64. Use a host with the C build tools and zlib headers.
+On minimal Debian 13 workers the installer can unpack them locally with APT.
+If a proxy blocks swift.org, unset `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` and
+`all_proxy` for the install command.
+
+Linux runs 329 of 827 Swift tests. It checks APK parsing, engine messages and
+sockets, controls, text composition, window geometry, lifecycle, camera and
+location rules, feature checks, launcher labels and capture names.
+
+## What still needs a Mac
+
+The macOS job builds the full package and runs every suite. Use it for the
+player and surface probe, Metal and IOSurface, capture and icon decoding,
+accessibility, keyboard and pointer events, profile storage, launcher bundles
+and signing, socket peer identity, guest requests, image downloads, runtime
+setup, instance storage and diagnostics.
