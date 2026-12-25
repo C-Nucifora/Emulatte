@@ -16,7 +16,8 @@ On minimal Debian 13 workers the installer can unpack them locally with APT.
 If a proxy blocks swift.org, unset `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` and
 `all_proxy` for the install command.
 
-Linux runs 329 of 827 Swift tests. It checks APK parsing, engine messages and
+Linux runs 353 Swift tests as of 25 December 2026, and the number moves with
+most changes. The macOS job runs all of them. Linux checks APK parsing, engine messages and
 sockets, controls, text composition, window geometry, lifecycle, camera and
 location rules, feature checks, launcher labels and capture names.
 

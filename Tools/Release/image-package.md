@@ -94,7 +94,7 @@ Embed the public key in the app. Accept a list, so a new key can be shipped in a
 
 All are required. Dates compare as text.
 
-The package key and the Android key are different things. The package key says who published the download. The Android key signs the images, and the release engine starts nothing else. Its public half is in the app as `Contents/Resources/Emulatte.avbpubkey`. Never take a key from a package or an image. A development build has no key and skips that comparison.
+The package key and the Android key are different things. The package key says who published the download. The Android key signs the images, and the release engine starts nothing else once [verified boot](README.md#what-the-engine-checks-today) is in it. Its public half is in the app as `Contents/Resources/Emulatte.avbpubkey`. Never take a key from a package or an image. A development build has no key and skips that comparison.
 
 ### The facts file
 

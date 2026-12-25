@@ -66,7 +66,15 @@ Then publish the [update feed](updates.md) and, when the Android image changes, 
 
 ## The Android public key
 
-The release engine starts only images that one key signed, and it has no key of its own. The app carries the public half in `Contents/Resources/Emulatte.avbpubkey` and passes it on. A Developer ID build takes no other key. Without a key in the bundle it refuses to start Android, and `verify.sh` fails such a bundle, whatever its signature.
+### What the engine checks today
+
+The engine on `main` doesn't check who signed the images. Verified boot is a patch that is held back. A review found two ways around it. The fixes are written and not merged yet. This guide describes the engine with that patch, wherever it says what the engine accepts or refuses. `package.sh` turns down an engine without it, so nothing can be packaged for release until it lands.
+
+On 25 December a test set from the release flow, signed with throwaway keys, booted under an engine built with the held patch. It came up green and locked and kept its data over a restart. The engine refused every changed image, key and rollback record that was tried, before Android ran. One case failed. Damage that only dm-verity sees ends in a restart loop and not in a refusal.
+
+### Where the key goes
+
+With verified boot, the release engine starts only images that one key signed, and it has no key of its own. The app carries the public half in `Contents/Resources/Emulatte.avbpubkey` and passes it on. A Developer ID build takes no other key. Without a key in the bundle it refuses to start Android, and `verify.sh` fails such a bundle, whatever its signature.
 
 [release.py](../../Android/Image/release/README.md) signs the images on a Linux machine. It writes `player-<build>.avbpubkey` beside the image folder, never in it, and prints its SHA-256. Copy only that file to the Mac. The private `avb.pem` stays where it signs. `package.sh` refuses a PEM file.
 
@@ -270,7 +278,7 @@ Waiting for the certificate.
 - A launcher created by the notarised app and opened by macOS.
 - An update from one notarised version to the next.
 
-Not tested for other reasons. Nobody has started the packaged app. A repacked development image has booted since 24 December, but the release engine takes only signed ones. The [release flow](../../Android/Image/release/README.md) makes images that pass the engine's checks offline. None of those has booted yet.
+Not tested for other reasons. Nobody has started the packaged app. A repacked development image has booted since 24 December. [What the engine checks today](#what-the-engine-checks-today) says which release images have.
 
 ## Decisions before the first release
 
