@@ -153,7 +153,7 @@ The tool compares two releases. It cannot see what an app does to its own data, 
 
 ### Facts for the packaging step
 
-`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. It holds the SHA-256 of the AVB public key, the fingerprint, the release number, the SDK level and OS version, three patch levels, every rollback index with the lowest, a digest over all signers and the SHA-256 of the display composer's program.
+`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. It holds the SHA-256 of the AVB public key, the fingerprint, the release number, the SDK level and OS version, three patch levels, every rollback index with the lowest, a digest over all signers and the SHA-256 of the display composer's program. `virtualization_module` is the version of `com.android.virt.apex`, or `null` in a release without it. A release that has it owes the source of [two more kernels and U-Boot](#licences).
 
 Equal signer digests mean the same packages and APEXes with the same signers. Different ones can also mean that a package came or went, so run the comparison then.
 
@@ -162,9 +162,13 @@ Equal signer digests mean the same packages and APEXes with the same signers. Di
 Google built every binary in the image except our own APKs and the composer service. Redistribution still carries duties. Get legal advice before the first release.
 
 - **Kernel, GPL-2.0.** `boot.img` and all 169 modules come from [kernel build 16041044](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/latest), `kernel/common` at `7db742ad9d16a7d148b90d8d776f0dcf046bd2c0`. That build's `manifest_16041044.xml` pins the module sources and toolchain. The NOTICE files in the image do not mention the kernel or its modules, so the release must.
+- **Two more kernels and U-Boot, GPL-2.0.** They sit inside `com.android.virt.apex`, version 372899999, for nested VMs that the engine turns off. They ship all the same, so they carry the same duties. The notices of the partition and of the module both list these files as Android under Apache 2.0. Don't rely on them here.
+  - `etc/fs/microdroid_kernel` is Linux 6.12.77 from [build 15373265](https://ci.android.com/builds/submitted/15373265/kernel_microdroid_aarch64/latest), `kernel/common` at `6302a0abb9ea64263f0297145ba7c13819e4313e`.
+  - `system/etc/microdroid_crashdump_kernel`, inside the file system in `etc/fs/microdroid.img`, is Linux 6.12.63 from [build 14882719](https://ci.android.com/builds/submitted/14882719/kernel_microdroid_aarch64/latest), `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`.
+  - `etc/u-boot.bin` is U-Boot 2025.01 from [build 16106771](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/latest), `platform/external/u-boot` at `9d63f7b17f6915f6fccf9f7941df675449466b27`.
 - **GPL and LGPL userspace.** Examples are iptables, iproute2, dnsmasq, e2fsprogs, f2fs-tools, exfatprogs, bpftool, sgdisk, libexif, libnl and v4l-utils. The [CI manifest](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/latest) pins each project.
-- **Source offer.** Links to Google's servers can disappear. Keep our own copy of both manifests and of the complete source for the copyleft projects, build scripts included, and offer that.
-- **Notices.** Android keeps them in `etc/NOTICE.xml.gz` on each partition and shows them under Settings, About phone, Legal information. Put the same texts and the kernel's in the app or the download.
+- **Source offer.** Links to Google's servers can disappear. Keep our own copy of the manifest of each build named here and of the complete source for the copyleft projects, build scripts included, and offer that.
+- **Notices.** Android keeps them in `etc/NOTICE.xml.gz` on each partition and shows them under Settings, About phone, Legal information. Put the same texts in the app or the download, with the GPL for all three kernels and U-Boot.
 - **Our changes.** The guest service and overlays are Apache-2.0. The composer is Apache-2.0 with our patch marked as a change. Signing changes no licence. We alter no GPL code.
 
 ## Check on a Mac
