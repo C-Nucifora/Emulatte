@@ -116,10 +116,19 @@ private final class Lab {
     }
   }
 
-  func start() -> Task<Void, any Error> {
+  func start(
+    onEvent: @escaping (VirtualWindowCoordinator.Event) throws -> Void = { _ in }
+  ) -> Task<Void, any Error> {
     Task {
       defer { events.continuation.finish() }
-      try await coordinator.run { [events] event in events.continuation.yield(event) }
+      try await coordinator.run { [events] event in
+        events.continuation.yield(event)
+        do {
+          try onEvent(event)
+        } catch {
+          Issue.record(error)
+        }
+      }
     }
   }
 
@@ -412,6 +421,85 @@ struct VirtualWindowCoordinatorTests {
     window.disconnect()
     try await task.value
     #expect(lab.original.isCancelled && lab.replacement.isCancelled)
+  }
+
+  @Test(arguments: [false, true])
+  func reopenFromRetirementSurvivesTerminalEvent(stopped: Bool) async throws {
+    let lab = Lab()
+    let window = lab.coordinator
+    let task = lab.start { event in
+      if case .blank(lab.first) = event {
+        #expect(throws: VirtualDeviceError.staleWindow) {
+          try window.setFocused(false, for: lab.first)
+        }
+      }
+      if case .control(.retire(lab.first)) = event {
+        try window.open(
+          window: 17, package: "app", activity: "Listed", geometry: initialSize, ime: .hide)
+      }
+    }
+    defer { task.cancel() }
+    try await lab.place()
+    if stopped {
+      lab.control.reply(#""event":"stopped","window":17,"generation":1,"display":5"#)
+    } else {
+      try window.send(.close, to: lab.first)
+      try await lab.control.expect("close")
+      lab.reply(3)
+    }
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.retire(lab.first))
+    try await lab.expect(stopped ? .stopped(lab.first) : .closed(lab.first))
+    try await lab.control.expect("open")
+    lab.reply(stopped ? 3 : 4, generation: 2)
+    try await lab.expect(.bind(lab.second, geometry: initialSize, display: 5))
+    try window.setFocused(false, for: lab.second)
+    try window.send(.close, to: lab.second)
+    #expect(try await lab.control.expect("close")["generation"] as? Int == 2)
+  }
+
+  @Test func frameEOFUnbindsBeforeSynchronousClose() async throws {
+    let lab = Lab()
+    let task = lab.start { event in
+      if case .blank(lab.first) = event {
+        try lab.coordinator.send(.close, to: lab.first)
+      }
+    }
+    defer { task.cancel() }
+    try await lab.place()
+    try lab.coordinator.send(key, to: lab.first)
+    try await lab.control.expect("key")
+    lab.reply(3)
+    lab.original.cancel()
+    try await lab.expectBlank(lab.first)
+    #expect(try await lab.control.expect("key")["action"] as? String == "up")
+    try await lab.control.expect("close")
+  }
+
+  @Test func rejectedAutomaticCloseUnbindsAfterFrameEOF() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    try lab.coordinator.send(touch, to: lab.first)
+    try await lab.control.expect("touch")
+    lab.reply(3)
+    lab.control.reply(#""event":"empty","window":17,"generation":1,"display":5"#)
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.empty(lab.first))
+    try await lab.control.expect("close")
+    lab.original.header(2)
+    try await lab.original.waitForRead(16)
+    lab.original.cancel()
+    guard case .failed(lab.first, .transport) = try await lab.next() else {
+      Issue.record("Expected a partial read failure")
+      return
+    }
+    lab.reject(4)
+    try await lab.expect(.rejected(lab.first, .close))
+    try lab.coordinator.send(.close, to: lab.first)
+    #expect(try await lab.control.expect("touch")["action"] as? String == "cancel")
+    try await lab.control.expect("close")
   }
 
   @Test func closeDuringResizeSkipsBindAndCanRetryRejectedClose() async throws {

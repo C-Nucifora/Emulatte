@@ -20,6 +20,11 @@ public final class VirtualWindowCoordinator {
 
   private final class Window {
     enum Launch { case waiting, sent, accepted, failed }
+    enum Phase {
+      case opening
+      case active(VirtualWindowID)
+      case retired
+    }
 
     let package: String
     let activity: String
@@ -32,12 +37,17 @@ public final class VirtualWindowCoordinator {
     var closing = false
     var requestedRedraw = false
 
-    var id: VirtualWindowID?
+    var phase = Phase.opening
+    var id: VirtualWindowID? {
+      if case .active(let id) = phase { return id }
+      return nil
+    }
     var geometry: VirtualWindowGeometry
     var owner: VirtualWindowFrames?
     var ready = false
+    var unbindPending = false
     var candidate: VirtualWindowFrame?
-    var placed = false
+    var displayed: VirtualWindowID?
 
     init(package: String, activity: String, geometry: VirtualWindowGeometry) {
       self.package = package
@@ -114,7 +124,8 @@ public final class VirtualWindowCoordinator {
 
   public func acceptsInput(for id: VirtualWindowID) -> Bool {
     guard let window = current(id) else { return false }
-    return window.placed && window.focused && !paused && !window.resizing && !window.closing
+    return window.ready && window.displayed == id && window.focused && !paused
+      && !window.resizing && !window.closing
   }
 
   public func setFocused(_ focused: Bool, for id: VirtualWindowID) throws {
@@ -179,7 +190,7 @@ public final class VirtualWindowCoordinator {
       windows.removeValue(forKey: number)
     case .bind(let id, let geometry, _):
       guard let window = windows[id.window] else { return }
-      window.id = id
+      window.phase = .active(id)
       window.geometry = geometry
       window.resizing = false
       attach(window, id)
@@ -215,8 +226,9 @@ public final class VirtualWindowCoordinator {
       case .resize, .close:
         if operation == .close {
           // Close during resize skips bind. Its rejection names the replacement to close.
-          window.id = id
+          window.phase = .active(id)
           window.closing = false
+          if window.unbindPending { unbind(window, id) }
         }
         window.resizing = false
         bindIfReady(window, id)
@@ -225,12 +237,21 @@ public final class VirtualWindowCoordinator {
       }
     case .retire(let id):
       guard let window = current(id) else { return }
+      window.phase = .retired
       window.owner?.retire()
       window.owner = nil
       window.ready = false
+      window.unbindPending = false
       blank(window)
-      window.id = nil
     case .closed(let id), .stopped(let id):
+      // The session frees the number before delivering retire. Its callback can
+      // already have opened a new window, whose bind is still pending.
+      guard let window = windows[id.window] else { return }
+      switch window.phase {
+      case .opening: return
+      case .active(let active) where active != id: return
+      case .active, .retired: break
+      }
       windows.removeValue(forKey: id.window)
     case .disconnected:
       stopReaders()
@@ -281,13 +302,26 @@ public final class VirtualWindowCoordinator {
     }
   }
 
+  private func unbind(_ window: Window, _ id: VirtualWindowID) {
+    // While close is pending the session accepts no other commands. Only a
+    // rejection can leave this generation alive and in need of an unbind.
+    window.unbindPending = window.closing
+    guard !window.closing else { return }
+    do {
+      try control.send(.unbound, to: id)
+    } catch {
+      notify?(.failed(id, .command(error as? VirtualDeviceError ?? .disconnected)))
+    }
+  }
+
   private func ended(_ window: Window, _ id: VirtualWindowID, _ failure: VirtualWindowFrameError?) {
     window.owner = nil
     window.ready = false
+    // Release held input before a blank callback can close the display.
+    unbind(window, id)
     blank(window)
+    guard current(id) === window else { return }
     do {
-      // Unbinding releases held keys and contacts. Resize already released them if in flight.
-      if !window.closing { try control.send(.unbound, to: id) }
       if failure == .ended {
         guard !window.resizing, !window.closing else { return }
         // A static app may never draw on reattach. Request one new reader per explicit
@@ -311,7 +345,7 @@ public final class VirtualWindowCoordinator {
     else { return }
     // Like Gate 2, require more than one colour on the tightly packed startup image.
     // Once placed, solid-colour app content is a valid update.
-    if !window.placed {
+    if window.displayed == nil {
       let varied = frame.bgra.withUnsafeBytes { pixels in
         memcmp(pixels.baseAddress!, pixels.baseAddress! + 4, pixels.count - 4) != 0
       }
@@ -330,7 +364,7 @@ public final class VirtualWindowCoordinator {
       let frame = window.candidate, frame.id == window.id
     else { return }
     window.candidate = nil
-    window.placed = true
+    window.displayed = frame.id
     notify?(.present(frame))
   }
 
@@ -345,8 +379,8 @@ public final class VirtualWindowCoordinator {
 
   private func blank(_ window: Window) {
     window.candidate = nil
-    guard window.placed, let id = window.id else { return }
-    window.placed = false
+    guard let id = window.displayed else { return }
+    window.displayed = nil
     notify?(.blank(id))
   }
 }
