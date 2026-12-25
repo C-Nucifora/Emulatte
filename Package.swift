@@ -40,6 +40,10 @@ let package = Package(
         "EngineClient", "FileLocks", "FrameDisplay", "FrameMemory", "FrameMemoryTestSupport",
       ],
       path: "Tests/SurfaceProbe"),
+    .executableTarget(
+      name: "VirtualWindowProbe",
+      dependencies: ["EngineClient", "PlayerCore", "PlayerInput", "PlayerWindows"],
+      path: "Tests/VirtualWindowProbe"),
     .target(
       name: "GameControls", dependencies: ["FileLocks"], path: "Runtime/GameControls",
       exclude: ["README.md"]),
