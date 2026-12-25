@@ -1,6 +1,6 @@
 # Emulatte
 
-Emulatte runs Android 17 in a virtual machine on Apple silicon Macs. Each Android app opens in its own Mac window with its own Dock icon. The guest is the ARM64 Cuttlefish phone from the Android Open Source Project (AOSP), without Google apps or services.
+Emulatte runs Android 17 in a virtual machine on Apple silicon Macs. Each Android app opens in its own Mac window with its own Dock icon. The guest is the ARM64 Cuttlefish phone from the Android Open Source Project (AOSP), without Google apps or services. You install apps from APK files. Google Play is not available.
 
 ## State of the project
 
@@ -24,12 +24,13 @@ These are the limits we measured.
 
 The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
-This does not work yet.
-
-- Verified boot. A release-style image boots with an engine check that is not on `main`, but the check is not yet sound.
+The release engine checks Android images against a public key before starting them. An earlier version booted test images signed with throwaway keys. We still need to test the current engine with signed images and start the packaged app.
 
 We have not tried these on a device, or tried and could not tell.
 
+- Verified boot with the current release engine
+- Updating an instance to a new Android release, or going back to the old one
+- The block on local network access, and the switch that lifts it
 - Mouse and typing from the Mac into an Android window. Synthetic events did not reach the window, and nobody has used real ones.
 - Resizing a real window, as opposed to a display
 - VoiceOver
@@ -49,7 +50,7 @@ To run the Mac side you need an Apple silicon Mac with macOS 15 or later.
 
 ## How the pieces fit
 
-The Mac app starts the engine with a folder of nine disk images, and Android boots from them. A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
+The Mac app starts the engine. The first time, the engine copies eight system images from the image folder into a new instance and makes a blank data disk. Later starts use the instance's own disks. A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
 
 | Piece | Source | What it does |
 | --- | --- | --- |
@@ -65,7 +66,7 @@ There are three ways to make the Android image.
 | Way | State |
 | --- | --- |
 | [Repack a Google CI build](Android/Image/remix/README.md) | For development only. The runs above used it. The image starts adb and uses public test keys. |
-| [Re-sign a Google CI build with private keys](Android/Image/release/README.md) | Meant for releases. The engine on `main` does not verify these images yet. |
+| [Re-sign a Google CI build with private keys](Android/Image/release/README.md) | Meant for releases. The release engine on `main` checks these images, but has not booted one yet. |
 | [Build from AOSP source](Android/Image/README.md) | The complete image has not been built or booted. AOSP asks for 400 GB of disk and at least 64 GB of RAM. |
 
 ## Build and run from source
@@ -80,7 +81,7 @@ Use a repacked image only for development. Keep it on an isolated network, put n
    Tools/build-macos.sh
    ```
 
-   Without `--dev` the first script builds `build/Engine/avo-vmm`, the release engine.
+   Without `--dev` the first script builds `build/Engine/avo-vmm`, the release engine. It refuses a repacked image.
 
 2. On x86-64 Linux, from the checkout, repack the image. Choose a work directory outside the repository.
 
@@ -103,9 +104,13 @@ Use a repacked image only for development. Keep it on an isolated network, put n
    open build/Emulatte.app
    ```
 
-5. In **Android Runtime**, keep **Local engine**. Set **Engine** to `build/Engine/avo-vmm-dev`, **Android images** to the copied folder and **GPU renderer** to `build/Renderer`. Keep the suggested 64 GiB for **New data disk** and click **Start Android**.
+5. In **Android Runtime**, keep **Local engine**. Set **Engine** to `build/Engine/avo-vmm-dev` and leave **Android public key** empty. Set **Android images** to the copied folder and **GPU renderer** to `build/Renderer`. Keep the suggested 64 GiB for **New data disk** and click **Start Android**.
 
 [First run](Docs/FirstRun.md) goes through unlocking, installing apps and sharing.
+
+Android can use the internet. By default the engine refuses its connections to your local network and to the Mac. To allow the local network for one instance, turn on **Allow Android apps to reach your local network** in **Sharing** while Android runs, then stop and start Android. Apps can then also reach services that listen on the Mac's network addresses. The Mac's `127.0.0.1` stays closed.
+
+To try the release engine, use an image that you [signed with your own keys](Android/Image/release/README.md). Set **Engine** to `build/Engine/avo-vmm` and **Android public key** to the `.avbpubkey` file that the signing tool wrote beside the image folder. Choosing the image folder makes a new instance. Neither engine can start an instance that the other one made.
 
 The app can also inspect a package without starting a VM.
 
@@ -118,6 +123,7 @@ build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 | Topic | Document |
 | --- | --- |
 | Contributing and tests | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Sharing, permissions and local data | [Docs/Privacy.md](Docs/Privacy.md) |
 | Reporting a vulnerability | [SECURITY.md](SECURITY.md) |
 | Licences and source obligations | [Docs/Licences.md](Docs/Licences.md) |
 | Display composer | [Android/Image/composer](Android/Image/composer/README.md) |
@@ -125,6 +131,7 @@ build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 | VoiceOver bridge | [Runtime/Accessibility](Runtime/Accessibility/README.md) |
 | Screenshots and recording | [Runtime/Capture](Runtime/Capture/README.md) |
 | Game controls | [Runtime/GameControls](Runtime/GameControls/README.md) |
+| Instances, updates and going back | [Docs/Instances.md](Docs/Instances.md) |
 | Image downloads | [Runtime/ImageStore](Runtime/ImageStore/README.md), [package format](Tools/Release/image-package.md) |
 | App updates and launchers | [updates](Tools/Release/updates.md), [launchers](Tools/Release/launchers.md) |
 | Checks against a running guest | [Tests/Acceptance](Tests/Acceptance/README.md), [Tests/Compatibility](Tests/Compatibility/README.md) |

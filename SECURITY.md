@@ -6,6 +6,8 @@ Use GitHub's private vulnerability reporting. Open the repository's **Security**
 
 Keep the details out of public issues and pull requests. If the form is not available, open an issue that asks for a private way to report. Say nothing else about the problem there.
 
+Before attaching logs or a diagnostics archive, [check what they can contain](Docs/Privacy.md#diagnostics) and remove personal information.
+
 Include what you can of the following.
 
 - The commit you built
@@ -21,8 +23,8 @@ There are no releases, so check your report against `main`.
 We know about these. A report is still welcome if you find that one of them reaches further than described.
 
 - A [repacked development image](Android/Image/remix/README.md) starts adb, may accept unauthenticated connections and is signed with public test keys.
-- The engine does not verify the boot images yet. It reports an [unlocked boot state](Android/Image/release/README.md#verified-boot) to Android.
-- The verified boot check is not merged and has known gaps.
+- The developer engine, `avo-vmm-dev`, skips [verified boot](Tools/Engine/README.md#verified-boot) and reports an unlocked boot state. The standard engine, `avo-vmm`, checks images against the supplied public key.
 - Files in the app's support folder are not protected from other programs that run as your user.
 - Android uses software KeyMint and Gatekeeper, which give [no hardware-backed attestation](Android/Image/README.md#release-and-data-safety).
-- Android apps can reach [servers on your Mac](Tools/Engine/README.md#access-to-the-macs-own-servers) that listen on all network addresses.
+- Enabling [local network access](Docs/Privacy.md#what-android-can-reach) lets Android apps reach services on your Mac's network addresses. Both engines block this by default.
+- Emulatte's [capture restrictions](Docs/Privacy.md#accessibility-and-screen-capture) don't prevent other Mac tools from recording an Android window.
