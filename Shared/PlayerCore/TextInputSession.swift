@@ -117,6 +117,14 @@ public final class TextInputSession {
     send(.finish)
   }
 
+  /// Asks the guest to answer once input has settled after a key, a click or an editor action.
+  /// The delegate hears of a new editor before it hears that this was applied. There must be no
+  /// composing text, because this would finish it.
+  @discardableResult
+  public func settle() -> UInt64 {
+    send(.settle)
+  }
+
   /// Deletes text before the caret that this session typed.
   @discardableResult
   public func delete(before units: Int) -> UInt64 {

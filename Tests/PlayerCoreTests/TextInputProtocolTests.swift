@@ -77,6 +77,9 @@
       let plain = try TextInputOperation.finish.frame(sequence: 5, keys: [], skipped: 0)
       let other = try #require(try JSONSerialization.jsonObject(with: plain) as? NSDictionary)
       #expect(other == ["v": 1, "op": "finish", "seq": 5])
+      let question = try TextInputOperation.settle.frame(sequence: 6, keys: [15], skipped: 0)
+      let last = try #require(try JSONSerialization.jsonObject(with: question) as? NSDictionary)
+      #expect(last == ["v": 1, "op": "finish", "seq": 6, "settle": true, "keys": [15]])
     }
 
     @Test func deliversWhatTheGuestSaysAboutTheEditor() async throws {

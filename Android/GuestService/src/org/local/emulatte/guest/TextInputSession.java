@@ -30,10 +30,11 @@ final class TextInputSession {
      * caret to delete first. The selection lies within {@code text}. Fields a kind does not use
      * are empty or zero. {@code keys} are the raw keys the Mac sent before this operation and
      * after its last one, as the engine's key codes, negative for a release. {@code skipped}
-     * counts older ones that it left out.
+     * counts older ones that it left out. {@code settle} asks to be told once input has settled.
      */
     record Operation(Kind kind, long seq, String text, int replace,
-            int selectionStart, int selectionEnd, int code, int meta, int[] keys, int skipped) {}
+            int selectionStart, int selectionEnd, int code, int meta, int[] keys, int skipped,
+            boolean settle) {}
 
     static final String IDLE = frame("idle");
 
@@ -173,7 +174,7 @@ final class TextInputSession {
                 ? (int) count(frame.opt("skipped"), 0, Integer.MAX_VALUE, "skipped") : 0;
         return switch (RequestHandler.requireString(frame, "op")) {
             case "commit" -> new Operation(Kind.COMMIT, seq, text(frame), replace(frame),
-                    0, 0, 0, 0, keys, skipped);
+                    0, 0, 0, 0, keys, skipped, false);
             case "compose" -> {
                 String composing = text(frame);
                 int start = composing.length();
@@ -185,15 +186,16 @@ final class TextInputSession {
                     throw new RequestException("selection must be an array");
                 }
                 yield new Operation(Kind.COMPOSE, seq, composing, replace(frame),
-                        start, end, 0, 0, keys, skipped);
+                        start, end, 0, 0, keys, skipped, false);
             }
-            case "finish" -> new Operation(Kind.FINISH, seq, "", 0, 0, 0, 0, 0, keys, skipped);
+            case "finish" -> new Operation(Kind.FINISH, seq, "", 0, 0, 0, 0, 0, keys, skipped,
+                    settle(frame));
             case "delete" -> new Operation(Kind.DELETE, seq, "",
                     (int) count(frame.opt("before"), 1, TextInputRules.MAX_TEXT, "before"),
-                    0, 0, 0, 0, keys, skipped);
+                    0, 0, 0, 0, keys, skipped, false);
             case "action" -> new Operation(Kind.ACTION, seq, "", 0, 0, 0,
                     (int) count(frame.opt("id"), Integer.MIN_VALUE, Integer.MAX_VALUE, "id"), 0,
-                    keys, skipped);
+                    keys, skipped, false);
             case "key" -> {
                 long code = RequestHandler.requireInteger(frame, "code");
                 long meta = frame.has("meta") ? RequestHandler.requireInteger(frame, "meta") : 0;
@@ -201,7 +203,7 @@ final class TextInputSession {
                     throw new RequestException("code or meta is not a key");
                 }
                 yield new Operation(Kind.KEY, seq, "", 0, 0, 0, (int) code, (int) meta,
-                        keys, skipped);
+                        keys, skipped, false);
             }
             default -> throw new RequestException("unknown operation");
         };
@@ -228,6 +230,16 @@ final class TextInputSession {
             keys[i] = (int) key;
         }
         return keys;
+    }
+
+    private static boolean settle(JSONObject frame) throws RequestException {
+        if (!frame.has("settle")) {
+            return false;
+        }
+        if (frame.opt("settle") instanceof Boolean settle) {
+            return settle;
+        }
+        throw new RequestException("settle must be true or false");
     }
 
     /** Unlike other request strings, typed text may be empty. That clears the composing text. */

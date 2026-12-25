@@ -638,7 +638,7 @@ Operations carry `v`, `op` and `seq`, a number that grows with every operation o
 | --- | --- | --- |
 | `commit` | `text`, optional `replace`, optional `keys`, optional `skipped` | `commitText`. Replaces the composing text if there is some. The caret ends up after the text. |
 | `compose` | `text`, optional `selection` as `[start, end]`, optional `replace`, optional `keys`, optional `skipped` | `setComposingText`. An empty `text` removes the composing text. |
-| `finish` | optional `keys`, optional `skipped` | `finishComposingText` |
+| `finish` | optional `settle`, optional `keys`, optional `skipped` | `finishComposingText`. With `settle`, only once input has settled. |
 | `delete` | `before`, optional `keys`, optional `skipped` | `deleteSurroundingText(before, 0)` |
 | `action` | `id`, optional `keys`, optional `skipped` | `performEditorAction` |
 | `key` | `code`, optional `meta`, optional `keys`, optional `skipped` | `sendKeyEvent`, down then up, as a virtual keyboard |
@@ -672,6 +672,7 @@ Android shows every key from a keyboard to the input method before the app's vie
 
 - **Text, then a key.** The Mac holds the key until `applied` covers the text before it. The guest sends `applied` only after a call to the editor that waits for its answer. The app runs calls in the order they were made, so by then it has run the text.
 - **A key, then text.** The operation names the keys that the Mac sent since its last operation. `keys` holds the engine's key codes, oldest first and negative for a release, at most 32. `skipped` counts older ones left out. The guest holds the operation until it has seen those keys pass and answered them. It then waits for three more answers from the editor before it types. After the first the app has handed the key to its views. After the third it has also acted on a change of editor that the key caused, as Tab does. If the answer shows that the app closed the connection, the guest waits for the next editor.
+- **Has input settled?** A `finish` with `settle` set to true waits as after a key, even if it names none. So the change of editor that a key, a click or an editor action caused reaches the Mac before that `applied` does. A guest that does not know `settle` answers sooner.
 - **Modifiers.** Control, Shift, Alt, Caps Lock and Meta change nothing about what an operation types. They wait for nothing and are not named.
 
 Sending the keys through `key` instead would not work. `BaseInputConnection.sendKeyEvent` posts the key to the app as a separate message (`ViewRootImpl.dispatchKeyFromIme`), so a commit that was already queued would run before it.

@@ -183,7 +183,8 @@ public final class TextInputService extends InputMethodService {
             return;
         }
         sPending.addLast(new Pending(session, operation));
-        sOrder.add(operation.keys(), operation.skipped(), SystemClock.uptimeMillis());
+        sOrder.add(operation.keys(), operation.skipped(), operation.settle(),
+                SystemClock.uptimeMillis());
         pump();
     }
 

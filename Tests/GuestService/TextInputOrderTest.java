@@ -190,6 +190,29 @@ final class TextInputOrderTest {
             confirms(order, 3);
             equal(TextInputOrder.Step.APPLY, sThen);
         });
+        test("order: a question whether input settled waits for the operation before it", () -> {
+            TextInputOrder order = new TextInputOrder();
+            // An editor action that moves to the next field, then the question.
+            order.add(new int[] {TAB}, 0, 0);
+            order.add(NONE, 0, true, 0);
+            order.keySeen(TAB, 5);
+            equal(TextInputOrder.SETTLES, confirms(order, 5));
+            equal(TextInputOrder.Step.APPLY, sThen);
+            // Those answers came before the action ran, so they do not count.
+            equal(TextInputOrder.Step.CONFIRM, order.next(5));
+            equal(1, order.confirmed(true, 6));
+            equal(TextInputOrder.Step.CONFIRM, order.next(6));
+            // The action closed the connection, so the next editor comes first.
+            equal(0, order.confirmed(false, 7));
+            equal(TextInputOrder.Step.CONFIRM, order.next(7));
+            equal(0, order.confirmed(false, 8));
+            equal(TextInputOrder.Step.WAIT, order.next(8));
+            order.editorChanged();
+            confirms(order, 9);
+            equal(TextInputOrder.Step.APPLY, sThen);
+            equal(TextInputOrder.Step.CONFIRM, order.next(9));
+            equal(1, order.confirmed(true, 10));
+        });
         test("order: a closed connection waits for the next editor", () -> {
             TextInputOrder order = new TextInputOrder();
             order.add(NONE, 0, 0);

@@ -66,14 +66,18 @@ final class TextInputOrder {
         long deadline;
         /** How often the wait may still start over. No more keys than this are due. */
         int extensions;
+        /** The operation asks whether input has settled, whatever keys went before it. */
+        final boolean settle;
+        boolean settling;
         boolean passed;
         /** The confirm that takes a last look for missing keys, or 0 if none is needed yet. */
         long look;
         long lookedAt;
 
-        Waiting(int[] keys, int skipped, long deadline, int overdue) {
+        Waiting(int[] keys, int skipped, boolean settle, long deadline, int overdue) {
             this.keys = keys;
             this.skipped = skipped;
+            this.settle = settle;
             this.deadline = deadline;
             this.extensions = keys.length + Math.min(skipped, MAX_SEEN) + overdue;
             this.passed = keys.length == 0;
@@ -113,7 +117,17 @@ final class TextInputOrder {
      * oldest first. If there were too many to name, {@code skipped} counts the older ones.
      */
     void add(int[] keys, int skipped, long now) {
-        mWaiting.addLast(new Waiting(keys, skipped, now + KEY_WAIT_MILLIS, mOverdue.size()));
+        add(keys, skipped, false, now);
+    }
+
+    /**
+     * As above. With {@code settle}, the operation also waits until the app has acted on what
+     * went before it, as after a key. When it is reported as run, any change of editor that a
+     * click, an action or a key caused has been reported too.
+     */
+    void add(int[] keys, int skipped, boolean settle, long now) {
+        mWaiting.addLast(new Waiting(keys, skipped, settle, now + KEY_WAIT_MILLIS,
+                mOverdue.size()));
     }
 
     /** The input method saw a key and is about to answer the app. */
@@ -160,6 +174,11 @@ final class TextInputOrder {
                 // The key may sit in a busy app, which will hand it over before it answers.
                 head.look = mStarted + 1;
                 head.lookedAt = now;
+            }
+            if (head.passed && head.settle && !head.settling) {
+                // Only now, because the operation before it may be what moves input.
+                head.settling = true;
+                mSettleAt = Math.max(mSettleAt, mStarted + SETTLES);
             }
             if (head.passed && mDone >= mSettleAt && now >= mStaleUntil) {
                 mWaiting.removeFirst();
