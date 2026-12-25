@@ -44,6 +44,8 @@ PATCH_LEVELS = {"system": "ro.build.version.security_patch", "vendor": "ro.vendo
 # The engine selects this composer. Our signature changes its APEX, so name the program inside.
 COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
 COMPOSER_PROGRAM = "bin/hw/android.hardware.graphics.composer3-service.ranchu"
+# It holds two Linux kernels and U-Boot, so a release with it owes their source.
+VIRTUALIZATION = "com.android.virt"
 # These choose how vold reads the disk (MetadataCrypt.cpp:298, fscrypt.cpp:139, FsCrypt.cpp:364).
 ENCRYPTION = re.compile(r"ro\.crypto\..*|ro\.product\.first_api_level|external_storage\..*")
 
@@ -304,6 +306,12 @@ def composer(release):
     return release["composer"]
 
 
+def virtualization_module(release):
+    """The version of the module, or None without one."""
+    versions = [apex["version"] for apex in release["apexes"].values() if apex["name"] == VIRTUALIZATION]
+    return max(versions, default=None)
+
+
 # The names in the facts file. Change them here and nowhere else.
 FACTS = {
     "avb_public_key_sha256": avb_key,
@@ -316,6 +324,7 @@ FACTS = {
     "lowest_rollback_index": lowest_rollback_index,
     "signers_sha256": signers_digest,
     "composer_sha256": composer,
+    "virtualization_module": virtualization_module,
 }
 
 

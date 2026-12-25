@@ -185,7 +185,7 @@ class Facts(unittest.TestCase):
             "avb_public_key_sha256": "d" * 64, "fingerprint": fingerprint("100.3"), "release": 3, "sdk": 37,
             "os_version": "17", "patch_levels": {"system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05"},
             "rollback_indexes": {"vbmeta at 0": 1003, "boot at 2": 7, "system_other": 1003}, "lowest_rollback_index": 7,
-            "composer_sha256": "9" * 64})
+            "composer_sha256": "9" * 64, "virtualization_module": None})
 
     def test_signers_digest(self):
         first = compare.signers_digest(made(1))
@@ -216,6 +216,13 @@ class Facts(unittest.TestCase):
             compare.check_facts(made(3), 4, 1003)
         with self.assertRaisesRegex(ValueError, "rollback"):
             compare.check_facts(made(3), 3, 1002)
+
+    def test_virtualization_module(self):
+        release = made(1)
+        self.assertIn('"virtualization_module": null', compare.facts_text(release))
+        # The package name counts, whatever the file is called.
+        release["apexes"]["renamed.apex"] = dict(release["apexes"]["m.apex"], name="com.android.virt", version=372899999)
+        self.assertEqual(compare.facts(release)["virtualization_module"], 372899999)
 
     def test_another_composer(self):
         # It is an APEX like any other to the rules. Only the fact tells the two apart.
