@@ -211,3 +211,26 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     if (first != contact(center) or last != lift or first == second
             or first.rpartition(":")[0] != second.rpartition(":")[0]):
         raise RuntimeError(f"Expected a vertical stroke on Plum, got {first}, {second}, {last}")
+
+    # The editor stays open. Neither activation nor the left margin selects it.
+    focus("Lime")
+    focus("Plum")
+    margin = round((window["corner"][0] + left) / 2), center[1]
+    move(margin)
+    pointer("down", margin)
+    pointer("up", margin)
+    tap(0, "substitute")
+    wait("Plum still needs a picture click",
+         lambda: "Click inside this window to type" in texts("Plum"))
+
+    # The first click must both activate Plum and reach Android.
+    focus("Lime")
+    move(center)
+    pointer("down", center)
+    try:
+        expect("Activating click began", contact(center))
+    finally:
+        pointer("up", center)
+    expect_settled("Activating click ended", [], [contact(center), lift], [settle(10)])
+    tap(1)
+    expect("Only S reached the editor", commit(11, "s"))

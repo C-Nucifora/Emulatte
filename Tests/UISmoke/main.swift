@@ -218,13 +218,17 @@ func readStatusMenu(_ pid: pid_t) -> [String] {
   return items
 }
 
-let args = CommandLine.arguments
-switch args[1] {
-case "hid":
+func requireHostedRunner() {
   let environment = ProcessInfo.processInfo.environment
   guard environment["GITHUB_ACTIONS"] == "true",
     environment["RUNNER_ENVIRONMENT"] == "github-hosted"
-  else { fail("Input smoke tests require a GitHub-hosted runner") }
+  else { fail("This smoke test requires a GitHub-hosted runner") }
+}
+
+let args = CommandLine.arguments
+switch args[1] {
+case "hid":
+  requireHostedRunner()
   guard CGPreflightPostEventAccess() else {
     fail("Core Graphics denied PostEvent access. Accessibility trusted: \(AXIsProcessTrusted())")
   }
@@ -309,6 +313,15 @@ case "image-key":
 case "buttons":
   let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
   print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
+case "enabled-button":
+  if let button = find(
+    appWindows(pid_t(args[2])!),
+    matching: {
+      buttonLabels($0)?.contains(args[3]) == true
+    }), attribute(button, kAXEnabledAttribute) as? Bool == true
+  {
+    print("enabled")
+  }
 case "select-row":
   let windows = appWindows(pid_t(args[2])!)
   if let row = find(windows, matching: { element in
@@ -413,6 +426,25 @@ case "items":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let items = readStatusMenu(pid_t(args[2])!)
   print(String(decoding: try JSONEncoder().encode(items), as: UTF8.self))
+case "open-package":
+  // Address the running manager directly. Never ask Launch Services to pick or start an app.
+  requireHostedRunner()
+  let pid = pid_t(args[2])!
+  guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "org.local.emulatte"
+  else { fail("Expected the Emulatte manager at pid \(pid)") }
+  let target = NSAppleEventDescriptor(processIdentifier: pid)
+  let event = NSAppleEventDescriptor(
+    eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenDocuments),
+    targetDescriptor: target, returnID: AEReturnID(kAutoGenerateReturnID),
+    transactionID: AETransactionID(kAnyTransactionID))
+  let permission = AEDeterminePermissionToAutomateTarget(
+    target.aeDesc, event.eventClass, event.eventID, false)
+  guard permission == noErr else { fail("Open Documents denied: \(permission)") }
+  let files = NSAppleEventDescriptor.list()
+  files.insert(NSAppleEventDescriptor(fileURL: URL(filePath: args[3])), at: 1)
+  event.setParam(files, forKeyword: AEKeyword(keyDirectObject))
+  _ = try event.sendEvent(
+    options: [.waitForReply, .neverInteract], timeout: TimeInterval(kAEDefaultTimeout))
 case "open":
   // The library opens apps this way. Launch Services gives the new process its
   // own environment, so the temporary home has to be passed along.

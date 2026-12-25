@@ -47,6 +47,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * The first start omits `--allow-local-network`. The driver turns on local
   network access in Sharing and restarts the same instance. The simulator
   receives the flag on the second start. It does not route network traffic.
+* On the hosted Mac, the driver sends two local APKS files to the running
+  manager. The installer selects the base and install-time asset pack for
+  the first. It explains why the on-demand pack blocks the second. The
+  driver removes both from the queue without installing them.
 * The driver selects Start Android in the manager's status menu. The guest
   answers the app list request before the manager publishes its session.
   The driver builds launchers for the returned activities and passes the
@@ -168,6 +172,9 @@ from one trace, including input on the wrong display.
 * Text reaches the guest before each arrow key reaches the engine. The Mac
   asks whether input has settled after each press and release, naming the
   key in each question. It asks again after the drag.
+* With the editor still open, switching windows and clicking a side margin
+  leaves typing disabled. A click in the picture activates Plum and reaches
+  Android. Only the letter typed after that click reaches the editor.
 
 One driver posts the keys, mouse events and scrolls through the same HID
 source across focus changes. It acknowledges each pointer command after

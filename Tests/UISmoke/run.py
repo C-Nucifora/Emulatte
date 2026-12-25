@@ -15,6 +15,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import installer
 import updates
 
 PROGRAM = HERE.parents[1] / "build/Emulatte.app/Contents/MacOS/Emulatte"
@@ -245,6 +246,10 @@ def exercise(driver, output, home, stack, send_input):
     first_boot = events()[0]
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
+    if (os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
+        check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
+        installer.review(manager, tool, wait, texts)
     wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
     wait("Allow local network access", lambda: tool("toggle", manager, "allowLocalNetwork"))
     tool("menu", manager, "Stop Android")
