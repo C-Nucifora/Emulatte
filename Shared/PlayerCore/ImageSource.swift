@@ -18,6 +18,9 @@ public struct ImageSource: Sendable {
   let testing: Bool
   /// Where test images come from, for the person to read. Nil outside testing.
   let testPlace: String?
+  /// A check can find the release after the local package has been replaced.
+  /// Only the instance that asked for it may use the answer.
+  var recovered: (id: UUID, release: InstanceRecord.Release)?
 
   private static let folder = "ImageStore"
   private static let testFolder = "TestImageStore"
@@ -107,6 +110,11 @@ public struct ImageSource: Sendable {
     return [InstanceRecord.Release(release)]
   }
 
+  func knownReleases(for id: UUID) -> [InstanceRecord.Release] {
+    guard let recovered, recovered.id == id else { return knownReleases }
+    return [recovered.release] + knownReleases
+  }
+
   /// The signed release that a first start from a download folder installs. The
   /// files may have changed since the download. Nil for a folder the user chose.
   static func release(
@@ -125,8 +133,13 @@ public struct ImageSource: Sendable {
     return release
   }
 
-  /// Nil if there is nothing to install. `instance` is the one that starts next.
-  func check(instance: InstanceSnapshot?) async throws -> ImageOffer? {
+  struct Check: Sendable {
+    var offer: ImageOffer?
+    var recovered: InstanceRecord.Release?
+  }
+
+  /// A signed manifest can identify an update without downloading its images.
+  func check(instance: InstanceSnapshot?) async throws -> Check {
     let preview = ImageSourcePreview(transport)
     let store = try store(using: preview)
     let release = try await store.release(at: base)
@@ -134,16 +147,22 @@ public struct ImageSource: Sendable {
     let kind: ImageOffer.Kind
     if let instance {
       switch instance.decision(for: release) {
-      case .upToDate: return nil
+      case .upToDate: return Check()
       case .firstInstall:
         if instance.record.release == InstanceRecord.Release(release) {
-          if try installed(verifyingSystemImages: true) == release { return nil }
+          if try installed(verifyingSystemImages: true) == release { return Check() }
           kind = .repair
         } else {
           kind = .install(leavesInstance: false)
         }
       case .inPlace: kind = .update
-      case .refused(.pending) where instance.state.current?.label == release.identity: return nil
+      case .refused(.pending) where instance.state.current?.label == release.identity:
+        if instance.pendingFingerprint != nil { return Check() }
+        let note = InstanceRecord.Release(release)
+        if note.identifiesPending(instance.state, previous: instance.record.release) {
+          return Check(recovered: note)
+        }
+        kind = .refused(.pending)
       case .refused(let refusal): kind = .refused(refusal)
       }
     } else {
@@ -151,9 +170,10 @@ public struct ImageSource: Sendable {
         leavesInstance: InstanceStore(support: support).hasInstance(otherThan: nil))
     }
     let wentBack = instance?.record.wentBack.flatMap { $0.identity == release.identity ? $0 : nil }
-    return try ImageOffer(
+    let offer = try ImageOffer(
       release: release, instance: instance?.id, kind: kind, wentBack: wentBack,
       sizes: preview.sizes(on: support))
+    return Check(offer: offer)
   }
 
   /// Downloads the offer. A first install then makes the instance's record, and

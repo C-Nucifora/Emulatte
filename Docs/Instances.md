@@ -154,7 +154,7 @@ Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.expla
 
 [UpdateFlow.swift](../Shared/PlayerCore/UpdateFlow.swift) is a state machine without files, processes or windows. The app tells it what happened and does what it answers. It runs on Linux against a fake engine.
 
-- The app matches the pending disk label to a saved release. A matching signed package in the store can recover a missing or stale note. The release must agree with the engine's key and any reported patch levels.
+- The app matches the pending disk label to a saved release. If the note is missing, it checks the signed package in the store. **Check for Updates** can also recover the note from the publisher's signed manifest without downloading images. Both sources must pass the app's release floors and Android key check. A fresh state read verifies the label, key and any reported patch levels before the app saves the note for that instance.
 - The guest service must answer `image.info` with that release's exact fingerprint. Only then does the app send `update-confirm <current>`. On `ok` the update is over. Replies and retries from an earlier boot or another set of disks cannot confirm this one.
 - `error not saved` is sent again every 5 seconds, and the Runtime page says to free up space.
 - An answer with another fingerprint confirms nothing. The page says that Android doesn't report the new version.

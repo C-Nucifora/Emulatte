@@ -5,11 +5,11 @@ import Observation
 @MainActor
 @Observable
 public final class ImageSourceModel {
-  public let source: ImageSource
+  public private(set) var source: ImageSource
   private var installation: Task<Void, Never>?
   public private(set) var offer: ImageOffer?
   public private(set) var message: String?
-  private var checkTask: Task<ImageOffer?, any Error>?
+  private var checkTask: Task<ImageSource.Check, any Error>?
   public var checking: Bool { checkTask != nil }
   /// Cancel was clicked, and the current step has yet to stop.
   public private(set) var cancelling = false
@@ -36,7 +36,7 @@ public final class ImageSourceModel {
 
   /// `instance` is the one that starts next, as the engine describes it. Nil
   /// offers a first install.
-  public func check(instance: InstanceSnapshot?) async {
+  public func check(instance: InstanceSnapshot?, onRecovery: () -> Void = {}) async {
     guard !installing else { return }
     checkTask?.cancel()
     message = nil
@@ -54,7 +54,12 @@ public final class ImageSourceModel {
     // The page closed. It checks again when it opens.
     guard !Task.isCancelled else { return }
     switch result {
-    case .success(let found): offer = found
+    case .success(let found):
+      offer = found.offer
+      if let instance, let note = found.recovered {
+        source.recovered = (instance.id, note)
+        onRecovery()
+      }
     case .failure(let error): message = Self.explain(error)
     }
   }

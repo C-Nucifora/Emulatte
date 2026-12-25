@@ -81,7 +81,8 @@ struct InstanceRecordTests {
       InstanceState(
         kind: previous == nil ? .confirmed : .pending,
         current: .init(number: previous == nil ? 1 : 2, label: current, vbmeta: nil),
-        previous: previous.map { .init(number: 1, label: $0, vbmeta: nil) })
+        previous: previous.map { .init(number: 1, label: $0, vbmeta: nil) },
+        boot: .green(key: TestRelease.key))
     }
     var record = InstanceRecord(name: "Android", release: first)
     record.waiting = second
@@ -108,6 +109,36 @@ struct InstanceRecordTests {
     // Images from a folder someone chose have no label and no release.
     fresh.follow(InstanceState(kind: .confirmed, current: .init(number: 1, label: nil, vbmeta: nil)))
     #expect(fresh.release == nil)
+  }
+
+  @Test func aRecoveredNoteMustMatchTheWaitingDisksAndTheirKey() {
+    let first = TestRelease.make(1)
+    let second = TestRelease.make(2)
+    func state(
+      label: String? = "images-2", previous: String = "images-1",
+      boot: InstanceState.Boot? = .green(key: TestRelease.key)
+    ) -> InstanceState {
+      InstanceState(
+        kind: .pending, current: .init(number: 2, label: label, vbmeta: nil),
+        previous: .init(number: 1, label: previous, vbmeta: nil),
+        android: .init(version: "17", patch: second.android.securityPatch), boot: boot)
+    }
+    let sameBuild = InstanceRecord.Release(
+      version: second.version, sequence: second.sequence, identity: second.identity,
+      android: first.android)
+    for (engine, note) in [
+      (state(label: nil), second), (state(label: "another"), second),
+      (state(previous: second.identity), second), (state(boot: nil), second),
+      (state(boot: .orange), second), (state(boot: .green(key: "another")), second),
+      (state(), TestRelease.make(2, patch: "2026-11-05")), (state(), sameBuild),
+    ] {
+      var record = InstanceRecord(name: "Android", release: first)
+      record.follow(engine, known: [note])
+      #expect(record.waiting == nil)
+    }
+    var record = InstanceRecord(name: "Android", release: first)
+    record.follow(state(), known: [second])
+    #expect(record.release == first && record.waiting == second)
   }
 
   @Test func saysWhyAnInstanceCannotStart() {

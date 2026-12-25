@@ -30,6 +30,16 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
         version: release.version, sequence: release.sequence, identity: release.identity,
         android: release.android)
     }
+
+    /// The engine identifies the disks and their key. Only a distinct,
+    /// well-formed fingerprint can identify their guest during confirmation.
+    func identifiesPending(_ state: InstanceState, previous: Release?) -> Bool {
+      guard state.kind == .pending, !identity.isEmpty, state.current?.label == identity,
+        state.previous?.label != identity, state.boot == .green(key: android.avbKeySha256),
+        AndroidFacts.isFingerprint(android.fingerprint),
+        previous?.android.fingerprint != android.fingerprint else { return false }
+      return state.android == nil || state.android?.patch == android.securityPatch
+    }
   }
 
   /// The last update that this instance went back from.
@@ -68,11 +78,13 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
   /// the image store.
   public mutating func follow(_ state: InstanceState, known: [Release] = []) {
     let saved = [release, waiting].compactMap { $0 }
-    func find(_ disks: InstanceState.Disks?) -> Release? {
+    func find(_ disks: InstanceState.Disks?, pending: Bool = false) -> Release? {
       guard let label = disks?.label, !label.isEmpty else { return nil }
       // A verified package can repair a stale note. Conflicting local notes
       // alone cannot identify the release that will lose its rollback copy.
-      if let verified = known.first(where: { $0.identity == label }) { return verified }
+      if let verified = known.first(where: {
+        $0.identity == label && (!pending || $0.identifiesPending(state, previous: release))
+      }) { return verified }
       let matches = saved.filter { $0.identity == label }
       return matches.first == matches.last ? matches.first : nil
     }
@@ -82,7 +94,7 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
       waiting = nil
     case .pending:
       release = find(state.previous)
-      waiting = find(state.current)
+      waiting = find(state.current, pending: true)
     case .none:
       // Nothing is installed yet. `release` says what the first start will install.
       waiting = nil

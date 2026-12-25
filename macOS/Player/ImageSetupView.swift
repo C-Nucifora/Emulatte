@@ -70,8 +70,15 @@ struct ImageSetupView: View {
     }
     .task(id: CheckKey(retry: retry, instance: updates.snapshot)) {
       // Without the engine's word on the instance, an offer could only be a guess.
-      guard session.settings.selection?.id == updates.snapshot?.id else { return }
-      await setup.check(instance: updates.snapshot)
+      let instance = updates.snapshot
+      guard session.settings.selection?.id == instance?.id else { return }
+      await setup.check(instance: instance) {
+        // A fresh state read checks the label and key again under the instance
+        // lock before the recovered note can reach the record.
+        guard session.settings.mode == .managed, session.settings.selection?.id == instance?.id,
+          updates.snapshot == instance else { return }
+        updates.refresh()
+      }
     }
     .id(session.settings.selection?.id)
   }
@@ -83,7 +90,13 @@ struct ImageSetupView: View {
   @ViewBuilder private func details(_ offer: ImageOffer) -> some View {
     if let refusal = offer.refusal {
       Text("Android \(offer.version) (\(String(offer.sequence))) can't update this Android").font(.headline)
-      Text(refusal)
+      if updates.stage == .unidentified {
+        Text(
+          "The published release doesn't match the waiting update. Starting a new Android leaves both versions here and creates a separate, empty data disk."
+        )
+      } else {
+        Text(refusal)
+      }
     } else if offer.isUpdate {
       Text("Android update available · \(offer.version) (\(String(offer.sequence)))").font(.headline)
       Text(UpdateText.beforeUpdate(confirmedBelowMinimum: updates.snapshot?.confirmedBelowMinimum == true))
@@ -106,7 +119,7 @@ struct ImageSetupView: View {
         .font(.callout).foregroundStyle(.secondary)
       if offer.leavesInstance {
         Text(
-          "This Mac already has an Android instance. This release starts a new one with an empty data disk. The other one keeps its apps and data in its own folder."
+          "This download starts a new Android with an empty data disk. To open your existing apps and data, choose an Android instance from the list above."
         )
         .font(.callout).foregroundStyle(.secondary)
       }

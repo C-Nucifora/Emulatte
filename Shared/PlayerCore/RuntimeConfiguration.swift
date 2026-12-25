@@ -261,7 +261,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let instance = instanceStore.directory(selected.id)
     let lock = try InstanceLock(folder: instance)
     var snapshot = try tools.snapshot(
-      of: selected.id, known: source?.knownReleases ?? [], holding: lock,
+      of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
       requiresDisks: images == nil)
     if let message = InstanceText.cannotStart(snapshot.state.kind) {
       throw PlayerError(

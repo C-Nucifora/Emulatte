@@ -252,7 +252,7 @@ extension RuntimeConfiguration {
     guard mode == .managed, let tools = try instanceTools() else { return nil }
     let lock = running?.selection?.id == id ? running?.lock : nil
     return try tools.snapshot(
-      of: id, known: source?.knownReleases ?? [], holding: lock,
+      of: id, known: source?.knownReleases(for: id) ?? [], holding: lock,
       requiresDisks: selection?.id == id && images == nil)
   }
 

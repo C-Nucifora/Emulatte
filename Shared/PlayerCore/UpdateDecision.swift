@@ -123,15 +123,9 @@ public struct InstanceSnapshot: Equatable, Sendable {
   /// Only a release identified by the pending disks can authorize confirmation.
   /// The engine supplies their label and the signing key, but no fingerprint.
   var pendingFingerprint: String? {
-    guard state.kind == .pending, let release = record.waiting,
-      let label = state.current?.label, !label.isEmpty, label == release.identity,
-      label != state.previous?.label, state.boot == .green(key: release.android.avbKeySha256)
+    guard let release = record.waiting, release.identifiesPending(state, previous: record.release)
     else { return nil }
-    if let android = state.android, android.patch != release.android.securityPatch { return nil }
-    let fingerprint = release.android.fingerprint
-    guard AndroidFacts.isFingerprint(fingerprint), fingerprint != record.release?.android.fingerprint
-    else { return nil }
-    return fingerprint
+    return release.android.fingerprint
   }
 
   public func decision(for release: ImageRelease) -> UpdateDecision {
@@ -154,7 +148,7 @@ extension UpdateDecision.Refusal {
     case .otherKey:
       "Another key signed this release than the one your Android was made with, so it can't open your apps and data. It is never an update. It can only start as a new, empty Android."
     case .unknownRelease:
-      "Emulatte has no note of which release this Android runs, so it can't tell whether this update keeps your data. Your Android keeps working as it is. Restoring Instance.json in its folder from a backup brings updates back."
+      "Emulatte can't identify this Android release, so it can't tell whether the update keeps your data. Restore the matching Instance.json from a backup to check again. Setting up another Android leaves this folder in place and starts with an empty data disk."
     case .notNewer:
       "This release is not newer than the Android you have. There is nothing to install."
     case .tooFar:

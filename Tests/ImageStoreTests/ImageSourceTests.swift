@@ -375,7 +375,7 @@ struct ImageSourceTests {
 
     let changed = try fixture.make(2)
     let next = try source(fixture, changed)
-    let offer = try #require(try await next.check(instance: before))
+    let offer = try #require(try await next.check(instance: before).offer)
     #expect(offer.isUpdate)
     let (events, sink) = AsyncStream.makeStream(of: ImageProgress.self)
     let updated = try await next.install(offer, dataSizeGiB: 1, tools: tools, progress: sink)
@@ -391,7 +391,7 @@ struct ImageSourceTests {
     #expect(waiting.record.waiting == InstanceRecord.Release(offer.release))
     #expect(waiting.record.release == InstanceRecord.Release(first))
     // The waiting release is not offered a second time.
-    #expect(try await next.check(instance: waiting) == nil)
+    #expect(try await next.check(instance: waiting).offer == nil)
 
     let current = try #require(waiting.state.current?.number)
     let back = try tools.revert(selection.id, automatic: true, current: current)
@@ -400,11 +400,61 @@ struct ImageSourceTests {
     #expect(back.after.record.waiting == nil && back.after.record.release == InstanceRecord.Release(first))
     #expect(back.after.record.wentBack?.identity == offer.release.identity)
     #expect(back.after.record.wentBack?.automatic == true)
-    let again = try #require(try await next.check(instance: back.after))
+    let again = try #require(try await next.check(instance: back.after).offer)
     #expect(again.isUpdate && again.wentBackNote?.contains("failed its check") == true)
     // There is nothing left to go back from, and the engine says so.
     let nothing = try tools.revert(selection.id, automatic: false, current: current)
     #expect(nothing.refusal?.word(of: "update") == "not-pending")
+  }
+
+  @Test func aMatchingSignedManifestRecoversOnlyTheWaitingInstance() async throws {
+    let fixture = try Fixture()
+    let initial = try source(fixture, try fixture.make())
+    let selected = try #require(try await install(initial).selection)
+    let tools = try simulated(fixture, initial, selected)
+    let before = try tools.snapshot(of: selected.id)
+    var server = try fixture.make(2)
+    let next = try source(fixture, server)
+    let offer = try #require(try await next.check(instance: before).offer)
+    let (_, progress) = AsyncStream.makeStream(of: ImageProgress.self)
+    _ = try await next.install(offer, dataSizeGiB: 1, tools: tools, progress: progress)
+    try FileManager.default.removeItem(at: next.images)
+    try InstanceRecord.update(in: before.folder) { $0.waiting = nil }
+    let missing = try tools.snapshot(of: selected.id, known: next.knownReleases)
+    #expect(missing.state.kind == .pending && missing.pendingFingerprint == nil)
+
+    server.requests = Requests()
+    var invalid = server
+    invalid.files["manifest.json.sig"] = Data()
+    for rejected in [
+      try source(fixture, invalid), try source(fixture, server, minimum: 3),
+      try source(fixture, server, index: 1003), try source(fixture, server, androidKey: "other"),
+      try source(fixture, try fixture.make(3)),
+    ] {
+      let model = ImageSourceModel(source: rejected)
+      await model.check(instance: missing) { Issue.record("Accepted an unrelated manifest") }
+      #expect(model.source.knownReleases(for: selected.id).isEmpty)
+      #expect(model.offer?.canInstall != true)
+    }
+
+    let model = ImageSourceModel(source: try source(fixture, server))
+    var refreshes = 0
+    await model.check(instance: missing) { refreshes += 1 }
+    #expect(refreshes == 1 && model.offer == nil && model.message == nil)
+    #expect(model.source.knownReleases(for: UUID()).isEmpty)
+    let notes = model.source.knownReleases(for: selected.id)
+    #expect(notes == [InstanceRecord.Release(offer.release)])
+    #expect(try InstanceRecord.read(in: before.folder)?.waiting == nil)
+    let found = try tools.snapshot(of: selected.id, known: notes)
+    #expect(found.pendingFingerprint == offer.release.android.fingerprint)
+    #expect(try InstanceRecord.read(in: before.folder)?.waiting == notes.first)
+    await model.check(instance: found) { refreshes += 1 }
+    #expect(refreshes == 1)
+    #expect(await server.requests.chunks.isEmpty)
+    let current = try #require(found.state.current?.number)
+    _ = try tools.revert(selected.id, automatic: false, current: current)
+    let back = try tools.snapshot(of: selected.id, known: notes)
+    #expect(back.record.waiting == nil && back.record.release == before.record.release)
   }
 
   @Test func aDevelopmentBuildReadsAPackageFromAFolder() async throws {
@@ -548,7 +598,7 @@ struct ImageSourceTests {
     let selection = try #require(try await install(original).selection)
     let first = try snapshot(original, selection)
     let next = try source(fixture, try fixture.make(2))
-    let offer = try #require(try await next.check(instance: first))
+    let offer = try #require(try await next.check(instance: first).offer)
     #expect(offer.kind == .install(leavesInstance: false))
     let tools = try simulated(fixture, original, selection)
     let (_, sink) = AsyncStream.makeStream(of: ImageProgress.self)
