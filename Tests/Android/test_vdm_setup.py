@@ -46,6 +46,8 @@ class SetupTest(unittest.TestCase):
         self.assertIn("holds the nearby streaming role", done.stdout)
         self.assertEqual(done.stdout.count("\ngranted "), 5)
         self.assertIn("lacks the virtual window streams", done.stdout)
+        # The port is silent once while the service restarts. The script must wait it out.
+        self.assertIn("probe: no answer from the guest service", done.stdout)
         self.assertTrue(done.stdout.rstrip().endswith("has the virtual window streams"))
 
     def test_prepared_guest_is_left_alone(self):

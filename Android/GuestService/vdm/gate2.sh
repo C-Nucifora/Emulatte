@@ -126,8 +126,9 @@ if test "$status" -eq 3; then
         say "Stopping process $pid so Android restarts the service from the update"
         adb shell su 0 kill "$pid" || say 'su could not stop the process'
     fi
+    # The port does not answer while the service restarts, so only a good answer ends the wait.
     waited=0
-    while test "$status" -eq 3 && test "$waited" -lt "$patience"; do
+    while test "$status" -ne 0 && test "$waited" -lt "$patience"; do
         sleep 2
         waited=$((waited + 2))
         probe

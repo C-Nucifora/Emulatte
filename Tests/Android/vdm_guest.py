@@ -70,6 +70,8 @@ class Guest:
         self.commands = []
         # What the setup script changes: the installed APK digest and the association.
         self.installed, self.update, self.associated = "stock", "update", True
+        # Connections the engine refuses while the service restarts.
+        self.down = 0
         self.adb = self.folder / "adb"
         self.adb.write_text(FAKE_ADB.format(python=sys.executable))
         self.adb.chmod(0o755)
@@ -106,6 +108,10 @@ class Guest:
     def engine(self, connection, stream):
         if stream.readline() != b"CONNECT 5701\n":
             return
+        if self.down:
+            self.down -= 1
+            stream.write(b"ERR refused\n")
+            return stream.flush()
         stream.write(b"OK 101\n")
         stream.flush()
         request = receive(stream)
@@ -264,7 +270,7 @@ class Guest:
         if command == ["pidof", SERVICE]:
             return 0, "4242\n"
         if command == ["su", "0", "kill", "4242"]:
-            self.faults["old"] = False
+            self.faults["old"], self.down = False, 1
             return 0, ""
         return (0, "") if command[0] == "cmd" else None
 
