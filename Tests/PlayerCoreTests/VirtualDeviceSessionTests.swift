@@ -299,7 +299,8 @@ struct VirtualDeviceSessionTests {
     #expect(try control.send(.releaseInput, to: next).isEmpty)
   }
 
-  @Test func resizeRecoversAnEarlierRejectedKeyUpBeforeAQueuedClose() throws {
+  @Test(arguments: [true, false])
+  func resizeRecoversAnEarlierRejectedKeyUpBeforeAQueuedClose(resized: Bool) throws {
     var control = try opened()
     _ = try control.send(.key(.down, keyCode: 29), to: id)
     _ = try control.send(.key(.up, keyCode: 29), to: id)
@@ -308,18 +309,20 @@ struct VirtualDeviceSessionTests {
     _ = try control.receive(.success(request: 2, window: header))
     _ = try control.receive(.rejected(request: 3))
     let replacement = Header(window: 42, generation: 13, display: 19)
-    let resized = try control.receive(.success(request: 4, window: replacement))
-    #expect(resized.events == [.retire(id)])
-    try #require(resized.frames.count == 2)
+    let reply = try control.receive(
+      resized ? .success(request: 4, window: replacement) : .rejected(request: 4))
+    #expect(reply.events == (resized ? [.retire(id)] : [.rejected(id, .resize)]))
+    let generation = resized ? replacement.generation : header.generation
+    try #require(reply.frames.count == 2)
     try checkFrame(
-      resized.frames[0],
+      reply.frames[0],
       [
-        "v": 1, "op": "vdm.key", "request": 5, "window": 42, "generation": 13,
+        "v": 1, "op": "vdm.key", "request": 5, "window": 42, "generation": generation,
         "action": "up", "keyCode": 29,
       ])
     try checkFrame(
-      resized.frames[1],
-      ["v": 1, "op": "vdm.close", "request": 6, "window": 42, "generation": 13])
+      reply.frames[1],
+      ["v": 1, "op": "vdm.close", "request": 6, "window": 42, "generation": generation])
   }
 
   @Test func rejectedResizeRetainsTheOldBindingAndGeometry() throws {

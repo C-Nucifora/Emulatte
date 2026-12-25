@@ -67,20 +67,23 @@ private final class WindowPeer: VirtualDeviceSocket, VirtualFrameSocket {
     throw CancellationError()
   }
 
-  func header(_ sequence: Int, generation: Int = 1, size: VirtualWindowGeometry = initialSize) {
+  func header(
+    _ sequence: Int, window: Int64 = 17, generation: Int = 1,
+    size: VirtualWindowGeometry = initialSize
+  ) {
     reply(
       """
-      "event":"FRAME","window":17,"generation":\(generation),"sequence":\(sequence),
+      "event":"FRAME","window":\(window),"generation":\(generation),"sequence":\(sequence),
       "width":\(size.width),"height":\(size.height),"format":"RGBA8888","resource":0,"bytes":16
       """)
   }
 
   @MainActor
   func draw(
-    _ sequence: Int, generation: Int = 1, size: VirtualWindowGeometry = initialSize,
-    blank: Bool = false
+    _ sequence: Int, window: Int64 = 17, generation: Int = 1,
+    size: VirtualWindowGeometry = initialSize, blank: Bool = false
   ) async throws {
-    header(sequence, generation: generation, size: size)
+    header(sequence, window: window, generation: generation, size: size)
     try await waitForRead(16)
     var bytes = Data(count: 16)
     if !blank { bytes[14] = 42 }
@@ -188,14 +191,15 @@ private final class Lab {
     try await control.expect("open")
   }
 
-  func bind(_ id: VirtualWindowID, peer: WindowPeer, size: VirtualWindowGeometry = initialSize)
-    async throws
-  {
-    try await expect(.bind(id, geometry: size, display: 5))
+  func bind(
+    _ id: VirtualWindowID, peer: WindowPeer, size: VirtualWindowGeometry = initialSize,
+    display: Int32 = 5
+  ) async throws {
+    try await expect(.bind(id, geometry: size, display: display))
     #expect(!coordinator.acceptsInput(for: id))
     let request = try await peer.expect("frames")
     #expect(request["generation"] as? Int64 == id.generation)
-    peer.reply(#""event":"ready","window":17,"generation":\#(id.generation)"#)
+    peer.reply(#""event":"ready","window":\#(id.window),"generation":\#(id.generation)"#)
   }
 
   func launch() async throws {
@@ -342,6 +346,114 @@ struct VirtualWindowCoordinatorTests {
     lab.reject(11)
     try await lab.expect(.rejected(lab.first, .close))
     #expect(window.acceptsInput(for: lab.first))
+  }
+
+  @Test func switchingBackDuringResizeRequiresAFreshClickAndPress() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let windows = lab.coordinator
+    let a = lab.first
+    let b = VirtualWindowID(session: lab.session, window: 18, generation: 2)
+    let address = #""window":18,"generation":2,"display":6"#
+    try windows.open(
+      window: b.window, package: "other", activity: "B", geometry: initialSize, ime: .hide)
+    try await lab.control.expect("open")
+    lab.control.reply(#""request":3,\#(address)"#)
+    try await lab.bind(b, peer: lab.replacement, display: 6)
+    try await lab.control.expect("launch")
+    lab.control.reply(#""request":4,\#(address)"#)
+    lab.control.reply(#""event":"top",\#(address),"package":"other","activity":"B""#)
+    try await lab.expect(.launched(b))
+    try await lab.expect(.top(b, package: "other", activity: "B"))
+    try await lab.replacement.draw(1, window: b.window, generation: 2)
+    try await lab.expectPicture(b)
+
+    func expectInput(_ id: VirtualWindowID, _ op: String, _ action: String) async throws {
+      let message = try await lab.control.expect(op)
+      #expect(message["window"] as? Int64 == id.window)
+      #expect(message["generation"] as? Int64 == id.generation)
+      #expect(message["action"] as? String == action)
+      if op == "key" { #expect(message["keyCode"] as? Int == 29) }
+    }
+
+    // Resign A, click B and return to A before the guest answers either down.
+    var focus = VirtualWindowFocus()
+    let up = VirtualWindowCommand.key(.up, keyCode: 29)
+    try windows.setFocused(false, for: b)
+    focus.active = a
+    try windows.send(touch, to: a)
+    focus.click(in: a, insideContent: true)
+    try #require(focus.canType(in: a))
+    try windows.send(key, to: a)
+    try windows.setFocused(false, for: a)
+    try windows.send(.resize(initialSize), to: a)
+    try windows.setFocused(true, for: b)
+    focus.active = b
+    #expect(!focus.canType(in: b))
+    try windows.send(touch, to: b)
+    focus.click(in: b, insideContent: true)
+    #expect(focus.canType(in: b))
+    #expect(throws: VirtualDeviceError.invalidArgument) { try windows.send(up, to: b) }
+    try windows.setFocused(false, for: b)
+    focus.active = nil
+    try windows.setFocused(true, for: a)
+    #expect(throws: VirtualDeviceError.notBound) { try windows.send(key, to: a) }
+
+    try await expectInput(a, "touch", "down")
+    try await expectInput(a, "key", "down")
+    try await expectInput(a, "key", "up")
+    try await expectInput(a, "touch", "cancel")
+    let resize = try await lab.control.expect("resize")
+    #expect(resize["window"] as? Int64 == a.window)
+    #expect(resize["generation"] as? Int64 == a.generation)
+    try await expectInput(b, "touch", "down")
+    try await expectInput(b, "touch", "cancel")
+    lab.reply(5)
+    lab.reply(6)
+    lab.reject(7)
+    lab.reject(8)
+    lab.reject(9)
+    try await lab.expect(.rejected(a, .key))
+    try await lab.expect(.rejected(a, .touch))
+    try await lab.expect(.rejected(a, .resize))
+
+    // The old display survives. Its failed releases must precede the new click.
+    try #require(windows.acceptsInput(for: a))
+    focus.active = a
+    #expect(!focus.canType(in: a))
+    #expect(throws: VirtualDeviceError.invalidArgument) { try windows.send(up, to: a) }
+    try windows.send(touch, to: a)
+    focus.click(in: a, insideContent: true)
+    #expect(focus.canType(in: a))
+    #expect(throws: VirtualDeviceError.invalidArgument) { try windows.send(up, to: a) }
+    try await expectInput(a, "key", "up")
+    try await expectInput(a, "touch", "cancel")
+    try await expectInput(a, "touch", "down")
+
+    lab.control.reply(#""event":"stopped",\#(address)"#)
+    try await lab.expectBlank(b)
+    try await lab.expect(.retire(b))
+    try await lab.expect(.stopped(b))
+    lab.reject(10)
+    lab.reject(11)
+    #expect(throws: VirtualDeviceError.staleWindow) { try windows.send(key, to: b) }
+    try windows.send(key, to: a)
+    try await expectInput(a, "key", "down")
+    // Drain the old release replies while the new press and contact are held.
+    for request in 12...15 { lab.reply(request) }
+    lab.top()
+    try await lab.expect(.top(a, package: "app", activity: "A"))
+    try windows.send(.close, to: a)
+    try await expectInput(a, "key", "up")
+    try await expectInput(a, "touch", "cancel")
+    let close = try await lab.control.expect("close")
+    #expect(close["window"] as? Int64 == a.window)
+    for request in 16...18 { lab.reply(request) }
+    try await lab.expectBlank(a)
+    try await lab.expect(.retire(a))
+    try await lab.expect(.closed(a))
   }
 
   @Test func rejectedAutomaticCloseDoesNotRestoreAnEmptyDisplay() async throws {

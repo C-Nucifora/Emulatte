@@ -349,9 +349,6 @@ struct VirtualDeviceSession {
           window = Window(
             id: next, geometry: geometry, display: header.display,
             binding: closing ? .skipped : .waiting, keys: window.keys, contacts: window.contacts)
-          // Android keeps both input devices. Ordered replies leave only rejected
-          // releases here. Retry them once, even if focus loss prevents more input.
-          effects.frames = try releaseInput(&window)
           effects.events.append(.retire(id))
           if !closing {
             effects.events.append(.bind(next, geometry: geometry, display: header.display))
@@ -361,6 +358,9 @@ struct VirtualDeviceSession {
           window.close = .open
           effects.events.append(.rejected(id, .resize))
         }
+        // Both input devices survive either outcome. Retry rejected releases once
+        // on the surviving generation before another click or a queued close.
+        effects.frames = try releaseInput(&window)
         windows[id.window] = window
         if closing { effects.frames += try send(.close, to: window.id) }
         return effects
