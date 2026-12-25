@@ -7,6 +7,7 @@ public final class VirtualWindowCoordinator {
   public enum Event: Sendable {
     case control(VirtualDeviceEvent)
     case present(VirtualWindowFrame)
+    /// Clear the last presented copy. During resize it can belong to a retired generation.
     case blank(VirtualWindowID)
     case failed(VirtualWindowID, Failure)
   }
@@ -119,7 +120,9 @@ public final class VirtualWindowCoordinator {
   ) throws {
     guard !activity.isEmpty else { throw VirtualDeviceError.invalidArgument }
     try control.open(window: window, package: package, geometry: geometry, ime: ime)
-    windows[window] = Window(package: package, activity: activity, geometry: geometry)
+    let next = Window(package: package, activity: activity, geometry: geometry)
+    // A stopped display can be reopened from retire while a resize is outstanding.
+    if let previous = windows.updateValue(next, forKey: window) { blank(previous) }
   }
 
   public func acceptsInput(for id: VirtualWindowID) -> Bool {
@@ -170,6 +173,7 @@ public final class VirtualWindowCoordinator {
       try release(window, id)
       try control.send(.close, to: id)
       window.closing = true
+      if let displayed = window.displayed, window.resizing || displayed != id { blank(window) }
     }
   }
 
@@ -231,6 +235,7 @@ public final class VirtualWindowCoordinator {
           if window.unbindPending { unbind(window, id) }
         }
         window.resizing = false
+        if let displayed = window.displayed, !window.ready || displayed != id { blank(window) }
         bindIfReady(window, id)
         updated = window
       case .key, .touch, .ime, .dismiss: break
@@ -242,7 +247,10 @@ public final class VirtualWindowCoordinator {
       window.owner = nil
       window.ready = false
       window.unbindPending = false
-      blank(window)
+      // Only the copy already on screen survives an ordinary resize. A queued
+      // frame from the old reader must never become the replacement's first frame.
+      window.candidate = nil
+      if !window.resizing || window.closing { blank(window) }
     case .closed(let id), .stopped(let id):
       // The session frees the number before delivering retire. Its callback can
       // already have opened a new window, whose bind is still pending.
@@ -253,6 +261,7 @@ public final class VirtualWindowCoordinator {
       case .active, .retired: break
       }
       windows.removeValue(forKey: id.window)
+      blank(window)
     case .disconnected:
       stopReaders()
     }
@@ -277,6 +286,7 @@ public final class VirtualWindowCoordinator {
           ended(window, id, failure)
         } else if failure != .ended {
           // Even after retirement, a partial payload or failed release is a real error.
+          if window.displayed == id { blank(window) }
           notify?(.failed(id, failure.map(Failure.frame) ?? .transport))
         }
       }
@@ -298,6 +308,7 @@ public final class VirtualWindowCoordinator {
       window.launch = .sent
     } catch {
       window.launch = .failed
+      blank(window)
       notify?(.failed(id, .command(error as? VirtualDeviceError ?? .disconnected)))
     }
   }
@@ -319,6 +330,11 @@ public final class VirtualWindowCoordinator {
     window.ready = false
     // Release held input before a blank callback can close the display.
     unbind(window, id)
+    // Android may end the old frame stream before acknowledging the resize.
+    if failure == .ended && window.resizing && !window.closing {
+      window.candidate = nil
+      return
+    }
     blank(window)
     guard current(id) === window else { return }
     do {

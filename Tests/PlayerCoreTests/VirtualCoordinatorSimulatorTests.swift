@@ -274,7 +274,7 @@ struct VirtualCoordinatorSimulatorTests {
     try coordinator.send(.touch(.up, pointer: 0, x: 1, y: 1), to: notes)
     try await expect(
       [
-        .blank(settings), .control(.retire(settings)),
+        .control(.retire(settings)),
         .control(.bind(rotated, geometry: landscape, display: 101)),
         .picture(rotated, width: 5, height: 3, red: 120),
       ], [.picture(notes, width: 5, height: 3, red: 80)])

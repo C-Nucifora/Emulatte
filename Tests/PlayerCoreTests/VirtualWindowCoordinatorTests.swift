@@ -171,10 +171,11 @@ private final class Lab {
     control.reply(#""request":\#(request),"error":"rejected""#, ok: false)
   }
 
-  func top(_ package: String = "app") {
+  func top(_ package: String = "app", generation: Int = 1) {
     control.reply(
       """
-      "event":"top","window":17,"generation":1,"display":5,"package":"\(package)","activity":"A"
+      "event":"top","window":17,"generation":\(generation),"display":5,
+      "package":"\(package)","activity":"A"
       """)
   }
 
@@ -213,6 +214,14 @@ private final class Lab {
     try await expect(.top(first, package: "app", activity: "A"))
     try await original.draw(1)
     try await expectPicture(first)
+  }
+
+  func resize() async throws {
+    try coordinator.send(.resize(initialSize), to: first)
+    try await control.expect("resize")
+    reply(3, generation: 2)
+    try await expect(.retire(first))
+    try await bind(second, peer: replacement)
   }
 }
 
@@ -393,13 +402,11 @@ struct VirtualWindowCoordinatorTests {
     try await lab.control.expect("resize")
     if eofFirst {
       lab.original.cancel()
-      try await lab.expectBlank(lab.first)
     } else {
       lab.original.header(2)
       try await lab.original.waitForRead(16)
     }
     lab.reply(3, generation: 2)
-    if !eofFirst { try await lab.expectBlank(lab.first) }
     try await lab.expect(.retire(lab.first))
     try await lab.bind(lab.second, peer: lab.replacement, size: resized)
     #expect(throws: VirtualDeviceError.staleWindow) { try window.send(key, to: lab.first) }
@@ -410,8 +417,13 @@ struct VirtualWindowCoordinatorTests {
       #expect(release["generation"] as? Int == 1)
       #expect(release["sequence"] as? Int == 2)
     }
-    try await lab.replacement.draw(1, generation: 2, size: resized)
-    try await lab.expectPicture(lab.second)
+    try await lab.replacement.draw(1, generation: 2, size: resized, blank: true)
+    try #require(window.acceptsInput(for: lab.second))
+    guard case .present(let frame) = try await lab.next() else {
+      Issue.record("Expected solid app content after resize")
+      return
+    }
+    #expect(frame.id == lab.second && frame.bgra[12] == 0)
     try window.send(.close, to: lab.second)
     try await lab.control.expect("close")
     lab.reply(4, generation: 2)
@@ -423,8 +435,94 @@ struct VirtualWindowCoordinatorTests {
     #expect(lab.original.isCancelled && lab.replacement.isCancelled)
   }
 
-  @Test(arguments: [false, true])
-  func reopenFromRetirementSurvivesTerminalEvent(stopped: Bool) async throws {
+  @Test func topMismatchEndsResizeContinuity() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    try await lab.resize()
+    lab.top("other", generation: 2)
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.top(lab.second, package: "other", activity: "A"))
+    lab.top(generation: 2)
+    try await lab.expect(.top(lab.second, package: "app", activity: "A"))
+    try await lab.replacement.draw(1, generation: 2, blank: true)
+    #expect(!lab.coordinator.acceptsInput(for: lab.second))
+    try await lab.replacement.draw(2, generation: 2)
+    try await lab.expectPicture(lab.second, sequence: 2)
+  }
+
+  @Test func closeAfterResizeClearsRetainedPictureEvenOnRejection() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    try await lab.resize()
+    try lab.coordinator.send(.close, to: lab.second)
+    try await lab.control.expect("close")
+    lab.reject(4)
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.rejected(lab.second, .close))
+    try await lab.replacement.draw(1, generation: 2, blank: true)
+    #expect(!lab.coordinator.acceptsInput(for: lab.second))
+  }
+
+  @Test func disconnectDuringRetirementClearsRetainedPicture() async throws {
+    let lab = Lab()
+    let task = lab.start { event in
+      if case .control(.retire(lab.first)) = event { lab.coordinator.disconnect() }
+    }
+    defer { task.cancel() }
+    try await lab.place()
+    try lab.coordinator.send(.resize(initialSize), to: lab.first)
+    try await lab.control.expect("resize")
+    lab.reply(3, generation: 2)
+    try await lab.expect(.retire(lab.first))
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.retire(lab.second))
+    try await lab.expect(.disconnected)
+    try await task.value
+  }
+
+  enum PayloadFailure: CaseIterable {
+    case replacement, retiredBeforePresent, retiredAfterPresent
+  }
+
+  @Test(arguments: PayloadFailure.allCases)
+  func failedPayloadOnlyBlanksTheDisplayedGeneration(_ failure: PayloadFailure) async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    lab.original.header(2)
+    try await lab.original.waitForRead(16)
+    try await lab.resize()
+    if failure == .retiredAfterPresent {
+      try await lab.replacement.draw(1, generation: 2)
+      try await lab.expectPicture(lab.second)
+    }
+    if failure == .replacement {
+      lab.replacement.header(1, generation: 2)
+      try await lab.replacement.waitForRead(16)
+      lab.replacement.cancel()
+    } else {
+      lab.original.cancel()
+    }
+    if failure != .retiredAfterPresent { try await lab.expectBlank(lab.first) }
+    guard case .failed(let id, .transport) = try await lab.next() else {
+      Issue.record("Expected the interrupted payload to fail")
+      return
+    }
+    #expect(id == (failure == .replacement ? lab.second : lab.first))
+    #expect(lab.coordinator.acceptsInput(for: lab.second) == (failure == .retiredAfterPresent))
+  }
+
+  enum TerminalEvent: CaseIterable {
+    case closed, stopped, stoppedDuringResize
+  }
+
+  @Test(arguments: TerminalEvent.allCases)
+  func reopenFromRetirementSurvivesTerminalEvent(_ terminal: TerminalEvent) async throws {
     let lab = Lab()
     let window = lab.coordinator
     let task = lab.start { event in
@@ -440,18 +538,26 @@ struct VirtualWindowCoordinatorTests {
     }
     defer { task.cancel() }
     try await lab.place()
-    if stopped {
+    if terminal == .stoppedDuringResize {
+      try window.send(.resize(initialSize), to: lab.first)
+      try await lab.control.expect("resize")
+    }
+    if terminal != .closed {
       lab.control.reply(#""event":"stopped","window":17,"generation":1,"display":5"#)
     } else {
       try window.send(.close, to: lab.first)
       try await lab.control.expect("close")
       lab.reply(3)
     }
-    try await lab.expectBlank(lab.first)
+    if terminal != .stoppedDuringResize { try await lab.expectBlank(lab.first) }
     try await lab.expect(.retire(lab.first))
-    try await lab.expect(stopped ? .stopped(lab.first) : .closed(lab.first))
+    if terminal == .stoppedDuringResize {
+      try await lab.expectBlank(lab.first)
+      lab.reject(3)
+    }
+    try await lab.expect(terminal == .closed ? .closed(lab.first) : .stopped(lab.first))
     try await lab.control.expect("open")
-    lab.reply(stopped ? 3 : 4, generation: 2)
+    lab.reply(terminal == .stopped ? 3 : 4, generation: 2)
     try await lab.expect(.bind(lab.second, geometry: initialSize, display: 5))
     try window.setFocused(false, for: lab.second)
     try window.send(.close, to: lab.second)
@@ -546,8 +652,10 @@ struct VirtualWindowCoordinatorTests {
     lab.reply(5, generation: 2)
     try await lab.expect(.retire(lab.first))
     try await lab.bind(lab.second, peer: lab.replacement)
-    try await lab.replacement.draw(1, generation: 2)
-    try await lab.expectPicture(lab.second)
+    try await lab.replacement.draw(1, generation: 2, blank: true)
+    #expect(!window.acceptsInput(for: lab.second))
+    try await lab.replacement.draw(2, generation: 2)
+    try await lab.expectPicture(lab.second, sequence: 2)
     lab.replacement.cancel()
     try await lab.expectBlank(lab.second)
     guard case .failed(lab.second, .frame(.ended)) = try await lab.next() else {
@@ -583,12 +691,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.place()
     lab.original.header(2)
     try await lab.original.waitForRead(16)
-    try lab.coordinator.send(.resize(initialSize), to: lab.first)
-    try await lab.control.expect("resize")
-    lab.reply(3, generation: 2)
-    try await lab.expectBlank(lab.first)
-    try await lab.expect(.retire(lab.first))
-    try await lab.bind(lab.second, peer: lab.replacement)
+    try await lab.resize()
     try await lab.replacement.draw(1, generation: 2)
     try await lab.expectPicture(lab.second)
     lab.replacement.header(2, generation: 2)
