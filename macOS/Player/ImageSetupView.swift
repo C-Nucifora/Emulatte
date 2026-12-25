@@ -27,7 +27,11 @@ struct ImageSetupView: View {
           progress(step)
         } else {
           if setup.checking {
-            Text(firstRun ? "Checking the Android download…" : "Checking for Android updates…")
+            HStack {
+              Text(firstRun ? "Checking the Android download…" : "Checking for Android updates…")
+              Spacer()
+              Button("Cancel", action: setup.cancel)
+            }
           } else if let offer = setup.offer {
             details(offer)
           }
@@ -98,9 +102,9 @@ struct ImageSetupView: View {
 
   @ViewBuilder private func progress(_ step: String) -> some View {
     HStack {
-      Text(step)
+      Text(setup.cancelling ? "Stopping…" : step)
       Spacer()
-      Button("Cancel", action: setup.cancel)
+      Button("Cancel", action: setup.cancel).disabled(setup.cancelling)
     }
     if setup.bytesTotal > 0 {
       ProgressView(value: Double(setup.bytesDone), total: Double(setup.bytesTotal))

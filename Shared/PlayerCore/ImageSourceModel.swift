@@ -9,7 +9,10 @@ public final class ImageSourceModel {
   private var installation: Task<Void, Never>?
   public private(set) var offer: ImageOffer?
   public private(set) var message: String?
-  public private(set) var checking = false
+  private var checkTask: Task<ImageOffer?, any Error>?
+  public var checking: Bool { checkTask != nil }
+  /// Cancel was clicked, and the current step has yet to stop.
+  public private(set) var cancelling = false
   public private(set) var step: String?
   public private(set) var bytesDone = 0
   public private(set) var bytesTotal = 0
@@ -32,15 +35,24 @@ public final class ImageSourceModel {
 
   public func check(selection: InstanceSelection?) async {
     guard !installing else { return }
-    checking = true
+    checkTask?.cancel()
     message = nil
     offer = nil
-    defer { if !Task.isCancelled { checking = false } }
-    do {
-      let result = try await source.check(selection: selection)
-      if !Task.isCancelled { offer = result }
-    } catch {
-      if !Task.isCancelled { message = Self.explain(error) }
+    let task = Task { [source] in try await source.check(selection: selection) }
+    checkTask = task
+    let result = await withTaskCancellationHandler {
+      await task.result
+    } onCancel: {
+      task.cancel()
+    }
+    // The user cancelled this one, or a newer check replaced it.
+    guard checkTask == task else { return }
+    checkTask = nil
+    // The page closed. It checks again when it opens.
+    guard !Task.isCancelled else { return }
+    switch result {
+    case .success(let found): offer = found
+    case .failure(let error): message = Self.explain(error)
     }
   }
 
@@ -60,6 +72,7 @@ public final class ImageSourceModel {
     let task = Task {
       defer {
         step = nil
+        cancelling = false
         installation = nil
       }
       let (events, sink) = AsyncStream.makeStream(
@@ -85,7 +98,17 @@ public final class ImageSourceModel {
     return task
   }
 
-  public func cancel() { installation?.cancel() }
+  public func cancel() {
+    if let checkTask {
+      checkTask.cancel()
+      // Don't wait for a server that may never answer.
+      self.checkTask = nil
+      message = "Emulatte stopped checking. Check again when you're ready."
+    } else if let installation {
+      cancelling = true
+      installation.cancel()
+    }
+  }
 
   private static func title(_ step: ImageProgress.Step) -> String {
     switch step {

@@ -9,6 +9,8 @@ enum EngineBinary {
   private static func output(from binary: URL, argument: String) -> String? {
     let process = Process()
     let output = Pipe()
+    let exited = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in exited.signal() }
     process.executableURL = binary
     process.arguments = [argument]
     process.standardInput = FileHandle.nullDevice
@@ -16,8 +18,15 @@ enum EngineBinary {
     process.standardError = FileHandle.nullDevice
     do {
       try process.run()
+      // An engine that never answers must not hold up Cancel. The answer is one
+      // line, which fits in the pipe.
+      while exited.wait(timeout: .now() + .milliseconds(100)) == .timedOut {
+        guard Task.isCancelled else { continue }
+        kill(process.processIdentifier, SIGKILL)
+        exited.wait()
+        return nil
+      }
       let data = try output.fileHandleForReading.readToEnd() ?? Data()
-      process.waitUntilExit()
       guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
       return String(decoding: data, as: UTF8.self)
     } catch { return nil }

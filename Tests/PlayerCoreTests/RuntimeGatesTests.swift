@@ -74,6 +74,27 @@ struct RuntimeGatesTests {
     }
   }
 
+  @Test(.timeLimit(.minutes(2))) func cancelStopsAnEngineThatIsSlowToAnswer() async throws {
+    try await withTemporaryFolder { folder in
+      let binary = folder.appending(path: "avo-vmm")
+      let script = """
+        #!/bin/sh
+        : > "$0.started"
+        sleep 50
+        echo camera-facing
+        """
+      try Data(script.utf8).write(to: binary)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      let query = Task.detached { EngineBinary.features(from: binary) }
+      while !FileManager.default.fileExists(atPath: binary.path + ".started") {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      query.cancel()
+      // Without the cancel, this waits for the engine and gets its word.
+      #expect(await query.value.isEmpty)
+    }
+  }
+
   @Test func queryUsesOnlySuccessfulFeatureOutput() async throws {
     try await withTemporaryFolder { folder in
       let binary = folder.appending(path: "avo-vmm")

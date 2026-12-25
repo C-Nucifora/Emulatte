@@ -148,7 +148,9 @@ struct ImageSourceTests {
     let download = try #require(task)
     for await _ in paused { break }
     model.cancel()
+    #expect(model.cancelling)
     await download.value
+    #expect(!model.cancelling)
     #expect(model.message == ImageSourceModel.explain(ImageStoreError.cancelled))
     #expect(!FileManager.default.fileExists(atPath: first.images.path))
     #expect(!FileManager.default.fileExists(atPath: first.root.appending(path: "Staging").path))
@@ -163,6 +165,47 @@ struct ImageSourceTests {
     #expect(selected != nil)
     let chunks = await server.requests.chunks
     #expect(chunks.first?.value(forHTTPHeaderField: "Range") == "bytes=10-")
+  }
+
+  /// A server that neither answers nor hangs up, behind a transport that ignores
+  /// cancellation.
+  private struct Stalled: ImageTransport {
+    func get(
+      _ request: URLRequest, response: (HTTPURLResponse) throws -> Int, body: (Data) throws -> Void
+    ) async throws {
+      await Task.detached { try? await Task.sleep(for: .seconds(3)) }.value
+      throw URLError(.timedOut)
+    }
+  }
+
+  @Test func cancelEndsTheCheckWithoutWaitingForTheServer() async throws {
+    let fixture = try Fixture()
+    let info: [String: Any] = [
+      "CFBundleShortVersionString": "1.2.0",
+      "EmulatteImageManifestURL": base.appending(path: "manifest.json").absoluteString,
+      "EmulatteImagePublicKeys": [fixture.key.publicKey.pemRepresentation],
+    ]
+    let source = try #require(ImageSource(
+      info: info, environment: [:], support: fixture.root.appending(path: "Support"),
+      transport: Stalled()))
+    let model = ImageSourceModel(source: source)
+    let check = Task { await model.check(selection: nil) }
+    while !model.checking { await Task.yield() }
+    model.cancel()
+    #expect(!model.checking)
+    let message = try #require(model.message)
+    #expect(message.contains("Check again"))
+    // The late answer changes nothing.
+    await check.value
+    #expect(model.message == message)
+    #expect(model.offer == nil && !model.checking)
+
+    // Closing the page says nothing, and doesn't leave the next visit waiting.
+    let closed = Task { await model.check(selection: nil) }
+    while !model.checking { await Task.yield() }
+    closed.cancel()
+    await closed.value
+    #expect(!model.checking && model.message == nil)
   }
 
   @Test func rejectOldOrUnsignedOffersBeforeDownloading() async throws {
