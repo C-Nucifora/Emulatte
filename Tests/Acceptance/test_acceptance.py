@@ -25,12 +25,15 @@ class AcceptanceTests(unittest.TestCase):
         self.addCleanup(self.sim.__exit__)
         self.output = self.runtime / "report"
 
-    def run_cli(self, *options, expected=0):
-        result = subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), "--runtime", str(self.runtime),
-             "--output", str(self.output), "--seconds", "0.15", "--size", "96x80",
+    def invoke(self, *options):
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--output", str(self.output),
+             "--seconds", "0.15", "--size", "96x80",
              "--resize", "80x96", "--timeout", "1", "--startup-timeout", "1", *options],
             text=True, capture_output=True, timeout=15)
+
+    def run_cli(self, *options, expected=0):
+        result = self.invoke("--runtime", str(self.runtime), *options)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         self.assertTrue((self.output / "report.md").is_file())
         return json.loads((self.output / "report.json").read_text())
@@ -47,9 +50,34 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(result["checks"]["type"]["status"], "skip")
         self.assertFalse(any(op.startswith("a11y.") for op in self.sim.operations))
 
+    def test_external_runtime_rejects_png_before_connecting(self):
+        result = self.invoke("--runtime", str(self.runtime), "--png", "list", "engine")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--png requires --simulate", result.stderr)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.sim.operations, [])
+        self.assertEqual(self.sim.commands, [])
+
+    def test_simulation_excludes_external_sources(self):
+        for option in ("--runtime", "--adb"):
+            with self.subTest(option=option):
+                result = self.invoke("--simulate", "--png", option, str(self.runtime), "list")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(option, result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def test_private_simulator_saves_synthetic_pictures(self):
+        self.need_ring()
+        result = self.invoke("--simulate", "--png", "tap", "resize")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({p.stem for p in self.output.glob("*.png")},
+                         {"first", "picture", "tap", "resize"})
+        self.assertNotEqual((self.output / "picture.png").read_bytes(),
+                            (self.output / "tap.png").read_bytes())
+
     def test_all_and_measurements(self):
         self.need_ring()
-        report = self.run_cli("--all", "--allow-accessibility", "--png", "--port", "3",
+        report = self.run_cli("--all", "--allow-accessibility", "--port", "3",
                               "--hz", "75", "--tap", "0", "1",
                               "--activity", "local.emulatte.lime/local.emulatte.lime.DisplayActivity",
                               "--text", "A")
@@ -79,8 +107,7 @@ class AcceptanceTests(unittest.TestCase):
             self.assertLess(metrics[prefix + "first_rgb_change_ms"], metrics[prefix + "draw_ms"])
         self.assertIn("exactly matched", cases["type"]["detail"])
         self.assertAlmostEqual(metrics["fps"], metrics["frame_events"] / 0.15, places=3)
-        self.assertNotEqual((self.output / "picture.png").read_bytes(),
-                            (self.output / "tap.png").read_bytes())
+        self.assertEqual(list(self.output.glob("*.png")), [])
         name, data = self.sim.imported
         self.assertEqual(report["import"], dict(name=name, size=len(data),
                                                 sha256=hashlib.sha256(data).hexdigest()))

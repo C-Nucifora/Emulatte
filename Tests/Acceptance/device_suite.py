@@ -40,6 +40,7 @@ def displays(reply):
 
 class Suite(StateChecks, AccessibilityChecks):
     def __init__(self, args, sim=None):
+        require(sim is None or sim.runtime == args.runtime, "Simulator and runtime must match")
         self.args, self.sim = args, sim
         self.guest = Guest(args.runtime, args.timeout)
         self.call = self.guest.call
@@ -457,8 +458,11 @@ class Suite(StateChecks, AccessibilityChecks):
         start = self.guest.launch(package=self.package, activity=app["activity"], display=self.display["id"])
         size = (self.display["width"], self.display["height"])
         layout, rgb, timings = app_picture(self.engine, start, before, size, self.package, log)
-        save_png(self.args.output / "launch.png", layout, rgb)
-        return dict(package=self.package, display=self.display["id"], png="launch.png", **timings)
+        png = None
+        if self.sim is not None:
+            png = "launch.png"
+            save_png(self.args.output / png, layout, rgb)
+        return dict(package=self.package, display=self.display["id"], png=png, **timings)
 
     def resize(self):
         need(self.display, "no test display")

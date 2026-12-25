@@ -115,7 +115,7 @@ and an ordered `results` array. Each entry has these fields.
 | `status` | `pass`, `fail`, `skipped` or `not supported` |
 | `seconds` | Elapsed seconds as a number |
 | `expected` | Expected result as text |
-| `evidence` | Reply, observation, relative PNG path in text, skip reason or actual error |
+| `evidence` | Reply, observation, skip reason or actual error |
 
 A completed run exits 1 if any check failed and 0 otherwise. Review skips.
 An explicit unknown engine command counts as unsupported. Other errors fail.
@@ -143,10 +143,14 @@ Content must persist for 150 ms. Animated content qualifies, and a still
 screen needs no repeated publication. The runner records the start of
 that interval, excluding the confirmation wait.
 
-A launch picture still needs visible evidence even when Android reports a
-duration. Check `launch.png` and the adb foreground result. A detailed splash
-screen can qualify. A low-contrast app can fail. Neither timing tells you
-when the first control responds.
+The device suite checks frame content in memory even when Android reports a
+duration. Check the adb foreground result too. A detailed splash screen can
+qualify. A low-contrast app can fail. Neither timing tells you when the first
+control responds.
+
+Only the private simulator writes `launch.png`. The launch evidence keeps
+the `png` field and sets it to `null` for a live runtime. Android redaction
+has yet to be verified for these frames.
 
 ### Notification actions
 
@@ -218,24 +222,17 @@ Run the tests on Linux or macOS.
 python3 -B -m unittest discover -s Tests/Acceptance
 ```
 
-To inspect a report without a VM, start the simulator in one terminal.
+To inspect a report and synthetic pictures without a VM, let the runner
+start and stop its own simulator.
 
 ```sh
-cd Tests/Acceptance
-python3 -B -m sim
+python3 -B Tests/Acceptance/emulatte_acceptance.py --simulate --all --seconds 2 --png
 ```
 
-In a second terminal at the repository root, use the path it printed.
-
-```sh
-python3 -B Tests/Acceptance/emulatte_acceptance.py --runtime /path/printed/by/sim \
-  --all --seconds 2 --png
-```
-
-Press Control-C in the first terminal to stop it. The simulator creates private
-Unix sockets and real POSIX shared memory. It changes the logical display ID
-on each attach, alternates RGBA and BGRA and shows a shaded grey transition
-with a bright edge before drawing the app pattern on the next refresh.
+The simulator creates private Unix sockets and real POSIX shared memory.
+It changes the logical display ID on each attach and alternates RGBA and
+BGRA. It shows a shaded grey transition with a bright edge before drawing
+the app pattern on the next refresh.
 Its timings and `ps` readings describe the simulator. Its install and export
 replies need no Android UI.
 
@@ -267,14 +264,14 @@ just one launcher activity. The default is
 ```sh
 python3 -B Tests/Acceptance/emulatte_acceptance.py --runtime "$RUNTIME" \
   --all --activity net.gsantner.markor --port 1 --size 720x1280 --hz 60 \
-  --resize 960x720 --tap 0.5 0.5 --text 'Emulatte 17' --seconds 10 --png
+  --resize 960x720 --tap 0.5 0.5 --text 'Emulatte 17' --seconds 10
 ```
 
 This run briefly pauses the VM, replaces Android's clipboard, writes a generated
 file to Downloads and sends input to the guest. It releases keys and touches
 and attempts to unplug its display even after a failed check. Delete the test
-file in Android when finished. Keep the reports private. Screenshots may
-contain personal content and the JSON can contain the guest app list.
+file in Android when finished. Keep the reports private because the JSON
+can contain the guest app list.
 
 For a cold sample, force-stop the chosen app in Android Settings before the
 run. For the warm sample the runner closes and reattaches the display, then
@@ -302,7 +299,7 @@ A failure skips dependent checks and leaves independent ones running.
 | `attach` | The engine accepted a mode on a free port and the guest reported one matching, nonzero display ID at the requested size. The guest cannot confirm Hz. |
 | `launch` | Android accepted the requested package and activity on the logical display ID resolved from the port. |
 | `frame` | The app met the shared visible-content rule. The flat Linux diagnostic only checks frame transport. |
-| `picture` | The saved picture has interior contrast after the transition. |
+| `picture` | The frame has interior contrast after the transition. |
 | `tap` | The engine accepted a press and release and a subsequent picture differed. Animation alone can cause a change. Choose a still screen. |
 | `type` | The same focused field contains exactly the requested text after the raw US key events. The runner skips typing without `--allow-accessibility`, a matching editor and an empty, non-password field. |
 | `fps` | The runner counted the selected port's frame events over `--seconds`. A static display can produce zero. |
@@ -346,8 +343,11 @@ for that guest.
 ### Read the report
 
 Every run creates a new private directory with `report.md` and `report.json`.
-Choose a new path with `--output`. Add `--png` for snapshots of the confirmed
-app picture, the result of the tap and the resize.
+Choose a new path with `--output`. With `--simulate`, add `--png` to save
+synthetic frames from the `frame`, `picture`, `tap` and `resize` checks.
+With `--runtime`, the runner checks frames in memory and rejects `--png`
+before connecting, even when the supplied path belongs to a separate simulator.
+
 A busy ring may already contain a later frame when copied. The reader checks
 the publication counter before and after the copy and drops a slot that the
 producer may have started to reuse.

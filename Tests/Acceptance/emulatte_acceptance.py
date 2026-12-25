@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run selected acceptance checks against an existing Emulatte session."""
+"""Run selected acceptance checks against an Emulatte session or a private simulator."""
 
 import argparse
 from datetime import datetime, timezone
@@ -13,6 +13,7 @@ import platform
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 from accessibility import accessibility_option, verify_typing
@@ -95,9 +96,11 @@ def selected(args):
 
 
 class Run:
-    def __init__(self, args):
+    def __init__(self, args, sim=None):
         self.args = args
-        self.guest = Guest(args.runtime, args.timeout)
+        self.runtime = sim.runtime if sim is not None else args.runtime
+        self.save_pictures = sim is not None and args.png
+        self.guest = Guest(self.runtime, args.timeout)
         self.engine = None
         self.port = args.port
         self.attached = False
@@ -106,7 +109,7 @@ class Run:
         self.results = {}
         self.metrics = {}
         self.report = dict(started=datetime.now(timezone.utc).isoformat(), host=platform.platform(),
-                           runtime=str(args.runtime), port=self.port, size=args.size, hz=args.hz,
+                           runtime=str(self.runtime), port=self.port, size=args.size, hz=args.hz,
                            checks=self.results, measurements=self.metrics)
 
     def record(self, name, status, detail, start):
@@ -163,7 +166,7 @@ class Run:
         (output / "report.md").write_text("\n".join(lines), encoding="utf-8")
 
     def check_engine(self):
-        self.engine = Engine(self.args.runtime, self.port, self.args.timeout)
+        self.engine = Engine(self.runtime, self.port, self.args.timeout)
         return "Connected and subscribed to control.sock"
 
     def check_pause(self):
@@ -283,7 +286,7 @@ class Run:
         raise TimeoutError("No matching fresh frame")
 
     def screenshot(self, name, rgb):
-        if self.args.png:
+        if self.save_pictures:
             save_png(self.args.output / (name + ".png"), self.engine.layout, rgb)
 
     def drawn(self, prefix):
@@ -468,12 +471,14 @@ def dimensions(text):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runtime", required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--runtime", type=Path)
+    source.add_argument("--simulate", action="store_true", help="start a private test simulator")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("checks", nargs="*", help=", ".join(CHECKS))
     parser.add_argument("--output", type=Path, default=Path("acceptance-" + datetime.now().strftime(
-        "%Y%m%d-%H%M%S-%f")), help="new directory for reports and optional screenshots")
-    parser.add_argument("--png", action="store_true")
+        "%Y%m%d-%H%M%S-%f")), help="new directory for reports")
+    parser.add_argument("--png", action="store_true", help="save synthetic pictures with --simulate")
     parser.add_argument("--port", type=int, default=1)
     parser.add_argument("--size", type=dimensions, default="720x1280")
     parser.add_argument("--resize", type=dimensions, default="960x720")
@@ -491,6 +496,10 @@ def parse_args(argv=None):
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--install-package")
     args = parser.parse_args(argv)
+    if args.png and not args.simulate:
+        parser.error("--png requires --simulate because external runtimes lack verified Android redaction")
+    if args.simulate and args.adb:
+        parser.error("--adb needs a live runtime")
     if args.activity:
         args.size = oriented_size(args.size, args.activity.partition("/")[0])
     if args.all == bool(args.checks) or set(args.checks).difference(CHECKS):
@@ -521,6 +530,10 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 2
     print(f"Reports in {args.output}")
+    if args.simulate:
+        from sim import Simulator
+        with tempfile.TemporaryDirectory(prefix="emu-") as folder, Simulator(folder) as sim:
+            return Run(args, sim).run()
     return Run(args).run()
 
 

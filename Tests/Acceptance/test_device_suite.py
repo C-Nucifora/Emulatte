@@ -98,6 +98,7 @@ class DeviceTests(unittest.TestCase):
         self.assertTrue((self.report / "launch.png").read_bytes().startswith(b"\x89PNG"))
         self.assertEqual(self.sim.shutdown, "guest")
         timings = rows["launch"]["evidence"]
+        self.assertEqual(timings["png"], "launch.png")
         self.assertLess(timings["first_rgb_change_ms"], timings["frame_draw_ms"])
         self.assertEqual(timings["frame_draw_ms"], timings["draw_ms"])
         self.assertEqual(self.sim.text_operations, [(1, "commit", 1), (1, "commit", 2)] * 2)
@@ -125,6 +126,13 @@ class DeviceTests(unittest.TestCase):
             status = main(["--runtime", str(self.root), "--output", str(self.report),
                            "--package", self.sim.app["package"]])
         self.assertEqual(status, 0, self.output.getvalue())
+        report = json.loads((self.report / "results.json").read_text())
+        self.assertEqual(report["target"], "live")
+        launch = next(row for row in report["results"] if row["check"] == "launch")
+        self.assertEqual(launch["status"], "pass")
+        self.assertGreater(launch["evidence"]["frame_draw_ms"], 0)
+        self.assertIsNone(launch["evidence"]["png"])
+        self.assertEqual(list(self.report.glob("*.png")), [])
         self.assertEqual(self.sim.clipboard, "original")
         self.assertNotIn("clipboard.set", self.sim.operations)
         self.assertNotIn("file.export", self.sim.operations)
@@ -132,6 +140,12 @@ class DeviceTests(unittest.TestCase):
         self.assertNotIn("shutdown", self.sim.operations)
         self.assertNotIn("microphone on", self.sim.commands)
         self.assert_restored()
+
+    def test_simulator_cannot_authorise_another_runtime(self):
+        self.start()
+        args = parse_args(["--runtime", str(self.root / "other")])
+        with self.assertRaisesRegex(ValueError, "Simulator and runtime must match"):
+            Suite(args, self.sim)
 
     def test_filtered_subscription_sees_first_publication_at_launch(self):
         self.start(faults={"idle"})
