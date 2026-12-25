@@ -155,7 +155,7 @@ def command(sock, stream, line):
     if re.match(rb"error (?:unknown|unsupported|unrecognized|unrecognised|not supported)\b",
                 reply, re.I):
         raise Unsupported(f"{line}: not supported by this engine ({reply.decode().strip()})")
-    if line == "stats" and reply.startswith(b"ok "):
+    if line in ("stats", "features") and reply.startswith(b"ok "):
         return reply[3:].decode().strip()
     require(reply == b"ok\n", f"{line} returned {reply.decode().strip()}")
 

@@ -3,9 +3,11 @@
 from contextlib import ExitStack
 import hashlib
 import json
+import math
 import mmap
 import os
 from pathlib import Path
+import re
 import secrets
 import socketserver
 import struct
@@ -93,19 +95,23 @@ class Screen:
 class Control(socketserver.StreamRequestHandler):
     def handle(self):
         sim = self.server.sim
+        subscribed = False
         try:
             for line in self.rfile:
+                if subscribed:
+                    return  # A subscription accepts no more commands.
                 with sim.lock:
                     try:
                         command = line.decode().strip()
                         if command.partition(" ")[0] in sim.unsupported:
                             self.wfile.write(b"error unknown command\n")
                         elif command.split()[:1] == ["subscribe"]:
-                            if not sim.subscribe(self.wfile, command):
+                            subscribed = sim.subscribe(self.wfile, command)
+                            if not subscribed:
                                 return
                         else:
                             body = sim.command(command)
-                            self.wfile.write(f"ok {body}\n".encode() if body else b"ok\n")
+                            self.wfile.write(b"ok\n" if body is None else f"ok {body}\n".encode())
                     except Unavailable:
                         self.wfile.write(b"error simulator lacks shared memory\n")
                     except (ValueError, KeyError, OSError) as error:
@@ -340,33 +346,67 @@ class Simulator(Android):
                         delay = min(s.next_frame for s in active) - time.monotonic()
             self.changed.wait(delay)
 
+    def set_input(self, op, args):
+        if op == "gamepad":
+            if len(args) != 9 or not all(re.fullmatch(r"-?[0-9]+", v) for v in args):
+                raise ValueError("Bad gamepad report")
+        elif op == "microphone":
+            if args not in (["on"], ["off"]):
+                raise ValueError("Bad microphone switch")
+        elif args != ["off"]:
+            values = list(map(float, args))
+            if not all(map(math.isfinite, values)):
+                raise ValueError("Non-finite input")
+            if op == "motion":
+                if len(values) != 9:
+                    raise ValueError("Bad motion")
+            elif not (2 <= len(values) <= 6 and abs(values[0]) <= 90 and abs(values[1]) <= 180):
+                raise ValueError("Bad location")
+        self.inputs[op] = " ".join(args)
+
     def command(self, line):
         self.commands.append(line)
         op, *args = line.split()
-        if op in ("pause", "resume", "display"):
-            self.changed.set()
-        if op == "stats":
+        if op == "features" and not args:
+            words = {"motion": "motion", "stats": "stats", "subscribe-displays": "subscribe"}
+            return " ".join(word for word, command in words.items() if command not in self.unsupported)
+        if op == "stats" and not args:
             return "cpu0.mmio=1 disk.flushes=0 disk.flush_us=0 disk.syncs=0 net.tcp=0 net.udp=0"
-        if op in ("motion", "location", "microphone"):
-            self.inputs[op] = " ".join(args)
-        elif op == "pause":
-            self.paused = time.monotonic()
-            self.event("paused")
-        elif op == "resume":
-            duration = time.monotonic() - (self.paused or time.monotonic())
-            self.paused = None
-            millis = 0 if "zero_pause" in self.faults else max(0, int(duration * 1000))
-            self.event(f"resumed {millis}")
-        elif op == "display":
+        if op in ("motion", "location", "microphone", "gamepad"):
+            self.set_input(op, args)
+        elif op == "pause" and not args:
+            if self.paused is None:
+                self.paused = time.monotonic()
+                self.changed.set()
+                self.event("paused")
+        elif op == "resume" and not args:
+            if self.paused is not None:
+                duration = time.monotonic() - self.paused
+                self.paused = None
+                self.changed.set()
+                millis = 0 if "zero_pause" in self.faults else int(duration * 1000)
+                self.event(f"resumed {millis}")
+        elif op == "display" and args:
             port = int(args[0])
+            if port not in range(16):
+                raise ValueError("No such display")
+            off = args[1:] == ["off"]
+            if not off:
+                if len(args) not in (3, 4):
+                    raise ValueError("Bad display mode")
+                width, height = map(int, args[1:3])
+                hz = int(args[3]) if len(args) == 4 else 60
+                if not (64 <= width <= 8192 and 64 <= height <= 8192 and 24 <= hz <= 240):
+                    raise ValueError("Bad display mode")
+            self.changed.set()
             if port in self.screens:
                 self.screens.pop(port).close()
-            if args[1:] == ["off"]:
+            if off:
                 self.display_event()
                 self.event(f"frames-off {port}")
                 return
             self.generation += 1
-            screen = Screen(port, self.generation, *map(int, args[1:]))
+            screen = Screen(port, self.generation, width, height, hz)
             self.screens[port] = screen
             self.display_event()
             self.event(screen.layout)
@@ -374,16 +414,21 @@ class Simulator(Android):
                 screen.next_frame = None
             else:
                 self.event(screen.paint())
-        elif op == "touch":
-            screen = self.screens[int(args[0])]
-            if len(args) > 1:
+        elif op == "touch" and args:
+            port = int(args[0])
+            if port not in range(16) or any(not re.fullmatch(r"[0-9]+:[0-9]+:[0-9]+", point)
+                                            for point in args[1:]):
+                raise ValueError("Bad touch")
+            # Launchers release stale contacts before plugging in a display.
+            if len(args) > 1 and port in self.screens:
+                screen = self.screens[port]
                 screen.touched = not screen.touched
                 screen.editor = True
                 self.event(screen.paint())
         elif op == "key" and len(args) == 2 and args[1] in ("0", "1"):
             self.key(int(args[0]), args[1] == "1")
         else:
-            raise ValueError("Bad command")
+            raise ValueError("unknown command: " + line)
 
     def request(self, op, req):
         if op == "list":
