@@ -11,16 +11,6 @@ final class RuntimeManager: NSObject, ObservableObject {
   typealias Phase = AndroidLifecycle.Phase
 
   private static let pauseKey = "pauseAfterLastApp"
-  private static let microphoneOffline = "Start Android to share the microphone."
-  private static let microphoneOff = "Android records silence."
-  private static let microphoneOn = "Android can record from this Mac's microphone."
-  private static let microphonePaused = "Resume Android to share the microphone."
-  private static let microphoneWillResume =
-    "Android is paused. Sharing continues when you resume."
-  private static let microphoneDenied =
-    "Allow microphone access for Emulatte in System Settings, then turn this on again."
-  private static let microphoneNeedsNewerBuild =
-    "Microphone sharing needs a newer build of Emulatte."
   static let requestWake = Notification.Name("org.local.emulatte.wake")
   static let requestSystem = Notification.Name("org.local.emulatte.showSystem")
   static let wakeReady = Notification.Name("org.local.emulatte.wakeReady")
@@ -105,11 +95,9 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var gates = RuntimeGates(engine: [], image: [])
   @Published private(set) var instanceFeatures = InstanceFeatures()
   let camera = CameraSharing(source: CameraFeed())
-  /// The user's choice for this session. It outlasts a pause, unlike `microphoneEnabled`.
-  @Published private(set) var microphoneChosen = false
-  @Published private(set) var microphoneEnabled = false
-  @Published private(set) var microphoneBusy = false
-  @Published private(set) var microphoneStatus = RuntimeManager.microphoneOffline
+  let microphone = MicrophoneSharing(
+    access: RuntimeManager.microphoneAccess,
+    requestAccess: { await AVCaptureDevice.requestAccess(for: .audio) })
   @Published var error: String?
   let location = LocationFeed()
   var onStop: (() -> Void)?
@@ -163,8 +151,6 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var clockSyncGeneration = 0
   private var needsClockSyncBeforeLaunch = false
   let hostState = HostStateMatcher()
-  private var microphoneTask: Task<Void, Never>?
-  private var microphoneGeneration = 0
 
   var runtime: URL? { plan?.runtime }
   var instance: URL? { plan?.instance }
@@ -736,8 +722,10 @@ final class RuntimeManager: NSObject, ObservableObject {
         needsClockSyncBeforeLaunch = false
         syncClock()
         hostState.connect(session.guest)
-        restoreMicrophoneIfRemembered()
         if ownsEngine {
+          microphone.connect { on, answered in
+            control.post(.microphone(on), completion: answered)
+          }
           location.attach(control: control, guest: session.guest, instance: instance)
         }
         onReady?(session)
@@ -890,13 +878,13 @@ final class RuntimeManager: NSObject, ObservableObject {
     if paused {
       cancelClockSync()
       hostState.pause()
-      turnOffMicrophoneForPause()
+      microphone.setRunning(false)
       location.suspend()
     } else {
       needsClockSyncBeforeLaunch = true
       syncClock()
       hostState.resume()
-      restoreMicrophoneIfRemembered()
+      microphone.setRunning(true)
       location.resume()
     }
     if !paused || !pauseRequested { onPause?(paused) }
@@ -922,7 +910,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       clipboard.setPaused(true)
       cancelClockSync()
       hostState.pause()
-      turnOffMicrophoneForPause()
+      microphone.setRunning(false)
       location.suspend()
       onPause?(true)
       notify(Self.willPause)
@@ -955,7 +943,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         notify(Self.pauseCancelled)
         if phase == .running {
           if gates.camera { camera.setRunning(true) }
-          restoreMicrophoneIfRemembered()
+          microphone.setRunning(true)
           location.resume()
         }
       }
@@ -1035,7 +1023,6 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     let client = record?.guest
     let engine = control
-    if microphoneEnabled || microphoneTask != nil { engine?.post(.microphone(false)) }
     disconnect()
     guard let process = plan?.process else {
       engine?.close()
@@ -1108,7 +1095,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     clockSession = nil
     hostState.disconnect()
     needsClockSyncBeforeLaunch = false
-    resetMicrophone(status: Self.microphoneOffline)
+    microphone.disconnect()
     location.detach()
     connection = nil
     record?.withdraw()
@@ -1268,137 +1255,20 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
-  private static var hasMicrophoneUsageDescription: Bool {
-    guard
-      let description = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription")
-        as? String
-    else { return false }
-    return !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-
-  func setMicrophone(_ enabled: Bool) {
-    if !enabled {
-      let status =
-        ready ? Self.microphoneOff : (phase == .paused ? Self.microphonePaused : Self.microphoneOffline)
-      resetMicrophone(status: status)
-      control?.post(.microphone(false))
-      return
-    }
-    guard ready, ownsEngine, let control else {
-      microphoneEnabled = false
-      return
-    }
-    guard Self.hasMicrophoneUsageDescription else {
-      resetMicrophone(status: Self.microphoneNeedsNewerBuild)
-      return
+  private nonisolated static func microphoneAccess() -> CameraAccess {
+    let usage = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String
+    guard usage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+      return .missingDescription
     }
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
-    case .denied, .restricted:
-      resetMicrophone(status: Self.microphoneDenied)
-    case .authorized:
-      enableMicrophoneOnEngine(control, requestPermission: false)
-    case .notDetermined:
-      enableMicrophoneOnEngine(control, requestPermission: true)
-    @unknown default:
-      resetMicrophone(status: Self.microphoneDenied)
+    case .authorized: return .authorized
+    case .notDetermined: return .undetermined
+    default: return .denied
     }
-  }
-
-  /// Only a resume finds a choice to restore. Every session starts with sharing off.
-  private func restoreMicrophoneIfRemembered() {
-    guard ready, ownsEngine, let control else { return }
-    guard microphoneChosen else {
-      if !microphoneEnabled && !microphoneBusy { microphoneStatus = Self.microphoneOff }
-      return
-    }
-    guard Self.hasMicrophoneUsageDescription else {
-      resetMicrophone(status: Self.microphoneNeedsNewerBuild)
-      return
-    }
-    switch AVCaptureDevice.authorizationStatus(for: .audio) {
-    case .authorized:
-      enableMicrophoneOnEngine(control, requestPermission: false)
-    case .denied, .restricted:
-      resetMicrophone(status: Self.microphoneDenied)
-    case .notDetermined:
-      // Never open the macOS permission prompt without an explicit user toggle.
-      resetMicrophone(status: Self.microphoneOff)
-    @unknown default:
-      resetMicrophone(status: Self.microphoneOff)
-    }
-  }
-
-  private func enableMicrophoneOnEngine(_ control: EngineControl, requestPermission: Bool) {
-    microphoneGeneration &+= 1
-    microphoneTask?.cancel()
-    let generation = microphoneGeneration
-    let token = identifier
-    microphoneBusy = true
-    microphoneStatus =
-      requestPermission ? "Checking microphone access…" : "Turning on microphone…"
-    microphoneTask = Task { [weak self] in
-      if requestPermission {
-        let granted = await AVCaptureDevice.requestAccess(for: .audio)
-        guard let self, self.identifier == token, self.microphoneGeneration == generation else {
-          return
-        }
-        guard granted else {
-          self.resetMicrophone(status: Self.microphoneDenied)
-          return
-        }
-      }
-      guard let self, self.identifier == token, self.microphoneGeneration == generation else {
-        return
-      }
-      guard self.ready, self.control === control else {
-        self.microphoneBusy = false
-        return
-      }
-      do {
-        try await control.perform(.microphone(true))
-        guard self.identifier == token, self.microphoneGeneration == generation else { return }
-        guard self.ready else {
-          control.post(.microphone(false))
-          self.microphoneBusy = false
-          self.microphoneEnabled = false
-          return
-        }
-        self.microphoneBusy = false
-        self.microphoneEnabled = true
-        self.microphoneChosen = true
-        self.microphoneStatus = Self.microphoneOn
-      } catch {
-        guard self.identifier == token, self.microphoneGeneration == generation else { return }
-        self.resetMicrophone(
-          status: "Could not turn on the microphone. \(error.localizedDescription)")
-      }
-    }
-  }
-
-  private func turnOffMicrophoneForPause() {
-    let active = microphoneEnabled || microphoneTask != nil
-    let chosen = microphoneChosen
-    resetMicrophone(status: chosen ? Self.microphoneWillResume : Self.microphonePaused)
-    microphoneChosen = chosen
-    if active { control?.post(.microphone(false)) }
-  }
-
-  private func resetMicrophone(status: String) {
-    microphoneGeneration &+= 1
-    microphoneTask?.cancel()
-    microphoneTask = nil
-    microphoneBusy = false
-    microphoneEnabled = false
-    microphoneChosen = false
-    microphoneStatus = status
   }
 
   @objc private func becameActive() {
     camera.refresh()
-    guard microphoneEnabled, Self.hasMicrophoneUsageDescription else { return }
-    if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
-      resetMicrophone(status: Self.microphoneDenied)
-      control?.post(.microphone(false))
-    }
+    microphone.refresh()
   }
 }

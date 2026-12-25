@@ -17,8 +17,8 @@ struct SharingView: View {
       Section {
         Toggle(
           isOn: Binding(
-            get: { session.microphoneChosen },
-            set: { session.setMicrophone($0) }
+            get: { session.microphone.chosen },
+            set: { session.microphone.set($0) }
           )
         ) {
           VStack(alignment: .leading, spacing: 4) {
@@ -75,13 +75,13 @@ struct SharingView: View {
 
   /// While Android is paused, sharing can be turned off but not on.
   private var canChangeMicrophone: Bool {
-    session.ownsEngine && !session.microphoneBusy
-      && (session.ready || (session.phase == .paused && session.microphoneChosen))
+    session.ownsEngine && !session.microphone.busy
+      && (session.ready || (session.phase == .paused && session.microphone.chosen))
   }
 
   private var microphoneStatus: String {
     if session.settings.mode == .attach { return "Available with the local engine only." }
-    return session.microphoneStatus
+    return session.microphone.status
   }
 
   private var notificationStatus: String {
