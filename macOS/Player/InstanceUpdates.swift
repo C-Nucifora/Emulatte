@@ -229,6 +229,11 @@ final class InstanceUpdates: ObservableObject {
         }
       case .readState: refresh()
       case .ask(let question): ask(question)
+      case .tell(.confirmNotSaved):
+        // The current stage already explains the retry. A separate notice
+        // would outlive the retry if the next reply went missing.
+        notice = nil
+        session.onShowLibrary?()
       case .tell(let told):
         notice = UpdateText.notice(told)
         switch told {

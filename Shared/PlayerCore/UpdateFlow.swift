@@ -39,6 +39,8 @@ public struct UpdateFlow: Equatable, Sendable {
   public enum Confirm: Equatable, Sendable {
     case notSent
     case sent
+    /// The request may have succeeded. Only a state read can resolve it this boot.
+    case unanswered
     /// The engine could not write its manifest. The app keeps trying.
     case notSaved(reason: String, tries: Int)
     case refused(reason: String)
@@ -136,10 +138,13 @@ public struct UpdateFlow: Equatable, Sendable {
       // A read started before Go Back can finish during the stop. Keep the
       // pending disks until the exit checks which release to restart.
       if running && isGoingBack { return [] }
+      let recovered =
+        running && waiting?.confirm == .unanswered
+        && snapshot.state.kind == .confirmed && snapshot.state.current == waiting?.disks
       follow(snapshot.state, expected: snapshot.pendingFingerprint)
       waiting?.previousTooOld = snapshot.confirmedBelowMinimum
       waiting?.supportsGuardedRevert = snapshot.engine.contains(EngineWord.guardedRevert)
-      return []
+      return recovered ? [.tell(.confirmed)] : []
 
     case .started(let token):
       boot = token
@@ -156,7 +161,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case .answered(let fingerprint, let request):
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .notSaved: return []
+      case .sent, .notSaved, .unanswered: return []
       case .notSent, .refused: break
       }
       guard request.expected == fingerprint else {
@@ -171,7 +176,7 @@ public struct UpdateFlow: Equatable, Sendable {
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
       case .sent, .notSaved: break
-      case .notSent, .refused: return []
+      case .notSent, .refused, .unanswered: return []
       }
       switch answer {
       case .confirmed:
@@ -184,7 +189,10 @@ public struct UpdateFlow: Equatable, Sendable {
         waiting?.confirm = .notSaved(reason: reason, tries: tries)
         let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
-      case .otherDisks, .noReply:
+      case .noReply:
+        waiting?.confirm = .unanswered
+        return [.readState]
+      case .otherDisks:
         waiting?.confirm = .notSent
         return [.readState]
       case .refused(let reason):
@@ -321,7 +329,7 @@ public struct UpdateFlow: Equatable, Sendable {
       if waiting?.expected != expected {
         waiting?.expected = expected
         waiting?.otherAnswer = nil
-        waiting?.confirm = .notSent
+        if waiting?.confirm != .unanswered { waiting?.confirm = .notSent }
       }
     } else {
       waiting = Waiting(disks: current, attempts: state.attempts, expected: expected)
@@ -351,6 +359,7 @@ extension UpdateFlow {
     /// The service answered with another fingerprint than the new release's.
     case otherRelease(String)
     case confirming
+    case unanswered
     case notSaved(reason: String)
     case goingBack
   }
@@ -363,6 +372,7 @@ extension UpdateFlow {
     guard running else { return .stopped }
     switch update.confirm {
     case .sent: return .confirming
+    case .unanswered: return .unanswered
     case .notSaved(let reason, _): return .notSaved(reason: reason)
     case .notSent, .refused: break
     }
@@ -411,6 +421,8 @@ public enum UpdateText {
     case .otherRelease:
       "Android reported a different version than the update expected. Emulatte has kept both versions. Check the release details and restart Android."
     case .confirming: "Finishing the update."
+    case .unanswered:
+      "Emulatte couldn't tell whether Android finished updating. If this message stays, stop Android and start it again."
     case .notSaved:
       "The Mac couldn't save that the update worked. Emulatte keeps trying. Free up space on the volume that holds this Android."
     case .goingBack: "Going back to the previous version."

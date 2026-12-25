@@ -331,6 +331,7 @@ struct UpdateFlowTests {
 
     #expect(app.flow.waiting == nil && app.flow.attempt == nil)
     #expect(app.record.release == second && app.record.waiting == nil)
+    #expect(app.told == [.confirmed])
     #expect(app.flow.handle(.goBack).isEmpty)
     #expect(app.engine.running && app.engine.deleted == [1] && app.confirms == 0)
   }
@@ -341,9 +342,12 @@ struct UpdateFlowTests {
     let lost = UpdateFlow.Event.confirm(.noReply, attempt: attempt)
     #expect(app.flow.handle(lost) == [.readState])
     // If the read fails, the app has no new snapshot to deliver.
-    #expect(app.flow.waiting?.confirm == .notSent && app.flow.attempt == attempt)
+    #expect(app.flow.waiting?.confirm == .unanswered && app.flow.attempt == attempt)
+    #expect(app.flow.stage(sinceStart: nil) == .unanswered)
+    app.answer(second.android.fingerprint)
     #expect(app.flow.handle(lost).isEmpty)
     app.read()
+    app.answer(second.android.fingerprint)
     #expect(app.record.waiting == second && app.flow.waiting?.current == 2)
     #expect(app.confirms == 0 && app.told.isEmpty && app.engine.deleted.isEmpty)
 
@@ -353,6 +357,35 @@ struct UpdateFlowTests {
     app.engine.folders[2]?.behaviour = .failsCheck("hash")
     app.start()
     #expect(app.asked == [.verification] && app.reverts == 0 && app.engine.deleted.isEmpty)
+  }
+
+  @Test func onlyANewBootCanRetryAnUnansweredConfirmation() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    app.send(.confirm(.noReply, attempt: attempt))
+    app.record.waiting = nil
+    app.read()
+    app.read(known: [second])
+    app.answer(second.android.fingerprint)
+    #expect(app.confirms == 0 && app.engine.deleted.isEmpty)
+    let exit = app.engine.stop()
+    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    app.start()
+    app.answer(second.android.fingerprint)
+    #expect(app.confirms == 1 && app.told == [.confirmed])
+  }
+
+  @Test func aLostRetryReplyCanStillFinishTheUpdate() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    let refused = UpdateFlow.Event.confirm(.notSaved(reason: "full"), attempt: attempt)
+    #expect(
+      app.flow.handle(refused) == [.tell(.confirmNotSaved(reason: "full")), .confirmAgain(attempt)])
+    #expect(app.engine.confirm(attempt.current) == .confirmed)
+    app.send(.confirm(.noReply, attempt: attempt))
+    #expect(app.flow.waiting == nil && app.told == [.confirmed])
+    app.read()
+    #expect(app.told == [.confirmed])
   }
 
   @Test func aStaleReplyAndAnExplicitRefusalDoNotRequestARead() throws {
