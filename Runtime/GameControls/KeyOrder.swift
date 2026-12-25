@@ -12,7 +12,8 @@
 /// nothing stays held and nothing is typed by accident:
 ///
 /// - every key release;
-/// - a repeat of a key whose press the controls used before the editor took input;
+/// - a repeat of a key whose press the controls used before the editor took input.
+///   A new press of that key means that its release was missed, so it types;
 /// - a press with Command, which the controls never use but which lifts what they hold;
 /// - Esc while mouse-look holds the pointer and no composition is open, which frees it.
 ///
@@ -52,7 +53,7 @@ public struct KeyOrder: Equatable, Sendable {
     _ event: ControlsKeyEvent, typing: Typing, isPointerCaptured: Bool
   ) -> Bool {
     if !event.isDown || typing == .off { return true }
-    if event.hasCommand || usedKeys.contains(event.code) { return true }
+    if event.hasCommand || (event.isRepeat && usedKeys.contains(event.code)) { return true }
     // In a composition Esc cancels the open text, so it stays with the input method.
     return typing == .editing && event.code == Self.escapeKey && isPointerCaptured
   }
@@ -64,14 +65,36 @@ public struct KeyOrder: Equatable, Sendable {
     _ event: ControlsKeyEvent, to session: ControlsSession, typing: Typing
   ) -> Bool {
     guard offersToControls(event, typing: typing, isPointerCaptured: session.isPointerCaptured)
-    else { return false }
-    let used = session.handle(event)
+    else {
+      if usedKeys.remove(event.code) != nil {
+        // The press the controls had is over, although nobody saw it end.
+        var release = event
+        release.isDown = false
+        _ = session.handle(release)
+      }
+      return false
+    }
+    var used = session.handle(event)
+    if event.isRepeat && !event.hasCommand && usedKeys.contains(event.code) {
+      // The mapping went off or changed under a held key. Its repeats must not
+      // start to type or reach Android as a key.
+      used = true
+    }
     if !event.isDown {
       usedKeys.remove(event.code)
     } else if used {
       usedKeys.insert(event.code)
     }
     return used
+  }
+
+  /// The held keys whose release nobody delivered, for the window to lift.
+  /// `isDown` asks macOS. While secure event input is on macOS may keep the
+  /// state of the keyboard to itself, so the answer waits until it is off.
+  public static func missedReleases(
+    of held: Set<UInt16>, isSecureInputOn: Bool, isDown: (UInt16) -> Bool
+  ) -> [UInt16] {
+    isSecureInputOn ? [] : held.sorted().filter { !isDown($0) }
   }
 
   /// The window lost the keyboard and the session let go of everything.

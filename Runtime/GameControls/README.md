@@ -50,7 +50,7 @@ A few events still reach the controls while the window types.
 | Event | Why |
 | --- | --- |
 | Any key release | A finger that a key put down must lift |
-| A repeat of a key the controls used before the editor took input | The held key must not be typed |
+| A repeat of a key the controls used before the editor took input | The held key must not be typed. A new press of it is typed, even if its release was missed |
 | A press with Command | The controls never use it, and it lifts what they hold |
 | Esc while mouse-look holds the pointer and `InputView.isComposingText` is false | It frees the pointer. The next Esc goes to the editor |
 

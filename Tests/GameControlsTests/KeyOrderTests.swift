@@ -108,6 +108,42 @@ struct KeyOrderTests {
     #expect(!window.lift(Keys.w))
   }
 
+  /// The key above Tab, or the Game menu, while a movement key is down.
+  @Test func aHeldKeyIsNotTypedWhenTheMappingGoesOff() throws {
+    let window = try makeWindow()
+    #expect(window.press(Keys.w))
+    #expect(window.press(Keys.grave))
+    #expect(window.lift(Keys.grave))
+    #expect(fingers.down.isEmpty)
+    // Otherwise Android would get W as a key from here on.
+    #expect(window.press(Keys.w, isRepeat: true))
+    #expect(!window.lift(Keys.w))
+    #expect(!window.press(Keys.w))
+    #expect(fingers.down.isEmpty)
+  }
+
+  @Test func aNewPressAfterAMissedReleaseIsTyped() throws {
+    let window = try makeWindow()
+    #expect(window.press(Keys.w))
+    // Something swallowed the release. Then a password field took input.
+    window.typing = .editing
+    #expect(!window.press(Keys.w))
+    #expect(fingers.down.isEmpty)
+    #expect(!window.press(Keys.w, isRepeat: true))
+    #expect(!window.lift(Keys.w))
+    #expect(window.usedKeys.isEmpty)
+  }
+
+  @Test func theKeyboardIsNotAskedWhileSecureInputIsOn() {
+    let held: Set<UInt16> = [Keys.w, Keys.a]
+    #expect(
+      KeyOrder.missedReleases(of: held, isSecureInputOn: false, isDown: { $0 == Keys.a })
+        == [Keys.w])
+    // macOS may answer that nothing is down. That must not lift a held key.
+    #expect(
+      KeyOrder.missedReleases(of: held, isSecureInputOn: true, isDown: { _ in false }).isEmpty)
+  }
+
   @Test func aKeyThatWasTypedIsNotTakenWhenTheEditorGoes() throws {
     let window = try makeWindow()
     window.typing = .editing

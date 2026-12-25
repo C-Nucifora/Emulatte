@@ -279,9 +279,10 @@ final class ControlsEvents: NSObject {
   @objc private func step(_ sender: CADisplayLink) {
     guard isListening else { return releaseAll() }
     // AppKit can swallow a key up while it tracks something else.
-    for code in watchedKeys where !CGEventSource.keyState(.combinedSessionState, key: code) {
-      _ = key(code, isDown: false, flags: [])
-    }
+    let missed = KeyOrder.missedReleases(
+      of: watchedKeys, isSecureInputOn: IsSecureEventInputEnabled(),
+      isDown: { CGEventSource.keyState(.combinedSessionState, key: $0) })
+    for code in missed { _ = key(code, isDown: false, flags: []) }
     if session.needsTicks { session.tick(at: now) }
   }
 
