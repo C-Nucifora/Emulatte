@@ -237,7 +237,8 @@ struct InstallerView: View {
   }
 
   private func partNames(_ names: [String]) -> some View {
-    VStack(alignment: .leading, spacing: 5) {
+    // The archive decides how many there are.
+    LazyVStack(alignment: .leading, spacing: 5) {
       ForEach(names.indices, id: \.self) { index in
         Text(names[index]).font(.callout.monospaced()).textSelection(.enabled)
       }
