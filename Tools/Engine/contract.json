@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "engineStages": ["main", "instances", "updates"],
+  "engineStages": ["main", "instances", "updates", "extended"],
   "activeEngine": "main",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
@@ -10,13 +10,18 @@
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "local-network-guard": {"status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "network", "smoke": "network"},
     "loopback-guard": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "milestones": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "min-rollback": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true},
     "motion": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true},
     "private-folders": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "return-free-memory": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
-    "stats": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
+    "return-free-space": {
+      "status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"],
+      "diskCounters": ["disk.discards", "disk.discard_bytes", "disk.discard_rejected", "disk.discard_errors", "disk.punched_bytes", "disk.punch_errors"]
+    },
+    "stats": {"status": "main", "diskCounters": ["disk.flushes", "disk.flush_us", "disk.syncs"], "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
     "subscribe-displays": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
     "surface-subscriptions": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},
     "surfaces": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},
@@ -92,7 +97,7 @@
     "cuttlefish": {
       "status": "main", "app": "main",
       "args": ["<images> --runtime <dir> --instance <dir> --data-size-gib <GiB> --cpus <count> --mem <MiB> --display <widthxheight> --refresh-rate <Hz> --no-microphone --exit-on-reboot"],
-      "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory"],
+      "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory", "--allow-local-network", "--return-free-space"],
       "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback"]
     },
     "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
@@ -109,6 +114,7 @@
     }
   },
   "flags": {
+    "--allow-local-network": {"status": "extended", "app": "network", "feature": "local-network-guard"},
     "--avb-key": {"status": "updates", "arg": "file", "app": "main", "feature": "verified-boot"},
     "--avb-min-rollback": {"status": "updates", "arg": "index", "app": "main", "feature": "min-rollback"},
     "--cameras": {"status": "main", "arg": "back|front", "app": "main"},
@@ -124,6 +130,7 @@
     "--no-microphone": {"status": "main", "app": "main"},
     "--refresh-rate": {"status": "main", "arg": "Hz", "app": "main"},
     "--return-free-memory": {"status": "main", "app": "main"},
+    "--return-free-space": {"status": "extended", "feature": "return-free-space"},
     "--revert": {"status": "updates", "app": "held"},
     "--runtime": {"status": "main", "arg": "dir", "app": "main"}
   },

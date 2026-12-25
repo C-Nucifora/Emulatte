@@ -25,7 +25,7 @@ def sources(revision):
     for path in files:
         name = path[len(root):]
         if name in ("main.rs", "control.rs", "features.rs", "cuttlefish.rs", "instance.rs",
-                    "avb.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
+                    "avb.rs", "stats.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
                     "gnss.rs", "link.rs", "virtio/gpu/render.rs",
                     "virtio/gpu/surfaces.rs", "virtio/sound/tap.rs"):
             source = git("show", f"{revision}:{path}")
@@ -73,6 +73,13 @@ class EngineTests(unittest.TestCase):
                 self.assertIn('FEATURES.join(" ")', features)
                 self.assertIn("features::line()", main)
                 self.assertIn("features::line()", files["control.rs"])
+
+    def test_disk_counters(self):
+        expected = [name for _, feature in self.entries("features") for name in feature.get("diskCounters", [])]
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                counters = re.findall(r'\("(disk\.\w+)", &self\.', files["stats.rs"])
+                self.assertCountEqual(counters, expected)
 
     def test_control_dispatch(self):
         for binary, files in self.builds.items():
@@ -129,6 +136,7 @@ class EngineTests(unittest.TestCase):
                             value.startswith("{") or value in field.split("|")
                             for value, field in zip(s.split(), fields)) for s in matches), matches)
             if "instances" in self.stages:
+                self.assertIn("milestones.rs", files.keys(), binary)
                 words = re.search(r'const MILESTONES:.*?=\s*\[(.*?)\];', files["milestones.rs"], re.S)
                 self.assertEqual(quoted(words[1]), CONTRACT["events"]["milestone"]["args"][0].split("|"))
                 self.assertIn('emit_sticky(format!("milestone {}"', files["milestones.rs"])
@@ -160,6 +168,19 @@ class EngineTests(unittest.TestCase):
                     self.assertIn("instance::state(Path::new(instance))", main)
                 if "updates" in self.stages:
                     self.check_update(binary, files, boot)
+                if "extended" in self.stages:
+                    self.check_opt_ins(boot, files["cuttlefish.rs"])
+
+    def check_opt_ins(self, boot, engine):
+        for flag, field in (("--allow-local-network", "local_network"),
+                            ("--allow-host-loopback", "host_loopback"),
+                            ("--return-free-space", "return_free_space")):
+            self.assertIn(f"let mut {field} = false;", boot)
+            arm = boot.split(f'"{flag}" => {{')[1].split("}")[0]
+            self.assertEqual(" ".join(arm.split()), f"{field} = true; i += 1; continue;")
+        self.assertIn("Network::start(nic.downlink(), options.host_loopback, options.local_network)", engine)
+        self.assertIn("if options.return_free_space { block.on_discard(crate::disk::discard::punch) } else { block }",
+                      engine)
 
     def check_update(self, binary, files, boot):
         main = files["main.rs"]
@@ -202,7 +223,8 @@ class EngineTests(unittest.TestCase):
                 self.assertIn('Some("update-confirm") => crate::cuttlefish::confirm_update(u32::try_from(int(1)?)',
                               files["control.rs"])
                 confirm = files["instance.rs"].split("pub fn confirm(")[1].split("\n    }")[0]
-                self.assertLess(confirm.index("ready.current.number != number"), confirm.index("ready.waiting.is_none()"))
+                before, _, _ = confirm.partition("if ready.waiting.is_none()")
+                self.assertIn("if ready.current.number != number", before)
                 self.assertRegex(confirm, r'if ready.waiting.is_none\(\) \{\s*return Ok\(\(\)\)')
                 for prefix in CONTRACT["commands"]["update-confirm"]["errors"]:
                     self.assertIn(f'format!("{prefix}', confirm)

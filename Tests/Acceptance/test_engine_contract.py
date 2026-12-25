@@ -32,7 +32,7 @@ def examples(name, entry):
 class SchemaTests(unittest.TestCase):
     def test_schema(self):
         fields = {
-            "features": {"variants", "sim", "smoke", "releaseRequired"},
+            "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters"},
             "commands": {"args", "sim", "reply", "errors"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
@@ -42,7 +42,7 @@ class SchemaTests(unittest.TestCase):
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -51,8 +51,8 @@ class SchemaTests(unittest.TestCase):
                 with self.subTest(group=group, name=name):
                     self.assertLessEqual(item.keys(), allowed | {"status", "app"})
                     self.assertIn(item["status"], ENGINES)
-                    self.assertIn(item.get("app"), (None, "main", "held"))
-                    self.assertIn(item.get("smoke"), (None, "main", "held", "optional"))
+                    self.assertIn(item.get("app"), (None, "main", "held", "network"))
+                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "optional"))
                     if "sim" in item:
                         self.assertIs(item["sim"], True)
                     if group == "features":
@@ -110,9 +110,12 @@ class SwiftSourceTests(unittest.TestCase):
                      for folder in ("Runtime/Engine", "Shared/PlayerCore", "macOS/Player")
                      for p in (ROOT / folder).glob("*.swift")}
         cls.held = "InstanceState" in cls.files
+        cls.network = "public let localNetworkGuard: Bool" in cls.files["RuntimeGates"]
 
     def expected(self, group):
         stages = {"main", "held"} if self.held else {"main"}
+        if self.network:
+            stages.add("network")
         return {name for name, item in CONTRACT[group].items() if item.get("app") in stages}
 
     def test_engine_feature_checks(self):
@@ -124,6 +127,21 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
         self.assertEqual(words, self.expected("features"))
 
+    def test_local_network_consent(self):
+        if not self.network:
+            return
+        gates = self.files["RuntimeGates"]
+        flag = "--allow-local-network"
+        feature = CONTRACT["flags"][flag]["feature"]
+        self.assertIn("public var allowLocalNetwork = false", gates)
+        self.assertIn("decodeIfPresent(Bool.self, forKey: .allowLocalNetwork) ?? false", gates)
+        self.assertIn(f'localNetworkGuard = engine.contains("{feature}")', gates)
+        self.assertIn('if gates.localNetworkGuard && saved.allowLocalNetwork '
+                      f'{{ arguments.append("{flag}") }}', gates)
+        smoke = (ROOT / "Tests/UISmoke/avo-vmm").read_text()
+        self.assertIn(f'parser.add_argument("{flag}", action="store_true")', smoke)
+        self.assertIn("allowLocalNetwork=args.allow_local_network", smoke)
+
     def test_release_requirements(self):
         script = (ROOT / "Tools/Release/common.sh").read_text()
         release = script.split("check_release_engine() {")[1].split("\n}")[0]
@@ -132,8 +150,8 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertCountEqual(words, required)
         boot = self.files["VerifiedBoot"]
         self.assertEqual(set(re.findall(r'features\.contains\("([\w-]+)"\)', boot)), required)
-        self.assertEqual({item["feature"] for item in CONTRACT["flags"].values()
-                          if "feature" in item}, required)
+        self.assertEqual({item["feature"] for flag, item in CONTRACT["flags"].items()
+                          if flag.startswith("--avb-")}, required)
         flag = "--avb-min-rollback"
         feature = CONTRACT["flags"][flag]["feature"]
         self.assertIn(f'minimum == nil || features.contains("{feature}")', boot)
@@ -375,6 +393,8 @@ class SimulatorTests(unittest.TestCase):
         script = ROOT / "Tests/UISmoke/avo-vmm"
         words = subprocess.check_output([sys.executable, "-B", script, "--features"], text=True)
         stages = {"main", "held"} if (script.parent / "instances.py").exists() else {"main"}
+        if "allowLocalNetwork=" in script.read_text():
+            stages.add("network")
         self.assertCountEqual(words.split(), [k for k, v in CONTRACT["features"].items()
                                               if v.get("smoke") in stages])
         optional = re.search(r'words = "([^"]+)" if offers', script.read_text())[1].split()
