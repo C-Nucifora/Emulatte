@@ -110,12 +110,14 @@ private final class Lab {
   var first: VirtualWindowID { VirtualWindowID(session: session, window: 17, generation: 1) }
   var second: VirtualWindowID { VirtualWindowID(session: session, window: 17, generation: 2) }
 
-  init() {
+  init(onAttach: @escaping (VirtualWindowID) -> Void = { _ in }) {
     let path = "/tmp/\(session)/vsock.sock"
     let client = VirtualDeviceControl(
       path: path, features: { ["vdm"] }, makeSocket: { [control] in control })
     coordinator = VirtualWindowCoordinator(control: client, path: path) {
-      [original, replacement] id in id.generation == 1 ? original : replacement
+      [original, replacement] id in
+      onAttach(id)
+      return id.generation == 1 ? original : replacement
     }
   }
 
@@ -674,6 +676,35 @@ struct VirtualWindowCoordinatorTests {
     try window.setFocused(false, for: lab.second)
     try window.send(.close, to: lab.second)
     #expect(try await lab.control.expect("close")["generation"] as? Int == 2)
+  }
+
+  @Test(arguments: [true, false])
+  func closeFromBindOnlyAttachesIfRejected(_ accepted: Bool) async throws {
+    var attached: [VirtualWindowID] = []
+    let lab = Lab { attached.append($0) }
+    let task = lab.start { event in
+      if case .control(.bind(let id, _, _)) = event {
+        try lab.coordinator.send(.close, to: id)
+      }
+    }
+    defer { task.cancel() }
+    try await lab.open()
+    lab.reply(1)
+    try await lab.expect(.bind(lab.first, geometry: initialSize, display: 5))
+    try await lab.control.expect("close")
+    if accepted {
+      lab.reply(2)
+      try await lab.expect(.retire(lab.first))
+      try await lab.expect(.closed(lab.first))
+      #expect(attached.isEmpty)
+    } else {
+      lab.reject(2)
+      try await lab.expect(.rejected(lab.first, .close))
+      try await lab.original.expect("frames")
+      #expect(attached == [lab.first])
+      lab.original.reply(#""event":"ready","window":17,"generation":1"#)
+      try await lab.control.expect("launch")
+    }
   }
 
   @Test func frameEOFUnbindsBeforeSynchronousClose() async throws {

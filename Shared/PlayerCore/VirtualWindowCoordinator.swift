@@ -46,6 +46,7 @@ public final class VirtualWindowCoordinator {
     var geometry: VirtualWindowGeometry
     var owner: VirtualWindowFrames?
     var ready = false
+    var attachIfCloseRejected = false
     var unbindPending = false
     var candidate: VirtualWindowFrame?
     var displayed: VirtualWindowID?
@@ -233,6 +234,10 @@ public final class VirtualWindowCoordinator {
           window.phase = .active(id)
           window.closing = false
           if window.unbindPending { unbind(window, id) }
+          if window.attachIfCloseRejected {
+            window.attachIfCloseRejected = false
+            attach(window, id)
+          }
         }
         window.resizing = false
         if let displayed = window.displayed, !window.ready || displayed != id { blank(window) }
@@ -273,7 +278,13 @@ public final class VirtualWindowCoordinator {
       defer { readers[id] = nil }
       do {
         try Task.checkCancellation()
-        guard current(id) != nil else { return }
+        guard current(id) === window else { return }
+        // The Mac can close while open is pending. Its bind callback sends close
+        // before this task runs, so Android may already have removed the display.
+        guard !window.closing else {
+          window.attachIfCloseRejected = true
+          return
+        }
         let owner = try VirtualWindowFrames(id: id, width: geometry.width, height: geometry.height)
         window.owner = owner
         try await owner.run(
@@ -282,6 +293,15 @@ public final class VirtualWindowCoordinator {
       } catch {
         guard !Task.isCancelled else { return }
         let failure = error as? VirtualWindowFrameError
+        // Close can also overtake an in-flight handshake. A refused attachment has
+        // no payload to drain. Keep reporting partial reads and failed releases.
+        if failure == .refused, window.closing, !window.ready {
+          if window.id == id {
+            window.owner = nil
+            window.attachIfCloseRejected = true
+          }
+          return
+        }
         if current(id) != nil {
           ended(window, id, failure)
         } else if failure != .ended {
