@@ -119,7 +119,7 @@
 
     private func focusEditor(isPassword: Bool = false) {
       view.textInputEditorChanged(
-        package: "com.example.game", inputType: isPassword ? 0x81 : 0x1, imeOptions: 6,
+        display: 9, package: "com.example.game", inputType: isPassword ? 0x81 : 0x1, imeOptions: 6,
         action: nil, isPassword: isPassword, restarted: false)
     }
 

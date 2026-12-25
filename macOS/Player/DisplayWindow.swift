@@ -17,6 +17,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private let window: WindowHost
   private let drops: DropView
   private let input: InputView
+  private let typing: TextInputSession
   private let frames: FrameDisplayView
   let control: EngineControl
   let controlPath: String
@@ -89,6 +90,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
     drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
+    typing = TextInputSession(guest: GuestClient(runtime: runtime), port: index)
     frames = FrameDisplayView(frame: box)
     controls = WindowControls(input: input, control: control)
     surfaces = WindowSurfaces(window: index, frames: frames, control: control)
@@ -136,7 +138,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     input.onCopyText = { [weak self] in self?.copyText(to: $0) }
     // Text input: Android's input method types for this window while one of its editors has
     // input. See Runtime/Input/TextInput.swift.
-    let typing = TextInputSession(guest: GuestClient(runtime: runtime), port: index)
     typing.delegate = input
     input.textInput = typing
     typing.start()
@@ -157,8 +158,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       message.centerYAnchor.constraint(equalTo: input.centerYAnchor),
       message.widthAnchor.constraint(lessThanOrEqualTo: input.widthAnchor, multiplier: 0.85),
     ])
-    // Android System is always logical display 0. An app's display is known after launch.
-    if index == 0 { watchAccessibility(GuestClient(runtime: runtime), display: 0) }
+    // Android System stays on display 0, but its panel can rotate too.
+    if index == 0 { watchDisplays(GuestClient(runtime: runtime)) }
   }
 
   /// `display` is Android's logical ID, which a relaunch can change. A reopen
@@ -166,7 +167,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func watchAccessibility(_ guest: GuestClient, display: Int) {
     guard !closing, accessibilityWatch?.display != display else { return }
     accessibilityWatch?.stop()
-    accessibilityWatch = AccessibilityWatch(guest: guest, display: display, input: input)
+    typing.start()
+    accessibilityWatch = AccessibilityWatch(guest: guest, display: display, input: input) {
+      [weak self] in self?.currentDisplay
+    }
     accessibilityWatch?.setPaused(paused)
   }
 
@@ -291,12 +295,25 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             try await Task.sleep(for: .seconds(1))
             continue
           }
-          let devices = try await guest.displayStates().filter { $0.port == index }
-          if devices.count > 1 {
-            throw PlayerError("Android assigned the same port to two displays.")
+          let previous = self?.accessibilityWatch
+          let devices = try await guest.displayStates()
+          try Task.checkCancellation()
+          let display = GuestDisplayState.confirmed(on: index, in: devices)
+          if let previous, self?.accessibilityWatch === previous, previous.display != display?.id {
+            // A reopen can learn of a disconnect before the display stream does.
+            self?.forgetDisplay()
+            // Reconnect for a full snapshot even if the port returns with
+            // the same id before Android sends a change.
+            if let task = self?.displayTask {
+              task.cancel()
+              self?.displayTask = nil
+              self?.watchDisplays(guest)
+            }
           }
-          if let display = devices.first, display.id > 0 {
-            try Task.checkCancellation()
+          if display == nil, devices.contains(where: { $0.port == index && $0.id > 0 }) {
+            throw PlayerError("Android reported an ambiguous display assignment.")
+          }
+          if let display {
             guard self?.paused == false else { continue }
             if initial != nil, display.supportsChanges, let density = self?.density,
               display.density != density
@@ -324,8 +341,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             self?.waitingForUnlock = false
             self?.launched = true
             NotificationRelay.windowReady(port: index)
-            self?.watchAccessibility(guest, display: display.id)
-            if display.supportsChanges { self?.watchDisplays(guest) }
+            // A watch can already have reported a newer id during launch.
+            // Only guests without a display stream need the launch id here.
+            if display.supportsChanges {
+              self?.watchDisplays(guest)
+            } else if self?.displayTask == nil {
+              self?.watchAccessibility(guest, display: display.id)
+            }
             self?.drops.attach(guest: guest, package: app.package, display: display.id) {
               [weak self] in self?.canReopen == true
             }
@@ -361,17 +383,22 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard displayTask == nil else { return }
     displayGuest = guest
     displayTask = Task { [weak self] in
+      defer { if !Task.isCancelled { self?.displayTask = nil } }
       while !Task.isCancelled {
         do {
           try await guest.watchDisplays { [weak self] states in
             await self?.receiveDisplays(states)
           }
-        } catch GuestError.rejected {
-          return
-        } catch GuestError.invalidReply {
-          return
         } catch {
+          guard !Task.isCancelled else { return }
           self?.forgetDisplay()
+          if case GuestError.rejected("unknown operation") = error, self?.index == 0 {
+            // Guests that predate display watches still have Android System.
+            self?.watchAccessibility(guest, display: 0)
+            return
+          }
+          if case GuestError.rejected = error { return }
+          if case GuestError.invalidReply = error { return }
           do { try await Task.sleep(for: .seconds(2)) } catch { return }
         }
       }
@@ -381,26 +408,43 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func forgetDisplay() {
     // A reconnect can change the logical ID or lose a density acknowledgement.
     // The pending rotation belongs to the leased port, which hasn't changed.
+    if let accessibilityWatch {
+      accessibilityWatch.stop()
+      self.accessibilityWatch = nil
+      input.displayDisconnected()
+      // Also cancel writes already queued on the text socket. Attaching
+      // again gives us the editor on the newly confirmed display.
+      typing.stop()
+    }
     currentDisplay = nil
     pendingDensity = nil
     window.onInterfaceSizeChange = nil
   }
 
   private func receiveDisplays(_ states: [GuestDisplayState]) {
-    guard !closing else { return }
-    let matches = states.filter { $0.port == index }
-    guard matches.count == 1, let display = matches.first, display.id > 0,
-      let degrees = display.rotation, let mode = window.resizeState.last
+    guard !closing, !Task.isCancelled, let guest = displayGuest else { return }
+    guard let display = GuestDisplayState.confirmed(on: index, in: states),
+      let degrees = display.rotation
     else {
       forgetDisplay()
       return
     }
     guard currentDisplay != display || pendingDensity != nil else { return }
+    if let old = accessibilityWatch, old.display != display.id { forgetDisplay() }
     if currentDisplay?.id != display.id {
       pendingDensity = nil
-      window.onInterfaceSizeChange = { [weak self] in self?.updateDensity() }
+      if index != 0 { window.onInterfaceSizeChange = { [weak self] in self?.updateDensity() } }
     }
+    let previous = currentDisplay
     currentDisplay = display
+    if let previous,
+      previous.rotation != degrees || previous.width != display.width
+        || previous.height != display.height
+    {
+      input.guestAccessibility?.pictureChanged()
+    }
+    watchAccessibility(guest, display: display.id)
+    guard index != 0, let mode = window.resizeState.last else { return }
     if display.density == pendingDensity { pendingDensity = nil }
     window.rotation.observe(
       degrees: degrees, pixels: CGSize(width: display.width, height: display.height),
@@ -709,7 +753,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window.onInterfaceSizeChange = nil
     clipboardTask?.cancel()
     input.isInputEnabled = false
-    input.textInput = nil  // Text input: ends the guest session.
+    typing.stop()
+    input.textInput = nil
     WindowEvents.shared.close(self)
     frames.releaseLayout()
     Task { [self] in

@@ -69,6 +69,7 @@ final class ElementState {
     guard let tree, availableActions?.contains(action) == true else { return false }
     // The guest marks the snapshot, not the field whose value lost its suffix.
     if action == .named("setText") { return node?.role.isField == true && !tree.truncated }
+    if action == .named("setSelection") { return node?.role.isField == true }
     return true
   }
 
@@ -179,7 +180,7 @@ final class AndroidElement: NSAccessibilityElement {
   override func isAccessibilityFocused() -> Bool {
     onMain(false) { state in
       guard let proxy = state.proxy else { return false }
-      return state.tree?.focusedElement === proxy
+      return state.tree?.focusedElement === proxy && state.tree?.canAct(false) == true
     }
   }
   override func isAccessibilitySelected() -> Bool { cached?.selected == true }
@@ -267,23 +268,28 @@ final class AndroidElement: NSAccessibilityElement {
     cached?.role == .popup ? firstAction("longClick", "expand", "click") : firstAction("longClick")
   }
 
-  private var focus: GuestAccessibilityAction? {
-    cached?.role.isField == true ? firstAction("focus", "click") : firstAction("focus")
-  }
+  private var focus: GuestAccessibilityAction? { firstAction("focus") }
 
   @discardableResult
   private func perform(
-    _ action: GuestAccessibilityAction?, text: String? = nil, selection: [Int]? = nil
+    _ action: GuestAccessibilityAction?, text: String? = nil, selection: [Int]? = nil,
+    pressed: Bool = false
   ) -> Bool {
     guard let action, offers(action) else { return false }
     return onMain(false) { state in
-      guard let tree = state.tree, tree.canAct(!action.followsCursor) else { return false }
-      tree.send(ElementAction(element: state, action: action, text: text, selection: selection))
+      // A field can offer focus as its only way to activate. The AX method
+      // tells us whether the person pressed it or VoiceOver moved its cursor.
+      guard let tree = state.tree, tree.canAct(pressed || !action.followsCursor) else {
+        return false
+      }
+      tree.send(
+        ElementAction(
+          element: state, action: action, text: text, selection: selection, pressed: pressed))
       return true
     }
   }
 
-  override func accessibilityPerformPress() -> Bool { perform(press) }
+  override func accessibilityPerformPress() -> Bool { perform(press, pressed: true) }
   override func accessibilityPerformShowMenu() -> Bool { perform(showMenu) }
   override func accessibilityPerformIncrement() -> Bool { perform(.named("increment")) }
   override func accessibilityPerformDecrement() -> Bool { perform(.named("decrement")) }
@@ -334,7 +340,7 @@ final class AndroidElement: NSAccessibilityElement {
   }
 
   override func accessibilityPerformAction(_ action: NSAccessibility.Action) {
-    perform(actions.first { $0.0 == action }?.1)
+    perform(actions.first { $0.0 == action }?.1, pressed: action == .press)
   }
 
   override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {

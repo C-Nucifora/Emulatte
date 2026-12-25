@@ -8,9 +8,8 @@ there. A launcher can exit at any time, so it must never own the service.
 
 Each window already has a direct route to the guest socket. Its process owns
 the AppKit objects, opens one `AccessibilityWatch` and sends actions on that
-display. Android System uses display 0 in the manager. App windows use the
-logical Android id from `guest.displays()`. A port or lease index can point
-to a different display after a relaunch.
+display. Android System uses display 0 in the manager. An app window follows
+the logical Android id on its leased port. That id can change on reconnect.
 
 ## Permission and privacy
 
@@ -70,37 +69,15 @@ permission sheet. `RuntimeView.swift` shows the decision and Settings buttons.
 `session.onPause` calls `setPaused`. `session.onStop` stops and releases the
 session. The window’s watch cannot grant permission.
 
-`DisplayWindow.swift` has the property and method below. It keeps the watch
-when a reopen resolves to the same id. If launch fails, the old display is
-still usable.
-
-```swift
-private var accessibilityWatch: AccessibilityWatch?
-
-private func watchAccessibility(_ guest: GuestClient, display: Int) {
-  guard !closing, accessibilityWatch?.display != display else { return }
-  accessibilityWatch?.stop()
-  accessibilityWatch = AccessibilityWatch(guest: guest, display: display, input: input)
-  accessibilityWatch?.setPaused(paused)
-}
-```
-
-These lines sit in the indicated methods.
-
-```swift
-// At the end of init, after the input view is in the window.
-if index == 0 { watchAccessibility(GuestClient(runtime: runtime), display: 0) }
-
-// In launch, after guest.launch succeeds and the cancellation check passes.
-self?.watchAccessibility(guest, display: display.id)
-
-// In setPaused, after assigning paused.
-accessibilityWatch?.setPaused(value)
-
-// In windowWillClose, just after setting closing.
-accessibilityWatch?.stop()
-accessibilityWatch = nil
-```
+`DisplayWindow.swift` follows `displays.watch` for each window, including
+Android System. A snapshot must map the port to exactly one logical id and
+that id to exactly one port. A reopen on the same display keeps its watch.
+If the id changes, disappears or becomes ambiguous, or the display stream
+disconnects, the window stops the old watch and text session. It drops
+queued input and waits for a confirmed mapping before attaching again.
+A late launch reply cannot override a newer snapshot. On older guests
+without display watches, the app uses the id confirmed at launch and
+Android System uses display 0.
 
 `InputView` forwards children, hit tests and focus through a weak delegate.
 Adding children alone would leave AppKit hitting the video view and reporting
@@ -111,18 +88,20 @@ time the window gets the keyboard.
 
 Android has one keyboard, and every action except its own accessibility focus
 [moves that keyboard](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AbstractAccessibilityServiceConnection.java#2341)
-to the display of the view. So a window acts only while it is the key window,
-has no sheet and takes input. Otherwise keys typed in one Mac window could land
-in the app of another. A press, an edit or a custom action brings the window
-forward first, as a click does. Reveal and focus never do, because VoiceOver
-sends them as its cursor moves. The queue checks again before each request.
+to the display of the view. So a window acts only while the app is active,
+the window is key, no sheet is open and the input view is first responder.
+Otherwise keys typed in one Mac window could land in the app of another.
+A press, an edit or a custom action can bring the window forward first,
+as a click does. Reveal and focus never do, because VoiceOver sends them
+as its cursor moves. The queue checks again before each request.
 
-A successful field focus or press lets the key window take keyboard events
-once the snapshot shows input focus on the same proxy. Either can arrive
-first. Android skips unchanged snapshots, so an already focused field can
-use the cached focus immediately. Losing field focus, losing the key window,
-pausing or clearing the watch revokes that permission. A normal mouse click
-still works independently.
+Moving the VoiceOver cursor never clicks a field or enables typing. An
+explicit AXPress uses Android's click action, or focus if that is all the
+field offers. Android must accept the press and report input focus on the
+same enabled field. Either can arrive first. The text session then waits
+for Android to confirm the editor on that display with the same password
+status. Passwords also require secure event input. Losing the field, editor
+or keyboard cancels permission. A mouse click still works independently.
 
 ## Mapping
 
@@ -145,7 +124,7 @@ still works independently.
 | checked, expanded, selected, enabled | Numeric value 0, 1 or 2, expansion, selection and enabled state |
 | selection | UTF-16 offsets converted to a location and length |
 | click, longClick, increment, decrement | AXPress first, AXShowMenu, AXIncrement, AXDecrement |
-| focus, a11yFocus | Keyboard focus and AXScrollToVisible respectively. Revealing a view never grants typing. |
+| focus, a11yFocus | Keyboard focus and AXScrollToVisible respectively. Neither cursor action grants typing. |
 | scroll actions | Page actions and named custom actions for VoiceOver |
 | setText, setSelection | AXValue and AXSelectedTextRange setters on fields |
 | expand, collapse, dismiss, custom | Expansion setter and named actions. Custom requests carry only the id. |
@@ -169,20 +148,24 @@ for the press order, table role and naming conventions.
   guest recognizes English and otherwise picks a fallback role. Keep that
   role. Leave a separate label view in traversal order. Only the guest can
   reliably supply localized roles or link a label to its field.
-- Only `announce` events trigger speech. The guest compares live regions.
-  It omits general Android announcements that may contain keyboard input.
+- Only `announce` events trigger speech about live regions. The window must
+  have the keyboard both when the event arrives and when it speaks. Losing
+  the keyboard cancels pending speech and its priority.
+  The guest omits general Android announcements that may contain keyboard input.
   Never log nodes, action payloads, announcements or free-form guest errors.
 
 ## Threading and bounds
 
 Socket reads and JSON decoding run on a dispatch worker. A watch waits for
 the main actor to apply each event. Only the main actor touches the mirror
-and AppKit. Getters read local state. Frames use the current aspect-fitted
-`InputView.pictureRect` in screen points and flip Android's Y axis. Android
-already rotates the bounds. The Mac turns the window and updates
-`input.pictureSize` on the first new frame. Use that size directly. The
-panel dimensions in `displays` ignore rotation. No window move or resize
-needs another snapshot.
+and AppKit. Getters read local state. Android reports bounds in the current
+screen orientation. The video shows the panel in its physical orientation.
+Use the rotation from `displays.watch` to map bounds back to the panel,
+just as Android does for the text caret. Scale to the aspect-fitted
+`InputView.pictureRect` in screen points and flip the Y axis. While a new
+panel mode and the picture size disagree, return empty frames and no hit.
+A new mode, rotation or picture size prompts AppKit to read the frames
+again. A window move or resize needs no new snapshot.
 
 The picture's size is not the touch size. A covered window keeps its last
 picture and sets `input.sourceSize` to zero until the next frame, so that
@@ -222,14 +205,18 @@ The test suites allow one minute per test to catch stalled reads.
 2. Navigate with VoiceOver and Switch Control. Check frontmost dialogs,
    headings, tables, mixed switches, tabs, sliders, menus and custom actions.
    Verify that an unrelated update leaves the VoiceOver cursor in place.
-3. Focus or press a field without clicking. Type, select an emoji, replace it
-   and move to another window. Check the typing destination. Confirm a password
-   exposes only bullets. Inspect logs for unintended content.
+3. Move the VoiceOver cursor onto a field in another window. Check that the
+   window stays in the background. In the key window, verify that focus alone
+   leaves typing off. Press a field, type and switch windows. Confirm that
+   the next window waits for a click or press and passwords show only bullets.
 4. Move between screens, resize, enter full screen and check the pointer
    against both edges of the video. Letterbox bars must miss Android nodes.
+   Check the corners at each quarter turn and after the first frame of a
+   new display mode.
 5. Verify focus, selection, value and layout changes. Check that a burst of
-   announcements speaks the last message. Lock Android during a burst and
-   confirm the old tree and speech disappear. Unlock and check the new tree.
+   announcements speaks the last message. Switch windows during a burst
+   and check that pending announcements stay silent. Lock Android and
+   confirm the old tree disappears. Unlock and check the new tree.
 6. Pause, resume, reopen an app and restart the guest. Test an older guest.
    Leave Switch Control on while turning VoiceOver off. Turn off the last
    feature and confirm all watches close and Android disables the service.

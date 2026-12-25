@@ -146,7 +146,8 @@
     @Test func theEditorDecidesWhatReturnDoes() {
       func action(_ options: Int, custom: Int? = nil) -> Int? {
         TextInputEditor(
-          package: "", inputType: 1, imeOptions: options, customAction: custom, isPassword: false
+          display: 9, package: "", inputType: 1, imeOptions: options, customAction: custom,
+          isPassword: false
         ).returnAction
       }
       // Go, search, send, next, done and previous.
@@ -1109,8 +1110,9 @@
 
     private func focusEditor(_ editor: TextInputEditor = notes) {
       view.textInputEditorChanged(
-        package: editor.package, inputType: editor.inputType, imeOptions: editor.imeOptions,
-        action: editor.customAction, isPassword: editor.isPassword, restarted: false)
+        display: editor.display, package: editor.package, inputType: editor.inputType,
+        imeOptions: editor.imeOptions, action: editor.customAction, isPassword: editor.isPassword,
+        restarted: false)
     }
 
     /// The guest answers everything it was asked.
@@ -1127,12 +1129,29 @@
       #expect(view.inputContext == nil)
     }
 
+    private final class Tree: InputAccessibility {
+      let roots = [NSAccessibilityElement()]
+      var focusedElement: NSAccessibilityElement? { nil }
+      var pictures = 0
+      func hitTest(_ point: NSPoint) -> NSAccessibilityElement? { nil }
+      func inputFocusLost() {}
+      func pictureChanged() { pictures += 1 }
+    }
+
+    @Test func onlyANewPictureSizeMovesTheAccessibilityTree() {
+      let tree = Tree()
+      view.guestAccessibility = tree
+      let size = CGSize(width: 1080, height: 1920)
+      view.pictureSize = size
+      view.sourceSize = size
+      view.sourceSize = .zero
+      view.pictureSize = size
+      #expect(tree.pictures == 1)
+      view.pictureSize = CGSize(width: 1920, height: 1080)
+      #expect(tree.pictures == 2)
+    }
+
     @Test func aMessageOverTheVideoStaysReadableBesideTheAndroidTree() {
-      final class Tree: InputAccessibility {
-        let roots = [NSAccessibilityElement()]
-        var focusedElement: NSAccessibilityElement? { nil }
-        func hitTest(_ point: NSPoint) -> NSAccessibilityElement? { nil }
-      }
       let tree = Tree()
       view.guestAccessibility = tree
       #expect(view.accessibilityChildren()?.count == 1)
@@ -1140,6 +1159,74 @@
       let children = view.accessibilityChildren() ?? []
       #expect(children.count == 2)
       #expect(children.first as? NSAccessibilityElement === tree.roots[0])
+    }
+
+    @Test func accessibilityTypingNeedsTheCurrentResponderAndAValidEditor() {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      let tree = Tree()
+      view.guestAccessibility = tree
+      defer {
+        withExtendedLifetime(tree) { view.removeFromSuperview() }
+      }
+      view.hasKeyboardFocus = { (true, true) }
+      focusEditor()
+      view.setAccessibilityTyping(display: 9, password: false)
+      #expect(channel.questions.isEmpty)
+      #expect(window.makeFirstResponder(view))
+      #expect(!view.isFocusedForTyping)
+      view.setAccessibilityTyping(display: 9, password: false)
+      #expect(!view.isFocusedForTyping)
+      inputSettles()
+      #expect(view.isFocusedForTyping)
+      let center = NotificationCenter.default
+      center.post(name: NSWindow.didResignKeyNotification, object: window)
+      center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+      #expect(!view.isFocusedForTyping)
+      view.insertText("late", replacementRange: noRange)
+      #expect(channel.calls.isEmpty)
+
+      view.setAccessibilityTyping(display: 9, password: false)
+      center.post(name: NSWindow.willBeginSheetNotification, object: window)
+      inputSettles()
+      #expect(!view.isFocusedForTyping)
+      view.hasKeyboardFocus = { (true, false) }
+      view.setAccessibilityTyping(display: 9, password: false)
+      view.hasKeyboardFocus = { (true, true) }
+      inputSettles()
+      #expect(!view.isFocusedForTyping)
+
+      // An earlier click cannot admit typing into a newly activated password
+      // while the editor is stale, or if secure event input was refused.
+      view.clickedContent = true
+      view.secureInput = SecureInput(enable: { false }, disable: {})
+      view.willPressAccessibilityField()
+      #expect(!view.isFocusedForTyping)
+      view.insertText("waiting", replacementRange: noRange)
+      #expect(channel.calls.isEmpty)
+      view.setAccessibilityTyping(display: 9, password: true)
+      #expect(!view.isFocusedForTyping)
+      focusEditor(bank)
+      inputSettles()
+      #expect(!view.isFocusedForTyping)
+      view.secureInput = SecureInput(enable: { true }, disable: {})
+      focusEditor(bank)
+      view.setAccessibilityTyping(display: 9, password: true)
+      inputSettles()
+      #expect(view.isFocusedForTyping)
+      view.textInputEditorLost()
+      #expect(!view.isFocusedForTyping)
+      view.setAccessibilityTyping(display: 9, password: nil)
+      #expect(!view.isFocusedForTyping)
+
+      // A fresh click works on its own even when the watch stops.
+      view.clickedContent = true
+      view.setAccessibilityTyping(display: 9, password: nil)
+      #expect(view.isFocusedForTyping)
+      view.displayDisconnected()
+      #expect(!view.isFocusedForTyping)
     }
 
     @Test func textFromTheInputSystemGoesToAndroid() {
@@ -1309,8 +1396,8 @@
       #expect(calls.values == [true])
       // The same field starting over, and its caret moving, change nothing.
       view.textInputEditorChanged(
-        package: bank.package, inputType: bank.inputType, imeOptions: bank.imeOptions,
-        action: nil, isPassword: true, restarted: true)
+        display: bank.display, package: bank.package, inputType: bank.inputType,
+        imeOptions: bank.imeOptions, action: nil, isPassword: true, restarted: true)
       view.textInputCaretMoved(to: nil, displaySize: .zero)
       #expect(calls.values == [true])
       focusEditor()
@@ -1326,8 +1413,8 @@
       let exits: [(String, @MainActor (InputView) -> Void)] = [
         ("another editor", {
           $0.textInputEditorChanged(
-            package: notes.package, inputType: notes.inputType, imeOptions: notes.imeOptions,
-            action: nil, isPassword: false, restarted: false)
+              display: notes.display, package: notes.package, inputType: notes.inputType,
+              imeOptions: notes.imeOptions, action: nil, isPassword: false, restarted: false)
         }),
         ("no editor", { $0.textInputEditorLost() }),
         ("the session ends", { $0.textInput = nil }),

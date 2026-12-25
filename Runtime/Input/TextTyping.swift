@@ -20,6 +20,20 @@ final class TextTyping {
   }
 
   private(set) var editor: TextInputEditor?
+  /// A successful accessibility press still needs the input method to
+  /// confirm where the next letter will go.
+  private struct AccessibilityField {
+    let display: Int
+    let password: Bool
+    var confirmed = false
+
+    func matches(_ editor: TextInputEditor) -> Bool {
+      editor.display == display && editor.inputType != 0 && editor.isPassword == password
+    }
+  }
+  private var accessibilityField: AccessibilityField?
+  var hasAccessibilityTyping: Bool { accessibilityField?.confirmed == true }
+  var accessibilityTypingChanged: (Bool) -> Void = { _ in }
   /// There is no editor, but the keys go into a password, such as the one of the lock screen.
   private(set) var takesRawPassword = false
   private(set) var composer = TextComposer()
@@ -93,9 +107,58 @@ final class TextTyping {
   var isBlind: Bool { hasEditor && doubt.isBlind }
   var isComposing: Bool { composer.hasMarkedText }
 
+  /// The press and the editor change travel on separate sockets. Ask the
+  /// guest to settle the editor, including when it already looks right.
+  func activateAccessibilityField(display: Int, password: Bool) {
+    cancelAccessibilityTyping()
+    guard channel != nil, !takesRawPassword else { return }
+    interrupt()
+    accessibilityField = AccessibilityField(display: display, password: password)
+    inputMayMove()
+  }
+
+  func cancelAccessibilityTyping() {
+    let wasTyping = hasAccessibilityTyping
+    accessibilityField = nil
+    if wasTyping {
+      discardPendingInput()
+      accessibilityTypingChanged(false)
+    }
+  }
+
+  /// A real click takes over the keyboard and keeps the usual ordering
+  /// between the text already typed and the touch.
+  func clickedContent() { accessibilityField = nil }
+
+  /// A lost target must not flush waiting text or touches into a new one.
+  func discardPendingInput() {
+    holdEnd?()
+    holdEnd = nil
+    held = []
+    pointerTravel?()
+    pointerTravel = nil
+    isPointerBusy = false
+    stopWaiting()
+    gate.giveUp()
+    while let next = gate.next(namingKeys: false) {
+      if case .key(let key) = next.item, !key.isDown { postKey(key) }
+    }
+    gate = KeyGate()
+    let wasBlind = isBlind
+    doubt = InputDoubt()
+    dropMarkedText()
+    composer = TextComposer()
+    if wasBlind { blindnessChanged() }
+  }
+
   // MARK: - From the guest
 
   func editorChanged(_ new: TextInputEditor, restarted: Bool) {
+    if let field = accessibilityField,
+      !field.matches(new) || (field.confirmed && (!restarted || editor?.package != new.package))
+    {
+      cancelAccessibilityTyping()
+    }
     let had = hasEditor
     let usedTextSystem = usesTextSystem
     // The last change to the open text may still be on its way, and then it opens that text in
@@ -116,9 +179,12 @@ final class TextTyping {
     if usesTextSystem != usedTextSystem { editorPresenceChanged() }
     caretChanged()
     editorDidChange()
+    // The activation may have arrived before the first editor on this port.
+    if accessibilityField?.confirmed == false, !doubt.isOpen { inputMayMove() }
   }
 
   func editorLost() {
+    cancelAccessibilityTyping()
     guard editor != nil else { return }
     let usedTextSystem = usesTextSystem
     dropMarkedText()
@@ -136,6 +202,7 @@ final class TextTyping {
 
   func rawPasswordChanged(_ takes: Bool) {
     guard takes != takesRawPassword else { return }
+    if takes { cancelAccessibilityTyping() }
     takesRawPassword = takes
     editorDidChange()
   }
@@ -155,6 +222,14 @@ final class TextTyping {
     let wasBlind = isBlind
     if doubt.answered(through: sequence) {
       if wasBlind { blindnessChanged() }
+      if let field = accessibilityField, !field.confirmed {
+        if let editor, hasEditor, !takesRawPassword, field.matches(editor) {
+          accessibilityField?.confirmed = true
+          accessibilityTypingChanged(true)
+        } else {
+          cancelAccessibilityTyping()
+        }
+      }
       replayHeld()
     } else {
       askWhetherSettled()

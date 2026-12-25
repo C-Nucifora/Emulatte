@@ -6,15 +6,15 @@ let noRange = NSRange(location: NSNotFound, length: 0)
 
 /// A plain text field, the kind where Return makes a new line.
 let notes = TextInputEditor(
-  package: "com.example.notes", inputType: 0x20001, imeOptions: 0x4000_0000, customAction: nil,
-  isPassword: false)
+  display: 9, package: "com.example.notes", inputType: 0x20001, imeOptions: 0x4000_0000,
+  customAction: nil, isPassword: false)
 /// A password field whose Return key says Done.
 let bank = TextInputEditor(
-  package: "com.example.bank", inputType: 0x81, imeOptions: 6, customAction: nil,
+  display: 9, package: "com.example.bank", inputType: 0x81, imeOptions: 6, customAction: nil,
   isPassword: true)
 /// A single-line field whose Return key searches.
 let search = TextInputEditor(
-  package: "com.example.browser", inputType: 0x1, imeOptions: 0x3, customAction: nil,
+  display: 9, package: "com.example.browser", inputType: 0x1, imeOptions: 0x3, customAction: nil,
   isPassword: false)
 
 final class Recorder<Value> {

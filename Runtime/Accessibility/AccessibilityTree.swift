@@ -6,27 +6,69 @@ import PlayerInput
 struct DisplayGeometry {
   let video: CGRect
   let pixels: CGSize
+  var panel: GuestDisplayState?
 
   func frame(_ edges: GuestAccessibilityNode.Bounds) -> CGRect {
     guard !video.isEmpty, pixels.width > 0, pixels.height > 0,
       edges.right > edges.left, edges.bottom > edges.top
     else { return .zero }
+    var rect = CGRect(
+      x: CGFloat(edges.left), y: CGFloat(edges.top),
+      width: CGFloat(edges.right) - CGFloat(edges.left),
+      height: CGFloat(edges.bottom) - CGFloat(edges.top))
+    if let panel {
+      // A mode change and its first picture travel on different connections.
+      guard pixels == CGSize(width: panel.width, height: panel.height),
+        let projected = panel.panelRect(rect)
+      else { return .zero }
+      rect = projected
+    }
     let x = video.width / pixels.width
     let y = video.height / pixels.height
     let frame = CGRect(
-      x: video.minX + CGFloat(edges.left) * x, y: video.maxY - CGFloat(edges.bottom) * y,
-      width: (CGFloat(edges.right) - CGFloat(edges.left)) * x,
-      height: (CGFloat(edges.bottom) - CGFloat(edges.top)) * y)
+      x: video.minX + rect.minX * x, y: video.maxY - rect.maxY * y,
+      width: rect.width * x, height: rect.height * y)
     let visible = frame.intersection(video)
     return visible.isEmpty ? .zero : visible
   }
 }
 
-struct ElementAction: Sendable {
+@MainActor
+final class ElementAction {
   let element: ElementState
   let action: GuestAccessibilityAction
-  var text: String?
-  var selection: [Int]?
+  let text: String?
+  let selection: [Int]?
+  let pressed: Bool
+  private let role: GuestAccessibilityNode.Role?
+  private let password: Bool
+
+  init(
+    element: ElementState, action: GuestAccessibilityAction, text: String? = nil,
+    selection: [Int]? = nil, pressed: Bool = false
+  ) {
+    self.element = element
+    self.action = action
+    self.text = text
+    self.selection = selection
+    self.pressed = pressed
+    role = element.node?.role
+    password = element.node?.password == true
+  }
+
+  var hasSameTarget: Bool {
+    guard let node = element.node, node.isEnabled, element.tree != nil else { return false }
+    return node.role == role && (node.password == true) == password
+  }
+
+  var canSend: Bool {
+    guard hasSameTarget, element.offers(action) else { return false }
+    if let selection {
+      return selection.count == 2 && selection[0] >= 0 && selection[0] <= selection[1]
+        && selection[1] <= (element.node?.value?.utf16.count ?? 0)
+    }
+    return true
+  }
 }
 
 /// AppKit may read the whole hierarchy synchronously in response to a post.
@@ -40,6 +82,7 @@ final class AccessibilityTree: InputAccessibility {
   /// window may do that, or keys typed in another window would land in this app. The argument
   /// says whether a person asked for the action, which may bring the window forward like a click.
   var canAct: (_ asked: Bool) -> Bool = { _ in true }
+  var onInputFocusLost: () -> Void = {}
   var post: (Any, NSAccessibility.Notification) -> Void = { element, name in
     NSAccessibility.post(element: element, notification: name)
   }
@@ -53,6 +96,13 @@ final class AccessibilityTree: InputAccessibility {
   init(host: NSView, geometry: @escaping () -> DisplayGeometry) {
     self.host = host
     self.geometry = geometry
+  }
+
+  func inputFocusLost() { onInputFocusLost() }
+
+  // Android can send the last snapshot of a turn before its first frame.
+  func pictureChanged() {
+    if let host, !rootElements.isEmpty { post(host, .layoutChanged) }
   }
 
   func hitTest(_ point: NSPoint) -> NSAccessibilityElement? {
@@ -94,7 +144,8 @@ final class AccessibilityTree: InputAccessibility {
         if old.role != node.role || old.bounds != node.bounds || old.children != node.children
           || old.rows != node.rows || old.columns != node.columns || old.row != node.row
           || old.column != node.column || old.rowSpan != node.rowSpan || old.columnSpan != node.columnSpan
-          || old.actions != node.actions || element.state.parent !== parent
+          || old.actions != node.actions || old.password != node.password
+          || element.state.parent !== parent
         {
           layoutChanged = true
         }
@@ -132,7 +183,9 @@ final class AccessibilityTree: InputAccessibility {
     if let host, layoutChanged || !removed.isEmpty || previousRoots != rootElements.map(\.state.id) {
       post(host, .layoutChanged)
     }
-    if focusedElement !== previousFocus, let target = focusedElement as AnyObject? ?? host {
+    if focusedElement !== previousFocus, canAct(false),
+      let target = focusedElement as AnyObject? ?? host
+    {
       post(target, .focusedUIElementChanged)
     }
   }
@@ -149,7 +202,7 @@ final class AccessibilityTree: InputAccessibility {
     for element in removed { post(element, .uiElementDestroyed) }
     if let host, !removed.isEmpty {
       post(host, .layoutChanged)
-      if hadFocus { post(host, .focusedUIElementChanged) }
+      if hadFocus, canAct(false) { post(host, .focusedUIElementChanged) }
     }
   }
 }

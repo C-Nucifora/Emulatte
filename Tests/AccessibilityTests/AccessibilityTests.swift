@@ -115,6 +115,42 @@ struct AccessibilityTests {
     #expect(sent == 1)
   }
 
+  @Test func cursorFocusNeverClicksButEitherPressMethodCanActivateAField() throws {
+    let tree = makeTree()
+    tree.apply(
+      try snapshot(
+        """
+        {"id":1,"role":"textField","bounds":[0,0,20,20],"children":[],"actions":["click"]},
+        {"id":2,"role":"textArea","bounds":[0,20,20,40],"children":[],"actions":["focus"]}
+        """, roots: [1, 2]))
+    let click = try #require(tree.roots.first as? AndroidElement)
+    let focus = try #require(tree.roots.last as? AndroidElement)
+    var requests: [ElementAction] = []
+    var asked: [Bool] = []
+    tree.send = { requests.append($0) }
+    tree.canAct = { bringForward in
+      asked.append(bringForward)
+      return bringForward
+    }
+    #expect(!click.isAccessibilitySelectorAllowed(NSSelectorFromString("setAccessibilityFocused:")))
+    click.setAccessibilityFocused(true)
+    focus.setAccessibilityFocused(true)
+    #expect(asked == [false])
+    #expect(requests.isEmpty)
+
+    #expect(click.accessibilityPerformPress())
+    #expect(focus.accessibilityPerformPress())
+    focus.accessibilityPerformAction(.press)
+    #expect(asked == [false, true, true, true])
+    #expect(requests.map(\.action) == [.named("click"), .named("focus"), .named("focus")])
+    #expect(requests.map(\.pressed) == [true, true, true])
+    tree.canAct = { _ in true }
+    click.setAccessibilityFocused(true)
+    focus.setAccessibilityFocused(true)
+    #expect(requests.count == 4)
+    #expect(requests.last?.pressed == false)
+  }
+
   @Test func keepsIdentityAndPostsOnlyAfterTheSnapshotChanges() throws {
     let tree = makeTree()
     var posts: [NSAccessibility.Notification] = []
@@ -164,6 +200,28 @@ struct AccessibilityTests {
     #expect(!element.isAccessibilityElement())
     element.setAccessibilityValue("b")
     #expect(requests.count == 2)
+  }
+
+  @Test func aBackgroundWindowDoesNotClaimTheKeyboardOrAnnounceFocus() throws {
+    let tree = makeTree()
+    var notifications: [NSAccessibility.Notification] = []
+    tree.post = { _, name in notifications.append(name) }
+    var isKey = false
+    tree.canAct = { _ in isKey }
+    let fields = """
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],"focused":true},
+      {"id":2,"role":"textField","bounds":[0,20,80,40],"children":[],"focused":true}
+      """
+    tree.apply(try snapshot(fields, roots: [1, 2], focus: 2))
+    let remembered = try #require(tree.roots.first as? AndroidElement)
+    let current = try #require(tree.roots.last as? AndroidElement)
+    #expect(!current.isAccessibilityFocused())
+    isKey = true
+    #expect(!remembered.isAccessibilityFocused())
+    #expect(current.isAccessibilityFocused())
+    isKey = false
+    tree.clear()
+    #expect(!notifications.contains(.focusedUIElementChanged))
   }
 
   @Test func mapsFrontWindowAndSkipsMissingOrCyclicChildren() throws {
@@ -226,20 +284,52 @@ struct AccessibilityTests {
     let button = try #require(tree.roots.first)
     #expect(button.accessibilityFrame() == CGRect(x: 90, y: 535, width: 50, height: 50))
 
-    // DisplayWindow clears sourceSize until the new layout presents its first frame.
-    video.geometry = DisplayGeometry(video: .zero, pixels: .zero)
+    // The old portrait picture stays until a landscape frame arrives. Its
+    // mode no longer matches the bounds in Android's new snapshot.
+    let json = #"{"id":7,"port":1,"width":1200,"height":600,"rotation":0,"density":320}"#
+    video.geometry.panel = try JSONDecoder().decode(GuestDisplayState.self, from: Data(json.utf8))
     tree.apply(
       try snapshot(
         #"{"id":1,"role":"button","bounds":[1050,20,1150,120],"children":[]}"#, seq: 2))
     #expect(button.accessibilityFrame() == .zero)
     #expect(tree.hitTest(CGPoint(x: 590, y: 300)) == nil)
 
+    var updated: CGRect?
+    tree.post = { _, name in
+      if name == .layoutChanged { updated = button.accessibilityFrame() }
+    }
     video.geometry = DisplayGeometry(
       video: CGRect(x: 40, y: 60, width: 600, height: 300),
-      pixels: CGSize(width: 1200, height: 600))
+      pixels: CGSize(width: 1200, height: 600), panel: video.geometry.panel)
+    tree.pictureChanged()
+    #expect(updated == CGRect(x: 565, y: 300, width: 50, height: 50))
     #expect(button.accessibilityFrame() == CGRect(x: 565, y: 300, width: 50, height: 50))
     #expect(tree.hitTest(CGPoint(x: 590, y: 325)) === button)
     #expect(tree.hitTest(CGPoint(x: 590, y: 370)) == nil)
+  }
+
+  @Test func hitTestsFollowThePanelThroughQuarterAndHalfTurns() throws {
+    let bounds = #"{"id":1,"role":"button","bounds":[10,20,30,60],"children":[]}"#
+    for (degrees, width, height, frame) in [
+      (90, 100, 200, CGRect(x: -80, y: 115, width: 20, height: 10)),
+      (180, 200, 100, CGRect(x: -15, y: 40, width: 10, height: 20)),
+      (270, 100, 200, CGRect(x: -90, y: 35, width: 20, height: 10)),
+    ] {
+      let json = """
+        {"id":7,"port":1,"width":\(width),"height":\(height),"rotation":\(degrees),"density":320}
+        """
+      let panel = try JSONDecoder().decode(GuestDisplayState.self, from: Data(json.utf8))
+      let video = CGRect(x: -100, y: 30, width: CGFloat(width) / 2, height: CGFloat(height) / 2)
+      let tree = AccessibilityTree(host: host) {
+        DisplayGeometry(video: video, pixels: CGSize(width: width, height: height), panel: panel)
+      }
+      tree.post = { _, _ in }
+      tree.apply(try snapshot(bounds))
+      let button = try #require(tree.roots.first)
+      #expect(button.accessibilityFrame() == frame)
+      #expect(tree.hitTest(CGPoint(x: frame.midX, y: frame.midY)) === button)
+      #expect(tree.hitTest(CGPoint(x: video.minX - 1, y: frame.midY)) == nil)
+    }
   }
 
   @Test func respectsMaskedValuesSeparateLabelsAndOmittedRanges() throws {

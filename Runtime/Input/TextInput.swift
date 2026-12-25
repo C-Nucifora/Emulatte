@@ -49,6 +49,8 @@ enum TextOperation: Equatable {
 
 /// The Android editor that has input on this view's display.
 struct TextInputEditor: Equatable {
+  /// Android's current logical display id. The session itself follows a port.
+  var display: Int
   var package: String
   /// `android.text.InputType` bits.
   var inputType: Int

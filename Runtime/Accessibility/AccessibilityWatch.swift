@@ -10,7 +10,10 @@ public final class AccessibilityWatch {
   private let permission: AccessibilityGrant
   private var paused = false
 
-  public init(guest: GuestClient, display: Int, input: InputView) {
+  package init(
+    guest: GuestClient, display: Int, input: InputView,
+    panel: @escaping @MainActor () -> GuestDisplayState?
+  ) {
     self.display = display
     let permission = AccessibilityGrant(guest: guest)
     self.permission = permission
@@ -20,20 +23,21 @@ public final class AccessibilityWatch {
       }
       // The picture's own size, which a covered window keeps. Its touch size is zero then.
       let video = window.convertToScreen(input.convert(input.pictureRect, to: nil))
-      // The window has already turned. Use the displayed frame's dimensions,
-      // since the panel mode from guest.displays() ignores rotation.
-      return DisplayGeometry(video: video, pixels: input.pictureSize)
+      return DisplayGeometry(video: video, pixels: input.pictureSize, panel: panel())
     }
-    tree.canAct = { [weak input] asked in
+    tree.canAct = { [weak input, weak tree] asked in
       guard permission.current != nil, AccessibilityStream.needed,
-        let input, input.isInputEnabled, let window = input.window,
+        let input, let tree, input.guestAccessibility === tree,
+        input.isInputEnabled, let window = input.window,
         window.attachedSheet == nil
       else { return false }
-      if asked && !window.isKeyWindow {
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
+      if asked {
+        if !NSApp.isActive { NSApp.activate() }
+        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
       }
-      return window.isKeyWindow
+      // DisplayWindow focuses the video when its window becomes key. Leave
+      // an existing native responder in charge of its own keyboard.
+      return input.isAccessibilityInputTarget
     }
     let mirror = DisplayMirror(
       tree: tree,
@@ -54,11 +58,19 @@ public final class AccessibilityWatch {
           element: window, notification: .announcementRequested,
           userInfo: [.announcement: text, .priority: priority.rawValue])
       })
-    mirror.setTyping = { [weak input] in input?.setAccessibilityTyping($0) }
+    mirror.willPressField = { [weak input, weak tree] in
+      guard let input, let tree, input.guestAccessibility === tree else { return }
+      input.willPressAccessibilityField()
+    }
+    mirror.setTyping = { [weak input, weak tree] field in
+      guard let input, let tree, input.guestAccessibility === tree else { return }
+      input.setAccessibilityTyping(
+        display: display, password: field.map { $0.node?.password == true })
+    }
     stream = AccessibilityStream(
       reset: { [weak input] in
-        if input?.guestAccessibility === tree { input?.guestAccessibility = nil }
         mirror.clear()
+        if input?.guestAccessibility === tree { input?.guestAccessibility = nil }
       },
       run: { [weak input] in
         guard !Task.isCancelled, AccessibilityStream.needed, let grant = permission.current,
@@ -97,12 +109,19 @@ final class DisplayMirror {
   private let announce: @MainActor (String, Bool) -> Void
   private var pendingAnnouncement: Task<Void, Never>?
   private var highPriority = false
-  private var awaitingSnapshot = false
+  private var awaitingSnapshot = true
   private var actions: AsyncStream<ElementAction>.Continuation?
   private var sender: Task<Void, Never>?
-  private var typingField: ElementState?
-  private var typingEnabled = false
-  var setTyping: (Bool) -> Void = { _ in }
+  private struct FieldPress {
+    let request: ElementAction
+    let previousFocus: NSAccessibilityElement?
+    var accepted = false
+    var hadFocus = false
+    var typing = false
+  }
+  private var fieldPress: FieldPress?
+  var willPressField: () -> Void = {}
+  var setTyping: (ElementState?) -> Void = { _ in }
 
   init(
     tree: AccessibilityTree,
@@ -113,6 +132,7 @@ final class DisplayMirror {
     self.perform = perform
     self.announce = announce
     tree.send = { [weak self] in self?.enqueue($0) }
+    tree.onInputFocusLost = { [weak self] in self?.inputFocusLost() }
   }
 
   deinit {
@@ -131,35 +151,61 @@ final class DisplayMirror {
     case .locked, .disconnected: clear()
     case .announce(let text, let high):
       guard !awaitingSnapshot, !text.isEmpty else { return }
+      guard tree.canAct(false) else { return cancelAnnouncement() }
       pendingAnnouncement?.cancel()
       highPriority = highPriority || high
       pendingAnnouncement = Task { [weak self] in
         do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
         guard let self, !Task.isCancelled else { return }
-        self.announce(text, self.highPriority)
+        let high = self.highPriority
         self.highPriority = false
         self.pendingAnnouncement = nil
+        if self.tree.canAct(false) { self.announce(text, high) }
       }
     }
   }
 
   func clear() {
     awaitingSnapshot = true
+    inputFocusLost()
+    tree.clear()
+  }
+
+  private func cancelAnnouncement() {
     pendingAnnouncement?.cancel()
     pendingAnnouncement = nil
     highPriority = false
+  }
+
+  /// Keep the tree readable while covered, but never resume an old request
+  /// or announcement when the window gets the keyboard back.
+  private func inputFocusLost() {
+    cancelAnnouncement()
     actions?.finish()
     actions = nil
     sender?.cancel()
     sender = nil
-    typingField = nil
-    typingEnabled = false
-    setTyping(false)
-    tree.clear()
+    cancelTyping()
+  }
+
+  private func cancelTyping() {
+    let wasTyping = fieldPress?.typing == true
+    fieldPress = nil
+    if wasTyping { setTyping(nil) }
   }
 
   /// Preserve edit order without making AppKit wait for a reply.
   private func enqueue(_ request: ElementAction) {
+    if request.pressed {
+      cancelTyping()
+      if request.element.node?.role.isField == true {
+        willPressField()
+        fieldPress = FieldPress(request: request, previousFocus: tree.focusedElement)
+        updateTyping()
+      }
+    } else if request.action == .named("focus"), request.element !== fieldPress?.request.element {
+      cancelTyping()
+    }
     if actions == nil {
       let (queue, continuation) = AsyncStream.makeStream(of: ElementAction.self)
       actions = continuation
@@ -168,17 +214,24 @@ final class DisplayMirror {
           guard !Task.isCancelled else { return }
           // A newer snapshot may have cut the value while an earlier edit ran, and the person
           // may have moved on to another window.
-          guard request.element.offers(request.action), self?.tree.canAct(false) == true
-          else { continue }
+          guard self?.tree.canAct(false) == true else {
+            self?.inputFocusLost()
+            return
+          }
+          guard request.canSend else {
+            if self?.fieldPress?.request === request { self?.cancelTyping() }
+            continue
+          }
           do {
             try await perform(request)
-            guard !Task.isCancelled, request.element.tree != nil else { continue }
-            self?.accepted(request)
+            guard !Task.isCancelled, self?.fieldPress?.request === request else { continue }
+            self?.fieldPress?.accepted = true
+            self?.updateTyping()
           } catch GuestAccessibilityError.locked, GuestAccessibilityError.disabled {
             if !Task.isCancelled { self?.clear() }
             return
           } catch {
-            // A refused or stale action changes nothing in the mirror.
+            if self?.fieldPress?.request === request { self?.cancelTyping() }
           }
         }
       }
@@ -186,25 +239,23 @@ final class DisplayMirror {
     actions?.yield(request)
   }
 
-  private func accepted(_ request: ElementAction) {
-    // a11yFocus only asks Android to reveal the view. It can succeed without
-    // moving input focus, even when the field already reports focus.
-    guard request.element.node?.role.isField == true,
-      request.action == .named("focus") || request.action == .named("click")
-    else { return }
-    if typingEnabled && tree.focusedElement !== request.element.proxy { setTyping(false) }
-    typingField = request.element
-    typingEnabled = false
-    if tree.focusedElement === typingField?.proxy { updateTyping() }
-  }
-
-  // Either the snapshot or the action reply may arrive first.
+  // The reply and the focused snapshot can arrive in either order. Once
+  // focus leaves the pressed field, a late answer cannot select it again.
   private func updateTyping() {
-    guard let field = typingField else { return }
-    let focused = tree.focusedElement === field.proxy && field.node?.role.isField == true
-    if !focused && (typingEnabled || field.tree == nil) { typingField = nil }
-    guard focused != typingEnabled else { return }
-    typingEnabled = focused
-    setTyping(focused)
+    guard let press = fieldPress else { return }
+    guard press.request.hasSameTarget, tree.canAct(false) else { return cancelTyping() }
+    let field = press.request.element
+    guard tree.focusedElement === field.proxy else {
+      if press.hadFocus
+        || (tree.focusedElement != nil && tree.focusedElement !== press.previousFocus)
+      {
+        cancelTyping()
+      }
+      return
+    }
+    fieldPress?.hadFocus = true
+    guard press.accepted, !press.typing else { return }
+    fieldPress?.typing = true
+    setTyping(field)
   }
 }

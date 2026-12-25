@@ -7,6 +7,8 @@ public protocol InputAccessibility: AnyObject {
   var roots: [NSAccessibilityElement] { get }
   var focusedElement: NSAccessibilityElement? { get }
   func hitTest(_ point: NSPoint) -> NSAccessibilityElement?
+  func inputFocusLost()
+  func pictureChanged()
 }
 
 /// Sends the keyboard, mouse and trackpad input of one window to one guest
@@ -51,7 +53,15 @@ public final class InputView: NSView, NSMenuItemValidation {
   public var onFocusLost: (() -> Void)?
   public enum ClipboardDestination { case mac, android }
   public var onCopyText: ((ClipboardDestination) -> Void)?
-  var clickedContent = false
+  var clickedContent = false {
+    didSet {
+      if clickedContent {
+        typing.clickedContent()
+        // A late answer to an earlier AX press must not redirect this click.
+        guestAccessibility?.inputFocusLost()
+      }
+    }
+  }
   /// The view that a person was typing in when its window stopped being key, until the app or
   /// another Android window takes over. Opening the emoji picker may take key status from the
   /// window, and what is picked then still belongs here. Android's own focus has not moved.
@@ -59,8 +69,21 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// The emoji picker, dictation and input methods may put text into the Android editor. They
   /// reach the view without a key press, so `canType` does not stop them.
   private var acceptsText: Bool { isInputEnabled && (hasTypingFocus || Self.lender === self) }
-  private var typingFromAccessibility = false
-  private var hasTypingFocus: Bool { clickedContent || typingFromAccessibility }
+  private var hasTypingFocus: Bool {
+    clickedContent
+      || (typing.hasAccessibilityTyping && isAccessibilityInputTarget
+        && (!typing.typesPassword || secureInput.isOn))
+  }
+
+  /// A cursor movement, an action reply and a delayed announcement must
+  /// never take the keyboard away from the current responder.
+  package var isAccessibilityInputTarget: Bool {
+    guard guestAccessibility != nil, isInputEnabled, let window, window.attachedSheet == nil,
+      window.firstResponder === self, !window.isMiniaturized
+    else { return false }
+    let focus = keyboardFocus
+    return focus.isKeyWindow && focus.isAppActive
+  }
 
   public weak var guestAccessibility: (any InputAccessibility)?
 
@@ -84,12 +107,12 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   /// VoiceOver does not read the message that appears over the video. Once per visit is enough.
   private func sayHowToType() {
-    guard guestAccessibility != nil, !saidHowToType, let window else { return }
+    guard isAccessibilityInputTarget, !saidHowToType, let window else { return }
     saidHowToType = true
     NSAccessibility.post(
       element: window, notification: .announcementRequested,
       userInfo: [
-        .announcement: "Click in this window or focus a text field to type.",
+        .announcement: "Click in this window or activate a text field to type.",
         .priority: NSAccessibilityPriorityLevel.high.rawValue,
       ])
   }
@@ -111,15 +134,28 @@ public final class InputView: NSView, NSMenuItemValidation {
   public override var accessibilityFocusedUIElement: Any? {
     guard Thread.isMainThread else { return super.accessibilityFocusedUIElement }
     let result = MainActor.assumeIsolated {
-      AccessibilityResult(element: guestAccessibility?.focusedElement)
+      AccessibilityResult(
+        element: isAccessibilityInputTarget ? guestAccessibility?.focusedElement : nil)
     }
     return result.element ?? super.accessibilityFocusedUIElement
   }
 
-  public func setAccessibilityTyping(_ enabled: Bool) {
-    typingFromAccessibility = enabled && isInputEnabled && window?.isKeyWindow == true
-      && window?.makeFirstResponder(self) == true
-    if typingFromAccessibility { onContentClick?() }
+  /// A click in the previous editor cannot authorize typing while a press
+  /// moves Android's keyboard. The new field might be a password.
+  package func willPressAccessibilityField() {
+    if Self.lender === self { Self.lender = nil }
+    guard clickedContent else { return }
+    clickedContent = false
+    typing.discardPendingInput()
+    releaseTyping()
+  }
+
+  package func setAccessibilityTyping(display: Int, password: Bool?) {
+    guard let password, isAccessibilityInputTarget else {
+      typing.cancelAccessibilityTyping()
+      return
+    }
+    typing.activateAccessibilityField(display: display, password: password)
   }
 
   /// The guest's text session for this display, or nil to send raw keys only.
@@ -160,7 +196,7 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   /// The engine has one keyboard. Making a Mac window key does not select
   /// Android's focused display. Require a click, a finger of the game controls or
-  /// confirmed field focus on each switch. An Android editor that still has input here does not stand in for either.
+  /// an explicit field activation on each switch. A remembered editor is not enough.
   private func canType() -> Bool {
     guard isInputEnabled, window?.isKeyWindow == true else { return false }
     guard hasTypingFocus else {
@@ -182,7 +218,11 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// The size in pixels of the picture on screen, or zero when there is none. It outlasts
   /// `sourceSize`, which is zero while touches wait for the next frame, as in a covered
   /// window that kept its last picture. Accessibility places Android's elements by it.
-  public var pictureSize = CGSize.zero
+  public var pictureSize = CGSize.zero {
+    didSet {
+      if pictureSize != oldValue { guestAccessibility?.pictureChanged() }
+    }
+  }
   /// Where that picture appears in the view: aspect fitted and centered.
   public var pictureRect: CGRect { TouchMapping(source: pictureSize, bounds: bounds).video }
 
@@ -222,18 +262,26 @@ public final class InputView: NSView, NSMenuItemValidation {
       self?.passwordKeys.reset()
       self?.updateSecureInput()
     }
+    typing.accessibilityTypingChanged = { [weak self] enabled in
+      guard let self else { return }
+      if enabled {
+        guard self.hasTypingFocus else { return self.typing.cancelAccessibilityTyping() }
+        self.onContentClick?()
+      } else {
+        self.releaseTyping()
+      }
+    }
+  }
+
+  private var keyboardFocus: (isKeyWindow: Bool, isAppActive: Bool) {
+    hasKeyboardFocus?() ?? (window?.isKeyWindow == true, window != nil && NSApp?.isActive == true)
   }
 
   /// Secure event input is on exactly while a password can be typed here. Every way out of
   /// that state ends here: another editor or none, a lost session, a pause, the view or the
   /// window losing the keyboard, the app going to the background, the window closing.
   private func updateSecureInput() {
-    let focus =
-      hasKeyboardFocus?()
-      ?? (
-        isKeyWindow: window?.isKeyWindow == true,
-        isAppActive: window != nil && NSApp?.isActive == true
-      )
+    let focus = keyboardFocus
     secureInput.update(
       SecureInput.Facts(
         isPasswordEditor: typing.typesPassword || typing.takesRawPassword,
@@ -246,20 +294,31 @@ public final class InputView: NSView, NSMenuItemValidation {
     fatalError("InputView needs a display and an engine connection")
   }
 
+  /// This port may now belong to a different Android display.
+  package func displayDisconnected() {
+    typing.discardPendingInput()
+    releaseInput()
+  }
+
   /// Releases every key and touch this view holds down in the guest. Text that the Mac's
   /// input method has open stays in the Android editor as it is.
   public func releaseInput() {
     clickedContent = false
-    typingFromAccessibility = false
+    guestAccessibility?.inputFocusLost()
+    typing.cancelAccessibilityTyping()
     if Self.lender === self { Self.lender = nil }
     saidHowToType = false
     gamepad.setActive(false)
     typing.interrupt()
+    releaseTyping()
+    updateSecureInput()
+    onFocusLost?()
+  }
+
+  private func releaseTyping() {
     typing.textKeys = []
     passwordKeys.reset()
     releaseHeldInput()
-    updateSecureInput()
-    onFocusLost?()
   }
 
   private func releaseHeldInput() {
@@ -364,6 +423,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     super.viewDidMoveToWindow()
     let center = NotificationCenter.default
     center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+    center.removeObserver(self, name: NSWindow.willBeginSheetNotification, object: nil)
     center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
     center.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
     center.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: nil)
@@ -385,13 +445,17 @@ public final class InputView: NSView, NSMenuItemValidation {
     center.addObserver(
       self, selector: #selector(windowResignedKey(_:)),
       name: NSWindow.didResignKeyNotification, object: window)
+    center.addObserver(
+      self, selector: #selector(sheetWillOpen(_:)),
+      name: NSWindow.willBeginSheetNotification, object: window)
   }
 
+  @objc private func sheetWillOpen(_ note: Notification) { releaseInput() }
   @objc private func menuOpened(_ note: Notification) { releaseHeldInput() }
   /// The two notifications that take the keyboard away settle secure event input themselves,
   /// whatever the window and the app still say. Nothing else might come to correct it.
   @objc private func windowResignedKey(_ note: Notification) {
-    let wasTyping = hasTypingFocus
+    let wasTyping = clickedContent
     releaseInput()
     if wasTyping { Self.lender = self }
     secureInput.set(false)
@@ -399,6 +463,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   @objc private func keyboardFocusChanged(_ note: Notification) {
     updateSecureInput()
     if note.name == NSApplication.didResignActiveNotification {
+      releaseInput()
       secureInput.set(false)
       Self.lender = nil
     } else if note.name == NSWindow.didBecomeKeyNotification, Self.lender !== self {
@@ -796,13 +861,13 @@ extension InputView {
 
   /// An editor on this display took Android's input, or started over with its text changed.
   public func textInputEditorChanged(
-    package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
+    display: Int, package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
     restarted: Bool
   ) {
     typing.editorChanged(
       TextInputEditor(
-        package: package, inputType: inputType, imeOptions: imeOptions, customAction: action,
-        isPassword: isPassword), restarted: restarted)
+        display: display, package: package, inputType: inputType, imeOptions: imeOptions,
+        customAction: action, isPassword: isPassword), restarted: restarted)
   }
 
   /// No editor on this display has Android's input now, or the guest is not connected.
