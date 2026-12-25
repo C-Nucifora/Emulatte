@@ -8,12 +8,20 @@ struct RuntimeView: View {
   @ObservedObject var session: RuntimeManager
   @ObservedObject var updates: InstanceUpdates
   @State private var availableGiB: Int?
+  @State private var savedSharing: UUID?
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
   private static let acceptsOwnParts = SystemSignatures().isDevelopmentBuild
 
   private var imageFolder: Binding<URL?> {
     Binding(get: { session.settings.images }, set: session.chooseImages)
+  }
+
+  private var stoppedInstance: UUID? {
+    guard session.canChangeInstance, session.settings.mode == .managed,
+      model.accessibilitySession == nil
+    else { return nil }
+    return session.settings.selection?.id
   }
 
   private var needsImage: Bool {
@@ -115,7 +123,21 @@ struct RuntimeView: View {
           .id(ObjectIdentifier(accessibility))
       } else {
         Section("Android accessibility") {
-          Text("Start Android to manage sharing with VoiceOver and Switch Control.")
+          if let id = stoppedInstance, savedSharing == id {
+            Text("Android is stopped. You can withdraw this instance’s saved permission now.")
+            Button("Stop Sharing Android Text and Controls") {
+              guard stoppedInstance == id else { return }
+              AccessibilityConsent.withdraw(managedInstance: id)
+              savedSharing = nil
+            }
+          } else {
+            Text("Start Android to manage sharing with VoiceOver and Switch Control.")
+          }
+        }
+        .onChange(of: stoppedInstance, initial: true) {
+          savedSharing = stoppedInstance.flatMap { id in
+            AccessibilityConsent(managedInstance: id).canTurnOff ? id : nil
+          }
         }
       }
       if let pid = session.enginePID {

@@ -66,8 +66,10 @@ that instance before the engine can switch disks. It restores them only
 if the engine refuses and reports the same pending and previous disks.
 An automatic return from an unused disk keeps the existing choice.
 Before restoring a backup or changing disks outside Emulatte, stop sharing
-in Emulatte Settings. The manager cannot see a revocation that happened
-on a disk you replaced while it was disconnected.
+in Emulatte Settings. You can withdraw permission for the selected local
+instance while Android is stopped. An attached guest must be connected so
+that Emulatte can identify it. The manager cannot see a revocation that
+happened on a disk you replaced while it was disconnected.
 
 ## Wiring
 
