@@ -41,6 +41,11 @@ final class TextInputOrder {
     static final int SETTLES = 3;
     /** Keys that passed and that no operation has named yet. Older ones are forgotten. */
     static final int MAX_SEEN = 64;
+    /**
+     * How often an operation may find its own keys but not the overdue ones before them. By then
+     * the overdue keys were never coming.
+     */
+    static final int MAX_DOUBTS = 2;
     /** Keys one operation can name. The Mac counts the older ones it leaves out. */
     static final int MAX_KEYS = 32;
 
@@ -66,11 +71,11 @@ final class TextInputOrder {
         long look;
         long lookedAt;
 
-        Waiting(int[] keys, int skipped, long deadline) {
+        Waiting(int[] keys, int skipped, long deadline, int overdue) {
             this.keys = keys;
             this.skipped = skipped;
             this.deadline = deadline;
-            this.extensions = keys.length + Math.min(skipped, MAX_SEEN);
+            this.extensions = keys.length + Math.min(skipped, MAX_SEEN) + overdue;
             this.passed = keys.length == 0;
         }
 
@@ -85,6 +90,13 @@ final class TextInputOrder {
     private final ArrayDeque<Integer> mSeen = new ArrayDeque<>();
     /** Keys that passed after that one and no longer fit in the list. */
     private long mForgotten;
+    /**
+     * Keys that operations gave up on, oldest first. They can still pass, and then come before
+     * any key the Mac sent later. Taken for a later press of the same key, a late one would let
+     * the next operation go too soon, and so on with every operation after that.
+     */
+    private final ArrayDeque<Integer> mOverdue = new ArrayDeque<>();
+    private int mDoubts;
     private final ArrayDeque<Waiting> mWaiting = new ArrayDeque<>();
     /** For each operation that went to the editor, the confirm that shows the app ran it. */
     private final ArrayDeque<Long> mUnconfirmed = new ArrayDeque<>();
@@ -101,14 +113,22 @@ final class TextInputOrder {
      * oldest first. If there were too many to name, {@code skipped} counts the older ones.
      */
     void add(int[] keys, int skipped, long now) {
-        mWaiting.addLast(new Waiting(keys, skipped, now + KEY_WAIT_MILLIS));
+        mWaiting.addLast(new Waiting(keys, skipped, now + KEY_WAIT_MILLIS, mOverdue.size()));
     }
 
     /** The input method saw a key and is about to answer the app. */
     void keySeen(int key, long now) {
         if (mSeen.size() == MAX_SEEN) {
-            mSeen.removeFirst();
-            mForgotten++;
+            int oldest = mSeen.removeFirst();
+            if (!mOverdue.isEmpty() && mOverdue.peekFirst() == oldest) {
+                mOverdue.removeFirst();
+            } else {
+                mForgotten++;
+            }
+        }
+        if (!mOverdue.contains(key)) {
+            // Keys pass in the order they were sent, so the overdue ones are not coming.
+            mOverdue.clear();
         }
         mSeen.addLast(key);
         mSettleAt = Math.max(mSettleAt, mStarted + SETTLES);
@@ -123,13 +143,15 @@ final class TextInputOrder {
         Waiting head = mWaiting.peekFirst();
         if (head != null) {
             if (!head.passed) {
-                head.passed = match(head);
+                head.passed = match(head, true);
                 if (!head.passed && head.look > 0 && mDone >= head.look) {
                     if (head.extensions > 0 && now - head.lookedAt >= BUSY_MILLIS) {
                         head.waitAgain(now);
                     } else {
-                        // A key that has not passed by now never will.
-                        giveUp(head);
+                        // Its own keys may have passed and only the overdue ones not.
+                        if (!match(head, false)) {
+                            giveUp(head);
+                        }
                         head.passed = true;
                     }
                 }
@@ -198,6 +220,8 @@ final class TextInputOrder {
     void reset() {
         mSeen.clear();
         mForgotten = 0;
+        mOverdue.clear();
+        mDoubts = 0;
         mWaiting.clear();
         mUnconfirmed.clear();
         mStarted = 0;
@@ -214,13 +238,25 @@ final class TextInputOrder {
     /**
      * Looks for the keys the operation names among the keys that passed: all of them, together
      * and in order, after as many others as the Mac left out. Those keys and the ones before
-     * them are then forgotten. Later ones belong to the next operation.
+     * them are then forgotten. Later ones belong to the next operation. With {@code overdue},
+     * the keys that earlier operations gave up on have to have passed before them.
      */
-    private boolean match(Waiting head) {
+    private boolean match(Waiting head, boolean overdue) {
         Integer[] seen = mSeen.toArray(new Integer[0]);
         int length = head.keys.length;
+        int late = 0;
+        if (overdue) {
+            for (int key : mOverdue) {
+                while (late < seen.length && seen[late] != key) {
+                    late++;
+                }
+                if (late++ >= seen.length) {
+                    return false;
+                }
+            }
+        }
         // The forgotten keys are the oldest ones that the Mac left out.
-        long first = Math.max(0, head.skipped - mForgotten);
+        long first = late + Math.max(0, head.skipped - mForgotten);
         for (long from = first; from + length <= seen.length; from++) {
             int at = (int) from;
             boolean same = true;
@@ -229,6 +265,10 @@ final class TextInputOrder {
             }
             if (same) {
                 forget(at + length);
+                if (overdue || ++mDoubts >= MAX_DOUBTS) {
+                    mOverdue.clear();
+                    mDoubts = 0;
+                }
                 return true;
             }
         }
@@ -237,20 +277,32 @@ final class TextInputOrder {
 
     /**
      * Forgets those of the operation's keys that did pass. Left in the list, they would stand in
-     * for the same keys pressed again, and the next operation would overtake those.
+     * for the same keys pressed again, and the next operation would overtake those. The keys
+     * after the last one that passed are now overdue.
      */
     private void giveUp(Waiting head) {
         Integer[] seen = mSeen.toArray(new Integer[0]);
-        int past = 0;
         for (int key : head.keys) {
+            mOverdue.addLast(key);
+        }
+        int past = 0;
+        int index = 0;
+        int passed = 0;
+        for (int key : mOverdue) {
+            index++;
             for (int i = past; i < seen.length; i++) {
                 if (seen[i] == key) {
                     past = i + 1;
+                    passed = index;
                     break;
                 }
             }
         }
         forget(past);
+        for (int i = Math.max(passed, mOverdue.size() - MAX_SEEN); i > 0; i--) {
+            mOverdue.removeFirst();
+        }
+        mDoubts = 0;
     }
 
     /** Forgets the oldest keys that passed. The next operation counts from here. */

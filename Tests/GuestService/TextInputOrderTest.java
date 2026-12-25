@@ -2,6 +2,8 @@ package org.local.emulatte.guest;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.PriorityQueue;
 import java.util.Random;
 
@@ -262,6 +264,61 @@ final class TextInputOrderTest {
             confirms(order, 202);
             equal(TextInputOrder.Step.APPLY, sThen);
         });
+        test("order: a key that passes after its operation gave up is not taken for the next", () -> {
+            TextInputOrder order = new TextInputOrder();
+            int[] press = {BACKSPACE, -BACKSPACE};
+            order.add(press, 0, 0);
+            confirms(order, 0);
+            confirms(order, TextInputOrder.KEY_WAIT_MILLIS);
+            equal(TextInputOrder.Step.APPLY, sThen);
+            // The press passes at last. The next one is still on its way.
+            order.keySeen(BACKSPACE, 300);
+            order.keySeen(-BACKSPACE, 300);
+            confirms(order, 300);
+            order.add(press, 0, 310);
+            confirms(order, 310);
+            equal(TextInputOrder.Step.WAIT, sThen);
+            order.keySeen(BACKSPACE, 320);
+            order.keySeen(-BACKSPACE, 320);
+            confirms(order, 320);
+            equal(TextInputOrder.Step.APPLY, sThen);
+            // And nothing is left over for the one after that.
+            order.add(press, 0, 330);
+            confirms(order, 330);
+            equal(TextInputOrder.Step.WAIT, sThen);
+        });
+        test("order: a key that never comes holds up only two more operations", () -> {
+            TextInputOrder order = new TextInputOrder();
+            int[] press = {BACKSPACE, -BACKSPACE};
+            order.add(press, 0, 0);
+            confirms(order, TextInputOrder.KEY_WAIT_MILLIS);
+            equal(TextInputOrder.Step.APPLY, sThen);
+            int held = 0;
+            for (long now = 1_000; now < 6_000; now += 1_000) {
+                order.keySeen(BACKSPACE, now);
+                order.keySeen(-BACKSPACE, now);
+                order.add(press, 0, now);
+                confirms(order, now);
+                if (sThen == TextInputOrder.Step.WAIT) {
+                    held++;
+                    confirms(order, now + TextInputOrder.KEY_WAIT_MILLIS);
+                }
+                equal(TextInputOrder.Step.APPLY, sThen);
+                confirms(order, now + 500);
+            }
+            equal(TextInputOrder.MAX_DOUBTS, held);
+
+            // Another key that passes shows at once that the first is not coming.
+            order.add(new int[] {TAB}, 0, 7_000);
+            confirms(order, 7_000);
+            confirms(order, 7_000 + TextInputOrder.KEY_WAIT_MILLIS);
+            equal(TextInputOrder.Step.APPLY, sThen);
+            order.keySeen(BACKSPACE, 7_200);
+            order.keySeen(-BACKSPACE, 7_200);
+            order.add(press, 0, 7_200);
+            confirms(order, 7_200);
+            equal(TextInputOrder.Step.APPLY, sThen);
+        });
         test("order: a full list does not hide that the last press is missing", () -> {
             TextInputOrder order = new TextInputOrder();
             int presses = 40;
@@ -339,6 +396,25 @@ final class TextInputOrderTest {
                 check(model.lost.isEmpty(), "seed " + seed + " lost " + model.lost);
                 check(model.misplaced.isEmpty(), "seed " + seed + " misplaced " + model.misplaced);
             }
+        });
+
+        test("model: a keyboard that stalls upsets only the text behind the late keys", () -> {
+            int late = 0;
+            int upset = 0;
+            for (int seed = 0; seed < 4_000; seed++) {
+                Model model = new Model(seed, true, false);
+                model.stalls = true;
+                model.run();
+                check(model.finished(), "seed " + seed + " did not finish");
+                late += model.overtaken(true);
+                if (model.overtaken(false) > 0) {
+                    upset++;
+                }
+            }
+            // Android gives a key no number, so after several stalls in a row two presses of
+            // the same key can still be mixed up.
+            check(upset <= 4, upset + " runs upset text behind keys that were on time");
+            check(late > 0, "the model must be able to make a key late");
         });
 
         System.out.println((sRun - sFailed) + "/" + sRun + " passed");
@@ -434,6 +510,12 @@ final class TextInputOrderTest {
                 at(last, arrival);
             }
         }
+
+        /** The way from the Mac to Android's input dispatcher now and then stops for a while. */
+        boolean stalls;
+        /** When each key left the Mac, and those that reached the input method too late. */
+        final HashMap<Integer, Long> sentAt = new HashMap<>();
+        final HashSet<Integer> lateKeys = new HashSet<>();
 
         final Random random;
         final boolean ordered;
@@ -539,6 +621,19 @@ final class TextInputOrderTest {
             return true;
         }
 
+        /** How many times text overtook a key that was late, or one that was not. */
+        int overtaken(boolean wasLate) {
+            int count = 0;
+            for (int i = 0; i < seen.size(); i++) {
+                for (int j = 0; j < i; j++) {
+                    if (seen.get(j) > seen.get(i) && lateKeys.contains(seen.get(i)) == wasLate) {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
         String seen() {
             return seen.toString();
         }
@@ -558,6 +653,10 @@ final class TextInputOrderTest {
                     }
                     held.removeFirst();
                     keysSinceText.add(item.key());
+                    sentAt.put(item.id(), now);
+                    if (stalls && random.nextInt(8) == 0) {
+                        keyboard.last = Math.max(keyboard.last, now) + random.nextInt(600_000);
+                    }
                     keyboard.carry(() -> {
                         undelivered.addLast(item);
                         dispatch();
@@ -631,6 +730,9 @@ final class TextInputOrderTest {
         // The input method's main thread
 
         private void keyPassing(Item item) {
+            if (now - sentAt.get(item.id()) > TextInputOrder.KEY_WAIT_MILLIS * 1_000) {
+                lateKeys.add(item.id());
+            }
             if (ordered) {
                 order.keySeen(item.key(), now / 1_000);
             }
