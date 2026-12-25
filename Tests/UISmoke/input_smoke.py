@@ -104,24 +104,11 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Plum asks for a click", lambda: "Click inside this window to type" in texts("Plum"))
     # If the wheel or either key sent input, it will appear before this click.
     click(point(0.27, 0.31))
-    start, middle, end = point(0.71, 0.25), point(0.42, 0.58), point(0.33, 0.79)
-    move(start)
-    hid("down", *start)
-    try:
-        expect("Drag began", contact(start))
-        hid("drag", *middle)
-        expect("Drag moved before mouse up", contact(middle))
-    finally:
-        hid("up", *end)
-    expect("Drag ended", contact(end), lift)
-
-    move(center)
-    hid("scroll", *center)
-    first, second, last = take("Scroll stroke", 3)
-    if (first != contact(center) or last != lift or first == second
-            or first.rpartition(":")[0] != second.rpartition(":")[0]):
-        raise RuntimeError(f"Expected a vertical stroke on Plum, got {first}, {second}, {last}")
-
+    wait("Plum kept focus after the click",
+         lambda: hid("focused", running["Plum"].pid) == "yes" and
+         "Click inside this window to type" not in texts("Plum"))
+    tap(0)
+    expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
     tap(1)
     tap(2, "shift")
     tap(3)
@@ -143,8 +130,6 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tap(0)
     wait("Plum needs another click", lambda: "Click inside this window to type" in texts("Plum"))
     click(point(0.6, 0.36))
-    tap(0)
-    expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
 
     def editor(password):
         guest.call("test.editor", port=port, password=password)
@@ -167,3 +152,21 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tap(124)  # Right arrow
     expect("Text names both preceding keys", commit(3, "a", keys=[105, -105]),
            commit(4, "s"), "key 106 1", "key 106 0")
+
+    start, middle, end = point(0.71, 0.25), point(0.42, 0.58), point(0.33, 0.79)
+    move(start)
+    hid("down", *start)
+    try:
+        expect("Drag began", contact(start))
+        hid("drag", *middle)
+        expect("Drag moved before mouse up", contact(middle))
+    finally:
+        hid("up", *end)
+    expect("Drag ended", contact(end), lift)
+
+    move(center)
+    hid("scroll", *center)
+    first, second, last = take("Scroll stroke", 3)
+    if (first != contact(center) or last != lift or first == second
+            or first.rpartition(":")[0] != second.rpartition(":")[0]):
+        raise RuntimeError(f"Expected a vertical stroke on Plum, got {first}, {second}, {last}")

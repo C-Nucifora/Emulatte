@@ -156,6 +156,9 @@ def exercise(driver, output, home, stack, send_input):
                 return result
             time.sleep(0.1)
         try:
+            if send_input and "Plum" in running:
+                print("Focus at timeout", tool("hid", "frontmost"), texts("Plum"))
+                sample("Plum", running["Plum"].pid)
             print("Menu at timeout", tool("items", running["manager"].pid))
         except (KeyError, subprocess.SubprocessError) as error:
             print(f"Menu unavailable: {error}")

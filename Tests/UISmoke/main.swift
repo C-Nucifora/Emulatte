@@ -140,6 +140,8 @@ case "hid":
     if NSRunningApplication(processIdentifier: pid)?.isActive == true,
       attribute(appWindow(pid), kAXMainAttribute) as? Bool == true
     { print("yes") }
+  case "frontmost":
+    print(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")
   case "secure":
     print(IsSecureEventInputEnabled() ? "yes" : "no")
   case "move", "down", "drag", "up", "scroll":
@@ -160,8 +162,9 @@ case "hid":
     guard let event else { fail("Cannot create a pointer event") }
     event.post(tap: .cghidEventTap)
   case "press", "release":
-    guard let event = CGEvent(
-      keyboardEventSource: nil, virtualKey: CGKeyCode(args[3])!, keyDown: args[2] == "press")
+    guard let source = CGEventSource(stateID: .hidSystemState),
+      let event = CGEvent(
+        keyboardEventSource: source, virtualKey: CGKeyCode(args[3])!, keyDown: args[2] == "press")
     else { fail("Cannot create a key event") }
     event.flags = args.contains("shift") ? .maskShift : []
     if args.contains("substitute") {
