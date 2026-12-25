@@ -75,6 +75,33 @@ jobs:
           GOPROXY: off
         run: go vet ./...
 
+  linux-swift:
+    name: Linux Swift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Identify Ubuntu release
+        id: host
+        run: echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Swift toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/emulatte/swift
+          key: swift-toolchain-${{ steps.host.outputs.image }}-${{ runner.arch }}-${{ hashFiles('Tools/linux-swift.sh') }}
+
+      - name: Install Swift
+        run: Tools/linux-swift.sh >> "$GITHUB_PATH"
+
+      - name: Build portable targets
+        run: |
+          swift --version
+          swift build -Xswiftc -warnings-as-errors
+
+      - name: Test portable targets
+        run: swift test -Xswiftc -warnings-as-errors
+
   linux:
     name: Linux
     runs-on: ubuntu-latest
