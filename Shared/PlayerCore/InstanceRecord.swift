@@ -157,6 +157,18 @@ extension InstanceRecord {
     }
   }
 
+  /// The caller holds Instance.lock. Compare the bytes as well as excluding
+  /// concurrent settings writes, so even unknown fields prevent removal.
+  func discardIfUnchanged(in folder: URL) -> Bool {
+    Self.lock.lock()
+    defer { Self.lock.unlock() }
+    let file = folder.appending(path: Self.fileName)
+    guard let expected = try? Self.encoder.encode(self),
+      FileManager.default.contents(atPath: file.path) == expected
+    else { return false }
+    return unlink(file.path) == 0
+  }
+
   /// Reads, changes and writes the record in one step. Two parts of the app can
   /// save their settings at the same time.
   @discardableResult

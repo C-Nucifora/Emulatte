@@ -149,10 +149,9 @@ public struct InstanceStore: Sendable {
     defer { withExtendedLifetime(lock) {} }
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
       Set(names) == [InstanceRecord.fileName, InstanceLock.fileName],
-      (try? InstanceRecord.read(in: folder)) == original
+      original.discardIfUnchanged(in: folder)
     else { return }
-    guard unlink(folder.appending(path: InstanceRecord.fileName).path) == 0,
-      unlink(folder.appending(path: InstanceLock.fileName).path) == 0 else { return }
+    guard unlink(folder.appending(path: InstanceLock.fileName).path) == 0 else { return }
     _ = rmdir(folder.path)
   }
 

@@ -203,11 +203,15 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         cameraAuthorized: cameraAuthorized)
     }
     try InstanceStore.validateDataSize(dataSizeGiB)
-    let made = try instanceStore.create(release: nil)
+    var made = try instanceStore.create(release: nil)
     do {
       return try plan(
         InstanceSelection(id: made.id), images: images, files: files, tools: tools, source: source,
-        cameraAuthorized: cameraAuthorized)
+        cameraAuthorized: cameraAuthorized
+      ) { release in
+        // Account only for our edit. A change to any other field prevents cleanup.
+        made.release = release
+      }
     } catch {
       instanceStore.discardUnstarted(made)
       throw error
@@ -216,7 +220,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   private func plan(
     _ selected: InstanceSelection, images: URL, files: Files, tools: InstanceTools,
-    source: ImageSource?, cameraAuthorized: Bool
+    source: ImageSource?, cameraAuthorized: Bool, recorded: (InstanceRecord.Release?) -> Void = { _ in }
   ) throws -> RuntimePlan {
     let features = tools.features
     try Task.checkCancellation()
@@ -251,6 +255,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
           "The downloaded Android release changed before its first start. Check for updates and choose the release to install.")
       }
       snapshot = try tools.willInstall(release.map { InstanceRecord.Release($0) }, in: snapshot)
+      recorded(snapshot.record.release)
       if let label = InstanceEngine.label(release?.identity) { first = ["--label", label] }
     }
     try Task.checkCancellation()

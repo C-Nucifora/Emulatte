@@ -240,6 +240,41 @@ struct InstanceEngineTests {
     try test(tools, record, root.appending(path: "1002"), release)
   }
 
+  @Test func failedPreparationCanDiscardItsOwnFirstReleaseNote() throws {
+    try withInstance { tools, first, _, release in
+      let store = tools.store
+      for change in ["none", "setting", "other release", "unknown field", "engine log"] {
+        var made = try store.create(release: nil)
+        let before = try tools.snapshot(of: made.id)
+        #expect(before.state.kind == .none)
+        let folder = before.folder
+        let file = folder.appending(path: InstanceRecord.fileName)
+        if change == "setting" { store.save(true, as: "camera", of: made.id) }
+        let planned = try tools.willInstall(InstanceRecord.Release(release), in: before)
+        made.release = planned.record.release
+        switch change {
+        case "other release":
+          try InstanceRecord.update(in: folder) { $0.release = first.release }
+        case "unknown field":
+          var fields = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+          fields["futureSetting"] = true
+          try JSONSerialization.data(withJSONObject: fields).write(to: file)
+        case "engine log":
+          try Data().write(to: folder.appending(path: "engine.log"))
+        default: break
+        }
+        let saved = try Data(contentsOf: file)
+        store.discardUnstarted(made)
+        if change == "none" {
+          #expect(!FileManager.default.fileExists(atPath: folder.path))
+        } else {
+          #expect(try Data(contentsOf: file) == saved)
+        }
+      }
+    }
+  }
+
   @Test func anInstanceBelowTheMinimumCanUpdateButCannotGoBack() throws {
     try withInstance { tools, first, images, release in
       let key = try Data(contentsOf: tools.store.support.appending(path: "key"))
