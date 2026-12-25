@@ -2,7 +2,7 @@
 
 This tool turns Google's published `userdebug` build into a player image signed only with our keys. It needs no AOSP checkout. It edits the target-files archive first and signs once, the way device makers do.
 
-Test releases from this tool have booted. Finish the [checks on a Mac](#check-on-a-mac) before you publish one. The release engine is to [verify the image](#verified-boot) before it starts, and the tool makes the same checks.
+Test releases from this tool have booted. Finish the [checks on a Mac](#check-on-a-mac) before you publish one. The release engine [verifies the image](#verified-boot) before it starts, and the tool makes the same checks.
 
 Google publishes no `user` build of this target. The tool turns debugging off by property, removes debug files and takes `su` out of permissive mode. [Some debug behaviour is compiled in](#what-stays-different-from-a-source-build) and stays.
 
@@ -118,7 +118,7 @@ Three published keys still appear in two packages. Two sit in files for nested V
 
 ## Verified boot
 
-This section describes a release engine, `avo-vmm`, that starts an image only if everything leads back to our AVB key. **That engine patch is not in this checkout yet.** Ask an engine what it does with `avo-vmm --features`.
+The release engine, `avo-vmm`, checks the signed images against the supplied AVB public key. Ask an engine what it does with `avo-vmm --features`.
 
 | Word | What the engine does |
 | --- | --- |
@@ -126,7 +126,7 @@ This section describes a release engine, `avo-vmm`, that starts an image only if
 | `min-rollback` | Knows `--avb-min-rollback` |
 | `updates-in-place` | Has the [update commands](#replace-a-release-and-keep-the-data) and keeps the rollback indexes as described below |
 
-What this guide says about `updates-in-place` comes from reading the engine's source at `c3f421d` and from running its image checks on Linux, not from a device. One test release has booted under an earlier build with `verified-boot`, from before [Android checked `system_other`](#compiled-app-code-in-system_other). The developer engine checks nothing and reports orange.
+On an M3 Pro, the release engine [booted, updated and reverted](../../../Tools/Engine/README.md#test-status) a disposable instance using builds `17174557.1` and `17174557.2` signed with the same test keys. The developer engine skips verified boot and reports orange.
 
 `release.py` runs the same checks on the finished images, in [engine.py](engine.py), and stops if one fails.
 
@@ -311,7 +311,7 @@ Use a fresh instance, the release engine and the key file from the same run.
 9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running. `getprop` shows no `init.svc.socket_vsock_proxy` or `init.svc.tombstone_transmit`.
 10. An APK signed with the public AOSP platform key installs as an ordinary app. It gets no signature permission and cannot join `android.uid.system`.
 11. WebView, networking, sound, camera, clipboard, file sharing and clean shutdown work.
-12. With `updates-in-place`, `update` to release 2 with the same keys keeps release 1's data, and so does `--revert` before it is confirmed.
+12. With `updates-in-place`, `update` to release 2 with the same keys keeps release 1's data, and so does `--revert` before it is confirmed. [Check a marker](../../../Tests/Acceptance/README.md#check-data-across-a-signed-update) on both paths.
 13. On the first boot `kernel.log` has a `Built verity table` line for `system_b`, `/postinstall` is mounted, and the log says `cppreopts took` with a time.
 
 Then check the refusals, each on a copy of a stopped instance.

@@ -6,7 +6,9 @@ It lists and launches apps, reports displays and icons, installs and uninstalls 
 
 ## Status
 
-The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers. These checks do not build or boot an Android image. The extra `list` fields, `icon` sizes, `clock.set`, the display changes, `uninstall`, the `app.` operations, `settings.open` and `location.set` came later. They have been compiled on x86-64 Linux only and have not run on an Android device. The same is true of the accessibility operations.
+The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers produced identical class files with warnings treated as errors. AAPT2 linked the manifest, D8 produced DEX and Clang compiled the ARM64 JNI source against Android headers.
+
+On two signed Android 17 test releases with service revision `ac00caf7`, `list` returned 11 launchable activities on each of [five boots](../../Tools/Engine/README.md#test-status). We checked the build with `image.info` and the service's own expansion file with `obb.import` and `obb.list`. These checks leave individual app fields, accessibility and the later notification and virtual display changes unverified on a signed guest.
 
 The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)`, `AccessibilityNodeInfo.getSourceNodeId()`, `ActivityManager.forceStopPackage()`, `LocationManager.setLocationEnabledForUser()` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
 

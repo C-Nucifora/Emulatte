@@ -68,9 +68,9 @@ Then publish the [update feed](updates.md) and, when the Android image changes, 
 
 ### What the engine checks today
 
-The engine on `main` doesn't check who signed the images. Verified boot is a patch that is held back. A review found two ways around it. The fixes are written and not merged yet. This guide describes the engine with that patch, wherever it says what the engine accepts or refuses. `package.sh` turns down an engine without it, so nothing can be packaged for release until it lands.
+The release engine checks the images against the supplied Android public key and enforces a minimum rollback index. `package.sh` requires both `verified-boot` and `min-rollback`. Two images signed with test keys passed [five command-line boots](../Engine/README.md#test-status), including an update and a manual rollback.
 
-On 25 December a test set from the release flow, signed with throwaway keys, booted under an engine built with the held patch. It came up green and locked and kept its data over a restart. The engine refused every changed image, key and rollback record that was tried, before Android ran. One case failed. Damage that only dm-verity sees ends in a restart loop and not in a refusal.
+An earlier engine entered a restart loop when dm-verity found damage it couldn't repair. The release engine now exits with code 78 in that case. We still need to verify this on a running guest.
 
 ### Where the key goes
 
@@ -269,7 +269,7 @@ Tested on an M-series Mac with macOS 27 and ad hoc signatures, on copies of the 
 
 The Android tests also run these scripts on Linux and in CI, with stand-ins for the macOS tools. `package.sh` runs from start to finish that way. They show the checks, the order of the steps and the messages. They don't show what `codesign`, `plutil`, `otool` or `spctl` really answer.
 
-Not run on a Mac since they were added: the Android key in the bundle, the list of signed files that the real `codesign` writes, and the `--version` and `--features` questions to a real engine.
+An ad hoc test bundle passed verification with a signed Android public key, image sequence floor 1 and rollback floor 1796428801. A command-line probe in place of the app executable installed a signed test package from local files, found the bundled engine and renderer, prepared a software boot and released both locks. It stopped before starting a VM. The packaged GUI and a download from a server still need a full first-run check.
 
 Waiting for the certificate.
 

@@ -6,6 +6,8 @@ Emulatte runs Android 17 in a virtual machine on Apple silicon Macs. Each Androi
 
 Emulatte is experimental and has had no release. There is nothing to download, no signing identity and no update feed. You build every part from source.
 
+Save your work before testing windows. During one session, WindowServer crashed and macOS logged out the user. We haven't established the cause.
+
 On 24 and 25 December 2026, on one M3 Pro Mac, we saw the following with development images, which are repacks of a Google CI build of Android 17.
 
 - Android booted under the engine. A second start reached the app list in about 6 seconds, and a first start of a new instance in about 15.
@@ -24,14 +26,12 @@ These are the limits we measured.
 
 The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
-The release engine checks Android images against a public key before starting them. An earlier version booted test images signed with throwaway keys. We still need to test the current engine with signed images and start the packaged app.
+The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). Each time the engine reported verified boot and Android listed its apps. These runs used the command line. The packaged Mac app still needs a complete boot test.
 
-We have not tried these on a device, or tried and could not tell.
+These checks still need a Mac running a real Android guest.
 
-- Verified boot with the current release engine
-- Updating an instance to a new Android release, or going back to the old one
 - The block on local network access, and the switch that lifts it
-- Mouse and typing from the Mac into an Android window. Synthetic events did not reach the window, and nobody has used real ones.
+- Mouse and typing from the Mac into Android. The hosted Mac [window tests](Tests/UISmoke/README.md) use a simulated guest.
 - Resizing a real window, as opposed to a display
 - VoiceOver
 - Downloading the Android image on first run
@@ -66,7 +66,7 @@ There are three ways to make the Android image.
 | Way | State |
 | --- | --- |
 | [Repack a Google CI build](Android/Image/remix/README.md) | For development only. The runs above used it. The image starts adb and uses public test keys. |
-| [Re-sign a Google CI build with private keys](Android/Image/release/README.md) | Meant for releases. The release engine on `main` checks these images, but has not booted one yet. |
+| [Re-sign a Google CI build with private keys](Android/Image/release/README.md) | The release engine verified and booted two test releases. The images still need the release checks. |
 | [Build from AOSP source](Android/Image/README.md) | The complete image has not been built or booted. AOSP asks for 400 GB of disk and at least 64 GB of RAM. |
 
 ## Build and run from source

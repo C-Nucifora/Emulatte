@@ -2,7 +2,7 @@
 
 `input-port-associations.xml` installs to `/vendor/etc` and ties each of the engine's 16 touchscreens to its own display. It needs no root, ADB or runtime setup.
 
-**Status: checked against source, not built or booted.**
+Two signed test images with this mapping booted. We still need to check which display receives each touch on a running guest.
 
 ## Rule for the host
 

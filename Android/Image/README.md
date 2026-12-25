@@ -1,8 +1,8 @@
 # Build the Android image
 
-The player adds a [guest service](../GuestService/README.md), display settings and touch routing to AOSP's ARM64 Cuttlefish phone. Two source patches change the development defaults and let the hardware composer resize attached displays. Both patches apply to the pinned sources. The complete Android image has yet to be built or booted.
+The player adds a [guest service](../GuestService/README.md), display settings and touch routing to AOSP's ARM64 Cuttlefish phone. Two source patches change the development defaults and let the hardware composer resize attached displays. Both patches apply to the pinned sources. We have yet to build and boot the full product from AOSP source.
 
-To make a release image without an AOSP build, [re-sign Google's CI build](release/README.md) with private keys. That path has named gaps and has not booted yet.
+To make a release image without an AOSP build, [re-sign Google's CI build](release/README.md) with private keys. Two test releases booted on an M3 Pro. Read [what stays different from a source build](release/README.md#what-stays-different-from-a-source-build) before using this route.
 
 For guest development, [repack a stock CI image](remix/README.md) in about two minutes with cached inputs. It keeps userdebug, automatic adb and public test keys. Never distribute it. The repack compiles the composer patch [without an AOSP checkout](composer/README.md).
 

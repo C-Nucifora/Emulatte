@@ -935,11 +935,23 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-Patches 0033 to 0038 have not run with Android. Neither has the current form of patch 0043, which verifies the images. Nobody has started a packaged app either, so no complete release has booted.
+On 25 December 2026 an M3 Pro ran the 43-patch release engine from `12b09b42` with software rendering, four virtual CPUs and 4096 MiB of RAM. Two Android 17 `user` images signed with the same test keys carried guest service revision `ac00caf7`. On all five starts the engine reported `boot=green` and all four [milestones](#milestones). Android listed 11 launchable activities each time and shut down cleanly.
+
+| Start | Android build | Time to first app list | Guest service's test file |
+| --- | --- | --- | --- |
+| Fresh instance | 17174557.1 | 11.917 s | Created at 38 bytes |
+| Pending update | 17174557.2 | 5.154 s | Grew from 38 to 70 bytes |
+| Manual rollback | 17174557.1 | 4.278 s | Back to 38 bytes |
+| Second update, then confirmation | 17174557.2 | 5.148 s | Grew from 38 to 70 bytes |
+| Restart at the higher rollback floor | 17174557.2 | 4.149 s | Still 70 bytes |
+
+The engine refused a guarded revert after Android had used the pending disks. A manual revert restored all four original writable disks with matching hashes. The engine refused confirmation for a stale disk number and accepted the current one. The rollback index rose from 1796428801 to 1796428802. Android reported the marker's name and size. We didn't read back its contents or check another app's data. The [acceptance guide](../../Tests/Acceptance/README.md#check-data-across-a-signed-update) describes how to repeat the check.
+
+These command-line runs covered [instance storage](#instance-storage) and [updates](#update-an-instance). They leave the packaged app, GPU rendering on a signed image, hidden windows, local network filtering, microphone and discard behaviour to check separately.
 
 The engine's own tests pass for both engines, with 322 passed and 5 ignored for `avo-vmm`, and 301 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
 
-The release engine's runs with stock and remixed images are from before patch 0043. It refuses those images now. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed test releases on an M3 Pro and refused changed ones.
+Before verified boot, both engines booted stock and remixed Android 17 images on an M3 Pro. The release engine now refuses those images. Device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. A second start of a remixed instance opened its data without an image folder. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending milestones.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
