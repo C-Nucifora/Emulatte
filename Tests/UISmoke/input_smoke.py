@@ -87,8 +87,11 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     def click(at):
         move(at)
         hid("down", *at)
-        hid("up", *at)
-        expect("Click and lift", contact(at), contact(at), lift)
+        try:
+            expect("Click began", contact(at))
+        finally:
+            hid("up", *at)
+        expect("Click ended", contact(at), lift)
 
     focus("Lime")
     focus("Plum")
@@ -99,7 +102,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tap(0)  # Bound A
     tap(1)  # Unbound S
     wait("Plum asks for a click", lambda: "Click inside this window to type" in texts("Plum"))
-    # The first click must be the first input. Its lift fences the earlier events.
+    # If the wheel or either key sent input, it will appear before this click.
     click(point(0.27, 0.31))
     start, middle, end = point(0.71, 0.25), point(0.42, 0.58), point(0.33, 0.79)
     move(start)

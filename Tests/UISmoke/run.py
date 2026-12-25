@@ -178,7 +178,7 @@ def exercise(driver, output, home, stack, send_input):
         return json.loads(tool("texts", running[label].pid))
 
     def waiting(label):
-        return any(text.startswith("Waiting for") for text in texts(label))
+        return any(text.startswith(("Waiting for", "Opening ")) for text in texts(label))
 
     def open_app(label, launch_services=False):
         package = library[label]["package"]
@@ -287,18 +287,6 @@ def exercise(driver, output, home, stack, send_input):
 
     port = launches["Plum"]["port"]
     check([row["corner"] for row in rows] == list(places.values()), rows)
-    subscription = f"subscribe {port}"
-    starts = commands().count(subscription)
-
-    def releases(port=port):
-        return sum(event.get("unsubscribed") == [port] for event in events())
-
-    before = releases()
-    tool("minimize", running["Plum"].pid)
-    wait("Minimized window released its stream", lambda: releases() > before)
-    tool("restore", running["Plum"].pid)
-    wait("Restored window subscribed again", lambda: commands().count(subscription) > starts)
-
     if send_input:
         simulator.call("test.hold", port=port)
     delta = (96, -80)
@@ -315,6 +303,21 @@ def exercise(driver, output, home, stack, send_input):
         exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
                        resized, width, height)
         simulator.call("test.resize")
+
+    # Restoring starts a new frame stream. The old picture stays visible but
+    # cannot take touches until a new frame has been presented.
+    subscription = f"subscribe {port}"
+    starts = commands().count(subscription)
+
+    def releases(port=port):
+        return sum(event.get("unsubscribed") == [port] for event in events())
+
+    before = releases()
+    tool("minimize", running["Plum"].pid)
+    wait("Minimized window released its stream", lambda: releases() > before)
+    tool("restore", running["Plum"].pid)
+    wait("Restored window subscribed again", lambda: commands().count(subscription) > starts)
+
     tool("menu", manager, "Pause Android")
     wait("Menu pause", lambda: "pause" in commands())
     tool("menu", manager, "Resume Android")
