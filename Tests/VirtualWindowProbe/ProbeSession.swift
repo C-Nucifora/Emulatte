@@ -136,7 +136,12 @@ final class ProbeSession {
     else { return }
     guard let pixel = panel.geometry.touchPixel(at: point, in: panel.content, for: action)
     else {
-      if action == .down { focus.click(in: id, insideContent: false) }
+      if action == .down {
+        // The click revokes typing. A later key up will no longer reach Android.
+        focus.click(in: id, insideContent: false)
+        panel.resetInput()
+        do { try coordinator.send(.releaseInput, to: id) } catch { fail(error) }
+      }
       return
     }
     do {

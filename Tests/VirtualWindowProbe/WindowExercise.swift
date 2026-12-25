@@ -42,6 +42,16 @@ final class WindowExercise {
       try typeA(in: plum, down: true)
       try typeA(in: plum, down: false)
       try click(plum)
+      // Revoke typing while holding a modifier. Its up must precede the next click.
+      session.key(.flagsChanged(isDown: true), code: 0x38, in: plum)
+      expected.append(Input(plum, "down", keyCode: 59))
+      session.touch(
+        .down, at: CGPoint(x: plum.content.minX - 1, y: plum.content.midY), in: plum)
+      expected.append(Input(plum, "up", keyCode: 59))
+      session.key(.flagsChanged(isDown: false), code: 0x38, in: plum)
+      try typeA(in: plum, down: true)
+      try typeA(in: plum, down: false)
+      try click(plum)
       phase = .resizing
       if let window = lime.window {
         window.setContentSize(NSSize(width: 480, height: 320))

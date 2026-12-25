@@ -47,6 +47,7 @@ final class ProbePanel: NSObject, NSWindowDelegate {
   var isKey: Bool {
     guard let window else { return false }
     return !closing && window.isKeyWindow && window.isVisible && !window.isMiniaturized
+      && window.occlusionState.contains(.visible)
   }
 
   var content: CGRect {
@@ -146,6 +147,7 @@ final class ProbePanel: NSObject, NSWindowDelegate {
   func windowDidEndLiveResize(_ notification: Notification) { measure() }
   func windowDidBecomeKey(_ notification: Notification) { session.updateFocus() }
   func windowDidResignKey(_ notification: Notification) { session.updateFocus() }
+  func windowDidChangeOcclusionState(_ notification: Notification) { session.updateFocus() }
   func windowDidMiniaturize(_ notification: Notification) { session.updateFocus() }
   func windowDidDeminiaturize(_ notification: Notification) { session.updateFocus() }
 
