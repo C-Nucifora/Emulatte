@@ -82,21 +82,25 @@
       }
     }
 
-    @Test func recoveryOutlastsALookFromTheEngine() throws {
-      try withDisplayLocks { locks in
+    @Test func recoveryOutlastsALookFromTheEngine() async throws {
+      try await withTemporaryFolder { support in
+        let locks = DisplayLocks(support: support)
         let index = try locks.lease().index
-        let path = locks.support.appending(path: "Displays/\(index).lock").path
         // The engine takes a shared lock for a moment to see who has the window.
-        let engine = LockFile.open(path, O_RDONLY)
+        let engine = LockFile.open(
+          support.appending(path: "Displays/\(index).lock").path, O_RDONLY)
         try #require(engine >= 0)
         #expect(flock(engine, LOCK_SH | LOCK_NB) == 0)
-        #expect(locks.abandoned(patience: .zero).isEmpty)
-        // A thread of its own, because other tests can keep the shared ones busy.
-        Thread.detachNewThread {
-          usleep(5_000)
-          close(engine)
+        func recover(patience: Duration) async -> [Int] {
+          await DisplayLease.abandoned(
+            session: locks.session, pid: getpid(), support: support, patience: patience
+          ).map(\.index)
         }
-        #expect(locks.abandoned(patience: .seconds(30)).map(\.index) == [index])
+        #expect(await recover(patience: .zero) == [])
+        async let recovered = recover(patience: .seconds(30))
+        try await Task.sleep(for: .milliseconds(100))
+        close(engine)
+        #expect(await recovered == [index])
       }
     }
 
@@ -136,10 +140,12 @@
       try DisplayLease(session: session, occupiedPorts: occupiedPorts, support: support)
     }
 
-    func abandoned(
-      pid: pid_t = getpid(), patience: Duration = DisplayLease.reclaimPatience
-    ) -> [DisplayLease] {
-      DisplayLease.abandoned(session: session, pid: pid, support: support, patience: patience)
+    /// Tries each display once.
+    func abandoned(pid: pid_t = getpid()) -> [DisplayLease] {
+      (1..<16).compactMap {
+        let found = DisplayLease.reclaim($0, session: session, pid: pid, support: support)
+        if case .reclaimed(let lease) = found { return lease } else { return nil }
+      }
     }
   }
 

@@ -213,43 +213,62 @@ public final class DisplayLease: Sendable {
   }
 
   /// How long to wait for a lock whose owner has exited. The engine takes a
-  /// shared lock for a moment to see who has a window, and this is only asked
-  /// once, so a refusal then would keep the display plugged in until Android stops.
-  static let reclaimPatience = Duration.milliseconds(50)
+  /// shared lock for a moment to see who has a window. This is only asked once,
+  /// so giving up then would keep the display plugged in until Android stops.
+  /// A busy Mac can hold the engine up in that moment, and waiting costs nothing.
+  static let reclaimPatience = Duration.seconds(5)
 
   /// Reclaim only locks that belong to this exact session and the exited
   /// launcher. A new owner or an external engine's own display is left alone.
-  public static func abandoned(session: UUID, pid: pid_t) -> [DisplayLease] {
-    abandoned(session: session, pid: pid, support: PlayerPaths.support)
+  public static func abandoned(session: UUID, pid: pid_t) async -> [DisplayLease] {
+    await abandoned(session: session, pid: pid, support: PlayerPaths.support)
   }
 
   static func abandoned(
     session: UUID, pid: pid_t, support: URL, patience: Duration = reclaimPatience
-  ) -> [DisplayLease] {
-    let owner = Array(Self.owner(session, pid).utf8)
-    return (1..<16).compactMap { index in
-      let path = support.appending(path: "Displays/\(index).lock").path
-      let fd = LockFile.open(path, O_RDWR | O_NOFOLLOW)
-      guard fd >= 0 else { return nil }
-      func isRecorded() -> Bool {
-        var bytes = [UInt8](repeating: 0, count: owner.count + 1)
-        return bytes.withUnsafeMutableBytes({ pread(fd, $0.baseAddress, $0.count, 0) })
-          == owner.count && bytes.dropLast().elementsEqual(owner)
+  ) async -> [DisplayLease] {
+    let clock = SuspendingClock()
+    let deadline = clock.now + patience
+    var leases: [DisplayLease] = []
+    for index in 1..<16 {
+      var attempt = reclaim(index, session: session, pid: pid, support: support)
+      while case .busy = attempt, clock.now < deadline, !Task.isCancelled {
+        try? await clock.sleep(for: .milliseconds(10))
+        attempt = reclaim(index, session: session, pid: pid, support: support)
       }
-      let deadline = ContinuousClock.now + patience
-      // A display with another owner is not worth waiting for. Look again under
-      // the lock, because a new owner can write its name until then.
-      while isRecorded() {
-        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
-          if isRecorded() { return DisplayLease(index: index, descriptor: fd) }
-          break
-        }
-        guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else { break }
-        usleep(1_000)
-      }
-      close(fd)
-      return nil
+      if case .reclaimed(let lease) = attempt { leases.append(lease) }
     }
+    return leases
+  }
+
+  enum Reclaim {
+    case reclaimed(DisplayLease)
+    /// The record names the exited launcher, and someone has the lock.
+    case busy
+    case notAbandoned
+  }
+
+  static func reclaim(_ index: Int, session: UUID, pid: pid_t, support: URL) -> Reclaim {
+    let owner = Array(Self.owner(session, pid).utf8)
+    let path = support.appending(path: "Displays/\(index).lock").path
+    let fd = LockFile.open(path, O_RDWR | O_NOFOLLOW)
+    guard fd >= 0 else { return .notAbandoned }
+    func isRecorded() -> Bool {
+      var bytes = [UInt8](repeating: 0, count: owner.count + 1)
+      return bytes.withUnsafeMutableBytes({ pread(fd, $0.baseAddress, $0.count, 0) })
+        == owner.count && bytes.dropLast().elementsEqual(owner)
+    }
+    // Look again under the lock, because a new owner can write its name until then.
+    if isRecorded() {
+      if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+        if isRecorded() { return .reclaimed(DisplayLease(index: index, descriptor: fd)) }
+      } else if errno == EWOULDBLOCK {
+        close(fd)
+        return .busy
+      }
+    }
+    close(fd)
+    return .notAbandoned
   }
 
   /// A failed or interrupted unplug must leave the owner visible so the

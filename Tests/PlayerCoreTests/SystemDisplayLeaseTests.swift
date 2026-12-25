@@ -35,7 +35,11 @@
         window.markDisconnected()
       }
       #expect(!isLocked(path))
-      #expect(DisplayLease.abandoned(session: session, pid: getpid(), support: support).isEmpty)
+      let abandoned = (0..<16).filter {
+        let found = DisplayLease.reclaim($0, session: session, pid: getpid(), support: support)
+        if case .notAbandoned = found { return false } else { return true }
+      }
+      #expect(abandoned == [])
       #expect(DisplayLease.system(session: UUID(), support: support)?.index == 0)
     }
 

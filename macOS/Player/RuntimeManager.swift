@@ -264,17 +264,23 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard session == nil || session == record?.id else { return }
     background.handle(.appClosed, session: self, excluding: pid)
     guard let record, let control else { return }
-    for lease in DisplayLease.abandoned(session: record.id, pid: app.processIdentifier) {
-      control.post(.touch(display: lease.index, contacts: []))
-      control.post(.displayOff(lease.index)) { [weak self, lease] result in
-        switch result {
-        case .success: lease.markDisconnected()
-        case .failure(let failure):
-          Task { @MainActor in
-            guard let self, self.record?.id == record.id else { return }
-            self.error =
-              "Could not close Android display \(lease.index). \(failure.localizedDescription)"
-          }
+    Task { [weak self] in
+      let leases = await DisplayLease.abandoned(session: record.id, pid: pid)
+      guard let self, self.record?.id == record.id else { return }
+      for lease in leases { unplug(lease, of: record, control: control) }
+    }
+  }
+
+  private func unplug(_ lease: DisplayLease, of record: SessionRecord, control: EngineControl) {
+    control.post(.touch(display: lease.index, contacts: []))
+    control.post(.displayOff(lease.index)) { [weak self, lease] result in
+      switch result {
+      case .success: lease.markDisconnected()
+      case .failure(let failure):
+        Task { @MainActor in
+          guard let self, self.record?.id == record.id else { return }
+          self.error =
+            "Could not close Android display \(lease.index). \(failure.localizedDescription)"
         }
       }
     }
