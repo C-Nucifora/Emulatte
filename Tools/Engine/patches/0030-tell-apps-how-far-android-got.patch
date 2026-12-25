@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 10:37:24 +1000
+Subject: [PATCH] tell apps how far android got
+
+---
+ engine/hvf/vmm/src/control.rs    |   4 +-
+ engine/hvf/vmm/src/cuttlefish.rs |   6 +-
+ engine/hvf/vmm/src/features.rs   |   4 +-
+ engine/hvf/vmm/src/main.rs       |   1 +
+ engine/hvf/vmm/src/milestones.rs | 157 +++++++++++++++++++++++++++++++
+ 5 files changed, 169 insertions(+), 3 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/milestones.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 44f8bdda76d3847076cce7d2e5fb77703cd9fb01..dbfddafe53638d20cd6f22d7e126763419838f25 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -81,7 +81,9 @@
+ //! `camera <index> off` (sticky) say when Android streams a camera of
+ //! `--cameras` (camera.rs). `disk full on` and `disk full off` (sticky) say
+ //! when Android's writes start waiting for room on the Mac's disk, and when
+-//! none waits any more (virtio/block.rs).
++//! none waits any more (virtio/block.rs). `milestone start`, `milestone data`,
++//! `milestone boot` and `milestone unlock` (sticky) say how far Android got in
++//! this boot, if its image reports it (milestones.rs).
+ //!
+ //! The process that asked for surfaces also hears `surfaces 1 <index>
+ //! <generation> <pool> <pid> <width> <height> <bytes per row>`, an offer, and
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index c816fddd20aff8a1a0011b4b2acfc890b26b6db4..f710e0b92c18c8312025e2cda9636203bffc46e2 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -12,6 +12,7 @@ use crate::control::{self, Controls, TOUCH_RANGE};
+ use crate::disk::{CompositeDisk, PartitionSpec};
+ use crate::frames::SharedFrames;
+ use crate::machine::{self, Machine};
++use crate::milestones::{self, Milestones};
+ use crate::modem;
+ use crate::net::Network;
+ use crate::sensors::Sensors;
+@@ -832,8 +833,10 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+ 
+     let log = |name: &str| CappedLog::create(options.instance.join(name), LOG_LIMIT).map_err(|e| format!("{name}: {e}"));
+     let kernel_file = Arc::new(Mutex::new(log("kernel.log")?));
++    let milestones = Arc::new(Milestones::default());
+     let kernel_log = || -> Box<dyn Write + Send> {
+-        Box::new(Tee { log: kernel_file.clone(), clients: Arc::new(Mutex::new(Vec::new())), echo: options.verbose })
++        let log = Tee { log: kernel_file.clone(), clients: Arc::new(Mutex::new(Vec::new())), echo: options.verbose };
++        Box::new(milestones::Watch::new(log, milestones.clone()))
+     };
+     let mut machine = Machine::new(options.cpus, options.memory_mib, options.return_free_memory, kernel_log())?;
+     if let Some(clusters) = &options.cpu {
+@@ -847,6 +850,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     let frames =
+         SharedFrames::new(&options.instance.join("frames"), renderer.is_none()).map_err(|e| format!("frames: {e}"))?;
+     let frame_handle = frames.handle();
++    let _ = milestones.events.set(frame_handle.clone());
+ 
+     let disk = composite_disk(options)?;
+     if options.verbose {
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index ef0bfd65b9bbf9dbec86daa97f244d99856283d1..87ff9df0fa83055e113567428efb54b793d567b7 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 14] = [
++pub const FEATURES: [&str; 15] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -20,6 +20,8 @@ pub const FEATURES: [&str; 14] = [
+     "live-microphone",
+     // Android cannot reach the Mac's 127.0.0.1 without `--allow-host-loopback` (net.rs).
+     "loopback-guard",
++    // The `milestone` events, if the image sends them (milestones.rs).
++    "milestones",
+     // `motion` (sensors.rs).
+     "motion",
+     // `--instance` and `--runtime` have to be this user's with mode 0700.
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 91a54e3c3f530044774fb3a5adf293a995dc4e92..147e1a68eb20607f0124c964ca9e6bad9066ce45 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -135,6 +135,7 @@ mod instance;
+ mod link;
+ mod machine;
+ mod memory;
++mod milestones;
+ mod modem;
+ mod net;
+ mod oemlock;
+diff --git a/engine/hvf/vmm/src/milestones.rs b/engine/hvf/vmm/src/milestones.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1c8a2e31800d633805ec45287b3dfc951bfc72a
+--- /dev/null
++++ b/engine/hvf/vmm/src/milestones.rs
+@@ -0,0 +1,157 @@
++//! How far Android got, from lines that the image's init writes to
++//! /dev/kmsg and the kernel prints on its console:
++//!
++//! ```text
++//! [    4.991885][    T1] emulatte-milestone: data
++//! ```
++//!
++//! Each becomes the event `milestone data`, once in a boot, and a stream that
++//! opens later hears it again. They say nothing about the person, and the
++//! engine decides nothing by them. An image from before them sends none.
++
++use crate::frames::FrameHandle;
++use std::io::{self, Write};
++use std::sync::{Arc, Mutex, OnceLock};
++
++/// In init's order, but `unlock` can come before `boot`.
++const MILESTONES: [&str; 4] = ["start", "data", "boot", "unlock"];
++/// No milestone's line is longer. What is, goes by unseen.
++const LINE_MAX: usize = 160;
++
++/// One boot's milestones. The kernel's console has two devices in turn, the
++/// PL011 and hvc0, and what one printed can come again on the other.
++#[derive(Default)]
++pub struct Milestones {
++    /// Where the events go, from before the guest runs.
++    pub events: OnceLock<FrameHandle>,
++    seen: Mutex<[bool; MILESTONES.len()]>,
++}
++
++impl Milestones {
++    fn line(&self, line: &[u8]) {
++        let Some(at) = milestone(line) else { return };
++        if !std::mem::replace(&mut self.seen.lock().unwrap()[at], true) {
++            eprintln!("[vmm] milestone {}", MILESTONES[at]);
++            if let Some(events) = self.events.get() {
++                events.emit_sticky(format!("milestone {}", MILESTONES[at]));
++            }
++        }
++    }
++}
++
++/// Which milestone a line of the kernel's log is. The message has to be that
++/// and nothing else: others can quote one.
++fn milestone(line: &[u8]) -> Option<usize> {
++    let line = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
++    // The time, and with CONFIG_PRINTK_CALLER the thread or CPU.
++    let (stamp, message) = line.strip_prefix('[')?.split_once("] ")?;
++    if !stamp.bytes().all(|b| b.is_ascii_digit() || b" .][TC".contains(&b)) {
++        return None;
++    }
++    let name = message.strip_prefix("emulatte-milestone: ")?;
++    MILESTONES.iter().position(|milestone| *milestone == name)
++}
++
++/// Passes a console's output on, and reads its lines.
++pub struct Watch<W> {
++    log: W,
++    milestones: Arc<Milestones>,
++    line: Vec<u8>,
++}
++
++impl<W> Watch<W> {
++    pub fn new(log: W, milestones: Arc<Milestones>) -> Watch<W> {
++        Watch { log, milestones, line: Vec::new() }
++    }
++}
++
++impl<W: Write> Write for Watch<W> {
++    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
++        let written = self.log.write(data)?;
++        for part in data[..written].split_inclusive(|b| *b == b'\n') {
++            let (text, ends) = match part.strip_suffix(b"\n") {
++                Some(text) => (text, true),
++                None => (part, false),
++            };
++            // One byte more than fits tells a line that is too long.
++            self.line.extend_from_slice(&text[..text.len().min(LINE_MAX + 1 - self.line.len())]);
++            if ends {
++                if self.line.len() <= LINE_MAX {
++                    self.milestones.line(&self.line);
++                }
++                self.line.clear();
++            }
++        }
++        Ok(written)
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        self.log.flush()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::frames::SharedFrames;
++
++    #[test]
++    fn a_line_of_its_own_is_a_milestone() {
++        for (line, name) in [
++            ("[    0.312345][    T1] emulatte-milestone: start", "start"),
++            ("[   12.000001] emulatte-milestone: data\r", "data"),
++            ("[12345.678901][ T1234] emulatte-milestone: boot", "boot"),
++            ("[    9.1][   C3] emulatte-milestone: unlock", "unlock"),
++        ] {
++            assert_eq!(milestone(line.as_bytes()).map(|at| MILESTONES[at]), Some(name), "{line}");
++        }
++        for line in [
++            "",
++            "emulatte-milestone: boot",
++            "[    1.0][    T1] emulatte-milestone: later",
++            "[    1.0][    T1] emulatte-milestone: boot now",
++            "[    1.0][    T1]  emulatte-milestone: boot",
++            // Quoted by something else.
++            "[    1.0][    T1] audit: name=\"[    1.0][    T1] emulatte-milestone: boot",
++            "[    1.0][    T1] init: emulatte-milestone: boot",
++            "[audit] emulatte-milestone: boot",
++        ] {
++            assert_eq!(milestone(line.as_bytes()), None, "{line}");
++        }
++        assert_eq!(milestone(b"[    1.0] emulatte-milestone: \xff"), None);
++    }
++
++    #[test]
++    fn each_is_told_once_on_time_and_to_whoever_comes_later() {
++        let dir = std::env::temp_dir().join(format!("avo-milestones-{}", std::process::id()));
++        let handle = SharedFrames::new(&dir, false).unwrap().handle();
++        let heard = Arc::new(Mutex::new(Vec::new()));
++        let sink = heard.clone();
++        handle.set_events(Arc::new(move |event| sink.lock().unwrap().push(event)));
++        let milestones = Arc::new(Milestones::default());
++        assert!(milestones.events.set(handle.clone()).is_ok());
++        let log = |milestones: &Arc<Milestones>| Watch::new(Vec::new(), milestones.clone());
++        let (mut early, mut console) = (log(&milestones), log(&milestones));
++        let start = b"[    0.3][    T1] emulatte-milestone: start\n";
++        early.write_all(start).unwrap();
++        // The next console begins with what the first one had. One line comes
++        // in many writes, and one write has many lines.
++        console.write_all(start).unwrap();
++        for byte in b"[    4.9][    T1] emulatte-milestone: data" {
++            console.write_all(&[*byte]).unwrap();
++        }
++        assert_eq!(*heard.lock().unwrap(), ["milestone start"]);
++        let long = [b"[    5.0] ".to_vec(), vec![b'x'; 5000], b"[    5.0] emulatte-milestone: unlock".to_vec()].concat();
++        let more = [&b"\n"[..], &long, b"\n[    9.0] init: x\n[   17.0] emulatte-milestone: boot\n[   18"].concat();
++        console.write_all(&more).unwrap();
++        assert_eq!(*heard.lock().unwrap(), ["milestone start", "milestone data", "milestone boot"]);
++        assert_eq!(handle.current_layouts(), *heard.lock().unwrap(), "a stream that opens now");
++        // Nothing of the log is lost on the way.
++        assert!(console.log.starts_with(start) && console.log.ends_with(&more));
++        // The next boot starts over.
++        let next = Arc::new(Milestones::default());
++        log(&next).write_all(start).unwrap();
++        assert_eq!(*next.seen.lock().unwrap(), [true, false, false, false]);
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}

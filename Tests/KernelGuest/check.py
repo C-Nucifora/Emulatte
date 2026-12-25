@@ -1,7 +1,8 @@
-"""Checks the camera control and returned memory with a real guest kernel.
+"""Checks the instance, the camera control, returned memory and milestones
+with a real guest kernel.
 
-Starts the given engine three times, each with a new instance in a temporary
-folder, and ends only those processes.
+Starts the given engine a few times, with instances in temporary folders, and
+ends only those processes.
 """
 
 import argparse
@@ -28,15 +29,19 @@ def footprint_mib(pid):
     return info[9] / 2**20
 
 
+def command(engine, images, instance, runtime, *flags):
+    return [engine, "cuttlefish", images, "--instance", instance, "--runtime", runtime,
+            "--no-microphone", "--exit-on-reboot", "--mem", "1536", *flags]
+
+
 class Guest:
-    def __init__(self, engine, images, *flags):
+    def __init__(self, engine, images, *flags, instance=None):
         self.folder = tempfile.TemporaryDirectory(dir="/tmp", prefix="kg.")
         root = Path(self.folder.name)
         self.runtime = root / "r"
         self.log = (root / "host.log").open("w+")
-        command = [engine, "cuttlefish", images, "--instance", root / "i", "--runtime", self.runtime,
-                   "--no-microphone", "--exit-on-reboot", "--mem", "1536", *flags]
-        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
+        started = command(engine, images, instance or root / "i", self.runtime, *flags)
+        self.process = subprocess.Popen(started, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
 
     def __enter__(self):
         deadline = time.monotonic() + 60
@@ -111,6 +116,79 @@ def held_input(engine, images):
         up = guest.ask("status")["events"]
         check(any(e.endswith(" 1:30=0") for e in up), "and up without its connection")
         check(any(e.endswith(" 1:330=0") for e in up), "and so is the finger")
+
+
+def state(engine, folder):
+    line = subprocess.run([engine, "state", "--instance", folder], check=True, capture_output=True, text=True).stdout
+    return dict(pair.split("=") for pair in line.split())
+
+
+def contents(folder):
+    """Names, sizes and dates of everything in the instance."""
+    return {path: (path.lstat().st_size, path.lstat().st_mtime_ns) for path in folder.rglob("*")}
+
+
+def refused(engine, images, folder, runtime, word):
+    """A start that must end with status 81 and change nothing."""
+    before = contents(folder)
+    done = subprocess.run(command(engine, images, folder, runtime), capture_output=True, text=True, timeout=30)
+    last = done.stderr.splitlines()[-1]
+    check(done.returncode == 81 and last.startswith(f"error: instance: {word}: "), last)
+    check(contents(folder) == before, f"{word}: nothing changed")
+
+
+def instance(engine, images):
+    """A first start makes it, a second one finds it, and a lost manifest
+    costs nothing."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="kgi.") as temporary:
+        root = Path(temporary)
+        folder, manifest, runtime = root / "i", root / "i/instance.manifest", root / "r"
+        check(state(engine, folder)["state"] == "none", "no instance yet")
+        with Guest(engine, images, "--label", "guest-1", "--data-size-gib", "2", instance=folder) as guest:
+            found = state(engine, folder)
+            check(found["state"] == "confirmed" and found["label"] == "guest-1" and found["data-size"] == str(2 << 30), f"while it runs: {found}")
+            refused(engine, images, folder, runtime, "busy")
+            guest.shut_down()
+        # The images are the instance's own now.
+        with Guest(engine, root / "gone", instance=folder) as guest:
+            guest.shut_down()
+        check(state(engine, folder) == found, "a second start changes nothing about it")
+        text = manifest.read_bytes()
+        manifest.unlink()
+        check(state(engine, folder) == {"state": "damaged", "reason": "no-manifest"}, "a lost manifest is noticed")
+        refused(engine, images, folder, runtime, "damaged")
+        manifest.write_bytes(text)
+        with Guest(engine, root / "gone", instance=folder) as guest:
+            guest.shut_down()
+        old = root / "old"
+        old.mkdir(mode=0o700)
+        (old / "vm.lock").touch()
+        (old / "disks.manifest").write_text("Emulatte disks v1\n")
+        check(state(engine, old) == {"state": "old-layout"}, "an instance from before is known")
+        refused(engine, images, old, runtime, "old-layout")
+
+
+def milestones(engine, images):
+    """init's lines arrive as events, once, and again on a later stream."""
+    with Guest(engine, images) as guest:
+        def heard(stream, ask=None):
+            stream.sendall(b"subscribe none\n")
+            with stream.makefile("r") as events:
+                check(events.readline() == "ok\n", "an event stream")
+                level = ask and guest.ask(ask)["consoleLevel"]
+                names = []
+                while len(names) < 4:
+                    word, _, rest = events.readline().rstrip().partition(" ")
+                    if word == "milestone":
+                        names.append(rest)
+                return names, level
+
+        with guest.connect("control.sock") as stream:
+            names, level = heard(stream, "milestones")
+        check(names == ["start", "data", "unlock", "boot"], f"{names}, with the console at level {level}")
+        guest.ask("milestones")
+        with guest.connect("control.sock") as stream:
+            check(heard(stream)[0] == names, "a later stream hears the same, and none twice")
         guest.shut_down()
 
 
@@ -162,6 +240,8 @@ def main():
     parser.add_argument("--churn", type=float, default=20, help="seconds of taking and freeing memory")
     args = parser.parse_args()
     try:
+        instance(args.engine, args.images)
+        milestones(args.engine, args.images)
         held_input(args.engine, args.images)
         cameras(args.engine, args.images)
         returned_memory(args.engine, args.images, args.churn)

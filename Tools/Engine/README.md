@@ -393,7 +393,7 @@ Both engines have these changes.
 - With a GPU renderer, a window can get its frames in IOSurfaces instead of the shared memory ring. See [Frames in IOSurfaces](#frames-in-iosurfaces).
 - Turning the microphone on opens it for a recording that is already running.
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
-- An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one and exits with status 79. Both variants report the same state, so this only concerns disks that ran under another engine.
+- An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one. See [Exit codes](#exit-codes). Both variants report the same state, so this only concerns disks that ran under another engine.
 - `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New files get mode 0600 whatever the umask is, and new folders and sockets 0700. With `--shared-dir` the umask applies to all but the disks, because Android's files in that folder follow it too.
 - The first log line and `--version` name the variant.
 
@@ -413,6 +413,18 @@ Both engines report an unlocked orange boot state and write the kernel log to `k
 
 The vsock shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
 
+### Exit codes
+
+These are ours. The last line on standard error starts with `error:`.
+
+| Code | Line | Meaning |
+| --- | --- | --- |
+| 79 | `error: <instance>: <reason>` | The disks were made in another boot state. They are unchanged |
+| 81 | `error: instance: busy: <reason>` | Another engine uses the instance |
+| 81 | `error: instance: old-layout: <reason>`, or `new-layout`, or `damaged` | The instance can't start. See [state](#the-state-of-an-instance). Nothing was removed or changed |
+
+The word after `instance:` is for programs and stays the same. The reason is for people and can change.
+
 ### Access to the Mac's own servers
 
 Android sees the Mac at `10.0.2.2`. Upstream connects that address to the Mac's `127.0.0.1`, so any app with internet permission can reach a local database or development server. This engine refuses those connections by default. TCP gets a reset, UDP is dropped, and the log names each refused port at most once a minute, for TCP and UDP apart.
@@ -426,6 +438,7 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--data-size-gib N` | The image's `userdata.img` | Creates a blank data disk of `N` GiB on first use |
+| `--label TEXT` | `-` | The app's name for the images, on first use. 1 to 128 characters of `A-Z a-z 0-9 . _ -`. `state` gives it back |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
@@ -486,8 +499,10 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `changed-frames` | A `frame` event means new pixels. An idle display sends none, so silence is not a stall. This is about the ring. A `surface` event can repeat the picture |
 | `data-size` | `--data-size-gib` |
 | `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
+| `instance-state` | `avo-vmm state`, `--label` and exit 81. See [Instance storage](#instance-storage) |
 | `live-microphone` | `microphone on` reaches a recording that is already running |
 | `loopback-guard` | Android can't reach the Mac's `127.0.0.1` unless you pass `--allow-host-loopback` |
+| `milestones` | The `milestone` events, if the image sends them. See [Milestones](#milestones) |
 | `motion` | The `motion` command |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `return-free-memory` | `--return-free-memory` |
@@ -542,6 +557,38 @@ EMULATTE_RENDERER=/path/to/android-player/build/Renderer TMPDIR=/tmp/avo \
     cargo test --locked -p avo-vmm -- --ignored --nocapture surfaces_with_a_renderer
 ```
 
+### Milestones
+
+The image reports how far it got, as lines in the kernel's log. They hold nothing of the person's. The engine passes each one on as an event, on every event stream including `subscribe none`. A stream that opens later hears those of this boot again. A guest restart starts over.
+
+| Event | Line in the kernel's log | Android has |
+| --- | --- | --- |
+| `milestone start` | `emulatte-milestone: start` | reached second-stage init, with the vendor's scripts loaded |
+| `milestone data` | `emulatte-milestone: data` | reached `post-fs-data`, after it tried to mount the data disk. It doesn't prove that this worked |
+| `milestone boot` | `emulatte-milestone: boot` | finished booting. The person's storage can still be locked |
+| `milestone unlock` | `emulatte-milestone: unlock` | the person's storage ready. Without a lock that is automatic. The guest service may still be starting |
+
+`unlock` can come before `boot`. On an M3 Pro Android finished booting after 30 seconds on a first boot and after 17 on the next. An image from before the milestones sends none, so without `start` an app can say nothing about how far Android is.
+
+The engine decides nothing by them.
+
+**For the image.** init writes the lines to `/dev/kmsg`, which reaches the engine through the kernel's console, `hvc0`.
+
+```text
+on early-init
+    write /dev/kmsg "<6>emulatte-milestone: start"\n
+on post-fs-data
+    write /dev/kmsg "<6>emulatte-milestone: data"\n
+on property:sys.boot_completed=1
+    write /dev/kmsg "<6>emulatte-milestone: boot"\n
+on property:sys.user.0.ce_available=true
+    write /dev/kmsg "<6>emulatte-milestone: unlock"\n
+```
+
+The `\n` has to come after the closing quote, because init knows no escapes inside quotes. Without it the kernel keeps the line back until something else is logged.
+
+The engine takes a line only if this is all of its text after the kernel's time and thread. So a message that quotes one doesn't count. It passes over a word it doesn't know and a line that comes twice.
+
 ### Free memory
 
 Without `--return-free-memory` the engine keeps every page Android has ever used, also after Android frees it. With it, Linux names its free blocks of 2 MiB and more a few seconds after they become free. The engine gives those to the Mac. Android can use them again at any time and finds zeros in them.
@@ -570,9 +617,58 @@ Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB
 
 Emulatte keeps a private snapshot of the nine images and identifies the set by file contents. Selecting a new folder with identical files reopens the same instance. Selecting changed images creates another instance. Normal restarts use the snapshot even if the original folder moves.
 
-The engine keeps `super.img`, `userdata.img`, `vbmeta.img`, `metadata.img`, `misc.img` and `frp.img` under `--instance`. It refuses separate `--userdata` or `--disks` paths. The `disks.manifest` file records the six sizes and `bootconfig.txt` the boot state. A missing or inconsistent set stops startup. One engine at a time can use an instance. It locks `vm.lock` there, and the lock ends with the engine, also when it is killed. Stop the VM before backing up the complete instance. Restore the whole directory together.
+The engine copies the images into the instance on the first start and never needs the folder again. All eight images have to be there.
 
-You can cancel the first start at any point. The engine prepares new disks in a `.emulatte-preparing-N` folder under `--instance`. If it stops before it writes `disks.manifest`, nothing has booted from those disks, and the next start clears them and begins again. It never clears anything next to a `disks.manifest` or `bootconfig.txt`, or a disk it did not make.
+```text
+instance.manifest   which folder starts
+disks-1/            one release: its eight images and the four data disks
+  boot.img init_boot.img vendor_boot.img super.img
+  vbmeta.img vbmeta_system.img vbmeta_system_dlkm.img vbmeta_vendor_dlkm.img
+  userdata.img metadata.img misc.img frp.img
+  started           an empty file, there once Android has run from this folder
+```
+
+The engine never writes the eight images again. The guest can write `super.img` and `vbmeta.img`. It refuses separate `--userdata` or `--disks` paths. One engine at a time can use an instance. It locks `vm.lock` there, and the lock ends with the engine, also when it is killed. Stop the VM before backing up the instance, and restore the whole folder together.
+
+**The engine removes a `disks-` folder only if the manifest says that it may.** The manifest names a folder as being made before the folder exists. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data.
+
+You can cancel the first start at any point. Until its last step, one rename, there is no instance. The next start clears what is left and begins again.
+
+There is no migration for an instance of an earlier engine, which kept its disks beside the logs. The engine leaves it alone and refuses it.
+
+#### The state of an instance
+
+```sh
+build/Engine/avo-vmm state --instance DIR
+```
+
+This prints one line and exits with 0. It starts nothing, changes nothing and takes no lock, so it also works while the engine runs. It exits with 1 if the folder is not yours with mode 0700. Apps ask this and don't read the files.
+
+```text
+state=none clone=yes
+state=confirmed current=1 label=remix-3 vbmeta=<64 hex digits> boot=orange data-size=68719476736 clone=yes
+state=damaged reason=no-manifest
+```
+
+| State | Meaning | A start |
+| --- | --- | --- |
+| `none` | No instance. A first start that was cut off counts as this too, as long as its manifest is there | Makes it |
+| `confirmed` | An instance | Starts it. The image folder, `--label` and `--data-size-gib` have no effect |
+| `old-layout` | From an earlier engine, or what is left of that. The engine goes by `disks.manifest` or a disk image beside the logs | Exit 81 |
+| `new-layout` | From a newer engine | Exit 81 |
+| `damaged` | The manifest and the folders don't fit together | Exit 81 |
+
+| Key | Meaning |
+| --- | --- |
+| `current` | The number of the folder that starts. Numbers only go up, and a first start that failed uses one too |
+| `label` | What `--label` said, or `-` |
+| `vbmeta` | The SHA-256 of all vbmeta structs, as Android has it in `ro.boot.vbmeta.digest` |
+| `boot` | `orange`. An instance made by an engine with verified boot has `green`, `key` and what its signed images say about themselves |
+| `data-size` | Bytes of `userdata.img` |
+| `clone` | Whether the volume can clone files |
+| `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for |
+
+Ignore keys you don't know.
 
 ## Defaults and limits
 
@@ -585,6 +681,8 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | Memory with a GPU renderer | Also at most 30,720 MiB |
 | Display width and height | 64 to 8192 pixels each |
 | Refresh rate | 24 to 240 Hz |
+| `instance.manifest` | 64 KiB. A real one is under 1 KiB |
+| `--label` | 128 characters |
 
 Display 0 belongs to Android System. Displays 1 to 15 each support ten touch contacts, with one keyboard and one gamepad across the VM. Android's multi-file EGL cache is 128 MiB. The engine's Mac GPU cache uses up to 2 GiB, a 512 MiB file limit and a 30-day retention period. Console logs rotate at 16 MiB. The hybrid vsock transport accepts up to 256 guest-initiated connections and uses a 256 KiB host receive buffer per connection. Darwin's Unix socket paths leave 103 bytes for the complete path before the terminating NUL.
 
@@ -602,11 +700,11 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 261 passed for `avo-vmm`, 262 for `avo-vmm-dev`, and 3 ignored each. The developer engine has a test of its console more. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet.
+The engine's own tests pass for both engines, with 272 passed for `avo-vmm`, 273 for `avo-vmm-dev`, and 3 ignored each. The developer engine has a test of its console more. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. No Android image sends [milestones](#milestones) yet.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
-The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero. [check.py](../../Tests/KernelGuest/README.md#check-the-cameras-and-returned-memory) repeats both checks.
+The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero. [check.py](../../Tests/KernelGuest/README.md#check-the-engine) repeats both checks. It also starts, reopens, damages and repairs an instance, and checks the milestones.
 
 ## Before sharing anything
 

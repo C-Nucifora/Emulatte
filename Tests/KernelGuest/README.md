@@ -59,7 +59,7 @@ four-byte big-endian byte count.
    `package`, `activity` and logical `display` to exercise the launcher.
    `storage` reads kernel metadata. Send `shutdown` to power off the VM.
 
-## Check the cameras and returned memory
+## Check the engine
 
 [check.py](check.py) starts the engine itself, on an Apple silicon Mac, with a
 folder that holds this guest's images. It takes about a minute.
@@ -70,6 +70,12 @@ python3 -B check.py build/Engine/avo-vmm-dev "$images"
 
 - **Input.** A key and a finger that are down must go up when the control
   connection that set them closes.
+- **Instance.** A first start makes it and a second one opens it without the
+  image folder. A second engine, a lost manifest and an instance from an
+  earlier engine must be refused with status 81, and no file may change.
+- **Milestones.** The guest writes the lines that init writes on an Emulatte
+  image, at init's log level. Each must arrive as one event, and again on a
+  stream that opens later. A message that quotes one must not count.
 - **Cameras.** The guest makes the calls of Android's virtio-media camera HAL
   on both camera devices. The back camera must answer 1 and the front one 0,
   also when `--cameras` leaves it out. Linux 6.15 and later pass the HAL's
@@ -82,6 +88,7 @@ python3 -B check.py build/Engine/avo-vmm-dev "$images"
   or a new one that is not zero fails the check. `--churn` sets how many
   seconds that lasts.
 
-By hand, `{"v":1,"op":"cameras"}` lists the camera devices. `memory` takes
+By hand, `{"v":1,"op":"cameras"}` lists the camera devices and `milestones`
+writes the lines and answers with the console's log level. `memory` takes
 `"do"` with `take` and a size in `"mib"`, `free`, `churn` with the largest
 buffer in `"mib"`, or `still`. Without `"do"` it reports the counts so far.

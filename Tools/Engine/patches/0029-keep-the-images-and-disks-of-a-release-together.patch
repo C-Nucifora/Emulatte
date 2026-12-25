@@ -1,0 +1,2132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 10:30:29 +1000
+Subject: [PATCH] keep the images and disks of a release together
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs     | 512 ++------------------
+ engine/hvf/vmm/src/features.rs       |   4 +-
+ engine/hvf/vmm/src/instance.rs       | 661 +++++++++++++++++++++++++
+ engine/hvf/vmm/src/instance/tests.rs | 693 +++++++++++++++++++++++++++
+ engine/hvf/vmm/src/main.rs           |  32 +-
+ 5 files changed, 1434 insertions(+), 468 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/instance.rs
+ create mode 100644 engine/hvf/vmm/src/instance/tests.rs
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 8c631ced78512855484d91f7366f1003d1a49c87..c816fddd20aff8a1a0011b4b2acfc890b26b6db4 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -5,6 +5,7 @@ use crate::bluetooth::Bluetooth;
+ use crate::camera;
+ use crate::cpu;
+ use crate::gnss::Gnss;
++use crate::instance;
+ use crate::oemlock::OemLock;
+ use crate::android;
+ use crate::control::{self, Controls, TOUCH_RANGE};
+@@ -14,7 +15,6 @@ use crate::machine::{self, Machine};
+ use crate::modem;
+ use crate::net::Network;
+ use crate::sensors::Sensors;
+-use crate::sparse;
+ use crate::virtio::balloon::Balloon;
+ use crate::virtio::block::Block;
+ use crate::virtio::console::{Console, ConsoleInput, Sink};
+@@ -28,19 +28,19 @@ use crate::virtio::rng::Rng;
+ use crate::virtio::sound::Sound;
+ use crate::virtio::vsock::Vsock;
+ use crate::virtio::VirtioDevice;
+-use std::fs::{self, File};
++use std::fs;
+ use std::io::{self, Read, Write};
+-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+ use std::os::unix::net::{UnixListener, UnixStream};
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+ 
+ pub struct Options {
++    /// The folder with the images. Once an instance is there, its own.
+     pub images: PathBuf,
+     /// This Mac's side of a VM: shared-memory frames, logs, bootconfig.txt.
+     pub instance: PathBuf,
+-    /// Emulatte keeps all six writable images together in the instance.
++    /// The instance's data disks, beside its images (instance.rs).
+     pub disks: PathBuf,
+     /// Where the sockets go (vsock.sock, control.sock, console.sock); the
+     /// instance directory unless the path would be too long for a socket.
+@@ -49,6 +49,8 @@ pub struct Options {
+     pub userdata: Option<PathBuf>,
+     /// Only for a fresh instance. Without a size, copy the image's userdata.img.
+     pub data_size_bytes: Option<u64>,
++    /// Only for a fresh instance: the app's name for the images.
++    pub label: String,
+     pub cpus: usize,
+     pub memory_mib: usize,
+     /// Size and density of display 0 (Android's default display).
+@@ -94,245 +96,32 @@ pub struct Options {
+     pub exit_on_reboot: bool,
+ }
+ 
+-/// What Android's KeyMint binds its keys to, besides the patch levels. Its
+-/// keys open the data disk, so Android cannot read data made in another state.
+-const BOOT_STATE: [&str; 3] = ["androidboot.verifiedbootstate", "androidboot.vbmeta.device_state", "androidboot.vbmeta.public_key_digest"];
+-
+-/// Keeps `bootconfig` beside the disks, unless they last ran in another boot
+-/// state. What they hold would be lost on such a start, and Android may even
+-/// format them.
+-fn keep_bootconfig(instance: &Path, bootconfig: &str) -> Result<(), String> {
+-    let path = instance.join("bootconfig.txt");
+-    let state = |text: &str| {
+-        let entries = android::parse_bootconfig(text);
+-        BOOT_STATE.map(|key| entries.iter().rev().find(|(k, _)| k == key).map(|(_, value)| value.clone()))
+-    };
+-    match fs::read_to_string(&path) {
+-        Ok(last) if state(&last) != state(bootconfig) => {
+-            let name = |state: [Option<String>; 3]| state[0].clone().unwrap_or("unknown".into());
+-            let (was, is) = (name(state(&last)), name(state(bootconfig)));
+-            let how = if was == is { format!("with another key, in the same {is} boot state") } else { format!("in the {was} boot state, and this start is {is}") };
+-            return Err(format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance"));
+-        }
+-        Ok(_) => {}
+-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+-        Err(e) => return Err(format!("bootconfig.txt: {e}")),
+-    }
+-    // Whole or not at all: half a file would name no state.
++/// Keeps what Android was told beside the logs, for whoever looks into a
++/// problem. Nothing reads it back.
++fn keep_bootconfig(instance: &Path, bootconfig: &str) -> io::Result<()> {
+     let partial = instance.join(".bootconfig.txt");
+-    fs::write(&partial, bootconfig).and_then(|_| fs::rename(&partial, &path)).map_err(|e| format!("bootconfig.txt: {e}"))
+-}
+-
+-const DISK_MANIFEST: &str = "disks.manifest";
+-const DISKS: [(&str, Option<u64>); 6] = [
+-    ("super.img", None),
+-    ("userdata.img", None),
+-    ("vbmeta.img", None),
+-    ("misc.img", Some(1 << 20)),
+-    ("metadata.img", Some(64 << 20)),
+-    ("frp.img", Some(1 << 20)),
+-];
+-
+-/// Makes `path` if it is not there, then checks that only this account can
+-/// open it: it holds the disks, the logs, or sockets that control Android.
+-fn private_directory(path: &Path) -> io::Result<()> {
+-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+-    let metadata = fs::symlink_metadata(path)?;
+-    // SAFETY: geteuid has no preconditions and cannot fail.
+-    let user = unsafe { libc::geteuid() };
+-    if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
+-        return Err(io::Error::other("must be a real folder that belongs to you with mode 0700"));
+-    }
+-    Ok(())
+-}
+-
+-fn present(path: &Path) -> io::Result<bool> {
+-    match fs::symlink_metadata(path) {
+-        Ok(_) => Ok(true),
+-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+-        Err(e) => Err(e),
+-    }
+-}
+-
+-fn disk_file(path: &Path, writable: bool) -> io::Result<File> {
+-    let metadata = fs::symlink_metadata(path).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
+-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() == 0 {
+-        return Err(io::Error::other(format!("{} must be a nonempty regular file without links", path.display())));
+-    }
+-    if writable && metadata.permissions().readonly() {
+-        return Err(io::Error::other(format!("{} is read-only", path.display())));
+-    }
+-    File::options().read(true).write(writable)
+-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+-        .open(path).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
+-}
+-
+-fn disk_manifest(directory: &Path) -> io::Result<String> {
+-    let mut manifest = String::from("Emulatte disks v1\n");
+-    for (name, fixed_size) in DISKS {
+-        let size = disk_file(&directory.join(name), true)?.metadata()?.len();
+-        if fixed_size.is_some_and(|expected| size != expected) {
+-            return Err(io::Error::other(format!("unexpected size for {name}")));
+-        }
+-        manifest.push_str(&format!("{name} {size}\n"));
+-    }
+-    Ok(manifest)
+-}
+-
+-fn verify_disks(directory: &Path) -> io::Result<()> {
+-    let mut file = disk_file(&directory.join(DISK_MANIFEST), false)?;
+-    let expected = disk_manifest(directory)?;
+-    let mut saved = vec![0; expected.len()];
+-    if file.metadata()?.len() == saved.len() as u64 {
+-        file.read_exact(&mut saved)?;
+-        if saved == expected.as_bytes() {
+-            return Ok(());
+-        }
+-    }
+-    Err(io::Error::other("disk sizes do not match disks.manifest. Restore the complete disk set together"))
+-}
+-
+-/// A restore may have added a file since preflight. Never overwrite it.
+-fn publish_disk(staged: &Path, target: &Path) -> io::Result<()> {
+-    use std::ffi::CString;
+-    let from = CString::new(staged.as_os_str().as_encoded_bytes())?;
+-    let to = CString::new(target.as_os_str().as_encoded_bytes())?;
+-    // SAFETY: both NUL-terminated paths remain valid for the call.
+-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+-        return Err(io::Error::last_os_error());
+-    }
+-    Ok(())
+-}
+-
+-fn stage_disks(options: &Options, stage: &Path) -> io::Result<()> {
+-    for (name, fixed_size) in DISKS {
+-        let target = stage.join(name);
+-        let blank = if name == "userdata.img" { options.data_size_bytes } else { fixed_size };
+-        eprintln!("[vmm] preparing {name}");
+-        let expected = if let Some(size) = blank {
+-            File::options().write(true).create_new(true).mode(0o600).open(&target)?.set_len(size)?;
+-            size
+-        } else {
+-            let source = options.images.join(name);
+-            let size = disk_file(&source, false)?.metadata()?.len();
+-            if sparse::is_sparse(&source)? {
+-                sparse::unsparse(&source, &target)?
+-            } else {
+-                // On macOS fs::copy tries an APFS clone before falling back to a copy.
+-                // Either keeps the mode of the image. The staging folder is private.
+-                fs::copy(&source, &target)?;
+-                disk_file(&target, false)?.set_permissions(fs::Permissions::from_mode(0o600))?;
+-                size
+-            }
+-        };
+-        let file = disk_file(&target, true)?;
+-        if file.metadata()?.len() != expected {
+-            return Err(io::Error::other(format!("incomplete {name}")));
+-        }
+-        file.sync_all()?;
+-    }
+-    let manifest = stage.join(DISK_MANIFEST);
+-    let mut file = File::options().write(true).create_new(true).mode(0o600).open(&manifest)?;
+-    file.write_all(disk_manifest(stage)?.as_bytes())?;
+-    file.sync_all()?;
+-
+-    // The names in the staging folder say what is published (clear_unfinished).
+-    File::open(stage)?.sync_all()?;
+-
+-    // Commit the manifest last. Any partial publication fails closed on restart.
+-    let directory = File::open(&options.disks)?;
+-    for (name, _) in DISKS {
+-        publish_disk(&stage.join(name), &options.disks.join(name))?;
+-    }
+-    directory.sync_all()?;
+-    publish_disk(&manifest, &options.disks.join(DISK_MANIFEST))?;
+-    directory.sync_all()
+-}
+-
+-const STAGING: &str = ".emulatte-preparing";
+-
+-/// A new private folder for this attempt. Whatever else has that name stays.
+-fn staging_directory(directory: &Path) -> io::Result<PathBuf> {
+-    for attempt in 1u32.. {
+-        let stage = directory.join(format!("{STAGING}-{attempt}"));
+-        match fs::DirBuilder::new().mode(0o700).create(&stage) {
+-            Ok(()) => return Ok(stage),
+-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+-            Err(e) => return Err(io::Error::other(format!("cannot create {}: {e}", stage.display()))),
+-        }
+-    }
+-    Err(io::Error::other("no name is free for a staging folder"))
++    fs::write(&partial, bootconfig)?;
++    fs::rename(&partial, instance.join("bootconfig.txt"))
+ }
+ 
+-/// Clears what a first start left behind when it was cancelled or killed. Only
+-/// for an instance without a manifest and a boot configuration: nothing has
+-/// booted from its disks, so there is nothing in them to lose.
+-///
+-/// The staged manifest is written before the first disk is published and moves
+-/// last. So a disk that is missing next to it in the staging folder is the one
+-/// in the instance. Any other disk came from somewhere else, such as a restore
+-/// that is not complete, and stays.
+-fn clear_unfinished(directory: &Path) -> io::Result<()> {
+-    for entry in fs::read_dir(directory)? {
+-        let entry = entry?;
+-        if !entry.file_name().as_encoded_bytes().starts_with(STAGING.as_bytes()) || !entry.file_type()?.is_dir() {
+-            continue;
+-        }
+-        let stage = entry.path();
+-        eprintln!("[vmm] an earlier first start did not finish; clearing {}", stage.display());
+-        if present(&stage.join(DISK_MANIFEST))? {
+-            for (name, _) in DISKS {
+-                if !present(&stage.join(name))? && present(&directory.join(name))? {
+-                    fs::remove_file(directory.join(name))?;
+-                }
+-            }
+-        }
+-        // Last: until then the next start can tell which disks to clear.
+-        fs::remove_dir_all(&stage)?;
+-    }
+-    Ok(())
++/// The boot state of this engine's starts (`bootconfig`).
++fn boot_state() -> instance::Boot {
++    instance::Boot::Orange
+ }
+ 
+-/// `open` keeps the file out of every child from its start. O_CLOEXEC alone
+-/// leaves a child a copy until its exec, and a lock lasts as long as any copy.
+-/// macOS 15 takes this flag here, but not from fcntl's F_SETFD.
+-const O_CLOFORK: i32 = 0x0800_0000;
+-
+-/// Keep the lock for the VM's lifetime. Only an empty disk set can be initialized.
+-/// Android's metadata holds the keys for userdata. Neither can be rebuilt alone.
+-fn prepare_instance(options: &Options) -> io::Result<File> {
+-    let directory = &options.disks;
+-    if options.userdata.is_some() || options.disks != options.instance {
+-        return Err(io::Error::other("Emulatte keeps all disks in --instance. Separate --userdata and --disks paths are unsupported"));
+-    }
+-    private_directory(directory)?;
+-    let lock = File::options().write(true).create(true).truncate(false)
+-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(directory.join("vm.lock"))?;
+-    let metadata = lock.metadata()?;
+-    if !metadata.is_file() || metadata.nlink() != 1 {
+-        return Err(io::Error::other("invalid instance lock"));
+-    }
+-    lock.try_lock().map_err(|e| io::Error::other(format!("cannot lock instance: {e}")))?;
+-    if !present(&directory.join(DISK_MANIFEST))? {
+-        if !present(&directory.join("bootconfig.txt"))? {
+-            clear_unfinished(directory)?;
++/// Ends the process if `problem` has a status of its own.
++fn instance_problem(options: &Options, problem: instance::Problem) -> String {
++    match problem {
++        instance::Problem::Refused(word, why) => {
++            eprintln!("error: instance: {word}: {why}");
++            exit(EXIT_INSTANCE)
+         }
+-        // bootconfig.txt is written only after disk preparation and survives a partial restore.
+-        for name in DISKS.iter().map(|&(name, _)| name).chain(["bootconfig.txt"]) {
+-            if present(&directory.join(name))? {
+-                return Err(io::Error::other(format!("found {name} without disks.manifest. Restore the complete disk set together")));
+-            }
+-        }
+-        let stage = staging_directory(directory)?;
+-        let result = stage_disks(options, &stage);
+-        if result.is_err() && !present(&directory.join(DISK_MANIFEST))? {
+-            clear_unfinished(directory)?;
++        instance::Problem::BootState(why) => {
++            eprintln!("error: {}: {why}", options.instance.display());
++            exit(EXIT_OTHER_BOOT_STATE)
+         }
+-        result?;
+-        fs::remove_dir_all(&stage)?;
++        instance::Problem::Io(e) => format!("{}: {e}", options.instance.display()),
+     }
+-    verify_disks(directory)?;
+-    Ok(lock)
+ }
+ 
+ /// Cuttlefish's os_composite disk: A/B boot partitions, vbmeta, super and data.
+@@ -812,9 +601,14 @@ pub const EXIT_GUEST_REBOOT: i32 = 77;
+ pub const EXIT_VCPU_FAULT: i32 = 70;
+ 
+ /// Exit code for an instance whose disks were made in another boot state
+-/// (`keep_bootconfig`). Nothing has run, and its disks are as they were.
++/// (instance.rs). Nothing has run, and its disks are as they were.
+ pub const EXIT_OTHER_BOOT_STATE: i32 = 79;
+ 
++/// Exit code for an instance that cannot start: another engine uses it, it has
++/// another layout, or it is damaged. The last line on stderr has a word for
++/// which. Nothing has run, and nothing of it was removed.
++pub const EXIT_INSTANCE: i32 = 81;
++
+ /// Exit code for a panic (a bug of avo-vmm's own) on any thread but the
+ /// renderer's, the status Rust gives a panicking main thread: the daemon
+ /// reports it as the engine's failure, never the GPU's (GPURenderer.swift).
+@@ -936,14 +730,27 @@ fn keep_new_files_private() {
+     unsafe { libc::umask(0o077) };
+ }
+ 
+-pub fn run(options: Options) -> Result<(), String> {
++pub fn run(mut options: Options) -> Result<(), String> {
+     // What Android makes in a shared folder is for whom the starter says.
+     if options.shared_dir.is_none() {
+         keep_new_files_private();
+     }
+     handle_termination();
+-    let _lock = prepare_instance(&options).map_err(|e| format!("{}: {e}", options.disks.display()))?;
+-    private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
++    if options.userdata.is_some() || options.disks != options.instance {
++        return Err("Emulatte keeps all disks in --instance. Separate --userdata and --disks paths are unsupported".into());
++    }
++    // Before a first start copies gigabytes.
++    instance::private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
++    let request = instance::Request {
++        instance: &options.instance,
++        images: &options.images,
++        data_size: options.data_size_bytes,
++        label: &options.label,
++        boot: boot_state(),
++    };
++    let (_lock, disks) = instance::prepare(&request).map_err(|problem| instance_problem(&options, problem))?;
++    options.images = disks.clone();
++    options.disks = disks;
+     modem::CELLULAR.set(options.cellular);
+     crate::virtio::sound::MICROPHONE.set(options.microphone);
+     // MARK: GPU — the renderer starts once, before the first boot, and
+@@ -992,7 +799,7 @@ pub fn run(options: Options) -> Result<(), String> {
+                 exit(EXIT_GUEST_REBOOT);
+             }
+             machine::Stop::Reset => {
+-                verify_disks(&options.disks).map_err(|e| format!("{}: {e}", options.disks.display()))?;
++                instance::check(&options.instance).map_err(|problem| instance_problem(&options, problem))?;
+                 eprintln!("[vmm] guest rebooted");
+             }
+             machine::Stop::Failed => {
+@@ -1009,10 +816,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     let init_boot = options.init_boot.as_deref().or(Some(image_init_boot.as_path()).filter(|p| p.exists()));
+     let images = android::load(&options.images.join("boot.img"), init_boot, &options.images.join("vendor_boot.img"))?;
+     let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
+-    if let Err(e) = keep_bootconfig(&options.instance, &bootconfig) {
+-        eprintln!("error: {}: {e}", options.instance.display());
+-        exit(EXIT_OTHER_BOOT_STATE);
+-    }
++    keep_bootconfig(&options.instance, &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
+     let mut initrd = images.ramdisk;
+     // GPU mode's properties first: the device profile's replace them.
+     let mut properties = crate::virtio::gpu::guest::graphics_properties(&options.gpu).to_string();
+@@ -1200,6 +1004,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+         machine.add_virtio(Box::new(Balloon::new()));
+     }
+ 
++    instance::mark_started(&options.disks).map_err(|e| format!("{}: {e}", options.disks.display()))?;
+     let stop = machine.run(&images.kernel, &initrd, &cmdline, options.timeout)?;
+     eprintln!("[vmm] {stop:?}");
+     Ok(stop)
+@@ -1286,224 +1091,6 @@ mod shutdown_tests {
+     }
+ }
+ 
+-#[cfg(test)]
+-mod disk_set_tests {
+-    use super::*;
+-
+-    /// Options for an instance whose images are small plain files.
+-    fn options(name: &str) -> (Options, PathBuf) {
+-        let root = std::env::temp_dir().join(format!("avo-disks-{name}-{}", std::process::id()));
+-        let images = root.join("images");
+-        fs::create_dir_all(&images).unwrap();
+-        for name in ["super.img", "userdata.img", "vbmeta.img"] {
+-            fs::write(images.join(name), [1; 4096]).unwrap();
+-        }
+-        let args = [images.display().to_string(), "--instance".into(), root.join("instance").display().to_string()];
+-        (crate::parse(&args).unwrap(), root)
+-    }
+-
+-    /// The instance as a kill leaves it once `published` disks have moved out
+-    /// of the staging folder.
+-    fn killed_while_publishing(options: &Options, stage: &str, published: usize) -> PathBuf {
+-        let stage = options.instance.join(stage);
+-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&stage).unwrap();
+-        for (index, (name, _)) in DISKS.into_iter().enumerate() {
+-            let folder = if index < published { &options.instance } else { &stage };
+-            fs::write(folder.join(name), b"unfinished").unwrap();
+-        }
+-        fs::write(stage.join(DISK_MANIFEST), b"unfinished").unwrap();
+-        stage
+-    }
+-
+-    fn assert_fresh(options: &Options) {
+-        drop(prepare_instance(options).unwrap());
+-        for name in ["super.img", "userdata.img", "vbmeta.img"] {
+-            assert_eq!(fs::read(options.instance.join(name)).unwrap(), [1; 4096], "{name}");
+-        }
+-        let left = fs::read_dir(&options.instance).unwrap().filter(|e| e.as_ref().unwrap().file_type().unwrap().is_dir()).count();
+-        assert_eq!(left, 0, "no staging folder stays");
+-        // The next start is an ordinary one.
+-        drop(prepare_instance(options).unwrap());
+-    }
+-
+-    #[test]
+-    fn a_first_start_killed_while_it_unpacked_does_not_block_the_next() {
+-        let (options, root) = options("unpacking");
+-        // The name this patch used to give it, and today's.
+-        for name in [".emulatte-preparing", ".emulatte-preparing-1"] {
+-            let stage = options.instance.join(name);
+-            fs::DirBuilder::new().recursive(true).mode(0o700).create(&stage).unwrap();
+-            fs::write(stage.join("super.partial"), b"half").unwrap();
+-        }
+-        assert_fresh(&options);
+-        fs::remove_dir_all(root).unwrap();
+-    }
+-
+-    #[test]
+-    fn a_first_start_killed_while_it_published_does_not_block_the_next() {
+-        for published in 0..=DISKS.len() {
+-            let (options, root) = options(&format!("publishing-{published}"));
+-            killed_while_publishing(&options, ".emulatte-preparing-1", published);
+-            assert_fresh(&options);
+-            fs::remove_dir_all(root).unwrap();
+-        }
+-    }
+-
+-    #[test]
+-    fn a_child_on_its_way_does_not_keep_the_instance() {
+-        let (options, root) = options("child");
+-        drop(prepare_instance(&options).unwrap());
+-        let children = std::thread::spawn(|| {
+-            for _ in 0..50 {
+-                assert!(std::process::Command::new("/usr/bin/true").status().unwrap().success());
+-            }
+-        });
+-        while !children.is_finished() {
+-            drop(prepare_instance(&options).expect("whoever had it is gone"));
+-        }
+-        children.join().unwrap();
+-        fs::remove_dir_all(root).unwrap();
+-    }
+-
+-    #[test]
+-    fn nothing_is_cleared_once_android_may_have_booted() {
+-        // A boot configuration without a manifest: part of a used instance.
+-        let (options, root) = options("booted");
+-        let stage = killed_while_publishing(&options, ".emulatte-preparing-1", 2);
+-        fs::write(options.instance.join("bootconfig.txt"), b"used").unwrap();
+-        assert!(prepare_instance(&options).is_err());
+-        assert_eq!(fs::read(options.instance.join("userdata.img")).unwrap(), b"unfinished");
+-        assert!(stage.join("vbmeta.img").exists());
+-        fs::remove_dir_all(root).unwrap();
+-
+-        // A finished set: a stray staging folder changes nothing.
+-        let (options, root) = self::options("finished");
+-        drop(prepare_instance(&options).unwrap());
+-        fs::write(options.instance.join("userdata.img"), [9; 4096]).unwrap();
+-        let stage = options.instance.join(".emulatte-preparing-1");
+-        fs::create_dir(&stage).unwrap();
+-        fs::write(stage.join(DISK_MANIFEST), b"stray").unwrap();
+-        drop(prepare_instance(&options).unwrap());
+-        assert_eq!(fs::read(options.instance.join("userdata.img")).unwrap(), [9; 4096]);
+-        assert!(stage.exists());
+-        fs::remove_dir_all(root).unwrap();
+-    }
+-
+-    #[test]
+-    fn an_instance_stays_in_its_boot_state() {
+-        let (options, root) = options("state");
+-        prepare_instance(&options).unwrap();
+-        let instance = &options.instance;
+-        let config = |state: &str, device: &str, key: &str, rest: &str| {
+-            let key = if key.is_empty() { String::new() } else { format!("androidboot.vbmeta.public_key_digest=\"{key}\"\n") };
+-            format!("androidboot.verifiedbootstate=\"{state}\"\nandroidboot.vbmeta.device_state=\"{device}\"\n{key}{rest}")
+-        };
+-        let unlocked = config("orange", "unlocked", "", "");
+-        keep_bootconfig(instance, &unlocked).unwrap();
+-        // Anything else may change from start to start.
+-        keep_bootconfig(instance, &config("orange", "unlocked", "", "androidboot.lcd_density=\"240\"\n")).unwrap();
+-        let locked = config("green", "locked", "aa", "");
+-        let error = keep_bootconfig(instance, &locked).unwrap_err();
+-        assert!(error.contains("orange") && error.contains("green"), "{error}");
+-        assert!(fs::read_to_string(instance.join("bootconfig.txt")).unwrap().contains("240"), "it is as it was");
+-        // Nor back, or to another key.
+-        fs::remove_file(instance.join("bootconfig.txt")).unwrap();
+-        keep_bootconfig(instance, &locked).unwrap();
+-        assert!(keep_bootconfig(instance, &config("green", "locked", "bb", "")).unwrap_err().contains("another key"));
+-        for other in [&unlocked, &config("green", "unlocked", "aa", "")] {
+-            assert!(keep_bootconfig(instance, other).is_err(), "{other}");
+-        }
+-        keep_bootconfig(instance, &locked).unwrap();
+-        assert!(!instance.join(".bootconfig.txt").exists());
+-        fs::remove_dir_all(root).unwrap();
+-    }
+-
+-    #[test]
+-    fn a_disk_from_somewhere_else_is_never_cleared() {
+-        // Restored by hand, without its manifest and boot configuration.
+-        let (options, root) = options("restored");
+-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&options.instance).unwrap();
+-        fs::write(options.instance.join("userdata.img"), b"mine").unwrap();
+-        let refused = |options: &Options| {
+-            let error = prepare_instance(options).unwrap_err().to_string();
+-            assert!(error.contains("userdata.img without disks.manifest"), "{error}");
+-            assert_eq!(fs::read(options.instance.join("userdata.img")).unwrap(), b"mine");
+-        };
+-        refused(&options);
+-        // Beside a killed start that had not published its own yet.
+-        let stage = killed_while_publishing(&options, ".emulatte-preparing-1", 0);
+-        fs::write(stage.join("userdata.img"), b"unfinished").unwrap();
+-        fs::write(options.instance.join("userdata.img"), b"mine").unwrap();
+-        refused(&options);
+-        fs::remove_dir_all(root).unwrap();
+-    }
+-}
+-
+-#[cfg(test)]
+-mod private_file_tests {
+-    use super::*;
+-
+-    fn mode(path: &Path) -> u32 {
+-        fs::symlink_metadata(path).unwrap().mode() & 0o777
+-    }
+-
+-    fn root(name: &str) -> PathBuf {
+-        let root = std::env::temp_dir().join(format!("avo-private-{name}-{}", std::process::id()));
+-        fs::create_dir_all(&root).unwrap();
+-        root
+-    }
+-
+-    #[test]
+-    fn a_folder_others_can_open_is_refused() {
+-        let root = root("folder");
+-        let new = root.join("a/b");
+-        private_directory(&new).unwrap();
+-        assert_eq!([mode(&root.join("a")), mode(&new)], [0o700; 2]);
+-        private_directory(&new).unwrap();
+-        for open in [0o750, 0o701, 0o704, 0o770] {
+-            fs::set_permissions(&new, fs::Permissions::from_mode(open)).unwrap();
+-            assert!(private_directory(&new).is_err(), "{open:o}");
+-            assert_eq!(mode(&new), open, "left as it was");
+-        }
+-        fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
+-        std::os::unix::fs::symlink(&new, root.join("link")).unwrap();
+-        assert!(private_directory(&root.join("link")).is_err(), "a link to one");
+-        // Another account's: the system's root folder.
+-        assert!(private_directory(Path::new("/")).is_err());
+-        fs::remove_dir_all(root).unwrap();
+-    }
+-
+-    #[test]
+-    fn new_disks_are_private_whatever_the_images_are() {
+-        let root = root("disks");
+-        let images = root.join("images");
+-        fs::create_dir(&images).unwrap();
+-        // super is a plain image, vbmeta a sparse one: one block of four bytes.
+-        fs::write(images.join("super.img"), [1; 4096]).unwrap();
+-        fs::set_permissions(images.join("super.img"), fs::Permissions::from_mode(0o444)).unwrap();
+-        // Magic, version 1.0, header sizes, block size, blocks, chunks, checksum.
+-        // Then one raw chunk of one block, 16 bytes with its header.
+-        let mut sparse = Vec::new();
+-        for word in [0xed26_ff3a_u32, 1, 12 << 16 | 28, 4, 1, 1, 0, 0xcac1, 1, 16, 7] {
+-            sparse.extend_from_slice(&word.to_le_bytes());
+-        }
+-        fs::write(images.join("vbmeta.img"), sparse).unwrap();
+-        let instance = root.join("instance");
+-        let args = [images.display().to_string(), "--instance".into(), instance.display().to_string(), "--data-size-gib".into(), "1".into()];
+-        let options = crate::parse(&args).unwrap();
+-
+-        drop(prepare_instance(&options).unwrap());
+-        for name in DISKS.iter().map(|&(name, _)| name).chain([DISK_MANIFEST]) {
+-            assert_eq!(mode(&instance.join(name)), 0o600, "{name}");
+-        }
+-        assert_eq!(fs::read(instance.join("vbmeta.img")).unwrap(), 7u32.to_le_bytes());
+-
+-        fs::set_permissions(&instance, fs::Permissions::from_mode(0o755)).unwrap();
+-        assert!(prepare_instance(&options).is_err(), "an existing instance is checked too");
+-        fs::remove_dir_all(root).unwrap();
+-    }
+-}
+-
+ #[cfg(test)]
+ mod recovery_request_tests {
+     use super::*;
+@@ -1642,6 +1229,7 @@ mod exit_tests {
+     /// The mask is the whole process's, so a child has it for itself.
+     #[test]
+     fn logs_and_sockets_are_private_whatever_the_umask_was() {
++        use std::os::unix::fs::MetadataExt;
+         let folder = std::env::temp_dir().join(format!("avo-umask-{}", std::process::id()));
+         fs::create_dir_all(&folder).unwrap();
+         let (status, _) = child(&format!("files:{}", folder.display()), &format!("/avo.{}.umask", std::process::id()));
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 94b424710bbd31cae9eecba90283dfd57640a357..ef0bfd65b9bbf9dbec86daa97f244d99856283d1 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 13] = [
++pub const FEATURES: [&str; 14] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -14,6 +14,8 @@ pub const FEATURES: [&str; 13] = [
+     "data-size",
+     // SIGTERM and the end of the parent ask Android's guest service to shut down.
+     "guest-shutdown",
++    // One folder for each release, and `avo-vmm state` (instance.rs).
++    "instance-state",
+     // `microphone on` reaches a recording that already runs (virtio/sound.rs).
+     "live-microphone",
+     // Android cannot reach the Mac's 127.0.0.1 without `--allow-host-loopback` (net.rs).
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..20facd15d965d3e474144954a3f1c31ca89b9949
+--- /dev/null
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -0,0 +1,661 @@
++//! An instance on the Mac's disk: one Android with its data.
++//!
++//! ```text
++//! instance.manifest   which folder starts
++//! disks-1/            one release: its eight images and the four data disks
++//!   started           there once Android has run from this folder
++//! vm.lock             held by the engine that uses the instance
++//! ```
++//!
++//! A first start is one rename of the manifest. Before that the instance does
++//! not exist, and a cut-off start is cleared by the next one. The engine only
++//! ever removes a folder that the manifest named beforehand, as being made or
++//! as going away. Whatever else is there makes the instance `damaged`, and
++//! stays: a manifest that got lost must not cost anybody their data.
++//!
++//! The folder's owner can write all of this. It protects against accidents
++//! and against the guest, which reaches the disks alone.
++
++use crate::{android, sparse};
++use std::collections::BTreeMap;
++use std::fmt::Write as _;
++use std::fs::{self, File};
++use std::io::{self, Read, Write};
++use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
++use std::path::{Path, PathBuf};
++
++const MANIFEST: &str = "instance.manifest";
++const MANIFEST_MAX: u64 = 64 << 10;
++/// The version of this layout, in the manifest's first line.
++const LAYOUT: u32 = 1;
++const STARTED: &str = "started";
++
++/// What a release brings. The engine never writes these again.
++const IMAGES: [&str; 8] = [
++    "boot.img",
++    "init_boot.img",
++    "vendor_boot.img",
++    "super.img",
++    "vbmeta.img",
++    "vbmeta_system.img",
++    "vbmeta_system_dlkm.img",
++    "vbmeta_vendor_dlkm.img",
++];
++/// What Android writes, and the sizes that are fixed. They belong together:
++/// metadata holds the keys for userdata, and neither can be rebuilt alone.
++const DATA: [(&str, Option<u64>); 4] =
++    [("userdata.img", None), ("metadata.img", Some(64 << 20)), ("misc.img", Some(1 << 20)), ("frp.img", Some(1 << 20))];
++
++/// What an earlier engine kept beside the logs.
++const OLD_LAYOUT: [&str; 7] = ["disks.manifest", "super.img", "vbmeta.img", "userdata.img", "metadata.img", "misc.img", "frp.img"];
++
++/// What Android's KeyMint binds its keys to, besides the patch levels. Its
++/// keys open the data disk, so Android cannot read data made in another state.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Boot {
++    /// Unlocked: any image.
++    Orange,
++    /// Locked, with the SHA-256 of the public key.
++    Green(String),
++}
++
++/// What a release's signed properties say.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Facts {
++    android: String,
++    /// The security patch levels of system, vendor and boot.
++    patches: [String; 3],
++}
++
++/// One `disks-<n>` folder.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Release {
++    number: u32,
++    /// The app's name for the images.
++    label: String,
++    /// The SHA-256 of all vbmeta structs, as Android gets it.
++    vbmeta: String,
++    facts: Option<Facts>,
++}
++
++/// An instance that can start.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Ready {
++    current: Release,
++    boot: Boot,
++    /// The data disks' sizes, in the order of `DATA`.
++    sizes: [u64; 4],
++    /// The highest rollback index of a confirmed release, by location.
++    rollback: BTreeMap<String, u64>,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++struct Manifest {
++    /// The highest folder number so far, so that none comes back.
++    last: u32,
++    /// Folders the engine may remove: one it has not finished, and one that
++    /// is going away.
++    making: Option<u32>,
++    dropping: Option<u32>,
++    /// None before the first start is through.
++    ready: Option<Ready>,
++}
++
++/// What a folder holds, found without changing anything.
++#[derive(Debug, PartialEq, Eq)]
++enum Look {
++    Nothing,
++    Manifest(Manifest),
++    OldLayout,
++    NewLayout,
++    /// The word of `state`'s `reason`.
++    Damaged(&'static str),
++}
++
++/// Why an instance does not start.
++#[derive(Debug)]
++pub enum Problem {
++    /// A stable word, and the reason for people (EXIT_INSTANCE).
++    Refused(&'static str, String),
++    /// It was made in another boot state (EXIT_OTHER_BOOT_STATE).
++    BootState(String),
++    Io(io::Error),
++}
++
++impl From<io::Error> for Problem {
++    fn from(e: io::Error) -> Problem {
++        Problem::Io(e)
++    }
++}
++
++/// What a start asks for. Only a first one uses the images, the size and the
++/// label.
++pub struct Request<'a> {
++    pub instance: &'a Path,
++    pub images: &'a Path,
++    /// Without a size, the images' userdata.img is copied.
++    pub data_size: Option<u64>,
++    pub label: &'a str,
++    pub boot: Boot,
++}
++
++/// `open` keeps the file out of every child from its start. O_CLOEXEC alone
++/// leaves a child a copy until its exec, and a lock lasts as long as any copy.
++/// macOS 15 takes this flag here, but not from fcntl's F_SETFD.
++const O_CLOFORK: i32 = 0x0800_0000;
++
++/// Comes before every change to the disk. A test ends there, as a crash does.
++fn step() {
++    #[cfg(test)]
++    tests::step();
++}
++
++/// Makes `path` if it is not there, then checks that only this account can
++/// open it: it holds the disks, the logs, or sockets that control Android.
++pub fn private_directory(path: &Path) -> io::Result<()> {
++    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
++    check_private(path)
++}
++
++fn check_private(path: &Path) -> io::Result<()> {
++    let metadata = fs::symlink_metadata(path)?;
++    // SAFETY: geteuid has no preconditions and cannot fail.
++    let user = unsafe { libc::geteuid() };
++    if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
++        return Err(io::Error::other("must be a real folder that belongs to you with mode 0700"));
++    }
++    Ok(())
++}
++
++fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
++    match fs::symlink_metadata(path) {
++        Ok(metadata) => Ok(Some(metadata)),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
++        Err(e) => Err(e),
++    }
++}
++
++/// A plain file with something in it, and no other name.
++fn plain(metadata: &fs::Metadata) -> bool {
++    metadata.is_file() && metadata.nlink() == 1 && metadata.len() > 0
++}
++
++fn sync_folder(path: &Path) -> io::Result<()> {
++    File::open(path)?.sync_all()
++}
++
++fn folder(instance: &Path, number: u32) -> PathBuf {
++    instance.join(format!("disks-{number}"))
++}
++
++/// A name for images: 1 to 128 of A-Z, a-z, 0-9, '.', '_' and '-'.
++pub fn is_label(text: &str) -> bool {
++    (1..=128).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
++}
++
++fn is_digest(text: &str) -> bool {
++    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
++}
++
++fn digest(bytes: &[u8]) -> String {
++    android::sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
++}
++
++impl Release {
++    fn line(&self) -> String {
++        let facts = match &self.facts {
++            Some(Facts { android, patches: [system, vendor, boot] }) => format!("{android} {system} {vendor} {boot}"),
++            None => "- - - -".into(),
++        };
++        format!("{} {} {} {facts}", self.number, self.label, self.vbmeta)
++    }
++
++    fn parse(words: &[&str]) -> Option<Release> {
++        let [number, label, vbmeta, android, patches @ ..] = words else { return None };
++        let patches: [&str; 3] = patches.try_into().ok()?;
++        let facts = Facts { android: android.to_string(), patches: patches.map(String::from) };
++        let known = *android != "-";
++        (is_label(label) && is_digest(vbmeta)).then_some(Release {
++            number: number.parse().ok()?,
++            label: label.to_string(),
++            vbmeta: vbmeta.to_string(),
++            facts: known.then_some(facts),
++        })
++    }
++}
++
++impl Manifest {
++    /// One item on a line, and a sum over all of them.
++    fn text(&self) -> String {
++        let mut text = format!("emulatte-instance {LAYOUT}\n");
++        let mut line = |line: String| writeln!(text, "{line}").unwrap();
++        line(format!("state {}", if self.ready.is_some() { "confirmed" } else { "new" }));
++        line(format!("last {}", self.last));
++        for (name, number) in [("making", self.making), ("dropping", self.dropping)] {
++            if let Some(number) = number {
++                line(format!("{name} {number}"));
++            }
++        }
++        if let Some(Ready { current, boot, sizes, rollback }) = &self.ready {
++            line(format!("current {}", current.number));
++            line(format!("disks {}", current.line()));
++            line(match boot {
++                Boot::Orange => "boot orange".into(),
++                Boot::Green(key) => format!("boot green {key}"),
++            });
++            for ((name, _), size) in DATA.iter().zip(sizes) {
++                line(format!("size {name} {size}"));
++            }
++            for (location, index) in rollback {
++                line(format!("rollback {location} {index}"));
++            }
++        }
++        let sum = digest(text.as_bytes());
++        text + &format!("end {sum}\n")
++    }
++
++    /// Err is for a layout from a later engine. None is no manifest at all.
++    fn parse(text: &str) -> Result<Option<Manifest>, ()> {
++        let version = text.lines().next().and_then(|line| line.strip_prefix("emulatte-instance ")?.parse::<u32>().ok());
++        if version.is_some_and(|version| version > LAYOUT) {
++            return Err(());
++        }
++        // What this engine would write itself, or nothing: that covers the
++        // sum, the order, and every line it does not know.
++        Ok(Manifest::read(text).filter(|manifest| manifest.text() == text))
++    }
++
++    fn read(text: &str) -> Option<Manifest> {
++        let mut manifest = Manifest::default();
++        let (mut current, mut release, mut boot, mut state) = (None, None, None, None);
++        let (mut sizes, mut rollback) = (Vec::new(), BTreeMap::new());
++        for line in text.lines().skip(1) {
++            let words: Vec<&str> = line.split(' ').collect();
++            match words[..] {
++                ["state", word] => state = Some(word),
++                ["last", number] => manifest.last = number.parse().ok()?,
++                ["making", number] => manifest.making = Some(number.parse().ok()?),
++                ["dropping", number] => manifest.dropping = Some(number.parse().ok()?),
++                ["current", number] => current = Some(number.parse::<u32>().ok()?),
++                ["disks", ref words @ ..] => release = Some(Release::parse(words)?),
++                ["boot", "orange"] => boot = Some(Boot::Orange),
++                ["boot", "green", key] if is_digest(key) => boot = Some(Boot::Green(key.into())),
++                ["size", _, size] => sizes.push(size.parse().ok()?),
++                ["rollback", location, index] => _ = rollback.insert(location.to_string(), index.parse().ok()?),
++                ["end", _] => {}
++                _ => return None,
++            }
++        }
++        if state? == "confirmed" {
++            let current = release.filter(|release| Some(release.number) == current)?;
++            manifest.ready = Some(Ready { current, boot: boot?, sizes: sizes.try_into().ok()?, rollback });
++        }
++        // It has to make sense as well. A number is only ever used once.
++        let current = manifest.ready.as_ref().map(|ready| ready.current.number);
++        let named: Vec<u32> = [manifest.making, manifest.dropping, current].into_iter().flatten().collect();
++        let sound = named.iter().all(|number| (1..=manifest.last).contains(number)) && (1..named.len()).all(|at| !named[..at].contains(&named[at]));
++        sound.then_some(manifest)
++    }
++
++    /// Whole or not at all: a synced copy, one rename, and the folder synced.
++    fn write(&self, instance: &Path) -> io::Result<()> {
++        let partial = instance.join(format!(".{MANIFEST}"));
++        if metadata(&partial)?.is_some() {
++            step();
++            fs::remove_file(&partial)?;
++        }
++        step();
++        let mut file = File::options().write(true).create_new(true).mode(0o600).open(&partial)?;
++        step();
++        file.write_all(self.text().as_bytes())?;
++        file.sync_all()?;
++        step();
++        fs::rename(&partial, instance.join(MANIFEST))?;
++        step();
++        sync_folder(instance)
++    }
++}
++
++/// The manifest's bytes, if there is one.
++fn manifest_text(instance: &Path) -> io::Result<Option<Vec<u8>>> {
++    let path = instance.join(MANIFEST);
++    match metadata(&path)? {
++        None => return Ok(None),
++        // Nothing this engine wrote: unreadable, and never waited for.
++        Some(found) if !found.is_file() || found.len() > MANIFEST_MAX => return Ok(Some(Vec::new())),
++        Some(_) => {}
++    }
++    match File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
++        Ok(file) => {
++            let mut text = Vec::new();
++            file.take(MANIFEST_MAX + 1).read_to_end(&mut text)?;
++            Ok(Some(text))
++        }
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
++        Err(e) => Err(e),
++    }
++}
++
++/// The numbers of the `disks-` folders, or of whatever has such a name.
++fn numbers(instance: &Path) -> io::Result<Vec<u32>> {
++    let mut found = Vec::new();
++    for entry in fs::read_dir(instance)? {
++        let name = entry?.file_name();
++        let digits = name.to_str().and_then(|name| name.strip_prefix("disks-"));
++        found.extend(digits.filter(|digits| digits.bytes().all(|b| b.is_ascii_digit())).and_then(|digits| digits.parse::<u32>().ok()));
++    }
++    Ok(found)
++}
++
++/// Whether `ready`'s folder has everything, at the size it had.
++fn whole(instance: &Path, ready: &Ready) -> io::Result<bool> {
++    let folder = folder(instance, ready.current.number);
++    if !metadata(&folder)?.is_some_and(|folder| folder.is_dir()) {
++        return Ok(false);
++    }
++    for name in IMAGES {
++        if !metadata(&folder.join(name))?.is_some_and(|file| plain(&file)) {
++            return Ok(false);
++        }
++    }
++    for ((name, _), size) in DATA.iter().zip(ready.sizes) {
++        if !metadata(&folder.join(name))?.is_some_and(|file| plain(&file) && file.len() == size) {
++            return Ok(false);
++        }
++    }
++    Ok(true)
++}
++
++fn judge(instance: &Path, text: Option<&[u8]>) -> io::Result<Look> {
++    let there = numbers(instance)?;
++    let Some(text) = text else {
++        if !there.is_empty() {
++            return Ok(Look::Damaged("no-manifest"));
++        }
++        for name in OLD_LAYOUT {
++            if metadata(&instance.join(name))?.is_some() {
++                return Ok(Look::OldLayout);
++            }
++        }
++        return Ok(Look::Nothing);
++    };
++    let manifest = match std::str::from_utf8(text).map(Manifest::parse) {
++        Ok(Err(())) => return Ok(Look::NewLayout),
++        Ok(Ok(Some(manifest))) => manifest,
++        _ => return Ok(Look::Damaged("manifest")),
++    };
++    if let Some(ready) = &manifest.ready
++        && !whole(instance, ready)?
++    {
++        return Ok(Look::Damaged("disks"));
++    }
++    let current = manifest.ready.as_ref().map(|ready| ready.current.number);
++    for number in there {
++        let removable = manifest.making == Some(number) || manifest.dropping == Some(number);
++        let known = Some(number) == current || removable && metadata(&folder(instance, number))?.is_none_or(|folder| folder.is_dir());
++        // An older manifest calls disks unfinished that Android has run from.
++        let ran = manifest.making == Some(number) && metadata(&folder(instance, number).join(STARTED))?.is_some();
++        if !known || ran {
++            return Ok(Look::Damaged("unknown-disks"));
++        }
++    }
++    Ok(Look::Manifest(manifest))
++}
++
++/// Reads the instance without its lock. An engine may change it meanwhile, so
++/// a finding only counts if the manifest is the same afterwards.
++fn look(instance: &Path) -> io::Result<Look> {
++    settled(|| manifest_text(instance), |text| judge(instance, text))
++}
++
++fn settled(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge: impl FnMut(Option<&[u8]>) -> io::Result<Look>) -> io::Result<Look> {
++    let mut text = read()?;
++    loop {
++        let found = judge(text.as_deref());
++        let now = read()?;
++        if now == text {
++            return found;
++        }
++        text = now;
++    }
++}
++
++/// Whether the volume of `path`, or of the folder it will be in, clones files.
++fn clones(path: &Path) -> bool {
++    let Some(path) = std::path::absolute(path).ok().and_then(|path| path.ancestors().find(|path| path.exists()).map(Path::to_path_buf)) else {
++        return false;
++    };
++    let Ok(path) = std::ffi::CString::new(path.into_os_string().into_encoded_bytes()) else { return false };
++    #[repr(C, packed(4))]
++    struct Answer {
++        length: u32,
++        capabilities: libc::vol_capabilities_attr_t,
++    }
++    // SAFETY: both structs are plain numbers, for which zero is valid. The
++    // call reads the path and the list, and writes no more than the answer.
++    unsafe {
++        let mut list: libc::attrlist = std::mem::zeroed();
++        list.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
++        list.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES;
++        let mut answer: Answer = std::mem::zeroed();
++        let done = libc::getattrlist(path.as_ptr(), (&raw mut list).cast(), (&raw mut answer).cast(), size_of::<Answer>(), 0);
++        let (has, valid) = (answer.capabilities.capabilities, answer.capabilities.valid);
++        done == 0 && has[libc::VOL_CAPABILITIES_INTERFACES] & valid[libc::VOL_CAPABILITIES_INTERFACES] & libc::VOL_CAP_INT_CLONE != 0
++    }
++}
++
++/// What `avo-vmm state` prints. Changes nothing and waits for nobody.
++pub fn state(instance: &Path) -> io::Result<String> {
++    let found = match metadata(instance)? {
++        Some(_) => {
++            check_private(instance)?;
++            look(instance)?
++        }
++        None => Look::Nothing,
++    };
++    let clone = if clones(instance) { "yes" } else { "no" };
++    let ready = match found {
++        Look::OldLayout => return Ok("state=old-layout".into()),
++        Look::NewLayout => return Ok("state=new-layout".into()),
++        Look::Damaged(reason) => return Ok(format!("state=damaged reason={reason}")),
++        Look::Nothing | Look::Manifest(Manifest { ready: None, .. }) => return Ok(format!("state=none clone={clone}")),
++        Look::Manifest(Manifest { ready: Some(ready), .. }) => ready,
++    };
++    let Release { number, label, vbmeta, facts } = &ready.current;
++    let mut line = format!("state=confirmed current={number} label={label} vbmeta={vbmeta}");
++    if let Some(Facts { android, patches: [system, vendor, boot] }) = facts {
++        write!(line, " android={android} patch-system={system} patch-vendor={vendor} patch-boot={boot}").unwrap();
++    }
++    if let Some(index) = ready.rollback.values().max() {
++        write!(line, " rollback={index}").unwrap();
++    }
++    match &ready.boot {
++        Boot::Orange => line.push_str(" boot=orange"),
++        Boot::Green(key) => write!(line, " boot=green key={key}").unwrap(),
++    }
++    write!(line, " data-size={} clone={clone}", ready.sizes[0]).unwrap();
++    Ok(line)
++}
++
++fn lock(instance: &Path) -> Result<File, Problem> {
++    let file = File::options().write(true).create(true).truncate(false).mode(0o600)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(instance.join("vm.lock"))?;
++    let found = file.metadata()?;
++    if !found.is_file() || found.nlink() != 1 {
++        return Err(io::Error::other("invalid instance lock").into());
++    }
++    match file.try_lock() {
++        Ok(()) => Ok(file),
++        Err(fs::TryLockError::WouldBlock) => Err(Problem::Refused("busy", "another engine uses it".into())),
++        Err(fs::TryLockError::Error(e)) => Err(e.into()),
++    }
++}
++
++/// Finds the instance's disks, or makes them for a first start. The lock is
++/// the VM's for as long as it lives.
++pub fn prepare(request: &Request) -> Result<(File, PathBuf), Problem> {
++    let instance = request.instance;
++    private_directory(instance)?;
++    let lock = lock(instance)?;
++    let manifest = checked(instance)?;
++    if let Some(ready) = &manifest.ready
++        && ready.boot != request.boot
++    {
++        return Err(Problem::BootState(other_boot_state(&ready.boot, &request.boot)));
++    }
++    let mut manifest = clear(instance, manifest)?;
++    if manifest.ready.is_none() {
++        let made = make(request, &mut manifest);
++        if made.is_err() {
++            // The next start would do it too. The first problem counts.
++            let _ = clear(instance, manifest.clone());
++        }
++        made?;
++    }
++    let ready = manifest.ready.expect("made above");
++    Ok((lock, folder(instance, ready.current.number)))
++}
++
++/// The manifest of an instance that is sound, or a new one.
++fn checked(instance: &Path) -> Result<Manifest, Problem> {
++    let refused = |word, why: &str| Err(Problem::Refused(word, why.into()));
++    match look(instance)? {
++        Look::Manifest(manifest) => Ok(manifest),
++        Look::Nothing => Ok(Manifest::default()),
++        Look::OldLayout => refused("old-layout", "an earlier engine made it, and this one cannot use its disks"),
++        Look::NewLayout => refused("new-layout", "a newer engine made it"),
++        Look::Damaged("no-manifest") => refused("damaged", "instance.manifest is missing. Put it back, or restore the whole folder"),
++        Look::Damaged("manifest") => refused("damaged", "instance.manifest is unreadable. Restore the whole folder"),
++        Look::Damaged("disks") => refused("damaged", "a disk is missing or has another size. Restore the whole folder"),
++        Look::Damaged(_) => refused("damaged", "there are disks that instance.manifest does not know. Restore the whole folder"),
++    }
++}
++
++/// Whether the instance is still what it was, before a guest starts again.
++pub fn check(instance: &Path) -> Result<(), Problem> {
++    checked(instance).map(drop)
++}
++
++fn other_boot_state(was: &Boot, is: &Boot) -> String {
++    let name = |boot: &Boot| if *boot == Boot::Orange { "orange" } else { "green" };
++    let how = match (was, is) {
++        (Boot::Green(_), Boot::Green(_)) => "with another key, in the same green boot state".into(),
++        _ => format!("in the {} boot state, and this start is {}", name(was), name(is)),
++    };
++    format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance")
++}
++
++/// Removes the folders that `manifest` gives up, and then says so.
++fn clear(instance: &Path, manifest: Manifest) -> io::Result<Manifest> {
++    let gone: Vec<u32> = [manifest.making, manifest.dropping].into_iter().flatten().collect();
++    if gone.is_empty() {
++        return Ok(manifest);
++    }
++    for number in gone {
++        let folder = folder(instance, number);
++        if metadata(&folder)?.is_none() {
++            continue;
++        }
++        eprintln!("[vmm] removing {}", folder.display());
++        for entry in fs::read_dir(&folder)? {
++            step();
++            fs::remove_file(entry?.path())?;
++        }
++        step();
++        fs::remove_dir(&folder)?;
++    }
++    step();
++    sync_folder(instance)?;
++    let manifest = Manifest { making: None, dropping: None, ..manifest };
++    manifest.write(instance)?;
++    Ok(manifest)
++}
++
++/// Makes the first disks. The manifest names the folder before it is there,
++/// and turns it into the instance at the end.
++fn make(request: &Request, manifest: &mut Manifest) -> Result<(), Problem> {
++    let instance = request.instance;
++    let number = manifest.last + 1;
++    *manifest = Manifest { last: number, making: Some(number), ..Manifest::default() };
++    manifest.write(instance)?;
++    let folder = folder(instance, number);
++    step();
++    fs::DirBuilder::new().mode(0o700).create(&folder)?;
++    for name in IMAGES {
++        eprintln!("[vmm] preparing {name}");
++        copy(&request.images.join(name), &folder.join(name))?;
++    }
++    let mut sizes = [0; 4];
++    for ((name, fixed), size) in DATA.iter().zip(&mut sizes) {
++        eprintln!("[vmm] preparing {name}");
++        let target = folder.join(name);
++        *size = match if *name == "userdata.img" { request.data_size } else { *fixed } {
++            Some(size) => {
++                step();
++                let file = File::options().write(true).create_new(true).mode(0o600).open(&target)?;
++                file.set_len(size)?;
++                file.sync_all()?;
++                size
++            }
++            None => copy(&request.images.join(name), &target)?,
++        };
++    }
++    step();
++    sync_folder(&folder)?;
++    sync_folder(instance)?;
++    let (_, vbmeta) = android::vbmeta_digest(&folder.join("vbmeta.img"), |name| Some(folder.join(format!("{name}.img"))).filter(|path| path.exists()))
++        .map_err(io::Error::other)?;
++    *manifest = Manifest {
++        last: number,
++        ready: Some(Ready {
++            current: Release { number, label: request.label.into(), vbmeta, facts: None },
++            boot: request.boot.clone(),
++            sizes,
++            rollback: BTreeMap::new(),
++        }),
++        ..Manifest::default()
++    };
++    manifest.write(instance)?;
++    Ok(())
++}
++
++/// Copies an image, which may be a sparse one, and gives its size.
++fn copy(source: &Path, target: &Path) -> io::Result<u64> {
++    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", source.display()));
++    let found = fs::symlink_metadata(source).map_err(named)?;
++    if !plain(&found) {
++        return Err(named(io::Error::other("must be a nonempty regular file without links")));
++    }
++    step();
++    let size = if sparse::is_sparse(source).map_err(named)? {
++        sparse::unsparse(source, target).map_err(named)?
++    } else {
++        // On macOS fs::copy tries an APFS clone before falling back to a copy.
++        // Either keeps the mode of the image. The folder is private.
++        fs::copy(source, target).map_err(named)?;
++        let copied = File::open(target)?;
++        copied.set_permissions(fs::Permissions::from_mode(0o600))?;
++        copied.sync_all()?;
++        found.len()
++    };
++    let copied = fs::symlink_metadata(target)?;
++    if !plain(&copied) || copied.len() != size {
++        return Err(named(io::Error::other("the copy is not complete")));
++    }
++    Ok(size)
++}
++
++/// Marks `disks` as holding somebody's data. Comes before Android runs.
++pub fn mark_started(disks: &Path) -> io::Result<()> {
++    let mark = disks.join(STARTED);
++    if metadata(&mark)?.is_some() {
++        return Ok(());
++    }
++    step();
++    File::options().write(true).create_new(true).mode(0o600).open(&mark)?.sync_all()?;
++    step();
++    sync_folder(disks)
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1156f36fc18af878a770ad1389d4620b82880a58
+--- /dev/null
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -0,0 +1,693 @@
++//! On real files. A crash is a panic before a change, which leaves the disk as
++//! it is at that moment. What a power cut does to names that are not synced
++//! yet needs a model instead.
++
++use super::*;
++use std::cell::Cell;
++use std::panic::AssertUnwindSafe;
++
++thread_local! {
++    /// Changes this thread may still make before it crashes.
++    static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
++}
++
++struct Crash;
++
++pub fn step() {
++    let left = LEFT.get();
++    LEFT.set(left.map(|left| left.wrapping_sub(1)));
++    if left == Some(0) {
++        std::panic::resume_unwind(Box::new(Crash));
++    }
++}
++
++/// Runs `work` until its `at`th change. None if that crashed it.
++fn crash<T>(at: u32, work: impl FnOnce() -> T) -> Option<T> {
++    LEFT.set(Some(at));
++    let done = std::panic::catch_unwind(AssertUnwindSafe(work));
++    LEFT.set(None);
++    match done {
++        Ok(value) => Some(value),
++        Err(why) if why.is::<Crash>() => None,
++        Err(why) => std::panic::resume_unwind(why),
++    }
++}
++
++struct Place {
++    root: PathBuf,
++    images: PathBuf,
++    instance: PathBuf,
++}
++
++impl Place {
++    /// Small images. Each starts with its name, but for vbmeta's header.
++    fn new(name: &str) -> Place {
++        let root = std::env::temp_dir().join(format!("avo-instance-{name}-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&root);
++        let images = root.join("images");
++        fs::create_dir_all(&images).unwrap();
++        for name in IMAGES.into_iter().chain(["userdata.img"]) {
++            let mut data = if name == "vbmeta.img" {
++                b"AVB0".to_vec()
++            } else {
++                name.as_bytes().to_vec()
++            };
++            data.resize(4096, 0);
++            fs::write(images.join(name), data).unwrap();
++        }
++        Place {
++            instance: root.join("instance"),
++            images,
++            root,
++        }
++    }
++
++    fn request(&self) -> Request<'_> {
++        Request {
++            instance: &self.instance,
++            images: &self.images,
++            data_size: None,
++            label: "first",
++            boot: Boot::Orange,
++        }
++    }
++
++    /// A start, up to where Android runs.
++    fn start(&self) -> PathBuf {
++        let (_lock, disks) = prepare(&self.request()).unwrap();
++        mark_started(&disks).unwrap();
++        disks
++    }
++
++    fn state(&self) -> String {
++        state(&self.instance).unwrap()
++    }
++
++    fn word(&self) -> &'static str {
++        match prepare(&self.request()) {
++            Err(Problem::Refused(word, _)) => word,
++            other => panic!("{other:?}"),
++        }
++    }
++
++    fn set_manifest(&self, text: impl AsRef<[u8]>) {
++        fs::write(self.instance.join(MANIFEST), text).unwrap();
++    }
++
++    fn manifest(&self) -> String {
++        fs::read_to_string(self.instance.join(MANIFEST)).unwrap()
++    }
++
++    /// Every name in the instance, with what the file holds.
++    fn everything(&self) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
++        fn list(folder: &Path, all: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
++            for entry in fs::read_dir(folder).unwrap() {
++                let path = entry.unwrap().path();
++                let found = fs::symlink_metadata(&path).unwrap();
++                if found.is_dir() {
++                    list(&path, all);
++                }
++                // The blank disks are large, and nothing but zeros.
++                let small = found.is_file() && found.len() < 1 << 20;
++                all.insert(path.clone(), small.then(|| fs::read(&path).unwrap()));
++            }
++        }
++        let mut all = BTreeMap::new();
++        list(&self.instance, &mut all);
++        all
++    }
++
++    /// `state` and a start both refuse, and nothing changes.
++    fn is_refused(&self, state: &str, word: &str) {
++        let before = self.everything();
++        assert_eq!(self.state(), state);
++        assert_eq!(self.word(), word);
++        assert_eq!(self.everything(), before, "{state}");
++    }
++}
++
++impl Drop for Place {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.root);
++    }
++}
++
++/// The digest of the images' only vbmeta struct: a header and nothing else.
++fn vbmeta() -> String {
++    let mut header = b"AVB0".to_vec();
++    header.resize(256, 0);
++    digest(&header)
++}
++
++fn with_sum(text: &str) -> String {
++    format!("{text}end {}\n", digest(text.as_bytes()))
++}
++
++#[test]
++fn a_first_start_makes_the_instance_and_later_ones_find_it() {
++    let place = Place::new("first");
++    assert_eq!(place.state(), "state=none clone=yes");
++    let disks = place.start();
++    assert_eq!(disks, place.instance.join("disks-1"));
++    for name in IMAGES.into_iter().chain(["userdata.img"]) {
++        assert_eq!(
++            fs::read(disks.join(name)).unwrap(),
++            fs::read(place.images.join(name)).unwrap(),
++            "{name}"
++        );
++    }
++    assert_eq!(
++        place.state(),
++        format!(
++            "state=confirmed current=1 label=first vbmeta={} boot=orange data-size=4096 clone=yes",
++            vbmeta()
++        )
++    );
++    let text = format!(
++        "emulatte-instance 1\nstate confirmed\nlast 1\ncurrent 1\ndisks 1 first {} - - - -\nboot orange\n\
++         size userdata.img 4096\nsize metadata.img 67108864\nsize misc.img 1048576\nsize frp.img 1048576\n",
++        vbmeta()
++    );
++    assert_eq!(place.manifest(), with_sum(&text));
++    // Its images can go. Another folder there, size or label changes nothing.
++    fs::write(disks.join("userdata.img"), [7; 4096]).unwrap();
++    fs::remove_dir_all(&place.images).unwrap();
++    let before = place.everything();
++    let (_lock, again) = prepare(&Request {
++        data_size: Some(1 << 30),
++        label: "other",
++        ..place.request()
++    })
++    .unwrap();
++    assert_eq!((again, place.everything()), (disks, before));
++}
++
++#[test]
++fn new_files_are_private_whatever_the_images_are() {
++    let place = Place::new("private");
++    fs::set_permissions(
++        place.images.join("super.img"),
++        fs::Permissions::from_mode(0o444),
++    )
++    .unwrap();
++    // vbmeta as a sparse image: magic, version 1.0, header sizes, block size,
++    // blocks, chunks, checksum, then one raw chunk with its header.
++    let mut sparse = Vec::new();
++    for word in [
++        0xed26_ff3a_u32,
++        1,
++        12 << 16 | 28,
++        4096,
++        1,
++        1,
++        0,
++        0xcac1,
++        1,
++        12 + 4096,
++    ] {
++        sparse.extend_from_slice(&word.to_le_bytes());
++    }
++    let raw = fs::read(place.images.join("vbmeta.img")).unwrap();
++    sparse.extend_from_slice(&raw);
++    fs::write(place.images.join("vbmeta.img"), sparse).unwrap();
++    let (_lock, disks) = prepare(&Request {
++        data_size: Some(1 << 30),
++        ..place.request()
++    })
++    .unwrap();
++    mark_started(&disks).unwrap();
++    assert_eq!(fs::read(disks.join("vbmeta.img")).unwrap(), raw);
++    assert_eq!(
++        fs::metadata(disks.join("userdata.img")).unwrap().len(),
++        1 << 30
++    );
++    for path in place.everything().keys() {
++        let found = fs::symlink_metadata(path).unwrap();
++        assert_eq!(
++            found.mode() & 0o777,
++            if found.is_dir() { 0o700 } else { 0o600 },
++            "{}",
++            path.display()
++        );
++    }
++}
++
++#[test]
++fn a_crash_at_any_moment_leaves_no_instance_or_a_whole_one() {
++    let mut cut = 0;
++    for at in 0.. {
++        let place = Place::new("crash");
++        let done = crash(at, || place.start());
++        // Android may run only once the mark is there, which is the last step.
++        let ran = done.is_some();
++        assert!(
++            place
++                .state()
++                .starts_with(if ran { "state=confirmed" } else { "state=" }),
++            "{at}: {}",
++            place.state()
++        );
++        assert!(
++            !place.state().contains("damaged"),
++            "{at}: {}",
++            place.state()
++        );
++        // Once more, while the next start clears up.
++        let _ = crash(at % 7, || place.start());
++        assert!(
++            !place.state().contains("damaged"),
++            "{at}, again: {}",
++            place.state()
++        );
++        let disks = place.start();
++        assert_eq!(
++            fs::read(disks.join("boot.img")).unwrap(),
++            fs::read(place.images.join("boot.img")).unwrap()
++        );
++        assert_eq!(
++            numbers(&place.instance).unwrap().len(),
++            1,
++            "{at}: nothing is left behind"
++        );
++        if ran {
++            break;
++        }
++        cut += 1;
++    }
++    assert_eq!(cut, 24, "every file, folder, rename and sync");
++}
++
++#[test]
++fn a_lost_or_older_manifest_costs_no_data() {
++    // The manifests of a first start, in order.
++    let mut history: Vec<Option<String>> = vec![None];
++    for at in 0.. {
++        let place = Place::new("history");
++        let done = crash(at, || place.start());
++        let text = fs::read_to_string(place.instance.join(MANIFEST)).ok();
++        if history.last() != Some(&text) {
++            history.push(text);
++        }
++        if done.is_some() {
++            break;
++        }
++    }
++    assert_eq!(
++        history.len(),
++        3,
++        "none, one with the folder it makes, and the instance: {history:?}"
++    );
++    let place = Place::new("lost");
++    place.start();
++    fs::write(place.instance.join("disks-1/userdata.img"), [9; 4096]).unwrap();
++    // Android has run, and somebody puts each of them back.
++    fs::remove_file(place.instance.join(MANIFEST)).unwrap();
++    place.is_refused("state=damaged reason=no-manifest", "damaged");
++    place.set_manifest(history[1].as_ref().unwrap());
++    place.is_refused("state=damaged reason=unknown-disks", "damaged");
++    place.set_manifest(history[2].as_ref().unwrap());
++    assert!(place.state().starts_with("state=confirmed"));
++    assert_eq!(
++        fs::read(place.start().join("userdata.img")).unwrap(),
++        [9; 4096]
++    );
++    // A folder it does not know, such as a newer release's.
++    fs::create_dir(place.instance.join("disks-2")).unwrap();
++    place.is_refused("state=damaged reason=unknown-disks", "damaged");
++    // Even without a manifest that could tell, and although nothing ran.
++    let cut = Place::new("lost-early");
++    assert!(crash(12, || cut.start()).is_none());
++    assert_eq!(cut.state(), "state=none clone=yes");
++    fs::remove_file(cut.instance.join(MANIFEST)).unwrap();
++    cut.is_refused("state=damaged reason=no-manifest", "damaged");
++}
++
++#[test]
++fn a_folder_goes_only_if_the_manifest_gives_it_up() {
++    let place = Place::new("dropping");
++    place.start();
++    let disks = |number| place.instance.join(format!("disks-{number}"));
++    let ready = Manifest::read(&place.manifest()).unwrap().ready.unwrap();
++    // As after an update: 3 is current, 2 was never finished, and 1 is old.
++    fs::rename(disks(1), disks(3)).unwrap();
++    for number in [1, 2] {
++        fs::create_dir(disks(number)).unwrap();
++        fs::write(disks(number).join("userdata.img"), b"old").unwrap();
++    }
++    fs::write(disks(1).join(STARTED), b"").unwrap();
++    let current = Release { number: 3, ..ready.current.clone() };
++    let manifest = Manifest { last: 3, making: Some(2), dropping: Some(1), ready: Some(Ready { current, ..ready }) };
++    place.set_manifest(Manifest { dropping: None, ..manifest.clone() }.text());
++    place.is_refused("state=damaged reason=unknown-disks", "damaged");
++    // Disks that ran may go when they are meant to, however often that is cut
++    // off.
++    place.set_manifest(manifest.text());
++    for at in 0..9 {
++        assert!(place.state().starts_with("state=confirmed current=3 "), "{at}: {}", place.state());
++        let _ = crash(at, || prepare(&place.request()));
++    }
++    assert_eq!(place.start(), disks(3));
++    assert_eq!(numbers(&place.instance).unwrap(), [3]);
++    assert_eq!(place.manifest(), Manifest { making: None, dropping: None, ..manifest }.text());
++}
++
++#[test]
++fn a_manifest_is_taken_whole_or_not_at_all() {
++    let place = Place::new("torn");
++    place.start();
++    let good = place.manifest().into_bytes();
++    for len in 0..good.len() {
++        place.set_manifest(&good[..len]);
++        assert_eq!(
++            place.state(),
++            "state=damaged reason=manifest",
++            "{len} bytes"
++        );
++    }
++    for at in 0..good.len() {
++        let mut bad = good.clone();
++        bad[at] ^= 1;
++        place.set_manifest(&bad);
++        assert_eq!(place.state(), "state=damaged reason=manifest", "byte {at}");
++    }
++    let text = String::from_utf8(good.clone()).unwrap();
++    let body = &text[..text.find("end ").unwrap()];
++    // With a right sum, but nothing this engine writes or that can be true.
++    for (old, new) in [
++        ("last 1\n", "last 1\nextra 1\n"),
++        ("last 1\n", "last 01\n"),
++        ("last 1\n", "last 0\n"),
++        ("last 1\n", "last 1\nmaking 1\n"),
++        ("last 1\n", "last 1\ndropping 2\n"),
++        ("current 1\n", "current 2\n"),
++        ("current 1\n", ""),
++        ("boot orange\n", "boot green 12\n"),
++        ("state confirmed\n", "state waiting\n"),
++        ("size misc.img 1048576\n", ""),
++    ] {
++        assert_eq!(body.matches(old).count(), 1, "{old}");
++        place.set_manifest(with_sum(&body.replace(old, new)));
++        assert_eq!(place.state(), "state=damaged reason=manifest", "{new}");
++    }
++    place.set_manifest(b"\xff\xfe");
++    place.is_refused("state=damaged reason=manifest", "damaged");
++    // Not even a file, and nobody waits for a writer.
++    fs::remove_file(place.instance.join(MANIFEST)).unwrap();
++    let path = std::ffi::CString::new(
++        place
++            .instance
++            .join(MANIFEST)
++            .into_os_string()
++            .into_encoded_bytes(),
++    )
++    .unwrap();
++    // SAFETY: the path is a C string.
++    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
++    assert_eq!(
++        (place.state().as_str(), place.word()),
++        ("state=damaged reason=manifest", "damaged")
++    );
++    fs::remove_file(place.instance.join(MANIFEST)).unwrap();
++    place.set_manifest(&good);
++    place.start();
++    // A later engine's says so in its first line, whatever follows.
++    place.set_manifest("emulatte-instance 2\nsomething else\n");
++    place.is_refused("state=new-layout", "new-layout");
++}
++
++#[test]
++fn disks_that_changed_outside_are_noticed() {
++    let place = Place::new("disks");
++    let disks = place.start();
++    for name in IMAGES.into_iter().chain(DATA.map(|(name, _)| name)) {
++        let away = place.root.join("away");
++        fs::rename(disks.join(name), &away).unwrap();
++        place.is_refused("state=damaged reason=disks", "damaged");
++        std::os::unix::fs::symlink(&away, disks.join(name)).unwrap();
++        place.is_refused("state=damaged reason=disks", "damaged");
++        fs::rename(&away, disks.join(name)).unwrap();
++        assert!(place.state().starts_with("state=confirmed"), "{name}");
++    }
++    File::options()
++        .write(true)
++        .open(disks.join("userdata.img"))
++        .unwrap()
++        .set_len(8192)
++        .unwrap();
++    place.is_refused("state=damaged reason=disks", "damaged");
++    assert!(matches!(
++        check(&place.instance),
++        Err(Problem::Refused("damaged", _))
++    ));
++}
++
++#[test]
++fn an_instance_from_an_earlier_engine_is_left_alone() {
++    for name in OLD_LAYOUT {
++        let place = Place::new("old");
++        private_directory(&place.instance).unwrap();
++        fs::write(place.instance.join("vm.lock"), b"").unwrap();
++        fs::write(place.instance.join(name), b"mine").unwrap();
++        place.is_refused("state=old-layout", "old-layout");
++    }
++    // What an app or an engine keeps beside the disks is no instance.
++    let place = Place::new("beside");
++    private_directory(&place.instance).unwrap();
++    for name in ["Manifest.json", "bootconfig.txt", "kernel.log", "vm.lock"] {
++        fs::write(place.instance.join(name), b"").unwrap();
++    }
++    fs::create_dir(place.instance.join("Images")).unwrap();
++    fs::create_dir(place.instance.join("disks-old")).unwrap();
++    assert_eq!(place.state(), "state=none clone=yes");
++    place.start();
++}
++
++#[test]
++fn an_instance_stays_in_its_boot_state() {
++    let place = Place::new("boot");
++    let green = |key: &str| Boot::Green(key.repeat(64));
++    let problem = |boot: Boot| match prepare(&Request {
++        boot,
++        ..place.request()
++    }) {
++        Err(Problem::BootState(why)) => why,
++        other => panic!("{other:?}"),
++    };
++    place.start();
++    let before = place.everything();
++    let why = problem(green("a"));
++    assert!(why.contains("orange") && why.contains("green"), "{why}");
++    assert_eq!(place.everything(), before);
++    // One that a verifying engine made says more.
++    let Look::Manifest(manifest) = look(&place.instance).unwrap() else {
++        panic!()
++    };
++    let ready = manifest.ready.clone().unwrap();
++    let day = |day: &str| format!("2026-12-{day}");
++    let facts = Facts {
++        android: "17".into(),
++        patches: [day("05"), day("06"), day("07")],
++    };
++    let rollback = [("0", 7), ("system_other", 9)]
++        .map(|(location, index)| (location.to_string(), index))
++        .into();
++    let current = Release {
++        facts: Some(facts),
++        ..ready.current
++    };
++    place.set_manifest(
++        Manifest {
++            ready: Some(Ready {
++                current,
++                boot: green("a"),
++                rollback,
++                sizes: ready.sizes,
++            }),
++            ..manifest
++        }
++        .text(),
++    );
++    let state = format!(
++        "state=confirmed current=1 label=first vbmeta={} android=17 patch-system=2026-12-05 patch-vendor=2026-12-06 patch-boot=2026-12-07 \
++         rollback=9 boot=green key={} data-size=4096 clone=yes",
++        vbmeta(),
++        "a".repeat(64)
++    );
++    assert_eq!(place.state(), state);
++    assert!(prepare(&Request {
++        boot: green("a"),
++        ..place.request()
++    })
++    .is_ok());
++    assert!(problem(green("b")).contains("another key"));
++    assert!(problem(Boot::Orange).contains("this start is orange"));
++}
++
++#[test]
++fn one_engine_at_a_time() {
++    let place = Place::new("busy");
++    let (lock, _) = prepare(&place.request()).unwrap();
++    assert_eq!(place.word(), "busy");
++    // `state` asks nobody.
++    assert!(place.state().starts_with("state=confirmed"));
++    drop(lock);
++    place.start();
++}
++
++#[test]
++fn a_child_on_its_way_does_not_keep_the_instance() {
++    let place = Place::new("child");
++    place.start();
++    let children = std::thread::spawn(|| {
++        for _ in 0..50 {
++            assert!(std::process::Command::new("/usr/bin/true")
++                .status()
++                .unwrap()
++                .success());
++        }
++    });
++    while !children.is_finished() {
++        drop(prepare(&place.request()).expect("whoever had it is gone"));
++    }
++    children.join().unwrap();
++}
++
++#[test]
++fn a_first_start_that_fails_leaves_nothing_in_the_way() {
++    let place = Place::new("fails");
++    let away = place.root.join("away");
++    for name in ["vbmeta_system.img", "userdata.img"] {
++        fs::rename(place.images.join(name), &away).unwrap();
++        let Err(Problem::Io(e)) = prepare(&place.request()) else {
++            panic!("{name}")
++        };
++        assert!(e.to_string().contains(name), "{e}");
++        assert_eq!(
++            (
++                place.state().as_str(),
++                numbers(&place.instance).unwrap().len()
++            ),
++            ("state=none clone=yes", 0)
++        );
++        fs::rename(&away, place.images.join(name)).unwrap();
++    }
++    fs::write(place.images.join("vbmeta.img"), [1; 4096]).unwrap();
++    assert!(
++        matches!(prepare(&place.request()), Err(Problem::Io(_))),
++        "Android could not start from it"
++    );
++    assert_eq!(place.state(), "state=none clone=yes");
++    let mut vbmeta = b"AVB0".to_vec();
++    vbmeta.resize(4096, 0);
++    fs::write(place.images.join("vbmeta.img"), vbmeta).unwrap();
++    assert_eq!(
++        place.start(),
++        place.instance.join("disks-4"),
++        "a number is used once"
++    );
++}
++
++#[test]
++fn state_only_looks() {
++    let place = Place::new("looks");
++    assert_eq!(place.state(), "state=none clone=yes");
++    assert!(!place.instance.exists());
++    place.start();
++    fs::remove_file(place.instance.join("vm.lock")).unwrap();
++    let before = place.everything();
++    place.state();
++    assert_eq!(place.everything(), before);
++    fs::set_permissions(&place.instance, fs::Permissions::from_mode(0o755)).unwrap();
++    assert!(state(&place.instance).is_err(), "others can open it");
++    assert!(matches!(prepare(&place.request()), Err(Problem::Io(_))));
++}
++
++#[test]
++fn a_finding_counts_only_if_the_manifest_is_the_same_afterwards() {
++    // The engine names a folder and makes it between the first two reads.
++    let reads = [b"before", b"after!", b"after!"];
++    let (mut read, mut judged) = (reads.iter(), Vec::new());
++    let found = settled(
++        || Ok(read.next().map(|text| text.to_vec())),
++        |text| {
++            judged.push(text.unwrap().to_vec());
++            Ok(if text == Some(b"before") { Look::Damaged("unknown-disks") } else { Look::Nothing })
++        },
++    );
++    assert_eq!(found.unwrap(), Look::Nothing);
++    assert_eq!(judged, [b"before", b"after!"]);
++}
++
++#[test]
++fn state_is_right_while_an_engine_works() {
++    let place = Place::new("race");
++    private_directory(&place.instance).unwrap();
++    std::thread::scope(|scope| {
++        let worker = scope.spawn(|| {
++            for _ in 0..12 {
++                let mut manifest = Manifest {
++                    last: 1,
++                    ..Manifest::default()
++                };
++                make(&place.request(), &mut manifest).unwrap();
++                // And away again, as disks that are given up.
++                let current = manifest.ready.as_ref().unwrap().current.number;
++                Manifest {
++                    dropping: Some(current),
++                    ready: None,
++                    ..manifest.clone()
++                }
++                .write(&place.instance)
++                .unwrap();
++                clear(
++                    &place.instance,
++                    Manifest {
++                        dropping: Some(current),
++                        ready: None,
++                        ..manifest
++                    },
++                )
++                .unwrap();
++            }
++        });
++        let mut seen = std::collections::BTreeSet::new();
++        while !worker.is_finished() {
++            seen.insert(place.state().split(' ').next().unwrap().to_string());
++        }
++        assert!(!seen.contains("state=damaged"), "{seen:?}");
++        assert!(seen.contains("state=none"), "{seen:?}");
++    });
++}
++
++#[test]
++fn a_folder_others_can_open_is_refused() {
++    let place = Place::new("folder");
++    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o777;
++    let new = place.root.join("a/b");
++    private_directory(&new).unwrap();
++    assert_eq!([mode(&place.root.join("a")), mode(&new)], [0o700; 2]);
++    private_directory(&new).unwrap();
++    for open in [0o750, 0o701, 0o704, 0o770] {
++        fs::set_permissions(&new, fs::Permissions::from_mode(open)).unwrap();
++        assert!(private_directory(&new).is_err(), "{open:o}");
++        assert_eq!(mode(&new), open, "left as it was");
++    }
++    fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
++    std::os::unix::fs::symlink(&new, place.root.join("link")).unwrap();
++    assert!(
++        private_directory(&place.root.join("link")).is_err(),
++        "a link to one"
++    );
++    // Another account's: the system's root folder.
++    assert!(private_directory(Path::new("/")).is_err());
++}
++
++#[test]
++fn labels_fit_in_a_line() {
++    for good in ["-", "a", "player-17174557.1_b", &"f".repeat(128)] {
++        assert!(is_label(good), "{good}");
++    }
++    for bad in ["", "a b", "a\n", "ä", "a/b", &"f".repeat(129)] {
++        assert!(!is_label(bad), "{bad}");
++    }
++}
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 6dc9831795fe27b3158ddc75ee47ec0a83336e40..91a54e3c3f530044774fb3a5adf293a995dc4e92 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -3,6 +3,7 @@
+ //! virtio-pci devices.
+ //!
+ //!   avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N]
++//!                       [--label TEXT]
+ //!                       [--cpus N] [--mem MiB] [--display WxH] [--density DPI]
+ //!                       [--timeout SECONDS] [--properties FILE] [--verbose]
+ //!                       [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--hwc client|host]
+@@ -10,9 +11,14 @@
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
++//!   avo-vmm state --instance DIR
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
++//! state prints one line about the instance in that folder and changes
++//! nothing (instance.rs). The images, --data-size-gib and --label, the app's
++//! name for the images, only count when there is no instance yet.
++//!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+ //!
+@@ -89,8 +95,8 @@
+ //!
+ //! --data-size-gib creates a blank sparse userdata.img on first use only.
+ //! Without it, a new instance starts with the image's userdata template.
+-//! The instance directory keeps all writable disks (super, userdata, vbmeta,
+-//! metadata, misc, frp), shared-memory frames (frames/) and the logs:
++//! The instance directory keeps the images and disks of its release (disks-1/;
++//! instance.rs), shared-memory frames (frames/) and the logs:
+ //! kernel.log (earlycon, then hvc0), console.log (hvc1, the Android shell)
+ //! and logcat.log (hvc2). The runtime directory holds the sockets:
+ //! vsock.sock (guest vsock ports, docs/engine.md), control.sock (displays,
+@@ -125,6 +131,7 @@ mod fdt;
+ mod features;
+ mod frames;
+ mod gnss;
++mod instance;
+ mod link;
+ mod machine;
+ mod memory;
+@@ -153,10 +160,11 @@ fn version() -> String {
+     format!("avo-vmm {} {VARIANT}", env!("CARGO_PKG_VERSION"))
+ }
+ 
+-const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--cpus N] [--mem MiB] \
++const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]";
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
++       avo-vmm state --instance DIR";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -181,6 +189,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut runtime = None;
+     let mut userdata = None;
+     let mut data_size_bytes = None;
++    let mut label = None;
+     let mut disks = None;
+     let mut cpus = 4;
+     let mut memory_mib = 4096;
+@@ -218,6 +227,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                     .ok_or("--data-size-gib needs a positive whole GiB count that fits a signed 64-bit file length")?;
+                 data_size_bytes = Some(bytes);
+             }
++            "--label" => {
++                let text = value(i)?;
++                if !instance::is_label(&text) {
++                    return Err("bad --label (1-128 of A-Z, a-z, 0-9, ., _ and -)".into());
++                }
++                label = Some(text);
++            }
+             "--cpus" => cpus = value(i)?.parse().map_err(|_| "bad --cpus")?,
+             "--mem" => memory_mib = value(i)?.parse().map_err(|_| "bad --mem")?,
+             "--density" => density = value(i)?.parse().map_err(|_| "bad --density")?,
+@@ -304,7 +320,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let runtime = runtime.unwrap_or_else(|| instance.clone());
+     let disks = disks.unwrap_or_else(|| instance.clone());
+     Ok(Options {
+-        images, instance, disks, runtime, userdata, data_size_bytes, cpus, memory_mib, display, density, timeout, verbose,
++        images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+         bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, support, exit_on_reboot, refresh_rate,
+     })
+@@ -363,6 +379,12 @@ fn main() -> ExitCode {
+             eprintln!("[vmm] {}", version());
+             parse(&args[1..]).and_then(cuttlefish::run)
+         }
++        Some("state") => match &args[1..] {
++            [flag, instance] if flag == "--instance" => {
++                instance::state(Path::new(instance)).map(|line| println!("{line}")).map_err(|e| format!("{instance}: {e}"))
++            }
++            _ => Err(USAGE.into()),
++        },
+         Some("--version") => {
+             println!("{}", version());
+             Ok(())

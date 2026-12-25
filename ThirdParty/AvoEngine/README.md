@@ -32,7 +32,8 @@ They also refuse connections from Android to the Mac's loopback address, sync
 only the partitions a guest wrote, publish only frames that changed and that
 somebody watches, open the microphone during a recording,
 keep the instance and runtime folders private, keep an instance in the boot
-state it was made in and report which variant runs.
+state it was made in, keep the images and disks of a release in one folder and
+report which variant runs. Apps hear how far Android got.
 New control commands return counters, list the engine's features and set the
 motion sensors. Input ends with the connection that set it, and every stop asks
 Android once it runs. Cameras tell Android which way they look. With a flag, memory
@@ -43,9 +44,9 @@ The last patches, named `harden`, set SELinux to enforcing, disable the serial
 console, remove debug ramdisk overrides and name the variant. `avo-vmm` has
 every patch. `avo-vmm-dev` leaves out the `harden` patches.
 
-Under `engine/hvf/vmm/src` the patches add `features.rs`, `stats.rs`,
-`virtio/balloon.rs`, `virtio/gpu/surfaces.rs` and `virtio/gpu/surfaces/`, and
-change these files.
+Under `engine/hvf/vmm/src` the patches add `features.rs`, `instance.rs`,
+`instance/`, `milestones.rs`, `stats.rs`, `virtio/balloon.rs`,
+`virtio/gpu/surfaces.rs` and `virtio/gpu/surfaces/`, and change these files.
 
 - `android.rs`, `control.rs`, `cuttlefish.rs`, `disk.rs`, `frames.rs`,
   `machine.rs`, `main.rs`, `memory.rs`, `net.rs`, `pause.rs`, `sensors.rs` and

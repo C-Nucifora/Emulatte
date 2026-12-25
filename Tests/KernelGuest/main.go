@@ -316,6 +316,8 @@ func dispatch(req msg) (reply []byte, stop bool) {
 		cameras(out)
 	case "memory":
 		memory(req, out)
+	case "milestones":
+		milestones(out)
 	case "shutdown":
 		stop = true
 	default:
