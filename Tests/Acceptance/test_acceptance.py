@@ -112,6 +112,55 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(report["import"], dict(name=name, size=len(data),
                                                 sha256=hashlib.sha256(data).hexdigest()))
 
+    def test_idle_display_publishes_only_after_each_launch(self):
+        self.need_ring()
+        self.sim.faults.add("idle")
+        report = self.run_cli("resize", "warm")
+        self.assertEqual(self.sim.launches, [8, 10])
+        for name in ("resize", "replug", "warm", "cleanup"):
+            self.assertEqual(report["checks"][name]["status"], "pass")
+        self.assertGreater(report["measurements"]["warm_draw_ms"], 0)
+        self.assertFalse(self.sim.screens)
+
+    def test_unpainted_display_can_be_removed_without_launching_an_app(self):
+        self.need_ring()
+        self.sim.faults.add("idle")
+        report = self.run_cli("replug")
+        self.assertEqual(report["checks"]["cleanup"]["status"], "pass")
+        self.assertEqual(self.sim.launches, [])
+        self.assertFalse(self.sim.screens)
+
+    def test_warm_launch_still_needs_app_content(self):
+        self.need_ring()
+        original = self.sim.request
+
+        def freeze_second_launch(op, req):
+            if op == "launch" and self.sim.launches:
+                self.sim.faults.add("frozen")
+            return original(op, req)
+
+        with patch.object(self.sim, "request", freeze_second_launch):
+            report = self.run_cli("warm", expected=1)
+        self.assertEqual(report["checks"]["replug"]["status"], "pass")
+        self.assertEqual(report["checks"]["warm"]["status"], "fail")
+        self.assertIn("No sustained app picture", report["checks"]["warm"]["detail"])
+        self.assertFalse(self.sim.screens)
+
+    def test_published_layout_still_needs_frames_off(self):
+        self.need_ring()
+        original = self.sim.event
+
+        def drop_removal(line):
+            if not line.startswith("frames-off "):
+                original(line)
+
+        with patch.object(self.sim, "event", drop_removal):
+            report = self.run_cli("warm", expected=1)
+        self.assertEqual(report["checks"]["frame"]["status"], "pass")
+        self.assertEqual(report["checks"]["replug"]["status"], "fail")
+        self.assertEqual(report["checks"]["warm"]["status"], "skip")
+        self.assertFalse(self.sim.screens)
+
     def test_interactive_export_and_install(self):
         apk = self.runtime / "test.apk"
         apk.write_bytes(b"simulated payload")

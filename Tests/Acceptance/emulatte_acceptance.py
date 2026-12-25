@@ -18,7 +18,7 @@ import time
 
 from accessibility import accessibility_option, verify_typing
 from frames import Unavailable, save_png
-from launch import LaunchLog, app_picture, baseline, check_pause, has_content, oriented_size
+from launch import LaunchLog, app_picture, baseline, check_pause, drain_events, has_content, oriented_size
 from protocol import Engine, Guest, Rejected, receive, require
 
 # In execution order. Each check also runs its prerequisites.
@@ -379,14 +379,17 @@ class Run:
         self.engine.send(f"display {self.port} off")
         self.attached = False
         self.resolve(None)
-        self.engine.wait("frames-off", start)
+        # The engine retires a ring only if Android produced one.
+        drain_events(self.engine)
+        if self.engine.layout is not None:
+            self.engine.wait("frames-off", start)
         return f"Port {self.port} removed"
 
     def check_replug(self):
         self.unplug()
         display = self.mode(self.args.size)
-        self.frame(self.mode_start, new_layout=True)
-        return f"Observed removal and a fresh frame on Android display {display}"
+        # A new display may be idle until the warm launch requests content.
+        return f"Observed removal and reattachment on Android display {display}"
 
     def check_warm(self):
         detail = self.check_launch()

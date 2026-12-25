@@ -89,13 +89,18 @@ class LaunchLog:
             timings["displayed_error"] = self.error
 
 
-def baseline(engine):
-    # A display may publish nothing until the first launch.
+def drain_events(engine):
+    """Process layouts and frames already queued, without waiting for a new one."""
     until = time.monotonic()
     while not engine.events.empty():
         when, _ = engine.event(until)
         if when >= until:
             break
+
+
+def baseline(engine):
+    # A display may publish nothing until the first launch.
+    drain_events(engine)
     return engine.ring.snapshot() if engine.ring else None
 
 

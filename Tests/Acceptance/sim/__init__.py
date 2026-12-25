@@ -318,7 +318,7 @@ class Simulator(Android):
         stream.write(b"ok\n")
         self.subscribers[stream] = displays
         for screen in self.screens.values():
-            if displays is None or screen.port in displays:
+            if screen.sequence and (displays is None or screen.port in displays):
                 stream.write((screen.layout + "\n").encode())
         return True
 
@@ -405,20 +405,22 @@ class Simulator(Android):
                 if not (64 <= width <= 8192 and 64 <= height <= 8192 and 24 <= hz <= 240):
                     raise ValueError("Bad display mode")
             self.changed.set()
-            if port in self.screens:
-                self.screens.pop(port).close()
+            previous = self.screens.pop(port, None)
+            if previous:
+                previous.close()
             if off:
                 self.display_event()
-                self.event(f"frames-off {port}")
+                if previous and previous.sequence:
+                    self.event(f"frames-off {port}")
                 return
             self.generation += 1
             screen = Screen(port, self.generation, width, height, hz)
             self.screens[port] = screen
             self.display_event()
-            self.event(screen.layout)
-            if "idle" in self.faults and not self.launches:
+            if "idle" in self.faults and not (previous and previous.sequence):
                 screen.next_frame = None
             else:
+                self.event(screen.layout)
                 self.event(screen.paint())
         elif op == "touch" and args:
             port = int(args[0])
@@ -459,6 +461,8 @@ class Simulator(Android):
                 screen.behaviour = behaviour
                 screen.pattern = behaviour != "blank"
                 screen.transition = screen.pattern
+                if not screen.sequence:
+                    self.event(screen.layout)
                 self.event(screen.paint())
                 self.changed.set()
                 return {}
