@@ -112,7 +112,7 @@ The release image flow writes one file beside the image folder, `player-<build>.
 
 An update replaces the system images under an existing instance and keeps the person's apps and data. The app offers one only if all of these hold.
 
-1. `sequence` is not below the [minimum](#old-packages) in the app. This comes before everything else.
+1. `sequence` and `rollbackIndex` are not below the [minimums](#old-packages) in the app. This comes before everything else.
 2. `avbKeySha256` is the digest of the app's own key, and of the release that the instance runs.
 3. `sequence` is higher than that of the release the instance runs.
 4. That release's `sequence` is not below `minimumReplaceableSequence`.
@@ -166,7 +166,7 @@ An old package keeps its valid signature. A server, or anyone who controls it, c
 
 **What this doesn't stop.** A server can go on offering the installed version and hide a newer one. A Mac with no images yet has no record, so only the app's own minimum stops an old package there. The format has no expiry date, because a date nobody renews would stop downloads for everyone.
 
-The app ships with a minimum image `sequence`, `ImageSource.minimumSequence`, which an app release raises on purpose. It refuses a package below it, so a server can't give a new install an image older than the app expects. The minimum always wins, also over a user who asks for an older image. `verify --minimum-sequence` makes the same check.
+The app carries two limits of its own, a minimum image `sequence` and a minimum `rollbackIndex`. It refuses a package below either one, also from a user who asks for an older image. They are in the app's signed `Info.plist`, because any program of the same Mac user can edit or delete the record of the installed images. `verify --minimum-sequence` and `--minimum-rollback-index` make the same checks. [The release guide](README.md#the-oldest-android-a-release-takes) says which numbers go in.
 
 **Plan.** Later, the signed [update feed](updates.md) also carries the newest image `sequence`. The app can then tell when an image server offers less than that. The feed has its own key and its own host, or a server that hides one could hide both.
 

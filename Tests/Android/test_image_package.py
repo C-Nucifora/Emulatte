@@ -319,6 +319,15 @@ class ImagePackageTests(unittest.TestCase):
         image_package.verify(self.package, self.public, minimum_sequence=1)
         self.rejects("this app takes 2 or later", minimum_sequence=2)
 
+    def test_the_engine_must_be_able_to_start_the_images(self):
+        image_package.verify(self.package, self.public, minimum_rollback_index=1000)
+        shutil.rmtree(self.package / "chunks")
+        self.rejects("the engine would start only 1001 or later", minimum_rollback_index=1001)
+        with self.assertRaises(SystemExit) as failure:
+            image_package.main([
+                "verify", str(self.package), "--public-key", str(self.public), "--minimum-rollback-index", "1001"])
+        self.assertIn("1001 or later", str(failure.exception))
+
     def test_build_checks_the_facts_against_the_images(self):
         images, facts = self.folder / "images", self.folder / "facts.json"
         good = json.loads(self.facts.read_text())

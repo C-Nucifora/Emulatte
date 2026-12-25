@@ -75,8 +75,8 @@ def app_digest(app):
     name = "Contents/" + BUNDLED
     if not os.path.lexists(app / name):
         raise KeyProblem(
-            "The app has no Android public key at %s. It would take any key from its saved settings, "
-            "so this can't be a release. Run package.sh with --avb-key." % name)
+            "The app has no Android public key at %s, so it can't check images and can't be a release. "
+            "Run package.sh with --avb-key." % name)
     data = read(app / name, name)
     result = digest(data, name)
     try:

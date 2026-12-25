@@ -27,12 +27,15 @@ mkdir -p build/release
 dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
 identity='Developer ID Application: Your Name (TEAMID)'
 avb_digest='the SHA-256 on record'
-Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey
+oldest=(--min-image-sequence 12 --min-rollback-index 1796428801)
+Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${oldest[@]}"
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte.app
-Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" build/release/Emulatte.app
+Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" "${oldest[@]}" build/release/Emulatte.app
 Tools/Release/dmg.sh --identity "$identity" build/release/Emulatte.app
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte-0.1.0.dmg
 ```
+
+Take the two numbers in `oldest` from [the rule below](#the-oldest-android-a-release-takes).
 
 `package.sh` strips the debug symbol entries, which name folders on your Mac. Keep the `dSYM` so you can read crash reports.
 
@@ -55,19 +58,62 @@ Then publish the [update feed](updates.md) and, when the Android image changes, 
 3. No private key for the images or the image package is on the packaging Mac. The `.avbpubkey` file is all it needs.
 4. The [image package](image-package.md) was built with the facts file from the same run, and with `--avb-key` and the same key file.
 5. `--replaces-from` names the oldest release whose users keep their data. `compare.py` passed for every release from there on.
-6. `package.sh` ran with a Developer ID identity, and `verify.sh --notarized --avb-digest` passed after notarising.
-7. On a clean Mac, the app from the disk image boots the images from the published package. The engine logs `verified boot: key` with the same SHA-256.
-8. If the key is not the one in the last release, stop. Read [If the Android key changes](#if-the-android-key-changes) first.
+6. The image package is on the server before the app that names it. `image-package.py verify` passed on the published copy with `--avb-key`, `--minimum-sequence` and `--minimum-rollback-index` set to what the app carries.
+7. Both numbers follow [the rule](#the-oldest-android-a-release-takes) and are in your release records. If the rollback index went up, every condition there holds.
+8. `package.sh` ran with a Developer ID identity, and `verify.sh --notarized` passed after notarising, with the key's digest and both numbers from the records.
+9. On a clean Mac, the app from the disk image boots the images from the published package. The engine logs `verified boot: key` with the same SHA-256.
+10. If the key is not the one in the last release, stop. Read [If the Android key changes](#if-the-android-key-changes) first.
 
 ## The Android public key
 
-The release engine starts only images that one key signed, and it has no key of its own. The app carries the public half in `Contents/Resources/Emulatte.avbpubkey` and passes it on. A Developer ID build takes no other key. Without a key in the bundle it would take one from its saved settings, which any program can edit. So `verify.sh` fails such a bundle, whatever its signature.
+The release engine starts only images that one key signed, and it has no key of its own. The app carries the public half in `Contents/Resources/Emulatte.avbpubkey` and passes it on. A Developer ID build takes no other key. Without a key in the bundle it refuses to start Android, and `verify.sh` fails such a bundle, whatever its signature.
 
 [release.py](../../Android/Image/release/README.md) signs the images on a Linux machine. It writes `player-<build>.avbpubkey` beside the image folder, never in it, and prints its SHA-256. Copy only that file to the Mac. The private `avb.pem` stays where it signs. `package.sh` refuses a PEM file.
 
 Write the SHA-256 down once, when you make the key, and keep it with the release records. The app's signature protects the file from then on.
 
 [avb-key.py](avb-key.py) checks the file. The engine takes RSA keys with 2048, 4096 or 8192 bits, and `release.py` makes 4096. The two other numbers in the file follow from the key, so a damaged copy is found too. It can't tell your key from someone else's. Only the SHA-256 can.
+
+## The oldest Android a release takes
+
+Any program that runs under the person's account can edit or delete everything in the app's support folder. That includes the engine's rollback record and the record of the installed images. So the app carries the oldest Android it takes in its signed `Info.plist`.
+
+| `Info.plist` key | Option of `package.sh` | Holds for |
+| --- | --- | --- |
+| `EmulatteMinimumImageSequence` | `--min-image-sequence` | Downloads, and new instances made from them |
+| `EmulatteMinimumRollbackIndex` | `--min-rollback-index` | Every start of every instance. The engine gets it as `--avb-min-rollback` |
+
+A Developer ID build needs both and has no default. Without them the signed app refuses to download or start Android. An ad hoc build can leave both out. The app then takes any image, and `verify.sh` warns. It can't have only one.
+
+**Only the rollback index stops a hostile program.** The sequence is checked when images are downloaded or imported from the app's own store. A program can also edit the saved settings to name a folder with older signed images. The engine then checks the key and the rollback index, and never sees a sequence.
+
+### Which numbers go in
+
+**Image sequence: raise it in every app release.** Use the `sequence` of the newest image package on the server. Publish the package first, or a new user can't download anything. Existing instances are left alone. They keep starting and can still be updated.
+
+**Rollback index: keep it, unless an old image has become dangerous.** Use the `rollbackIndex` from the facts file of the oldest release that may still start. In the first release, that is the release itself. Raise it when a newer image fixes a hole that you must not let people go back to. Until you raise it, a program can bring that hole back by swapping in the older signed images.
+
+The number must not be above the `rollbackIndex` of the newest published package, or the app refuses its own images. Never lower either number.
+
+### What raising the rollback index does
+
+An instance below the new index must be **updated first**. It can't start as it is, and its data is untouched.
+
+- Leaving it alone would undo the limit. The app can't tell an honest old instance from one that a program made look old.
+- Refusing it without a way on would lock people out of their data.
+
+So raise the index only if all of these hold.
+
+1. A published image package has the new index or a higher one.
+2. Its `minimumReplaceableSequence` reaches back to the oldest release that anyone may still run. An instance from before that can never start again.
+3. People have had an app release that offers this update, and time to take it. Someone who is offline can't use Android until they have downloaded it.
+4. The app can take an instance from below the limit to the new images without starting it first.
+
+**The app can't do the fourth yet, so keep the first release's index until it can.** It needs these.
+
+- Before a start, compare the instance's rollback index with the limit, and offer the update in place of the start. The eight bytes at offset 112 of the instance's `vbmeta.img` hold the index. Nobody vouches for that copy, but it only decides which message to show. The engine still checks.
+- Update an instance whose old images may no longer start. The engine must check only the new images against the limit.
+- Pass the limit when it updates, confirms and reverts, not only when it starts. A revert to images below it must fail, and the app must not offer one.
 
 ## If the Android key changes
 
@@ -186,6 +232,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - The engine calls itself a release one when run with `--version`. `package.sh` checks this first and refuses a developer engine, whatever its file name.
 - The engine lists `verified-boot` when run with `--features`. A release engine from before that starts any image.
 - The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
+- `Info.plist` has the oldest image sequence and rollback index, as whole numbers that aren't swapped, and equal to `--min-image-sequence` and `--min-rollback-index`. A Developer ID build fails without those options. An ad hoc build without the two keys only warns.
 - No `avo-vmm-dev` and no second engine under another name, also inside Sparkle.
 - `Info.plist` has the usage texts for the microphone, camera, location and local network.
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.

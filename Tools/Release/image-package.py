@@ -461,7 +461,7 @@ def load(package, public_key, openssl="openssl"):
 
 
 def verify(package, public_key, extract=None, app_version=None, openssl="openssl", installed_sequence=None,
-           avb_key=None, minimum_sequence=1):
+           avb_key=None, minimum_sequence=1, minimum_rollback_index=0):
     package = Path(package)
     manifest = load(package, public_key, openssl)
     # An old package keeps its valid signature, so only the sequence shows that it is old.
@@ -473,6 +473,9 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
     if manifest["sequence"] < minimum_sequence:
         raise PackageError("This package has sequence %d, and this app takes %d or later. Download the newest package." % (
             manifest["sequence"], minimum_sequence))
+    if manifest["android"]["rollbackIndex"] < minimum_rollback_index:
+        raise PackageError("This package has rollback index %d, and the engine would start only %d or later. Download the newest package." % (
+            manifest["android"]["rollbackIndex"], minimum_rollback_index))
     if avb_key:
         # Before any chunk, so that nobody fetches gigabytes the engine would refuse.
         wanted, found = avb_digest(avb_key), manifest["android"]["avbKeySha256"]
@@ -558,6 +561,7 @@ def main(arguments=None):
     check.add_argument("--app-version", help="fail if this app version is too old")
     check.add_argument("--avb-key", help="fail if another Android key than this public one signed the images")
     check.add_argument("--minimum-sequence", type=int, default=1, help="lowest sequence the app takes")
+    check.add_argument("--minimum-rollback-index", type=int, default=0, help="lowest rollback index the app's engine starts")
     check.add_argument("--installed-sequence", type=int, help="fail if the package is older than this sequence")
     args = parser.parse_args(arguments)
     try:
@@ -582,7 +586,7 @@ def main(arguments=None):
         else:
             manifest = verify(
                 args.package, args.public_key, args.extract, args.app_version, args.openssl, args.installed_sequence,
-                args.avb_key, args.minimum_sequence)
+                args.avb_key, args.minimum_sequence, args.minimum_rollback_index)
             print("Signature, chunks and all nine images match. Version %s, sequence %d, identity %s" % (
                 manifest["version"], manifest["sequence"], manifest["identity"]))
     except (PackageError, OSError) as error:
