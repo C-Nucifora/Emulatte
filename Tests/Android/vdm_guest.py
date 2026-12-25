@@ -13,6 +13,10 @@ import sys
 import threading
 
 PACKAGES = ("net.gsantner.markor", "org.cromite.cromite")
+SERVICE = "org.local.emulatte.guest"
+ROLE = "android.app.role.COMPANION_DEVICE_NEARBY_DEVICE_STREAMING"
+GRANTS = ("REQUEST_COMPANION_SELF_MANAGED", "REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING",
+          "CREATE_VIRTUAL_DEVICE", "ADD_TRUSTED_DISPLAY", "CAPTURE_SECURE_VIDEO_OUTPUT")
 NODE = "u:object_r:gpu_device:s0 /dev/dri/renderD128"
 DENIAL = ("12-24 10:00:01.000 W binder:1_2: type=1400 audit(0.0:9): avc: denied { ioctl } "
           "scontext=u:r:player_guest_app:s0 tcontext=u:object_r:gpu_device:s0 tclass=chr_file")
@@ -64,6 +68,8 @@ class Guest:
         self.changed = threading.Condition()
         self.session, self.sessions, self.generation, self.asleep = None, 0, 0, False
         self.commands = []
+        # What the setup script changes: the installed APK digest and the association.
+        self.installed, self.update, self.associated = "stock", "update", False
         self.adb = self.folder / "adb"
         self.adb.write_text(FAKE_ADB.format(python=sys.executable))
         self.adb.chmod(0o755)
@@ -224,6 +230,44 @@ class Guest:
                        for x in range(width))
         return row * height
 
+    def setup(self, command):
+        """Answer the commands of gate2.sh. Returns None for anything else."""
+        if command == ["getprop", "ro.build.type"]:
+            return 0, self.faults.get("build", "userdebug") + "\r\n"
+        if command == ["getenforce"]:
+            return 0, "Enforcing\n"
+        if command == ["am", "get-current-user"]:
+            return 0, "0\n"
+        if command == ["pm", "path", SERVICE]:
+            return 0, "package:/data/app/guest/base.apk\n"
+        if command[0] == "sha256sum":
+            return 0, f"{self.installed}  {command[1]}\n"
+        if command[:2] == ["pm", "install"]:
+            self.installed = self.update
+            return 0, "Success\n"
+        if command[:3] == ["cmd", "role", "get-role-holders"]:
+            return 0, f"com.example.other;{SERVICE}\n"
+        if command[:4] == ["cmd", "companiondevice", "list", "0"]:
+            return 0, "Max ID: 1\n" + (f"Association{{mId=1, mUserId=0, mPackageName='{SERVICE}', "
+                                       f"mDeviceMacAddress=null, mDeviceProfile='{ROLE}', "
+                                       "mSelfManaged=true, mRevoked=false}\n") * self.associated
+        if command[:3] == ["cmd", "companiondevice", "associate"]:
+            options = command[5] == "--profile"
+            if self.faults.get("positional") and options:
+                return 255, ("Exception occurred while executing 'associate':\n"
+                             "java.lang.IllegalArgumentException: Invalid MacAddress: --profile\n")
+            # The wrong grammar on an option build stores an association without a profile.
+            self.associated = options or bool(self.faults.get("positional"))
+            return 0, ""
+        if command[:2] == ["dumpsys", "package"]:
+            return 0, "".join(f"      android.permission.{g}: granted=true\n" for g in GRANTS)
+        if command == ["pidof", SERVICE]:
+            return 0, "4242\n"
+        if command == ["su", "0", "kill", "4242"]:
+            self.faults["old"] = False
+            return 0, ""
+        return (0, "") if command[0] == "cmd" else None
+
     # The adb socket
 
     def shell(self, connection, stream):
@@ -240,7 +284,13 @@ class Guest:
         if arguments[0] == "logcat":
             lines = ["12-24 10:00:00.500 I EmulatteVDM: session ready"]
             return 0, "\n".join(lines + [DENIAL] * bool(self.faults.get("denial"))) + "\n"
-        command = shlex.split(arguments[1])
+        # adb joins its arguments with spaces and the guest shell splits them again.
+        command = shlex.split(" ".join(a for a in arguments[1:] if a != "-T"))
+        if command[0] in ("getprop", "getenforce", "am", "pm", "sha256sum", "cmd", "pidof", "su") \
+                or command[:2] == ["dumpsys", "package"]:
+            setup = self.setup(command)
+            if setup:
+                return setup
         if command == ["dumpsys", "display"]:
             return 0, "".join(f'  DisplayDeviceInfo{{"Emulatte {w.id}": uniqueId="virtual:'
                               f'org.local.emulatte.guest,10123,Emulatte {w.id},0"}}\n'
