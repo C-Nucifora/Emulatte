@@ -32,7 +32,8 @@
         flock(folder, LOCK_UN)
         done.wait()
         try changed.get()
-        #expect(flock(folder, LOCK_EX | LOCK_NB) == 0, "The call still has the lock.")
+        // Stop here if it isn't free, or the next call would wait for it forever.
+        try #require(flock(folder, LOCK_EX | LOCK_NB) == 0, "The call still has the lock.")
         return failure.withLock { $0 }
       }
 
