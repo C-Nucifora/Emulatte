@@ -104,7 +104,9 @@ struct Storage {
     }
   }
 
-  func installed(keys: [P256.Signing.PublicKey], verifyingSystemImages: Bool = false) throws -> ImageRelease? {
+  func installed(keys: [P256.Signing.PublicKey], verifyingSystemImages: Bool = false) throws
+    -> Manifest?
+  {
     var info = stat()
     if lstat(current.path, &info) != 0 {
       if errno == ENOENT { return nil }
@@ -137,7 +139,7 @@ struct Storage {
         try verify(image, at: url)
       }
     }
-    return manifest.release
+    return manifest
   }
 
   func reuse(_ image: Manifest.Image, progress: (Int) -> Void) throws -> Bool {
@@ -158,6 +160,38 @@ struct Storage {
       // Never assemble into a hard link to the current installation.
       try remove(target)
       return false
+    }
+  }
+
+  /// Return only the writes needed in Staging, or nil if the file is complete.
+  func plan(
+    _ image: Manifest.Image, replacing previous: Manifest.Image?, progress: (Int) -> Void
+  ) throws -> Manifest.Image? {
+    guard let previous, previous.digest != image.digest else {
+      return try reuse(image, progress: progress) ? nil : image
+    }
+    guard let changes = image.changes(from: previous) else { return image }
+
+    // Never patch a hard link to Images. Open the exact regular file we checked
+    // and clone it before hashing, so the verified bytes belong to Staging.
+    let folder = open(current.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard folder >= 0 else { return image }
+    defer { close(folder) }
+    let source = openat(folder, image.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard source >= 0 else { return image }
+    defer { close(source) }
+    var info = stat()
+    let target = stage.appending(path: image.name)
+    guard fstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_nlink == 1, info.st_size == previous.size, info.st_mode & S_IWUSR != 0,
+      fclonefileat(source, AT_FDCWD, target.path, 0) == 0
+    else { return image }
+    do {
+      try verify(previous, progress: progress)
+      return changes
+    } catch ImageStoreError.imageMismatch {
+      try remove(target)
+      return image
     }
   }
 
@@ -217,7 +251,7 @@ struct Storage {
       var end = 0
       for extent in image.extents {
         switch extent {
-        case .hole(let size): offset += size
+        case .hole(let size), .retained(let size): offset += size
         case .data(let chunk):
           let start = max(end, offset / block * block)
           offset += chunk.size
@@ -241,7 +275,7 @@ struct Storage {
     for extent in image.extents {
       try Task.checkCancellation()
       switch extent {
-      case .hole(let size):
+      case .hole(let size), .retained(let size):
         offset += size
         try output.seek(toOffset: UInt64(offset))
       case .data(let chunk):

@@ -56,7 +56,8 @@ public struct ImageStore: Sendable {
   /// its first boot, also check the files that have sat in the store since setup.
   public func installed(verifyingSystemImages: Bool = false) throws(ImageStoreError) -> ImageRelease? {
     do {
-      return try storage.installed(keys: keys, verifyingSystemImages: verifyingSystemImages)
+      return try storage.installed(keys: keys, verifyingSystemImages: verifyingSystemImages)?
+        .release
     } catch { throw Self.failure(error) }
   }
 
@@ -78,7 +79,7 @@ public struct ImageStore: Sendable {
   }
 
   private func checkedManifest(_ downloader: Downloader, allowDowngrade: Bool) async throws
-    -> (manifest: Manifest, installed: ImageRelease?)
+    -> (manifest: Manifest, installed: Manifest?)
   {
     let manifest = try await downloader.manifest(keys: keys, appVersion: appVersion)
     if let androidKey, manifest.release.android.avbKeySha256 != androidKey {
@@ -90,14 +91,14 @@ public struct ImageStore: Sendable {
     guard manifest.release.android.rollbackIndex >= minimumRollbackIndex else {
       throw ImageStoreError.belowRollbackMinimum(minimumRollbackIndex)
     }
-    let installed: ImageRelease?
+    let installed: Manifest?
     do {
       installed = try storage.installed(keys: keys)
     } catch ImageStoreError.untrustedRecord {
       // Installing repairs the record. Deleting the folder would have the same effect.
       installed = nil
     }
-    if let installed {
+    if let installed = installed?.release {
       let release = manifest.release
       if release.sequence < installed.sequence, !allowDowngrade {
         throw ImageStoreError.downgrade
@@ -148,18 +149,15 @@ public struct ImageStore: Sendable {
       encoder.outputFormatting = .withoutEscapingSlashes
       let record = try encoder.encode(manifest.record)
       let total = manifest.images.reduce(0) { $0 + $1.size }
-      var rebuilding = manifest.images
-      // Without a trusted record, only the files' hashes show what can stay.
-      if old == nil || old?.identity == release.identity {
-        var checked = 0
-        rebuilding = try manifest.images.filter { image in
-          try Task.checkCancellation()
-          let reused = try storage.reuse(image) { count in
-            report(.verifying, checked + count, total)
-          }
-          checked += image.size
-          return !reused
+      var checked = 0
+      let rebuilding = try manifest.images.compactMap { image in
+        try Task.checkCancellation()
+        let previous = old?.images.first { $0.name == image.name }
+        let plan = try storage.plan(image, replacing: previous) { count in
+          report(.verifying, checked + count, total)
         }
+        checked += image.size
+        return plan
       }
       report(.checkingSpace)
       var replacements = ChunkReplacements()

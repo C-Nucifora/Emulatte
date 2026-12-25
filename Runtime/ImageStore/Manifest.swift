@@ -24,6 +24,8 @@ struct Manifest: Sendable {
   enum Extent: Sendable {
     case hole(Int)
     case data(Chunk)
+    // Only the local assembly plan can keep bytes from a verified clone.
+    case retained(Int)
   }
 
   struct Image: Sendable {
@@ -31,6 +33,32 @@ struct Manifest: Sendable {
     let size: Int
     let digest: String
     let extents: [Extent]
+
+    /// A digest in the manifest names the compressed bytes. Comparing both signed
+    /// descriptions is useful only after verifying the old image as a whole.
+    func changes(from previous: Image) -> Image? {
+      guard size == previous.size, extents.count == previous.extents.count else { return nil }
+      var changes = extents
+      var shared = false
+      for (index, extent) in extents.enumerated() {
+        switch (previous.extents[index], extent) {
+        case (.hole(let old), .hole(let new)) where old == new:
+          continue
+        case (.hole(let old), .data(let new)) where old == new.size:
+          continue
+        case (.data(let old), .data(let new)) where old.size == new.size:
+          if old == new {
+            changes[index] = .retained(new.size)
+            shared = true
+          }
+        default:
+          // Seeking past a new hole would leave old data in a cloned file.
+          return nil
+        }
+      }
+      guard shared else { return nil }
+      return Image(name: name, size: size, digest: digest, extents: changes)
+    }
   }
 
   let record: InstalledRecord
