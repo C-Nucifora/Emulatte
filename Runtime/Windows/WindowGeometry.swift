@@ -1,7 +1,20 @@
+import Foundation
 #if canImport(CoreGraphics)
   import CoreGraphics
 #endif
-import Foundation
+
+extension CGSize {
+  fileprivate var isPositiveAndFinite: Bool {
+    width > 0 && height > 0 && width.isFinite && height.isFinite
+  }
+}
+
+extension CGRect {
+  fileprivate func hasContent(below titleHeight: CGFloat) -> Bool {
+    titleHeight >= 0 && size.isPositiveAndFinite && size.height > titleHeight
+      && origin.x.isFinite && origin.y.isFinite && maxX.isFinite && maxY.isFinite
+  }
+}
 
 package enum WindowGeometry {
   /// AppKit supplies the part of the screen occupied by the tile. The OS may
@@ -14,15 +27,25 @@ package enum WindowGeometry {
   /// Swap only the content. Preserve its area unless the screen requires a smaller window.
   package static func turnedFrame(
     _ frame: CGRect, in visible: CGRect, titleHeight: CGFloat, lockedAspect: CGSize?
-  ) -> CGRect {
+  ) -> CGRect? {
+    guard frame.hasContent(below: titleHeight), visible.hasContent(below: titleHeight)
+    else { return nil }
     let content = CGSize(width: frame.width, height: frame.height - titleHeight)
     let aspect = lockedAspect ?? content
+    guard aspect.isPositiveAndFinite else { return nil }
     let scale = sqrt(content.width * content.height / (aspect.width * aspect.height))
     let size = CGSize(width: aspect.height * scale, height: aspect.width * scale + titleHeight)
-    let fitted = size.width > visible.width || size.height > visible.height
-      ? fit(CGSize(width: aspect.height, height: aspect.width), in: visible,
-            titleHeight: titleHeight).size : size
-    return position(centered(fitted, in: frame), in: visible)
+    guard size.isPositiveAndFinite else { return nil }
+    var fitted = size
+    if size.width > visible.width || size.height > visible.height {
+      let rotated = CGSize(width: aspect.height, height: aspect.width)
+      guard let fit = fittedFrame(rotated, in: visible, titleHeight: titleHeight) else {
+        return nil
+      }
+      fitted = fit.size
+    }
+    let target = position(centered(fitted, in: frame), in: visible)
+    return target.hasContent(below: titleHeight) ? target : nil
   }
 
   /// Leave the Space or Split View tile alone. Fit the opposite orientation inside it.
@@ -34,12 +57,20 @@ package enum WindowGeometry {
   }
 
   package static func fit(_ pixels: CGSize, in visible: CGRect, titleHeight: CGFloat) -> CGRect {
-    guard pixels.width > 0, pixels.height > 0, visible.height > titleHeight else { return visible }
+    fittedFrame(pixels, in: visible, titleHeight: titleHeight) ?? visible
+  }
+
+  /// A very thin window can lose its last point of content when fitted to a smaller screen.
+  fileprivate static func fittedFrame(
+    _ pixels: CGSize, in visible: CGRect, titleHeight: CGFloat
+  ) -> CGRect? {
+    guard pixels.isPositiveAndFinite, visible.hasContent(below: titleHeight) else { return nil }
     let scale = min(visible.width / pixels.width, (visible.height - titleHeight) / pixels.height)
     let size = CGSize(
       width: (pixels.width * scale).rounded(),
       height: (pixels.height * scale).rounded() + titleHeight)
-    return centered(size, in: visible)
+    let result = centered(size, in: visible)
+    return result.hasContent(below: titleHeight) ? result : nil
   }
 
   package static func actualSize(
@@ -120,12 +151,11 @@ package struct WindowPlacement: Codable, Equatable {
   package func restoredFrame(
     screens: [WindowScreen], main: WindowScreen, titleHeight: CGFloat
   ) -> CGRect? {
-    guard frame.size.width > 0, frame.size.height > titleHeight,
-      lockedAspect.map({ $0.width > 0 && $0.height > 0 }) ?? true
-    else { return nil }
     let match = screens.first { $0.id == screen.id }
     let visible = (match ?? main).visible
-    guard visible.width > 0, visible.height > titleHeight else { return nil }
+    guard frame.hasContent(below: titleHeight), visible.hasContent(below: titleHeight),
+      lockedAspect?.isPositiveAndFinite ?? true
+    else { return nil }
     // A user can leave the bottom offscreen or straddle two displays.
     let reachable = min(frame.maxX, visible.maxX) - max(frame.minX, visible.minX)
     if match == screen, frame.maxY <= visible.maxY, frame.maxY - titleHeight >= visible.minY,
@@ -136,10 +166,13 @@ package struct WindowPlacement: Codable, Equatable {
     var size = frame.size
     if size.width > visible.width || size.height > visible.height {
       let aspect = lockedAspect ?? CGSize(width: size.width, height: size.height - titleHeight)
-      size = WindowGeometry.fit(aspect, in: visible, titleHeight: titleHeight).size
+      guard let fitted = WindowGeometry.fittedFrame(aspect, in: visible, titleHeight: titleHeight)
+      else { return nil }
+      size = fitted.size
     }
     guard match != nil else { return WindowGeometry.centered(size, in: visible) }
     // Keep the offset from the top left when the display arrangement changes.
+    guard screen.visible.hasContent(below: 0) else { return nil }
     let moved = CGRect(
       x: visible.minX + (frame.minX - screen.visible.minX),
       y: visible.maxY + (frame.maxY - screen.visible.maxY) - size.height,

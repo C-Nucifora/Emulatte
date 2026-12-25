@@ -7,8 +7,15 @@ package struct DisplayMode: Equatable {
 
   package init(points: CGSize, scale: CGFloat, rate: Int) {
     // The engine accepts 64...8192 pixels on each axis and 24...240 Hz.
-    width = max(64, min(8192, Int((points.width * scale).rounded())))
-    height = max(64, min(8192, Int((points.height * scale).rounded())))
+    // Clamp before converting. During a screen change the scaled size can
+    // exceed what Int can represent, or there may be no usable size yet.
+    func pixels(_ length: CGFloat) -> Int {
+      let value = length * scale
+      guard value > 0 else { return 64 }
+      return Int(min(8192, max(64, value.rounded())))
+    }
+    width = pixels(points.width)
+    height = pixels(points.height)
     self.rate = max(24, min(240, rate))
   }
 }

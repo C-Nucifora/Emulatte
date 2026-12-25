@@ -20,7 +20,11 @@ struct WindowGeometryTests {
   }
 
   @Test func fitLeavesTheVisibleFrameAloneWithoutUsableContent() {
-    for pixels in [CGSize(width: 0, height: 800), CGSize(width: 400, height: 0)] {
+    for pixels in [
+      CGSize(width: 0, height: 800), CGSize(width: 400, height: 0),
+      CGSize(width: 1, height: 2000), CGSize(width: 4800, height: 1),
+      CGSize(width: CGFloat.infinity, height: 800),
+    ] {
       #expect(WindowGeometry.fit(pixels, in: visible, titleHeight: 30) == visible)
     }
     let bar = CGRect(x: 0, y: 0, width: 500, height: 30)
@@ -109,6 +113,18 @@ struct WindowPlacementTests {
       frame: CGRect(x: -1600, y: 300, width: 300, height: 430), screen: external, lockedAspect: nil)
     let result = small.restoredFrame(screens: [main], main: main, titleHeight: 30)
     #expect(result == CGRect(x: 350, y: 240, width: 300, height: 430))
+  }
+
+  @Test func fittingOnAnotherScreenMustLeaveContentOnBothAxes() {
+    for size in [CGSize(width: 2400, height: 31), CGSize(width: 1, height: 2430)] {
+      let frame = CGRect(origin: external.visible.origin, size: size)
+      let saved = WindowPlacement(frame: frame, screen: external, lockedAspect: nil)
+      #expect(saved.restoredFrame(screens: [main], main: main, titleHeight: 30) == nil)
+    }
+    let frame = CGRect(x: -1500, y: 0, width: 2000, height: 31)
+    let saved = WindowPlacement(frame: frame, screen: external, lockedAspect: nil)
+    let restored = saved.restoredFrame(screens: [main], main: main, titleHeight: 30)
+    #expect(restored?.size == CGSize(width: 1000, height: 31))
   }
 
   @Test func unreachableFrameIsMovedBackAndInvalidSizeIgnored() {
@@ -285,5 +301,13 @@ struct DisplayResizeTests {
     #expect(low.rate == 24 && high.rate == 240)
     #expect(state.request(low) == low)
     #expect(state.request(high) == high)
+  }
+
+  @Test func scaledDimensionsFitTheProtocolBeforeIntegerConversion() {
+    let enormous = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat(Int.max))
+    let mode = DisplayMode(points: enormous, scale: 2, rate: 60)
+    #expect(mode.width == 8192 && mode.height == 8192)
+    let missing = DisplayMode(points: points, scale: .nan, rate: 60)
+    #expect(missing.width == 64 && missing.height == 64)
   }
 }

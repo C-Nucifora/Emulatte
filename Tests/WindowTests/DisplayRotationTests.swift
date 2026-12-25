@@ -99,14 +99,54 @@ struct DisplayRotationTests {
     #expect(rotation.fullScreenLandscape == nil)
   }
 
-  @Test func swapPreservesContentAreaAndFitsLockedAspectOnSmallScreens() {
+  @Test func aTurnNeedsUsableContentScreenAndAspect() {
+    let frame = CGRect(x: -950, y: 120, width: 400, height: 750)
+    let screen = CGRect(x: -1500, y: 0, width: 1500, height: 1000)
+    for invalid in [
+      CGRect(x: 0, y: 0, width: 1000, height: 30),
+      CGRect(x: 0, y: 0, width: -1, height: 400),
+      CGRect(x: CGFloat.nan, y: 0, width: 400, height: 750),
+      CGRect(x: 0, y: 0, width: 400, height: CGFloat.infinity),
+    ] {
+      #expect(
+        WindowGeometry.turnedFrame(invalid, in: screen, titleHeight: 30, lockedAspect: nil) == nil)
+      #expect(
+        WindowGeometry.turnedFrame(frame, in: invalid, titleHeight: 30, lockedAspect: portrait)
+          == nil)
+    }
+    for title: CGFloat in [-1, .nan, .infinity] {
+      #expect(
+        WindowGeometry.turnedFrame(frame, in: screen, titleHeight: title, lockedAspect: nil) == nil)
+    }
+    for aspect in [
+      CGSize.zero, CGSize(width: -1, height: -1),
+      CGSize(width: CGFloat.infinity, height: 1), CGSize(width: 1, height: CGFloat.nan),
+    ] {
+      #expect(
+        WindowGeometry.turnedFrame(frame, in: screen, titleHeight: 30, lockedAspect: aspect) == nil)
+    }
+  }
+
+  @Test func aTurnRejectsOverflowAndContentThatRoundsAway() {
+    let screen = CGRect(x: 0, y: 0, width: 1000, height: 830)
+    for size in [
+      CGSize(width: CGFloat.greatestFiniteMagnitude, height: 400),
+      CGSize(width: 2400, height: 31), CGSize(width: 1, height: 2430),
+    ] {
+      let frame = CGRect(origin: .zero, size: size)
+      #expect(
+        WindowGeometry.turnedFrame(frame, in: screen, titleHeight: 30, lockedAspect: nil) == nil)
+    }
+  }
+
+  @Test func swapPreservesContentAreaAndFitsLockedAspectOnSmallScreens() throws {
     let screen = CGRect(x: -1500, y: 0, width: 1500, height: 1000)
     let original = CGRect(x: -950, y: 120, width: 400, height: 750)
     let turned = WindowGeometry.turnedFrame(original, in: screen, titleHeight: 30, lockedAspect: nil)
     #expect(turned == CGRect(x: -1110, y: 280, width: 720, height: 430))
     let small = CGRect(x: -540, y: 20, width: 540, height: 800)
-    let fitted = WindowGeometry.turnedFrame(
-      original, in: small, titleHeight: 30, lockedAspect: portrait)
+    let fitted = try #require(
+      WindowGeometry.turnedFrame(original, in: small, titleHeight: 30, lockedAspect: portrait))
     #expect(small.contains(fitted))
     #expect(fitted.size == CGSize(width: 540, height: 330))
   }
@@ -119,7 +159,7 @@ struct DisplayRotationTests {
       let frame = CGRect(origin: .zero, size: size)
       let bounds = CGRect(origin: .zero, size: screen)
       let turned = WindowGeometry.turnedFrame(frame, in: bounds, titleHeight: 0, lockedAspect: nil)
-      #expect(turned.size == CGSize(width: size.height, height: size.width))
+      #expect(turned?.size == CGSize(width: size.height, height: size.width))
     }
   }
 }
@@ -147,13 +187,14 @@ struct InterfaceSizeTests {
     #expect(try JSONDecoder().decode(WindowPlacement.self, from: data) == placement)
   }
 
-  @Test func oldAndNewFramesUseTheirOwnLetterboxInsets() {
+  @Test func oldAndNewFramesUseTheirOwnLetterboxInsets() throws {
     // Both FrameDisplayView and InputView aspect-fit the last presented layout.
     // In the new window the portrait frame stays centered until landscape arrives.
     let before = CGRect(x: 0, y: 0, width: 400, height: 830)
-    let after = WindowGeometry.turnedFrame(
-      before, in: CGRect(x: 0, y: 0, width: 1200, height: 1000),
-      titleHeight: 30, lockedAspect: nil)
+    let after = try #require(
+      WindowGeometry.turnedFrame(
+        before, in: CGRect(x: 0, y: 0, width: 1200, height: 1000),
+        titleHeight: 30, lockedAspect: nil))
     let bounds = CGRect(x: 0, y: 0, width: after.width, height: after.height - 30)
     func panelPixel(_ point: CGPoint, source: CGSize) -> CGPoint? {
       guard source != .zero else { return nil }

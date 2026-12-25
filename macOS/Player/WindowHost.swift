@@ -167,9 +167,10 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   }
 
   func turnWindow() {
-    guard let screen, resizeState.canSaveFrame else { return }
-    let target = WindowGeometry.turnedFrame(
-      frame, in: screen.visibleFrame, titleHeight: titleHeight, lockedAspect: lockedAspect)
+    guard let screen, resizeState.canSaveFrame,
+      let target = WindowGeometry.turnedFrame(
+        frame, in: screen.visibleFrame, titleHeight: titleHeight, lockedAspect: lockedAspect)
+    else { return }
     if let aspect = lockedAspect {
       lockedAspect = CGSize(width: aspect.height, height: aspect.width)
       applyAspect()
