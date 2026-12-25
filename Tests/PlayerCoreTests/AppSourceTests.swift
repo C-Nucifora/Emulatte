@@ -243,6 +243,34 @@
       #expect(throws: failure(.damaged)) { try check(zip64) }
     }
 
+    /// The campaign in HostileCampaignTests, for the one parser that reads signing blocks. It
+    /// needs CryptoKit, so it runs on macOS only. Any other error, or a trap, fails.
+    @Test func damagedSigningBlocksOnlyFail() throws {
+      let apk = try goodAPK()
+      let cases =
+        Hostile.truncations(apk) + Hostile.byteChanges(apk, seed: 1)
+        + Hostile.edgeNumbers(apk, seed: 1) + Hostile.scrambles(apk, seed: 1, count: 500)
+      try withFiles([("App.apk", apk)]) { urls in
+        for item in cases {
+          try item.data.write(to: urls[0])
+          do {
+            try AppSourceSignature.check(urls[0], certificateSHA256: source().certificateSHA256)
+          } catch is AppSourceError {
+          } catch {
+            Issue.record("\(item.label): \(error)")
+          }
+        }
+      }
+    }
+
+    @Test func checksEveryOneOfThousandsOfSigners() throws {
+      let many = Array(repeating: publisher, count: 2000)
+      try check(signedAPK([scheme(v2, many)]))
+      #expect(throws: failure(.otherSigner)) {
+        try check(signedAPK([scheme(v2, many + [stranger])]))
+      }
+    }
+
     @Test func keepsOnlyACheckedDownload() async throws {
       try await withTemporaryFolder { root in
         let folder = root.appending(path: "downloads")
