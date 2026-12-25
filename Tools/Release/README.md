@@ -221,7 +221,7 @@ Ad hoc builds can ask again after every rebuild. Apple says local network privac
 
 **One library would have needed it.** The engine carries a Vulkan layer inside itself, writes it to the temporary folder and lets the Vulkan loader open it. That copy is signed ad hoc, so a Developer ID engine should refuse it, and games would lose native ASTC textures and multisampled render to texture. `package.sh` takes the same bytes out of the engine with [extract-layer.py](extract-layer.py), signs them with your identity and puts them in the bundle. The app then names that folder in `VK_ADD_LAYER_PATH`. The engine appends its temporary folder after it, and the loader takes the first match. A later engine change that reads the layer from the renderer folder would be cleaner, and would stop it writing code to a temporary folder at all.
 
-**Not needed.** `allow-jit`, `allow-unsigned-executable-memory` and `disable-executable-page-protection` are for a process that runs code it wrote into its own memory. Guest code runs under the hypervisor. A hardened test program with only the hypervisor entitlement mapped a page as executable for a guest and ran it. MoltenVK hands shader compilation to Metal. Real guest rendering hasn't run under the hardened runtime yet. `allow-dyld-environment-variables` isn't needed because nothing sets `DYLD_` variables. `get-task-allow` would fail notarisation.
+**Not needed.** `allow-jit`, `allow-unsigned-executable-memory` and `disable-executable-page-protection` are for a process that runs code it wrote into its own memory. Guest code runs under the hypervisor. A hardened test program with only the hypervisor entitlement mapped a page as executable for a guest and ran it. MoltenVK hands shader compilation to Metal. The ad hoc helper rendered Android Settings on an M3 Pro with the hardened runtime enabled. Developer ID library validation still needs testing. `allow-dyld-environment-variables` isn't needed because nothing sets `DYLD_` variables. `get-task-allow` would fail notarisation.
 
 **Launchers have no entitlements.** They show windows and send input. Only the app captures the camera, reads the location and starts the engine. The app also rejects a launcher that carries an entitlement.
 
@@ -278,7 +278,7 @@ Waiting for the certificate.
 - A launcher created by the notarised app and opened by macOS.
 - An update from one notarised version to the next.
 
-Not tested for other reasons. Nobody has started the packaged app. A repacked development image has booted since 24 December. [What the engine checks today](#what-the-engine-checks-today) says which release images have.
+The packaged app's `--inspect` and `--probe` commands ran without opening windows. The [engine tests](../Engine/README.md#test-status) describe the signed images and the display checks.
 
 ## Decisions before the first release
 
