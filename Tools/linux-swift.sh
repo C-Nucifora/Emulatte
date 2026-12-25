@@ -32,9 +32,13 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 url=https://download.swift.org/swift-$version-release/${platform/./}/$release/$name.tar.gz
-curl -fsSL https://www.swift.org/keys/release-key-swift-6.x.asc -o release.asc
-curl -fsSL "$url.sig" -o swift.tar.gz.sig
-curl -fsSL "$url" -o swift.tar.gz
+download() {
+  curl -fsSL --compressed -w '%{url_effective} %{content_type} %{size_download} bytes\n' \
+    "$1" -o "$2" >&2
+}
+download https://swift.org/keys/all-keys.asc release.asc
+download "$url.sig" swift.tar.gz.sig
+download "$url" swift.tar.gz
 
 # Trust only the Swift 6 release key listed at https://www.swift.org/keys/active/
 fingerprint=52BB7E3DE28A71BE22EC05FFEF80A866B47A981F
@@ -42,7 +46,7 @@ if command -v sqv >/dev/null; then
   signer=$(sqv --keyring release.asc --signature-file swift.tar.gz.sig swift.tar.gz)
 else
   export GNUPGHOME=$work
-  gpg --batch --import release.asc
+  gpg --batch --no-autostart --import release.asc
   status=$(gpg --batch --status-fd 1 --verify swift.tar.gz.sig swift.tar.gz)
   signer=$(awk '/^\[GNUPG:\] VALIDSIG / {print $3}' <<< "$status")
 fi
