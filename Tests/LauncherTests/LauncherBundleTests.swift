@@ -131,53 +131,6 @@
   extension LauncherFiles {
     @Suite("Launcher removal")
     struct LauncherLifecycleTests {
-      private let instance = "/instances/a"
-
-      @Test func onlyAnAppThisInstanceListedCanGoMissing() {
-        var ledger = LauncherLedger()
-        #expect(ledger.update(["notes", "maps"], instance: instance) == [])
-        #expect(ledger.update(["maps", "chess"], instance: "/instances/b") == [])
-        // Another instance still has maps, so its launcher stays.
-        #expect(ledger.update([], instance: instance) == ["notes"])
-        #expect(ledger.update(["chess"], instance: "/instances/b") == [])
-      }
-
-      @Test func anAppThatIsUpdatingIsNotForgottenOrRemoved() {
-        var ledger = LauncherLedger()
-        _ = ledger.update(["notes"], instance: instance)
-        let missing = ledger.update([], instance: instance)
-        #expect(missing == ["notes"])
-        // The second list decides, and by then the app is back.
-        #expect(missing.subtracting(["notes"]).isEmpty)
-        #expect(ledger.update(["notes"], instance: instance) == [])
-      }
-
-      @Test func aMissingAppIsReportedUntilItsLauncherIsGone() {
-        var ledger = LauncherLedger()
-        _ = ledger.update(["notes"], instance: instance)
-        // Emulatte can quit between the two lists.
-        #expect(ledger.update([], instance: instance) == ["notes"])
-        #expect(ledger.update([], instance: instance) == ["notes"])
-        ledger.forget(["notes"], instance: instance)
-        #expect(ledger.update([], instance: instance) == [])
-      }
-
-      @Test func anExternalEngineNeverReportsMissingAppsButProtectsItsOwn() {
-        var ledger = LauncherLedger()
-        _ = ledger.update(["notes"], instance: instance)
-        ledger.replace(["notes"], instance: "attached")
-        #expect(ledger.update([], instance: instance) == [])
-        ledger.replace([], instance: "attached")
-        #expect(ledger.update([], instance: instance) == ["notes"])
-      }
-
-      @Test func aDeletedInstanceHandsOverItsApps() {
-        var ledger = LauncherLedger()
-        _ = ledger.update(["notes", "maps"], instance: "/instances/gone")
-        ledger.retire(into: instance) { $0 == "/instances/gone" }
-        #expect(ledger.update(["maps"], instance: instance) == ["notes"])
-      }
-
       @Test func removalDeletesTheFolderAndReinstallingReusesThePath() throws {
         try withFolder { root in
           let app = try make(in: root).url

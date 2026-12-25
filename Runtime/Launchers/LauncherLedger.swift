@@ -4,32 +4,39 @@
 /// Android leaves an app out of its list for a moment while it updates it, so
 /// one list is never enough. Ask again before removing anything.
 public struct LauncherLedger: Codable, Equatable, Sendable {
+  private static let attached = "attached"
   private var apps: [String: Set<String>] = [:]
 
   public init() {}
 
-  /// Records a list from `instance`. Returns the apps that this instance used to
-  /// list, and that no other instance has. They stay on record until `forget`.
+  /// Returns the apps to check again in this instance. Even a shared app needs
+  /// a second check, or two instances can keep claiming it after both uninstall it.
   public mutating func update(_ listed: Set<String>, instance: String) -> Set<String> {
     let gone = apps[instance, default: []].subtracting(listed)
     apps[instance] = listed.union(gone)
-    return apps.reduce(gone) { $1.key == instance ? $0 : $0.subtracting($1.value) }
+    // Only a managed instance can confirm an uninstall. Keep its record while
+    // an external engine is the other owner.
+    return gone.subtracting(apps[Self.attached] ?? [])
   }
 
   /// Records a list from an external engine. It could be a different Android
   /// each time, so a missing app says nothing.
-  public mutating func replace(_ listed: Set<String>, instance: String) {
-    apps[instance] = listed
+  public mutating func replaceAttached(_ listed: Set<String>) {
+    apps[Self.attached] = listed
   }
 
-  public mutating func forget(_ removed: Set<String>, instance: String) {
-    apps[instance]?.subtract(removed)
+  /// Forgets confirmed uninstalls here and returns only launchers with no owner left.
+  public mutating func forget(_ removed: Set<String>, instance: String) -> Set<String> {
+    let known = apps[instance, default: []].intersection(removed)
+    apps[instance]?.subtract(known)
+    return apps.values.reduce(known) { $0.subtracting($1) }
   }
 
   /// Hands the apps of deleted instances to `heir`, whose next list settles
   /// whether they still exist.
   public mutating func retire(into heir: String, where isDeleted: (String) -> Bool) {
-    for (instance, listed) in apps where instance != heir && isDeleted(instance) {
+    for (instance, listed) in apps
+    where instance != heir && instance != Self.attached && isDeleted(instance) {
       apps[heir, default: []].formUnion(listed)
       apps[instance] = nil
     }

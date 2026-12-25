@@ -7,7 +7,6 @@ extension LibraryModel {
   /// The size of an icon in the library, including the margin around its shape.
   static let iconPoints = 84
   private static let ledgerKey = "launcherApps"
-  private static let attached = "attached"
   /// macOS allows the change again within moments. Longer than this and
   /// something else is wrong, which the user should hear about.
   private nonisolated static let repairPatience = Duration.seconds(5)
@@ -142,12 +141,12 @@ extension LibraryModel {
     func save() { defaults.set(try? JSONEncoder().encode(ledger), forKey: Self.ledgerKey) }
 
     guard let instance else {
-      ledger.replace(listed, instance: Self.attached)
+      ledger.replaceAttached(listed)
       save()
       return
     }
     ledger.retire(into: instance) {
-      $0 != Self.attached && !FileManager.default.fileExists(atPath: $0)
+      !FileManager.default.fileExists(atPath: $0)
     }
     let missing = ledger.update(listed, instance: instance)
     save()
@@ -157,7 +156,7 @@ extension LibraryModel {
     guard installing == nil, let latest = try? await record.guest.list().apps,
       !Task.isCancelled, record.id == session.record?.id
     else { return }
-    let removed = missing.subtracting(latest.map(\.id))
+    let removed = ledger.forget(missing.subtracting(latest.map(\.id)), instance: instance)
     try? await Self.offPool {
       for id in removed {
         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
@@ -166,7 +165,6 @@ extension LibraryModel {
           package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
       }
     }
-    ledger.forget(removed, instance: instance)
     save()
   }
 
