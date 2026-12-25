@@ -12,6 +12,7 @@ on:
       - 'Package.swift'
       - 'Tools/build-macos.sh'
       - 'Tests/UISmoke/**'
+      - 'Tests/VirtualWindowProbe/**'
       - 'Tests/Acceptance/**'
       - '.github/workflows/ui-smoke.yml'
   pull_request:
@@ -63,6 +64,11 @@ jobs:
 
       - name: Exercise app windows
         run: python3 -Bu Tests/UISmoke/run.py "$RUNNER_TEMP/windows" "$RUNNER_TEMP/ui-smoke" --input
+
+      - name: Exercise simulated virtual windows
+        run: |
+          bin=$(swift build --configuration release --scratch-path "${SWIFT_BUILD_PATH:-$PWD/.build}" --show-bin-path)
+          "$bin/VirtualWindowProbe" --simulate
 
       - name: Save window images and trace
         if: always()

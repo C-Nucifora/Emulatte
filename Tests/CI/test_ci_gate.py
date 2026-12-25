@@ -13,14 +13,14 @@ sys.path.insert(0, str(ROOT / "Tools"))
 import ci_gate
 
 
-def excluded_paths(source):
+def excluded_paths(source, workflow="ci"):
     # Swift often builds a path with several appending calls.
     source = re.sub(r'"\)\s*\.appending(?:PathComponent)?\((?:path:\s*)?"', "/", source)
     for match in re.finditer(r'"(?:\.{1,2}/)*([^"\n]+)"', source):
         path = match[1]
         if path.startswith(("Android/obb/", "/Android/obb/")):
             continue  # Guest storage paths in XAPK archives.
-        if path.startswith(ci_gate.CI_EXCLUDED_DIRS) and not ci_gate.depends_on("ci", path):
+        if path.startswith(ci_gate.CI_EXCLUDED_DIRS) and not ci_gate.depends_on(workflow, path):
             yield path
 
 
@@ -159,6 +159,10 @@ class DependencyTests(unittest.TestCase):
         self.assertTrue(ci_gate.depends_on("engine", "Tools/Engine/patches/a.patch"))
         self.assertTrue(ci_gate.depends_on("engine", "ThirdParty/AvoEngine/NOTICE"))
 
+    def test_virtual_window_probe_inputs(self):
+        for path in ("Tests/VirtualWindowProbe/Probe.swift", "Tests/Acceptance/window_probe_guest.py"):
+            self.assertTrue(ci_gate.depends_on("ui-smoke", path), path)
+
     def test_push_paths_match_gate(self):
         for workflow, rules in ci_gate.PATHS.items():
             path = ROOT / ".github/workflows" / f"{workflow}.yml"
@@ -179,4 +183,6 @@ class DependencyTests(unittest.TestCase):
         sources = subprocess.check_output(["git", "ls-files", "-z", "*.swift"], cwd=ROOT)
         for name in os.fsdecode(sources).split("\0"):
             if name:
-                self.assertEqual(list(excluded_paths((ROOT / name).read_text())), [], name)
+                # Only UI smoke runs the probe and its Python guest.
+                workflow = "ui-smoke" if name.startswith("Tests/VirtualWindowProbe/") else "ci"
+                self.assertEqual(list(excluded_paths((ROOT / name).read_text(), workflow)), [], name)
