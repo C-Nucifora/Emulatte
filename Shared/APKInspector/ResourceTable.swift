@@ -122,7 +122,8 @@ final class ResourceTable {
       throw PackageError.malformed("Invalid resource package header.")
     }
     let typeOffset = headerSize >= 288 ? Int(try cursor.u32(at: start + 284)) : 0
-    var package = packages[id] ?? Package()
+    // Taken out, not copied: a table can repeat one ID thousands of times.
+    var package = packages.removeValue(forKey: id) ?? Package()
     var position = start + headerSize
     let end = start + size
     while position < end {

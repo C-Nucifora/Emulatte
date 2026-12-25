@@ -158,6 +158,14 @@
       }
     }
 
+    @Test func manyPackagesWithOneIDAreQuick() throws {
+      let one = package(typeChunk([]))
+      let resources = table(Array(repeating: one, count: 16_000), label: "")
+      #expect(resources.count < 1 << 20)
+      let apk = try labelled(resources)
+      try expectQuick { _ = try summary(of: apk) }
+    }
+
     // MARK: Helpers
 
     /// An APK whose label is the first resource of the table.
