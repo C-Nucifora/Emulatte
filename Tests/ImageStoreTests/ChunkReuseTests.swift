@@ -31,6 +31,37 @@ struct ChunkReuseTests {
     try await checkInstall(server, skipping: canClone ? shared[0] : nil)
   }
 
+  @Test func previewEstimatesReuseWithoutReadingImageContents() async throws {
+    let server = try fixture.make(2, superImage: update)
+    let store = fixture.store(server)
+    let clean = try await fixture.store(server, at: fixture.root.appending(path: "Empty"))
+      .preview(at: base)
+    let chunks = server.files.filter { $0.key.hasSuffix(".xz") }
+    let full = chunks.values.reduce(0) { $0 + $1.count }
+    let changed = chunks.filter { first.files[$0.key] == nil }.values.reduce(0) { $0 + $1.count }
+    try #require(changed < full)
+    var volume = statfs()
+    try #require(statfs(image.path, &volume) == 0)
+    let apfs = withUnsafeBytes(of: volume.f_fstypename) { $0.starts(with: "apfs\0".utf8) }
+    let unchanged = try await fixture.store(first).preview(at: base)
+    #expect(unchanged.downloadBytes == (apfs ? 0 : unchanged.fullDownloadBytes))
+
+    // The preview cannot see same-size damage. Installation verifies the clone.
+    var damaged = update
+    damaged[0] ^= 1
+    try damaged.write(to: image)
+    let preview = try await store.preview(at: base)
+    #expect(preview.release == clean.release)
+    #expect(preview.fullDownloadBytes == full)
+    #expect(preview.downloadBytes == (apfs ? changed : full))
+    #expect(preview.cleanInstallBytes == clean.cleanInstallBytes)
+    #expect(try Data(contentsOf: image) == damaged)
+    #expect(
+      try FileManager.default.contentsOfDirectory(atPath: fixture.storeRoot.path) == ["Images"])
+    #expect(await server.requests.chunks.isEmpty)
+    try await checkInstall(server)
+  }
+
   private func checkInstall(_ server: Server, skipping reused: String? = nil) async throws {
     let store = fixture.store(server)
     let expected = server.files.filter { $0.key.hasSuffix(".xz") && $0.key != reused }
@@ -85,7 +116,14 @@ struct ChunkReuseTests {
     case .repeatedAtNewOffset:
       target.replaceSubrange((1 << 20)..<(2 << 20), with: original.prefix(1 << 20))
     }
-    try await checkInstall(fixture.make(2, superImage: target))
+    let server = try fixture.make(2, superImage: target)
+    if change != .corruptTail {
+      let preview = try await fixture.store(server).preview(at: base)
+      let chunks = server.files.filter { $0.key.hasSuffix(".xz") }
+      #expect(preview.downloadBytes == chunks.values.reduce(0) { $0 + $1.count })
+      #expect(await server.requests.chunks.isEmpty)
+    }
+    try await checkInstall(server)
     if change == .hardLink || change == .symlink {
       #expect(try Data(contentsOf: outside) == original)
     }

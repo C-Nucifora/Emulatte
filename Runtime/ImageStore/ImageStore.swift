@@ -12,6 +12,13 @@ public struct ImageProgress: Sendable {
   public let bytesTotal: Int
 }
 
+package struct ImagePreview: Sendable {
+  package let release: ImageRelease
+  package let downloadBytes: Int
+  package let fullDownloadBytes: Int
+  package let cleanInstallBytes: Int
+}
+
 public struct ImageStore: Sendable {
   private let storage: Storage
   private let keys: [P256.Signing.PublicKey]
@@ -121,6 +128,17 @@ public struct ImageStore: Sendable {
     }
   }
 
+  /// Estimate reuse from the signed records and file metadata. Only installation
+  /// can confirm that the images clone and their contents still match.
+  package func preview(at base: URL) async throws(ImageStoreError) -> ImagePreview {
+    do {
+      let (manifest, old) = try await checkedManifest(downloader(base), allowDowngrade: false)
+      return try storage.preview(manifest, replacing: old)
+    } catch {
+      throw Self.failure(error)
+    }
+  }
+
   /// Pass the release the user saw as `expecting`. The server can offer another one by now.
   /// Owns the continuation for this installation and finishes it on every exit.
   public func install(
@@ -145,9 +163,7 @@ public struct ImageStore: Sendable {
       let (manifest, old) = try await checkedManifest(downloader, allowDowngrade: allowDowngrade)
       let release = manifest.release
       if let expecting, release != expecting { throw ImageStoreError.releaseChanged }
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = .withoutEscapingSlashes
-      let record = try encoder.encode(manifest.record)
+      let record = try manifest.record.encoded()
       let total = manifest.images.reduce(0) { $0 + $1.size }
       var checked = 0
       let rebuilding = try manifest.images.compactMap { image in

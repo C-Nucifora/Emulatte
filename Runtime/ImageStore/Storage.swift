@@ -183,27 +183,79 @@ struct Storage {
     }
   }
 
-  func missing(for images: [Manifest.Image], replacements: inout ChunkReplacements) throws
-    -> [Manifest.Chunk]
-  {
+  /// Use the nearest existing ancestor when setup hasn't made the store yet.
+  func preview(_ manifest: Manifest, replacing old: Manifest?) throws -> ImagePreview {
+    var folder = root
+    var volume = statfs()
+    while statfs(folder.path, &volume) != 0 {
+      guard errno == ENOENT else { throw ImageStoreError.storage }
+      let parent = folder.deletingLastPathComponent()
+      guard parent.path != folder.path else { throw ImageStoreError.storage }
+      folder = parent
+    }
+    guard volume.f_bsize > 0 else { throw ImageStoreError.storage }
+    let all = try chunks(for: manifest.images)
+    let full = all.reduce(0) { $0 + $1.compressedSize }
+    let space = try requiredSpace(
+      images: manifest.images, missing: all, record: manifest.record.encoded(),
+      block: Int(volume.f_bsize))
+    var download = full
+    let apfs = withUnsafeBytes(of: volume.f_fstypename) { $0.starts(with: "apfs\0".utf8) }
+    if apfs, let old {
+      let writes = manifest.images.compactMap { image -> Manifest.Image? in
+        guard let previous = old.images.first(where: { $0.name == image.name }),
+          previous.size == image.size, eligibleForClone(previous)
+        else { return image }
+        if previous.digest == image.digest { return nil }
+        return image.changes(from: previous) ?? image
+      }
+      // A retained chunk can still be needed at another offset or in another image.
+      download = try chunks(for: writes).reduce(0) { $0 + $1.compressedSize }
+    }
+    return ImagePreview(
+      release: manifest.release, downloadBytes: download, fullDownloadBytes: full,
+      cleanInstallBytes: space)
+  }
+
+  private func eligibleForClone(_ image: Manifest.Image) -> Bool {
+    var folder = stat()
+    var file = stat()
+    return lstat(root.path, &folder) == 0 && folder.st_mode & S_IFMT == S_IFDIR
+      && lstat(current.path, &file) == 0 && file.st_mode & S_IFMT == S_IFDIR
+      && lstat(current.appending(path: image.name).path, &file) == 0
+      && file.st_mode & S_IFMT == S_IFREG && file.st_dev == folder.st_dev
+      && file.st_nlink == 1 && file.st_size == image.size
+      && file.st_mode & S_IRUSR != 0 && file.st_mode & S_IWUSR != 0
+  }
+
+  private func chunks(for images: [Manifest.Image]) throws -> [Manifest.Chunk] {
     var seen = Set<String>()
-    var missing = [Manifest.Chunk]()
+    var chunks = [Manifest.Chunk]()
     for image in images {
       for case .data(let chunk) in image.extents where seen.insert(chunk.digest).inserted {
         try Task.checkCancellation()
-        let url = chunkURL(chunk)
-        try removePlanted(url, unless: S_IFREG)
-        try removePlanted(url.appendingPathExtension("part"), unless: S_IFREG)
-        if FileManager.default.fileExists(atPath: url.path) {
-          let file = try FileHandle(forReadingFrom: url)
-          defer { try? file.close() }
-          if try matches(file, size: chunk.compressedSize, digest: chunk.digest) { continue }
-          try replacements.discard(chunk, in: self, after: .damagedChunk)
-        }
-        missing.append(chunk)
+        chunks.append(chunk)
       }
     }
-    return missing
+    return chunks
+  }
+
+  func missing(for images: [Manifest.Image], replacements: inout ChunkReplacements) throws
+    -> [Manifest.Chunk]
+  {
+    try chunks(for: images).filter { chunk in
+      try Task.checkCancellation()
+      let url = chunkURL(chunk)
+      try removePlanted(url, unless: S_IFREG)
+      try removePlanted(url.appendingPathExtension("part"), unless: S_IFREG)
+      if FileManager.default.fileExists(atPath: url.path) {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        if try matches(file, size: chunk.compressedSize, digest: chunk.digest) { return false }
+        try replacements.discard(chunk, in: self, after: .damagedChunk)
+      }
+      return true
+    }
   }
 
   func download(
@@ -224,15 +276,27 @@ struct Storage {
     images: [Manifest.Image], missing: [Manifest.Chunk], record: Data, available: Int
   ) throws {
     var info = statfs()
-    guard statfs(root.path, &info) == 0 else { throw ImageStoreError.storage }
-    let block = Int(info.f_bsize)
+    guard statfs(root.path, &info) == 0, info.f_bsize > 0 else { throw ImageStoreError.storage }
+    let required = requiredSpace(
+      images: images, missing: missing, record: record, block: Int(info.f_bsize)
+    ) { chunk in
+      var part = stat()
+      let path = chunkURL(chunk).appendingPathExtension("part").path
+      return lstat(path, &part) == 0 ? Int(part.st_blocks) * 512 : 0
+    }
+    guard available >= required else {
+      throw ImageStoreError.insufficientSpace(required: required, available: available)
+    }
+  }
+
+  private func requiredSpace(
+    images: [Manifest.Image], missing: [Manifest.Chunk], record: Data, block: Int,
+    saved: (Manifest.Chunk) -> Int = { _ in 0 }
+  ) -> Int {
     func allocated(_ bytes: Int) -> Int { ((bytes + block - 1) / block) * block }
     var required = allocated(record.count)
     for chunk in missing {
-      var part = stat()
-      let path = chunkURL(chunk).appendingPathExtension("part").path
-      let saved = lstat(path, &part) == 0 ? Int(part.st_blocks) * 512 : 0
-      required += max(0, allocated(chunk.compressedSize) - saved)
+      required += max(0, allocated(chunk.compressedSize) - saved(chunk))
     }
     for image in images {
       var offset = 0
@@ -248,9 +312,7 @@ struct Storage {
         }
       }
     }
-    guard available >= required else {
-      throw ImageStoreError.insufficientSpace(required: required, available: available)
-    }
+    return required
   }
 
   func assemble(

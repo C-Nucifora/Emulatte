@@ -5,6 +5,12 @@ import Foundation
 struct InstalledRecord: Codable, Sendable {
   let manifest: Data
   let signature: Data
+
+  func encoded() throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .withoutEscapingSlashes
+    return try encoder.encode(self)
+  }
 }
 
 struct Manifest: Sendable {
