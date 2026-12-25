@@ -124,6 +124,22 @@ class Command(Scratch):
         self.assertEqual(release.arguments(base + ["--version", "3", "--rollback", "2"]).rollback, 2)
 
 
+class ReleaseNumber(Scratch):
+    def test_a_used_number_stops_before_the_build(self):
+        text = '{"android": {"fingerprint": "a/b/c:17/ID/17174557.%d:user/release-keys"}}'
+        work = self.work / "out"
+        work.mkdir()
+        (work / "player-x.facts.json").write_text(text % 4)
+        manifest = self.work / "manifest.json"
+        manifest.write_text(text % 5)
+        base = [str(work), "--keys", str(self.work), "--earlier", str(manifest), "--version"]
+        with patch("keys.check"), patch("remix.pins", side_effect=ValueError("next step")):
+            for number, error in ((4, "player-x.facts.json already has"), (5, "manifest.json already has"),
+                                  (6, "next step")):
+                with self.assertRaisesRegex(ValueError, error):
+                    release.main(base + [str(number)])
+
+
 class Composer(Scratch):
     STAMP = "ro.emulatte.composer_sha256"
 

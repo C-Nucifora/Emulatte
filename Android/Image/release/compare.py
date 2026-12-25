@@ -373,6 +373,23 @@ def identity(folder):
     return hashlib.sha256("".join(lines).encode()).hexdigest()
 
 
+def refuse_used(version, paths):
+    """Stop if a facts file or a package manifest already has this release number.
+
+    Android notices an update by the fingerprint. That holds the number and not
+    the patch level, so two releases with one number look the same to it.
+    """
+    for path in paths:
+        try:
+            text = json.loads(path.read_text())["android"]["fingerprint"]
+            used = int(re.search(r"/\d+\.(\d+):", text)[1])
+        except (ValueError, KeyError, TypeError) as error:
+            raise ValueError(f"{path} is no facts file or manifest of a release") from error
+        if used == version:
+            raise ValueError(f"{path.name} already has release {version}. Raise --version. "
+                             "If nobody ever got that release, delete the file")
+
+
 def facts_text(release, folder):
     head = {"kind": "emulatte-image-facts", "format": 1, "identity": identity(folder)}
     return json.dumps(head | facts(release), indent=2) + "\n"
@@ -648,7 +665,7 @@ def main(argv):
     if report.failed:
         print(f"\nNEW must not replace OLD. {report.failed} checks failed.")
         return 1
-    print("\nNEW may replace OLD under an existing data disk.")
+    print("\nNEW may replace OLD under an existing data disk. Swap super.img and vbmeta.img in one step.")
     return 0
 
 

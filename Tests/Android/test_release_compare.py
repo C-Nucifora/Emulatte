@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import hashlib
+import importlib.util
 import io
 import json
 import sys
@@ -214,6 +215,39 @@ class Facts(unittest.TestCase):
         release["indexes"]["boot at 2"] = 7
         with self.assertRaisesRegex(ValueError, "different rollback indexes"):
             compare.facts(release)
+
+    def test_the_packager_takes_the_facts(self):
+        spec = importlib.util.spec_from_file_location("image_package", ROOT / "Tools/Release/image-package.py")
+        packager = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(packager)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory, "images")
+            folder.mkdir()
+            files = []
+            for name in packager.IMAGE_NAMES:
+                (folder / name).write_text(name)
+                files.append({"name": name, "sha256": hashlib.sha256(name.encode()).hexdigest()})
+            path = Path(directory, "facts.json")
+            path.write_text(compare.facts_text(made(3), folder))
+            facts = packager.read_facts(path)
+        self.assertEqual(facts["identity"], packager.identity(files))
+        self.assertEqual(facts["android"]["rollbackIndex"], 1003)
+
+    def test_a_release_number_is_used_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            facts, manifest = folder / "player.facts.json", folder / "manifest.json"
+            facts.write_text(compare.facts_text(made(2, patch="2027-01-05"), folder))
+            manifest.write_text(json.dumps({"sequence": 9, "android": {"fingerprint": fingerprint("100.3")}}))
+            compare.refuse_used(1, [facts, manifest])
+            compare.refuse_used(100, [facts, manifest])
+            for number, name in ((2, facts.name), (3, manifest.name)):
+                with self.assertRaisesRegex(ValueError, f"{name} already has release {number}"):
+                    compare.refuse_used(number, [facts, manifest])
+            for text in ("{}", "[]", "no", '{"android": {"fingerprint": "stock"}}'):
+                manifest.write_text(text)
+                with self.assertRaisesRegex(ValueError, "no facts file or manifest"):
+                    compare.refuse_used(1, [manifest])
 
     def test_signers_digest(self):
         first = compare.signers_digest(made(1))

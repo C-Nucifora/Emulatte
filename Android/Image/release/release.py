@@ -42,6 +42,8 @@ def arguments(argv):
     parser.add_argument("--version", type=int, required=True, help="release number, raised for every release")
     parser.add_argument("--rollback", type=int, metavar="RELEASE",
                         help="release whose rollback index this one carries, by default its own. Leave the default")
+    parser.add_argument("--earlier", type=Path, action="append", default=[], metavar="FILE",
+                        help="facts file or package manifest of an earlier release, whose number is taken. Repeat it")
     parser.add_argument("--drop-log-stream", dest="keep", action="store_const", const=(), default=services.WAITING,
                         help="stop sending Android's log to the engine, which still needs it. See services.py")
     parser.add_argument("--without-system-other", dest="other", action="store_false",
@@ -191,6 +193,7 @@ def assemble(stock):
 def main(argv):
     args = arguments(argv)
     directory = keys.check(args.keys)
+    compare.refuse_used(args.version, [*args.earlier, *sorted(args.work.glob("*.facts.json"))])
     inputs, _, stock = remix.pins(args)
     inputs.pop(next(n for n in inputs if "-img-" in n))
     manifest = payload.load(PAYLOAD)
