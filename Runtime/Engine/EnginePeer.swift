@@ -89,5 +89,10 @@ public struct EnginePeerRule: Sendable {
   extension audit_token_t {
     /// What `audit_token_to_pid` returns.
     public var process: Int32 { Int32(bitPattern: val.5) }
+
+    /// The PID version changes when a process exits and its number is reused.
+    package func matches(_ original: audit_token_t, process expected: Int32) -> Bool {
+      process == expected && process == original.process && val.7 == original.val.7
+    }
   }
 #endif

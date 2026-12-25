@@ -28,6 +28,7 @@ final class InstanceUpdates: ObservableObject {
   private var connection: (guest: GuestClient, control: EngineControl)?
   private var reading: Task<Void, Never>?
   private var answering: Task<Void, Never>?
+  private var confirming: Task<Void, Never>?
 
   init(session: RuntimeManager) {
     self.session = session
@@ -146,6 +147,8 @@ final class InstanceUpdates: ObservableObject {
     boot = nil
     answering?.cancel()
     answering = nil
+    confirming?.cancel()
+    confirming = nil
     connection = nil
     bootStarted = nil
     milestones = []
@@ -238,13 +241,32 @@ final class InstanceUpdates: ObservableObject {
   }
 
   private func confirm(_ attempt: UpdateFlow.Attempt) {
-    guard attempt == flow.attempt, let control = connection?.control else { return }
-    control.post(.updateConfirm(current: attempt.current)) { [weak self] result in
-      let answer = ConfirmAnswer(result)
-      Task { @MainActor in
-        guard let self, self.boot != nil else { return }
-        self.perform(self.flow.handle(.confirm(answer, attempt: attempt)))
+    guard attempt == flow.attempt, let plan = boot?.plan, let process = plan.process,
+      let manager = connection?.control
+    else { return }
+    confirming?.cancel()
+    confirming = Task { [weak self, path = plan.controlPath] in
+      guard !Task.isCancelled, self?.flow.attempt == attempt, self?.session.hasControl == true
+      else { return }
+      let answer: ConfirmAnswer
+      do {
+        // A dropped reply must leave pause, resume and shutdown on a working connection.
+        let control = try EngineControl(socketPath: path)
+        defer { control.close() }
+        guard let original = manager.peer, let peer = control.peer,
+          peer.matches(original, process: process.processIdentifier), process.isRunning
+        else { throw EngineError.untrustedPeer }
+        try await control.perform(.updateConfirm(current: attempt.current))
+        answer = .confirmed
+      } catch let error as EngineError {
+        answer = ConfirmAnswer(.failure(error))
+      } catch {
+        // Cancellation ends the wait. The engine's exit checks what it saved.
+        return
       }
+      guard let self, !Task.isCancelled else { return }
+      self.confirming = nil
+      self.perform(self.flow.handle(.confirm(answer, attempt: attempt)))
     }
   }
 

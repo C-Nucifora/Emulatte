@@ -156,6 +156,7 @@ Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.expla
 
 - The app matches the pending disk label to a saved release. If the note is missing, it checks the signed package in the store. **Check for Updates** can also recover the note from the publisher's signed manifest without downloading images. Both sources must pass the app's release floors and Android key check. A fresh state read verifies the label, key and any reported patch levels before the app saves the note for that instance.
 - The guest service must answer `image.info` with that release's exact fingerprint. Only then does the app send `update-confirm <current>`. On `ok` the update is over. Replies and retries from an earlier boot or another set of disks cannot confirm this one.
+- Each confirmation uses a separate connection to the same engine process. If the reply is lost, the app reads `state` again. That tells it whether the engine saved the update and removed the option to go back. A lost reply alone never authorises a revert.
 - `error not saved` is sent again every 5 seconds, and the Runtime page says to free up space.
 - An answer with another fingerprint confirms nothing. The page says that Android doesn't report the new version.
 - Without a matching release, the update stays pending and the engine keeps both copies. A backup of `Instance.json` made before the update cannot identify the new release. Stop Android and check for updates. If no matching release is available, keep both copies or restore the whole instance from a backup.
@@ -207,6 +208,7 @@ Outside updates the same milestones replace "Waiting for the guest service" whil
 | End of a cancelled `update` or `--revert` | SIGTERM, then SIGKILL after 5 seconds | The engine allows an end at any time. A crash leaves one state or the other |
 | Output kept from an engine command | The last 64 KiB of each stream | Goes to `engine.log` for diagnostics |
 | Boot patience | 5 minutes from `milestone start` | A first boot took 30 seconds on an M3 Pro. After this the page suggests going back. Nothing happens by itself |
+| Wait for a confirmation reply | 30 seconds, excluding sleep | Check the saved state if the engine never replies. The manager can still pause, resume and stop Android |
 | Confirm that could not be saved | Sent again every 5 seconds, without an end | Android goes on meanwhile |
 | Automatic restarts of a waiting release | One | The second failure asks the person |
 | Ask the guest for its fingerprint | Every 2 seconds until it answers | The service starts after the first unlock |

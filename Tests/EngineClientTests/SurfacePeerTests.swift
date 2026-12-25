@@ -44,6 +44,14 @@ struct SurfacePeerTests {
     let token = try #require(control.peer)
     #expect(pid_t(bitPattern: token.val.5) == getpid())
     #expect(token.val.1 == geteuid())
+    #expect(token.matches(token, process: getpid()))
+    #expect(!token.matches(token, process: getppid()))
+    var other = token
+    other.val.5 &+= 1
+    #expect(!other.matches(token, process: other.process))
+    var reused = token
+    reused.val.7 &+= 1
+    #expect(!reused.matches(token, process: getpid()))
   }
 
   /// Starts a real listener, as our child or as the child of a shell.
