@@ -1,0 +1,3143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 11:54:53 +1000
+Subject: [PATCH] harden by verifying images before boot
+
+---
+ engine/hvf/vmm/src/android.rs      |   44 +-
+ engine/hvf/vmm/src/avb.rs          |  800 +++++++++++++++++
+ engine/hvf/vmm/src/avb/avbtool.hex |  120 +++
+ engine/hvf/vmm/src/avb/tests.rs    | 1295 ++++++++++++++++++++++++++++
+ engine/hvf/vmm/src/cuttlefish.rs   |  365 +++++++-
+ engine/hvf/vmm/src/disk.rs         |   42 +-
+ engine/hvf/vmm/src/features.rs     |   10 +-
+ engine/hvf/vmm/src/instance.rs     |   10 +
+ engine/hvf/vmm/src/main.rs         |   55 +-
+ 9 files changed, 2646 insertions(+), 95 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/avb.rs
+ create mode 100644 engine/hvf/vmm/src/avb/avbtool.hex
+ create mode 100644 engine/hvf/vmm/src/avb/tests.rs
+
+diff --git a/engine/hvf/vmm/src/android.rs b/engine/hvf/vmm/src/android.rs
+index 0fff8a2250301c4bfe9817092a2e2df6e140a8d6..c643fe946c0cf4960f75ee596eb41e52273c14ff 100644
+--- a/engine/hvf/vmm/src/android.rs
++++ b/engine/hvf/vmm/src/android.rs
+@@ -1,6 +1,5 @@
+ //! Android boot images (boot v4, init_boot, vendor_boot v4), the initrd the
+-//! bootloader would assemble from them, bootconfig, and the AVB vbmeta digest
+-//! a verified-boot bootloader passes to first-stage init.
++//! bootloader would assemble from them, and bootconfig.
+ 
+ use std::path::Path;
+ 
+@@ -83,16 +82,14 @@ fn parse_vendor_boot(data: &[u8]) -> Result<(Vec<u8>, String, String), String> {
+     Ok((selected, cmdline, bootconfig))
+ }
+ 
+-pub fn load(boot: &Path, init_boot: Option<&Path>, vendor_boot: &Path) -> Result<BootImages, String> {
+-    let (kernel, boot_ramdisk) = parse_boot(&read(boot)?, "boot")?;
++/// Takes the images apart, which avb.rs verified.
++pub fn load(boot: &[u8], init_boot: &[u8], vendor_boot: &[u8]) -> Result<BootImages, String> {
++    let (kernel, _) = parse_boot(boot, "boot")?;
+     if kernel.len() < 64 || &kernel[56..60] != b"ARM\x64" {
+         return Err("boot: the kernel is not an uncompressed arm64 Image".into());
+     }
+-    let generic_ramdisk = match init_boot {
+-        Some(path) => parse_boot(&read(path)?, "init_boot")?.1,
+-        None => boot_ramdisk,
+-    };
+-    let (mut ramdisk, vendor_cmdline, vendor_bootconfig) = parse_vendor_boot(&read(vendor_boot)?)?;
++    let generic_ramdisk = parse_boot(init_boot, "init_boot")?.1;
++    let (mut ramdisk, vendor_cmdline, vendor_bootconfig) = parse_vendor_boot(vendor_boot)?;
+     // Concatenated compressed cpio archives; later files win.
+     ramdisk.extend_from_slice(&generic_ramdisk);
+     Ok(BootImages { kernel, ramdisk, vendor_cmdline, vendor_bootconfig })
+@@ -201,17 +198,6 @@ fn vbmeta_struct(data: &[u8]) -> Option<&[u8]> {
+     data.get(..size)
+ }
+ 
+-/// vbmeta embedded in a partition through its AVB footer.
+-fn footer_vbmeta(data: &[u8]) -> Option<&[u8]> {
+-    let footer = data.get(data.len().checked_sub(64)?..)?;
+-    if &footer[0..4] != b"AVBf" {
+-        return None;
+-    }
+-    let offset = be64(footer, 20);
+-    let size = be64(footer, 28);
+-    vbmeta_struct(data.get(offset..offset + size)?)
+-}
+-
+ /// Names of partitions chained from a vbmeta struct (chain partition descriptors).
+ fn chained_partitions(vbmeta: &[u8]) -> Vec<String> {
+     let auth = be64(vbmeta, 12);
+@@ -237,24 +223,6 @@ fn chained_partitions(vbmeta: &[u8]) -> Vec<String> {
+     names
+ }
+ 
+-/// What a verified-boot bootloader reports to Android: the total size and
+-/// SHA-256 of the top-level vbmeta followed by every chained vbmeta, in the
+-/// order libavb loads them. `partition_image` maps a partition name to its
+-/// image file.
+-pub fn vbmeta_digest(vbmeta_image: &Path, partition_image: impl Fn(&str) -> Option<std::path::PathBuf>) -> Result<(usize, String), String> {
+-    let top = read(vbmeta_image)?;
+-    let top = vbmeta_struct(&top).ok_or("vbmeta.img: no vbmeta struct")?.to_vec();
+-    let mut all = top.clone();
+-    for name in chained_partitions(&top) {
+-        let Some(path) = partition_image(&name) else { continue };
+-        let data = read(&path)?;
+-        let chained = vbmeta_struct(&data).or_else(|| footer_vbmeta(&data)).ok_or(format!("{name}: no vbmeta"))?;
+-        all.extend_from_slice(chained);
+-    }
+-    let digest = sha256(&all);
+-    Ok((all.len(), digest.iter().map(|b| format!("{b:02x}")).collect()))
+-}
+-
+ /// Partitions chained from `vbmeta_image`, for diagnostics.
+ pub fn vbmeta_chain(vbmeta_image: &Path) -> Result<Vec<String>, String> {
+     let top = read(vbmeta_image)?;
+diff --git a/engine/hvf/vmm/src/avb.rs b/engine/hvf/vmm/src/avb.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..294fa3b474c983054c2e4afea2d96d7b14c28301
+--- /dev/null
++++ b/engine/hvf/vmm/src/avb.rs
+@@ -0,0 +1,800 @@
++//! Verified boot, the bootloader's half: everything the engine runs or tells
++//! Android to trust must lead back to one public key. Follows libavb's
++//! `avb_slot_verify` for a locked device (external/avb), and is stricter
++//! where nothing in our images needs the leeway.
++//!
++//! ```text
++//! the key given with --avb-key
++//!  └ vbmeta.img                       signed with it
++//!     ├ boot, init_boot, vbmeta_…     signed with the key vbmeta.img names
++//!     │  └ hash of boot, init_boot    checked here, over the bytes that run
++//!     ├ hash of vendor_boot           likewise
++//!     └ hash trees of system, …       checked by Android as it reads them
++//! system_other, in super.img          signed with the first key. Android may
++//!                                     copy it without looking, so its hash
++//!                                     tree is checked here, and Android gets
++//!                                     the bytes that were (disk.rs)
++//! ```
++//!
++//! Android's init compares every vbmeta with the digest in the boot
++//! configuration, refuses to go on without a match while the state is not
++//! "orange", and sets up dm-verity from them.
++
++use crate::android::sha256;
++use crate::instance::{Facts, Indexes};
++use std::ffi::c_void;
++use std::fmt;
++use std::io;
++use std::os::unix::fs::FileExt;
++use std::path::Path;
++
++/// libavb and libfs_avb read no larger vbmeta.
++const VBMETA_MAX: usize = 64 << 10;
++const HEADER: usize = 256;
++const FOOTER: usize = 64;
++const BLOCK: usize = 4096;
++/// The version of libavb whose rules these are.
++const AVB_MAJOR: u32 = 1;
++const AVB_MINOR: u32 = 4;
++
++/// Partitions whose bytes the engine itself runs or reads.
++const RUN: [&str; 3] = ["boot", "init_boot", "vendor_boot"];
++const SYSTEM_OTHER: &str = "system_other";
++
++/// Why an image is not started. `word` is for programs, and stays the same.
++#[derive(Debug, PartialEq, Eq)]
++pub struct Refusal {
++    pub partition: String,
++    pub word: &'static str,
++    pub why: String,
++}
++
++impl fmt::Display for Refusal {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(f, "{}: {}: {}", self.partition, self.word, self.why)
++    }
++}
++
++type Checked<T> = Result<T, Refusal>;
++
++fn refuse<T>(partition: &str, word: &'static str, why: impl Into<String>) -> Checked<T> {
++    Err(Refusal { partition: partition.into(), word, why: why.into() })
++}
++
++fn malformed(partition: &str) -> Refusal {
++    Refusal { partition: partition.into(), word: "malformed", why: "its verified boot data makes no sense".into() }
++}
++
++/// Big endian numbers and ranges of untrusted data.
++#[derive(Clone, Copy)]
++struct Data<'a>(&'a [u8]);
++
++impl<'a> Data<'a> {
++    fn range(self, at: usize, len: usize) -> Option<&'a [u8]> {
++        self.0.get(at..at.checked_add(len)?)
++    }
++
++    fn u32(self, at: usize) -> Option<u32> {
++        Some(u32::from_be_bytes(self.range(at, 4)?.try_into().unwrap()))
++    }
++
++    fn u64(self, at: usize) -> Option<u64> {
++        Some(u64::from_be_bytes(self.range(at, 8)?.try_into().unwrap()))
++    }
++
++    fn size(self, at: usize) -> Option<usize> {
++        self.u64(at)?.try_into().ok()
++    }
++}
++
++/// A public key as `avbtool extract_public_key` writes it: its size in bits,
++/// a number libavb precomputes, the modulus, and another one.
++#[derive(Clone, PartialEq, Eq)]
++pub struct Key(Vec<u8>);
++
++impl Key {
++    pub fn read(path: Option<&Path>) -> Checked<Key> {
++        let Some(path) = path else { return refuse("vbmeta", "no-key", "this engine starts only images signed with the key in --avb-key") };
++        let data = std::fs::read(path).or_else(|e| refuse("vbmeta", "no-key", format!("{}: {e}", path.display())))?;
++        Key::parse(&data).ok_or(Refusal {
++            partition: "vbmeta".into(),
++            word: "no-key",
++            why: format!("{} is not a public key from `avbtool extract_public_key`", path.display()),
++        })
++    }
++
++    fn parse(data: &[u8]) -> Option<Key> {
++        let bits = Data(data).u32(0)? as usize;
++        (matches!(bits, 2048 | 4096 | 8192) && data.len() == 8 + bits / 4).then(|| Key(data.to_vec()))
++    }
++
++    fn bits(&self) -> usize {
++        (self.0.len() - 8) * 4
++    }
++
++    /// `androidboot.vbmeta.public_key_digest`.
++    pub fn digest(&self) -> String {
++        hex(&sha256(&self.0))
++    }
++
++    /// RSAPublicKey (RFC 8017), with the exponent every AVB key has.
++    fn der(&self) -> Vec<u8> {
++        fn tagged(tag: u8, content: &[u8]) -> Vec<u8> {
++            let len = content.len();
++            let mut out = vec![tag];
++            match len {
++                0..=0x7f => out.push(len as u8),
++                0x80..=0xff => out.extend([0x81, len as u8]),
++                _ => out.extend([0x82, (len >> 8) as u8, len as u8]),
++            }
++            out.extend_from_slice(content);
++            out
++        }
++        // A leading zero keeps the modulus positive.
++        let modulus = [&[0][..], &self.0[8..8 + self.bits() / 8]].concat();
++        tagged(0x30, &[tagged(2, &modulus), tagged(2, &[1, 0, 1])].concat())
++    }
++
++    /// Whether `signature` is this key's over `parts`, PKCS #1 v1.5.
++    fn signed(&self, hash: Hash, parts: &[u8], signature: &[u8]) -> bool {
++        rsa::verify(&self.der(), hash == Hash::Sha512, parts, signature)
++    }
++}
++
++pub fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|b| format!("{b:02x}")).collect()
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Hash {
++    Sha256,
++    Sha512,
++}
++
++impl Hash {
++    fn named(name: &[u8]) -> Option<Hash> {
++        match name.split(|b| *b == 0).next()? {
++            b"sha256" => Some(Hash::Sha256),
++            b"sha512" => Some(Hash::Sha512),
++            _ => None,
++        }
++    }
++
++    fn of(self, data: &[u8]) -> Vec<u8> {
++        unsafe extern "C" {
++            fn CC_SHA512(data: *const u8, len: u32, md: *mut u8) -> *mut u8;
++        }
++        match self {
++            Hash::Sha256 => sha256(data).to_vec(),
++            Hash::Sha512 => {
++                let mut digest = [0u8; 64];
++                // SAFETY: reads `data` and fills the digest's 64 bytes. No
++                // caller has more than 4 GiB (`partition`).
++                unsafe { CC_SHA512(data.as_ptr(), data.len() as u32, digest.as_mut_ptr()) };
++                digest.to_vec()
++            }
++        }
++    }
++}
++
++/// A vbmeta struct whose signature is right.
++struct Vbmeta {
++    bytes: Vec<u8>,
++    rollback_index: u64,
++    rollback_location: u32,
++    descriptors: Vec<Descriptor>,
++}
++
++enum Descriptor {
++    /// The next vbmeta: its partition, its key and its rollback location.
++    Chain { partition: String, location: u32, key: Vec<u8> },
++    /// A whole partition's hash.
++    Hash { partition: String, size: usize, hash: Option<Hash>, salt: Vec<u8>, digest: Vec<u8> },
++    /// The root of a hash tree over a partition's blocks.
++    Tree(Tree),
++    /// What the image says about itself.
++    Property { name: String, value: String },
++}
++
++#[derive(Debug)]
++struct Tree {
++    partition: String,
++    size: usize,
++    hash: Option<Hash>,
++    block: usize,
++    salt: Vec<u8>,
++    root: Vec<u8>,
++    /// Where the block that the root is the hash of is in the partition. One
++    /// block of data has no tree, and is that block itself.
++    top: usize,
++}
++
++impl Vbmeta {
++    /// The struct at the start of `data`, signed with `key`.
++    fn verify(partition: &str, data: &[u8], key: &[u8]) -> Checked<Vbmeta> {
++        let header = Data(data.get(..HEADER).filter(|h| h.starts_with(b"AVB0")).ok_or(Refusal {
++            partition: partition.into(),
++            word: "missing",
++            why: "it has no verified boot data".into(),
++        })?);
++        let bad = || malformed(partition);
++        let n = |at| header.size(at).ok_or_else(bad);
++        if header.u32(4) != Some(AVB_MAJOR) || header.u32(8).is_none_or(|minor| minor > AVB_MINOR) {
++            return refuse(partition, "malformed", "it needs a newer version of verified boot");
++        }
++        let (authentication, auxiliary) = (n(12)?, n(20)?);
++        let total = HEADER.checked_add(authentication).and_then(|sum| sum.checked_add(auxiliary)).filter(|total| *total <= VBMETA_MAX.min(data.len())).ok_or_else(bad)?;
++        if authentication % 64 != 0 || auxiliary % 64 != 0 {
++            return Err(bad());
++        }
++        let bytes = &data[..total];
++        let (signatures, rest) = (Data(&bytes[HEADER..HEADER + authentication]), Data(&bytes[HEADER + authentication..]));
++        let (hash, bits) = match header.u32(28).ok_or_else(bad)? {
++            0 => return refuse(partition, "unsigned", "nobody signed it"),
++            algorithm @ 1..=6 => (if algorithm <= 3 { Hash::Sha256 } else { Hash::Sha512 }, 2048 << ((algorithm - 1) % 3)),
++            // ML-DSA, new in 1.4, among others.
++            _ => return refuse(partition, "malformed", "it has a signature of an unknown kind"),
++        };
++        // The signature covers the header and the auxiliary block, which has
++        // the key and the descriptors.
++        let signed = [&bytes[..HEADER], rest.0].concat();
++        let stored = signatures.range(n(32)?, n(40)?).ok_or_else(bad)?;
++        let signature = signatures.range(n(48)?, n(56)?).ok_or_else(bad)?;
++        let public = rest.range(n(64)?, n(72)?).ok_or_else(bad)?;
++        // libavb also wants the key's metadata inside its block and an end to
++        // the release string. Android's init would stop on a struct without.
++        if rest.range(n(80)?, n(88)?).is_none() || header.0[175] != 0 {
++            return Err(bad());
++        }
++        if public != key {
++            return refuse(partition, "key", "somebody else's key signed it");
++        }
++        let key = Key::parse(public).filter(|key| key.bits() == bits).ok_or_else(bad)?;
++        if stored != hash.of(&signed) || !key.signed(hash, &signed, signature) {
++            return refuse(partition, "signature", "its contents changed after it was signed");
++        }
++        // Verification or the hash trees turned off, as `avbctl` does.
++        if header.u32(120) != Some(0) {
++            return refuse(partition, "flags", "it turns verification off");
++        }
++        let descriptors = rest.range(n(96)?, n(104)?).and_then(Descriptor::all).ok_or_else(bad)?;
++        Ok(Vbmeta {
++            bytes: bytes.to_vec(),
++            rollback_index: header.u64(112).ok_or_else(bad)?,
++            rollback_location: header.u32(124).ok_or_else(bad)?,
++            descriptors,
++        })
++    }
++}
++
++impl Descriptor {
++    /// Every descriptor in `data` that says something about a partition.
++    fn all(data: &[u8]) -> Option<Vec<Descriptor>> {
++        let mut all = Vec::new();
++        let mut rest = data;
++        while !rest.is_empty() {
++            let len = Data(rest).size(8)?.checked_add(16).filter(|len| len % 8 == 0)?;
++            let (one, next) = (Data(rest.get(..len)?), &rest[len..]);
++            rest = next;
++            // The variable parts follow the fixed one without gaps.
++            let part = |at: &mut usize, len: usize| {
++                let bytes = one.range(*at, one.u32(len)? as usize)?;
++                *at += bytes.len();
++                Some(bytes.to_vec())
++            };
++            let name = |at: &mut usize, len: usize| String::from_utf8(part(at, len)?).ok();
++            match one.u64(0)? {
++                0 => all.extend(Descriptor::property(one)),
++                1 => {
++                    let mut at = 180;
++                    // Version 1, with tree blocks like the data's.
++                    let block = one.u32(44).filter(|block| Some(*block) == one.u32(48) && one.u32(16) == Some(1))? as usize;
++                    let (partition, salt, root) = (name(&mut at, 104)?, part(&mut at, 108)?, part(&mut at, 112)?);
++                    let top = if one.size(36)? == 0 { 0 } else { one.size(28)? };
++                    all.push(Descriptor::Tree(Tree { partition, size: one.size(20)?, hash: Hash::named(one.range(72, 32)?), block, salt, root, top }));
++                }
++                2 => {
++                    let mut at = 132;
++                    let (partition, salt, digest) = (name(&mut at, 56)?, part(&mut at, 60)?, part(&mut at, 64)?);
++                    all.push(Descriptor::Hash { partition, size: one.size(16)?, hash: Hash::named(one.range(24, 32)?), salt, digest });
++                }
++                4 => {
++                    let mut at = 92;
++                    let (partition, key) = (name(&mut at, 20)?, part(&mut at, 24)?);
++                    all.push(Descriptor::Chain { partition, location: one.u32(16)?, key });
++                }
++                // Kernel arguments, which our images have none of.
++                _ => {}
++            }
++        }
++        Some(all)
++    }
++
++    /// One with wrong lengths says nothing, as for libavb.
++    fn property(data: Data) -> Option<Descriptor> {
++        let (name, value) = (data.size(16)?, data.size(24)?);
++        let text = |at: usize, len: usize| String::from_utf8(data.range(at, len)?.to_vec()).ok();
++        Some(Descriptor::Property { name: text(32, name)?, value: text(name.checked_add(33)?, value)? })
++    }
++}
++
++/// What the signed properties say about the Android in these images, if they
++/// say all of it.
++fn facts(descriptors: &[Descriptor]) -> Option<Facts> {
++    let find = |wanted: &str| {
++        descriptors.iter().find_map(|descriptor| match descriptor {
++            Descriptor::Property { name, value } if name.strip_prefix("com.android.build.") == Some(wanted) => Some(value.clone()),
++            _ => None,
++        })
++    };
++    let date = |value: &String| value.len() == 10 && value.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() });
++    let patch = |part: &str| find(&format!("{part}.security_patch")).filter(date);
++    let android = find("system.os_version").filter(|version| (1..=32).contains(&version.len()) && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))?;
++    Some(Facts { android, patches: [patch("system")?, patch("vendor")?, patch("boot")?] })
++}
++
++/// What the rollback indexes of images may not be below: older images signed
++/// with the same key have lower ones.
++#[derive(Clone, Debug, Default)]
++pub struct Floor {
++    /// What the instance has confirmed, by location. Kept beside the disks
++    /// (instance.rs), where the guest cannot reach it.
++    pub confirmed: Indexes,
++    /// For every location. Whoever can write to the instance's folder can
++    /// change what is there. This is out of their reach: the app passes it
++    /// with `--avb-min-rollback` from its own signed bundle.
++    pub lowest: u64,
++}
++
++impl Floor {
++    /// Notes the index of an image that is about to start.
++    fn check(&self, found: &mut Indexes, partition: &str, location: &str, index: u64) -> Checked<()> {
++        if index < self.lowest {
++            return refuse(partition, "rollback", "it is older than the oldest release this app starts");
++        }
++        if self.confirmed.get(location).is_some_and(|highest| index < *highest) {
++            return refuse(partition, "rollback", "it is older than one this instance already ran");
++        }
++        // Two structs may share a location. Its highest index counts, as for libavb.
++        let highest = found.entry(location.into()).or_default();
++        *highest = index.max(*highest);
++        Ok(())
++    }
++}
++
++/// Images that may start.
++#[derive(Debug, Default)]
++pub struct Verified {
++    /// What of each image is signed, to run as it is here.
++    pub boot: Vec<u8>,
++    pub init_boot: Vec<u8>,
++    pub vendor_boot: Vec<u8>,
++    /// The size and SHA-256 of every vbmeta, in the order libavb reads them.
++    pub vbmeta_size: usize,
++    pub vbmeta_digest: String,
++    pub key_digest: String,
++    pub rollback: Indexes,
++    /// What Android is in there, if the images say so.
++    pub facts: Option<Facts>,
++    /// Pieces of super.img by offset, as they were checked. Nothing checks
++    /// them when Android reads them, so it has to get these.
++    pub pinned: Vec<(u64, Vec<u8>)>,
++    trees: Vec<Tree>,
++}
++
++/// Opens an image to read. Opening a pipe waits for somebody to write, unless
++/// told not to.
++fn open(partition: &str, path: &Path) -> Checked<(std::fs::File, u64)> {
++    use std::os::unix::fs::OpenOptionsExt;
++    let missing = |e: io::Error| Refusal { partition: partition.into(), word: "missing", why: format!("{}: {e}", path.display()) };
++    let file = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).map_err(missing)?;
++    let metadata = file.metadata().map_err(missing)?;
++    if !metadata.is_file() {
++        return refuse(partition, "missing", format!("{} is not a file", path.display()));
++    }
++    Ok((file, metadata.len()))
++}
++
++/// An image's bytes, as far as the engine has a use for them. Whoever can
++/// write the file decides its kind and its length, so both are looked at
++/// before the first byte is read.
++fn read(partition: &str, folder: &Path) -> Checked<Vec<u8>> {
++    use std::io::Read;
++    let path = folder.join(format!("{partition}.img"));
++    let (file, len) = open(partition, &path)?;
++    // Only the struct at the start of a vbmeta image counts, as for libavb.
++    // CommonCrypto counts the others in 32 bits, and a salt goes first.
++    let limit = if partition.starts_with("vbmeta") { VBMETA_MAX as u64 } else { 1 << 31 };
++    if limit > VBMETA_MAX as u64 && len > limit {
++        return refuse(partition, "malformed", "it is too large");
++    }
++    let mut data = Vec::new();
++    file.take(limit).read_to_end(&mut data).or_else(|e| refuse(partition, "missing", format!("{}: {e}", path.display())))?;
++    Ok(data)
++}
++
++/// Where `footer` says the vbmeta struct of its partition is: offset and size.
++fn footer_target(footer: &[u8]) -> Option<(usize, usize)> {
++    let footer = Data(footer);
++    let found = footer.0.len() == FOOTER && footer.0.starts_with(b"AVBf") && footer.u32(4) == Some(1);
++    Some((footer.size(20).filter(|_| found)?, footer.size(28).filter(|size| *size <= VBMETA_MAX)?))
++}
++
++/// The vbmeta struct a footer at the end of `data` points to.
++fn behind_footer(data: &[u8]) -> Option<&[u8]> {
++    let (at, size) = footer_target(data.get(data.len().checked_sub(FOOTER)?..)?)?;
++    Data(data).range(at, size)
++}
++
++/// A logical partition of a super image, read where its extents say. The
++/// table is unsigned, and the partition is as long as that says. So nothing
++/// may read more of it than something signed calls for.
++struct Extents<'a> {
++    file: &'a std::fs::File,
++    /// Offset in the image and length, of each piece in order.
++    pieces: Vec<(u64, u64)>,
++}
++
++impl Extents<'_> {
++    /// `len` bytes of the partition from `at`.
++    fn range(&self, at: u64, len: usize) -> io::Result<Vec<u8>> {
++        let mut bytes = vec![0; len];
++        let (mut skip, mut filled) = (at, 0);
++        for (start, piece) in &self.pieces {
++            if skip >= *piece {
++                skip -= piece;
++                continue;
++            }
++            let now = (len - filled).min((piece - skip).min(usize::MAX as u64) as usize);
++            self.file.read_exact_at(&mut bytes[filled..filled + now], start + skip)?;
++            (skip, filled) = (0, filled + now);
++            if filled == len {
++                break;
++            }
++        }
++        if filled == len { Ok(bytes) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
++    }
++
++    fn len(&self) -> u64 {
++        // `Table::pieces` made sure that this does not wrap.
++        self.pieces.iter().map(|(_, len)| len).sum()
++    }
++}
++
++/// Checks the images in `folder`, short of what Android checks itself.
++pub fn verify(key: &Key, folder: &Path, floor: &Floor) -> Checked<Verified> {
++    let mut verified = verify_structs(key, folder, floor)?;
++    let (file, size) = open("super", &folder.join("super.img"))?;
++    let table = Table::read(&file, size)?;
++    let other = verify_system_other(key, &table, floor, &mut verified.rollback)?;
++    verified.pinned = [table.copies, other].concat();
++    verified.pinned.sort();
++    // One place has one content. Tools never make a table that shares any.
++    if verified.pinned.windows(2).any(|two| two[0].0 + two[0].1.len() as u64 > two[1].0) {
++        return refuse("super", "malformed", "its table of partitions uses a place twice");
++    }
++    Ok(verified)
++}
++
++/// Checks everything that vbmeta.img leads to.
++fn verify_structs(key: &Key, folder: &Path, floor: &Floor) -> Checked<Verified> {
++    let mut rollback = Indexes::new();
++    let top = Vbmeta::verify("vbmeta", &read("vbmeta", folder)?, &key.0)?;
++    floor.check(&mut rollback, "vbmeta", &top.rollback_location.to_string(), top.rollback_index)?;
++    let mut all = top.bytes.clone();
++    let mut descriptors = Vec::new();
++    for descriptor in top.descriptors {
++        let Descriptor::Chain { partition, location, key } = descriptor else {
++            descriptors.push(descriptor);
++            continue;
++        };
++        // Location 0 is vbmeta.img's own.
++        if location == 0 || !partition.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
++            return Err(malformed("vbmeta"));
++        }
++        let data = read(&partition, folder)?;
++        let start = if partition.starts_with("vbmeta") { &data[..] } else { behind_footer(&data).unwrap_or_default() };
++        let next = Vbmeta::verify(&partition, start, &key)?;
++        floor.check(&mut rollback, &partition, &location.to_string(), next.rollback_index)?;
++        all.extend_from_slice(&next.bytes);
++        for descriptor in next.descriptors {
++            if matches!(descriptor, Descriptor::Chain { .. }) {
++                return Err(malformed(&partition));
++            }
++            descriptors.push(descriptor);
++        }
++    }
++    let [boot, init_boot, vendor_boot] = RUN.map(|partition| {
++        let mut data = read(partition, folder)?;
++        let mut signed = None;
++        // libavb passes over a partition that no descriptor names.
++        for descriptor in &descriptors {
++            let Descriptor::Hash { partition: name, size, hash, salt, digest } = descriptor else { continue };
++            if name != partition {
++                continue;
++            }
++            let Some(hash) = hash else { return refuse(partition, "malformed", "its hash is of an unknown kind") };
++            let Some(part) = data.get(..*size) else { return refuse(partition, "hash", "it is shorter than what was signed") };
++            if hash.of(&[salt, part].concat()) != *digest {
++                return refuse(partition, "hash", "it is not what was signed");
++            }
++            signed = Some(signed.unwrap_or(*size).min(*size));
++        }
++        let Some(signed) = signed else { return refuse(partition, "unsigned", "no signature covers it") };
++        // Nothing after that is anybody's word.
++        data.truncate(signed);
++        Ok(data)
++    });
++    Ok(Verified {
++        boot: boot?,
++        init_boot: init_boot?,
++        vendor_boot: vendor_boot?,
++        vbmeta_size: all.len(),
++        vbmeta_digest: hex(&sha256(&all)),
++        key_digest: key.digest(),
++        rollback,
++        facts: facts(&descriptors),
++        pinned: Vec::new(),
++        trees: descriptors.into_iter().filter_map(|descriptor| if let Descriptor::Tree(tree) = descriptor { Some(tree) } else { None }).collect(),
++    })
++}
++
++impl Verified {
++    /// Whether super.img in `folder` is the one that these images were signed
++    /// with. Android finds out as it reads, and then stops. This reads one
++    /// block for each partition, so that a folder mixed from two releases
++    /// never gets that far.
++    pub fn matches_super(&self, folder: &Path) -> Checked<()> {
++        let (file, size) = open("super", &folder.join("super.img"))?;
++        let table = Table::read(&file, size)?;
++        for tree in &self.trees {
++            // Android's kernel knows more kinds than we do, such as BLAKE2b.
++            let Some(hash) = tree.hash else { continue };
++            let extents = table.partition(&format!("{}_a", tree.partition))?;
++            // Blocks are 4 KiB. The limit is for what else somebody may sign.
++            let top = Some(tree.block).filter(|block| *block <= 1 << 20).and_then(|block| extents.range(tree.top as u64, block).ok());
++            if top.is_none_or(|top| hash.of(&[&tree.salt[..], &top].concat()) != tree.root) {
++                return refuse(&tree.partition, "hash", "super.img is from another release");
++            }
++        }
++        Ok(())
++    }
++}
++
++/// Checks slot B's system partition, and gives the pieces of super.img that
++/// have its signed part. On its first boot Android copies compiled code out of
++/// it to the data disk, and may mount it without dm-verity. An image may do
++/// without one.
++fn verify_system_other(key: &Key, table: &Table, floor: &Floor, rollback: &mut Indexes) -> Checked<Vec<(u64, Vec<u8>)>> {
++    let partition = table.partition("system_b")?;
++    let len = partition.len();
++    if len == 0 {
++        return Ok(Vec::new());
++    }
++    let read = |at: u64, len: usize| partition.range(at, len).or_else(|e| refuse(SYSTEM_OTHER, "missing", e.to_string()));
++    // The footer in its last bytes, and the struct that it points to.
++    let footer = len.checked_sub(FOOTER as u64).map(|at| read(at, FOOTER)).transpose()?;
++    let behind = footer.and_then(|footer| footer_target(&footer)).filter(|(at, size)| (*at as u64).checked_add(*size as u64).is_some_and(|end| end <= len));
++    let behind = behind.map(|(at, size)| read(at as u64, size)).transpose()?.unwrap_or_default();
++    let vbmeta = Vbmeta::verify(SYSTEM_OTHER, &behind, &key.0)?;
++    floor.check(rollback, SYSTEM_OTHER, SYSTEM_OTHER, vbmeta.rollback_index)?;
++    let trees = vbmeta.descriptors.iter().filter_map(|descriptor| match descriptor {
++        Descriptor::Tree(tree) if tree.partition == SYSTEM_OTHER && tree.hash == Some(Hash::Sha256) && tree.block == BLOCK => Some(tree),
++        _ => None,
++    });
++    let [tree] = trees.collect::<Vec<_>>()[..] else { return refuse(SYSTEM_OTHER, "unsigned", "no SHA-256 hash tree covers it") };
++    if tree.size > 1 << 31 {
++        return refuse(SYSTEM_OTHER, "malformed", "it is too large");
++    }
++    if tree.size as u64 > len {
++        return refuse(SYSTEM_OTHER, "hash", "it is shorter than what was signed");
++    }
++    // As many bytes as the signed descriptor says, and not one more.
++    let data = read(0, tree.size)?;
++    if tree_root(&data, &tree.salt) != tree.root[..] {
++        return refuse(SYSTEM_OTHER, "hash", "it is not what was signed");
++    }
++    let mut rest = &data[..];
++    let mut pinned = Vec::new();
++    for (at, len) in partition.pieces {
++        let part = rest.split_off(..rest.len().min(len.min(usize::MAX as u64) as usize)).unwrap_or_default();
++        if !part.is_empty() {
++            pinned.push((at, part.to_vec()));
++        }
++    }
++    Ok(pinned)
++}
++
++/// The root of dm-verity's hash tree over `data`: the hashes of its blocks
++/// fill blocks of their own, until one is left.
++fn tree_root(data: &[u8], salt: &[u8]) -> [u8; 32] {
++    let mut block = [salt, &[0; BLOCK]].concat();
++    let mut level = |data: &[u8]| -> Vec<u8> {
++        let hashes = data.chunks(BLOCK).flat_map(|chunk| {
++            block[salt.len()..].fill(0);
++            block[salt.len()..][..chunk.len()].copy_from_slice(chunk);
++            sha256(&block)
++        });
++        hashes.collect()
++    };
++    let mut hashes = level(data);
++    while hashes.len() > 32 {
++        hashes = level(&hashes);
++    }
++    hashes.try_into().unwrap_or_default()
++}
++
++/// Slot 0's table of the partitions in a raw super image (liblp's
++/// metadata_format.h).
++///
++/// Android turns to the second copy of the geometry or of the table when it
++/// refuses the first, and it refuses more than a wrong checksum: a version
++/// or an attribute it does not know, a group that is not there (liblp's
++/// reader.cpp). So both copies must say the same here, or a table that only
++/// Android reads could send it to other bytes than the ones checked.
++struct Table<'a> {
++    file: &'a std::fs::File,
++    size: u64,
++    /// Everything Android reads to know the partitions, by offset.
++    copies: Vec<(u64, Vec<u8>)>,
++    /// The entries of the partitions and of their extents.
++    partitions: Vec<Vec<u8>>,
++    extents: Vec<Vec<u8>>,
++}
++
++fn le32(data: &[u8], at: usize) -> Option<usize> {
++    data.get(at..at.checked_add(4)?).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
++}
++
++fn le64(data: &[u8], at: usize) -> Option<u64> {
++    data.get(at..at.checked_add(8)?).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
++}
++
++impl<'a> Table<'a> {
++    fn read(file: &'a std::fs::File, size: u64) -> Checked<Table<'a>> {
++        Table::parse(file, size).ok_or(Refusal { partition: "super".into(), word: "malformed", why: "its table of partitions is damaged".into() })
++    }
++
++    fn parse(file: &'a std::fs::File, size: u64) -> Option<Table<'a>> {
++        let read = |at: u64, len: usize| {
++            let mut data = vec![0; len];
++            file.read_exact_at(&mut data, at).ok().map(|_| data)
++        };
++        // Whether `data` has its own hash at `at`, taken with zeros in its place.
++        let intact = |data: &[u8], at: usize| {
++            let mut blank = data.to_vec();
++            blank[at..at + 32].fill(0);
++            sha256(&blank) == data[at..at + 32]
++        };
++        let geometries = read(4096, 2 * 4096)?;
++        let geometry = &geometries[..52];
++        if le32(geometry, 0)? != 0x616c_4467 || le32(geometry, 4)? != geometry.len() || !intact(geometry, 8) || geometries[4096..][..52] != *geometry {
++            return None;
++        }
++        let max = le32(geometry, 40).filter(|max| (256..=1 << 20).contains(max))?;
++        let slots = le32(geometry, 44).filter(|slots| *slots > 0)? as u64;
++        // The second copies come after every slot's first.
++        let (first, second) = (3 * 4096, 3 * 4096 + max as u64 * slots);
++        let (metadata, copy) = (read(first, max)?, read(second, max)?);
++        let header = metadata.get(..le32(&metadata, 8).filter(|size| (128..=256).contains(size))?)?;
++        let tables = metadata.get(header.len()..header.len().checked_add(le32(header, 44)?)?)?;
++        if le32(header, 0)? != 0x414c_5030 || header[4..6] != [10, 0] || !intact(header, 12) || sha256(tables) != header[48..80] {
++            return None;
++        }
++        let used = header.len() + tables.len();
++        if copy[..used] != metadata[..used] {
++            return None;
++        }
++        let entries = |index: usize| {
++            let [offset, entries, size] = [0, 4, 8].map(|field| le32(header, 80 + index * 12 + field));
++            let (entries, size) = (entries?, size.filter(|size| *size > 0)?);
++            Some(tables.get(offset?..)?.get(..entries.checked_mul(size)?)?.chunks_exact(size).map(<[u8]>::to_vec).collect::<Vec<_>>())
++        };
++        let (partitions, extents) = (entries(0)?, entries(1)?);
++        Some(Table { file, size, copies: vec![(4096, geometries), (first, metadata), (second, copy)], partitions, extents })
++    }
++
++    /// Where `name` is. Empty if there is no such partition.
++    fn partition(&self, name: &str) -> Checked<Extents<'a>> {
++        let pieces = self.pieces(name).ok_or(Refusal {
++            partition: "super".into(),
++            word: "malformed",
++            why: format!("its table of partitions has no sound entry for {name}"),
++        })?;
++        Ok(Extents { file: self.file, pieces })
++    }
++
++    fn pieces(&self, name: &str) -> Option<Vec<(u64, u64)>> {
++        const SECTOR: u64 = 512;
++        // Android passes over an entry without extents and one marked disabled,
++        // and maps the next of that name (fs_mgr_dm_linear.cpp). One name, one
++        // entry: then it has no other to map.
++        let named: Vec<_> = self.partitions.iter().filter(|p| p.get(..36).is_some_and(|n| n.split(|b| *b == 0).next() == Some(name.as_bytes()))).collect();
++        let partition = match named[..] {
++            [] => return Some(Vec::new()),
++            [partition] => partition,
++            _ => return None,
++        };
++        let first = le32(partition, 40)?;
++        let extents = self.extents.get(first..first.checked_add(le32(partition, 44)?)?)?;
++        let mut all = 0u64;
++        let place = |extent: &Vec<u8>| {
++            // Linear, in the one device there is.
++            let plain = le32(extent, 8)? == 0 && le32(extent, 20)? == 0;
++            let (len, at) = (le64(extent, 0)?.checked_mul(SECTOR)?, le64(extent, 12)?.checked_mul(SECTOR)?);
++            // The table can name any place and any length. Neither may wrap or
++            // reach past the image.
++            all = all.checked_add(len)?;
++            (plain && at.checked_add(len)? <= self.size).then_some((at, len))
++        };
++        extents.iter().map(place).collect()
++    }
++}
++
++/// RSA signatures, from Security.framework.
++mod rsa {
++    use super::c_void;
++
++    type Ref = *const c_void;
++
++    #[link(name = "CoreFoundation", kind = "framework")]
++    unsafe extern "C" {
++        static kCFTypeDictionaryKeyCallBacks: u8;
++        static kCFTypeDictionaryValueCallBacks: u8;
++        fn CFDataCreate(allocator: Ref, bytes: *const u8, len: isize) -> Ref;
++        fn CFDictionaryCreate(allocator: Ref, keys: *const Ref, values: *const Ref, count: isize, key_calls: *const u8, value_calls: *const u8) -> Ref;
++        fn CFRelease(object: Ref);
++    }
++
++    #[link(name = "Security", kind = "framework")]
++    unsafe extern "C" {
++        static kSecAttrKeyType: Ref;
++        static kSecAttrKeyTypeRSA: Ref;
++        static kSecAttrKeyClass: Ref;
++        static kSecAttrKeyClassPublic: Ref;
++        static kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256: Ref;
++        static kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512: Ref;
++        fn SecKeyCreateWithData(data: Ref, attributes: Ref, error: *mut Ref) -> Ref;
++        fn SecKeyVerifySignature(key: Ref, algorithm: Ref, message: Ref, signature: Ref, error: *mut Ref) -> u8;
++    }
++
++    /// A Core Foundation object with one reference, or none.
++    struct Owned(Ref);
++
++    impl Owned {
++        fn data(bytes: &[u8]) -> Owned {
++            // SAFETY: copies the bytes.
++            Owned(unsafe { CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize) })
++        }
++    }
++
++    impl Drop for Owned {
++        fn drop(&mut self) {
++            if !self.0.is_null() {
++                // SAFETY: gives back the one reference this value owns.
++                unsafe { CFRelease(self.0) };
++            }
++        }
++    }
++
++    /// Whether `signature` over `message` is by the RSAPublicKey `der`.
++    pub fn verify(der: &[u8], sha512: bool, message: &[u8], signature: &[u8]) -> bool {
++        let (der, message, signature) = (Owned::data(der), Owned::data(message), Owned::data(signature));
++        if der.0.is_null() || message.0.is_null() || signature.0.is_null() {
++            return false;
++        }
++        // SAFETY: every argument is a live object of the type the headers
++        // name, and no error object is asked for. The key stays in this
++        // process, and in no keychain.
++        unsafe {
++            let (keys, values) = ([kSecAttrKeyType, kSecAttrKeyClass], [kSecAttrKeyTypeRSA, kSecAttrKeyClassPublic]);
++            let attributes = Owned(CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), values.as_ptr(), 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
++            let key = Owned(SecKeyCreateWithData(der.0, attributes.0, std::ptr::null_mut()));
++            let algorithm = if sha512 { kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512 } else { kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256 };
++            !key.0.is_null() && SecKeyVerifySignature(key.0, algorithm, message.0, signature.0, std::ptr::null_mut()) != 0
++        }
++    }
++}
++
++#[cfg(test)]
++pub mod tests;
+diff --git a/engine/hvf/vmm/src/avb/avbtool.hex b/engine/hvf/vmm/src/avb/avbtool.hex
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8dd594c644527e8980592921d26210bc2107c83
+--- /dev/null
++++ b/engine/hvf/vmm/src/avb/avbtool.hex
+@@ -0,0 +1,120 @@
++key
++0000080063b53fd98d78463d7b39f04868acf3e0faaab04524984c2400298af68d9a425babf4e129a07ff697ed140ad5da8b2692474547672c8d00baff3654f6
++ada7187406427fbc873770cd9780d5b251bb370249a856f7efd1a99b5756b4a216228c04a749bd64823dfa18017645bac6804d8746793534e26b2b41fc3d2eae
++93a75713604b1c8ef8b3cea9ee2815485e76cf17f60ade705f417bc55acd7b50b84a404ec60f37de2b6220e6cfa431a950ba5892f94fe269e915a4c93a1edc73
++d9d9da0b48050311ac890c6e36ceb312361402725ed0d65ae02abf8cda11bf7202c81d1a0d5da5854e64bbb85a7bff79af8e757c97b1db29c85fe5fdf3eed43e
++47eb6c3bbfc2af976aeb79a83eb2a6b9ec46d5da6699d9d4f40d8eda26a7f7f1d3327842fcc788e4030fe8cfaf1c73dedbea6080fe3bddb8b87a6b4bae780c80
++fb1988af3ee55a6de9b2b418113dccdf570e7c1bb2ad9d1156e6c4ab8b885d310f4407795f325658a3a801561342ffcf8f4478090e0d7844f00dbd9a25d8ac4c
++10156c7387a27a97cdff5af8a588462206fb38d135e25d553b6b7061cfd2307f310d787039a8c7ac9e3b64810e11c995d7090609e884d7a776ad6fe5a53d7f00
++7deea206044b41648049bc942a973706739e899a61fb1caa11277b531f17b12409c5ec0d9e5a71e172a7683afcaa46c298d47647aa26ee10baddf52eb60ec8ca
++7e1fec13a53c5f2b
++key-digest
++7a6553422ffc18f24169d7813a432ff77f9e9ddd1aa94ed67074e0ab14698452
++vbmeta
++41564230000000010000000000000000000001400000000000000800000000010000000000000000000000000000002000000000000000200000000000000100
++00000000000005d8000000000000020800000000000007e00000000000000000000000000000000000000000000005d800000000000000070000000000000000
++617662746f6f6c20312e342e30000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++95aa75b1b181f6ec78100a27e5b9fa1bea5b4fee29d03a0d0a458eea6177f6148bedff238f11b63338a2c7c7cef34fd87d9ebabbd16f0411309a30676eb9fa02
++5333fa60abdfed3fd4c2ebeee801c613b395c0cd05e83328071f9d59754a8ac1c7e955520cd518e5fd9f2d89e08977ad7704cbcd275c3ca060427ade69d992fa
++b9746ffe9d0ecf77f1f5a42ff72fa8933e969772606258af83030c3958cfa3426b5350d756a305e23c15d5801aad4ac9d2044412d2cedbb5595e1f19ef01ddee
++439ec025c36710869eaf8e4fdd92f0a327cb1d5d129dbcaf8b8b9182770cd17e4e8cd7c35f4312acb25f9b5b39215b64b00ae5e29a8bce6a6a3328d67777f094
++017469da3802e0299e048b2d458a8e952aea2b94dfebc4acbf71fb96f22350f10000000000000000000000000000000000000000000000000000000000000000
++00000000000000040000000000000258000000020000000400000208000000000000000000000000000000000000000000000000000000000000000000000000
++00000000000000000000000000000000000000000000000000000000626f6f740000080063b53fd98d78463d7b39f04868acf3e0faaab04524984c2400298af6
++8d9a425babf4e129a07ff697ed140ad5da8b2692474547672c8d00baff3654f6ada7187406427fbc873770cd9780d5b251bb370249a856f7efd1a99b5756b4a2
++16228c04a749bd64823dfa18017645bac6804d8746793534e26b2b41fc3d2eae93a75713604b1c8ef8b3cea9ee2815485e76cf17f60ade705f417bc55acd7b50
++b84a404ec60f37de2b6220e6cfa431a950ba5892f94fe269e915a4c93a1edc73d9d9da0b48050311ac890c6e36ceb312361402725ed0d65ae02abf8cda11bf72
++02c81d1a0d5da5854e64bbb85a7bff79af8e757c97b1db29c85fe5fdf3eed43e47eb6c3bbfc2af976aeb79a83eb2a6b9ec46d5da6699d9d4f40d8eda26a7f7f1
++d3327842fcc788e4030fe8cfaf1c73dedbea6080fe3bddb8b87a6b4bae780c80fb1988af3ee55a6de9b2b418113dccdf570e7c1bb2ad9d1156e6c4ab8b885d31
++0f4407795f325658a3a801561342ffcf8f4478090e0d7844f00dbd9a25d8ac4c10156c7387a27a97cdff5af8a588462206fb38d135e25d553b6b7061cfd2307f
++310d787039a8c7ac9e3b64810e11c995d7090609e884d7a776ad6fe5a53d7f007deea206044b41648049bc942a973706739e899a61fb1caa11277b531f17b124
++09c5ec0d9e5a71e172a7683afcaa46c298d47647aa26ee10baddf52eb60ec8ca7e1fec13a53c5f2b000000000000000400000000000002600000000300000009
++00000208000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++00000000696e69745f626f6f740000080063b53fd98d78463d7b39f04868acf3e0faaab04524984c2400298af68d9a425babf4e129a07ff697ed140ad5da8b26
++92474547672c8d00baff3654f6ada7187406427fbc873770cd9780d5b251bb370249a856f7efd1a99b5756b4a216228c04a749bd64823dfa18017645bac6804d
++8746793534e26b2b41fc3d2eae93a75713604b1c8ef8b3cea9ee2815485e76cf17f60ade705f417bc55acd7b50b84a404ec60f37de2b6220e6cfa431a950ba58
++92f94fe269e915a4c93a1edc73d9d9da0b48050311ac890c6e36ceb312361402725ed0d65ae02abf8cda11bf7202c81d1a0d5da5854e64bbb85a7bff79af8e75
++7c97b1db29c85fe5fdf3eed43e47eb6c3bbfc2af976aeb79a83eb2a6b9ec46d5da6699d9d4f40d8eda26a7f7f1d3327842fcc788e4030fe8cfaf1c73dedbea60
++80fe3bddb8b87a6b4bae780c80fb1988af3ee55a6de9b2b418113dccdf570e7c1bb2ad9d1156e6c4ab8b885d310f4407795f325658a3a801561342ffcf8f4478
++090e0d7844f00dbd9a25d8ac4c10156c7387a27a97cdff5af8a588462206fb38d135e25d553b6b7061cfd2307f310d787039a8c7ac9e3b64810e11c995d70906
++09e884d7a776ad6fe5a53d7f007deea206044b41648049bc942a973706739e899a61fb1caa11277b531f17b12409c5ec0d9e5a71e172a7683afcaa46c298d476
++47aa26ee10baddf52eb60ec8ca7e1fec13a53c5f2b0000000000000000000000000000000000003800000000000000210000000000000002636f6d2e616e6472
++6f69642e6275696c642e626f6f742e6f735f76657273696f6e00313700000000000000000000000200000000000000a800000000000030007368613235360000
++0000000000000000000000000000000000000000000000000000000b000000040000002000000000000000000000000000000000000000000000000000000000
++00000000000000000000000000000000000000000000000000000000000000000000000076656e646f725f626f6f7401020304a88d9f95d3f4f4385777a3172d
++6ff96df0d2d4cf0a0d22593c683b6c4000810a00000000000000080063b53fd98d78463d7b39f04868acf3e0faaab04524984c2400298af68d9a425babf4e129
++a07ff697ed140ad5da8b2692474547672c8d00baff3654f6ada7187406427fbc873770cd9780d5b251bb370249a856f7efd1a99b5756b4a216228c04a749bd64
++823dfa18017645bac6804d8746793534e26b2b41fc3d2eae93a75713604b1c8ef8b3cea9ee2815485e76cf17f60ade705f417bc55acd7b50b84a404ec60f37de
++2b6220e6cfa431a950ba5892f94fe269e915a4c93a1edc73d9d9da0b48050311ac890c6e36ceb312361402725ed0d65ae02abf8cda11bf7202c81d1a0d5da585
++4e64bbb85a7bff79af8e757c97b1db29c85fe5fdf3eed43e47eb6c3bbfc2af976aeb79a83eb2a6b9ec46d5da6699d9d4f40d8eda26a7f7f1d3327842fcc788e4
++030fe8cfaf1c73dedbea6080fe3bddb8b87a6b4bae780c80fb1988af3ee55a6de9b2b418113dccdf570e7c1bb2ad9d1156e6c4ab8b885d310f4407795f325658
++a3a801561342ffcf8f4478090e0d7844f00dbd9a25d8ac4c10156c7387a27a97cdff5af8a588462206fb38d135e25d553b6b7061cfd2307f310d787039a8c7ac
++9e3b64810e11c995d7090609e884d7a776ad6fe5a53d7f007deea206044b41648049bc942a973706739e899a61fb1caa11277b531f17b12409c5ec0d9e5a71e1
++72a7683afcaa46c298d47647aa26ee10baddf52eb60ec8ca7e1fec13a53c5f2b0000000000000000000000000000000000000000000000000000000000000000
++boot
++415642300000000100000000000000000000014000000000000002c0000000010000000000000000000000000000002000000000000000200000000000000100
++00000000000000b0000000000000020800000000000002b80000000000000000000000000000000000000000000000b000000000000000070000000000000000
++617662746f6f6c20312e342e30000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++645b6df5f0f2d8f0a3dca2e473a123e3a2e8483fb400a452a1fc74babc958410032d2cbf6a5294a6a03830fb4afc8764687e811a0bbda85f63336bdc0d3e1ace
++f0ebac2fca7acf7a1318bfff2ec6b41dccb324696cee791d2d834235855411c1496fd61e194a71b690df24ab2884d48fbe12d58517843a9e5e05c91dc2800d90
++dd788cdd2dca79b722f2a82d641fab0eaad95dcac241c284ed367372a2fca2bf8d60418cc81a94cdda3445230bb5345a7e9ee4bde9ca6e098a86b361ebbeb045
++468814e5cc8a108ccf285e6381f424ef7fbaac7f78cb8d317210b6bf868c34b2f92bd77436c5bbbb1a76061b9abc6f94aa1a7fed958e3486e4a5fee5e5334065
++547e83bcc7c6b631a3d0492a023624f05dfd658323460aebe080660a1a4a4c540000000000000000000000000000000000000000000000000000000000000000
++000000000000000200000000000000a0000000000000232873686132353600000000000000000000000000000000000000000000000000000000000400000002
++00000020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++00000000626f6f740a0ba16c2721913fde10064cb1291cfd8d2e00c97d0ced3dee67ae34b024e707f05b0000000000000000080063b53fd98d78463d7b39f048
++68acf3e0faaab04524984c2400298af68d9a425babf4e129a07ff697ed140ad5da8b2692474547672c8d00baff3654f6ada7187406427fbc873770cd9780d5b2
++51bb370249a856f7efd1a99b5756b4a216228c04a749bd64823dfa18017645bac6804d8746793534e26b2b41fc3d2eae93a75713604b1c8ef8b3cea9ee281548
++5e76cf17f60ade705f417bc55acd7b50b84a404ec60f37de2b6220e6cfa431a950ba5892f94fe269e915a4c93a1edc73d9d9da0b48050311ac890c6e36ceb312
++361402725ed0d65ae02abf8cda11bf7202c81d1a0d5da5854e64bbb85a7bff79af8e757c97b1db29c85fe5fdf3eed43e47eb6c3bbfc2af976aeb79a83eb2a6b9
++ec46d5da6699d9d4f40d8eda26a7f7f1d3327842fcc788e4030fe8cfaf1c73dedbea6080fe3bddb8b87a6b4bae780c80fb1988af3ee55a6de9b2b418113dccdf
++570e7c1bb2ad9d1156e6c4ab8b885d310f4407795f325658a3a801561342ffcf8f4478090e0d7844f00dbd9a25d8ac4c10156c7387a27a97cdff5af8a5884622
++06fb38d135e25d553b6b7061cfd2307f310d787039a8c7ac9e3b64810e11c995d7090609e884d7a776ad6fe5a53d7f007deea206044b41648049bc942a973706
++739e899a61fb1caa11277b531f17b12409c5ec0d9e5a71e172a7683afcaa46c298d47647aa26ee10baddf52eb60ec8ca7e1fec13a53c5f2b0000000000000000
++init_boot
++415642300000000100000000000000000000014000000000000002c0000000010000000000000000000000000000002000000000000000200000000000000100
++00000000000000b0000000000000020800000000000002b80000000000000000000000000000000000000000000000b000000000000000070000000000000000
++617662746f6f6c20312e342e30000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++c6c2781628aa9826285b98b1a62b7a71f569a7d9afdf1f331a6a36f6205fc6b586141e479dbd3eb13afa3b9d62b3164532ef5acdb49cd41636535e2711451d23
++e646396a92681b3ce62c2c684cf8a437ea2b096a85acb528fd762afc56a18bff5ab2f62a8aa8fa323d7cf67e5ebe889f6dcba4d7172bf29be94a77b6afbe3a19
++358b830ee9932059e05f3d7a5a797881abcaa61335a5d65e196607d9fa11c15cb1a27613799cde2f52beb502682d5c6a8243a930a951d5ee4ecd3b993e489beb
++b7525a5798246e46368eeaf72205bee8744f896cba0dcbd6818c36808488f0a38d9c8e4ced73d4b8a73aabdc458b2df3b8b2daf672b148fc418ef12cc8f4d2c7
++75a63ef67900e12e85b7c00f5a0c868118281c07bb8f40547c811237848ebe1b0000000000000000000000000000000000000000000000000000000000000000
++000000000000000200000000000000a0000000000000100073686132353600000000000000000000000000000000000000000000000000000000000900000000
++00000020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++00000000696e69745f626f6f747ecf00110b5840e7f2f024397da0d75c802246514224faff4455c7547308e3360000000000080063b53fd98d78463d7b39f048
++68acf3e0faaab04524984c2400298af68d9a425babf4e129a07ff697ed140ad5da8b2692474547672c8d00baff3654f6ada7187406427fbc873770cd9780d5b2
++51bb370249a856f7efd1a99b5756b4a216228c04a749bd64823dfa18017645bac6804d8746793534e26b2b41fc3d2eae93a75713604b1c8ef8b3cea9ee281548
++5e76cf17f60ade705f417bc55acd7b50b84a404ec60f37de2b6220e6cfa431a950ba5892f94fe269e915a4c93a1edc73d9d9da0b48050311ac890c6e36ceb312
++361402725ed0d65ae02abf8cda11bf7202c81d1a0d5da5854e64bbb85a7bff79af8e757c97b1db29c85fe5fdf3eed43e47eb6c3bbfc2af976aeb79a83eb2a6b9
++ec46d5da6699d9d4f40d8eda26a7f7f1d3327842fcc788e4030fe8cfaf1c73dedbea6080fe3bddb8b87a6b4bae780c80fb1988af3ee55a6de9b2b418113dccdf
++570e7c1bb2ad9d1156e6c4ab8b885d310f4407795f325658a3a801561342ffcf8f4478090e0d7844f00dbd9a25d8ac4c10156c7387a27a97cdff5af8a5884622
++06fb38d135e25d553b6b7061cfd2307f310d787039a8c7ac9e3b64810e11c995d7090609e884d7a776ad6fe5a53d7f007deea206044b41648049bc942a973706
++739e899a61fb1caa11277b531f17b12409c5ec0d9e5a71e172a7683afcaa46c298d47647aa26ee10baddf52eb60ec8ca7e1fec13a53c5f2b0000000000000000
++system_other
++41564230000000010000000000000000000001400000000000000300000000010000000000000000000000000000002000000000000000200000000000000100
++00000000000000e8000000000000020800000000000002f00000000000000000000000000000000000000000000000e800000000000000070000000000000000
++617662746f6f6c20312e342e30000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++cdc7f9ae83dc52fef18627a1309728e81cda815fe8e9860f724c839c49be7d695209e995b7ab368b6c42118fe2f3434b596c8bd4ec3e463d5bacd0e5268f65df
++3ec4367ffd7c6296f005d60fc6e947ac09166c422ad928be009e3ce05ad7a4c63d32b3e8c7745749400d760996299488dcee399e05b5b522e3a1b533292802e0
++ab849efaa6b34555ab36ba16fb87946419b8666cfdbd690d899d7d1b143188108fa6e77a800eaf6041c0f86dc65bd88bd8c2479cd9cd440ed1d664ccb9df1949
++184dad6511a09b048a0f882e5888d49b6535c9e50a8b5a90bac15f9c8fd712766a361c1a9bf17c51ee4e8e00a685e60d7e5c49d6d24b25ffed486856697aac4b
++1ecba57e893e7b6907e3062b85b50bdc42191d0234ad5aa5e7453dc391d936090000000000000000000000000000000000000000000000000000000000000000
++000000000000000100000000000000d80000000100000000000c800000000000000c800000000000000030000000100000001000000000000000000000000000
++000000000000000073686132353600000000000000000000000000000000000000000000000000000000000c0000000200000020000000000000000000000000
++0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000073797374656d5f6f74686572
++aa5569a00f5079fa7b98216246fe47f1e2b421eb5b7b29bdf73f6ba0a03e6e4dfd010000000000000000080063b53fd98d78463d7b39f04868acf3e0faaab045
++24984c2400298af68d9a425babf4e129a07ff697ed140ad5da8b2692474547672c8d00baff3654f6ada7187406427fbc873770cd9780d5b251bb370249a856f7
++efd1a99b5756b4a216228c04a749bd64823dfa18017645bac6804d8746793534e26b2b41fc3d2eae93a75713604b1c8ef8b3cea9ee2815485e76cf17f60ade70
++5f417bc55acd7b50b84a404ec60f37de2b6220e6cfa431a950ba5892f94fe269e915a4c93a1edc73d9d9da0b48050311ac890c6e36ceb312361402725ed0d65a
++e02abf8cda11bf7202c81d1a0d5da5854e64bbb85a7bff79af8e757c97b1db29c85fe5fdf3eed43e47eb6c3bbfc2af976aeb79a83eb2a6b9ec46d5da6699d9d4
++f40d8eda26a7f7f1d3327842fcc788e4030fe8cfaf1c73dedbea6080fe3bddb8b87a6b4bae780c80fb1988af3ee55a6de9b2b418113dccdf570e7c1bb2ad9d11
++56e6c4ab8b885d310f4407795f325658a3a801561342ffcf8f4478090e0d7844f00dbd9a25d8ac4c10156c7387a27a97cdff5af8a588462206fb38d135e25d55
++3b6b7061cfd2307f310d787039a8c7ac9e3b64810e11c995d7090609e884d7a776ad6fe5a53d7f007deea206044b41648049bc942a973706739e899a61fb1caa
++11277b531f17b12409c5ec0d9e5a71e172a7683afcaa46c298d47647aa26ee10baddf52eb60ec8ca7e1fec13a53c5f2b00000000000000000000000000000000
++digest
++ced0093bc26b36c30606e2b863e99a2ac41e9230715ea98c8d2e49a493643b20
+diff --git a/engine/hvf/vmm/src/avb/tests.rs b/engine/hvf/vmm/src/avb/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0709418548b21f3806a3102c9a5e083a53655f4b
+--- /dev/null
++++ b/engine/hvf/vmm/src/avb/tests.rs
+@@ -0,0 +1,1295 @@
++//! Images signed here, some signed by Google's avbtool (avbtool.hex), and,
++//! where there are any, a stock Cuttlefish build's.
++
++use super::*;
++use std::collections::BTreeMap;
++use std::path::PathBuf;
++use std::sync::OnceLock;
++
++type Ref = *const c_void;
++
++unsafe extern "C" {
++    static kCFTypeDictionaryKeyCallBacks: u8;
++    static kCFTypeDictionaryValueCallBacks: u8;
++    static kSecAttrKeyType: Ref;
++    static kSecAttrKeyTypeRSA: Ref;
++    static kSecAttrKeySizeInBits: Ref;
++    static kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256: Ref;
++    static kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512: Ref;
++    fn CFNumberCreate(allocator: Ref, kind: isize, value: *const i32) -> *mut c_void;
++    fn CFDataCreate(allocator: Ref, bytes: *const u8, len: isize) -> Ref;
++    fn CFDataGetBytePtr(data: Ref) -> *const u8;
++    fn CFDataGetLength(data: Ref) -> isize;
++    fn CFDictionaryCreate(
++        allocator: Ref,
++        keys: *const Ref,
++        values: *const Ref,
++        count: isize,
++        key_calls: *const u8,
++        value_calls: *const u8,
++    ) -> Ref;
++    fn SecKeyCreateRandomKey(attributes: Ref, error: *mut Ref) -> Ref;
++    fn SecKeyCopyPublicKey(key: Ref) -> Ref;
++    fn SecKeyCopyExternalRepresentation(key: Ref, error: *mut Ref) -> Ref;
++    fn SecKeyCreateSignature(key: Ref, algorithm: Ref, data: Ref, error: *mut Ref) -> Ref;
++}
++
++/// A key pair of this process's own. The few objects made here are leaked.
++struct Signer {
++    private: Ref,
++    public: Key,
++}
++
++// SAFETY: SecKey objects may be used from any thread.
++unsafe impl Send for Signer {}
++unsafe impl Sync for Signer {}
++
++fn bytes(data: Ref) -> Vec<u8> {
++    assert!(!data.is_null());
++    // SAFETY: a CFData that lives on.
++    unsafe { std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data) as usize) }
++        .to_vec()
++}
++
++impl Signer {
++    fn new(bits: i32) -> Signer {
++        // SAFETY: objects of the types the headers name. The key is not
++        // permanent, so no keychain has it.
++        unsafe {
++            let none = std::ptr::null();
++            let keys = [kSecAttrKeyType, kSecAttrKeySizeInBits];
++            let values = [kSecAttrKeyTypeRSA, CFNumberCreate(none, 3, &bits).cast_const()];
++            let attributes = CFDictionaryCreate(
++                none,
++                keys.as_ptr(),
++                values.as_ptr(),
++                2,
++                &kCFTypeDictionaryKeyCallBacks,
++                &kCFTypeDictionaryValueCallBacks,
++            );
++            let private = SecKeyCreateRandomKey(attributes, std::ptr::null_mut());
++            let der = bytes(SecKeyCopyExternalRepresentation(
++                SecKeyCopyPublicKey(private),
++                std::ptr::null_mut(),
++            ));
++            // The modulus is before `02 03 01 00 01`.
++            let modulus = &der[der.len() - 5 - bits as usize / 8..der.len() - 5];
++            let blob = [
++                &(bits as u32).to_be_bytes()[..],
++                &[0; 4],
++                modulus,
++                &vec![0; bits as usize / 8],
++            ]
++            .concat();
++            Signer {
++                private,
++                public: Key::parse(&blob).unwrap(),
++            }
++        }
++    }
++
++    fn sign(&self, hash: Hash, data: &[u8]) -> Vec<u8> {
++        // SAFETY: as above.
++        unsafe {
++            let algorithm = if hash == Hash::Sha256 {
++                kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256
++            } else {
++                kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512
++            };
++            let data = CFDataCreate(std::ptr::null(), data.as_ptr(), data.len() as isize);
++            bytes(SecKeyCreateSignature(
++                self.private,
++                algorithm,
++                data,
++                std::ptr::null_mut(),
++            ))
++        }
++    }
++}
++
++fn ours() -> &'static Signer {
++    static KEY: OnceLock<Signer> = OnceLock::new();
++    KEY.get_or_init(|| Signer::new(2048))
++}
++
++fn theirs() -> &'static Signer {
++    static KEY: OnceLock<Signer> = OnceLock::new();
++    KEY.get_or_init(|| Signer::new(2048))
++}
++
++fn padded(mut data: Vec<u8>, to: usize) -> Vec<u8> {
++    data.resize(data.len().next_multiple_of(to), 0);
++    data
++}
++
++fn be(values: &[u32]) -> Vec<u8> {
++    values.iter().flat_map(|v| v.to_be_bytes()).collect()
++}
++
++fn descriptor(tag: u64, fixed: Vec<u8>, variable: &[&[u8]]) -> Vec<u8> {
++    let body = padded([fixed, variable.concat()].concat(), 8);
++    [
++        &tag.to_be_bytes()[..],
++        &(body.len() as u64).to_be_bytes(),
++        &body,
++    ]
++    .concat()
++}
++
++fn named(algorithm: &str) -> [u8; 32] {
++    let mut name = [0; 32];
++    name[..algorithm.len()].copy_from_slice(algorithm.as_bytes());
++    name
++}
++
++fn chain(partition: &str, location: u32, key: &Key) -> Vec<u8> {
++    let fixed = [
++        be(&[location, partition.len() as u32, key.0.len() as u32, 0]),
++        vec![0; 60],
++    ]
++    .concat();
++    descriptor(4, fixed, &[partition.as_bytes(), &key.0])
++}
++
++fn hash_of(partition: &str, data: &[u8]) -> Vec<u8> {
++    let salt = b"salt";
++    let digest = sha256(&[&salt[..], data].concat());
++    let fixed = [
++        (data.len() as u64).to_be_bytes().to_vec(),
++        named("sha256").to_vec(),
++        be(&[partition.len() as u32, 4, 32, 0]),
++        vec![0; 60],
++    ]
++    .concat();
++    descriptor(2, fixed, &[partition.as_bytes(), salt, &digest])
++}
++
++/// The offset and size of a tree that comes right after its data. One block
++/// has none.
++fn tree_place(data: &[u8]) -> [[u8; 8]; 2] {
++    let size = if data.len() > BLOCK { BLOCK as u64 } else { 0 };
++    [data.len().next_multiple_of(BLOCK) as u64, size].map(u64::to_be_bytes)
++}
++
++fn tree_of(partition: &str, data: &[u8]) -> Vec<u8> {
++    let salt = [0x62; 32];
++    let block = BLOCK as u32;
++    let fixed = [
++        be(&[1]),
++        (data.len() as u64).to_be_bytes().to_vec(),
++        tree_place(data).concat(),
++        be(&[block, block, 0]),
++        vec![0; 16],
++        named("sha256").to_vec(),
++        be(&[partition.len() as u32, 32, 32, 0]),
++        vec![0; 60],
++    ];
++    descriptor(
++        1,
++        fixed.concat(),
++        &[
++            partition.as_bytes(),
++            &salt,
++            &tree_root(data, &salt),
++        ],
++    )
++}
++
++/// A vbmeta struct, and what to spoil in it before it is signed.
++struct Struct<'a> {
++    signer: &'a Signer,
++    hash: Hash,
++    index: u64,
++    flags: u32,
++    descriptors: Vec<u8>,
++    /// Header bytes to change before signing: offset and value.
++    header: Vec<(usize, u8)>,
++}
++
++impl Struct<'_> {
++    fn new(descriptors: &[Vec<u8>]) -> Struct<'static> {
++        Struct {
++            signer: ours(),
++            hash: Hash::Sha256,
++            index: 5,
++            flags: 0,
++            descriptors: descriptors.concat(),
++            header: Vec::new(),
++        }
++    }
++
++    fn build(&self) -> Vec<u8> {
++        let key = &self.signer.public;
++        let auxiliary = padded([&self.descriptors[..], &key.0].concat(), 64);
++        let (digest, signature) = (
++            if self.hash == Hash::Sha256 { 32 } else { 64 },
++            key.bits() / 8,
++        );
++        let authentication = (digest + signature).next_multiple_of(64);
++        let algorithm =
++            1 + (key.bits() / 2048).ilog2() + if self.hash == Hash::Sha256 { 0 } else { 3 };
++        let mut header = [&b"AVB0"[..], &be(&[1, 0])].concat();
++        for size in [authentication, auxiliary.len()] {
++            header.extend((size as u64).to_be_bytes());
++        }
++        header.extend(be(&[algorithm]));
++        let descriptors = self.descriptors.len();
++        for value in [
++            0,
++            digest,
++            digest,
++            signature,
++            descriptors,
++            key.0.len(),
++            0,
++            0,
++            0,
++            descriptors,
++        ] {
++            header.extend((value as u64).to_be_bytes());
++        }
++        header.extend(self.index.to_be_bytes());
++        header.extend(be(&[self.flags, 0]));
++        header.resize(HEADER, 0);
++        for (at, value) in &self.header {
++            header[*at] = *value;
++        }
++        let signed = [&header[..], &auxiliary].concat();
++        let block = padded(
++            [self.hash.of(&signed), self.signer.sign(self.hash, &signed)].concat(),
++            64,
++        );
++        [header, block, auxiliary].concat()
++    }
++}
++
++/// An image with its vbmeta after it and a footer at its end.
++fn with_footer(data: &[u8], vbmeta: &[u8]) -> Vec<u8> {
++    let mut image = padded(data.to_vec(), BLOCK);
++    let at = image.len();
++    image.extend_from_slice(vbmeta);
++    let mut image = padded(image, BLOCK);
++    let footer = [
++        &b"AVBf"[..],
++        &be(&[1, 0]),
++        &(data.len() as u64).to_be_bytes(),
++        &(at as u64).to_be_bytes(),
++        &(vbmeta.len() as u64).to_be_bytes(),
++        &[0; 28],
++    ]
++    .concat();
++    image.resize(image.len() + BLOCK - FOOTER, 0);
++    image.extend(footer);
++    image
++}
++
++/// Where a super image from `super_image` has the second copy of its table.
++const SECOND: usize = 12288 + 3 * 65536;
++
++/// `image` with the checksums of the table at `at` right again.
++fn resealed(mut image: Vec<u8>, at: usize) -> Vec<u8> {
++    let le = |image: &[u8], at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
++    let (header, tables) = (le(&image, at + 8), le(&image, at + 44));
++    let digest = sha256(&image[at + header..at + header + tables]);
++    image[at + 48..at + 80].copy_from_slice(&digest);
++    image[at + 12..at + 44].fill(0);
++    let digest = sha256(&image[at..at + header]);
++    image[at + 12..at + 44].copy_from_slice(&digest);
++    image
++}
++
++/// A raw super image whose slot 0 has `partitions`, one extent each.
++fn super_image(partitions: &[(&str, &[u8])]) -> Vec<u8> {
++    let le = |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
++    let sealed = |mut data: Vec<u8>, at: usize| {
++        let digest = sha256(&data);
++        data[at..at + 32].copy_from_slice(&digest);
++        data
++    };
++    let geometry = sealed(
++        [le(&[0x616c_4467, 52]), vec![0; 32], le(&[65536, 3, 4096])].concat(),
++        8,
++    );
++    let (mut entries, mut extents, mut contents) = (Vec::new(), Vec::new(), Vec::new());
++    for (i, (name, data)) in partitions.iter().enumerate() {
++        let mut entry = name.as_bytes().to_vec();
++        entry.resize(36, 0);
++        entry.extend(le(&[1, i as u32, 1, 0]));
++        entries.extend(entry);
++        let sector = (1 << 20) / 512 + contents.len() / 512;
++        extents.extend(
++            [
++                &(data.len() as u64 / 512).to_le_bytes()[..],
++                &le(&[0]),
++                &(sector as u64).to_le_bytes(),
++                &le(&[0]),
++            ]
++            .concat(),
++        );
++        contents.extend_from_slice(data);
++    }
++    let (n, tables) = (partitions.len() as u32, [&entries[..], &extents].concat());
++    let mut header = [
++        le(&[0x414c_5030]),
++        vec![10, 0, 2, 0],
++        le(&[256]),
++        vec![0; 32],
++        le(&[tables.len() as u32]),
++        sha256(&tables).to_vec(),
++    ]
++    .concat();
++    header.extend(le(&[0, n, 52, entries.len() as u32, n, 24]));
++    header.resize(256, 0);
++    let mut image = vec![0; 1 << 20];
++    image[4096..4096 + 52].copy_from_slice(&geometry);
++    image[8192..8192 + 52].copy_from_slice(&geometry);
++    let header = sealed(header, 12);
++    for at in [12288, SECOND] {
++        image[at..at + 256].copy_from_slice(&header);
++        image[at + 256..at + 256 + tables.len()].copy_from_slice(&tables);
++    }
++    image.extend(contents);
++    image
++}
++
++/// An image folder like a release's, small.
++pub struct Images(pub PathBuf);
++
++fn content(name: &str, blocks: usize) -> Vec<u8> {
++    name.bytes().cycle().take(blocks * BLOCK - 100).collect()
++}
++
++impl Images {
++    fn empty(name: &str) -> Images {
++        let dir = std::env::temp_dir().join(format!("avo-avb-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        Images(dir)
++    }
++
++    fn new(name: &str) -> Images {
++        let images = Images::empty(name);
++        for name in ["boot", "init_boot"] {
++            images.write(
++                name,
++                &with_footer(
++                    &content(name, 3),
++                    &Struct::new(&[hash_of(name, &content(name, 3))]).build(),
++                ),
++            );
++        }
++        // Not signed on its own: vbmeta.img has its hash.
++        images.write("vendor_boot", &padded(content("vendor_boot", 2), 2 * BLOCK));
++        images.write(
++            "vbmeta_system",
++            &padded(Struct::new(&[tree_of("system", b"system")]).build(), BLOCK),
++        );
++        images.write("vbmeta", &images.top(&[]).build());
++        images.write(
++            "super",
++            &super_image(&[
++                ("system_a", &[1; BLOCK]),
++                ("system_b", &Images::other(ours())),
++            ]),
++        );
++        images
++    }
++
++    /// Slot B's system partition, of more blocks than one tree block holds.
++    fn other(signer: &Signer) -> Vec<u8> {
++        let data = padded(content("odex", 130), BLOCK);
++        with_footer(
++            &data,
++            &Struct {
++                signer,
++                ..Struct::new(&[tree_of(SYSTEM_OTHER, &data)])
++            }
++            .build(),
++        )
++    }
++
++    fn top(&self, more: &[Vec<u8>]) -> Struct<'static> {
++        let key = &ours().public;
++        let chains = [
++            chain("boot", 2, key),
++            chain("init_boot", 3, key),
++            chain("vbmeta_system", 1, key),
++            hash_of("vendor_boot", &content("vendor_boot", 2)),
++        ];
++        Struct::new(&[&chains[..], more].concat())
++    }
++
++    /// All of a release that updates look at. Its index and its security patch
++    /// make it different from others.
++    pub fn release(index: u64, patch: &str) -> Images {
++        let images = Images::empty(&format!("release-{index}"));
++        let signed = |descriptors: &[Vec<u8>]| Struct { index, ..Struct::new(descriptors) }.build();
++        let build = |rest: &str, value: &str| property(&format!("com.android.build.{rest}"), value);
++        for name in ["boot", "init_boot"] {
++            let own = [hash_of(name, &content(name, 3)), build(&format!("{name}.security_patch"), patch)];
++            images.write(name, &with_footer(&content(name, 3), &signed(&own)));
++        }
++        images.write("vendor_boot", &padded(content("vendor_boot", 2), 2 * BLOCK));
++        let system = padded(content(patch, 3), BLOCK);
++        images.write("vbmeta_system", &signed(&[tree_of("system", &system), build("system.os_version", "17"), build("system.security_patch", patch)]));
++        images.write("vbmeta", &Struct { index, ..images.top(&[build("vendor.security_patch", patch)]) }.build());
++        let odex = padded(content("odex", 130), BLOCK);
++        let other = with_footer(&odex, &signed(&[tree_of(SYSTEM_OTHER, &odex)]));
++        images.write("super", &super_image(&[("system_a", &with_tree(&system)), ("system_b", &other)]));
++        // These are there and mean nothing to `top`.
++        images.write("vbmeta_system_dlkm", b"unused");
++        images.write("vbmeta_vendor_dlkm", b"unused");
++        images
++    }
++
++    pub fn key() -> Key {
++        ours().public.clone()
++    }
++
++    pub fn path(&self, name: &str) -> PathBuf {
++        self.0.join(format!("{name}.img"))
++    }
++
++    fn write(&self, name: &str, data: &[u8]) {
++        std::fs::write(self.path(name), data).unwrap();
++    }
++
++    fn flip(&self, name: &str, at: usize) {
++        let mut data = std::fs::read(self.path(name)).unwrap();
++        data[at] ^= 1;
++        self.write(name, &data);
++    }
++
++    fn check(&self, floor: &Floor) -> Checked<Verified> {
++        verify(&ours().public, &self.0, floor)
++    }
++
++    /// Whose fault it is that these do not start.
++    fn refused(&self) -> (String, &'static str) {
++        let refusal = self.check(&Floor::default()).expect_err("it started");
++        (refusal.partition, refusal.word)
++    }
++}
++
++impl Drop for Images {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.0);
++    }
++}
++
++fn is(partition: &str, word: &'static str) -> (String, &'static str) {
++    (partition.to_string(), word)
++}
++
++#[test]
++fn a_good_image_starts_with_only_what_was_signed() {
++    let images = Images::new("good");
++    let verified = images.check(&Floor::default()).unwrap();
++    // Without the padding, the vbmeta and the footer behind it.
++    assert_eq!(verified.boot, content("boot", 3));
++    assert_eq!(verified.init_boot, content("init_boot", 3));
++    assert_eq!(verified.vendor_boot, content("vendor_boot", 2));
++    assert_eq!(verified.key_digest, hex(&sha256(&ours().public.0)));
++    // What init compares: vbmeta.img, then the chained ones as it names them.
++    let file = |name: &str| std::fs::read(images.path(name)).unwrap();
++    let own = |data: &[u8]| {
++        data[..HEADER + Data(data).size(12).unwrap() + Data(data).size(20).unwrap()].to_vec()
++    };
++    let (boot, init_boot) = (file("boot"), file("init_boot"));
++    let all = [
++        own(&file("vbmeta")),
++        own(behind_footer(&boot).unwrap()),
++        own(behind_footer(&init_boot).unwrap()),
++        own(&file("vbmeta_system")),
++    ]
++    .concat();
++    assert_eq!(
++        (verified.vbmeta_size, verified.vbmeta_digest),
++        (all.len(), hex(&sha256(&all)))
++    );
++    let locations: Vec<&str> = verified.rollback.keys().map(String::as_str).collect();
++    assert_eq!(locations, ["0", "1", "2", "3", "system_other"]);
++}
++
++#[test]
++fn a_flipped_bit_anywhere_is_refused() {
++    let images = Images::new("flipped");
++    let good: Vec<(&str, Vec<u8>)> = [
++        "vbmeta",
++        "boot",
++        "init_boot",
++        "vendor_boot",
++        "vbmeta_system",
++        "super",
++    ]
++    .map(|name| (name, std::fs::read(images.path(name)).unwrap()))
++    .into();
++    let of = |name: &str| &good.iter().find(|(n, _)| *n == name).unwrap().1;
++    // A hashed partition, a tree's data, and the second half of its tree.
++    let other = (1 << 20) + BLOCK;
++    for (name, at, partition, word) in [
++        ("boot", 5, "boot", "hash"),
++        ("init_boot", 3 * BLOCK - 101, "init_boot", "hash"),
++        ("vendor_boot", BLOCK, "vendor_boot", "hash"),
++        ("super", other + 1, SYSTEM_OTHER, "hash"),
++        ("super", other + 129 * BLOCK, SYSTEM_OTHER, "hash"),
++        // The footers.
++        ("boot", of("boot").len() - FOOTER, "boot", "missing"),
++        ("super", of("super").len() - FOOTER, SYSTEM_OTHER, "missing"),
++        // The table of partitions.
++        ("super", 12544, "super", "malformed"),
++        ("super", 4096 + 41, "super", "malformed"),
++    ] {
++        images.flip(name, at);
++        assert_eq!(images.refused(), is(partition, word), "{name} at {at}");
++        images.write(name, of(name));
++    }
++    // Every part of a vbmeta: header, hash, signature, descriptors, key. Zeros
++    // that pad the signature block are nobody's word, and mean nothing.
++    for (name, start) in [("vbmeta", 0), ("vbmeta_system", 0), ("boot", 3 * BLOCK)] {
++        let data = &of(name)[start..];
++        let (block, rest) = (Data(data).size(12).unwrap(), Data(data).size(20).unwrap());
++        for at in (0..HEADER + 32 + 256)
++            .chain(HEADER + block..HEADER + block + rest)
++            .step_by(41)
++        {
++            images.flip(name, start + at);
++            assert_eq!(images.refused().0, name, "{name} at {at}");
++            images.write(name, of(name));
++        }
++    }
++    images.check(&Floor::default()).unwrap();
++}
++
++#[test]
++fn only_the_given_key_counts() {
++    let images = Images::new("key");
++    let good = std::fs::read(images.path("vbmeta")).unwrap();
++    // Everything else in order, by another key.
++    images.write(
++        "vbmeta",
++        &Struct {
++            signer: theirs(),
++            ..images.top(&[])
++        }
++        .build(),
++    );
++    assert_eq!(images.refused(), is("vbmeta", "key"));
++    images.write("vbmeta", &good);
++    let init_boot = std::fs::read(images.path("init_boot")).unwrap();
++    images.write(
++        "init_boot",
++        &with_footer(
++            &content("init_boot", 3),
++            &Struct {
++                signer: theirs(),
++                ..Struct::new(&[hash_of("init_boot", &content("init_boot", 3))])
++            }
++            .build(),
++        ),
++    );
++    assert_eq!(images.refused(), is("init_boot", "key"));
++    images.write("init_boot", &init_boot);
++    images.write(
++        "super",
++        &super_image(&[("system_b", &Images::other(theirs()))]),
++    );
++    assert_eq!(images.refused(), is(SYSTEM_OTHER, "key"));
++    // A vbmeta that a trusted one names may have a key of its own.
++    images.write(
++        "super",
++        &super_image(&[("system_b", &Images::other(ours()))]),
++    );
++    images.write(
++        "vbmeta_system",
++        &Struct {
++            signer: theirs(),
++            ..Struct::new(&[])
++        }
++        .build(),
++    );
++    let key = &ours().public;
++    let chains = [
++        chain("boot", 2, key),
++        chain("init_boot", 3, key),
++        chain("vbmeta_system", 1, &theirs().public),
++        hash_of("vendor_boot", &content("vendor_boot", 2)),
++    ];
++    images.write("vbmeta", &Struct::new(&chains).build());
++    images.check(&Floor::default()).unwrap();
++}
++
++#[test]
++fn other_key_sizes_and_sha512_work_too() {
++    let big = Signer::new(4096);
++    for (signer, hash) in [
++        (&big, Hash::Sha256),
++        (&big, Hash::Sha512),
++        (ours(), Hash::Sha512),
++    ] {
++        let data = Struct {
++            signer,
++            hash,
++            ..Struct::new(&[])
++        }
++        .build();
++        assert!(Vbmeta::verify("vbmeta", &data, &signer.public.0).is_ok());
++        let mut bad = data.clone();
++        bad[HEADER + 70] ^= 0x80;
++        assert_eq!(
++            Vbmeta::verify("vbmeta", &bad, &signer.public.0)
++                .err()
++                .unwrap()
++                .word,
++            "signature"
++        );
++    }
++}
++
++#[test]
++fn an_older_image_than_a_confirmed_one_is_refused() {
++    let images = Images::new("rollback");
++    let above = |confirmed: &Indexes| Floor { confirmed: confirmed.clone(), lowest: 0 };
++    let first = images.check(&Floor::default()).unwrap().rollback;
++    images.check(&above(&first)).unwrap();
++    // With a newer part, and then back to the one before.
++    let boot = |index| with_footer(&content("boot", 3), &Struct { index, ..Struct::new(&[hash_of("boot", &content("boot", 3))]) }.build());
++    images.write("boot", &boot(6));
++    let second = images.check(&above(&first)).unwrap().rollback;
++    assert_eq!((second["0"], second["2"]), (5, 6));
++    images.write("boot", &boot(5));
++    let refusal = images.check(&above(&second)).unwrap_err();
++    assert_eq!((refusal.partition.as_str(), refusal.word), ("boot", "rollback"));
++    images.write("boot", &boot(6));
++    let data = padded(content("odex", 1), BLOCK);
++    let other = Struct { index: 4, ..Struct::new(&[tree_of(SYSTEM_OTHER, &data)]) }.build();
++    for (name, older) in [
++        ("vbmeta", Struct { index: 4, ..images.top(&[]) }.build()),
++        ("super", super_image(&[("system_b", &with_footer(&data, &other))])),
++    ] {
++        let good = std::fs::read(images.path(name)).unwrap();
++        images.write(name, &older);
++        assert_eq!(images.check(&above(&second)).unwrap_err().word, "rollback", "{name}");
++        images.check(&Floor::default()).unwrap();
++        images.write(name, &good);
++    }
++    // Two structs at one location keep its highest index.
++    let mut shared = Indexes::new();
++    Floor::default().check(&mut shared, "boot", "2", 9).unwrap();
++    Floor::default().check(&mut shared, "init_boot", "2", 4).unwrap();
++    assert_eq!(shared["2"], 9);
++}
++
++#[test]
++fn nothing_may_be_missing_or_turned_off() {
++    let images = Images::new("missing");
++    let good = |name: &str| std::fs::read(images.path(name)).unwrap();
++    for name in [
++        "vbmeta",
++        "boot",
++        "init_boot",
++        "vendor_boot",
++        "vbmeta_system",
++    ] {
++        let data = good(name);
++        std::fs::remove_file(images.path(name)).unwrap();
++        assert_eq!(images.refused(), is(name, "missing"));
++        images.write(name, &[]);
++        assert_eq!(images.refused().0, name, "an empty one");
++        images.write(name, &data);
++    }
++    let vbmeta = good("vbmeta");
++    // libavb calls these two fine: a hash nobody asked for, and no hash.
++    let key = &ours().public;
++    images.write(
++        "vbmeta",
++        &Struct::new(&[
++            chain("boot", 2, key),
++            chain("init_boot", 3, key),
++            chain("vbmeta_system", 1, key),
++        ])
++        .build(),
++    );
++    assert_eq!(images.refused(), is("vendor_boot", "unsigned"));
++    images.write(
++        "vbmeta",
++        &images.top(&[hash_of("pvmfw", b"not on the Mac")]).build(),
++    );
++    images.check(&Floor::default()).unwrap();
++    // Both hashes have to match, if there are two.
++    images.write(
++        "vbmeta",
++        &images
++            .top(&[hash_of("boot", b"something else, and shorter")])
++            .build(),
++    );
++    assert_eq!(images.refused(), is("boot", "hash"));
++    // `avbctl disable-verity` and `disable-verification`.
++    for flags in 1..=3 {
++        images.write(
++            "vbmeta",
++            &Struct {
++                flags,
++                ..images.top(&[])
++            }
++            .build(),
++        );
++        assert_eq!(images.refused(), is("vbmeta", "flags"));
++    }
++    images.write("vbmeta", &vbmeta);
++    images.write(
++        "vbmeta_system",
++        &Struct {
++            flags: 1,
++            ..Struct::new(&[])
++        }
++        .build(),
++    );
++    assert_eq!(images.refused(), is("vbmeta_system", "flags"));
++    images.write(
++        "vbmeta_system",
++        &Struct::new(&[chain("boot", 2, key)]).build(),
++    );
++    assert_eq!(
++        images.refused(),
++        is("vbmeta_system", "malformed"),
++        "a chain in a chain"
++    );
++    images.write("vbmeta_system", &Struct::new(&[]).build());
++
++    // Unsigned, as the stock system_other is: algorithm 0, no signature.
++    let mut unsigned = Struct::new(&[tree_of(SYSTEM_OTHER, &[7; BLOCK])]).build();
++    unsigned[28..32].fill(0);
++    images.write(
++        "super",
++        &super_image(&[("system_b", &with_footer(&[7; BLOCK], &unsigned))]),
++    );
++    assert_eq!(images.refused(), is(SYSTEM_OTHER, "unsigned"));
++    images.write(
++        "super",
++        &super_image(&[(
++            "system_b",
++            &with_footer(
++                &[7; BLOCK],
++                &Struct::new(&[tree_of("system", &[7; BLOCK])]).build(),
++            ),
++        )]),
++    );
++    assert_eq!(
++        images.refused(),
++        is(SYSTEM_OTHER, "unsigned"),
++        "signed for another partition"
++    );
++    // No code for apps in slot B at all: Android has nothing to copy.
++    images.write(
++        "super",
++        &super_image(&[("system_a", &[1; BLOCK]), ("system_b", &[])]),
++    );
++    images.check(&Floor::default()).unwrap();
++    images.write("super", &super_image(&[("system_a", &[1; BLOCK])]));
++    images.check(&Floor::default()).unwrap();
++
++    assert_eq!(Key::read(None).err().unwrap().word, "no-key");
++    for not_a_key in [
++        &b""[..],
++        b"-----BEGIN PUBLIC KEY-----",
++        &ours().public.0[..500],
++    ] {
++        images.write("key", not_a_key);
++        assert_eq!(
++            Key::read(Some(&images.path("key"))).err().unwrap().word,
++            "no-key"
++        );
++    }
++    images.write("key", &ours().public.0);
++    assert!(Key::read(Some(&images.path("key"))).is_ok_and(|key| key == ours().public));
++}
++
++#[test]
++fn nonsense_is_refused_without_a_panic() {
++    let images = Images::new("nonsense");
++    let mut random = 1u32;
++    let mut next = |below: usize| {
++        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
++        (random >> 8) as usize % below
++    };
++    // Descriptors that make no sense, signed all the same.
++    let good = images.top(&[tree_of("system", b"x")]).descriptors;
++    for _ in 0..60 {
++        let mut top = images.top(&[tree_of("system", b"x")]);
++        for _ in 0..3 {
++            let at = next(good.len());
++            top.descriptors[at] = [0, 0xff, 0x80, 1][next(4)];
++        }
++        images.write("vbmeta", &top.build());
++        let _ = images.check(&Floor::default());
++    }
++    // Any bytes, in every place an attacker has before the signature.
++    let vbmeta = images.top(&[]).build();
++    for _ in 0..600 {
++        let mut data = vbmeta.clone();
++        for _ in 0..4 {
++            data[next(HEADER)] = [0, 0xff, 0x80, 1][next(4)];
++        }
++        data.truncate(vbmeta.len() - next(3) * next(vbmeta.len() / 3));
++        assert!(Vbmeta::verify("vbmeta", &data, &ours().public.0).is_err() || data == vbmeta);
++        let mut footer = [0u8; FOOTER];
++        footer[..8].copy_from_slice(b"AVBf\0\0\0\x01");
++        (12..40).for_each(|at| footer[at] = [0, 0, 0xff, 1][next(4)]);
++        behind_footer(&[&data[..], &footer].concat());
++    }
++    // A table of partitions with a right checksum and wrong numbers.
++    let image = super_image(&[("system_b", &[1; BLOCK])]);
++    for _ in 0..600 {
++        let mut image = image.clone();
++        for _ in 0..3 {
++            image[12288 + 80 + next(180 + 76)] = [0, 0xff, 0x80, 1][next(4)];
++        }
++        let tables = sha256(&image[12544..12544 + 76]);
++        image[12288 + 48..12288 + 80].copy_from_slice(&tables);
++        image[12288 + 12..12288 + 44].fill(0);
++        let header = sha256(&image[12288..12544]);
++        image[12288 + 12..12288 + 44].copy_from_slice(&header);
++        image.copy_within(12288..12288 + 4096, SECOND);
++        images.write("super", &image);
++        // Fine if it gives the partition no room: nothing to copy then.
++        let _ = images.check(&Floor::default());
++    }
++}
++
++#[test]
++fn android_finds_the_same_table_in_both_copies() {
++    let images = Images::new("copies");
++    let good = super_image(&[("system_b", &Images::other(ours())), ("spare", &[0xee; 2 * BLOCK])]);
++    images.write("super", &good);
++    images.check(&Floor::default()).unwrap();
++    // The second copy sends slot B's system to the spare partition's bytes.
++    // Extents follow the two entries of 52 bytes, 24 bytes each.
++    let extent = SECOND + 256 + 2 * 52;
++    let mut elsewhere = good.clone();
++    elsewhere.copy_within(extent + 24 + 12..extent + 24 + 20, extent + 12);
++    let elsewhere = resealed(elsewhere, SECOND);
++    images.write("super", &elsewhere);
++    assert_eq!(images.refused(), is("super", "malformed"));
++    // Android reads that copy when it refuses the first: for a version it
++    // does not know, a header too short for its version or an attribute it
++    // has no name for. Each has a right checksum.
++    for (at, value) in [(6, 9), (8, 128), (256 + 39, 0x80)] {
++        let mut image = elsewhere.clone();
++        image[12288 + at] = value;
++        images.write("super", &resealed(image, 12288));
++        assert_eq!(images.refused(), is("super", "malformed"), "byte {at}");
++    }
++    // Android takes the second geometry when the first has no slots or a
++    // table size that is not whole sectors. Neither may differ.
++    for at in [4096, 8192] {
++        let mut image = good.clone();
++        image[at + 40..at + 44].copy_from_slice(&65537u32.to_le_bytes());
++        image[at + 8..at + 40].fill(0);
++        let digest = sha256(&image[at..at + 52]);
++        image[at + 8..at + 40].copy_from_slice(&digest);
++        images.write("super", &image);
++        assert_eq!(images.refused(), is("super", "malformed"), "geometry at {at}");
++    }
++}
++
++#[test]
++fn one_name_is_one_partition() {
++    let images = Images::new("names");
++    let twice = super_image(&[("system_b", &Images::other(ours())), ("system_b", &[0xee; 2 * BLOCK])]);
++    // Android would refuse to map the same name twice. It maps the second
++    // entry when the first has no extents, or is marked disabled.
++    for (attributes, extents) in [(1u32, 1u32), (1, 0), (1 | 8, 1)] {
++        let mut image = twice.clone();
++        for at in [12288, SECOND] {
++            image[at + 256 + 36..at + 256 + 40].copy_from_slice(&attributes.to_le_bytes());
++            image[at + 256 + 44..at + 256 + 48].copy_from_slice(&extents.to_le_bytes());
++            image = resealed(image, at);
++        }
++        images.write("super", &image);
++        assert_eq!(images.refused(), is("super", "malformed"), "{attributes} {extents}");
++    }
++}
++
++#[test]
++fn an_extent_stays_inside_the_image() {
++    let images = Images::new("extents");
++    let good = super_image(&[("system_b", &Images::other(ours())), ("spare", &[0xee; 2 * BLOCK])]);
++    let end = good.len() as u64 / 512;
++    // Slot B's system takes the spare partition's extent as its second, with
++    // a length that wraps a sum, 2 GiB that are not there, and a place at
++    // and across the end of the image.
++    for (sectors, sector) in [((1u64 << 55) - 1, 0u64), (u64::MAX / 512, 8), (1 << 22, 0), (8, end), (8, end - 7)] {
++        let mut image = good.clone();
++        for at in [12288, SECOND] {
++            image[at + 256 + 44..at + 256 + 48].copy_from_slice(&2u32.to_le_bytes());
++            let extent = at + 256 + 2 * 52 + 24;
++            image[extent..extent + 8].copy_from_slice(&sectors.to_le_bytes());
++            image[extent + 12..extent + 20].copy_from_slice(&sector.to_le_bytes());
++            image = resealed(image, at);
++        }
++        images.write("super", &image);
++        assert_eq!(images.refused(), is("super", "malformed"), "{sectors} sectors at {sector}");
++    }
++}
++
++#[test]
++fn a_file_decides_neither_the_memory_nor_the_wait() {
++    let images = Images::new("files");
++    let good = |name: &str| std::fs::read(images.path(name)).unwrap();
++    let grown = |name: &str, len: u64| {
++        let file = std::fs::File::options().write(true).open(images.path(name)).unwrap();
++        file.set_len(len).unwrap();
++    };
++    // A hole of 4 GiB after a vbmeta image is not read: only its start counts.
++    let vbmeta = good("vbmeta");
++    grown("vbmeta", 1 << 32);
++    images.check(&Floor::default()).unwrap();
++    images.write("vbmeta", &vbmeta);
++    // An image past the limit is refused by its length, before it is read.
++    let boot = good("boot");
++    grown("boot", (1 << 31) + 1);
++    assert_eq!(images.refused(), is("boot", "malformed"));
++    images.write("boot", &boot);
++    // What is not a file is not waited for, and not read without end.
++    for name in ["vbmeta", "boot", "vbmeta_system", "vendor_boot", "super"] {
++        let data = good(name);
++        let path = std::ffi::CString::new(images.path(name).to_str().unwrap()).unwrap();
++        std::fs::remove_file(images.path(name)).unwrap();
++        // SAFETY: a path that ends in a zero byte.
++        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
++        assert_eq!(images.refused(), is(name, "missing"), "a pipe");
++        std::fs::remove_file(images.path(name)).unwrap();
++        std::os::unix::fs::symlink("/dev/zero", images.path(name)).unwrap();
++        assert_eq!(images.refused(), is(name, "missing"), "a device");
++        std::fs::remove_file(images.path(name)).unwrap();
++        std::fs::create_dir(images.path(name)).unwrap();
++        assert_eq!(images.refused(), is(name, "missing"), "a folder");
++        std::fs::remove_dir(images.path(name)).unwrap();
++        images.write(name, &data);
++    }
++    // Slot B's system of 2 GiB, made of one megabyte named two thousand
++    // times, costs neither the memory nor the time to hash it: the struct
++    // behind its footer is looked at first, and there is none.
++    let mut image = super_image(&[("system_b", &[0xee; 256 * BLOCK])]);
++    for at in [12288, SECOND] {
++        let (entry, extent) = (at + 256, at + 256 + 52);
++        let one = image[extent..extent + 24].to_vec();
++        image[entry + 44..entry + 48].copy_from_slice(&2047u32.to_le_bytes());
++        image[at + 80 + 12 + 4..at + 80 + 12 + 8].copy_from_slice(&2047u32.to_le_bytes());
++        image[at + 44..at + 48].copy_from_slice(&(52 + 2047 * 24u32).to_le_bytes());
++        for n in 1..2047 {
++            image[extent + n * 24..extent + (n + 1) * 24].copy_from_slice(&one);
++        }
++        image = resealed(image, at);
++    }
++    images.write("super", &image);
++    assert_eq!(images.refused(), is(SYSTEM_OTHER, "missing"));
++}
++
++#[test]
++fn the_apps_floor_holds_whatever_the_instance_says() {
++    let images = Images::new("floor");
++    let from = |lowest| Floor { confirmed: Indexes::new(), lowest };
++    // Every struct of the set has index 5.
++    images.check(&from(5)).unwrap();
++    assert_eq!(images.check(&from(6)).unwrap_err().word, "rollback");
++    // One older struct among newer ones is enough, in slot B's system too.
++    let boot = std::fs::read(images.path("boot")).unwrap();
++    let newer = |descriptors: &[Vec<u8>]| Struct { index: 6, ..Struct::new(descriptors) }.build();
++    images.write("vbmeta", &Struct { index: 6, ..images.top(&[]) }.build());
++    images.write("vbmeta_system", &newer(&[]));
++    for name in ["boot", "init_boot"] {
++        images.write(name, &with_footer(&content(name, 3), &newer(&[hash_of(name, &content(name, 3))])));
++    }
++    let refusal = images.check(&from(6)).unwrap_err();
++    assert_eq!((refusal.partition.as_str(), refusal.word), (SYSTEM_OTHER, "rollback"));
++    images.write("boot", &boot);
++    let refusal = images.check(&from(6)).unwrap_err();
++    assert_eq!((refusal.partition.as_str(), refusal.word), ("boot", "rollback"));
++}
++
++/// A property descriptor, as avbtool writes it.
++fn property(name: &str, value: &str) -> Vec<u8> {
++    let sizes = [name.len() as u64, value.len() as u64].map(u64::to_be_bytes).concat();
++    descriptor(0, sizes, &[name.as_bytes(), b"\0", value.as_bytes(), b"\0"])
++}
++
++#[test]
++fn images_say_which_android_they_are() {
++    let images = Images::new("facts");
++    let facts = || images.check(&Floor::default()).unwrap().facts;
++    let build = |rest: &str, value: &str| property(&format!("com.android.build.{rest}"), value);
++    assert_eq!(facts(), None);
++    // Each part in the struct where a real release has it.
++    let system = |version: &str, patch: &str| {
++        let own = [build("system.os_version", version), build("system.security_patch", patch), build("system_ext.security_patch", "2020-01-01")];
++        images.write("vbmeta_system", &Struct::new(&own).build());
++    };
++    let boot = |patch: &str| {
++        let own = [hash_of("boot", &content("boot", 3)), build("boot.security_patch", patch)];
++        images.write("boot", &with_footer(&content("boot", 3), &Struct::new(&own).build()));
++    };
++    images.write("vbmeta", &images.top(&[build("vendor.os_version", "16"), build("vendor.security_patch", "2026-12-06")]).build());
++    system("17", "2026-12-05");
++    assert_eq!(facts(), None, "all of it or nothing");
++    boot("2026-12-07");
++    let patches = ["2026-12-05", "2026-12-06", "2026-12-07"].map(String::from);
++    assert_eq!(facts(), Some(Facts { android: "17".into(), patches }));
++    // What would not fit in a line of `state`, or not compare.
++    for (version, patch) in [("17", "2026-12"), ("17", "2026-12-5x"), ("17", "05 Dec 26"), ("17 x", "2026-12-05"), ("", "2026-12-05"), ("Baklava", "2026-12-05")] {
++        system(version, patch);
++        assert_eq!(facts(), None, "{version} {patch}");
++    }
++    // Wrong lengths are no news, and no reason to stop.
++    let mut wrong = build("system.os_version", "17");
++    wrong[24..32].fill(0xff);
++    images.write("vbmeta_system", &Struct::new(&[wrong]).build());
++    assert_eq!(facts(), None);
++}
++
++/// A partition with its data and the one block of its hash tree.
++fn with_tree(data: &[u8]) -> Vec<u8> {
++    let hashes: Vec<u8> = data.chunks(BLOCK).flat_map(|block| sha256(&[&[0x62; 32], block].concat())).collect();
++    [data, &padded(hashes, BLOCK)].concat()
++}
++
++#[test]
++fn a_folder_mixed_from_two_releases_is_noticed() {
++    let images = Images::new("mixed");
++    let release = |system: &[u8], small: &[u8]| {
++        let other = Images::other(ours());
++        images.write("super", &super_image(&[("system_a", &with_tree(system)), ("odm_a", small), ("system_b", &other)]));
++        let unknown = |mut tree: Vec<u8>| {
++            tree[72..104].copy_from_slice(&named("blake2b-256"));
++            tree
++        };
++        // The last one is of a kind that only Android's kernel knows.
++        images.write("vbmeta_system", &Struct::new(&[tree_of("system", system), tree_of("odm", small), unknown(tree_of("product", b"x"))]).build());
++    };
++    let whole = || images.check(&Floor::default()).unwrap().matches_super(&images.0).map_err(|refusal| (refusal.partition, refusal.word));
++    let (old, new) = ([1; 3 * BLOCK], [2; 3 * BLOCK]);
++    release(&new, &[4; BLOCK]);
++    assert_eq!(whole(), Ok(()));
++    let super_of_new = std::fs::read(images.path("super")).unwrap();
++    release(&old, &[4; BLOCK]);
++    assert_eq!(whole(), Ok(()));
++    // Everything is signed, and still not one release. A start takes it, and
++    // dm-verity stops Android then. An update does not get that far.
++    images.write("super", &super_of_new);
++    assert_eq!(whole(), Err(is("system", "hash")));
++    release(&old, &[5; BLOCK]);
++    let vbmeta = std::fs::read(images.path("vbmeta_system")).unwrap();
++    release(&old, &[4; BLOCK]);
++    images.write("vbmeta_system", &vbmeta);
++    assert_eq!(whole(), Err(is("odm", "hash")), "without a tree, the one block itself");
++    images.write("super", &super_image(&[("system_a", &with_tree(&old))]));
++    assert_eq!(whole(), Err(is("odm", "hash")), "not there at all");
++}
++
++#[test]
++fn android_gets_the_bytes_that_were_checked() {
++    let images = Images::new("pinned");
++    // Slot B's system in two pieces, the second one first on the disk.
++    let other = Images::other(ours());
++    let (one, two) = other.split_at(50 * BLOCK);
++    let mut image = super_image(&[("system_b", two), ("spare", one)]);
++    for at in [12288, SECOND] {
++        let extents = at + 256 + 2 * 52;
++        let (first, second) = (image[extents..extents + 24].to_vec(), image[extents + 24..extents + 48].to_vec());
++        image[extents..extents + 48].copy_from_slice(&[second, first].concat());
++        image[at + 256 + 44..at + 256 + 48].copy_from_slice(&2u32.to_le_bytes());
++        image[at + 256 + 52 + 44..at + 256 + 52 + 48].fill(0);
++        image = resealed(image, at);
++    }
++    images.write("super", &image);
++    let pinned = images.check(&Floor::default()).unwrap().pinned;
++    // Both copies of the table and of what says where it is, then the data.
++    let data = 1 << 20;
++    let places: Vec<(u64, usize)> = pinned.iter().map(|(at, bytes)| (*at, bytes.len())).collect();
++    assert_eq!(places, [(4096, 8192), (12288, 65536), (SECOND as u64, 65536), (data, 80 * BLOCK), (data + two.len() as u64, 50 * BLOCK)]);
++    for (at, bytes) in &pinned {
++        assert_eq!(image[*at as usize..][..bytes.len()], bytes[..], "{at}");
++    }
++    // One place in two pieces could be read as two different things.
++    for at in [12288, SECOND] {
++        let extents = at + 256 + 2 * 52;
++        image.copy_within(extents..extents + 24, extents + 24);
++        image = resealed(image, at);
++    }
++    let twice: Vec<u8> = one.repeat(2);
++    images.write("super", &image);
++    assert!(images.check(&Floor::default()).is_err());
++    let signed = with_footer(&twice, &Struct::new(&[tree_of(SYSTEM_OTHER, &twice)]).build());
++    let tail = &signed[twice.len()..];
++    let mut image = super_image(&[("system_b", one), ("spare", tail)]);
++    for at in [12288, SECOND] {
++        // One, one again, and the rest: three extents after two entries.
++        let extents = at + 256 + 2 * 52;
++        let (first, last) = (image[extents..extents + 24].to_vec(), image[extents + 24..extents + 48].to_vec());
++        image[extents..extents + 72].copy_from_slice(&[first.clone(), first, last].concat());
++        image[at + 44..at + 48].copy_from_slice(&(2 * 52 + 3 * 24u32).to_le_bytes());
++        image[at + 80 + 16..at + 80 + 20].copy_from_slice(&3u32.to_le_bytes());
++        image[at + 256 + 44..at + 256 + 48].copy_from_slice(&3u32.to_le_bytes());
++        image[at + 256 + 52 + 44..at + 256 + 52 + 48].fill(0);
++        image = resealed(image, at);
++    }
++    images.write("super", &image);
++    let refusal = images.check(&Floor::default()).unwrap_err();
++    assert!(refusal.why.contains("twice"), "{refusal}");
++}
++
++#[test]
++fn version_1_4_is_fine_without_its_new_signatures() {
++    let key = &ours().public.0;
++    let with = |header: &[(usize, u8)]| {
++        let data = Struct { header: header.to_vec(), ..Struct::new(&[]) }.build();
++        Vbmeta::verify("vbmeta", &data, key).map(|_| ()).map_err(|refusal| refusal.word)
++    };
++    assert_eq!(with(&[(11, 4)]), Ok(()));
++    assert_eq!(with(&[(11, 5)]), Err("malformed"));
++    // ML-DSA-65 and ML-DSA-87.
++    for algorithm in [7, 8] {
++        assert_eq!(with(&[(11, 4), (31, algorithm)]), Err("malformed"));
++    }
++}
++
++#[test]
++fn what_libavb_refuses_in_a_header_is_refused_here() {
++    let key = &ours().public.0;
++    let with = |header: &[(usize, u8)]| {
++        let data = Struct { header: header.to_vec(), ..Struct::new(&[]) }.build();
++        Vbmeta::verify("vbmeta", &data, key).map(|_| ()).map_err(|refusal| refusal.word)
++    };
++    assert_eq!(with(&[]), Ok(()));
++    // Metadata for the key, inside the block that holds the key.
++    assert_eq!(with(&[(95, 8)]), Ok(()));
++    // The same past the end of that block, by its size and by its offset.
++    assert_eq!(with(&[(94, 0x10)]), Err("malformed"));
++    assert_eq!(with(&[(80, 0xff), (95, 8)]), Err("malformed"));
++    // A release string that fills its 48 bytes and has no end.
++    assert_eq!(with(&[(174, b'x')]), Ok(()));
++    assert_eq!(with(&[(175, b'x')]), Err("malformed"));
++}
++
++/// The same kind of set from avbtool 1.4.0, with its own hashes and trees:
++/// avbtool.hex has the key, the vbmeta structs and the digest it calculates.
++#[test]
++fn googles_tool_signs_images_we_accept() {
++    let mut parts = BTreeMap::new();
++    let mut name = "";
++    for line in include_str!("avbtool.hex").lines() {
++        if line.bytes().all(|b| b.is_ascii_hexdigit()) {
++            let bytes = (0..line.len())
++                .step_by(2)
++                .map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap());
++            parts.entry(name).or_insert_with(Vec::new).extend(bytes);
++        } else {
++            name = line;
++        }
++    }
++    let images = Images::empty("avbtool");
++    let fill = |n: usize, size: usize| -> Vec<u8> {
++        (0..size).map(|i| (i * 7 + i / BLOCK + n) as u8).collect()
++    };
++    images.write("boot", &with_footer(&fill(0, 9000), &parts["boot"]));
++    images.write(
++        "init_boot",
++        &with_footer(&fill(1, 4096), &parts["init_boot"]),
++    );
++    images.write("vendor_boot", &fill(2, 12288));
++    images.write("vbmeta", &parts["vbmeta"]);
++    images.write(
++        "super",
++        &super_image(&[(
++            "system_b",
++            &with_footer(&fill(3, 200 * BLOCK), &parts["system_other"]),
++        )]),
++    );
++    let key = Key::parse(&parts["key"]).unwrap();
++    let verified = verify(&key, &images.0, &Floor::default()).unwrap();
++    assert_eq!(
++        (verified.boot, verified.init_boot, verified.vendor_boot),
++        (fill(0, 9000), fill(1, 4096), fill(2, 12288))
++    );
++    // `avbtool calculate_vbmeta_digest`, and the key's own.
++    assert_eq!(verified.vbmeta_digest, hex(&parts["digest"]));
++    assert_eq!(verified.key_digest, hex(&parts["key-digest"]));
++    assert_eq!(
++        verified.rollback,
++        BTreeMap::from(
++            [("0", 7), ("2", 7), ("3", 7), ("system_other", 7)].map(|(k, v)| (k.to_string(), v))
++        )
++    );
++}
++
++#[test]
++#[ignore = "needs a stock Cuttlefish image folder (EMULATTE_STOCK_IMAGES)"]
++fn a_stock_image_leads_back_to_its_key() {
++    let stock =
++        PathBuf::from(std::env::var_os("EMULATTE_STOCK_IMAGES").expect("EMULATTE_STOCK_IMAGES"));
++    let top = std::fs::read(stock.join("vbmeta.img")).unwrap();
++    // The published test key, out of the image itself.
++    let header = Data(&top);
++    let at = HEADER + header.size(12).unwrap() + header.size(64).unwrap();
++    let key = Key::parse(&top[at..at + header.size(72).unwrap()]).unwrap();
++    let images = Images::empty("stock");
++    let names = [
++        "vbmeta",
++        "boot",
++        "init_boot",
++        "vendor_boot",
++        "vbmeta_system",
++        "vbmeta_system_dlkm",
++        "vbmeta_vendor_dlkm",
++    ];
++    for name in names {
++        std::fs::copy(stock.join(format!("{name}.img")), images.path(name)).unwrap();
++    }
++    let check = |key: &Key, floor: &Floor| verify_structs(key, &images.0, floor);
++    let verified = check(&key, &Floor::default()).unwrap();
++    println!(
++        "vbmeta {} bytes, digest {}, key {}",
++        verified.vbmeta_size, verified.vbmeta_digest, verified.key_digest
++    );
++    crate::android::load(&verified.boot, &verified.init_boot, &verified.vendor_boot).unwrap();
++    assert_eq!(
++        check(&ours().public, &Floor::default())
++            .unwrap_err()
++            .word,
++        "key"
++    );
++    for (name, at, word) in [
++        ("vbmeta", 300, "signature"),
++        ("boot", 20 << 20, "hash"),
++        ("init_boot", 1 << 20, "hash"),
++        ("vendor_boot", 9 << 20, "hash"),
++        ("vbmeta_system", 1000, "signature"),
++        ("vbmeta_system_dlkm", 1000, "signature"),
++        ("vbmeta_vendor_dlkm", 1000, "signature"),
++    ] {
++        images.flip(name, at);
++        let refusal = check(&key, &Floor::default()).unwrap_err();
++        assert_eq!((refusal.partition.as_str(), refusal.word), (name, word));
++        images.flip(name, at);
++    }
++    println!("facts {:?}", verified.facts);
++    for location in verified.rollback.keys() {
++        let mut confirmed = verified.rollback.clone();
++        *confirmed.get_mut(location).unwrap() += 1;
++        assert_eq!(check(&key, &Floor { confirmed, lowest: 0 }).unwrap_err().word, "rollback");
++    }
++    images.write("vbmeta", &[]);
++    assert_eq!(
++        check(&key, &Floor::default()).unwrap_err().word,
++        "missing"
++    );
++    crate::sparse::unsparse(&stock.join("super.img"), &images.path("super")).unwrap();
++    verified.matches_super(&images.0).unwrap();
++    images.write("vbmeta", &top);
++    // Google does not sign system_other. We do, in a release.
++    match verify(&key, &images.0, &Floor::default()) {
++        Ok(verified) => println!("{} bytes of super.img stay in memory", verified.pinned.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()),
++        Err(refusal) => assert_eq!((refusal.partition.as_str(), refusal.word), (SYSTEM_OTHER, "unsigned")),
++    }
++}
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 823880cf6a9336301f45577975d72a3a7b9ef340..a74418f0ab2785b846af838692a0ae558506546c 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -8,6 +8,7 @@ use crate::gnss::Gnss;
+ use crate::instance::{self, Instance};
+ use crate::oemlock::OemLock;
+ use crate::android;
++use crate::avb;
+ use crate::control::{self, Controls, TOUCH_RANGE};
+ use crate::disk::{CompositeDisk, PartitionSpec};
+ use crate::frames::SharedFrames;
+@@ -71,7 +72,6 @@ pub struct Options {
+     /// netsimd, started as Android's Bluetooth controller (bluetooth.rs).
+     pub bluetooth: Option<PathBuf>,
+     /// An init_boot.img to boot instead of the image's (root: Magisk's).
+-    pub init_boot: Option<PathBuf>,
+     /// The modem's SIM and network at the start (`--cellular`; none: no SIM),
+     /// until the control socket's `cellular` changes them (modem.rs).
+     pub cellular: Option<modem::Service>,
+@@ -90,6 +90,10 @@ pub struct Options {
+     pub host_loopback: bool,
+     /// Emulatte's folder with the windows' leases (virtio/gpu/surfaces.rs).
+     pub support: PathBuf,
++    /// The public key whose images may start (avb.rs).
++    pub avb_key: Option<PathBuf>,
++    /// The lowest rollback index that may start, whatever the instance says.
++    pub avb_min_rollback: u64,
+     /// Memory Android has free goes back to the Mac (virtio/balloon.rs).
+     pub return_free_memory: bool,
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+@@ -105,17 +109,46 @@ fn keep_bootconfig(instance: &Path, bootconfig: &str) -> io::Result<()> {
+     fs::rename(&partial, instance.join("bootconfig.txt"))
+ }
+ 
+-/// The boot state of this engine's starts (`bootconfig`).
+-fn boot_state() -> instance::Boot {
+-    instance::Boot::Orange
++impl From<avb::Refusal> for instance::Problem {
++    fn from(refusal: avb::Refusal) -> instance::Problem {
++        instance::Problem::NotVerified(refusal.partition, refusal.word, refusal.why)
++    }
+ }
+ 
+-/// Looks at a release before an instance gets it.
+-fn check_release(images: &Path) -> Result<instance::Identity, instance::Problem> {
+-    let vbmeta = |name: &str| Some(images.join(format!("{name}.img"))).filter(|path| path.exists());
+-    let (_, vbmeta) = android::vbmeta_digest(&images.join("vbmeta.img"), vbmeta).map_err(io::Error::other)?;
+-    // Nobody signed what the images say about themselves.
+-    Ok(instance::Identity { vbmeta, facts: None, rollback: instance::Indexes::new() })
++/// Whose images may run, and how old they may be.
++struct Trust {
++    key: avb::Key,
++    lowest: u64,
++}
++
++impl Trust {
++    fn new(key: Option<&Path>, lowest: u64) -> Result<Trust, instance::Problem> {
++        Ok(Trust { key: avb::Key::read(key)?, lowest })
++    }
++
++    /// The boot state of this engine's starts (`bootconfig`).
++    fn boot_state(&self) -> instance::Boot {
++        instance::Boot::Green(self.key.digest())
++    }
++
++    fn verify(&self, images: &Path, confirmed: &instance::Indexes) -> Result<avb::Verified, instance::Problem> {
++        Ok(avb::verify(&self.key, images, &avb::Floor { confirmed: confirmed.clone(), lowest: self.lowest })?)
++    }
++
++    /// Checks what `instance` is about to run.
++    fn verify_start(&self, instance: &Instance) -> Result<avb::Verified, instance::Problem> {
++        let verified = self.verify(&instance.disks(), &instance.confirmed())?;
++        instance.expects(&verified.vbmeta_digest)?;
++        Ok(verified)
++    }
++
++    /// Looks at a release before an instance gets it.
++    fn check_release(&self, images: &Path, confirmed: &instance::Indexes) -> Result<instance::Identity, instance::Problem> {
++        eprintln!("[vmm] verifying the images");
++        let verified = self.verify(images, confirmed)?;
++        verified.matches_super(images)?;
++        Ok(instance::Identity { vbmeta: verified.vbmeta_digest, facts: verified.facts, rollback: verified.rollback })
++    }
+ }
+ 
+ /// The instance this process holds, once it does.
+@@ -132,12 +165,15 @@ pub struct UpdateOptions {
+     pub images: Option<PathBuf>,
+     pub instance: PathBuf,
+     pub label: String,
++    pub avb_key: Option<PathBuf>,
++    pub avb_min_rollback: u64,
+ }
+ 
+ /// Prints the new state of the instance last.
+ pub fn update(options: UpdateOptions) -> Result<(), String> {
+-    let UpdateOptions { images, instance, label } = &options;
+-    let (boot, check): (_, instance::Check) = (boot_state(), &|images, _| check_release(images));
++    let UpdateOptions { images, instance, label, avb_key, avb_min_rollback } = &options;
++    let trust = Trust::new(avb_key.as_deref(), *avb_min_rollback).map_err(|problem| instance_problem(instance, problem))?;
++    let (boot, check): (_, instance::Check) = (trust.boot_state(), &|images, confirmed| trust.check_release(images, confirmed));
+     let done = match images {
+         Some(images) => instance::update(&instance::Update { instance, images, label, boot, check }),
+         None => instance::revert(instance, &boot, check),
+@@ -174,7 +210,8 @@ fn instance_problem(instance: &Path, problem: instance::Problem) -> String {
+ }
+ 
+ /// Cuttlefish's os_composite disk: A/B boot partitions, vbmeta, super and data.
+-fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
++/// `pinned` has the pieces of super that nothing checks as Android reads them.
++fn composite_disk(options: &Options, pinned: Vec<(u64, Vec<u8>)>) -> Result<CompositeDisk, String> {
+     let image = |name: &str| options.images.join(format!("{name}.img"));
+     let local = |name: &str| options.disks.join(format!("{name}.img"));
+     let mut specs = Vec::new();
+@@ -188,24 +225,23 @@ fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
+     specs.push(PartitionSpec { name: "frp".into(), path: local("frp"), read_only: false });
+     specs.push(PartitionSpec { name: "metadata".into(), path: local("metadata"), read_only: false });
+     specs.push(PartitionSpec { name: "misc".into(), path: local("misc"), read_only: false });
+-    specs.push(PartitionSpec { name: "super".into(), path: local("super"), read_only: false });
++    // Android writes to super only when it updates itself, which it cannot here.
++    specs.push(PartitionSpec { name: "super".into(), path: local("super"), read_only: true });
+     specs.push(PartitionSpec { name: "userdata".into(), path: local("userdata"), read_only: false });
+     for slot in ["_a", "_b"] {
+-        specs.push(PartitionSpec { name: format!("vbmeta{slot}"), path: local("vbmeta"), read_only: false });
++        specs.push(PartitionSpec { name: format!("vbmeta{slot}"), path: local("vbmeta"), read_only: true });
+     }
+     for name in ["vbmeta_system", "vbmeta_system_dlkm", "vbmeta_vendor_dlkm", "vendor_boot"] {
+         if image(name).exists() {
+             ab(name, image(name), &mut specs);
+         }
+     }
+-    CompositeDisk::new(&specs, "avo-os-composite").map_err(|e| e.to_string())
++    let mut disk = CompositeDisk::new(&specs, "avo-os-composite").map_err(|e| e.to_string())?;
++    disk.pin("super", pinned);
++    Ok(disk)
+ }
+ 
+-fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+-    let (vbmeta_size, vbmeta_digest) = android::vbmeta_digest(&options.disks.join("vbmeta.img"), |name| {
+-        let path = options.images.join(format!("{name}.img"));
+-        path.exists().then_some(path)
+-    })?;
++fn bootconfig(options: &Options, vendor: &str, verified: &avb::Verified) -> Result<String, String> {
+     let mut entries = android::parse_bootconfig(vendor);
+     let mut set = |k: &str, v: &str| entries.push((k.to_string(), v.to_string()));
+     // What Cuttlefish's bootloader and launcher pass (bootconfig_args.cpp).
+@@ -213,12 +249,16 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+     set("androidboot.slot_suffix", "_a");
+     set("androidboot.force_normal_boot", "1");
+     set("androidboot.serialno", "AVO00001");
+-    set("androidboot.verifiedbootstate", "orange");
+-    set("androidboot.vbmeta.device_state", "unlocked");
++    // Verified, on a device nobody can unlock (avb.rs). init then refuses a
++    // vbmeta with another digest, and Android's KeyMint binds its keys to it.
++    set("androidboot.verifiedbootstate", "green");
++    set("androidboot.vbmeta.device_state", "locked");
++    set("androidboot.vbmeta.public_key_digest", &verified.key_digest);
++    set("androidboot.veritymode", "enforcing");
+     set("androidboot.vbmeta.avb_version", "1.3");
+     set("androidboot.vbmeta.hash_alg", "sha256");
+-    set("androidboot.vbmeta.size", &vbmeta_size.to_string());
+-    set("androidboot.vbmeta.digest", &vbmeta_digest);
++    set("androidboot.vbmeta.size", &verified.vbmeta_size.to_string());
++    set("androidboot.vbmeta.digest", &verified.vbmeta_digest);
+     set("androidboot.vbmeta.invalidate_on_error", "yes");
+     set("androidboot.selinux", "enforcing");
+     set("androidboot.serialconsole", "0");
+@@ -363,6 +403,91 @@ impl Write for Tee {
+     }
+ }
+ 
++/// The kernel's log, watching for dm-verity. When a block of a signed partition
++/// is not what was signed and the error correction beside it cannot repair it,
++/// the kernel says so and restarts the guest:
++///
++///     device-mapper: verity: 254:5: data block 0 is corrupted
++///
++/// The next boot would read the same block, so that restart ends the engine
++/// instead (`run`). The kernel also names its reason for the restart,
++/// `dm-verity device corrupted`, but only after it has shut the console down,
++/// and that line never arrives. A block the kernel repaired is another line,
++/// from `verity-fec`, and no restart follows it.
++///
++/// `254:5` is the partition's device: `/dev/block/dm-5`, which init named when
++/// it made it (`Created logical partition odm_a on device /dev/block/dm-5`).
++struct VerityWatch<W> {
++    log: W,
++    /// The line being written. It may come in many writes.
++    line: Vec<u8>,
++}
++
++/// What dm-verity said on the machine that runs now. Cleared as each one boots.
++#[derive(Default)]
++struct Verity {
++    /// Device-mapper numbers of the partitions in `super`, as init made them.
++    partitions: Vec<(u32, String)>,
++    /// The partition with a block that is not what was signed, without its slot.
++    damaged: Option<String>,
++}
++
++static VERITY: Mutex<Verity> = Mutex::new(Verity { partitions: Vec::new(), damaged: None });
++
++/// Longer lines are none of ours. The rest of one is dropped.
++const VERITY_LINE: usize = 512;
++
++impl Verity {
++    fn read(&mut self, line: &str) {
++        const MADE: &str = "Created logical partition ";
++        const DEVICE: &str = " on device /dev/block/dm-";
++        const SAID: &str = "device-mapper: verity: ";
++        if let Some((_, rest)) = line.split_once(MADE)
++            && let Some((name, number)) = rest.split_once(DEVICE)
++            && let Ok(number) = number.trim_end().parse()
++        {
++            self.partitions.retain(|(other, _)| *other != number);
++            self.partitions.push((number, name.to_string()));
++        } else if let Some((_, rest)) = line.split_once(SAID)
++            && rest.trim_end().ends_with(" is corrupted")
++            && self.damaged.is_none()
++        {
++            // "254:5: data block 0 is corrupted": major, minor, then what.
++            let minor = rest.split(':').nth(1).and_then(|minor| minor.parse::<u32>().ok());
++            let name = minor.and_then(|minor| self.partitions.iter().find(|(number, _)| *number == minor)).map(|(_, name)| name.as_str());
++            let name = name.map(|name| name.strip_suffix("_a").or(name.strip_suffix("_b")).unwrap_or(name));
++            self.damaged = Some(name.unwrap_or("super").to_string());
++        }
++    }
++}
++
++/// Why the engine stops for good after dm-verity restarted the guest.
++fn verity_refusal(partition: String) -> avb::Refusal {
++    avb::Refusal { partition, word: "hash", why: "Android read a block that is not what was signed, and could not repair it".into() }
++}
++
++impl<W: Write> Write for VerityWatch<W> {
++    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
++        for &byte in data {
++            if byte != b'\n' {
++                if self.line.len() < VERITY_LINE {
++                    self.line.push(byte);
++                }
++                continue;
++            }
++            if let Ok(line) = std::str::from_utf8(&self.line) {
++                VERITY.lock().unwrap().read(line);
++            }
++            self.line.clear();
++        }
++        self.log.write(data)
++    }
++
++    fn flush(&mut self) -> std::io::Result<()> {
++        self.log.flush()
++    }
++}
++
+ /// EmulatteGuestService accepts shutdown only from the host CID.
+ static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+ static WATCH: std::sync::Once = std::sync::Once::new();
+@@ -539,8 +664,10 @@ pub const EXIT_GUEST_REBOOT: i32 = 77;
+ /// off; it simply ends the process so the daemon can start Android again.
+ pub const EXIT_VCPU_FAULT: i32 = 70;
+ 
+-/// Exit code for images that are not what they should be. The last line on
+-/// stderr names the partition and has a word for what is wrong with it.
++/// Exit code for images that do not lead back to the key in `--avb-key`.
++/// Nothing has run, unless the damage was in a partition that Android checks
++/// as it reads. The last line on stderr names the partition and has a word
++/// for what is wrong with it.
+ pub const EXIT_NOT_VERIFIED: i32 = 78;
+ 
+ /// Exit code for an instance whose disks were made in another boot state
+@@ -692,13 +819,14 @@ pub fn run(mut options: Options) -> Result<(), String> {
+     }
+     // Before a first start copies gigabytes.
+     instance::private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
++    let trust = Trust::new(options.avb_key.as_deref(), options.avb_min_rollback).map_err(|problem| instance_problem(&options.instance, problem))?;
+     let request = instance::Request {
+         instance: &options.instance,
+         images: &options.images,
+         data_size: options.data_size_bytes,
+         label: &options.label,
+-        boot: boot_state(),
+-        check: &|images, _| check_release(images),
++        boot: trust.boot_state(),
++        check: &|images, confirmed| trust.check_release(images, confirmed),
+     };
+     let prepared = instance::prepare(&request).map_err(|problem| instance_problem(&options.instance, problem))?;
+     let instance = INSTANCE.get_or_init(|| prepared);
+@@ -741,7 +869,14 @@ pub fn run(mut options: Options) -> Result<(), String> {
+     let misc = options.disks.join("misc.img");
+     loop {
+         clear_recovery_request(&misc)?;
+-        let stop = boot(&options, instance, renderer.as_ref(), bluetooth.as_ref())?;
++        let stop = boot(&options, instance, &trust, renderer.as_ref(), bluetooth.as_ref())?;
++        // Only a restart: a guest that was told to carry on past the block and
++        // then powers off has stopped by itself.
++        if let Some(partition) = VERITY.lock().unwrap().damaged.take()
++            && stop == machine::Stop::Reset
++        {
++            return Err(instance_problem(&options.instance, verity_refusal(partition).into()));
++        }
+         if read_bcb(&misc).is_some_and(|bcb| bcb_wipes_data(&bcb)) {
+             if instance.is_pending() {
+                 eprintln!("error: android: wipe: it wants to erase its data after an update. The data from before is untouched");
+@@ -773,11 +908,12 @@ pub fn run(mut options: Options) -> Result<(), String> {
+     }
+ }
+ 
+-fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
+-    let image_init_boot = options.images.join("init_boot.img");
+-    let init_boot = options.init_boot.as_deref().or(Some(image_init_boot.as_path()).filter(|p| p.exists()));
+-    let images = android::load(&options.images.join("boot.img"), init_boot, &options.images.join("vendor_boot.img"))?;
+-    let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
++fn boot(options: &Options, instance: &Instance, trust: &Trust, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
++    *VERITY.lock().unwrap() = Verity::default();
++    let verified = trust.verify_start(instance).map_err(|problem| instance_problem(&options.instance, problem))?;
++    eprintln!("[vmm] verified boot: key {}, vbmeta {}", verified.key_digest, verified.vbmeta_digest);
++    let images = android::load(&verified.boot, &verified.init_boot, &verified.vendor_boot)?;
++    let bootconfig = bootconfig(options, &images.vendor_bootconfig, &verified)?;
+     keep_bootconfig(&options.instance, &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
+     let mut initrd = images.ramdisk;
+     // Player images carry their own EGL settings. Preserve the signed initramfs.
+@@ -794,7 +930,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     let milestones = Arc::new(Milestones::default());
+     let kernel_log = || -> Box<dyn Write + Send> {
+         let log = Tee { log: kernel_file.clone(), clients: Arc::new(Mutex::new(Vec::new())), echo: options.verbose };
+-        Box::new(milestones::Watch::new(log, milestones.clone()))
++        Box::new(VerityWatch { log: milestones::Watch::new(log, milestones.clone()), line: Vec::new() })
+     };
+     let mut machine = Machine::new(options.cpus, options.memory_mib, options.return_free_memory, kernel_log())?;
+     if let Some(clusters) = &options.cpu {
+@@ -810,7 +946,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     let frame_handle = frames.handle();
+     let _ = milestones.events.set(frame_handle.clone());
+ 
+-    let disk = composite_disk(options)?;
++    let disk = composite_disk(options, verified.pinned)?;
+     if options.verbose {
+         for (name, start, size) in disk.layout() {
+             eprintln!("[vmm] partition {name:20} at {:>8} MiB, {:>8} KiB", start >> 20, size >> 10);
+@@ -963,7 +1099,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+         machine.add_virtio(Box::new(Balloon::new()));
+     }
+ 
+-    instance.begin(instance::Indexes::new()).map_err(|e| format!("{}: {e}", options.instance.display()))?;
++    instance.begin(verified.rollback).map_err(|e| format!("{}: {e}", options.instance.display()))?;
+     let stop = machine.run(&images.kernel, &initrd, &cmdline, options.timeout)?;
+     eprintln!("[vmm] {stop:?}");
+     Ok(stop)
+@@ -1051,6 +1187,117 @@ mod shutdown_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod verified_start_tests {
++    use super::*;
++    use crate::avb::tests::Images;
++
++    #[test]
++    fn an_instance_goes_from_one_signed_release_to_the_next() {
++        let releases = [(5, "2026-12-05"), (6, "2027-01-05"), (7, "2026-11-05")].map(|(index, patch)| Images::release(index, patch));
++        let [first, second, older] = &releases;
++        let root = std::env::temp_dir().join(format!("avo-releases-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&root);
++        let trust = |lowest| Trust { key: Images::key(), lowest };
++        let hold = |images: &Images, lowest| {
++            let trust = trust(lowest);
++            let check: instance::Check = &|images, confirmed| trust.check_release(images, confirmed);
++            instance::prepare(&instance::Request { instance: &root, images: &images.0, data_size: Some(1 << 20), label: "a", boot: trust.boot_state(), check })
++        };
++        let update = |images: &Images, lowest| {
++            let trust = trust(lowest);
++            let check: instance::Check = &|images, confirmed| trust.check_release(images, confirmed);
++            instance::update(&instance::Update { instance: &root, images: &images.0, label: "b", boot: trust.boot_state(), check })
++        };
++        let refused = |done: Result<(), instance::Problem>| match done {
++            Err(instance::Problem::NotVerified(partition, word, _)) => format!("{partition}: {word}"),
++            Err(instance::Problem::Update(word, _)) => word.into(),
++            other => panic!("{other:?}"),
++        };
++        let state = || instance::state(&root).unwrap();
++        // Refused before there is an instance.
++        assert_eq!(refused(hold(first, 6).map(drop)), "vbmeta: rollback");
++        assert_eq!(state(), "state=none clone=yes");
++        let running = hold(first, 5).unwrap();
++        running.begin(trust(5).verify_start(&running).unwrap().rollback).unwrap();
++        drop(running);
++        let before = state();
++        assert!(before.contains(" android=17 patch-system=2026-12-05 ") && before.contains(" rollback=5 boot=green key="), "{before}");
++        // An image of one release among those of another, all of them signed.
++        for (name, expected) in [("vbmeta_system", "system: hash"), ("super", "system: hash")] {
++            let (path, other) = (second.path(name), first.path(name));
++            let good = fs::read(&path).unwrap();
++            fs::copy(other, &path).unwrap();
++            assert_eq!(refused(update(second, 0)), expected, "{name}");
++            fs::write(&path, good).unwrap();
++        }
++        assert_eq!(refused(update(second, 7)), "vbmeta: rollback", "the app's floor");
++        assert_eq!(refused(update(older, 0)), "older");
++        assert_eq!(state(), before);
++        // An instance below the floor cannot start, and can still update.
++        let held = hold(first, 6).unwrap();
++        assert_eq!(refused(trust(6).verify_start(&held).map(drop)), "vbmeta: rollback");
++        drop(held);
++        update(second, 6).unwrap();
++        let running = hold(first, 6).unwrap();
++        // Swapped by hand: signed and new enough, and not what the manifest says.
++        let disks = running.disks();
++        let swap = |images: &Images| {
++            for name in ["boot", "init_boot", "vendor_boot", "vbmeta", "vbmeta_system", "super"] {
++                fs::copy(images.path(name), disks.join(format!("{name}.img"))).unwrap();
++            }
++        };
++        swap(older);
++        assert_eq!(refused(trust(0).verify_start(&running).map(drop)), "vbmeta: hash");
++        swap(second);
++        running.begin(trust(6).verify_start(&running).unwrap().rollback).unwrap();
++        // Each refused one took a number.
++        running.confirm(7).unwrap();
++        drop(running);
++        assert!(state().starts_with("state=confirmed current=7 label=b ") && state().contains(" rollback=6 "), "{}", state());
++        assert_eq!(refused(update(first, 0)), "vbmeta: rollback");
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_verified_start_says_so_and_leaves_the_guest_no_way_to_change_it() {
++        let root = std::env::temp_dir().join(format!("avo-verified-{}", std::process::id()));
++        fs::create_dir_all(&root).unwrap();
++        let mut options = crate::parse(&[root.display().to_string()]).unwrap();
++        options.disks = root.clone();
++        let mut verified = avb::Verified::default();
++        (verified.vbmeta_size, verified.vbmeta_digest, verified.key_digest) = (4096, "d1".into(), "aa".into());
++        // The image cannot say otherwise in its own part.
++        let text = bootconfig(&options, "androidboot.verifiedbootstate=orange\nandroidboot.hardware=x\n", &verified).unwrap();
++        let entries = android::parse_bootconfig(&text);
++        for (key, value) in [
++            ("androidboot.verifiedbootstate", "green"),
++            ("androidboot.vbmeta.device_state", "locked"),
++            ("androidboot.vbmeta.public_key_digest", "aa"),
++            ("androidboot.vbmeta.digest", "d1"),
++            ("androidboot.vbmeta.size", "4096"),
++            ("androidboot.vbmeta.hash_alg", "sha256"),
++            ("androidboot.veritymode", "enforcing"),
++            ("androidboot.selinux", "enforcing"),
++        ] {
++            let found: Vec<_> = entries.iter().filter(|(k, _)| k == key).map(|(_, v)| v.as_str()).collect();
++            assert_eq!(found, [value], "{key}");
++        }
++        for name in ["boot", "init_boot", "vendor_boot", "super", "vbmeta", "userdata", "metadata", "misc", "frp"] {
++            fs::write(root.join(format!("{name}.img")), [1; 4096]).unwrap();
++        }
++        let disk = composite_disk(&options, vec![(0, vec![7; 512])]).unwrap();
++        for (name, start, _) in disk.layout() {
++            let mut first = [0; 512];
++            crate::disk::Disk::read_at(&disk, &mut first, start).unwrap();
++            assert_eq!(first, if name == "super" { [7; 512] } else { [1; 512] }, "{name}");
++            let writable = crate::disk::Disk::write_at(&disk, &[0; 512], start).is_ok();
++            assert_eq!(writable, ["frp", "metadata", "misc", "userdata"].contains(&name.as_str()), "{name}");
++        }
++        fs::remove_dir_all(root).unwrap();
++    }
++}
++
+ #[cfg(test)]
+ mod recovery_request_tests {
+     use super::*;
+@@ -1215,6 +1462,48 @@ mod log_tests {
+         std::fs::remove_dir_all(&instance).unwrap();
+     }
+ 
++    #[test]
++    fn a_damaged_partition_is_told_from_a_repaired_one() {
++        let dir = std::env::temp_dir().join(format!("avo-verity-{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        let log = Arc::new(Mutex::new(CappedLog::create(dir.join("kernel.log"), 4096).unwrap()));
++        let mut watch = VerityWatch { log: Tee { log, clients: Arc::default(), echo: false }, line: Vec::new() };
++        let damaged = || VERITY.lock().unwrap().damaged.clone();
++        *VERITY.lock().unwrap() = Verity::default();
++        // What an Android 17 kernel and init wrote on an M3 Pro, in the order they wrote it.
++        watch.write_all(b"[    2.031620][    T1] init: [libfs_mgr] Created logical partition odm_a on device /dev/block/dm-5\n").unwrap();
++        watch.write_all(b"[    2.032023][    T1] init: [libfs_mgr] Created logical partition odm_dlkm_a on device /dev/block/dm-8\n").unwrap();
++        // One changed bit, which the kernel repairs. Android boots.
++        watch.write_all(b"[    1.711517][   T56] device-mapper: verity-fec: 254:5: FEC 0: corrected 1 errors\n").unwrap();
++        // A restart that somebody asked for.
++        watch.write_all(b"[   40.000000][    T1] reboot: Restarting system with command 'bootloader'\n").unwrap();
++        assert_eq!(damaged(), None);
++        // A block past repair.
++        watch.write_all(b"[    2.056308][   T56] device-mapper: verity-fec: 254:5: FEC 0: corrected 4096 errors\n").unwrap();
++        watch.write_all(b"[    2.056391][   T56] device-mapper: verity-fec: 254:5: FEC 0: failed to correct (0 erasures)\n").unwrap();
++        assert_eq!(damaged(), None);
++        // One line in many writes, as the kernel's console sends it.
++        for part in [&b"[    2.068955][   T56] device-map"[..], b"per: verity: 254:5: data blo", b"ck 0 is corr", b"upted"] {
++            watch.write_all(part).unwrap();
++            assert_eq!(damaged(), None);
++        }
++        watch.write_all(b"\n").unwrap();
++        assert_eq!(damaged().as_deref(), Some("odm"), "the partition's name without its slot");
++        assert_eq!(verity_refusal(damaged().unwrap()).to_string(), "odm: hash: Android read a block that is not what was signed, and could not repair it");
++        // The first one stays: what follows it is the same fault seen again.
++        watch.write_all(b"device-mapper: verity: 254:8: metadata block 3 is corrupted\n").unwrap();
++        assert_eq!(damaged().as_deref(), Some("odm"));
++        assert!(fs::read_to_string(dir.join("kernel.log")).unwrap().ends_with("metadata block 3 is corrupted\n"));
++
++        // A device init never named is still somewhere in super. A long line is not kept whole.
++        *VERITY.lock().unwrap() = Verity::default();
++        watch.write_all(&[b'x'; 4 * VERITY_LINE]).unwrap();
++        watch.write_all(b"\ndevice-mapper: verity: 254:31: data block 7 is corrupted\r\n").unwrap();
++        assert_eq!(damaged().as_deref(), Some("super"));
++        *VERITY.lock().unwrap() = Verity::default();
++        fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[test]
+     fn a_flooded_console_log_stays_within_its_cap() {
+         let instance = std::env::temp_dir().join(format!("avo-kernel-log-{}", std::process::id()));
+diff --git a/engine/hvf/vmm/src/disk.rs b/engine/hvf/vmm/src/disk.rs
+index 0b04cafa3059f33fcefad16da85d2093a81d4335..3195d1beab902a9c0c4a799dec7f1190286b5a47 100644
+--- a/engine/hvf/vmm/src/disk.rs
++++ b/engine/hvf/vmm/src/disk.rs
+@@ -46,6 +46,9 @@ struct Partition {
+     start: u64,
+     size: u64,
+     read_only: bool,
++    /// Pieces that were checked before the start, by offset. The guest gets
++    /// these and never what the file has there by now.
++    pinned: Vec<(u64, Vec<u8>)>,
+     /// Has writes that no flush has synced. A new disk starts with it set:
+     /// an engine that was killed may have left some behind.
+     unsynced: AtomicBool,
+@@ -102,7 +105,7 @@ impl CompositeDisk {
+                 .open(&spec.path)
+                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", spec.path.display())))?;
+             let size = file.metadata()?.len().next_multiple_of(4096).max(4096);
+-            partitions.push(Partition { name: spec.name.clone(), file, start: offset, size, read_only: spec.read_only, unsynced: AtomicBool::new(true) });
++            partitions.push(Partition { name: spec.name.clone(), file, start: offset, size, read_only: spec.read_only, pinned: Vec::new(), unsynced: AtomicBool::new(true) });
+             offset = (offset + size).next_multiple_of(ALIGN);
+         }
+         let size = offset + ALIGN;
+@@ -160,6 +163,12 @@ impl CompositeDisk {
+         Ok(CompositeDisk { head, tail, tail_start, partitions, size })
+     }
+ 
++    /// Serves `pieces` of a read-only partition from memory.
++    pub fn pin(&mut self, name: &str, pieces: Vec<(u64, Vec<u8>)>) {
++        let partition = self.partitions.iter_mut().find(|p| p.name == name && p.read_only).expect("a read-only partition");
++        partition.pinned = pieces;
++    }
++
+     pub fn layout(&self) -> Vec<(String, u64, u64)> {
+         self.partitions.iter().map(|p| (p.name.clone(), p.start, p.size)).collect()
+     }
+@@ -217,7 +226,14 @@ impl Disk for CompositeDisk {
+                 Backing::Gap => out.fill(0),
+                 Backing::Partition(i) => {
+                     let p = &self.partitions[i];
+-                    read_file(&p.file, out, disk_offset - p.start)?;
++                    let from = disk_offset - p.start;
++                    read_file(&p.file, out, from)?;
++                    for (at, bytes) in &p.pinned {
++                        let (start, end) = (from.max(*at), (from + len as u64).min(at + bytes.len() as u64));
++                        if start < end {
++                            out[(start - from) as usize..(end - from) as usize].copy_from_slice(&bytes[(start - at) as usize..(end - at) as usize]);
++                        }
++                    }
+                 }
+             }
+             Ok(())
+@@ -281,6 +297,28 @@ mod tests {
+         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+     }
+ 
++    #[test]
++    fn pinned_pieces_stay_whatever_the_file_does() {
++        let path = std::env::temp_dir().join(format!("avo-disk-pinned-{}", std::process::id()));
++        std::fs::write(&path, [1; 8192]).unwrap();
++        let spec = PartitionSpec { name: "super".into(), path: path.clone(), read_only: true };
++        let mut disk = CompositeDisk::new(&[spec], "test").unwrap();
++        disk.pin("super", vec![(1000, vec![2; 1000]), (5000, vec![3; 10])]);
++        let start = disk.layout()[0].1;
++        std::fs::write(&path, [9; 8192]).unwrap();
++        let expected = |at: u64| match at {
++            1000..2000 => 2,
++            5000..5010 => 3,
++            _ => 9,
++        };
++        for (at, len) in [(0, 8192), (0, 512), (512, 512), (999, 2), (1000, 1000), (1500, 100), (1999, 3002), (5009, 2), (6000, 10)] {
++            let mut data = vec![0; len];
++            disk.read_at(&mut data, start + at).unwrap();
++            assert!(data.iter().zip(at..).all(|(byte, at)| *byte == expected(at)), "{len} from {at}");
++        }
++        std::fs::remove_file(path).unwrap();
++    }
++
+     #[test]
+     fn composite_disk_has_a_valid_gpt_and_routes_partitions() {
+         let dir = std::env::temp_dir().join(format!("avo-disk-test-{}", std::process::id()));
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 87ff9df0fa83055e113567428efb54b793d567b7..c0d2856f385c9556aabd187cc29107f7c3b66dc6 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 15] = [
++pub const FEATURES: [&str; 18] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -22,6 +22,8 @@ pub const FEATURES: [&str; 15] = [
+     "loopback-guard",
+     // The `milestone` events, if the image sends them (milestones.rs).
+     "milestones",
++    // `--avb-min-rollback`, a floor for the rollback indexes (avb.rs).
++    "min-rollback",
+     // `motion` (sensors.rs).
+     "motion",
+     // `--instance` and `--runtime` have to be this user's with mode 0700.
+@@ -38,6 +40,12 @@ pub const FEATURES: [&str; 15] = [
+     // The `surface-…` commands (virtio/gpu/surfaces.rs). They are refused
+     // without a renderer that can copy into IOSurfaces.
+     "surfaces",
++    // `avo-vmm update`, its `--revert`, `update-confirm`, and the exit codes 80
++    // and 82 (instance.rs).
++    "updates-in-place",
++    // The engine starts only images signed with the key in `--avb-key`, and
++    // needs that flag (avb.rs).
++    "verified-boot",
+ ];
+ 
+ pub fn line() -> String {
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 67e0f6014ddd57d8a40a6f13b07a75c2916d9c15..8586edb5056aee10aaab59f46b1731a22ee7242f 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -648,6 +648,16 @@ impl Instance {
+         folder(&self.folder, self.held.lock().unwrap().ready().current.number)
+     }
+ 
++    /// The rollback indexes that an earlier release was confirmed with.
++    pub fn confirmed(&self) -> Indexes {
++        self.held.lock().unwrap().ready().rollback.clone()
++    }
++
++    /// Whether images with this vbmeta digest are the release that starts.
++    pub fn expects(&self, vbmeta: &str) -> Result<(), Problem> {
++        if self.held.lock().unwrap().ready().current.vbmeta == vbmeta { Ok(()) } else { Err(another_release()) }
++    }
++
+     /// Whether an update waits for `confirm`.
+     pub fn is_pending(&self) -> bool {
+         self.held.lock().unwrap().ready().waiting.is_some()
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index f09d2cc23bd58817d3151b138da569c1a28caf37..1aaa23dc0c3d800c1ad32e02f0dbe68a0380438f 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -8,11 +8,13 @@
+ //!                       [--timeout SECONDS] [--properties FILE] [--verbose]
+ //!                       [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--hwc client|host]
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+-//!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
++//!                       [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
++//!                       --avb-key FILE [--avb-min-rollback INDEX]
+ //!   avo-vmm state --instance DIR
+ //!   avo-vmm update <image dir> | --revert --instance DIR [--label TEXT]
++//!                       --avb-key FILE [--avb-min-rollback INDEX]
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -22,7 +24,16 @@
+ //!
+ //! update puts a new release into an instance and keeps its data, and
+ //! update --revert goes back to the one before (instance.rs). The engine must
+-//! not run. This one answers `developer`: an update needs signed images.
++//! not run.
++//!
++//! --avb-key names the public key whose images this engine starts, as
++//! `avbtool extract_public_key` writes it (avb.rs). An image that does not
++//! lead back to it is refused with exit code 78 before anything runs, and a
++//! line `error: verified boot: <partition>: <word>: <reason>`.
++//!
++//! --avb-min-rollback is the lowest rollback index that may start, whatever
++//! instance.manifest says. That file sits where the images do, so whoever can
++//! change them can change it. The app passes this from its own bundle.
+ //!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+@@ -49,9 +60,6 @@
+ //! --shared-dir gives Android a folder on the Mac (virtio-fs, tag
+ //! avo_shared; virtio/fs.rs), which the daemon mounts at /sdcard/Avo Shared.
+ //!
+-//! --init-boot boots another init_boot.img than the image's: the daemon's
+-//! Magisk-patched copy when root is on (MagiskRoot.swift).
+-//!
+ //! --bluetooth starts that controller as Android's Bluetooth controller
+ //! (bluetooth.rs): Avo's own `rootcanal` (scripts/build-bluetooth.sh), or the
+ //! Android Emulator's netsimd (Root Canal inside); without it Android's
+@@ -125,6 +133,7 @@ macro_rules! eprintln {
+ }
+ 
+ mod android;
++mod avb;
+ mod bluetooth;
+ mod bus;
+ mod camera;
+@@ -167,9 +176,9 @@ fn version() -> String {
+ }
+ 
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+-[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
++[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+@@ -207,7 +216,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut properties = None;
+     let mut shared_dir = None;
+     let mut bluetooth = None;
+-    let mut init_boot = None;
++    let mut avb_key = None;
++    let mut avb_min_rollback = 0;
+     let mut cellular = None;
+     let mut cameras = None;
+     let mut cpu = None;
+@@ -252,7 +262,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
+             "--hwc" => hwc = Some(value(i)?),
+             "--shared-dir" => shared_dir = Some(PathBuf::from(value(i)?)),
+             "--bluetooth" => bluetooth = Some(PathBuf::from(value(i)?)),
+-            "--init-boot" => init_boot = Some(PathBuf::from(value(i)?)),
++            // The guest would have another one on its disk than it runs.
++            "--init-boot" => return Err("--init-boot is only for the developer engine".into()),
++            "--avb-key" => avb_key = Some(PathBuf::from(value(i)?)),
++            "--avb-min-rollback" => avb_min_rollback = parse_index(&value(i)?)?,
+             "--cellular" => {
+                 let text = value(i)?;
+                 cellular = modem::Service::parse(&text.split(':').collect::<Vec<_>>()).map_err(|e| format!("bad --cellular: {e}"))?;
+@@ -325,10 +338,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, support, exit_on_reboot, refresh_rate,
++        bluetooth, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, support, exit_on_reboot, refresh_rate,
+     })
+ }
+ 
++fn parse_index(text: &str) -> Result<u64, String> {
++    text.parse().map_err(|_| "bad --avb-min-rollback (a whole number)".into())
++}
++
+ fn parse_label(text: String) -> Result<String, String> {
+     if !instance::is_label(&text) {
+         return Err("bad --label (1-128 of A-Z, a-z, 0-9, ., _ and -)".into());
+@@ -338,6 +355,7 @@ fn parse_label(text: String) -> Result<String, String> {
+ 
+ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+     let (mut images, mut revert, mut instance, mut label) = (None, false, None, "-".to_string());
++    let (mut avb_key, mut avb_min_rollback) = (None, 0);
+     let mut args = args.iter();
+     while let Some(arg) = args.next() {
+         let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
+@@ -345,8 +363,8 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+             "--revert" => revert = true,
+             "--instance" => instance = Some(PathBuf::from(value()?)),
+             "--label" => label = parse_label(value()?)?,
+-            // Nothing is signed here.
+-            "--avb-key" | "--avb-min-rollback" => _ = value()?,
++            "--avb-key" => avb_key = Some(PathBuf::from(value()?)),
++            "--avb-min-rollback" => avb_min_rollback = parse_index(&value()?)?,
+             other if images.is_none() && !other.starts_with("--") => images = Some(PathBuf::from(other)),
+             other => return Err(format!("unknown argument {other}")),
+         }
+@@ -354,7 +372,7 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+     if images.is_some() == revert {
+         return Err("update needs an image folder, or --revert".into());
+     }
+-    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label })
++    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label, avb_key, avb_min_rollback })
+ }
+ 
+ /// A name `ro.hardware` can hold that is also safe in a bootconfig value and
+@@ -458,9 +476,13 @@ mod tests {
+         assert_eq!(options.instance, root.join("instance"));
+         assert!(parse(&args(&["--disks"])).is_err(), "needs a value");
+         assert_eq!(options.shared_dir, None);
+-        assert_eq!(options.init_boot, None, "the image's own init_boot unless given");
+-        let rooted = parse(&args(&["--init-boot", "/vm/magisk/init_boot.img"])).unwrap();
+-        assert_eq!(rooted.init_boot, Some(PathBuf::from("/vm/magisk/init_boot.img")));
++        assert!(parse(&args(&["--init-boot", "/vm/magisk/init_boot.img"])).is_err(), "only what is signed runs");
++        assert_eq!((options.avb_key, options.avb_min_rollback), (None, 0));
++        let signed = parse(&args(&["--avb-key", "/k", "--avb-min-rollback", "1796428803"])).unwrap();
++        assert_eq!((signed.avb_key, signed.avb_min_rollback), (Some("/k".into()), 1_796_428_803));
++        for bad in ["-1", "", "18446744073709551616", "7x"] {
++            assert!(parse(&args(&["--avb-min-rollback", bad])).is_err(), "{bad}");
++        }
+         let shared = parse(&args(&["--shared-dir", "/Users/me/Avo Shared"])).unwrap();
+         assert_eq!(shared.shared_dir, Some(PathBuf::from("/Users/me/Avo Shared")));
+         // Reboots stay in the process unless the daemon asks otherwise.
+@@ -513,6 +535,7 @@ mod tests {
+         let parse = |line: &str| parse_update(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
+         let update = parse("/new --instance /i --avb-key /k --label v2 --avb-min-rollback 7").unwrap();
+         assert_eq!((update.images, update.instance, update.label), (Some("/new".into()), PathBuf::from("/i"), "v2".into()));
++        assert_eq!((update.avb_key, update.avb_min_rollback), (Some("/k".into()), 7));
+         let back = parse("--revert --instance /i --avb-key /k").unwrap();
+         assert_eq!((back.images, back.label.as_str()), (None, "-"));
+         for bad in ["", "/new", "--revert", "--instance /i", "/new --revert --instance /i", "/new /newer --instance /i", "/new --instance", "/new --instance /i --label a/b", "/new --instance /i --cpus 4"] {

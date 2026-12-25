@@ -24,7 +24,7 @@ CARGO_NET_OFFLINE=true Tools/Engine/build-avo-vmm.sh /path/to/avo.tar.gz
 
 ### Build the developer engine
 
-Use the developer engine to bring up a `userdebug` image. It keeps the serial console and the debug ramdisk overrides that the normal engine removes.
+Use the developer engine to bring up a `userdebug` image, or one that is unsigned or signed with a test key. It keeps the serial console and the debug ramdisk overrides that the normal engine removes, and starts images without [checking them](#verified-boot).
 
 ```sh
 Tools/Engine/build-avo-vmm.sh --dev
@@ -358,7 +358,7 @@ Build the app with `Tools/build-macos.sh`. Open **Android Runtime**, keep the co
 
 | App setting | Choose |
 | --- | --- |
-| Engine | `build/Engine/avo-vmm`, or `avo-vmm-dev` for development images |
+| Engine | `build/Engine/avo-vmm` for images signed with the app's key, or `avo-vmm-dev` for development images |
 | GPU renderer | The `build/Renderer` folder, or nothing for software rendering |
 | Android images | Your own image folder |
 
@@ -393,7 +393,7 @@ Both engines have these changes.
 - With a GPU renderer, a window can get its frames in IOSurfaces instead of the shared memory ring. See [Frames in IOSurfaces](#frames-in-iosurfaces).
 - Turning the microphone on opens it for a recording that is already running.
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
-- An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one. See [Exit codes](#exit-codes). Both variants report the same state, so this only concerns disks that ran under another engine.
+- An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one. See [Exit codes](#exit-codes). So neither engine can start an instance that the other one made.
 - `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New files get mode 0600 whatever the umask is, and new folders and sockets 0700. With `--shared-dir` the umask applies to all but the disks, because Android's files in that folder follow it too.
 - The first log line and `--version` name the variant.
 
@@ -403,15 +403,48 @@ The `harden` patches make these changes. The developer engine doesn't have them.
 | --- | --- | --- |
 | `--version` | `avo-vmm 0.1.0 release` | `avo-vmm 0.1.0 developer` |
 | First log line | `[vmm] avo-vmm 0.1.0 release` | `[vmm] avo-vmm 0.1.0 developer` |
+| Images | Only signed ones. See [Verified boot](#verified-boot) | Any |
+| Updates in place | Yes. See [Update an instance](#update-an-instance) | Refused |
+| Boot state Android sees | Green and locked | Orange and unlocked |
+| `super` and `vbmeta` in the guest | Read-only | Writable |
+| `--init-boot` | Refused | Boots that file |
 | SELinux in the boot configuration | Enforcing | Permissive |
 | Serial console | Off, and there is no `console.sock` | On, through `console.sock` and `console.log` |
 | Shutdown after parent exit or `SIGTERM` | Guest service | Guest service and `su 0 reboot -p` on the console |
 | `--properties` | Rejected | Added to the ramdisk as `adb_debug.prop` with `force_debuggable` |
 | EGL and shader cache settings with a GPU renderer | From the image | Added to the ramdisk the same way |
 
-Both engines report an unlocked orange boot state and write the kernel log to `kernel.log`.
+Both engines write the kernel log to `kernel.log`.
 
 The vsock shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
+
+### Verified boot
+
+`avo-vmm` starts an image only if everything leads back to one public key. It does a bootloader's half of Android Verified Boot, in `avb.rs`. Pass the key with `--avb-key FILE`, in the format that `avbtool extract_public_key` writes. There is no built-in key and no way to turn the check off. Without the flag the engine refuses to start.
+
+Every signature must be RSA with 2048, 4096 or 8192 bits and SHA-256 or SHA-512. Version 1.4 of the format is fine, but not its ML-DSA signatures. The engine refuses a chained image that is missing, and `boot`, `init_boot` or `vendor_boot` if no signature covers it.
+
+This is what gets checked, and what covers a change after that. All of these files are in a folder that your own programs can write while Android runs.
+
+| Image | Checked | If the file changes later |
+| --- | --- | --- |
+| `vbmeta` | At every start, against the key. Its flags must be zero | Android compares all five with the digest from the engine while it boots, and stops |
+| `vbmeta_system`, `vbmeta_system_dlkm`, `vbmeta_vendor_dlkm`, and the ones inside `boot` and `init_boot` | At every start, against the key that `vbmeta` names for each | The same |
+| `boot`, `init_boot`, `vendor_boot` | At every start, against their signed hashes | No effect. The engine runs the bytes it checked, from memory |
+| The partition table in `super` | At every start. It is unsigned, so both copies must be the same and name `system_b` at most once | No effect. Android gets the checked bytes from memory |
+| `system_other`, which is slot B's system in `super` | At every start, against the key and its signed hash tree | No effect, likewise |
+| All other partitions in `super` | One block of each, when an instance is made or updated | Android's dm-verity checks each block as it reads it |
+| `userdata`, `metadata`, `misc`, `frp` | Never. Android writes them | Nothing covers it. Android can lose its data this way |
+
+Android copies compiled app code out of `system_other` on its first boot. The stock image leaves it unsigned and mounts it without dm-verity, so `avo-vmm` refuses stock, also with the published test key. [release.py](../../Android/Image/release/README.md) signs it. An image without a `system_other` can start. The signed part stays in memory, which was 4.6 MB for a release.
+
+The one block of each partition is the top of its hash tree. It tells a folder that was mixed from two releases before anything runs. Trees of a kind that the engine can't compute, such as BLAKE2b, are left to Android.
+
+`instance.manifest` keeps the highest rollback index of each image that a confirmed release had. The engine refuses an image with a lower one. `--avb-min-rollback INDEX` sets a floor for all images on top, whatever the manifest says. It covers a first install, a start, `update` and `--revert`. `update` checks only the new images, so an instance whose release fell below the floor can't start but can still update. **An app must never carry a floor above the newest release it can install.**
+
+Android gets `verifiedbootstate=green`, `vbmeta.device_state=locked`, `vbmeta.public_key_digest`, the vbmeta size and digest, and `veritymode=enforcing`. When dm-verity finds a block that it can't repair, Android restarts. The engine then exits with 78 instead of starting it again, because the block would still be damaged.
+
+Three things hold against a program that runs as the same user on this Mac, because the signed app passes them in or checks them itself. They are the key, the lowest rollback index and the lowest image sequence. Everything in the instance folder protects against accidents and against the guest, and not against such a program. It can change the manifest and compute its sum again.
 
 ### Exit codes
 
@@ -419,8 +452,8 @@ These are ours. The last line on standard error starts with `error:`.
 
 | Code | Line | Meaning |
 | --- | --- | --- |
-| 78 | `error: verified boot: <partition>: <word>: <reason>` | The images are not what they should be |
-| 79 | `error: <instance>: <reason>` | The disks were made in another boot state. They are unchanged |
+| 78 | `error: verified boot: <partition>: <word>: <reason>` | The images did not pass. Only `avo-vmm` does this. Nothing ran, except when dm-verity found the damage. From `update` it is about the new images, and from `--revert` about the old ones |
+| 79 | `error: <instance>: <reason>` | The disks were made in another boot state or with another key. They are unchanged |
 | 80 | `error: update: <word>: <reason>` | The [update](#update-an-instance) didn't happen, and the instance is as it was |
 | 81 | `error: instance: busy: <reason>` | An engine or an update holds the instance |
 | 81 | `error: instance: none: <reason>` | `update` or `--revert` without an instance |
@@ -428,6 +461,20 @@ These are ours. The last line on standard error starts with `error:`.
 | 82 | `error: android: wipe: <reason>` | Android asked to erase its data while an update is pending |
 
 The word is for programs and stays the same. The reason is for people and can change.
+
+| Word for the images | Meaning |
+| --- | --- |
+| `no-key` | `--avb-key` is missing, or its file is not a public key |
+| `missing` | An image is not there, or holds no verified boot data |
+| `malformed` | The verified boot data or the table of partitions makes no sense, or needs a newer version |
+| `unsigned` | No signature covers the image |
+| `key` | Another key signed it |
+| `signature` | The signed data changed |
+| `flags` | The image turns verification off |
+| `hash` | The contents changed, or belong to another release |
+| `rollback` | It is older than a release this instance confirmed, or than `--avb-min-rollback` |
+
+If a `confirmed` instance answers with `rollback`, offer the update.
 
 | Word after `update:` | Meaning |
 | --- | --- |
@@ -437,7 +484,7 @@ The word is for programs and stays the same. The reason is for people and can ch
 | `not-pending` | Nothing to go back from |
 | `older` | A lower Android version or security patch. Android could not open the data |
 | `developer` | The developer engine makes no updates |
-| `io` | A file operation failed |
+| `io` | A file operation failed. Check that you own the instance folder and its mode is 0700. |
 
 ### Access to the Mac's own servers
 
@@ -453,6 +500,8 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | --- | --- | --- |
 | `--data-size-gib N` | The image's `userdata.img` | Creates a blank data disk of `N` GiB on first use |
 | `--label TEXT` | `-` | The app's name for the images, on first use. 1 to 128 characters of `A-Z a-z 0-9 . _ -`. `state` gives it back |
+| `--avb-key FILE` | None. `avo-vmm` needs it | The public key that must have signed the images. See [Verified boot](#verified-boot). `avo-vmm-dev` knows it only for `update` |
+| `--avb-min-rollback INDEX` | 0 | The lowest rollback index that may run, for all images |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
@@ -518,6 +567,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `live-microphone` | `microphone on` reaches a recording that is already running |
 | `loopback-guard` | Android can't reach the Mac's `127.0.0.1` unless you pass `--allow-host-loopback` |
 | `milestones` | The `milestone` events, if the image sends them. See [Milestones](#milestones) |
+| `min-rollback` | `--avb-min-rollback`. Only in `avo-vmm` |
 | `motion` | The `motion` command |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `return-free-memory` | `--return-free-memory` |
@@ -525,8 +575,10 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `subscribe-displays` | `subscribe` takes display numbers or `none` |
 | `surface-subscriptions` | Rules 20 to 22 of the surface protocol. An app can leave a display out of `subscribe` while its window is hidden and keep the pool. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `surfaces` | The `surface-` commands. The engine refuses `surface-enable` with software rendering, or with a renderer that has no surface copies |
+| `updates-in-place` | `update`, `--revert`, `update-confirm`, exit 80 and 82. Only in `avo-vmm` |
+| `verified-boot` | It needs `--avb-key` and starts only images signed with that key. Only in `avo-vmm` |
 
-Both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
+Apart from those three, both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
 
 ### Frames in IOSurfaces
 
@@ -632,7 +684,7 @@ Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB
 
 Emulatte keeps a private snapshot of the nine images and identifies the set by file contents. Selecting a new folder with identical files reopens the same instance. Selecting changed images creates another instance. Normal restarts use the snapshot even if the original folder moves.
 
-The engine copies the images into the instance on the first start and never needs the folder again. All eight images have to be there.
+At first start the engine copies the eight system images into the instance. It creates a blank data disk for a requested size or uses the ninth image, `userdata.img`, as a template. Later starts use the instance folder.
 
 ```text
 instance.manifest   which folder starts, and whether an update waits
@@ -644,7 +696,7 @@ disks-1/            one release: its eight images and the four data disks
 disks-2/            the next release, while an update waits
 ```
 
-The engine never writes the eight images again. The guest can write `super.img` and `vbmeta.img`. It refuses separate `--userdata` or `--disks` paths. One engine at a time can use an instance. It locks `vm.lock` there, and the lock ends with the engine, also when it is killed. Stop the VM before backing up the instance, and restore the whole folder together.
+The engine never writes the eight images again. With `avo-vmm-dev` the guest can write `super.img` and `vbmeta.img`. It refuses separate `--userdata` or `--disks` paths. One engine at a time can use an instance. It locks `vm.lock` there, and the lock ends with the engine, also when it is killed. Stop the VM before backing up the instance, and restore the whole folder together.
 
 **The engine removes a `disks-` folder only if the manifest says that it may.** The manifest names a folder as being made before the folder exists, and as going away before it goes. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data.
 
@@ -662,8 +714,8 @@ This prints one line and exits with 0. It starts nothing, changes nothing and ta
 
 ```text
 state=none clone=yes
-state=confirmed current=1 label=remix-3 vbmeta=<64 hex digits> boot=orange data-size=68719476736 clone=yes
-state=pending attempts=1 current=2 label=remix-4 vbmeta=<64 hex digits> previous=1 previous-label=remix-3 previous-vbmeta=<64 hex digits> boot=orange data-size=68719476736 clone=yes
+state=confirmed current=1 label=a91b vbmeta=<64 hex digits> android=17 patch-system=2026-12-05 patch-vendor=2026-12-05 patch-boot=2026-12-05 rollback=1796428801 boot=green key=<64 hex digits> data-size=68719476736 clone=yes
+state=pending attempts=1 current=2 label=5f2c vbmeta=<64 hex digits> android=17 patch-system=2027-01-05 patch-vendor=2027-01-05 patch-boot=2027-01-05 previous=1 previous-label=a91b previous-vbmeta=<64 hex digits> rollback=1796428801 boot=green key=<64 hex digits> data-size=68719476736 clone=yes
 state=damaged reason=no-manifest
 ```
 
@@ -682,7 +734,9 @@ state=damaged reason=no-manifest
 | `attempts` | Only while `pending`. Starts of the new release that did not end because somebody asked. A running one counts |
 | `label` | What `--label` said, or `-` |
 | `vbmeta` | The SHA-256 of all vbmeta structs, as Android has it in `ro.boot.vbmeta.digest` |
-| `boot` | `orange`. An instance made by an engine with verified boot has `green`, `key` and what its signed images say about themselves |
+| `android`, `patch-system`, `patch-vendor`, `patch-boot` | The Android version and security patch levels of `current`, from its signed properties. Not there with `boot=orange`, or if the images don't say all four |
+| `rollback` | The highest index that a confirmed release of this instance had. Not there with `boot=orange` |
+| `boot`, `key` | `green` and the SHA-256 of the public key, or `orange` without a key. Fixed when the instance is made |
 | `data-size` | Bytes of `userdata.img` |
 | `clone` | Whether the volume can clone files |
 | `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for |
@@ -696,7 +750,7 @@ avo-vmm update IMAGES --instance DIR --avb-key FILE [--label TEXT] [--avb-min-ro
 avo-vmm update --revert --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
 ```
 
-Both engines refuse updates for now, with `error: update: developer`. An update needs images that the engine can verify.
+The developer engine refuses updates because it does not verify image signatures.
 
 The first puts a new release into an instance and keeps its data. The second goes back to the release from before. Both need a stopped engine, and print the new `state` line last. You can end them at any time and look at `state` afterwards. The package's `userdata.img` is never used for an existing instance.
 
@@ -741,6 +795,13 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | Refresh rate | 24 to 240 Hz |
 | `instance.manifest` | 64 KiB. A real one is under 1 KiB |
 | `--label` | 128 characters |
+| `--avb-min-rollback` | A whole number up to 2^64 - 1 |
+| Each `vbmeta` structure | Up to 64 KiB |
+| Boot images | Up to 2 GiB each |
+| Partition table in `super` | Up to 1 MiB per metadata copy |
+| Top block read to check a partition against its image set | Up to 1 MiB on supported hash trees. The test images use 4 KiB. |
+| Android version in the release facts | Up to 32 ASCII digits and dots |
+| Signed part of `system_other` | Up to 2 GiB. It stays in memory. |
 | Free space for an update | 2 GiB, and the size of the images that can't be cloned. The 2 GiB are an estimate of what the first boot of a new release writes |
 
 Display 0 belongs to Android System. Displays 1 to 15 each support ten touch contacts, with one keyboard and one gamepad across the VM. Android's multi-file EGL cache is 128 MiB. The engine's Mac GPU cache uses up to 2 GiB, a 512 MiB file limit and a 30-day retention period. Console logs rotate at 16 MiB. The hybrid vsock transport accepts up to 256 guest-initiated connections and uses a 256 KiB host receive buffer per connection. Darwin's Unix socket paths leave 103 bytes for the complete path before the terminating NUL.
@@ -759,7 +820,7 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 277 passed for `avo-vmm`, 278 for `avo-vmm-dev`, and 4 ignored each. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). The developer engine has a test of its console more. The ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. No Android image sends [milestones](#milestones) yet, and no guest has run after an [update](#update-an-instance).
+The engine's own tests pass for both engines, with 299 passed and 5 ignored for `avo-vmm`, and 278 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed releases on an M3 Pro and refused changed ones. This version has not run with a guest.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 

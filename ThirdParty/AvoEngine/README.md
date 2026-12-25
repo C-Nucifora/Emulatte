@@ -41,11 +41,12 @@ the guest has free goes back to the Mac. A window can get its frames in
 IOSurfaces that the renderer fills.
 
 The last patches, named `harden`, set SELinux to enforcing, disable the serial
-console, remove debug ramdisk overrides and name the variant. `avo-vmm` has
-every patch. `avo-vmm-dev` leaves out the `harden` patches.
+console, remove debug ramdisk overrides, name the variant and start only images
+signed with a given key. `avo-vmm` has every patch. `avo-vmm-dev` leaves out the
+`harden` patches.
 
-Under `engine/hvf/vmm/src` the patches add `features.rs`, `instance.rs`,
-`instance/`, `milestones.rs`, `stats.rs`, `virtio/balloon.rs`,
+Under `engine/hvf/vmm/src` the patches add `avb.rs`, `avb/`, `features.rs`,
+`instance.rs`, `instance/`, `milestones.rs`, `stats.rs`, `virtio/balloon.rs`,
 `virtio/gpu/surfaces.rs` and `virtio/gpu/surfaces/`, and change these files.
 
 - `android.rs`, `control.rs`, `cuttlefish.rs`, `disk.rs`, `frames.rs`,

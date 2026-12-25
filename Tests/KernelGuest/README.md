@@ -37,7 +37,8 @@ sha256sum "$out/init" "$out"/*.cpio "$out"/*.img
 ```
 
 Use the two images with the matching kernel and the existing disposable
-test disks. The packer writes only the init and vendor ramdisks. Pin the Go
+test disks. Start them with `avo-vmm-dev`, because the normal engine boots only
+signed images. The packer writes only the init and vendor ramdisks. Pin the Go
 toolchain, modules and `mkbootimg.py` version when comparing hashes.
 
 ## Check the displays
