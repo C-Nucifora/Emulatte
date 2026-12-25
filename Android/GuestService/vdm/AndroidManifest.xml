@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.local.emulatte.guest.vdm">
+    <!-- CDM checks the feature declaration even for self-managed associations. -->
+    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
+    <!-- Associate the Mac without Bluetooth discovery. -->
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_SELF_MANAGED" />
+    <!-- Request the nearby streaming role for this association. -->
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING" />
+    <!-- The streaming role grants permission to create the virtual device. -->
+    <uses-permission android:name="android.permission.CREATE_VIRTUAL_DEVICE" />
+    <!-- Dedicated input and focus require trusted displays. -->
+    <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" />
+    <!-- A secure display can host apps that did not opt into remote displays. -->
+    <uses-permission android:name="android.permission.CAPTURE_SECURE_VIDEO_OUTPUT" />
+</manifest>

@@ -17,6 +17,7 @@ android_app {
     platform_apis: true,
     java_version: "17",
     srcs: ["src/**/*.java"],
+    additional_manifests: ["vdm/AndroidManifest.xml"],
     jni_libs: [
         "libplayerguest_jni",
         "libplayer_vdm_jni",
@@ -24,7 +25,10 @@ android_app {
     optimize: {
         enabled: false,
     },
-    required: ["privapp-permissions-org.local.emulatte.guest"],
+    required: [
+        "privapp-permissions-org.local.emulatte.guest",
+        "privapp-permissions-org.local.emulatte.guest-vdm",
+    ],
 }
 
 cc_library_shared {
@@ -68,6 +72,14 @@ prebuilt_etc {
     system_ext_specific: true,
     sub_dir: "permissions",
     src: "privapp-permissions-org.local.emulatte.guest.xml",
+    filename_from_src: true,
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-org.local.emulatte.guest-vdm",
+    system_ext_specific: true,
+    sub_dir: "permissions",
+    src: "vdm/privapp-permissions-org.local.emulatte.guest-vdm.xml",
     filename_from_src: true,
 }
 

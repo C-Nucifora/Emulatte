@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="org.local.emulatte.guest">
+        <!-- Allow local association without device discovery. -->
+        <permission name="android.permission.REQUEST_COMPANION_SELF_MANAGED" />
+        <!-- Allow CDM to request the nearby streaming profile. -->
+        <permission name="android.permission.REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING" />
+    </privapp-permissions>
+</permissions>

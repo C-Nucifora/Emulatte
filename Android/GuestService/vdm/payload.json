@@ -1,0 +1,19 @@
+{
+    "overlays": [
+        {
+            "name": "EmulatteCompanion",
+            "package": "org.local.emulatte.companion",
+            "resources": "Android/GuestService/vdm/overlay/frameworks/base/core/res/res",
+            "partition": "system_ext"
+        }
+    ],
+    "files": [
+        {
+            "source": "Android/GuestService/vdm/privapp-permissions-org.local.emulatte.guest-vdm.xml",
+            "destination": "system_ext/etc/permissions/privapp-permissions-org.local.emulatte.guest-vdm.xml"
+        }
+    ],
+    "policy": [
+        "Android/GuestService/vdm/sepolicy/private/player_guest_vdm.te"
+    ]
+}

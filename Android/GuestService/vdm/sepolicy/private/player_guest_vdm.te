@@ -1,0 +1,4 @@
+# Walk /dev/dri to reach Cuttlefish's render node.
+allow player_guest_app gpu_device:dir search;
+# Import a gralloc DMA-BUF and query its virtio resource on renderD128.
+allow player_guest_app gpu_device:chr_file { open read write ioctl };

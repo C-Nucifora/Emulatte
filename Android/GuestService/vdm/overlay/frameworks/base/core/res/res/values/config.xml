@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Ask CDM to skip eligible prompts for this package. -->
+    <string-array name="config_companionDevicePackages" translatable="false">
+        <item>org.local.emulatte.guest</item>
+    </string-array>
+    <!-- Match the package above to the AOSP development platform certificate only. -->
+    <string-array name="config_companionDeviceCerts" translatable="false">
+        <item>C8:A2:E9:BC:CF:59:7C:2F:B6:DC:66:BE:E2:93:FC:13:F2:FC:47:EC:77:BC:6B:2B:0D:52:C1:1F:51:19:2A:B8</item>
+    </string-array>
+</resources>

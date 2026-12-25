@@ -53,6 +53,11 @@ final class RequestHandler {
         }
         String op = requireString(request, "op");
         switch (op) {
+            case "vdm.session", "vdm.frames" -> {
+                org.local.emulatte.guest.vdm.VdmSession.serve(
+                        mContext, request, new VdmChannel(mContext, in, out));
+                return true;
+            }
             case "list" -> mApps.list(reply);
             case "image.info" -> reply.put("image", ImageInfo.read());
             case "displays" -> mDisplays.list(reply);

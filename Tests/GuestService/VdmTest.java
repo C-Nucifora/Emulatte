@@ -1,0 +1,75 @@
+package org.local.emulatte.guest.vdm;
+
+/** Host tests for display coordinates, one-shot launches and buffer ownership. */
+final class VdmTest {
+    public static void main(String[] args) {
+        Geometry geometry = new Geometry(1920, 1080, 320);
+        check(geometry.bytes() == 8294400);
+        check(new Geometry(32768, 32768, 480).bytes() == 4294967296L);
+        check(Geometry.axis(2399, 2400, 1200) == 1199);
+        check(Geometry.axis(120, 600, 1200) == 240);
+        check(Geometry.axis(0, 1, 1200) == 0);
+        reject(() -> new Geometry(0, 1, 1));
+        reject(() -> new Geometry(1, 2, -1));
+        reject(() -> new Geometry(Integer.MAX_VALUE, Integer.MAX_VALUE, 1));
+        reject(() -> Geometry.axis(-1, 10, 20));
+        reject(() -> Geometry.axis(10, 10, 20));
+        System.out.println("pass: geometry, stride-free byte counts and scaled touch axes");
+
+        LaunchTokens<String> tokens = new LaunchTokens<>();
+        String ticket = tokens.issue(42, "browser", "view");
+        reject(() -> tokens.take(ticket, 42, "browser"));
+        reject(() -> tokens.take(ticket, 43, "editor"));
+        check("view".equals(tokens.take(ticket, 43, "browser")));
+        reject(() -> tokens.take(ticket, 43, "browser"));
+        String cancelled = tokens.issue(42, "browser", "cancel");
+        String other = tokens.issue(43, "editor", "other");
+        tokens.close(42);
+        reject(() -> tokens.take(cancelled, 44, "browser"));
+        check("other".equals(tokens.take(other, 42, "editor")));
+        String ignored = tokens.issue(42, "browser", "ignore");
+        tokens.discard(ignored);
+        reject(() -> tokens.take(ignored, 43, "browser"));
+        System.out.println("pass: replay tickets check target, origin, lifetime and single use");
+
+        FrameLease old = new FrameLease(Long.MAX_VALUE, 11);
+        reject(() -> old.attach(10));
+        old.attach(11);
+        reject(() -> old.attach(11));
+        check(old.publish() == 1);
+        reject(old::publish);
+        check(!old.release(17, 11, 1));
+        check(!old.release(Long.MAX_VALUE, 11, 2));
+        check(!old.release(Long.MAX_VALUE, 12, 1));
+        check(!old.retire());
+        FrameLease resized = new FrameLease(Long.MAX_VALUE, 12);
+        resized.attach(12);
+        check(resized.publish() == 1);
+        check(old.release(Long.MAX_VALUE, 11, 1));
+        check(!old.release(Long.MAX_VALUE, 11, 1));
+        check(old.publish() == 0);
+        check(old.detach());
+        reject(() -> old.attach(11));
+        check(!resized.detach());
+        resized.attach(12);
+        check(resized.publish() == 2);
+        check(!resized.release(Long.MAX_VALUE, 12, 1));
+        check(resized.release(Long.MAX_VALUE, 12, 2));
+        check(!resized.detach());
+        check(resized.retire());
+        System.out.println("pass: resize, stale releases, disconnect, reattach and disposal");
+    }
+
+    private static void reject(Runnable operation) {
+        try {
+            operation.run();
+        } catch (IllegalArgumentException | IllegalStateException | ArithmeticException expected) {
+            return;
+        }
+        throw new AssertionError("accepted invalid operation");
+    }
+
+    private static void check(boolean valid) {
+        if (!valid) throw new AssertionError();
+    }
+}
