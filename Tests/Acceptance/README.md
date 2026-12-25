@@ -16,10 +16,10 @@ the private engine socket directory and `SERIAL` to this same guest.
 python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME" --adb "$SERIAL"
 ```
 
-Budget one to three minutes for the default run on a responsive guest. This
-is an estimate. Nobody has timed the live path. A simulator run takes about
-2 to 3 seconds on Linux. Each missing event can add a full timeout. Human prompts
-have no deadline.
+Budget one to three minutes for the default run on a responsive guest.
+An earlier 162-row run took 13 seconds. These revisions still need a
+device run. A simulator run takes about 2 to 3 seconds on Linux. Each missing
+event can add a full timeout. Human prompts have no deadline.
 
 The default runs safe checks and checks that restore their changes. It sends
 invalid requests and tests protected packages, including refusal of removal.
@@ -29,15 +29,33 @@ own test files. Use a fresh guest because opening activities can affect task
 history. The engine cannot restore a previous GPS fix. Keep reports private.
 
 For OBB access, allow the guest service to install unknown apps on an ongoing
-basis and restart Android first. Grant notification access to test the listener.
+basis and restart Android first. A setup refusal skips the affected checks.
+For `refused`, allow the service and reboot. For `unavailable`, reboot.
+Invalid inputs pass only on the expected name or missing-file error.
+Grant notification access to test the listener.
 See the [guest instructions](../../Android/GuestService/README.md).
+
+The port subscription opens before launch. It checks the buffered events
+after the app has drawn because an idle display may publish no frames.
+
+The suite reads the host items, reply fields and lock codes from the
+[guest contract](../../Android/GuestService/protocol.json). Each host item
+must appear once across `following` and `held`. The suite tests appearance,
+languages, font scale, 24-hour time, Reduce Motion and Increase Contrast.
+It skips held items, custom animation or contrast values and new items
+without a safe restoration procedure.
+
+On a fresh image an unset night mode means light. An absent locale list
+uses `persist.sys.locale`, then `ro.product.locale`. After restoring the live
+value the suite removes settings that were absent, restores the saved
+locale property and checks the result. A denied restoration fails the row.
 
 ### Options
 
 - Omit `--adb` to skip checks that need an outside observer or cleanup.
   With adb the runner reads settings, time, package names, Downloads, resumed
-  activities and logcat. It uses adb writes only to restore automatic time,
-  remove a previously absent time format and delete this run's Downloads.
+  activities and logcat. It uses adb writes only to restore settings, the
+  original persistent locale and this run's Downloads folder contents.
   It sends operations under test through the guest and engine sockets.
 - `--port` selects an unused port from 1 to 15. It defaults to 1. The suite
   uses 720 by 1280 and 960 by 720 at 60 Hz. `--package` selects a launcher

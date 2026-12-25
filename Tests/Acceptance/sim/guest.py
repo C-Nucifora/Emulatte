@@ -1,16 +1,17 @@
 """Guest state and event sources for the socket simulator."""
 
 import base64
+import shutil
 import struct
 import time
 import uuid
 import zlib
 
 SERVICE = "org.local.emulatte.guest"
-PERSONAL = {"clipboard.get", "clipboard.set", "file.import", "file.export", "folder.attach",
-            "obb.list", "obb.import", "obb.remove"}
+PERSONAL = {"clipboard.get", "clipboard.set", "file.import", "file.export", "folder.attach"}
 MANAGE = {"uninstall", "app.info", "app.stop", "app.settings", "app.clear.request"}
-DEFAULTS = dict(appearance="light", languages=["en-US"], hour24=False, fontScale=1.0)
+DEFAULTS = dict(appearance="light", languages=["en-US"], hour24=False, fontScale=1.0,
+                reduceMotion=False, increaseContrast=False)
 
 
 def error(message, code=None):
@@ -55,12 +56,21 @@ class Android:
 
     def deny(self, op, req):
         if self.locked:
-            if op in PERSONAL | {"content.offer", "settings.open"} | (MANAGE - {"app.info"}):
+            if (op in PERSONAL or op.startswith("obb.")
+                    or op in {"content.offer", "settings.open"} | (MANAGE - {"app.info"})):
                 return error("Unlock Android", "locked")
         if op in MANAGE or op.startswith("obb."):
             package = req["package"]
             if package not in self.installed and package not in (SERVICE, self.app["package"]):
-                return error("No such package", "not_installed" if op in MANAGE else None)
+                return error("No such package", "not_installed")
+            if op.startswith("obb."):
+                if "obb_refused" in self.faults:
+                    return error("Install source denied", "refused")
+                if "obb_unavailable" in self.faults:
+                    return error("Restart Android", "unavailable")
+                if "obb_legacy" in self.faults:
+                    return error("Allow Emulatte Guest Service to install unknown apps "
+                                 "in Android Settings, then restart Android for expansion file access.")
             if (package == SERVICE and op in ("app.stop", "app.clear.request", "uninstall")
                     or op == "uninstall" and package not in self.installed):
                 return error("Protected package", "refused")
@@ -223,7 +233,8 @@ class Android:
         if (fields.get("appearance", "light") not in ("light", "dark")
                 or not 0.85 <= fields.get("fontScale", 1) <= 2
                 or not fields.get("languages", [True])
-                or type(fields.get("hour24", True)) is not bool
+                or any(type(fields.get(key, True)) is not bool
+                       for key in ("hour24", "reduceMotion", "increaseContrast"))
                 or not set(fields.get("resume", [])) <= DEFAULTS.keys()):
             raise ValueError("Bad setting")
         for key, current in self.settings.items():
@@ -235,11 +246,12 @@ class Android:
                 self.held.add(key)
             if key in fields and key not in self.held:
                 self.settings[key] = self.last[key] = fields[key]
-        return dict(following=sorted(DEFAULTS.keys() - self.held))
+        return dict(following=sorted(DEFAULTS.keys() - self.held), held=sorted(self.held))
 
     def launcher_entries(self):
         apps = [dict(package=p, activity=p + ".Main", label=p) for p in self.installed]
-        return [dict(a, versionName="1", versionCode=1, category=-1) for a in [self.app, *apps]]
+        return [dict(a, versionName="1", versionCode=1, category=-1, system=a is self.app)
+                for a in [self.app, *apps]]
 
     def operation(self, op, req):
         package = req.get("package")
@@ -255,7 +267,7 @@ class Android:
                 return error("Action refused", "refused")
             return {}
         if op == "image.info":
-            return dict(image=dict(revision="test", payloadSHA256="", stockBuild="", fingerprint="",
+            return dict(image=dict(revision="test", features=[], payloadSHA256="", stockBuild="", fingerprint="",
                                    release="17", sdk="37", type="userdebug", securityPatch=""))
         if op == "icon":
             if not self.icons:
@@ -299,13 +311,15 @@ class Android:
             files = self.obb.setdefault(package, {})
             if op == "obb.list":
                 return dict(files=[dict(name=n, size=len(data)) for n, data in files.items()],
-                            free=1 << 30)
+                            free=shutil.disk_usage(self.runtime).free)
             name = req["name"]
             if not name.endswith(".obb") or "/" in name:
-                raise ValueError("Bad OBB name")
+                raise ValueError("name must be a single .obb file name of at most 255 UTF-8 bytes")
             if op == "obb.import":
                 files[name] = req["data"]
             elif op == "obb.remove":
+                if name not in files:
+                    raise ValueError("No such expansion file.")
                 del files[name]
         elif op in ("notifications.status", "notifications.request"):
             return dict(allowed=self.notifications)

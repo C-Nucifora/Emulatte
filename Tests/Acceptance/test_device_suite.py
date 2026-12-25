@@ -9,7 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from device_suite import Suite, main, parse_args
+from device_common import OPERATIONS
+from device_state import SETTINGS
+from device_suite import PAGES, Suite, main, parse_args
+from protocol import Rejected
 from frames import Unavailable
 from sim import Simulator
 from sim.guest import DEFAULTS
@@ -75,6 +78,10 @@ class DeviceTests(unittest.TestCase):
         readme = (Path(__file__).resolve().parents[2] / "Android/GuestService/README.md").read_text()
         table = readme.split("| `op` | Request fields |")[1].split("\n\n")[0]
         documented = set(re.findall(r"^\| `([\w.]+)`", table, re.M))
+        self.assertEqual(documented, set(OPERATIONS), "Update the guest contract and README together")
+        pages = readme.split("| `page` | Android action |")[1].split("\n\n")[0]
+        self.assertEqual(PAGES, re.findall(r"^\| `([\w.]+)`", pages, re.M),
+                         "Update settings.open pages in device_suite.py and sim/guest.py")
         missing = documented - set(self.sim.operations)
         self.assertFalse(missing, f"New guest operations: {sorted(missing)}. Add normal checks in "
                          "device_suite.py, lock rules in device_state.py and replies in sim/guest.py.")
@@ -125,6 +132,90 @@ class DeviceTests(unittest.TestCase):
         self.assertNotIn("shutdown", self.sim.operations)
         self.assertNotIn("microphone on", self.sim.commands)
         self.assert_restored()
+
+    def test_filtered_subscription_sees_first_publication_at_launch(self):
+        self.start(faults={"idle"})
+        rows = self.run_suite("--timeout", "1")
+        self.assertEqual(rows["engine.subscribe.port"]["status"], "pass")
+        self.assertEqual(rows["launch"]["status"], "pass")
+
+    def test_host_fields_come_from_contract(self):
+        self.start()
+        suite = Suite(parse_args(["--runtime", str(self.root)]), self.sim)
+        with patch.dict(OPERATIONS["host.state"]["request"], {"futureItem?": "boolean"}):
+            with patch.object(suite, "call", return_value=dict(following=[*DEFAULTS, "futureItem"], held=[])):
+                self.assertIn("futureItem", suite.following())
+        for reply in [dict(following=[*DEFAULTS, "typo"], held=[]),
+                      dict(following=list(DEFAULTS), held=["languages"])]:
+            with patch.object(suite, "call", return_value=reply), self.assertRaises(ValueError):
+                suite.following()
+
+    def test_unset_android_settings_are_restored_after_both_configuration_writes(self):
+        suite = Suite(parse_args(["--runtime", str(self.root), "--adb", "fixture"]))
+        settings = {("system", "font_scale"): "1.0"}
+        props = {"persist.sys.locale": "", "ro.product.locale": "en-US"}
+        original = settings.copy()
+
+        def shell(_, command, *args):
+            if command == "getprop":
+                return props[args[0]]
+            if command == "setprop":
+                self.assertEqual(args, ("persist.sys.locale", "''"))
+                props[args[0]] = ""
+                return
+            self.assertEqual(command, "settings")
+            op, namespace, name, *values = args
+            key = namespace, name
+            if op == "get":
+                return settings.get(key, "null")
+            self.assertEqual(op, "delete")
+            del settings[key]
+
+        def guest(op, **args):
+            self.assertEqual(op, "host.state")
+            for key in args.keys() - {"resume"}:
+                value = args[key]
+                if key == "appearance":
+                    values = [1 if value == "light" else 2]
+                elif key == "languages":
+                    values = [",".join(value)]
+                    props["persist.sys.locale"] = value[0]
+                elif key == "fontScale":
+                    values = [value]
+                    settings[("system", "system_locales")] = "en-US"
+                elif key == "hour24":
+                    values = [24 if value else 12]
+                elif key == "reduceMotion":
+                    values = [int(not value)] * 3
+                else:
+                    values = [int(value), int(value), 2]
+                settings.update(zip(SETTINGS[key], map(str, values)))
+            return dict(following=list(DEFAULTS), held=[])
+
+        with patch.object(suite, "adb", side_effect=shell), patch.object(suite, "call", side_effect=guest):
+            for key in ("appearance", "fontScale", "languages", "hour24", "reduceMotion", "increaseContrast"):
+                with self.subTest(item=key):
+                    result = suite.apply(key)
+                    self.assertNotEqual(result["applied"], result["restored"])
+                    self.assertEqual(settings, original)
+                    self.assertEqual(props["persist.sys.locale"], "")
+
+    def test_obb_denials_do_not_count_as_invalid_input(self):
+        self.start()
+        for mode in ("obb_legacy", "obb_refused", "obb_unavailable"):
+            with self.subTest(mode=mode), redirect_stdout(self.output):
+                suite = Suite(parse_args(["--runtime", str(self.root)]), self.sim)
+                self.sim.faults = {mode}
+                suite.obb_checks()
+                checks = {row["check"]: row for row in suite.rows}
+                for name in ("obb.list", "obb.import.invalid.name", "obb.remove.invalid.missing"):
+                    self.assertEqual(checks[name]["status"], "skipped")
+                    message = checks[name]["evidence"]
+                    self.assertIn("restart Android", message)
+                    self.assertEqual("allow the guest" in message, mode != "obb_unavailable")
+        with patch.object(suite, "call", side_effect=Rejected({"error": "unrelated"})):
+            with self.assertRaisesRegex(ValueError, "unrelated"):
+                suite.invalid_obb("obb.import", "single .obb file name", name="bad.txt", size=0)
 
     def test_wrong_peers_fail_and_restore(self):
         self.start(faults={"density", "frozen", "echo"})

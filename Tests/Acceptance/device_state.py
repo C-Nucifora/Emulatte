@@ -3,17 +3,33 @@
 from contextlib import ExitStack
 import hashlib
 import select
+import shlex
 import time
 import uuid
 
-from device_common import HUMAN, RESTORE, ROOT, SAFE, fields, need
+from device_common import HUMAN, OPERATIONS, RESTORE, ROOT, SAFE, checked_reply, need
 from frames import Unavailable
 from launch import adb, foreground
 from protocol import receive, require
 
-SETTINGS = dict(appearance=("secure", "ui_night_mode"), hour24=("system", "time_12_24"),
-                fontScale=("system", "font_scale"), languages=("system", "system_locales"))
-TARGETS = dict(appearance="dark", hour24=True, fontScale=1.15, languages=["en-AU", "fr-FR"])
+SETTINGS = {
+    "appearance": [("secure", "ui_night_mode")],
+    "hour24": [("system", "time_12_24")],
+    "fontScale": [("system", "font_scale")],
+    "languages": [("system", "system_locales")],
+    "reduceMotion": [("global", name) for name in
+                     ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")],
+    "increaseContrast": [("secure", name) for name in
+                         ("contrast_level", "high_text_contrast_enabled", "accessibility_hct_rect_prompt_status")],
+}
+TARGETS = dict(appearance=("dark", "light"), hour24=(True, False), fontScale=(1.15, 1.0),
+               languages=(["en-AU", "fr-FR"], ["en-US"]), reduceMotion=(True, False),
+               increaseContrast=(True, False))
+
+
+def host_items():
+    return [key.rstrip("?") for key in OPERATIONS["host.state"]["request"]
+            if key.rstrip("?") != "resume"]
 
 
 class StateChecks:
@@ -72,7 +88,7 @@ class StateChecks:
         self.check("clock.set.pause", RESTORE, "host time plus 10 s after resume", self.clock)
         self.check("location.set", RESTORE, "both switch values and restoration", self.location)
         self.check("host.state.following", SAFE, "known item names", self.following)
-        for key in TARGETS:
+        for key in host_items():
             self.check("host.state." + key, RESTORE, "value applied and restored", self.apply, key)
         self.check("host.state.override", HUMAN, "stop following then resume", self.override)
 
@@ -119,42 +135,84 @@ class StateChecks:
         return f"on and off, restored enabled={initial}"
 
     def following(self, **args):
-        names = fields(self.call("host.state", **args), following=list)["following"]
-        require(len(names) == len(set(names)) and set(names) <= SETTINGS.keys(), str(names))
-        return names
+        reply = checked_reply("host.state", self.call("host.state", **args))
+        names = reply["following"] + reply["held"]
+        require(len(names) == len(set(names)) and set(names) == set(host_items()),
+                f"Expected each of {host_items()} once across following and held, got {names}")
+        return reply["following"]
 
     def read_host(self, key):
         if self.sim:
             return self.sim.settings[key]
-        value = self.setting(*SETTINGS[key])
+        values = [self.setting(*setting) for setting in SETTINGS[key]]
+        value = values[0]
         if key == "appearance":
-            need(value in ("1", "2"), f"Scheduled or unknown night mode {value}")
+            # The image uses AOSP's default night mode, MODE_NIGHT_NO.
+            need(value in ("1", "2", "null"), f"Scheduled or unknown night mode {value}")
             return "dark" if value == "2" else "light"
         if key == "hour24":
             need(value in ("12", "24", "null"), f"Unknown time format {value}")
             return None if value == "null" else value == "24"
         if key == "languages":
             if value in ("", "null"):
-                value = self.adb("shell", "getprop", "persist.sys.locale")
+                value = (self.adb("shell", "getprop", "persist.sys.locale")
+                         or self.adb("shell", "getprop", "ro.product.locale"))
             need(value, "no restorable locale list")
             return value.split(",")
+        if key in ("reduceMotion", "increaseContrast"):
+            motion = key == "reduceMotion"
+            scales = {float(v) if v != "null" else float(motion)
+                      for v in (values if motion else values[:2])}
+            if scales in ({0}, {1}):
+                return (0 if motion else 1) in scales
+            return "custom"
         need(value != "null" and 0.85 <= float(value) <= 2, f"Unknown font scale {value}")
         return float(value)
 
-    def restore_host(self, key, initial):
+    def saved_settings(self, key):
+        if self.sim:
+            return {}, None
+        # Android can persist font scale and locales in the same snapshot.
+        keys = ("fontScale", "languages") if key in ("fontScale", "languages") else (key,)
+        saved = {pair: self.setting(*pair) for item in keys for pair in SETTINGS[item]}
+        locale = self.adb("shell", "getprop", "persist.sys.locale") if "languages" in keys else None
+        return saved, locale
+
+    def restore_setting(self, pair, value):
+        if self.setting(*pair) != value:
+            if value == "null":
+                self.adb("shell", "settings", "delete", *pair)
+            else:
+                self.adb("shell", "settings", "put", *pair, shlex.quote(value))
+            self.wait_for(lambda: self.setting(*pair), lambda v: v == value)
+
+    def restore_locale(self, locale):
+        if self.adb("shell", "getprop", "persist.sys.locale") != locale:
+            self.adb("shell", "setprop", "persist.sys.locale", shlex.quote(locale))
+            self.wait_for(lambda: self.adb("shell", "getprop", "persist.sys.locale"), lambda v: v == locale)
+
+    def restore_host(self, key, initial, saved, locale):
+        # Restore each saved row even if the live configuration update fails.
+        with ExitStack() as cleanup:
+            if locale is not None:
+                cleanup.callback(self.restore_locale, locale)
+            for pair, value in saved.items():
+                cleanup.callback(self.restore_setting, pair, value)
+            if initial is not None:
+                self.following(resume=[key], **{key: initial})
+                self.wait_for(lambda: self.read_host(key), lambda v: v == initial)
         if initial is None:
-            self.adb("shell", "settings", "delete", *SETTINGS[key])
             self.following(resume=[key])
-        else:
-            self.following(resume=[key], **{key: initial})
         self.wait_for(lambda: self.read_host(key), lambda v: v == initial)
 
     def apply(self, key):
+        need(key in TARGETS, f"No restorable Android observation for {key}")
         initial = self.read_host(key)
+        need(initial != "custom", "custom Android settings cannot be restored through host.state")
         need(key in self.following(), "user override already active")
-        target = TARGETS[key]
-        if initial == target:
-            target = dict(appearance="light", hour24=False, fontScale=1.0, languages=["en-US"])[key]
+        saved, locale = self.saved_settings(key)
+        first, alternate = TARGETS[key]
+        target = alternate if initial == first else first
         restore = True
         try:
             following = self.following(**{key: target})
@@ -165,12 +223,13 @@ class StateChecks:
             self.wait_for(lambda: self.read_host(key), lambda v: v == target)
         finally:
             if restore:
-                self.restore_host(key, initial)
+                self.restore_host(key, initial, saved, locale)
         return dict(applied=target, restored=initial)
 
     def override(self):
         key = "hour24"
         start = self.read_host(key)
+        saved, locale = self.saved_settings(key)
         need(key in self.following(), "user override already active")
         try:
             self.following(resume=[key], hour24=True)
@@ -184,7 +243,7 @@ class StateChecks:
             require(key in self.following(resume=[key], hour24=True), "Still held")
             self.wait_for(lambda: self.read_host(key), lambda v: v is True)
         finally:
-            self.restore_host(key, start)
+            self.restore_host(key, start, saved, locale)
         return "12-hour choice held, resumed 24-hour time"
 
     @staticmethod

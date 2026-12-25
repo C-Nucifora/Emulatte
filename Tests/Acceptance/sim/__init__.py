@@ -316,10 +316,12 @@ class Simulator(Android):
                 self.changed.clear()
                 delay = None
                 if self.paused is None and self.screens:
-                    for screen in self.screens.values():
+                    active = [s for s in self.screens.values() if s.next_frame is not None]
+                    for screen in active:
                         if time.monotonic() >= screen.next_frame:
                             self.event(screen.paint())
-                    delay = min(s.next_frame for s in self.screens.values()) - time.monotonic()
+                    if active:
+                        delay = min(s.next_frame for s in active) - time.monotonic()
             self.changed.wait(delay)
 
     def command(self, line):
@@ -352,7 +354,10 @@ class Simulator(Android):
             self.screens[port] = screen
             self.display_event()
             self.event(screen.layout)
-            self.event(screen.paint())
+            if "idle" in self.faults and not self.launches:
+                screen.next_frame = None
+            else:
+                self.event(screen.paint())
         elif op == "touch":
             screen = self.screens[int(args[0])]
             if len(args) > 1:
@@ -388,6 +393,7 @@ class Simulator(Android):
                 screen.pattern = behaviour != "blank"
                 screen.transition = screen.pattern
                 self.event(screen.paint())
+                self.changed.set()
                 return {}
             raise ValueError("Unknown activity or display")
         if op == "test.lock":

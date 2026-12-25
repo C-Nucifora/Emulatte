@@ -20,18 +20,16 @@ import uuid
 from accessibility import AccessibilityChecks, check_text
 from frames import Unavailable, save_png
 from launch import LaunchLog, app_picture, baseline, check_pause, oriented_size
-from protocol import Engine, Guest, Unsupported, command, connect, receive, require
+from protocol import Engine, Guest, Rejected, Unsupported, command, connect, receive, require
 from device_state import StateChecks
-from device_common import HUMAN, RESTORE, ROOT, SAFE, SERVICE, STOP, fields, need, refused
+from device_common import HUMAN, RESTORE, ROOT, SAFE, SERVICE, STOP, checked_reply, fields, need, refused
 
 PAGES = "wifi apps notifications display languages datetime storage accessibility about".split()
-IMAGE = "revision payloadSHA256 stockBuild fingerprint release sdk type securityPatch".split()
 
 
 def displays(reply):
-    rows = fields(reply, displays=list)["displays"]
+    rows = checked_reply("displays", reply)["displays"]
     for d in rows:
-        fields(d, id=int, port=int, uniqueID=str, rotation=int, density=int, width=int, height=int)
         require(d["rotation"] in (0, 90, 180, 270) and min(d["density"], d["width"], d["height"]) > 0,
                 f"Bad display {d}")
     by_port = {d["port"]: d for d in rows}
@@ -141,7 +139,7 @@ class Suite(StateChecks, AccessibilityChecks):
 
     def inspect(self):
         self.check("list", SAFE, "launcher metadata", self.list_apps)
-        self.check("image.info", SAFE, "eight image strings", self.image)
+        self.check("image.info", SAFE, "build metadata and features", self.image)
         self.check("app.info", SAFE, "details matching list", self.app_info)
         for size in (None, 48, 1024):
             self.check(f"icon.{size or 'default'}", SAFE, "square PNG and adaptive flag", self.icon, size)
@@ -154,14 +152,13 @@ class Suite(StateChecks, AccessibilityChecks):
             ("clock.set", dict(millis=int(time.time()*1000), timezone="Invalid")),
             ("host.state", dict(fontScale=2.01)), ("host.state", dict(appearance="blue")),
             ("host.state", dict(hour24=24)), ("host.state", dict(languages=[])),
+            ("host.state", dict(reduceMotion=1)), ("host.state", dict(increaseContrast="yes")),
             ("host.state", dict(resume=["unknown"])), ("install", dict(package=self.missing, parts=[])),
             ("file.import", dict(name="bad/name", size=0)),
-            ("obb.import", dict(package=self.package, name="bad.txt", size=0)),
-            ("obb.remove", dict(package=self.package, name=self.token + ".obb")),
             ("content.offer", dict(package=self.package, display=0, text="a", files=["a"])),
         ]:
             suffix = {"icon": str(args.get("size")), "content.offer": "mixed",
-                      "install": "parts", "obb.remove": "missing", "obb.import": "name"}.get(
+                      "install": "parts"}.get(
                           op, "timezone" if "timezone" in args else next(iter(args)))
             self.check(f"{op}.invalid.{suffix}", SAFE, "error without code", self.reject, op, **args)
         for op in ("uninstall", "app.info", "app.stop", "app.settings", "app.clear.request"):
@@ -195,26 +192,19 @@ class Suite(StateChecks, AccessibilityChecks):
         return self.reject("uninstall", "refused", package=package)
 
     def list_apps(self):
-        reply = fields(self.call("list"), sdk=int, apps=list)
-        for a in reply["apps"]:
-            fields(a, package=str, activity=str, label=str, category=int, versionCode=int, versionName=str)
+        reply = checked_reply("list", self.call("list"))
         self.apps = reply["apps"]
         self.app = next((a for a in self.apps if a["package"] == self.package), None)
         require(reply["sdk"] > 0 and self.apps, "Expected a positive SDK and launcher activities")
         return dict(sdk=reply["sdk"], activities=len(self.apps), selected=self.app)
 
     def image(self):
-        image = self.call("image.info")["image"]
-        return fields(image, **dict.fromkeys(IMAGE, str))
+        return checked_reply("image.info", self.call("image.info"))["image"]
 
     def app_info(self):
         need(self.app, f"No launcher for {self.package}")
-        info = fields(self.call("app.info", package=self.package), label=str, versionName=str,
-                      versionCode=int, installed=int, updated=int, targetSdk=int, minSdk=int,
-                      system=bool, enabled=bool, activities=list, permissions=list)
-        for perm in info["permissions"]:
-            fields(perm, name=str, granted=bool)
-        for key in ("versionName", "versionCode"):
+        info = checked_reply("app.info", self.call("app.info", package=self.package))
+        for key in ("versionName", "versionCode", "system"):
             require(info[key] == self.app[key], f"{key} disagrees: {info[key]} vs {self.app[key]}")
         actual = {(a["activity"], a["label"]) for a in info["activities"]}
         expected = {(a["activity"], a["label"]) for a in self.apps if a["package"] == self.package}
@@ -378,7 +368,6 @@ class Suite(StateChecks, AccessibilityChecks):
             self.check("display.attach", RESTORE, f"{width} x {height} on free port", attach)
             self.check("displays.watch.add", SAFE, "new port in snapshot", self.watch_mode)
             self.check("engine.subscribe.port", SAFE, "only requested port", self.filtered)
-            self.check("launch", RESTORE, "sustained app content after launch", self.launch)
             self.check("adb.focus", SAFE, "launched package resumed on test display", self.focus)
             self.accessibility()
             resized = self.check("display.resize", RESTORE, "960 x 720 in both protocols", self.resize)
@@ -419,14 +408,20 @@ class Suite(StateChecks, AccessibilityChecks):
         return self.call(op, display=d["id"], **fields)
 
     def filtered(self):
-        need(self.display, "no test display")
         with ExitStack() as stack:
-            sock = connect(stack, self.args.runtime / "control.sock", self.args.timeout)
-            stream = stack.enter_context(sock.makefile("rb"))
-            command(sock, stream, f"subscribe {self.port}")
+            try:
+                need(self.display, "no test display")
+                sock = connect(stack, self.args.runtime / "control.sock", self.args.timeout)
+                stream = stack.enter_context(sock.makefile("rb"))
+                command(sock, stream, f"subscribe {self.port}")
+            finally:
+                # An idle display may never publish. Keep the subscription open
+                # across launch, and still test launch on older engines.
+                self.check("launch", RESTORE, "sustained app content after launch", self.launch)
             deadline = time.monotonic() + self.args.timeout
             seen = set()
             while time.monotonic() < deadline:
+                sock.settimeout(max(0, deadline - time.monotonic()))
                 event = stream.readline().decode().split()
                 require(event, "event socket closed")
                 if event[0] in ("frames", "frames-off", "frame"):
@@ -538,16 +533,50 @@ class Suite(StateChecks, AccessibilityChecks):
             sock.sendall(data)
             return receive(stream)
 
+    @staticmethod
+    def obb_error(error):
+        if error.code == "unavailable":
+            raise Unavailable("unavailable: restart Android for expansion file access")
+        if error.code == "refused" or (not error.code and "Allow Emulatte Guest Service to install"
+                                       in str(error)):
+            raise Unavailable("refused: allow the guest service to install unknown apps, "
+                              "then restart Android")
+
+    def invalid_obb(self, op, expected, **args):
+        try:
+            self.call(op, package=self.package, **args)
+        except Rejected as error:
+            self.obb_error(error)
+            require(error.code is None and expected in str(error), f"{error.code}: {error}")
+            return str(error)
+        raise ValueError("unexpected success")
+
     def obb_list(self):
-        reply = fields(self.call("obb.list", package=self.package), files=list, free=int)
+        try:
+            reply = self.call("obb.list", package=self.package)
+        except Rejected as error:
+            self.obb_error(error)
+            raise
+        reply = checked_reply("obb.list", reply)
         require(reply["free"] >= 0, "free space is negative")
-        items = reply["files"]
-        return {fields(f, name=str, size=int)["name"]: f["size"] for f in items}
+        return {f["name"]: f["size"] for f in reply["files"]}
 
     def obb_checks(self):
         name = self.token + ".obb"
         data = self.token.encode()
         before = self.check("obb.list", SAFE, "file names and sizes", self.obb_list)
+        listing = self.rows[-1]["evidence"]
+
+        self.check("obb.import.invalid.name", SAFE, "invalid file name", self.invalid_obb,
+                   "obb.import", "single .obb file name", name="bad.txt", size=0)
+
+        def missing():
+            if before is None:
+                raise Unavailable(f"Cannot establish a missing file. obb.list: {listing}")
+            need(name not in before, "test file already exists")
+            return self.invalid_obb("obb.remove", "No such expansion file", name=name)
+
+        self.check("obb.remove.invalid.missing", SAFE, "missing expansion file", missing)
 
         def write():
             need(before is not None and name not in before, "cannot establish fresh name")
