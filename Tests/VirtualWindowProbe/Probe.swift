@@ -65,6 +65,7 @@ final class Probe: NSObject, NSApplicationDelegate {
       keyEquivalent: "q")
     menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = application
     let window = NSMenu(title: "Window")
+    window.addItem(withTitle: "Back", action: #selector(Canvas.androidBack(_:)), keyEquivalent: "[")
     window.addItem(
       withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     menu.addItem(withTitle: "Window", action: nil, keyEquivalent: "").submenu = window

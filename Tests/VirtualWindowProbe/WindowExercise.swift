@@ -71,6 +71,7 @@ final class WindowExercise {
     case .second:
       guard let lime, let plum, session.focused(plum) else { return }
       scroll(plum, accepted: false)
+      session.back(in: plum)
       try typeA(in: plum, down: false)
       try typeA(in: plum, down: true)
       try typeA(in: plum, down: false)
@@ -109,6 +110,16 @@ final class WindowExercise {
         throw ProbeError("Closing Lime disturbed Plum.")
       }
       try tapA(plum)
+      if let window = plum.window {
+        guard let canvas = window.firstResponder as? Canvas else {
+          throw ProbeError("Plum lost its first responder when Lime closed.")
+        }
+        canvas.androidBack(nil)
+      } else {
+        session.back(in: plum)
+      }
+      expected.append(Input(plum, "down", keyCode: 4))
+      expected.append(Input(plum, "up", keyCode: 4))
       phase = .done
       close(plum)
     case .done: break

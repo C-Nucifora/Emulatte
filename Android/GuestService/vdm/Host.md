@@ -21,7 +21,7 @@ For a supervised test, start a disposable [VDM lab image](Gate2.md#lab-image-wit
 swift run VirtualWindowProbe --runtime "$RUNTIME" net.gsantner.markor org.cromite.cromite
 ```
 
-Keep Android System visible for consent. There is no consent timeout. If a package has several launchers, append a slash and the full activity class name. Click inside the picture before typing, including after switching windows. Drag a window edge, try full screen and close each window separately. Command-Q disconnects the session. A lost connection clears both pictures.
+Keep Android System visible for consent. There is no consent timeout. If a package has several launchers, append a slash and the full activity class name. Click inside the picture before typing or scrolling, including after switching windows. Right-click inside the picture or press Command-[ for Android Back. Escape sends Escape. Drag a window edge, try full screen and close each window separately. Command-Q disconnects the session. A lost connection clears both pictures.
 
 The probe reads CPU frames directly over the engine socket. It saves no images and makes no change to the app's display settings. A synthetic pass does not verify Android placement, physical keyboard input, protected content or GPU presentation.
 

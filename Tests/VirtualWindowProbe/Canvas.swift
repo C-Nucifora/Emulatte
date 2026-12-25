@@ -27,6 +27,18 @@ final class Canvas: NSView {
   override func mouseDragged(with event: NSEvent) { touch(.move, event) }
   override func mouseUp(with event: NSEvent) { touch(.up, event) }
 
+  override func rightMouseDown(with event: NSEvent) {
+    guard let panel, panel.content.contains(convert(event.locationInWindow, from: nil)) else {
+      return
+    }
+    panel.session.back(in: panel)
+  }
+
+  @objc func androidBack(_ sender: Any?) {
+    guard let panel else { return }
+    panel.session.back(in: panel)
+  }
+
   override func scrollWheel(with event: NSEvent) {
     guard let panel else { return }
     let phase: VirtualScroll.Phase

@@ -198,6 +198,19 @@ final class ProbeSession {
     } catch { fail(error) }
   }
 
+  func back(in panel: ProbePanel) {
+    guard let coordinator, let id = panel.id, focus.canType(in: id),
+      coordinator.acceptsInput(for: id)
+    else { return }
+    do {
+      // Keep Back separate from Escape and from any modifiers held in this view.
+      panel.resetInput()
+      try coordinator.send(.releaseInput, to: id)
+      try coordinator.send(.key(.down, keyCode: 4), to: id)
+      try coordinator.send(.key(.up, keyCode: 4), to: id)
+    } catch { fail(error) }
+  }
+
   func resize(_ panel: ProbePanel) {
     guard let coordinator, let id = panel.id, panel.picture?.id == id,
       !panel.resizing, !panel.closing, panel.desired != panel.geometry
