@@ -160,7 +160,7 @@ The separate [MoltenVK patch](moltenvk-patches) excludes a DXTn CPU decoder and 
 
 After signing the libraries, the script checks the MoltenVK symbols and embedded shader source for the excluded decoder. It runs four tests against the new renderer. The tests use this Mac's GPU, open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs stay out of the app.
 
-[`bc_3d_test`](../../Tests/Renderer/bc_3d_test.cpp) reports BC, ETC2 and EAC format support. On devices that support BC it copies supported 3D BC1, BC2 and BC3 textures to the GPU and back. It checks two mip levels and the padding between rows and slices. Compare its output on the same Mac before and after changing MoltenVK.
+[`bc_3d_test`](../../Tests/Renderer/bc_3d_test.cpp) reports BC, ETC2 and EAC format support. It asks Metal and Vulkan about BC compression on the same GPU and fails if they disagree. If Metal supports BC, the test requires at least one 3D BC1, BC2 or BC3 format to copy to the GPU and back. It checks two mip levels and the padding between rows and slices for each supported format. Compare its output on the same Mac before and after changing MoltenVK.
 
 The gfxstream patches supply `sequence_number_test`, `surface_copy_test` and `draw_count_test`.
 
@@ -568,6 +568,8 @@ When a control connection closes, the engine lets go of what that connection was
 
 The engine reads back every display while a plain `subscribe` is open. When the engine advertises `subscribe-displays`, the app names the displays it needs or sends `subscribe none`.
 
+When the engine checks who is watching a display, it drops disconnected streams as it finds them. Each new subscription also clears dead streams for other displays and for `subscribe none`. A client can close its write end and keep receiving events. There is no timer to wake the engine when the last reader leaves an idle display.
+
 `motion` uses Android's device axes and clamps each value to its sensor's range. New values reach Android at once, at most every 10 ms, and the guest repeats the latest to each app at the rate that app asked for.
 
 `stats` counts from the start of the engine process.
@@ -949,7 +951,7 @@ The engine refused a guarded revert after Android had used the pending disks. A 
 
 These command-line runs covered [instance storage](#instance-storage) and [updates](#update-an-instance). They leave the packaged app, GPU rendering on a signed image, hidden windows, local network filtering, microphone and discard behaviour to check separately.
 
-The engine's own tests pass for both engines, with 322 passed and 5 ignored for `avo-vmm`, and 301 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
+The engine's own tests pass for both engines, with 324 passed and 5 ignored for `avo-vmm`, and 303 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
 
 Before verified boot, both engines booted stock and remixed Android 17 images on an M3 Pro. The release engine now refuses those images. Device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. A second start of a remixed instance opened its data without an image folder. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending milestones.
 
