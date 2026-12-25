@@ -48,13 +48,19 @@ data disk writes. Cancel partway through, relaunch and choose **Download Android
 again. The store reuses saved parts if the server supports range requests.
 
 To boot a [release image](../Android/Image/release/README.md), check that
-`build/Engine/avo-vmm --features` lists `verified-boot`. If it is missing,
+`build/Engine/avo-vmm --features` lists `verified-boot` and `instance-state`. If either is missing,
 stop after testing the download. With a compatible engine, choose **Local engine**,
 set **Engine** to `build/Engine/avo-vmm` and set **Android public key** to the
 trusted `.avbpubkey` from the image signing system. This key verifies Android.
 The PEM key above verifies the download manifest. Keep the private keys off the Mac.
 Start a fresh instance for the first verified boot. Android ties its data to the
 boot state and signing key.
+
+At first start the engine copies the eight system images and creates the data
+disks. To test an in-place update, use a newer signed package and an engine
+that reports `updates-in-place`. Stop Android and choose **Install Update**.
+Unlock Android to finish. Until Emulatte confirms the new version, you can
+[go back to the previous release](Instances.md#the-way-back).
 
 ### Unlock Android
 
@@ -140,9 +146,9 @@ Follow the checks at the end of the [accessibility guide](../Runtime/Accessibili
 
 Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running.
 
-For a local engine, confirm with **Stop Android** if asked and wait for **Offline**. Click **Start Android** without reselecting the images. Emulatte reuses the private snapshot and data disk even if the original folder has changed. Unlock Android and check that Markor still has your note.
+For a local engine, confirm with **Stop Android** if asked and wait for **Offline**. Click **Start Android** without reselecting the images. The instance starts from its own disks even if the original folder has changed or gone. Unlock Android and check that Markor still has your note.
 
-To import an updated build, stop Android and click **Choose…** beside **Android images**. Select the folder again, even if its path is unchanged, then click **Start Android**. A new build gets its own data disk. Selecting identical images reopens the existing instance at its original capacity, even if you entered a different size.
+To try another build, stop Android and click **Choose…** beside **Android images**. Select the folder, even if its path is unchanged, then click **Start Android**. Choosing a folder always makes a new instance with an empty data disk. The instance you had stays in its folder. Only a signed release from the download can update an instance and keep its data, as [Instances and updates in the app](Instances.md) describes.
 
 ## Record each run
 

@@ -5,19 +5,19 @@ public enum BootFailure {
   public static func message(status: Int32, lastError: @autoclosure () -> String?, wasRunning: Bool)
     -> String?
   {
-    if status == 79 {
+    message(EngineRefusal(status: status, lastError: lastError()), wasRunning: wasRunning)
+  }
+
+  public static func message(_ refusal: EngineRefusal, wasRunning: Bool) -> String? {
+    if refusal.status == 79 {
       return "The engine couldn't confirm this instance's boot settings. Use the original engine, image and public key, or restore the complete instance from a backup."
     }
-    guard status == 78 else { return nil }
+    guard refusal.status == 78 else { return nil }
     if wasRunning {
       return "Android stopped because it found a damaged block. Download the signed image again and restore the instance from a good backup."
     }
     let fallback = "The Android image failed verification. Check the public key in Runtime and download the signed image again."
-    let prefix = "error: verified boot: "
-    guard let line = lastError(), line.hasPrefix(prefix) else { return fallback }
-    let fields = line.dropFirst(prefix.count).split(separator: ":", maxSplits: 2)
-    guard fields.count == 3 else { return fallback }
-    switch fields[1].trimmingCharacters(in: .whitespaces) {
+    switch refusal.word(of: "verified boot") {
     case "no-key":
       return "The Android public key is missing or isn't one. Choose a file from avbtool extract_public_key in Runtime. If Emulatte uses its built-in key, reinstall Emulatte."
     case "missing":
@@ -33,7 +33,7 @@ public enum BootFailure {
     case "flags":
       return "This Android image disables verification. Choose a release image with verification enabled."
     case "rollback":
-      return "This Android image is too old for this instance or for this version of Emulatte. Use a newer image. If the instance already has it, restore the complete instance from a backup."
+      return "This Android is older than this version of Emulatte allows, or older than this instance has run before. Check for an Android update in Runtime and install it. The update keeps your apps and data."
     default: return fallback
     }
   }

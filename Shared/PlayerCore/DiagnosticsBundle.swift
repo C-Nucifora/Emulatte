@@ -51,7 +51,7 @@ public struct DiagnosticsBundle: Sendable {
 
   private var instance: URL? {
     if settings.mode == .attach { return runtime }
-    return settings.selection.map(InstanceStore(support: support).directory(for:))
+    return settings.selection.map { InstanceStore(support: support).directory($0.id) }
   }
 
   /// Only the diagnostics sheet calls this. Save exactly what the person reviewed.
@@ -182,10 +182,11 @@ public struct DiagnosticsBundle: Sendable {
       manifest.omitted.append("Engine counters unavailable.")
     }
 
-    if let images = imageIdentity() {
-      try write("images.json", encoder.encode(images))
+    if let release = releaseNotes() {
+      encoder.dateEncodingStrategy = .iso8601
+      try write("release.json", encoder.encode(release))
     } else {
-      manifest.omitted.append("No readable image manifest for this instance.")
+      manifest.omitted.append("No readable record of this instance's Android release.")
     }
 
     if let androidLog {
@@ -317,7 +318,7 @@ extension DiagnosticsBundle {
 
   /// Names that Emulatte and the engine give their own files. They look like packages.
   private static let ownFile = try! NSRegularExpression(
-    pattern: #"(?<![\w./-])(?:avb\.rollback|bootconfig\.txt|disks\.manifest|"#
+    pattern: #"(?<![\w./-])(?:avb\.rollback|bootconfig\.txt|disks\.manifest|instance\.manifest|vm\.lock|"#
       + #"(?:kernel|console|logcat|avo-vmm|engine)(?:\.1)?\.log|"#
       + #"(?:boot|init_boot|vendor_boot|super|userdata|metadata|misc|frp|"#
       + #"vbmeta(?:_system|_system_dlkm|_vendor_dlkm)?)\.img)(?![\w/-]|\.\w)"#)
@@ -486,16 +487,6 @@ extension DiagnosticsBundle {
 
   private func engineInfo() -> Engine {
     var engine = Engine()
-    // A developer binary can be renamed avo-vmm. Check what the last boot actually requested.
-    if let instance, let boot = Self.read(instance.appending(path: "bootconfig.txt")) {
-      for line in String(decoding: boot.data, as: UTF8.self).split(whereSeparator: \.isNewline) {
-        let pair = line.split(separator: "=", maxSplits: 1).map {
-          $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-        }
-        if pair == ["androidboot.serialconsole", "1"] { engine.variant = "developer" }
-        if pair == ["androidboot.serialconsole", "0"] { engine.variant = "hardened" }
-      }
-    }
     guard settings.mode == .managed else { return engine }
     if let instance {
       if let data = Self.read(instance.appending(path: EngineExit.file))?.data,
@@ -516,7 +507,10 @@ extension DiagnosticsBundle {
       engine.variant = identity.variant
       engine.versionLine = identity.line
     } else if let binary = settings.engine(with: bundled) {
-      let developer = binary.lastPathComponent == "avo-vmm-dev" || engine.variant == "developer"
+      // The app treats an engine with this name as the developer engine. A start
+      // records what the engine says about itself in EngineVersion.txt, read above.
+      let developer = binary.lastPathComponent == RuntimeConfiguration.developerEngineName
+      if developer { engine.variant = "developer" }
       let notices = developer ? "licenses-dev" : "licenses"
       // Older engines left only a build notice. Never execute a configured path to
       // inspect it. A packaged app keeps the built-in engine's notices in Resources,
@@ -533,7 +527,7 @@ extension DiagnosticsBundle {
         engine.versionLine = "avo-vmm source revision \(pin.1)"
       }
     }
-    // Mirror RuntimeConfiguration.prepare without importing images, taking locks or creating disks.
+    // Mirror RuntimeConfiguration.prepare without asking the engine, taking locks or making an instance.
     var arguments = [
       "cuttlefish", "Images", "--runtime", runtime == nil ? "<temporary>" : "<runtime>",
       "--instance", instance == nil ? "<unselected>" : "<instance>",
@@ -548,28 +542,20 @@ extension DiagnosticsBundle {
     return engine
   }
 
-  private struct ImageManifest: Decodable {
-    struct Image: Codable {
-      struct Stamp: Codable { let size: Int64 }
-      let name: String
-      let sha256: String
-      let stamp: Stamp
-    }
-    let id: UUID
-    let images: [Image]
+  /// Which Android the instance runs, from the app's own record beside the
+  /// engine's files. The instance's name and settings stay out.
+  private struct ReleaseNotes: Encodable {
+    let release: InstanceRecord.Release?
+    let waiting: InstanceRecord.Release?
+    let wentBack: InstanceRecord.WentBack?
   }
 
-  private func imageIdentity() -> [ImageManifest.Image]? {
+  private func releaseNotes() -> ReleaseNotes? {
     guard settings.mode == .managed, let instance,
-      let data = Self.read(instance.appending(path: "Manifest.json"))?.data,
-      let manifest = try? JSONDecoder().decode(ImageManifest.self, from: data),
-      manifest.id == settings.selection?.id, !manifest.images.isEmpty,
-      manifest.images.allSatisfy({ image in
-        image.name.wholeMatch(of: /(?:boot|init_boot|vendor_boot|super|userdata|vbmeta(?:_system|_system_dlkm|_vendor_dlkm)?)\.img/) != nil
-          && image.sha256.wholeMatch(of: /[a-fA-F0-9]{64}/) != nil && image.stamp.size > 0
-      })
+      let data = Self.read(instance.appending(path: InstanceRecord.fileName))?.data,
+      let record = InstanceRecord.decode(data), record.id == settings.selection?.id
     else { return nil }
-    return manifest.images
+    return ReleaseNotes(release: record.release, waiting: record.waiting, wentBack: record.wentBack)
   }
 }
 

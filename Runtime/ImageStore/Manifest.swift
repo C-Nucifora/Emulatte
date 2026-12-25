@@ -1,16 +1,6 @@
 import CryptoKit
 import Foundation
 
-public struct ImageRelease: Codable, Equatable, Sendable {
-  public let version: String
-  public let sequence: Int
-  public let identity: String
-  public let hashes: [String: String]
-  public let android: AndroidFacts
-  /// The lowest installed sequence that this release can replace in place.
-  public let minimumReplaceableSequence: Int
-}
-
 /// The signed bytes themselves, so a later run can check them against the pinned keys.
 struct InstalledRecord: Codable, Sendable {
   let manifest: Data

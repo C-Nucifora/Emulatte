@@ -1,0 +1,369 @@
+import Foundation
+import ImageStore
+import Testing
+
+@testable import PlayerCore
+
+@Suite("Engine commands that don't start Android")
+struct InstanceEngineTests {
+  /// A shell script that stands in for the engine and records its arguments.
+  private func engine(_ script: String) throws -> (engine: InstanceEngine, folder: URL) {
+    let folder = FileManager.default.temporaryDirectory
+      .appending(path: "engine-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let binary = folder.appending(path: "avo-vmm")
+    try Data("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls\"\n\(script)\n".utf8).write(to: binary)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+    return (InstanceEngine(binary: binary), folder)
+  }
+
+  private func calls(_ folder: URL) throws -> [String] {
+    try String(contentsOf: folder.appending(path: "calls"), encoding: .utf8)
+      .split(separator: "\n").map(String.init)
+  }
+
+  @Test func asksForTheStateAndReadsTheLastLine() throws {
+    let (engine, folder) = try engine("echo 'state=none clone=yes'")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    #expect(try engine.state(of: folder) == InstanceState(kind: .none))
+    #expect(try calls(folder) == ["state --instance \(folder.path)"])
+  }
+
+  @Test func aFolderThatIsNotPrivateOrALineFromTheFutureIsAnError() throws {
+    let (refusing, first) = try engine("exit 1")
+    defer { try? FileManager.default.removeItem(at: first) }
+    let refused = #expect(throws: PlayerError.self) { try refusing.state(of: first) }
+    #expect(refused?.message.contains("private") == true)
+    let (strange, second) = try engine("echo 'state=confirmed'")
+    defer { try? FileManager.default.removeItem(at: second) }
+    let unread = #expect(throws: PlayerError.self) { try strange.state(of: second) }
+    #expect(unread?.message.contains("Update Emulatte") == true)
+  }
+
+  @Test func passesTheUpdateArgumentsAndReadsTheRefusal() throws {
+    let (engine, folder) = try engine(
+      """
+      echo 'cloning userdata.img'
+      echo 'warning: slow volume' >&2
+      echo 'error: update: no-space: needs 5 bytes and 1 is free' >&2
+      exit 80
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let images = folder.appending(path: "Images")
+    let key = folder.appending(path: "key")
+    let refusal = try engine.update(images: images, instance: folder, key: key, label: "a91b")
+    #expect(refusal == EngineRefusal(
+      status: 80, subject: "update", word: "no-space", reason: "needs 5 bytes and 1 is free"))
+    _ = try engine.revert(instance: folder, key: key)
+    #expect(try calls(folder) == [
+      "update \(images.path) --instance \(folder.path) --avb-key \(key.path) --label a91b",
+      "update --revert --instance \(folder.path) --avb-key \(key.path)",
+    ])
+    // What the command printed is kept for diagnostics.
+    let log = try String(contentsOf: folder.appending(path: "engine.log"), encoding: .utf8)
+    #expect(log.contains("Emulatte ran avo-vmm update, exit 80"))
+    #expect(log.contains("cloning userdata.img") && log.contains("no-space"))
+  }
+
+  @Test func bothUpdateCommandsPassTheRollbackMinimum() throws {
+    let (engine, folder) = try engine("exit 0")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let key = folder.appending(path: "key")
+    _ = try engine.update(
+      images: folder, instance: folder, key: key, label: "a91b", minimumRollback: 1002)
+    _ = try engine.revert(instance: folder, key: key, minimumRollback: 1002)
+    let checks = "--instance \(folder.path) --avb-key \(key.path) --avb-min-rollback 1002"
+    #expect(try calls(folder) == [
+      "update \(folder.path) \(checks) --label a91b", "update --revert \(checks)",
+    ])
+    let limited = BootMode.release(Data([1]), minimumRollback: 1002)
+    #expect(throws: PlayerError.self) {
+      try limited.checkEngine(identity: nil, features: ["verified-boot", "updates-in-place"])
+    }
+    #expect(try BootMode.developer.arguments(in: folder).isEmpty)
+  }
+
+  @Test func successIsNoRefusal() throws {
+    let (engine, folder) = try engine("echo 'state=pending'")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    #expect(try engine.update(images: folder, instance: folder, key: folder, label: nil) == nil)
+    #expect(try calls(folder) == ["update \(folder.path) --instance \(folder.path) --avb-key \(folder.path)"])
+  }
+
+  @Test func anEngineThatHangsDoesNotHoldUpTheApp() throws {
+    let (engine, folder) = try engine("exec sleep 30")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let started = ContinuousClock.now
+    let error = #expect(throws: PlayerError.self) {
+      try engine.run(["state"], timeout: .milliseconds(300))
+    }
+    #expect(error?.message.contains("didn't answer") == true)
+    #expect(ContinuousClock.now - started < .seconds(10))
+  }
+
+  @Test func aCancelledTaskEndsTheCommand() async throws {
+    let (engine, folder) = try engine("exec sleep 30")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    // The test runner ignores SIGTERM and its children inherit that, so this one
+    // also covers a command that has to be killed.
+    let task = Task.detached {
+      try engine.run(["update"], timeout: nil, grace: .milliseconds(300))
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    task.cancel()
+    let started = ContinuousClock.now
+    await #expect(throws: CancellationError.self) { _ = try await task.value }
+    #expect(ContinuousClock.now - started < .seconds(10))
+  }
+
+  /// The engine that the UI smoke test uses, with the made-up images of the
+  /// fixtures. This keeps the app's parser and the simulated engine in step.
+  private func prepareEngine(in root: URL, instance: URL) throws -> InstanceEngine {
+    let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    // Makes two image sets and does what a first start does before Android runs.
+    let prepare = """
+      import sys
+      from pathlib import Path
+      tests, root = Path(sys.argv[1]), Path(sys.argv[2])
+      sys.path[:0] = [str(tests / "Fixtures"), str(tests / "UISmoke")]
+      import image_fixture, instances
+      (root / "key").write_bytes(image_fixture.android_key())
+      for index in (1001, 1002):
+          folder = root / str(index)
+          folder.mkdir()
+          for name in ("boot", "init_boot", "vendor_boot", "super", "userdata"):
+              (folder / (name + ".img")).write_bytes(name.encode())
+          image_fixture.prepare(folder, root / ("%d.json" % index), index)
+      instances.start(Path(sys.argv[3]), root / "1001", root / "key", "first", 1)[0].close()
+      """
+    let python = Process()
+    python.executableURL = URL(filePath: "/usr/bin/env")
+    python.arguments = ["python3", "-B", "-c", prepare, tests.path, root.path, instance.path]
+    try python.run()
+    python.waitUntilExit()
+    try #require(python.terminationStatus == 0)
+
+    return InstanceEngine(binary: tests.appending(path: "UISmoke/avo-vmm"))
+  }
+
+  @Test func theSimulatedEngineAndTheAppAgreeOnEveryLine() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appending(path: "simulated-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let instance = root.appending(path: "instance", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(
+      at: instance, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let engine = try prepareEngine(in: root, instance: instance)
+    let key = root.appending(path: "key")
+    let made = try engine.state(of: instance)
+    #expect(made.kind == .confirmed && made.current?.label == "first" && made.attempts == 0)
+    #expect(made.rollback == 1001 && made.android?.patch.boot == "2026-11-05")
+    #expect(made.dataSize == 1 << 30 && made.canClone)
+    guard case .green = made.boot else {
+      Issue.record("A release instance reports its key")
+      return
+    }
+
+    let next = root.appending(path: "1002")
+    #expect(try engine.update(images: next, instance: instance, key: key, label: "second") == nil)
+    let waiting = try engine.state(of: instance)
+    #expect(waiting.kind == .pending && waiting.attempts == 0)
+    #expect(waiting.current?.label == "second" && waiting.previous?.label == "first")
+    let again = try engine.update(images: next, instance: instance, key: key, label: "third")
+    #expect(again?.status == 80 && again?.word(of: "update") == "pending")
+
+    #expect(try engine.revert(instance: instance, key: key) == nil)
+    #expect(try engine.state(of: instance) == made)
+    let nothing = try engine.revert(instance: instance, key: key)
+    #expect(nothing?.status == 80 && nothing?.word(of: "update") == "not-pending")
+    let log = try String(contentsOf: instance.appending(path: "engine.log"), encoding: .utf8)
+    #expect(log.contains("cloning the data disks") && log.contains("update --revert, exit 80"))
+  }
+
+  private func withInstance(
+    _ test: (InstanceTools, InstanceRecord, URL, ImageRelease) throws -> Void
+  ) throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "updates-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = InstanceStore(support: root)
+    var record = try store.create(release: nil)
+    let folder = store.directory(record.id)
+    let engine = try prepareEngine(in: root, instance: folder)
+    let key = try Data(contentsOf: root.appending(path: "key"))
+    let tools = InstanceTools(binary: engine.binary, boot: .release(key), store: store)
+    struct Facts: Decodable {
+      let identity: String
+      let android: AndroidFacts
+    }
+    func facts(_ index: Int) throws -> Facts {
+      let data = try Data(contentsOf: root.appending(path: "\(index).json"))
+      return try JSONDecoder().decode(Facts.self, from: data)
+    }
+    record.release = .init(version: "1", sequence: 1, identity: "first", android: try facts(1001).android)
+    try record.write(in: folder)
+    let next = try facts(1002)
+    let release = ImageRelease(
+      version: "2", sequence: 2, identity: next.identity, hashes: [:], android: next.android,
+      minimumReplaceableSequence: 1)
+    try test(tools, record, root.appending(path: "1002"), release)
+  }
+
+  @Test func anInstanceBelowTheMinimumCanUpdateButCannotGoBack() throws {
+    try withInstance { tools, first, images, release in
+      let key = try Data(contentsOf: tools.store.support.appending(path: "key"))
+      func signed(_ minimum: Int) -> InstanceTools {
+        InstanceTools(
+          binary: tools.engine.binary, boot: .release(key, minimumRollback: minimum),
+          store: tools.store)
+      }
+      let rejected = try signed(1003).update(first.id, images: images, release: release)
+      #expect(rejected.refusal?.status == 78 && rejected.refusal?.word == "rollback")
+      #expect(rejected.after.state.kind == .confirmed && rejected.after.record == first)
+      let app = signed(1002)
+      let installed = try app.update(first.id, images: images, release: release)
+      #expect(installed.refusal == nil && installed.after.state.kind == .pending)
+      let current = try #require(installed.after.state.current?.number)
+      let blocked = try app.revert(first.id, automatic: false, current: current)
+      let refusal = try #require(blocked.refusal)
+      #expect(refusal.status == 78 && refusal.word == "rollback")
+      #expect(UpdateText.notice(.cannotGoBack(refusal)).contains("too old"))
+      #expect(blocked.after == installed.after)
+      #expect(try tools.store.record(of: first.id).record == installed.after.record)
+      let allowed = try signed(1001).revert(first.id, automatic: false, current: current)
+      #expect(allowed.refusal == nil && allowed.after.record.release == first.release)
+    }
+  }
+
+  @Test func maintenanceTargetsOneInstanceAndOnePendingUpdate() throws {
+    try withInstance { tools, first, images, release in
+      let store = tools.store
+      let id = first.id
+      let folder = store.directory(id)
+      let other = try store.create(release: nil)
+      try InstanceRecord.update(in: folder) { $0.name = other.name }
+      let otherLock = try InstanceLock(folder: store.directory(other.id))
+      defer { withExtendedLifetime(otherLock) {} }
+      let running = try InstanceLock(folder: folder)
+      #expect(throws: PlayerError.self) { try tools.update(id, images: images, release: release) }
+      #expect(throws: PlayerError.self) { try tools.selectForFirstStart(release, of: id) }
+      #expect(try tools.snapshot(of: id).state.kind == .confirmed)
+      running.unlock()
+      // A late connection task still owns its copy of the plan.
+      defer { withExtendedLifetime(running) {} }
+      #expect(throws: PlayerError.self) { try tools.selectForFirstStart(release, of: id) }
+      #expect(try store.record(of: id).record.release == first.release)
+      let updated = try tools.update(id, images: images, release: release)
+      #expect(updated.refusal == nil)
+      let waiting = updated.after
+      #expect(waiting.id == id && waiting.state.kind == .pending)
+      #expect(waiting.record.release == first.release)
+      #expect(waiting.record.waiting == InstanceRecord.Release(release))
+      let current = try #require(waiting.state.current?.number)
+      let locked = try InstanceLock(folder: folder)
+      #expect(throws: PlayerError.self) { try tools.revert(id, automatic: false, current: current) }
+      locked.unlock()
+      #expect(throws: PlayerError.self) { try tools.revert(id, automatic: false, current: current + 1) }
+      #expect(throws: PlayerError.self) { try tools.update(id, images: images, release: release) }
+      #expect(try store.record(of: id).record == waiting.record)
+      let back = try tools.revert(id, automatic: false, current: current)
+      #expect(back.refusal == nil && back.after.state.kind == .confirmed)
+      #expect(back.after.id == id && back.after.record.release == first.release)
+      #expect(back.after.record.waiting == nil)
+      #expect(back.after.record.wentBack?.identity == release.identity)
+      #expect(back.after.record.wentBack?.automatic == false)
+      #expect(try store.record(of: other.id).record == other)
+      #expect(!FileManager.default.fileExists(atPath: store.support.appending(path: "Manager.lock").path))
+    }
+  }
+
+  @Test func aStateReadCannotUndoTheUpdatersRecord() throws {
+    try withInstance { tools, first, _, release in
+      let folder = tools.store.directory(first.id)
+      let previous = try InstanceLock(folder: folder)
+      previous.unlock()
+      let updating = try InstanceLock(folder: folder)
+      let waiting = InstanceRecord.Release(release)
+      try InstanceRecord.update(in: folder) { $0.waiting = waiting }
+      // The manifest still says confirmed until the engine has copied the disks.
+      #expect(try tools.snapshot(of: first.id).state.kind == .confirmed)
+      _ = try tools.snapshot(of: first.id, holding: previous)
+      #expect(try InstanceRecord.read(in: folder)?.waiting == waiting)
+      updating.unlock()
+      // After an interrupted update a fresh read reconciles the record.
+      #expect(try tools.snapshot(of: first.id).record == first)
+      #expect(try InstanceRecord.read(in: folder) == first)
+    }
+  }
+
+  @Test func updateRefusalsLeaveTheReleaseAndSettingsIntact() throws {
+    try withInstance { tools, first, images, release in
+      let id = first.id
+      let folder = tools.store.directory(id)
+      tools.store.save(true, as: "setting", of: id)
+      let before = try tools.store.record(of: id).record
+      let facts = release.android
+      func offered(
+        key: String? = nil, sequence: Int = 2, rollback: Int? = nil, patch: String? = nil
+      ) -> ImageRelease {
+        ImageRelease(
+          version: "2", sequence: sequence, identity: release.identity, hashes: [:],
+          android: AndroidFacts(
+            avbKeySha256: key ?? facts.avbKeySha256, fingerprint: facts.fingerprint,
+            rollbackIndex: rollback ?? facts.rollbackIndex,
+            securityPatch: .init(
+              system: patch ?? facts.securityPatch.system, vendor: facts.securityPatch.vendor,
+              boot: facts.securityPatch.boot)), minimumReplaceableSequence: 1)
+      }
+      for (candidate, reason) in [
+        (offered(key: TestRelease.key), UpdateDecision.Refusal.otherKey),
+        (offered(sequence: 1), .notNewer), (offered(rollback: 999), .older),
+        (offered(patch: "2026-11-05"), .older),
+      ] {
+        let error = #expect(throws: PlayerError.self) {
+          try tools.update(id, images: images, release: candidate)
+        }
+        #expect(error?.message == reason.explanation)
+      }
+      #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "engine.log").path))
+      try Data("behaviour=unsigned".utf8).write(to: images.appending(path: "init_boot.img"))
+      let result = try tools.update(id, images: images, release: release)
+      #expect(result.refusal?.status == 78 && result.refusal?.word == "signature")
+      #expect(result.after.state.kind == .confirmed)
+      #expect(try InstanceRecord.read(in: folder) == before)
+    }
+  }
+
+  @Test func incompleteSystemImagesNeverReachAnUpdate() throws {
+    try withInstance { tools, first, images, release in
+      let files = FileManager.default
+      try files.removeItem(at: images.appending(path: "userdata.img"))
+      try InstanceEngine.requireImages(in: images)
+      let image = images.appending(path: "super.img")
+      try files.removeItem(at: image)
+      for kind in ["missing", "empty", "directory", "link"] {
+        switch kind {
+        case "empty": try Data().write(to: image)
+        case "directory": try files.createDirectory(at: image, withIntermediateDirectories: false)
+        case "link": try files.createSymbolicLink(at: image, withDestinationURL: images.appending(path: "boot.img"))
+        default: break
+        }
+        let error = #expect(throws: PlayerError.self) {
+          try tools.update(first.id, images: images, release: release)
+        }
+        #expect(error?.message.contains("super.img") == true)
+        #expect(try tools.store.record(of: first.id).record == first)
+        if kind != "missing" { try files.removeItem(at: image) }
+      }
+      let folder = tools.store.directory(first.id)
+      #expect(!files.fileExists(atPath: folder.appending(path: "engine.log").path))
+    }
+  }
+
+  @Test func labelsKeepToTheEnginesAlphabet() {
+    #expect(InstanceEngine.label(String(repeating: "a9", count: 32)) != nil)
+    #expect(InstanceEngine.label("Build_1.2-rc") == "Build_1.2-rc")
+    for text in [nil, "", "two words", "ä", String(repeating: "a", count: 129), "a/b"] {
+      #expect(InstanceEngine.label(text) == nil)
+    }
+  }
+}

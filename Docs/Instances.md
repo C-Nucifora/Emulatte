@@ -1,0 +1,201 @@
+# Instances and updates in the app
+
+An instance is one Android with its data. The engine owns its disks. This page says what the app keeps beside them and what it does in each state. The engine's half is the section "Instances and updates" of the engine's protocol. The app builds against that text.
+
+## Where an instance lives
+
+Each instance is a folder in `~/Library/Application Support/Emulatte/Instances`. Its name is a UUID. That name is the instance's identity and stays the same through every update. The saved settings name the instance that starts next. Each boot gets a fresh session UUID. Launchers use that session UUID to reach the running guest. A new boot keeps the instance UUID and its settings.
+
+```text
+Instances/
+  6F9619FF-8B86-D011-B42D-00C04FC964FF/
+    Instance.json       the app's record
+    Instance.lock       held while the app starts or changes this instance
+    EngineVersion.txt   the engine that last started it
+    engine.log          what the engine printed
+    instance.manifest   the engine's
+    vm.lock             the engine's
+    disks-1/            the engine's
+  6F96… set aside 2026-12-25 10.31.07/   out of use, with everything in it
+```
+
+The app never reads or changes the engine's files. It runs `avo-vmm state --instance DIR` and reads the one line that comes back. [InstanceState.swift](../Shared/PlayerCore/InstanceState.swift) is the only file that reads what the engine prints: the `state` line, the last `error:` line, the answer to `update-confirm` and the `milestone` events. A change to the contract is a change to that file.
+
+The engine copies eight system images into its own disks at first start and on each update. The app still passes the image folder on later starts, even if the folder is gone. The engine ignores it once the instance exists. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
+
+## The app's record
+
+`Instance.json` is the app's own. The engine leaves it alone.
+
+```json
+{
+  "format": 1,
+  "id": "6F9619FF-8B86-D011-B42D-00C04FC964FF",
+  "name": "Android",
+  "created": "2026-12-25T00:31:07Z",
+  "release": {
+    "version": "2026.12.1",
+    "sequence": 3,
+    "identity": "<64 hex digits>",
+    "android": {
+      "avbKeySha256": "<64 hex digits>",
+      "fingerprint": "emulatte/aosp_player_cf_arm64/player_arm64:17/<id>/<build>:user/release-keys",
+      "rollbackIndex": 1796428801,
+      "securityPatch": { "system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05" }
+    }
+  },
+  "waiting": { },
+  "wentBack": { "identity": "<64 hex digits>", "version": "2027.1.1", "date": "2027-01-09T03:12:44Z", "automatic": true },
+  "settings": { }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `format` | 1. The app refuses a higher number and says to update Emulatte |
+| `id` | The folder's name. A record with another one is refused, so a copied file can't describe the wrong instance |
+| `name` | For lists. A new instance is "Android", the next one "Android 2" |
+| `created` | When the app made the folder |
+| `release` | The release that the instance runs, from the signed image manifest. Missing for images from a folder someone chose, which have no sequence |
+| `waiting` | The release of an update that has not been confirmed. Same shape as `release` |
+| `wentBack` | The last update that this instance went back from, and whether the app did that by itself |
+| `settings` | Settings that belong to this instance, one key per part of the app |
+
+The app passes `identity` to the engine as `--label`. The engine gives it back in `state`, and the record follows it. After a crash or a quit at any point, the labels say which release runs and which one waits. So the app has nothing to repair. `InstanceRecord.follow` does this, and it runs after every `state`.
+
+The patch levels and the rollback index in `state` count more than the copy in the record. The record's copy is for the fingerprint and the sequence, which the engine doesn't know.
+
+### Settings of an instance
+
+A part of the app that has a setting per instance keeps it under a key of its own in `settings`. The value is any JSON.
+
+```swift
+try InstanceRecord.update(in: selection.folder) { $0.set(true, for: "localNetwork") }
+let allowed = try InstanceRecord.read(in: selection.folder)?.setting("localNetwork", as: Bool.self)
+```
+
+`update` reads, changes and writes in one step, so two parts can save at the same time. A setting kept here moves with the instance when someone sets it aside or restores a backup, and goes when the instance is removed.
+
+`InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` do the same by the instance's UUID. The image's feature words with "Return unused memory" are under `features`, and the camera under `camera`.
+
+"Match this Mac", clipboard sharing and location still use app preferences keyed by the instance UUID. These preferences stay behind when an instance is removed.
+
+## Locks
+
+| Lock | Scope | Held |
+| --- | --- | --- |
+| `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, and during a download into the image store, which every instance shares |
+| `Instance.lock` in the instance's folder | One instance | While Android runs from the instance, and during `update`, `update --revert`, setting aside and removal |
+| `vm.lock` | One instance | By the engine. The app never touches it |
+
+A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Maintenance on a stopped instance takes only its own instance lock. The shared store has a separate folder lock while a package is installed or handed to the engine.
+
+State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
+
+## What a start does in each state
+
+| State | The app |
+| --- | --- |
+| `none` | Checks that all eight system images are regular, nonempty files. For a download, checks the selected release and each image's size and hash against the signed manifest. Saves the release and passes its identity as `--label`. Passes `--data-size-gib` |
+| `confirmed` | Starts it |
+| `pending` | Starts the new release and follows [the update](#an-update-that-waits) |
+| `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything |
+| `new-layout` | Doesn't start. Says to update Emulatte |
+| `damaged` | Doesn't start. Says to restore the whole folder from a backup. Never offers removal as the repair. Setting aside stays on offer, which deletes nothing |
+| Another word | Doesn't start. Says to update Emulatte |
+
+Before any of this the app compares the instance's `boot` and `key` with the engine and the key it is about to use. Android would erase the data of an instance that starts with another one. A signed copy of Emulatte only uses the key it carries, so it says that it can't open the instance. A development build says to choose the original key.
+
+An engine without the word `instance-state` is refused, with the advice to use the built-in one.
+
+The signed app carries a minimum image sequence and rollback index. It checks both on downloads and first installs from the store. It passes `--avb-min-rollback INDEX` to the engine on every start, update and revert. An engine without `min-rollback` cannot enforce this check, so the app refuses it. An instance below the minimum can still update. The engine checks the new images on update and the previous images on revert.
+
+Exit 81 from a start gets a message for each word. `busy` says to wait and start again. The others repeat what the state says.
+
+## Deciding on an update
+
+The app decides before it downloads anything. `UpdateDecision.decide` takes the offered release from the signed manifest, the record's release, the `state` line and the engine's words.
+
+| Finding | Result |
+| --- | --- |
+| The label is the offered release's identity | Up to date |
+| `boot=orange`, or the developer engine | Refused. The developer engine makes no updates |
+| The release names another key than `key` | Refused. It is never an update |
+| The record has no release | Refused. The app can't tell whether the data survives |
+| The sequence is not higher | Refused. Nothing to install |
+| The instance's sequence is below `minimumReplaceableSequence` | Refused. The release can't take over data this old |
+| A lower rollback index, patch level or Android version | Refused. Android couldn't open the data |
+| The same fingerprint | Refused. The release contradicts itself |
+| No `updates-in-place` | Refused. Update Emulatte first |
+| `clone=no` | Refused. The volume can't clone files |
+| Otherwise | The update is offered |
+
+`ImageRelease.replacement(of:engineUpdatesInPlace:)` in [Replacement.swift](../Runtime/ImageStore/Replacement.swift) applies the middle rows. Each refusal has its own explanation on the Runtime page, and no download button.
+
+## Installing an update
+
+1. The app holds `Manager.lock` while the image store installs the selected package. Publication replaces the old package.
+2. The app releases `Manager.lock`. Under the store's folder lock it checks the signed release again and verifies all eight system images.
+3. It locks the chosen instance and asks the engine for its state. If the update still applies, it writes `waiting` to that instance's record.
+4. With Android stopped, it runs `avo-vmm update IMAGES --instance DIR --avb-key FILE --label IDENTITY`. It asks for `state` again, even after a refusal, and reconciles the record.
+5. The app releases the instance and store locks. If the same instance is still selected, it starts Android to finish the update.
+
+Cancel ends the engine's command with SIGTERM, and kills it after 5 seconds. The app then runs `state` to learn what is there.
+
+Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.explain(update:)`. The messages go by the word alone. The engine's reason is never shown, because it can name a folder under the person's account. When `no-space` includes the bytes needed and the bytes free, the app shows both in GiB. If the volume filled during the copy, the engine may have no counts to report.
+
+**The old package.** It goes when the new one is published in the store, which is before `update` runs. Going back never needs it, because the engine keeps the old images in its own folder until the confirm. After a way back the store therefore holds the package of the release that was sent back. A new instance made then would start from that release.
+
+## An update that waits
+
+[UpdateFlow.swift](../Shared/PlayerCore/UpdateFlow.swift) is a state machine without files, processes or windows. The app tells it what happened and does what it answers. It runs on Linux against a fake engine.
+
+- When the guest service answers `image.info`, the app compares the fingerprint with the one in `waiting`. If they match, it sends `update-confirm <current>`. On `ok` the update is over.
+- `error not saved` is sent again every 5 seconds, and the Runtime page says to free up space.
+- An answer with another fingerprint confirms nothing. The page says that Android doesn't report the new version.
+- Without a note of the new release, any fingerprint other than the old one counts. Without either note, any answer counts. The engine started the new folder and nothing else.
+
+| After a start that ended | The app |
+| --- | --- |
+| Because somebody asked | Nothing. The update goes on waiting |
+| 78, with a word other than `no-key` | Goes back without asking, starts the old release and says so |
+| 78 again from `--revert` | Says that neither release can start, and that nothing was erased |
+| 79, 81, or 78 with `no-key` | Shows the usual message and says that it didn't go back |
+| 75 before Android ran | Handles the renderer as always |
+| 82 | Asks at once whether to go back |
+| Anything else | Starts again once. After that it asks whether to go back or try again |
+
+The app counts its own restart as well as reading `attempts`. `attempts` stays 0 for a start that fails before Android runs, and the app would otherwise start such a release forever.
+
+### The way back
+
+"Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu for as long as the state is `pending`. It doesn't depend on Android answering, booting or being unlocked. The text beside it says what is lost: everything done in Android since the update.
+
+The Runtime page also says what the update waits for, from the image's milestones.
+
+| Seen | Text |
+| --- | --- |
+| Android is stopped | The update is installed. Start Android to finish it |
+| No milestone | The new version is starting. Nothing more is known |
+| `start` | The new version is starting |
+| `start`, and no `boot` for 5 minutes | It has not finished starting. Keep waiting or go back |
+| `boot` without `unlock` | Unlock Android to finish the update |
+| `boot` and `unlock` | The update finishes when its apps are ready |
+
+Outside updates the same milestones replace "Waiting for the guest service" while Android starts.
+
+## Limits
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Wait for `state` | 10 seconds, then the engine is killed | `state` takes no lock and starts nothing. A hung engine must not hold up the app |
+| End of a cancelled `update` or `--revert` | SIGTERM, then SIGKILL after 5 seconds | The engine allows an end at any time. A crash leaves one state or the other |
+| Output kept from an engine command | The last 64 KiB of each stream | Goes to `engine.log` for diagnostics |
+| Boot patience | 5 minutes from `milestone start` | A first boot took 30 seconds on an M3 Pro. After this the page suggests going back. Nothing happens by itself |
+| Confirm that could not be saved | Sent again every 5 seconds, without an end | Android goes on meanwhile |
+| Automatic restarts of a waiting release | One | The second failure asks the person |
+| Ask the guest for its fingerprint | Every 2 seconds until it answers | The service starts after the first unlock |
+
+## Development builds
+
+A development build can test a package without a server. Set `EMULATTE_IMAGE_MANIFEST_URL` to a `file:` address of a `manifest.json` and `EMULATTE_IMAGE_PUBLIC_KEY` to the package key. The store checks the signature and every hash as for a download. A signed copy ignores both variables. The [UI smoke test](../Tests/UISmoke/README.md) walks a first install and three updates this way.

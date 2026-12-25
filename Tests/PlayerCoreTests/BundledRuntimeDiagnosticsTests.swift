@@ -57,9 +57,9 @@
       ]
       try await withFolder { root in
         var settings = RuntimeConfiguration()
-        settings.selection = InstanceSelection(id: UUID(), dataSizeGiB: 64, digest: "unused")
+        settings.selection = InstanceSelection(id: UUID())
         let selection = try #require(settings.selection)
-        let instance = InstanceStore(support: root).directory(for: selection)
+        let instance = InstanceStore(support: root).directory(selection.id)
         try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
         try Data((lost + survives + lost).joined(separator: "\n").utf8).write(
           to: instance.appending(path: EngineLog.name))

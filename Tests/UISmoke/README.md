@@ -15,17 +15,25 @@ status. The driver opens Plum through Launch Services, as the library does.
 
 The manager and launchers share a temporary `HOME` and `CFFIXED_USER_HOME`.
 The driver supplies a managed configuration through the argument domain of
-`UserDefaults`. It creates nine tiny image files for the normal snapshot import.
+`UserDefaults`. It creates nine tiny image files for the engine's first start.
 The manager starts [avo-vmm](avo-vmm), an executable Python wrapper around
 the [acceptance simulator](../Acceptance/sim). It uses the manager's
 `--runtime` directory for both Unix sockets and publishes real shared memory
 frame rings for the app displays. It also keeps the display watch open for each
 window and accepts density changes, like a current guest. It reports a release
-engine with verified boot and checks that `--avb-key` supplies the test bytes.
-The driver checks the public key digest in the instance's boot record. No VM
-boots and the simulator checks no image signatures. It lists
-`min-rollback`, knows `--avb-min-rollback` and fails if this development build
-passes it.
+engine with verified boot. No VM boots and the simulator checks no image
+signatures. It lists `min-rollback` and checks that the development build passes
+its test public key and no rollback floor.
+
+The simulated engine also keeps instances as the real one does. [instances.py](instances.py)
+has the `disks-<n>` layout, `state`, `update`, `update --revert`, `update-confirm`,
+`attempts`, the milestones and exit codes 78 to 82. The driver asks it for the
+`state` of each instance and checks the key digest there.
+
+A second part, [updates.py](updates.py), runs in a home of its own. It builds
+signed packages of made-up images with [image-package.py](../../Tools/Release/image-package.py)
+and puts them in a folder, which a development build reads in place of a server.
+An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 
 ## What a pass means
 
@@ -78,6 +86,21 @@ passes it.
   as from the Dock. Quitting the manager with both windows open takes both along
   within 5 seconds, and a third launcher that is showing an error.
   A launcher that stays is sampled, and the sample is in the artifact.
+* **A first install.** Download Android makes a folder with `Instance.json` and
+  no disks. The first start makes one `disks-<n>` folder of 64 GiB. The engine's
+  label and the app's record both name release 1. The app keeps no copy of the
+  images in the instance.
+* **An update that is confirmed.** Check for Updates and Install Update download
+  release 2, run `update` and start Android. The guest answers `image.info` with
+  the new fingerprint, the app sends one `update-confirm`, and the old folder goes.
+* **An update refused at its first start.** Release 3 ends its first start with
+  exit 78. Nobody is asked. The app runs `update --revert`, starts release 2
+  again, records that it went back by itself and says so in the library.
+* **An update sent back by hand.** Release 4 boots to its lock screen, so its
+  service never answers and the state stays `pending` with one attempt. The
+  library asks for the unlock. The menu bar menu and the library both offer
+  Go Back to the Previous Android Version…. Choosing it and confirming stops
+  Android, goes back and starts release 2 again. The offer is then gone.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 
@@ -126,6 +149,10 @@ what another input method saw.
 Check the **Exercise app windows** step for `UI smoke passed`. A failed step
 fails the workflow.
 
+The update walk keeps its own files in the artifact: `updates.jsonl`,
+`updates-player.log`, `updates-engine.log` and `updates-instance.log`, which is
+the last `Instance.json`.
+
 Download the `ui-smoke` artifact for the simulator trace, player log and,
 when capture works, images of Lime and Plum and the resized Plum window.
 Missing screen recording permission does not fail the test. The helper can
@@ -138,6 +165,8 @@ takes a picture as shown after 30 drawables without a time, so a pass covers
 that path and not Metal's own first presentation time.
 
 The test sets the window size once. It cannot prove drag coalescing, pixel
-correctness, Android boot or guest app behaviour. It bypasses the library
+correctness, Android boot or guest app behaviour. The update walk proves the
+app's half against a simulated engine. It cannot prove that a real engine
+clones disks, verifies images or keeps a way back. It bypasses the library
 grid. The windows, display leases, runtime
 manager and shutdown path all come from the built app.

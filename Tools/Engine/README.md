@@ -780,7 +780,7 @@ This is not a way to erase data safely. No Android image has run with it yet.
 
 Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.
 
-Emulatte keeps a private snapshot of the nine images and identifies the set by file contents. Selecting a new folder with identical files reopens the same instance. Selecting changed images creates another instance. Normal restarts use the snapshot even if the original folder moves.
+Emulatte keeps one folder for each instance, named by a UUID that stays the same through every update. Beside the engine's files it keeps `Instance.json`, its own record of the instance's name, its release and its settings. It keeps no copy of the images. It passes the image folder to the engine, which reads it at the first start only, so the folder can move or go afterwards. Choosing an image folder in Runtime makes a new instance. The app never reads the engine's files. It asks `avo-vmm state`. [Instances and updates in the app](../../Docs/Instances.md) has the details.
 
 At first start the engine copies the eight system images into the instance. It creates a blank data disk for a requested size or uses the ninth image, `userdata.img`, as a template. Later starts use the instance folder.
 

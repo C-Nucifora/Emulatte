@@ -27,19 +27,21 @@ public final class ImageSourceModel {
 
   init(source: ImageSource) { self.source = source }
 
-  /// The host that the environment chose in place of the publisher's.
-  public var testHost: String? { source.testing ? source.base.host() : nil }
+  /// The host or folder that the environment chose in place of the publisher's.
+  public var testHost: String? { source.testPlace }
 
   public func manages(_ images: URL?) -> Bool {
     images?.path == source.images.path
   }
 
-  public func check(selection: InstanceSelection?) async {
+  /// `instance` is the one that starts next, as the engine describes it. Nil
+  /// offers a first install.
+  public func check(instance: InstanceSnapshot?) async {
     guard !installing else { return }
     checkTask?.cancel()
     message = nil
     offer = nil
-    let task = Task { [source] in try await source.check(selection: selection) }
+    let task = Task { [source] in try await source.check(instance: instance) }
     checkTask = task
     let result = await withTaskCancellationHandler {
       await task.result
@@ -59,11 +61,14 @@ public final class ImageSourceModel {
 
   // Keep the download alive when the library switches pages.
   @discardableResult
+  /// `use` gets the image folder, the instance and whether an update now waits
+  /// for its first start.
   public func install(
-    settings: RuntimeConfiguration, use: @escaping @MainActor (URL, InstanceSelection) -> Void
+    settings: RuntimeConfiguration,
+    use: @escaping @MainActor (URL, InstanceSelection, Bool) -> Void
   ) -> Task<Void, Never>? {
     guard !installing, !checking, let offer, offer.canInstall,
-      settings.mode == .managed, settings.selection == offer.selection,
+      settings.mode == .managed, settings.selection?.id == offer.instance,
       settings.images == nil || manages(settings.images)
     else { return nil }
     message = nil
@@ -78,16 +83,21 @@ public final class ImageSourceModel {
       }
       let (events, sink) = AsyncStream.makeStream(
         of: ImageProgress.self, bufferingPolicy: .bufferingNewest(1))
-      async let result = source.install(offer, dataSizeGiB: settings.dataSizeGiB, progress: sink)
+      async let result = Self.install(offer, from: source, settings: settings, progress: sink)
       for await event in events {
         step = Self.title(event.step)
         bytesDone = event.bytesDone
         bytesTotal = event.bytesTotal
       }
+      if offer.isUpdate {
+        // The download is done. The engine now makes the new disks beside the old ones.
+        step = "Installing the update"
+        bytesTotal = 0
+      }
       do {
         let selection = try await result
         self.offer = nil
-        use(source.images, selection)
+        use(source.images, selection, offer.isUpdate)
       } catch {
         message = Self.explain(error)
         if let failure = error as? ImageStoreError, failure != .cancelled {
@@ -97,6 +107,23 @@ public final class ImageSourceModel {
     }
     installation = task
     return task
+  }
+
+  /// An update needs the engine, which takes a moment to check. Keep that off
+  /// the main actor.
+  private nonisolated static func install(
+    _ offer: ImageOffer, from source: ImageSource, settings: RuntimeConfiguration,
+    progress: AsyncStream<ImageProgress>.Continuation
+  ) async throws -> InstanceSelection {
+    let tools: InstanceTools?
+    do {
+      tools = offer.instance != nil && offer.kind != .repair ? try settings.instanceTools() : nil
+    } catch {
+      progress.finish()
+      throw error
+    }
+    return try await source.install(
+      offer, dataSizeGiB: settings.dataSizeGiB, tools: tools, progress: progress)
   }
 
   public func cancel() {
@@ -128,7 +155,7 @@ public final class ImageSourceModel {
     // These already say what to do.
     if let failure = error as? PlayerError { return failure.message }
     guard let failure = error as? ImageStoreError else {
-      return "\(error.localizedDescription) Check the instance folder and try again."
+      return "Emulatte couldn't finish the installation. Check the instance folder and try again."
     }
     switch failure {
     case .insecureURL:

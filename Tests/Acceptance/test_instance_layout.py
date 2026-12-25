@@ -1,0 +1,267 @@
+"""The simulated engine's instances and updates, which the UI smoke test walks."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TESTS = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(TESTS / "UISmoke"), str(TESTS / "Fixtures")]
+import image_fixture
+import instances
+
+ENGINE = TESTS / "UISmoke/avo-vmm"
+
+
+class InstanceLayoutTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="instances-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.key = self.root / "key"
+        self.key.write_bytes(image_fixture.android_key())
+        self.instance = self.root / "instance"
+        self.instance.mkdir(mode=0o700)
+
+    def images(self, index, words=""):
+        folder = self.root / ("images-%d-%s" % (index, words.replace("=", "-")))
+        if folder.exists():
+            return folder
+        folder.mkdir()
+        for name in ("boot", "init_boot", "vendor_boot", "super", "userdata"):
+            (folder / (name + ".img")).write_bytes(("%s %d %s" % (name, index, words)).encode())
+        image_fixture.prepare(folder, self.root / (folder.name + ".json"), index)
+        return folder
+
+    def engine(self, *arguments, **environment):
+        result = subprocess.run(
+            [sys.executable, "-B", str(ENGINE), *map(str, arguments)], capture_output=True, text=True,
+            env=dict(os.environ, **environment))
+        return result.returncode, result.stdout.strip().splitlines(), result.stderr.strip()
+
+    def state(self, **environment):
+        code, lines, _ = self.engine("state", "--instance", self.instance, **environment)
+        self.assertEqual(code, 0)
+        return dict(pair.split("=", 1) for pair in lines[-1].split(" "))
+
+    def start(self, images, label="first", minimum=0):
+        """Everything a start does before Android runs. The lock goes at once."""
+        held, release, pending = instances.start(self.instance, images, self.key, label, 1, minimum)
+        held.close()
+        return release, pending
+
+    def update(self, images, label="second", **environment):
+        return self.engine("update", images, "--instance", self.instance, "--avb-key", self.key,
+                           "--label", label, **environment)
+
+    def revert(self):
+        return self.engine("update", "--revert", "--instance", self.instance, "--avb-key", self.key)
+
+    def test_first_start_makes_a_confirmed_instance(self):
+        self.assertEqual(self.state(), dict(state="none", clone="yes"))
+        release, pending = self.start(self.images(1001))
+        self.assertFalse(pending)
+        self.assertEqual(release["rollback"], 1001)
+        state = self.state()
+        self.assertEqual(state["state"], "confirmed")
+        self.assertEqual((state["label"], state["boot"], state["rollback"]), ("first", "green", "1001"))
+        self.assertEqual(state["data-size"], str(1 << 30))
+        self.assertEqual(state["patch-boot"], "2026-11-05")
+        self.assertNotIn("attempts", state)
+        folder = instances.disks(self.instance, int(state["current"]))
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         sorted(instances.SYSTEM + instances.DATA + ("started",)))
+        # Another folder there changes nothing, and neither does a label.
+        self.start(self.images(1002), label="other")
+        self.assertEqual(self.state()["label"], "first")
+
+    def test_a_refused_first_start_leaves_no_instance(self):
+        with self.assertRaises(instances.Refusal) as refused:
+            self.start(self.images(1001, "behaviour=refuse"))
+        self.assertEqual(refused.exception.code, 78)
+        self.assertEqual(self.state()["state"], "none")
+        incomplete = self.images(1002)
+        (incomplete / "super.img").unlink()
+        with self.assertRaises(instances.Refusal):
+            self.start(incomplete)
+        self.assertEqual(self.state()["state"], "none")
+        self.start(self.images(1003))
+        self.assertGreater(int(self.state()["current"]), 1)
+
+    def test_the_minimum_applies_to_the_release_that_would_run(self):
+        first, second = self.images(1001), self.images(1002)
+        with self.assertRaisesRegex(instances.Refusal, "verified boot: vbmeta: rollback") as refused:
+            self.start(first, minimum=1002)
+        self.assertEqual(refused.exception.code, 78)
+        self.assertEqual(self.state()["state"], "none")
+        self.start(first, minimum=1001)
+        before = self.state()
+        self.assertGreater(int(before["current"]), 1)
+        with self.assertRaisesRegex(instances.Refusal, "verified boot: vbmeta: rollback"):
+            self.start(second, minimum=1002)
+        self.assertEqual(self.state(), before)
+
+        checks = ("--instance", self.instance, "--avb-key", self.key, "--avb-min-rollback")
+        self.assertEqual(self.engine("update", second, *checks, 1003)[0], 78)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.engine("update", second, *checks, 1002)[0], 0)
+        pending = self.state()
+        self.assertEqual((pending["state"], pending["rollback"]), ("pending", "1001"))
+        code, _, error = self.engine("update", "--revert", *checks, 1002)
+        self.assertEqual((code, error), (78, "error: verified boot: vbmeta: rollback: simulated"))
+        self.assertEqual(self.state(), pending)
+        self.assertEqual(len(list(self.instance.glob("disks-*"))), 2)
+        self.assertEqual(self.engine("update", "--revert", *checks, 1001)[0], 0)
+        self.assertEqual(self.state(), before)
+
+    def test_an_update_waits_until_its_confirm(self):
+        self.start(self.images(1001))
+        code, lines, _ = self.update(self.images(1002))
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[-1].startswith("state=pending attempts=0 "), lines)
+        state = self.state()
+        self.assertEqual((state["label"], state["previous-label"]), ("second", "first"))
+        self.assertGreater(int(state["current"]), int(state["previous"]))
+        # The old index stays until the confirm.
+        self.assertEqual(state["rollback"], "1001")
+        old = instances.disks(self.instance, int(state["previous"]))
+        new = instances.disks(self.instance, int(state["current"]))
+        # The new Android runs on copies of the data disks.
+        self.assertEqual((new / "userdata.img").read_bytes()[:20], b"opened by first\n    ")
+
+        _, pending = self.start(self.images(1003))
+        self.assertTrue(pending)
+        self.assertEqual(self.state()["attempts"], "1")
+        self.assertEqual((old / "userdata.img").read_bytes()[:16], b"opened by first\n")
+        with self.assertRaisesRegex(ValueError, "the current disks are %s" % state["current"]):
+            instances.confirm(self.instance, int(state["previous"]))
+        instances.confirm(self.instance, int(state["current"]))
+        after = self.state()
+        self.assertEqual((after["state"], after["label"], after["rollback"]),
+                         ("confirmed", "second", "1002"))
+        self.assertFalse(old.exists())
+        # Sending it twice is safe.
+        instances.confirm(self.instance, int(state["current"]))
+        self.assertEqual(self.state(), after)
+
+    def test_a_stop_that_somebody_asked_for_is_not_an_attempt(self):
+        self.start(self.images(1001))
+        self.update(self.images(1002))
+        self.start(self.images(1002))
+        self.start(self.images(1002))
+        self.assertEqual(self.state()["attempts"], "2")
+        instances.asked_to_stop(self.instance)
+        self.assertEqual(self.state()["attempts"], "1")
+
+    def test_going_back_restores_the_old_release_and_its_data(self):
+        self.start(self.images(1001))
+        before = self.state()
+        self.update(self.images(1002))
+        self.start(self.images(1002))
+        code, lines, _ = self.revert()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.state(), before)
+        self.assertTrue(lines[-1].startswith("state=confirmed "))
+        folder = instances.disks(self.instance, int(before["current"]))
+        self.assertEqual((folder / "userdata.img").read_bytes()[:16], b"opened by first\n")
+        self.assertEqual(len(list(self.instance.glob("disks-*"))), 1)
+        code, _, error = self.revert()
+        self.assertEqual((code, error), (80, "error: update: not-pending: nothing to go back from"))
+
+    def test_a_release_that_fails_at_its_first_start_changes_nothing(self):
+        self.start(self.images(1001))
+        self.update(self.images(1002, "behaviour=refuse"))
+        with self.assertRaises(instances.Refusal) as refused:
+            self.start(self.images(1002))
+        self.assertEqual(refused.exception.code, 78)
+        self.assertEqual(refused.exception.line, "error: verified boot: vbmeta: hash: simulated")
+        # The checks come before the count.
+        self.assertEqual(self.state()["attempts"], "0")
+        self.assertEqual(self.revert()[0], 0)
+
+    def test_failures_while_an_update_waits_have_their_own_codes(self):
+        self.start(self.images(1001))
+        for words, code in (("behaviour=crash", 70), ("behaviour=wipe", 82)):
+            self.update(self.images(1002, words))
+            with self.assertRaises(instances.Refusal) as refused:
+                self.start(self.images(1002))
+            self.assertEqual(refused.exception.code, code)
+            self.assertEqual(self.state()["attempts"], "1")
+            self.revert()
+
+    def test_update_refusals_leave_the_state_as_it_was(self):
+        code, _, error = self.update(self.images(1002))
+        self.assertEqual((code, error), (81, "error: instance: none: simulated"))
+        self.start(self.images(1001))
+        before = self.state()
+        other = self.root / "other-key"
+        other.write_bytes(b"another key")
+        cases = [
+            (self.update(self.images(1000)), 78, "verified boot: vbmeta: rollback"),
+            (self.update(self.images(1002, "behaviour=unsigned")), 78, "verified boot: vbmeta: signature"),
+            (self.update(self.images(1003, "boot=2026-10-05")), 80, "update: older"),
+            (self.update(self.images(1004), SMOKE_CLONE="no"), 80, "update: no-clone"),
+            (self.update(self.images(1005), SMOKE_SPACE="no"), 80, "update: no-space"),
+            (self.engine("update", self.images(1006), "--instance", self.instance, "--avb-key", other), 79,
+             str(self.instance)),
+        ]
+        for (code, _, error), expected, start in cases:
+            self.assertEqual(code, expected, error)
+            self.assertTrue(error.startswith("error: " + start), error)
+            self.assertEqual(self.state(), before)
+        self.assertEqual(self.state(SMOKE_CLONE="no")["clone"], "no")
+        self.assertEqual(self.update(self.images(1007))[0], 0)
+        self.assertGreater(int(self.state()["current"]), int(before["current"]) + 1)
+        code, _, error = self.update(self.images(1008))
+        self.assertEqual(code, 80)
+        self.assertTrue(error.startswith("error: update: pending"), error)
+
+    def test_states_that_never_start(self):
+        (self.instance / "disks.manifest").write_text("old")
+        self.assertEqual(self.state(), dict(state="old-layout"))
+        with self.assertRaises(instances.Refusal) as refused:
+            self.start(self.images(1001))
+        self.assertEqual((refused.exception.code, refused.exception.line),
+                         (81, "error: instance: old-layout: simulated"))
+        (self.instance / "disks.manifest").unlink()
+
+        self.start(self.images(1002))
+        manifest = self.instance / instances.MANIFEST
+        saved = manifest.read_text()
+        manifest.unlink()
+        # A lost manifest never counts as a first start, so nothing is made anew.
+        self.assertEqual(self.state(), dict(state="damaged", reason="no-manifest"))
+        with self.assertRaises(instances.Refusal):
+            self.start(self.images(1003))
+        manifest.write_text("{")
+        self.assertEqual(self.state()["reason"], "manifest")
+        manifest.write_text(saved)
+        self.assertEqual(self.state()["state"], "confirmed")
+        (self.instance / "disks-9").mkdir()
+        self.assertEqual(self.state()["reason"], "unknown-disks")
+        (self.instance / "disks-9").rmdir()
+        folder = next(self.instance.glob("disks-*"))
+        os.truncate(folder / "userdata.img", 5)
+        self.assertEqual(self.state()["reason"], "disks")
+        manifest.write_text(saved.replace('"layout": 1', '"layout": 2'))
+        self.assertEqual(self.state(), dict(state="new-layout"))
+
+    def test_only_one_engine_or_update_holds_an_instance(self):
+        held, _, _ = instances.start(self.instance, self.images(1001), self.key, "first", 1)
+        code, _, error = self.update(self.images(1002))
+        self.assertEqual(code, 81)
+        self.assertTrue(error.startswith("error: instance: busy"), error)
+        # `state` takes no lock.
+        self.assertEqual(self.state()["state"], "confirmed")
+        held.close()
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+
+    def test_a_folder_that_others_can_read_is_refused(self):
+        os.chmod(self.instance, 0o755)
+        self.assertEqual(self.engine("state", "--instance", self.instance)[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

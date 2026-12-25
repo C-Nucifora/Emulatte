@@ -41,19 +41,24 @@ private final class FakeCamera: CameraCaptureSource {
 @Suite("Camera sharing")
 @MainActor
 struct CameraSharingTests {
-  private let instance = UUID()
   private let source = FakeCamera()
   private let format = EngineCameraFormat(width: 1280, height: 720, fps: 30)!
 
-  private func withCamera(_ body: (CameraSharing) async -> Void) async {
-    let suite = UUID().uuidString
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let camera = CameraSharing(source: source, defaults: defaults)
+  // The settings live in the instance's record, so each test has an instance.
+  private let store = InstanceStore(
+    support: FileManager.default.temporaryDirectory.appending(path: "camera-\(UUID().uuidString)"))
+  private let instance = UUID()
+
+  private func withCamera(_ body: (CameraSharing) async throws -> Void) async throws {
+    defer { try? FileManager.default.removeItem(at: store.support) }
+    let folder = store.directory(instance)
+    try PlayerPaths.privateDirectory(folder)
+    try InstanceRecord(id: instance, name: "Android").write(in: folder)
+    let camera = CameraSharing(source: source, store: store)
     camera.connect(instance: instance, controlPath: "control.sock", camera: nil)
     camera.setRunning(true)
-    await body(camera)
-    camera.disconnect()
+    defer { camera.disconnect() }
+    try await body(camera)
   }
 
   private func restart(_ camera: CameraSharing, as facing: EngineCamera? = .front) {
@@ -62,8 +67,8 @@ struct CameraSharingTests {
     camera.setRunning(true)
   }
 
-  @Test func optInAndFacingBelongToOneInstance() async {
-    await withCamera { camera in
+  @Test func optInAndFacingBelongToOneInstance() async throws {
+    try await withCamera { camera in
       #expect(camera.settings.bootCamera(authorized: true) == nil)
       camera.select(deviceID: "phone")
       camera.select(facing: .back)
@@ -78,14 +83,15 @@ struct CameraSharingTests {
       camera.select(facing: .front)
       #expect(source.stops == 1)
       camera.disconnect()
-      camera.connect(instance: UUID(), controlPath: "other", camera: nil)
+      let other = try store.create(release: nil).id
+      camera.connect(instance: other, controlPath: "other", camera: nil)
       #expect(!camera.settings.enabled)
       #expect(camera.settings.deviceID == "built-in")
     }
   }
 
-  @Test func streamsOnlyOnDemandWhileRunning() async {
-    await withCamera { camera in
+  @Test func streamsOnlyOnDemandWhileRunning() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       camera.streaming(.back, format: format)
@@ -113,8 +119,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func aNewConnectionWaitsForItsOwnStreamAndForAndroid() async {
-    await withCamera { camera in
+  @Test func aNewConnectionWaitsForItsOwnStreamAndForAndroid() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       camera.streaming(.front, format: format)
@@ -139,8 +145,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func changingCameraSettingsOrResumingRetriesAFailedStream() async {
-    await withCamera { camera in
+  @Test func changingCameraSettingsOrResumingRetriesAFailedStream() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       camera.streaming(.front, format: format)
@@ -165,8 +171,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func enablingNeedsARunningInstance() async {
-    await withCamera { camera in
+  @Test func enablingNeedsARunningInstance() async throws {
+    try await withCamera { camera in
       camera.setRunning(false)
       camera.setEnabled(true)
       #expect(!camera.settings.enabled)
@@ -177,8 +183,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func turningSharingOffDiscardsALatePermissionGrant() async {
-    await withCamera { camera in
+  @Test func turningSharingOffDiscardsALatePermissionGrant() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       source.access = .undetermined
       source.answer = .authorized
@@ -197,8 +203,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func startingCaptureRechecksPermissionAfterBoot() async {
-    await withCamera { camera in
+  @Test func startingCaptureRechecksPermissionAfterBoot() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       source.access = .undetermined
@@ -219,8 +225,8 @@ struct CameraSharingTests {
     #expect(late.accepts(seconds: 2.5 * interval) == false)
   }
 
-  @Test func reconnectsOnlyTheSelectedCameraAndIgnoresOldFailures() async {
-    await withCamera { camera in
+  @Test func reconnectsOnlyTheSelectedCameraAndIgnoresOldFailures() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       camera.streaming(.front, format: format)
@@ -238,8 +244,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func aFailureKeepsTheChoiceAndWaitsForAndroid() async {
-    await withCamera { camera in
+  @Test func aFailureKeepsTheChoiceAndWaitsForAndroid() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       camera.streaming(.front, format: format)
@@ -257,8 +263,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func aPauseDoesNotDiscardTheAnswerToThePrompt() async {
-    await withCamera { camera in
+  @Test func aPauseDoesNotDiscardTheAnswerToThePrompt() async throws {
+    try await withCamera { camera in
       source.access = .undetermined
       source.answer = .authorized
       source.holdsPrompt = true
@@ -274,8 +280,29 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func permissionNeedsExplicitActionAndUsageDescription() async {
-    await withCamera { camera in
+  @Test func anOldPermissionAnswerCannotEnableAnotherInstance() async throws {
+    try await withCamera { camera in
+      let other = try store.create(release: nil).id
+      source.access = .undetermined
+      source.answer = .authorized
+      source.holdsPrompt = true
+      camera.setEnabled(true)
+      while source.prompt == nil { await Task.yield() }
+      camera.connect(instance: other, controlPath: "other", camera: .front)
+      camera.setRunning(true)
+      #expect(!camera.requesting)
+      source.prompt?.resume()
+      while source.access != .authorized { await Task.yield() }
+      camera.streaming(.front, format: format)
+      #expect(!camera.settings.enabled)
+      #expect(!CameraSettings.load(other, store: store).enabled)
+      #expect(!CameraSettings.load(instance, store: store).enabled)
+      #expect(source.starts.isEmpty)
+    }
+  }
+
+  @Test func permissionNeedsExplicitActionAndUsageDescription() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       source.access = .undetermined
       restart(camera)
@@ -293,8 +320,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func streamChangesReplaceTheCaptureSession() async {
-    await withCamera { camera in
+  @Test func streamChangesReplaceTheCaptureSession() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       camera.streaming(.front, format: format)
@@ -306,8 +333,8 @@ struct CameraSharingTests {
     }
   }
 
-  @Test func revocationStopsCapture() async {
-    await withCamera { camera in
+  @Test func revocationStopsCapture() async throws {
+    try await withCamera { camera in
       camera.setEnabled(true)
       restart(camera)
       camera.streaming(.front, format: format)

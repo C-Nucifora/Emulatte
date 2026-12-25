@@ -8,7 +8,7 @@ struct BootFailureTests {
     let messages = [
       "no-key": "avbtool", "missing": "missing", "malformed": "Update Emulatte",
       "unsigned": "unsigned", "key": "matching public key", "signature": "damaged",
-      "flags": "disables verification", "hash": "damaged", "rollback": "newer image",
+      "flags": "disables verification", "hash": "damaged", "rollback": "Android update",
     ]
     for (word, hint) in messages {
       let line = "error: verified boot: boot: \(word): detail: unknown"

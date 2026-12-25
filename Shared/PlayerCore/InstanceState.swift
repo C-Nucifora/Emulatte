@@ -1,0 +1,290 @@
+import EngineClient
+import Foundation
+import ImageStore
+
+// Everything that reads what the engine prints about instances and updates is in
+// this file: the `state` line, the last line on standard error, the answer to
+// `update-confirm` and the milestone events. The contract is the section
+// "Instances and updates" of the engine's protocol. Change it here and nowhere else.
+
+/// The words an engine lists for `--features`.
+public enum EngineWord {
+  /// The `disks-<n>` layout, `state`, `--label` and exit 81.
+  public static let instanceState = "instance-state"
+  /// `update`, `--revert`, `update-confirm`, exit 80 and 82.
+  public static let updatesInPlace = "updates-in-place"
+  /// The `milestone` events, if the image sends them.
+  public static let milestones = "milestones"
+}
+
+/// One line from `avo-vmm state --instance DIR`.
+public struct InstanceState: Equatable, Sendable {
+  public enum Kind: Equatable, Sendable {
+    case none
+    case confirmed
+    case pending
+    case oldLayout
+    case newLayout
+    /// `reason` is `no-manifest`, `manifest`, `disks` or `unknown-disks`.
+    case damaged(reason: String?)
+    /// A word from an engine newer than this app.
+    case other(String)
+  }
+
+  /// One `disks-<n>` folder.
+  public struct Disks: Equatable, Sendable {
+    public let number: Int
+    /// What the app passed as `--label`. Nil for `-`.
+    public let label: String?
+    public let vbmeta: String?
+  }
+
+  public enum Boot: Equatable, Sendable {
+    /// The SHA-256 of the public key that the instance was made with.
+    case green(key: String)
+    case orange
+  }
+
+  /// From the signed properties of the folder that starts now.
+  public struct Android: Equatable, Sendable {
+    public let version: String
+    public let patch: AndroidFacts.SecurityPatch
+  }
+
+  public let kind: Kind
+  public let current: Disks?
+  /// Only while an update waits.
+  public let previous: Disks?
+  /// Starts of the waiting release that nobody ended on purpose. 0 unless `pending`.
+  public let attempts: Int
+  /// Nil with `boot=orange`.
+  public let android: Android?
+  /// The highest index that a confirmed release of this instance had.
+  public let rollback: Int?
+  public let boot: Boot?
+  /// Bytes of `userdata.img`.
+  public let dataSize: Int64?
+  /// False if the volume can't clone files. Such an instance can't update.
+  public let canClone: Bool
+
+  public init(
+    kind: Kind, current: Disks? = nil, previous: Disks? = nil, attempts: Int = 0,
+    android: Android? = nil, rollback: Int? = nil, boot: Boot? = nil, dataSize: Int64? = nil,
+    canClone: Bool = true
+  ) {
+    self.kind = kind
+    self.current = current
+    self.previous = previous
+    self.attempts = attempts
+    self.android = android
+    self.rollback = rollback
+    self.boot = boot
+    self.dataSize = dataSize
+    self.canClone = canClone
+  }
+
+  public struct Unreadable: Error, Equatable, Sendable {
+    /// What was wrong, for a log. Not for a person.
+    public let detail: String
+  }
+
+  /// Unknown keys are ignored. A known key with a value that makes no sense
+  /// fails, so the app never acts on half a line.
+  public init(line: String) throws(Unreadable) {
+    var fields: [String: Substring] = [:]
+    let text = line.hasSuffix("\n") ? line.dropLast() : Substring(line)
+    for pair in text.split(separator: " ", omittingEmptySubsequences: false) {
+      guard let equals = pair.firstIndex(of: "="), equals != pair.startIndex else {
+        throw Unreadable(detail: "not a pair: \(pair)")
+      }
+      let key = String(pair[..<equals])
+      guard fields.updateValue(pair[pair.index(after: equals)...], forKey: key) == nil else {
+        throw Unreadable(detail: "\(key) is there twice")
+      }
+    }
+    func number(_ key: String, from lowest: Int) throws(Unreadable) -> Int? {
+      guard let value = fields[key] else { return nil }
+      guard value.utf8.allSatisfy({ (48...57).contains($0) }), let number = Int(value),
+        number >= lowest
+      else { throw Unreadable(detail: "\(key)=\(value)") }
+      return number
+    }
+    func digest(_ key: String) throws(Unreadable) -> String? {
+      guard let value = fields[key] else { return nil }
+      guard value.utf8.count == 64,
+        value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+      else { throw Unreadable(detail: "\(key)=\(value)") }
+      return String(value)
+    }
+    func disks(_ folder: String, _ label: String, _ vbmeta: String) throws(Unreadable) -> Disks? {
+      guard let index = try number(folder, from: 1) else { return nil }
+      let name = fields[label].flatMap { $0 == "-" ? nil : String($0) }
+      return Disks(number: index, label: name, vbmeta: try digest(vbmeta))
+    }
+    func date(_ key: String) throws(Unreadable) -> String? {
+      guard let value = fields[key] else { return nil }
+      let digits = value.utf8.enumerated().allSatisfy { index, byte in
+        index == 4 || index == 7 ? byte == 45 : (48...57).contains(byte)
+      }
+      guard value.utf8.count == 10, digits else { throw Unreadable(detail: "\(key)=\(value)") }
+      return String(value)
+    }
+
+    guard let word = fields["state"] else { throw Unreadable(detail: "no state") }
+    switch word {
+    case "none": kind = .none
+    case "confirmed": kind = .confirmed
+    case "pending": kind = .pending
+    case "old-layout": kind = .oldLayout
+    case "new-layout": kind = .newLayout
+    case "damaged": kind = .damaged(reason: fields["reason"].map(String.init))
+    default: kind = .other(String(word))
+    }
+    current = try disks("current", "label", "vbmeta")
+    previous = try disks("previous", "previous-label", "previous-vbmeta")
+    attempts = try number("attempts", from: 0) ?? 0
+    let reportedRollback = try number("rollback", from: 0)
+    dataSize = try number("data-size", from: 1).map(Int64.init)
+    canClone = fields["clone"] != "no"
+    switch fields["boot"] {
+    case nil: boot = nil
+    case "orange": boot = .orange
+    case "green":
+      guard let key = try digest("key") else { throw Unreadable(detail: "green without key") }
+      boot = .green(key: key)
+    case let other?: throw Unreadable(detail: "boot=\(other)")
+    }
+    rollback = boot == .orange ? nil : reportedRollback
+    if let version = fields["android"], let system = try date("patch-system"),
+      let vendor = try date("patch-vendor"), let bootPatch = try date("patch-boot"),
+      boot != .orange
+    {
+      android = Android(
+        version: String(version), patch: .init(system: system, vendor: vendor, boot: bootPatch))
+    } else {
+      android = nil
+    }
+    switch kind {
+    case .confirmed:
+      guard current != nil, boot != nil else {
+        throw Unreadable(detail: "confirmed without current or boot")
+      }
+    case .pending:
+      guard let current, let previous, boot != nil, current.number > previous.number,
+        fields["attempts"] != nil
+      else { throw Unreadable(detail: "pending without current, previous, attempts or boot") }
+    default: break
+    }
+  }
+}
+
+/// Why an engine command ended, from its exit code and its last line on standard
+/// error, `error: <subject>: <word>: <reason>`. Only the word is stable.
+public struct EngineRefusal: Equatable, Sendable {
+  public let status: Int32
+  /// `verified boot`, `update`, `instance` or `android`. Nil if there was no such line.
+  public let subject: String?
+  public let word: String?
+  /// For diagnostics only. It can contain paths, so never display it verbatim.
+  public let reason: String?
+
+  public init(status: Int32, lastError: String?) {
+    self.status = status
+    var fields: [Substring] = []
+    if let lastError, lastError.hasPrefix("error: ") {
+      var rest = lastError.dropFirst("error: ".count)
+      // Exit 78 names the partition between the subject and the word.
+      let boot = "verified boot: "
+      if rest.hasPrefix(boot) {
+        rest = rest.dropFirst(boot.count)
+        fields = ["verified boot"] + Self.split(rest, into: 3).dropFirst()
+      } else {
+        fields = Self.split(rest, into: 3)
+      }
+    }
+    let known = ["verified boot", "update", "instance", "android"]
+    guard fields.count >= 2, known.contains(String(fields[0])) else {
+      subject = nil
+      word = nil
+      reason = nil
+      return
+    }
+    subject = String(fields[0])
+    word = String(fields[1])
+    reason = fields.count > 2 ? String(fields[2]) : nil
+  }
+
+  public init(status: Int32, subject: String? = nil, word: String? = nil, reason: String? = nil) {
+    self.status = status
+    self.subject = subject
+    self.word = word
+    self.reason = reason
+  }
+
+  private static func split(_ text: Substring, into count: Int) -> [Substring] {
+    var parts: [Substring] = []
+    var rest = text
+    while parts.count < count - 1, let colon = rest.range(of: ": ") {
+      parts.append(rest[..<colon.lowerBound])
+      rest = rest[colon.upperBound...]
+    }
+    return parts + [rest]
+  }
+
+  /// The word, if the line named this subject.
+  public func word(of subject: String) -> String? { self.subject == subject ? word : nil }
+}
+
+/// The engine's answer to `update-confirm <current>`.
+public enum ConfirmAnswer: Equatable, Sendable {
+  /// The update is over, or was already. There is no way back.
+  case confirmed
+  /// The manifest could not be written. Still pending, and Android goes on.
+  case notSaved(reason: String)
+  /// The engine runs other disks than the app thought.
+  case otherDisks
+  /// Any other refusal, such as an engine without the command.
+  case refused(reason: String)
+
+  public init(_ result: Result<Void, EngineError>) {
+    switch result {
+    case .success: self = .confirmed
+    case .failure(.rejected(_, let reason)):
+      if reason.hasPrefix("not saved") {
+        self = .notSaved(reason: reason)
+      } else if reason.hasPrefix("the current disks are ") {
+        self = .otherDisks
+      } else {
+        self = .refused(reason: reason)
+      }
+    case .failure(let error): self = .refused(reason: error.localizedDescription)
+    }
+  }
+}
+
+/// How far Android got in this boot, from the image's lines in the kernel's log.
+/// `unlock` can come before `boot`. An image from before the milestones sends none.
+public struct BootMilestones: OptionSet, Equatable, Sendable {
+  public let rawValue: Int
+  public init(rawValue: Int) { self.rawValue = rawValue }
+
+  /// Android has started init.
+  public static let start = BootMilestones(rawValue: 1)
+  /// It has opened and mounted the data disk.
+  public static let data = BootMilestones(rawValue: 2)
+  /// It has finished booting.
+  public static let boot = BootMilestones(rawValue: 4)
+  /// It has been unlocked for the first time, or has no lock.
+  public static let unlock = BootMilestones(rawValue: 8)
+
+  /// Nil for any other event line.
+  public init?(event line: String) {
+    switch line {
+    case "milestone start": self = .start
+    case "milestone data": self = .data
+    case "milestone boot": self = .boot
+    case "milestone unlock": self = .unlock
+    default: return nil
+    }
+  }
+}

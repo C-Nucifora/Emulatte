@@ -6,41 +6,55 @@ import Testing
 
 @Suite("Engine and image capabilities")
 struct RuntimeGatesTests {
-  private let instance = UUID()
+  private func withInstance(_ body: (UUID, InstanceStore) throws -> Void) throws {
+    let store = InstanceStore(
+      support: FileManager.default.temporaryDirectory.appending(path: "gates-\(UUID().uuidString)"))
+    defer { try? FileManager.default.removeItem(at: store.support) }
+    try body(try store.create(release: nil).id, store)
+  }
+
   private let engine: Set<String> = ["camera-facing", "return-free-memory"]
   private let image: Set<String> = ["external-camera", "keyboard", "virtio-balloon"]
 
   @Test func instanceKeepsItsOwnImageReportAndPreference() throws {
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    var state = InstanceFeatures.load(instance, defaults: defaults)
+    try withInstance { instance, store in try keepsItsOwn(instance, store) }
+  }
+
+  private func keepsItsOwn(_ instance: UUID, _ store: InstanceStore) throws {
+    var state = InstanceFeatures.load(instance, store: store)
     #expect(state.image.isEmpty)
     #expect(!state.returnFreeMemory)
     state.image = image
-    state.save(instance, defaults: defaults)
-    #expect(InstanceFeatures.load(instance, defaults: defaults) == state)
+    state.save(instance, store: store)
+    #expect(InstanceFeatures.load(instance, store: store) == state)
     #expect(RuntimeGates.bootOptions(
-      for: instance, engine: engine, cameraAuthorized: true, defaults: defaults
+      for: instance, engine: engine, cameraAuthorized: true, store: store
     ).arguments.isEmpty)
 
     state.returnFreeMemory = true
-    state.save(instance, defaults: defaults)
-    #expect(InstanceFeatures.load(instance, defaults: defaults) == state)
-    #expect(InstanceFeatures.load(UUID(), defaults: defaults) == InstanceFeatures())
+    state.save(instance, store: store)
+    #expect(InstanceFeatures.load(instance, store: store) == state)
+    #expect(InstanceFeatures.load(UUID(), store: store) == InstanceFeatures())
+    // The settings are in the instance's own record, beside the engine's files.
+    let record = try #require(try InstanceRecord.read(in: store.directory(instance)))
+    #expect(record.setting("features", as: InstanceFeatures.self) == state)
+    // Another instance has its own.
+    let other = try store.create(release: nil).id
+    #expect(InstanceFeatures.load(other, store: store) == InstanceFeatures())
     state.image = []
-    state.save(instance, defaults: defaults)
-    #expect(InstanceFeatures.load(instance, defaults: defaults) == state)
+    state.save(instance, store: store)
+    #expect(InstanceFeatures.load(instance, store: store) == state)
     #expect(RuntimeGates.bootOptions(
-      for: instance, engine: engine, cameraAuthorized: true, defaults: defaults
+      for: instance, engine: engine, cameraAuthorized: true, store: store
     ).arguments.isEmpty)
   }
 
   @Test func eachFlagNeedsBothWordsAndConsent() throws {
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    CameraSettings(enabled: true, facing: .back).save(instance, defaults: defaults)
+    try withInstance { instance, store in try needsBoth(instance, store) }
+  }
+
+  private func needsBoth(_ instance: UUID, _ store: InstanceStore) throws {
+    CameraSettings(enabled: true, facing: .back).save(instance, store: store)
     var state = InstanceFeatures()
     state.returnFreeMemory = true
     typealias Support = (words: Set<String>, camera: Bool, memory: Bool)
@@ -55,7 +69,7 @@ struct RuntimeGatesTests {
     for binary in engines {
       for guest in images {
         state.image = guest.words
-        state.save(instance, defaults: defaults)
+        state.save(instance, store: store)
         let gates = RuntimeGates(engine: binary.words, image: guest.words)
         let camera = binary.camera && guest.camera
         let memory = binary.memory && guest.memory
@@ -63,7 +77,7 @@ struct RuntimeGatesTests {
         #expect(gates.memoryReturn == memory)
         for authorized in [false, true] {
           let options = RuntimeGates.bootOptions(
-            for: instance, engine: binary.words, cameraAuthorized: authorized, defaults: defaults)
+            for: instance, engine: binary.words, cameraAuthorized: authorized, store: store)
           let expected: EngineCamera? = camera && authorized ? .back : nil
           #expect(options.camera == expected)
           var arguments = expected == nil ? [] : ["--cameras", "back"]

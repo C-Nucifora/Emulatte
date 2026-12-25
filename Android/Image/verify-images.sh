@@ -40,7 +40,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-# Shared/PlayerCore/RuntimeConfiguration.swift, imageNames.
+# The package list in Runtime/ImageStore/Manifest.swift includes userdata.
 NAMES = (
     "boot", "init_boot", "vendor_boot", "super", "userdata", "vbmeta",
     "vbmeta_system", "vbmeta_system_dlkm", "vbmeta_vendor_dlkm",

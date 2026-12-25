@@ -6,6 +6,38 @@ import Testing
 
 @Suite("Installed record")
 struct RecordTests {
+  @Test func onlyTheCompleteSelectedReleaseCanReachTheEngine() async throws {
+    let fixture = try Fixture()
+    let store = fixture.store(try fixture.make())
+    let release = try await store.install(from: base)
+    let images = store.images
+    try FileManager.default.removeItem(at: images.appending(path: "userdata.img"))
+    try store.withInstalledImages(for: release) { folder -> Void in
+      #expect(folder == images)
+      // Another installer cannot replace the package until the engine is done.
+      #expect(throws: ImageStoreError.busy) {
+        try store.withInstalledImages(for: release) { _ in Issue.record("Acquired the lock twice") }
+      }
+    }
+    let superImage = images.appending(path: "super.img")
+    var bytes = try Data(contentsOf: superImage)
+    bytes[0] ^= 1
+    try bytes.write(to: superImage)
+    for missing in [false, true] {
+      if missing { try FileManager.default.removeItem(at: superImage) }
+      #expect(try store.installed() == release)
+      #expect(throws: ImageStoreError.imageMismatch("super.img")) {
+        try store.withInstalledImages(for: release) { _ in Issue.record("Used incomplete images") }
+      }
+    }
+    let replacement = fixture.store(try fixture.make(2))
+    let second = try await replacement.install(from: base)
+    #expect(throws: ImageStoreError.releaseChanged) {
+      try store.withInstalledImages(for: release) { _ in Issue.record("Used a different release") }
+    }
+    #expect(try store.withInstalledImages(for: second) { $0 } == images)
+  }
+
   @Test func forgedRecordCannotStopUpdates() async throws {
     let fixture = try Fixture()
     let first = try fixture.make()

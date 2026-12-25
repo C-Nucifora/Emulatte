@@ -49,6 +49,9 @@ public enum EngineCommand: Equatable, Sendable {
   /// Restores the engine's upright readings.
   case motionOff
   case surface(SurfaceCommand)
+  /// Ends an update that waits, for the `disks-<n>` folder with this number.
+  /// After `ok` the old release is gone and there is no way back.
+  case updateConfirm(current: Int)
 }
 
 extension EngineCommand {
@@ -113,6 +116,9 @@ extension EngineCommand {
       return "motion off"
     case .locationOff:
       return "location off"
+    case .updateConfirm(let current):
+      guard current > 0 else { throw .invalidCommand("update-confirm needs a folder number") }
+      return "update-confirm \(current)"
     }
   }
 

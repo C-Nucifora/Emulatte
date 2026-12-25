@@ -1,0 +1,334 @@
+import Testing
+
+@testable import PlayerCore
+
+@Suite("An update that waits for its confirm")
+struct UpdateFlowTests {
+  typealias Harness = UpdateHarness
+  let second = TestRelease.make(2, patch: "2027-01-05")
+
+  @Test func theServiceAnswerConfirmsTheUpdate() {
+    var app = Harness()
+    #expect(app.update(to: second) == nil)
+    #expect(app.engine.state.kind == .pending && app.engine.state.attempts == 0)
+    #expect(app.flow.stage(sinceStart: nil) == .stopped)
+    #expect(app.record.waiting == second && app.record.release == TestRelease.make(1))
+
+    app.start()
+    #expect(app.told == [.confirmed])
+    #expect(app.flow.waiting == nil && app.asked.isEmpty)
+    #expect(app.engine.state.kind == .confirmed && app.engine.state.current?.number == 2)
+    #expect(app.engine.deleted == [1])
+    #expect(app.record.release == second && app.record.waiting == nil)
+    #expect(app.confirms == 1)
+  }
+
+  @Test func aReleaseRefusedAtItsFirstStartGoesBackByItself() {
+    var app = Harness()
+    #expect(app.update(to: second, .failsCheck("hash")) == nil)
+    app.start()
+    // Nobody was asked. The old release runs again, and the app says so afterwards.
+    #expect(app.asked.isEmpty)
+    #expect(app.told == [.wentBack(automatic: true, word: "hash")])
+    #expect(app.engine.state.kind == .confirmed && app.engine.state.current?.number == 1)
+    #expect(app.engine.deleted == [2] && app.engine.running && app.starts == 2)
+    #expect(app.record.release == TestRelease.make(1) && app.record.waiting == nil)
+    #expect(UpdateText.notice(app.told[0]).contains("went back to the previous version"))
+  }
+
+  @Test func thePersonSendsAnUpdateBackWhileAndroidWaitsAtItsLock() {
+    var app = Harness()
+    _ = app.update(to: second, .staysLocked)
+    app.start()
+    // The service only answers after the first unlock, so nothing confirms.
+    #expect(app.confirms == 0 && app.engine.state.kind == .pending)
+    #expect(app.flow.stage(sinceStart: .seconds(600)) == .locked)
+    #expect(UpdateText.stage(.locked).contains("Unlock Android"))
+
+    app.send(.goBack)
+    #expect(app.told == [.wentBack(automatic: false, word: nil)])
+    #expect(app.engine.state.kind == .confirmed && app.engine.state.current?.number == 1)
+    // Android was running when the person asked, so it runs again.
+    #expect(app.engine.running && app.starts == 2)
+    #expect(app.record.release == TestRelease.make(1))
+  }
+
+  @Test func goingBackBeforeTheFirstStartLeavesAndroidStopped() {
+    var app = Harness()
+    _ = app.update(to: second)
+    app.send(.goBack)
+    #expect(app.told == [.wentBack(automatic: false, word: nil)])
+    #expect(!app.engine.running && app.starts == 0 && app.engine.state.kind == .confirmed)
+    // A second request has nothing to go back from.
+    app.send(.goBack)
+    #expect(app.told.count == 1)
+  }
+
+  @Test func anAndroidThatNeverFinishesBootingCanBeSentBack() {
+    var app = Harness()
+    _ = app.update(to: second, .hangs)
+    app.start()
+    #expect(app.flow.stage(sinceStart: .seconds(20)) == .booting)
+    #expect(app.flow.stage(sinceStart: UpdateFlow.bootPatience + .seconds(1)) == .slow)
+    #expect(UpdateText.stage(.slow).contains("5 minutes"))
+    app.send(.goBack)
+    #expect(app.engine.state.kind == .confirmed && app.engine.state.current?.number == 1)
+  }
+
+  @Test func anImageWithoutMilestonesSaysNothingAboutProgress() {
+    var app = Harness()
+    app.engine.unsavedConfirms = 1_000
+    _ = app.update(to: second, .bootsSilently)
+    var flow = app.flow
+    _ = flow.handle(.started)
+    #expect(flow.stage(sinceStart: nil) == .starting)
+    #expect(flow.stage(sinceStart: .seconds(100_000)) == .starting)
+  }
+
+  @Test func aRequestToEraseAsksAtOnce() {
+    var app = Harness()
+    _ = app.update(to: second, .erases)
+    app.start()
+    #expect(app.asked == [.erase] && app.told.isEmpty && app.starts == 1)
+    #expect(app.engine.state.kind == .pending)
+    app.send(.chose(.goBack))
+    #expect(app.told == [.wentBack(automatic: false, word: nil)])
+    #expect(app.engine.state.current?.number == 1 && app.engine.running)
+  }
+
+  @Test func oneFailureStartsAgainAndTheSecondAsks() {
+    var app = Harness()
+    _ = app.update(to: second, .crashes(70))
+    app.start()
+    #expect(app.starts == 2 && app.told == [.startedAgain])
+    #expect(app.asked == [.failed(attempts: 2)])
+    #expect(app.engine.state.attempts == 2)
+
+    // The person tries again with a release that now works.
+    app.engine.folders[2]?.behaviour = .boots
+    app.send(.chose(.tryAgain))
+    #expect(app.starts == 3 && app.told == [.startedAgain, .confirmed])
+    #expect(app.engine.state.kind == .confirmed && app.engine.state.current?.number == 2)
+  }
+
+  @Test func aFailureBeforeAndroidRunsStartsAgainOnlyOnce() {
+    var app = Harness()
+    _ = app.update(to: second, .failsEarly(70))
+    app.start()
+    // `attempts` stays 0 here, so the app's own count stops the loop.
+    #expect(app.engine.state.attempts == 0)
+    #expect(app.starts == 2 && app.asked == [.failed(attempts: 2)])
+    app.send(.chose(.later))
+    #expect(app.starts == 2 && app.engine.state.kind == .pending)
+  }
+
+  @Test func theAppsOwnMistakesNeverGoBack() {
+    for refusal in [
+      EngineRefusal(status: 79, lastError: nil),
+      EngineRefusal(status: 81, subject: "instance", word: "busy"),
+      EngineRefusal(status: 78, subject: "verified boot", word: "no-key"),
+    ] {
+      var app = Harness()
+      _ = app.update(to: second)
+      let state = app.engine.state
+      app.send(.started)
+      app.send(.exited(refusal, asked: false, androidRan: false, state: state))
+      #expect(app.told == [.ownMistake(refusal)])
+      #expect(app.engine.state.kind == .pending && app.asked.isEmpty && app.starts == 0)
+    }
+  }
+
+  @Test func aRendererFailureBeforeAndroidRanIsNotTheUpdatesFault() {
+    var app = Harness()
+    _ = app.update(to: second)
+    let state = app.engine.state
+    app.send(.started)
+    app.send(.exited(EngineRefusal(status: 75, lastError: nil), asked: false, androidRan: false, state: state))
+    #expect(app.told.isEmpty && app.asked.isEmpty && app.starts == 0)
+    #expect(app.flow.waiting != nil)
+  }
+
+  @Test func aStopThatSomebodyAskedForLeavesTheUpdateWaiting() {
+    var app = Harness()
+    _ = app.update(to: second, .staysLocked)
+    app.start()
+    #expect(app.engine.state.attempts == 1)
+    let exit = app.engine.stop()
+    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    #expect(app.engine.state.kind == .pending && app.engine.state.attempts == 0)
+    #expect(app.told.isEmpty && app.asked.isEmpty && app.starts == 1)
+    #expect(app.flow.stage(sinceStart: nil) == .stopped)
+  }
+
+  @Test func whenNeitherReleasePassesItsCheckTheAppSaysSo() {
+    var app = Harness()
+    _ = app.update(to: second, .failsCheck("hash"))
+    app.engine.folders[1]?.behaviour = .failsCheck("hash")
+    app.start()
+    #expect(app.told == [.neitherRuns])
+    #expect(app.engine.state.kind == .pending && app.starts == 1)
+    #expect(UpdateText.notice(.neitherRuns).contains("Nothing was erased"))
+    // The way back stays on offer.
+    #expect(app.flow.waiting != nil && !app.flow.isGoingBack)
+  }
+
+  @Test func aConfirmThatCouldNotBeSavedIsSentAgain() {
+    var app = Harness()
+    app.engine.unsavedConfirms = 2
+    _ = app.update(to: second)
+    app.start()
+    #expect(app.confirms == 3)
+    let reason = "not saved: No space left on device"
+    #expect(app.told == [.confirmNotSaved(reason: reason), .confirmed])
+    #expect(app.engine.state.kind == .confirmed)
+  }
+
+  @Test func onlyTheNewFingerprintConfirms() {
+    var app = Harness()
+    _ = app.update(to: second, .answersAs(TestRelease.make(1).android.fingerprint))
+    app.start()
+    #expect(app.confirms == 0 && app.engine.state.kind == .pending)
+    #expect(app.flow.stage(sinceStart: nil) == .otherRelease(TestRelease.make(1).android.fingerprint))
+
+    // Without a note of the new release, any other answer than the old one counts.
+    var lost = Harness()
+    _ = lost.update(to: second, .answersAs("another/build"))
+    lost.record.waiting = nil
+    lost.relaunch()
+    #expect(lost.flow.waiting?.expected == nil && lost.flow.waiting?.previous != nil)
+    lost.start()
+    #expect(lost.confirms == 1 && lost.engine.state.kind == .confirmed)
+  }
+
+  @Test func aNewLaunchCarriesOnFromWhatTheEngineSays() {
+    // Quit while the update waited.
+    var app = Harness()
+    _ = app.update(to: second)
+    app.relaunch()
+    #expect(app.flow.waiting?.current == 2)
+    #expect(app.flow.waiting?.expected == second.android.fingerprint)
+    app.start()
+    #expect(app.told == [.confirmed] && app.record.release == second)
+
+    // Quit after the engine confirmed and before the app wrote its record.
+    var late = Harness()
+    _ = late.update(to: second)
+    _ = late.engine.start()
+    _ = late.engine.confirm(2)
+    late.relaunch()
+    #expect(late.flow.waiting == nil)
+    #expect(late.record.release == second && late.record.waiting == nil)
+
+    // Quit after the record named the update and before the engine made it.
+    var early = Harness()
+    early.record.waiting = second
+    early.relaunch()
+    #expect(early.flow.waiting == nil)
+    #expect(early.record.release == TestRelease.make(1) && early.record.waiting == nil)
+  }
+
+  @Test func otherDisksThanExpectedMeanReadingTheStateAgain() {
+    var app = Harness()
+    _ = app.update(to: second)
+    var flow = app.flow
+    _ = flow.handle(.started)
+    #expect(flow.handle(.answered(fingerprint: second.android.fingerprint)) == [.confirm(current: 2)])
+    #expect(flow.handle(.answered(fingerprint: second.android.fingerprint)).isEmpty)
+    #expect(flow.handle(.confirm(.otherDisks)) == [.readState])
+  }
+
+  @Test func goingBackFromAConfirmedUpdateIsTooLate() {
+    var app = Harness()
+    _ = app.update(to: second)
+    var flow = app.flow
+    let refusal = EngineRefusal(status: 80, subject: "update", word: "not-pending")
+    #expect(flow.handle(.goBack) == [.revert(automatic: false)])
+    #expect(flow.handle(.reverted(refusal, state: nil)) == [.tell(.tooLate)])
+    #expect(flow.waiting == nil)
+  }
+
+  @Test func onlyTheEngineKnowsTheNextDiskNumber() throws {
+    var engine = FakeEngine()
+    let first = TestRelease.make(1)
+    #expect(engine.start(Harness.images(first, .failsCheck("hash")))?.status == 78)
+    #expect(engine.state.kind == .none)
+    #expect(engine.start(Harness.images(first)) == nil)
+    let old = try #require(engine.current)
+    #expect(old > 1)
+    _ = engine.stop()
+    #expect(engine.update(Harness.images(second, .failsCheck("signature")))?.status == 78)
+    #expect(engine.update(Harness.images(second)) == nil)
+    let new = try #require(engine.current)
+    #expect(new > old + 1)
+    var flow = UpdateFlow()
+    _ = flow.handle(.read(engine.state, expected: second.android.fingerprint, previous: nil))
+    _ = flow.handle(.started)
+    #expect(flow.handle(.answered(fingerprint: second.android.fingerprint)) == [.confirm(current: new)])
+    #expect(engine.revert() == nil)
+    #expect(engine.update(Harness.images(second)) == nil)
+    #expect(try #require(engine.current) > new)
+  }
+
+  @Test func anExitCannotSendBackDifferentDisks() {
+    var app = Harness()
+    _ = app.update(to: second)
+    var flow = app.flow
+    _ = flow.handle(.started)
+    let newer = InstanceState(
+      kind: .pending, current: .init(number: 9, label: "later", vbmeta: nil),
+      previous: .init(number: 7, label: "previous", vbmeta: nil))
+    let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
+    #expect(flow.handle(.exited(failure, asked: false, androidRan: false, state: newer)) == [.readState])
+    #expect(!flow.isGoingBack && flow.waiting == nil)
+  }
+
+  @Test func everyRefusalOfAnUpdateSaysWhatToDo() {
+    var app = Harness()
+    app.engine.hasSpace = false
+    let space = app.update(to: second)
+    #expect(space?.word == "no-space" && app.engine.state.kind == .confirmed)
+    #expect(app.record.waiting == nil)
+
+    let words = ["no-clone", "no-space", "pending", "not-pending", "older", "developer", "io"]
+    var texts = Set(words.map { UpdateText.explain(update: EngineRefusal(status: 80, subject: "update", word: $0)) })
+    for word in ["busy", "none", "damaged"] {
+      texts.insert(UpdateText.explain(update: EngineRefusal(status: 81, subject: "instance", word: word)))
+    }
+    texts.insert(UpdateText.explain(update: EngineRefusal(status: 78, subject: "verified boot", word: "hash")))
+    texts.insert(UpdateText.explain(update: EngineRefusal(status: 79, lastError: nil)))
+    #expect(texts.count == 12)
+    for text in texts { #expect(text.hasSuffix(".") && !text.contains("  ")) }
+  }
+
+  @Test func theEnginesReasonNeverReachesAPerson() {
+    let path = "/Users/pat/Library/Application Support/Emulatte/Instances/6F9619FF"
+    let reason = "\(path): needs 5368709120 bytes and 1073741824 are free"
+    for (status, subject, word) in [
+      (80, "update", "no-space"), (80, "update", "io"), (80, "update", "later"),
+      (81, "instance", "busy"), (78, "verified boot", "hash"), (79, "instance", "x"), (83, "x", "y"),
+      (-1, "update", "io"), (78, "verified boot", path),
+    ] {
+      let refusal = EngineRefusal(status: Int32(status), subject: subject, word: word, reason: reason)
+      for text in [
+        UpdateText.explain(update: refusal), UpdateText.notice(.cannotGoBack(refusal)),
+        UpdateText.notice(.ownMistake(refusal)), InstanceText.refusedStart(refusal) ?? "",
+      ] {
+        #expect(!text.contains("pat") && !text.contains("/Users"), "\(text)")
+      }
+    }
+    let full = EngineRefusal(
+      status: 80, subject: "update", word: "no-space", reason: "No space left on device at /Users/91/48")
+    #expect(UpdateText.explain(update: full).contains("Free up space"))
+    #expect(!UpdateText.explain(update: full).contains("GiB"))
+    #expect(!UpdateText.stage(.notSaved(reason: reason)).contains("pat"))
+    #expect(!UpdateText.notice(.wentBack(automatic: true, word: path)).contains("pat"))
+    #expect(InstanceText.cannotStart(.other(path))?.contains("pat") == false)
+    // The two numbers of no-space are shown, in GiB.
+    let space = UpdateText.explain(
+      update: EngineRefusal(status: 80, subject: "update", word: "no-space", reason: reason))
+    #expect(space.contains("It needs 5.0 GiB, and 1.0 GiB is free."))
+    #expect(UpdateText.space("no numbers here") == "" && UpdateText.space(nil) == "")
+    #expect(UpdateText.space("needs 3221225472 bytes, 0 free") == " It needs 3.0 GiB, and 0.0 GiB is free.")
+    #expect(UpdateText.space("needs 3221225472 bytes, 4096 free") == " It needs 3.0 GiB, and 0.0 GiB is free.")
+  }
+}

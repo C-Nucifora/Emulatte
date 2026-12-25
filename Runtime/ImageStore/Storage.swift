@@ -104,7 +104,7 @@ struct Storage {
     }
   }
 
-  func installed(keys: [P256.Signing.PublicKey]) throws -> ImageRelease? {
+  func installed(keys: [P256.Signing.PublicKey], verifyingSystemImages: Bool = false) throws -> ImageRelease? {
     var info = stat()
     if lstat(current.path, &info) != 0 {
       if errno == ENOENT { return nil }
@@ -118,13 +118,26 @@ struct Storage {
     let bytes = try Data(contentsOf: url)
     guard let record = try? JSONDecoder().decode(InstalledRecord.self, from: bytes)
     else { throw ImageStoreError.untrustedRecord }
+    let manifest: Manifest
     do {
-      return try Manifest(
+      manifest = try Manifest(
         bytes: record.manifest, signature: record.signature, keys: keys, appVersion: nil
-      ).release
+      )
     } catch is ImageStoreError {
       throw ImageStoreError.untrustedRecord
     }
+    if verifyingSystemImages {
+      // The engine creates the data disks. Only the eight system images
+      // in this package will be copied into the instance.
+      for image in manifest.images where image.name != "userdata.img" {
+        let url = current.appending(path: image.name)
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_size == image.size
+        else { throw ImageStoreError.imageMismatch(image.name) }
+        try verify(image, at: url)
+      }
+    }
+    return manifest.release
   }
 
   func reuse(_ image: Manifest.Image, progress: (Int) -> Void) throws -> Bool {
@@ -259,7 +272,11 @@ struct Storage {
   }
 
   func verify(_ image: Manifest.Image, progress: (Int) -> Void) throws {
-    let file = try FileHandle(forReadingFrom: stage.appending(path: image.name))
+    try verify(image, at: stage.appending(path: image.name), progress: progress)
+  }
+
+  private func verify(_ image: Manifest.Image, at url: URL, progress: (Int) -> Void = { _ in }) throws {
+    let file = try FileHandle(forReadingFrom: url)
     defer { try? file.close() }
     guard try matches(file, size: image.size, digest: image.digest, progress: progress)
     else { throw ImageStoreError.imageMismatch(image.name) }

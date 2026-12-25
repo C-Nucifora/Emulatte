@@ -1,0 +1,215 @@
+import EngineClient
+import Foundation
+import ImageStore
+
+/// The engine and the key that the settings name, checked, for asking about an
+/// instance and for changing its release. Make one off the main thread. It runs
+/// the engine twice to learn its version and its words.
+public struct InstanceTools: Sendable {
+  let engine: InstanceEngine
+  let boot: BootMode
+  let store: InstanceStore
+  public let features: Set<String>
+  public let identity: EngineIdentity?
+
+  init(binary: URL, boot: BootMode, store: InstanceStore) {
+    engine = InstanceEngine(binary: binary)
+    self.boot = boot
+    self.store = store
+    identity = EngineBinary.identity(from: binary)
+    features = EngineBinary.features(from: binary)
+  }
+
+  public var developerEngine: Bool {
+    if case .developer = boot { return true }
+    return identity?.variant == "developer"
+  }
+
+  /// Asks the engine and brings the app's record in line with its answer.
+  /// A record is only written for an instance that the engine can use.
+  public func snapshot(of id: UUID, known: [InstanceRecord.Release] = []) throws -> InstanceSnapshot {
+    try snapshot(of: id, known: known, holding: nil)
+  }
+
+  func snapshot(
+    of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?
+  ) throws -> InstanceSnapshot {
+    guard features.contains(EngineWord.instanceState) else {
+      throw PlayerError(InstanceText.engineTooOld)
+    }
+    let opened = try store.record(of: id)
+    var record = opened.record
+    let folder = store.directory(id)
+    let state = try engine.state(of: folder)
+    if InstanceText.cannotStart(state.kind) == nil {
+      record.follow(state, known: known)
+      if !opened.saved || record != opened.record {
+        // A passive read can see the old state after an updater has recorded
+        // the new release. Recheck under the lock before saving any change.
+        if let lock {
+          try lock.whileHeld {
+            if opened.saved {
+              record = try InstanceRecord.update(in: folder) { $0.follow(state, known: known) } ?? record
+            } else {
+              try record.write(in: folder)
+            }
+          }
+        } else if let writer = try? InstanceLock(folder: folder) {
+          return try snapshot(of: id, known: known, holding: writer)
+        }
+      }
+    }
+    return InstanceSnapshot(
+      folder: folder, record: record, state: state, engine: features,
+      developerEngine: developerEngine)
+  }
+
+  /// Notes the release that the first start of a new instance installs.
+  func willInstall(_ release: InstanceRecord.Release?, in snapshot: InstanceSnapshot) throws
+    -> InstanceSnapshot
+  {
+    guard let record = try InstanceRecord.update(in: snapshot.folder, { $0.release = release }) else {
+      throw PlayerError("Emulatte couldn't find this Android instance. Check its folder and try again.")
+    }
+    return InstanceSnapshot(
+      folder: snapshot.folder, record: record, state: snapshot.state,
+      engine: features, developerEngine: developerEngine)
+  }
+
+  /// A download for an unstarted instance may have finished after its first boot.
+  func selectForFirstStart(_ release: ImageRelease, of id: UUID) throws {
+    let lock = try InstanceLock(folder: store.directory(id))
+    defer { withExtendedLifetime(lock) {} }
+    let before = try snapshot(of: id, holding: lock)
+    guard before.state.kind == .none else {
+      throw PlayerError("This Android instance changed. Check for updates again.")
+    }
+    _ = try willInstall(InstanceRecord.Release(release), in: before)
+  }
+
+  private func withKey<Value>(_ body: (URL) throws -> Value) throws -> Value {
+    try boot.checkEngine(identity: identity, features: features)
+    guard features.contains(EngineWord.updatesInPlace) else {
+      throw PlayerError(UpdateDecision.Refusal.engineTooOld.explanation)
+    }
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "emulatte-key-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(
+      at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    guard let key = try boot.keyFile(in: folder) else {
+      throw PlayerError(UpdateDecision.Refusal.developer.explanation)
+    }
+    return try body(key)
+  }
+
+  /// Runs `update` with the images of `release`, with Android stopped. It holds
+  /// the instance's own lock. The record names the release first, so a crash at
+  /// any point leaves the labels to say what happened. Nil means that the update
+  /// waits. The second value is the instance afterwards, also after a refusal.
+  public func update(
+    _ id: UUID, images: URL, release: ImageRelease
+  ) throws -> (refusal: EngineRefusal?, after: InstanceSnapshot) {
+    let folder = store.directory(id)
+    let lock = try InstanceLock(folder: folder)
+    defer { withExtendedLifetime(lock) {} }
+    try InstanceEngine.requireImages(in: images)
+    // The offer can outlive the instance state it was based on. In particular,
+    // never overwrite the record of an update that started in the meantime.
+    let before = try snapshot(of: id, holding: lock)
+    switch before.decision(for: release) {
+    case .inPlace: break
+    case .refused(let reason): throw PlayerError(reason.explanation)
+    case .firstInstall, .upToDate:
+      throw PlayerError("This Android instance changed. Check for updates again.")
+    }
+    let waiting = InstanceRecord.Release(release)
+    let refusal: EngineRefusal?
+    do {
+      refusal = try withKey { key in
+        guard try InstanceRecord.update(in: folder, { $0.waiting = waiting }) != nil else {
+          throw PlayerError("Emulatte couldn't find this Android instance. Check its folder and try again.")
+        }
+        return try engine.update(
+          images: images, instance: folder, key: key, label: InstanceEngine.label(release.identity),
+          minimumRollback: boot.minimumRollback)
+      }
+    } catch {
+      // Stopped halfway. The engine says which release is there now.
+      _ = try? snapshot(of: id, known: [waiting], holding: lock)
+      throw error
+    }
+    return (refusal, try snapshot(of: id, known: [waiting], holding: lock))
+  }
+
+  /// Runs `update --revert`, with Android stopped. It holds the instance's own lock.
+  public func revert(_ id: UUID, automatic: Bool, current: Int) throws
+    -> (refusal: EngineRefusal?, after: InstanceSnapshot)
+  {
+    let folder = store.directory(id)
+    let lock = try InstanceLock(folder: folder)
+    defer { withExtendedLifetime(lock) {} }
+    let before = try snapshot(of: id, holding: lock)
+    if before.state.kind == .pending, before.state.current?.number != current {
+      throw PlayerError("A different Android update is waiting. Check the new version before going back.")
+    }
+    let left = before.record.waiting
+    let refusal: EngineRefusal?
+    do {
+      refusal = try withKey { key in
+        try engine.revert(instance: folder, key: key, minimumRollback: boot.minimumRollback)
+      }
+    } catch {
+      _ = try? snapshot(of: id, holding: lock)
+      throw error
+    }
+    if refusal == nil, let left {
+      _ = try? InstanceRecord.update(in: folder) {
+        $0.wentBack = .init(
+          identity: left.identity, version: left.version, date: .now, automatic: automatic)
+      }
+    }
+    return (refusal, try snapshot(of: id, holding: lock))
+  }
+}
+
+#if canImport(Darwin)
+extension InstanceTools {
+  init(files: RuntimeConfiguration.Files, store: InstanceStore = InstanceStore()) {
+    self.init(binary: files.engine, boot: files.boot, store: store)
+  }
+}
+
+extension RuntimeConfiguration {
+  /// Nil in attach mode, where the app manages no instance.
+  public func instanceTools(
+    bundled: BundledRuntime? = BundledRuntime.current,
+    signing: any SignatureChecking = SystemSignatures()
+  ) throws -> InstanceTools? {
+    try checkedFiles(bundled: bundled, signing: signing).map { InstanceTools(files: $0) }
+  }
+
+  /// What the engine says about one instance, with the app's record brought in
+  /// line. Nil in attach mode. Call it off the main thread. It works while
+  /// Android runs. The caller names the instance, so the answer never follows a
+  /// selection that changed meanwhile.
+  public func instanceSnapshot(
+    of id: UUID, source: ImageSource? = nil, running: RuntimePlan? = nil
+  ) throws -> InstanceSnapshot? {
+    guard mode == .managed, let tools = try instanceTools() else { return nil }
+    let lock = running?.selection?.id == id ? running?.lock : nil
+    return try tools.snapshot(of: id, known: source?.knownReleases ?? [], holding: lock)
+  }
+
+  /// Goes back from the update that waits in one instance, with Android stopped.
+  /// Call it off the main thread.
+  public func goBack(_ id: UUID, automatic: Bool, current: Int) throws
+    -> (refusal: EngineRefusal?, after: InstanceSnapshot)
+  {
+    guard mode == .managed, let tools = try instanceTools() else {
+      throw PlayerError("The engine is not configured.")
+    }
+    return try tools.revert(id, automatic: automatic, current: current)
+  }
+}
+#endif

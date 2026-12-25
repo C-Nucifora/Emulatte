@@ -30,7 +30,7 @@ from pathlib import Path
 FORMAT = 1
 KIND = "emulatte-android-image"
 FACTS_KIND = "emulatte-image-facts"
-# RuntimeConfiguration.imageNames in the app. A test keeps the two lists equal.
+# The app checks these names in Manifest and the system disks in InstanceEngine.
 IMAGE_NAMES = (
     "boot.img", "init_boot.img", "super.img", "userdata.img", "vbmeta.img",
     "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img", "vendor_boot.img",

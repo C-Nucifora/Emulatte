@@ -99,9 +99,16 @@ class ImagePackageTests(unittest.TestCase):
         self.assertEqual(self.manifest()["identity"], hashlib.sha256(listing.encode()).hexdigest())
 
     def test_image_names_match_the_app(self):
-        source = (ROOT / "Shared/PlayerCore/RuntimeConfiguration.swift").read_text()
-        block = re.search(r"let imageNames = \[(.*?)\]", source, re.DOTALL)[1]
-        self.assertEqual(tuple(sorted(re.findall(r'"([^"]+)"', block))), image_package.IMAGE_NAMES)
+        def names(path, field):
+            source = (ROOT / path).read_text()
+            block = re.search(rf"let {field} = \[(.*?)\]", source, re.DOTALL)
+            self.assertIsNotNone(block, field)
+            return tuple(sorted(re.findall(r'"([^"]+)"', block[1])))
+
+        self.assertEqual(names("Runtime/ImageStore/Manifest.swift", "names"), image_package.IMAGE_NAMES)
+        # Updates keep the instance's data disks.
+        system = tuple(name for name in image_package.IMAGE_NAMES if name != "userdata.img")
+        self.assertEqual(names("Shared/PlayerCore/InstanceEngine.swift", "systemImages"), system)
 
     def test_zero_runs_and_repeats_are_not_stored_twice(self):
         files = {f["name"]: f for f in self.manifest()["files"]}

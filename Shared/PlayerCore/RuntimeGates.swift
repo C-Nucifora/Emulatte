@@ -1,22 +1,19 @@
 import EngineClient
 import Foundation
 
-/// Like CameraSettings, this belongs to one private image snapshot and data disk.
+/// Like CameraSettings, this belongs to one instance and is kept in its record.
 public struct InstanceFeatures: Codable, Equatable, Sendable {
   public var image: Set<String> = []
   public var returnFreeMemory = false
 
   public init() {}
 
-  public static func load(_ instance: UUID, defaults: UserDefaults = .standard) -> Self {
-    guard let data = defaults.data(forKey: "features.\(instance)"),
-      let saved = try? JSONDecoder().decode(Self.self, from: data)
-    else { return Self() }
-    return saved
+  public static func load(_ instance: UUID, store: InstanceStore = InstanceStore()) -> Self {
+    store.setting("features", of: instance, fallback: Self())
   }
 
-  public func save(_ instance: UUID, defaults: UserDefaults = .standard) {
-    defaults.set(try? JSONEncoder().encode(self), forKey: "features.\(instance)")
+  public func save(_ instance: UUID, store: InstanceStore = InstanceStore()) {
+    store.save(self, as: "features", of: instance)
   }
 }
 
@@ -32,12 +29,13 @@ public struct RuntimeGates: Sendable {
 
   /// The engine can change between starts. Only reuse the image's answer.
   static func bootOptions(
-    for instance: UUID, engine: Set<String>, cameraAuthorized: Bool, defaults: UserDefaults = .standard
+    for instance: UUID, engine: Set<String>, cameraAuthorized: Bool,
+    store: InstanceStore = InstanceStore()
   ) -> (camera: EngineCamera?, arguments: [String]) {
-    let saved = InstanceFeatures.load(instance, defaults: defaults)
+    let saved = InstanceFeatures.load(instance, store: store)
     let gates = Self(engine: engine, image: saved.image)
     let camera = gates.camera
-      ? CameraSettings.load(instance, defaults: defaults).bootCamera(authorized: cameraAuthorized)
+      ? CameraSettings.load(instance, store: store).bootCamera(authorized: cameraAuthorized)
       : nil
     var arguments: [String] = []
     if let camera { arguments += ["--cameras", camera.rawValue] }

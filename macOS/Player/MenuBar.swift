@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Lifecycle
+import PlayerCore
 
 @MainActor
 final class MenuBar: NSObject, NSMenuDelegate {
@@ -91,6 +92,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
       add(state.local ? "Stop Android" : "Disconnect", #selector(LibraryDelegate.stop))
     }
 
+    if session.updates.isWaiting {
+      // On offer for as long as an update waits, whatever Android is doing.
+      menu.addItem(.separator())
+      note("An Android update is waiting")
+      add(UpdateText.goBackCommand, #selector(goBack), target: self)
+    }
+
     menu.addItem(.separator())
     let keep = add("Keep Android ready", #selector(toggleReady), target: self)
     keep.isEnabled = state.local || state.keepReady
@@ -125,6 +133,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
   @objc private func resume() {
     if session.phase == .paused { session.togglePauseByHand() }
   }
+
+  @objc private func goBack() { session.updates.goBack() }
 
   @objc private func freeMemory() {
     session.background.handle(.freeMemory(underPressure: memory.underPressure), session: session)

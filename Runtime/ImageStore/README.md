@@ -44,15 +44,25 @@ install. It checks the stored manifest against the pinned keys each time. A
 damaged or edited record, or one signed by a key the app no longer has, throws
 `untrustedRecord`. Installing repairs it and keeps the image files that still
 match. Until then the client has no installed sequence to compare with. The app
-treats such a record as missing. It offers **Repair Images** if Android already
-runs from the offered release, and the ordinary download on a first run. Only
-`ImageSource.minimumSequence` then keeps an older release out.
+treats such a record as missing. An Android that already runs needs nothing from
+the store, so nothing is offered. An instance that has yet to start gets the
+ordinary download, which keeps the files that still match. The minimum sequence
+and rollback index in the signed app still apply.
 
-The check does not read the image files, which can have changed since. So the app
-passes `identity` to the instance importer, which hashes its own copy and refuses
-a different one before it creates an instance. That covers every import from the
-store's folder. A folder the user chose has no signed identity, and the engine
-checks its images.
+The default check reads only the signed record. Before a first start the app
+calls `installed(verifyingSystemImages: true)`. It checks the size and hash of
+each of the eight system images against that record. A missing or changed file
+requires another download. The engine creates its own data disks. The package's
+`userdata.img` is not one of the eight.
+
+The engine copies the system images from the store and saves the release's
+`identity` as its label. A folder the user chose has no signed identity and gets
+no label. For an update, `withInstalledImages(for:)` locks the store, checks
+that the package still matches the selected release, verifies its system images
+and keeps the folder in place while the engine copies them. The store keeps one
+package. Going back uses the old images in the instance, even after the package
+has changed. See [Instances and updates in the app](../../Docs/Instances.md).
+
 `try await store.release(at: packageURL)` checks the signed manifest, app
 version and installed sequence without fetching chunks. Installation repeats
 the checks under the folder lock. Both calls refuse a lower sequence unless
@@ -70,10 +80,8 @@ user agreed. A different release throws `releaseChanged`. The sequence runs from
 For the same sequence, the image identity must match the installed set.
 Even an explicit downgrade cannot replace a sequence with different images.
 
-Compare the identity with the active instance to skip an import. Call
+Compare the identity with the active instance to skip an update. Call
 `install` to record a newer sequence even when the image files are unchanged.
-Pass the published folder to the instance importer. Keep it read-only while
-in use and finish the import before installing another release.
 
 ## Update or new instance
 

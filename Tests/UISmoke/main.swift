@@ -32,11 +32,15 @@ func children(_ element: AXUIElement) -> [AXUIElement] {
   attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
 }
 
+// SwiftUI can put a button's label in AXDescription instead of AXTitle.
+func buttonLabels(_ element: AXUIElement) -> [String]? {
+  guard attribute(element, kAXRoleAttribute) as? String == kAXButtonRole else { return nil }
+  return [title(element), attribute(element, kAXDescriptionAttribute) as? String ?? ""]
+    .filter { !$0.isEmpty }
+}
+
 func buttonNames(_ element: AXUIElement) -> [String] {
-  if attribute(element, kAXRoleAttribute) as? String == kAXButtonRole {
-    return [title(element), attribute(element, kAXDescriptionAttribute) as? String ?? ""]
-      .filter { !$0.isEmpty }
-  }
+  if let labels = buttonLabels(element) { return labels }
   return children(element).flatMap(buttonNames)
 }
 
@@ -295,7 +299,7 @@ case "press":
   let deadline = Date(timeIntervalSinceNow: 10)
   repeat {
     for window in appWindows(pid) {
-      if let button = children(window).first(where: { title($0) == args[3] }),
+      if let button = children(window).first(where: { buttonLabels($0)?.contains(args[3]) == true }),
         AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
       {
         exit(0)
@@ -305,6 +309,32 @@ case "press":
   } while Date() < deadline
   let found = appWindows(pid).map { "\(title($0)): \(children($0).map(title))" }
   fail("No button \(args[3]) in \(found)")
+case "click":
+  // A button anywhere in a window, such as one in a form. It has to be enabled.
+  let pid = pid_t(args[2])!
+  func find(_ element: AXUIElement) -> AXUIElement? {
+    if buttonLabels(element)?.contains(args[3]) == true,
+      attribute(element, kAXEnabledAttribute) as? Bool != false
+    {
+      return element
+    }
+    for child in children(element) {
+      if let found = find(child) { return found }
+    }
+    return nil
+  }
+  let deadline = Date(timeIntervalSinceNow: 10)
+  repeat {
+    for window in appWindows(pid) {
+      if let button = find(window),
+        AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+      {
+        exit(0)
+      }
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+  } while Date() < deadline
+  fail("No enabled button \(args[3]) in \(appWindows(pid).flatMap(buttonNames))")
 case "colour":
   // The middle of a captured window. Black means that it has no picture.
   guard let image = NSImage(contentsOfFile: args[2]), let data = image.tiffRepresentation,

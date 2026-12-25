@@ -3,9 +3,16 @@ import SwiftUI
 
 struct ImageSetupView: View {
   @ObservedObject var session: RuntimeManager
+  @ObservedObject var updates: InstanceUpdates
   let setup: ImageSourceModel
   let chooseFolder: () -> Void
   @State private var retry = UUID()
+
+  /// A new check follows a click, and anything the engine says anew about the instance.
+  private struct CheckKey: Equatable {
+    let retry: UUID
+    let instance: InstanceSnapshot?
+  }
 
   private var firstRun: Bool { session.settings.images == nil }
 
@@ -35,7 +42,7 @@ struct ImageSetupView: View {
           } else if let offer = setup.offer {
             details(offer)
           }
-          if let message = setup.message {
+          if let message = setup.message ?? updates.problem {
             Text(message).foregroundStyle(.secondary)
           }
           HStack(spacing: 12) {
@@ -60,30 +67,37 @@ struct ImageSetupView: View {
       .fixedSize(horizontal: false, vertical: true)
       .padding(.vertical, 6)
     }
-    .task(id: retry) { await setup.check(selection: session.settings.selection) }
+    .task(id: CheckKey(retry: retry, instance: updates.snapshot)) {
+      // Without the engine's word on the instance, an offer could only be a guess.
+      guard session.settings.selection?.id == updates.snapshot?.id else { return }
+      await setup.check(instance: updates.snapshot)
+    }
     .id(session.settings.selection?.id)
   }
 
   private var installTitle: String {
-    if setup.offer?.isRepair == true { return "Repair Images" }
-    return firstRun || setup.offer?.isUpdate == false ? "Download Android" : "Install Update"
+    firstRun || setup.offer?.isUpdate != true ? "Download Android" : "Install Update"
   }
 
   @ViewBuilder private func details(_ offer: ImageOffer) -> some View {
-    if offer.isRepair && offer.canInstall {
-      Text("Android \(offer.version)")
-      Text(
-        "Emulatte can't confirm its saved copy of these images. Repairing it downloads only what is missing or damaged, at most \(size(offer.downloadBytes)). Your apps and data stay."
-      )
-      if session.phase != .stopped { Text("Stop Android to repair the images.") }
+    if let refusal = offer.refusal {
+      Text("Android \(offer.version) (\(String(offer.sequence))) can't update this Android").font(.headline)
+      Text(refusal)
     } else if offer.isUpdate {
       Text("Android update available · \(offer.version) (\(String(offer.sequence)))").font(.headline)
-      if !offer.canInstall {
-        Text("This release needs a separate data disk. Emulatte can't move your apps and data yet.")
-      } else if session.phase != .stopped {
+      if session.phase != .stopped {
         Text("Stop Android to install the update.")
       } else {
-        Text("This release keeps your current images and data disk.")
+        Text(
+          "The update keeps your apps and data. Emulatte keeps the Android you have now until the new one has started and been unlocked, so you can go back."
+        )
+        Text(
+          "Download \(size(offer.downloadBytes)) · About \(size(offer.spaceBytes)) of free space needed, and more while both versions are kept"
+        )
+        .foregroundStyle(.secondary)
+      }
+      if let note = offer.wentBackNote {
+        Text(note).font(.callout).foregroundStyle(.secondary)
       }
     } else {
       Text("Android \(offer.version)")
@@ -93,7 +107,7 @@ struct ImageSetupView: View {
         .font(.callout).foregroundStyle(.secondary)
       if offer.leavesInstance {
         Text(
-          "This Mac has an Android instance made from other images. This release starts with an empty data disk. The other instance keeps its apps and data in its own folder."
+          "This Mac already has an Android instance. This release starts a new one with an empty data disk. The other one keeps its apps and data in its own folder."
         )
         .font(.callout).foregroundStyle(.secondary)
       }
@@ -120,11 +134,22 @@ struct ImageSetupView: View {
 
   private func install() {
     guard session.phase == .stopped else { return }
-    setup.install(settings: session.settings) { images, selection in
+    let requested = session.settings
+    setup.install(settings: requested) { images, selection, updated in
+      // The download can outlive this page. Leave a later selection alone.
+      guard session.settings.mode == .managed, session.settings.selection == requested.selection,
+        session.settings.images == requested.images else { return }
       var settings = session.settings
       settings.images = images
       settings.selection = selection
       session.settings = settings
+      if updated {
+        // Let the model finish the install before the manager tries to start.
+        Task { @MainActor in
+          guard session.settings.mode == .managed, session.settings.selection == selection else { return }
+          session.start()
+        }
+      }
     }
   }
 }

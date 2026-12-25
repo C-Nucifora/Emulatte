@@ -3,26 +3,6 @@ import EngineClient
 import Foundation
 import Hypervisor
 
-public enum PlayerPaths {
-  public static let identifier = "org.local.emulatte"
-  public static let support = URL.applicationSupportDirectory.appending(
-    path: "Emulatte", directoryHint: .isDirectory)
-  public static let launchers = FileManager.default.homeDirectoryForCurrentUser
-    .appending(path: "Applications/Emulatte", directoryHint: .isDirectory)
-  public static let session = support.appending(path: "Session.json")
-
-  public static func privateDirectory(_ directory: URL) throws {
-    try FileManager.default.createDirectory(
-      at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    var status = stat()
-    guard lstat(directory.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR,
-      status.st_uid == getuid(), status.st_mode & 0o077 == 0
-    else {
-      throw PlayerError("Use a private folder owned by this Mac account. Check \(directory.path).")
-    }
-  }
-}
-
 private let instanceStore = InstanceStore(support: PlayerPaths.support)
 
 public struct RuntimeConfiguration: Codable, Equatable, Sendable {
@@ -35,16 +15,19 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public var executable: URL?
   /// A developer can test a signed image before its public key ships in the app.
   public var avbKey: URL?
-  /// Explicitly selecting a folder imports its current contents on the next start.
-  /// An ordinary restart reopens the saved private snapshot.
+  /// Choosing a folder makes a new instance from it on the next start. The engine
+  /// reads the folder only then. An instance that exists starts from its own disks.
   public var images: URL? {
     didSet { selection = nil }
   }
+  /// The instance that starts. Nil makes a new one.
   public var selection: InstanceSelection?
   private var requestedSizeGiB: Int?
+  /// For an instance that has yet to start. The engine reads it at the first
+  /// start only, and says how large the disk of an existing instance is.
   public var dataSizeGiB: Int {
-    get { selection?.dataSizeGiB ?? requestedSizeGiB ?? Self.suggestedDataSizeGiB }
-    set { if selection == nil { requestedSizeGiB = newValue } }
+    get { requestedSizeGiB ?? Self.suggestedDataSizeGiB }
+    set { requestedSizeGiB = newValue }
   }
   public var renderer: URL?
   private var software: Bool?
@@ -123,6 +106,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   struct Files {
     let engine: URL
     let boot: BootMode
+    /// False in a signed copy, which only takes the key it carries.
+    let canChooseKey: Bool
     let renderer: URL?
     /// The folder to name in VK_ADD_LAYER_PATH.
     let layers: URL?
@@ -187,16 +172,13 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
     return Files(
       engine: engine, boot: try bootMode(engine: engine, bundled: bundled, signing: signing),
-      renderer: renderer, layers: layers)
+      canChooseKey: canChooseKey(bundled: bundled, signing: signing), renderer: renderer,
+      layers: layers)
   }
 
-  // Android 17 Cuttlefish's first-stage fstab also needs the chained vbmeta partitions.
-  private static let imageNames = [
-    "boot.img", "init_boot.img", "vendor_boot.img", "super.img", "userdata.img",
-    "vbmeta.img", "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img",
-  ]
-
-  /// Hold SessionLock throughout. Snapshotting a new build reads every image.
+  /// Hold SessionLock throughout. The plan also holds the instance's own lock.
+  /// The engine makes a new instance's disks when it starts, so nothing here
+  /// copies an image.
   /// `source` confirms images that come from its download folder.
   public func prepare(cameraAuthorized: Bool = false, source: ImageSource? = nil) throws
     -> RuntimePlan
@@ -206,21 +188,73 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if mode == .attach, let activeRuntime {
       return RuntimePlan(
         runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil, log: nil,
-        bootState: nil)
+        snapshot: nil, lock: nil)
     }
     guard let images, let files else { throw PlayerError("The engine is not configured.") }
-    let identity = EngineBinary.identity(from: files.engine)
-    let features = EngineBinary.features(from: files.engine)
-    try files.boot.checkEngine(identity: identity, features: features)
-    let expected = selection == nil ? try ImageSource.identity(of: images, source: source) : nil
-    let selected = try instanceStore.resolve(
-      source: images, names: Self.imageNames, selection: selection, dataSizeGiB: dataSizeGiB,
-      expecting: expected)
+    let tools = InstanceTools(files: files)
+    let features = tools.features
+    try files.boot.checkEngine(identity: tools.identity, features: features)
+    guard features.contains(EngineWord.instanceState) else {
+      throw PlayerError(InstanceText.engineTooOld)
+    }
+    if let selection {
+      return try plan(
+        selection, images: images, files: files, tools: tools, source: source,
+        cameraAuthorized: cameraAuthorized)
+    }
+    try InstanceStore.validateDataSize(dataSizeGiB)
+    let made = InstanceSelection(id: try instanceStore.create(release: nil).id)
+    do {
+      return try plan(
+        made, images: images, files: files, tools: tools, source: source,
+        cameraAuthorized: cameraAuthorized)
+    } catch {
+      // Nothing started, so the folder holds only what this call wrote.
+      try? FileManager.default.removeItem(at: made.folder)
+      throw error
+    }
+  }
+
+  private func plan(
+    _ selected: InstanceSelection, images: URL, files: Files, tools: InstanceTools,
+    source: ImageSource?, cameraAuthorized: Bool
+  ) throws -> RuntimePlan {
+    let features = tools.features
     try Task.checkCancellation()
-    let instance = instanceStore.directory(for: selected)
-    let bootState = files.boot.state
-    try bootState.check(in: instance)
-    let snapshot = instance.appending(path: "Images", directoryHint: .isDirectory)
+    // Take the lock before asking which disks will start. Otherwise an update
+    // could change them between the state check and the launch.
+    let instance = instanceStore.directory(selected.id)
+    let lock = try InstanceLock(folder: instance)
+    var snapshot = try tools.snapshot(
+      of: selected.id, known: source?.knownReleases ?? [], holding: lock)
+    if let message = InstanceText.cannotStart(snapshot.state.kind) {
+      throw PlayerError(
+        message, damagedInstance: instance,
+        offersRemoval: InstanceText.offersRemoval(snapshot.state.kind))
+    }
+    if let made = snapshot.state.boot,
+      let message = InstanceText.otherBoot(
+        made: made, now: files.boot.state, canChooseKey: files.canChooseKey)
+    {
+      throw PlayerError(message, damagedInstance: instance)
+    }
+    var first: [String] = []
+    if snapshot.state.kind == .none {
+      // Only a first start reads the images, the label and the size.
+      guard FileManager.default.fileExists(atPath: images.path) else {
+        throw PlayerError(
+          "The Android image folder is gone. Choose it again in Runtime, or download Android again.")
+      }
+      try InstanceEngine.requireImages(in: images)
+      let release = try ImageSource.release(of: images, source: source)
+      if let expected = snapshot.record.release, release?.identity != expected.identity {
+        throw PlayerError(
+          "The downloaded Android release changed before its first start. Check for updates and choose the release to install.")
+      }
+      snapshot = try tools.willInstall(release.map { InstanceRecord.Release($0) }, in: snapshot)
+      if let label = InstanceEngine.label(release?.identity) { first = ["--label", label] }
+    }
+    try Task.checkCancellation()
     let process = Process()
     process.executableURL = files.engine
     process.currentDirectoryURL = instance
@@ -250,12 +284,12 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw PlayerError("This Mac's temporary folder path is too long for Unix sockets.")
     }
     var arguments = [
-      "cuttlefish", snapshot.path, "--runtime", runtime.path, "--instance", instance.path,
-      "--data-size-gib", String(selected.dataSizeGiB),
+      "cuttlefish", images.path, "--runtime", runtime.path, "--instance", instance.path,
+      "--data-size-gib", String(dataSizeGiB),
       "--cpus", String(cpus), "--mem", String(memoryMiB),
       "--display", "\(displayWidth)x\(displayHeight)", "--refresh-rate", String(refreshRate),
       "--no-microphone", "--exit-on-reboot",
-    ]
+    ] + first
     if let renderer = files.renderer {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
@@ -271,28 +305,27 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     process.standardInput = FileHandle.nullDevice
     return RuntimePlan(
       runtime: runtime, selection: selected, process: process, camera: options.camera,
-      identity: identity, log: log, bootState: bootState)
+      identity: tools.identity, log: log, snapshot: snapshot, lock: lock)
   }
 }
 
 public struct RuntimePlan: Sendable {
   public let runtime: URL
   public let selection: InstanceSelection?
-  public var instance: URL? { selection.map(instanceStore.directory(for:)) }
+  public var instance: URL? { selection.map { instanceStore.directory($0.id) } }
   public let process: Process?
   public let camera: EngineCamera?
   public let identity: EngineIdentity?
   public let log: EngineLog?
-  let bootState: InstanceBootState?
+  /// The instance as it was right before this start.
+  public let snapshot: InstanceSnapshot?
+  /// Released by cleanUp once the engine exits.
+  let lock: InstanceLock?
   public var controlPath: String { runtime.appending(path: "control.sock").path }
-
-  /// A refused image never reaches the first app list.
-  public func recordBootState() throws {
-    if let instance, let bootState { try bootState.save(in: instance) }
-  }
 
   public func cleanUp() {
     guard let process, !process.isRunning else { return }
+    lock?.unlock()
     try? FileManager.default.removeItem(at: runtime)
   }
 }

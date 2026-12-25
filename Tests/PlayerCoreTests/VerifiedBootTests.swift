@@ -60,92 +60,22 @@ struct VerifiedBootTests {
     }
   }
 
-  @Test func onlyASuccessfulBootBindsAnInstance() async throws {
+  @Test func theModeSaysWhatTheEngineReportsForItsInstances() async throws {
+    let digest = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+    let release = BootMode.release(key).state
+    #expect(release == .green(key: digest))
+    #expect(BootMode.developer.state == .orange)
+    // The engine keeps an instance's boot state in its manifest and reports it.
+    // A start with another one is refused before Android can erase anything.
+    let other = BootMode.release(Data("other".utf8)).state
+    #expect(InstanceText.otherBoot(made: release, now: release, canChooseKey: false) == nil)
+    #expect(InstanceText.otherBoot(made: other, now: release, canChooseKey: false) != nil)
+    #expect(InstanceText.otherBoot(made: .orange, now: release, canChooseKey: false) != nil)
+    #expect(InstanceText.otherBoot(made: release, now: .orange, canChooseKey: true) != nil)
     try await withTemporaryFolder { folder in
-      let release = BootMode.release(key).state
-      let other = BootMode.release(Data("other".utf8)).state
-      let developer = InstanceBootState.developer
-      try release.check(in: folder)
-      try other.check(in: folder)
-      try developer.check(in: folder)
-      try release.save(in: folder)
-      try release.check(in: folder)
-      #expect(throws: PlayerError.self) { try other.check(in: folder) }
-      #expect(throws: PlayerError.self) { try developer.save(in: folder) }
-      try release.check(in: folder)
-      try Data("broken".utf8).write(to: folder.appending(path: "BootState.json"))
-      #expect(throws: PlayerError.self) { try release.check(in: folder) }
-    }
-    try await withTemporaryFolder { folder in
-      try InstanceBootState.developer.save(in: folder)
-      #expect(throws: PlayerError.self) { try BootMode.release(key).state.check(in: folder) }
-    }
-  }
-
-  @Test func anEditedRecordStopsTheStartWithoutNamingAnotherEngine() async throws {
-    try await withTemporaryFolder { folder in
-      let locked = """
-        androidboot.verifiedbootstate="green"
-        androidboot.vbmeta.device_state="locked"
-        androidboot.vbmeta.public_key_digest="abc"
-        """
-      let release = InstanceBootState.release(keyDigest: "abc")
-      try Data(locked.utf8).write(to: folder.appending(path: "bootconfig.txt"))
-      let record = folder.appending(path: "BootState.json")
-      for lie in [InstanceBootState.developer, .release(keyDigest: "xyz")] {
-        try JSONEncoder().encode(lie).write(to: record)
-        for state in [release, lie] {
-          let error = #expect(throws: PlayerError.self) { try state.check(in: folder) }
-          #expect(error?.message.contains("disagree") == true)
-          #expect(error?.message.contains("avo-vmm-dev") == false)
-          #expect(error?.damagedInstance == folder)
-        }
-      }
-      try JSONEncoder().encode(release).write(to: record)
-      try release.check(in: folder)
-      // A true mismatch can also be set aside.
-      let error = #expect(throws: PlayerError.self) {
-        try InstanceBootState.developer.check(in: folder)
-      }
-      #expect(error?.damagedInstance == folder)
-    }
-  }
-
-  @Test func aFullDiskDoesNotStopTheAndroidThatJustStarted() async throws {
-    try await withTemporaryFolder { folder in
-      let files = FileManager.default
-      try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
-      defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
-      try BootMode.release(key).state.save(in: folder)
-      #expect(!files.fileExists(atPath: folder.appending(path: "BootState.json").path))
-    }
-  }
-
-  @Test func theExistingDiskStateAlsoCountsBeforeTheAppHasARecord() async throws {
-    try await withTemporaryFolder { folder in
-      let file = folder.appending(path: "bootconfig.txt")
-      let unlocked = """
-        androidboot.verifiedbootstate="orange"
-        androidboot.vbmeta.device_state="unlocked"
-        """
-      let locked = """
-        androidboot.verifiedbootstate = "green"
-        androidboot.vbmeta.device_state = "locked"
-        androidboot.vbmeta.public_key_digest = "abc"
-        """
-      let release = InstanceBootState.release(keyDigest: "abc")
-      let developer = InstanceBootState.developer
-      try Data(unlocked.utf8).write(to: file)
-      try developer.check(in: folder)
-      #expect(throws: PlayerError.self) { try release.check(in: folder) }
-      try Data(locked.utf8).write(to: file)
-      try release.check(in: folder)
-      #expect(throws: PlayerError.self) { try developer.check(in: folder) }
-      #expect(throws: PlayerError.self) {
-        try InstanceBootState.release(keyDigest: "xyz").check(in: folder)
-      }
-      try Data().write(to: file)
-      #expect(throws: PlayerError.self) { try developer.check(in: folder) }
+      #expect(try BootMode.developer.keyFile(in: folder) == nil)
+      let file = try #require(try BootMode.release(key).keyFile(in: folder))
+      #expect(try Data(contentsOf: file) == key)
     }
   }
 }

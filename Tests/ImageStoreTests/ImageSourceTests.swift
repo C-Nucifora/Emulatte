@@ -88,14 +88,14 @@ struct ImageSourceTests {
     var usual = RuntimeConfiguration()
     usual.cpus = 2
     usual.images = URL(filePath: "/usual/Images")
-    usual.selection = InstanceSelection(id: UUID(), dataSizeGiB: 32, digest: "usual")
+    usual.selection = InstanceSelection(id: UUID())
     usual.save(in: defaults)
 
     var test = try #require(RuntimeConfiguration.saved(testing: true, in: defaults))
     #expect(test.cpus == 2)
     #expect(test.images == nil && test.selection == nil)
     test.images = URL(filePath: "/test/Images")
-    test.selection = InstanceSelection(id: UUID(), dataSizeGiB: 32, digest: "test")
+    test.selection = InstanceSelection(id: UUID())
     test.save(testing: true, in: defaults)
     #expect(RuntimeConfiguration.saved(in: defaults) == usual)
     #expect(RuntimeConfiguration.saved(testing: true, in: defaults) == test)
@@ -106,7 +106,7 @@ struct ImageSourceTests {
     let server = try fixture.make()
     let source = try source(fixture, server)
     let model = ImageSourceModel(source: source)
-    await model.check(selection: nil)
+    await model.check(instance: nil)
     let offer = try #require(model.offer)
     #expect(await server.requests.chunks.isEmpty)
     let compressed = server.files.filter { $0.key.hasSuffix(".xz") }.values.reduce(0) { $0 + $1.count }
@@ -122,24 +122,53 @@ struct ImageSourceTests {
     #expect(refused == .insufficientSpace(required: offer.spaceBytes, available: 0))
     var settings = RuntimeConfiguration()
     settings.dataSizeGiB = 32
-    let task = model.install(settings: settings) { images, selection in
+    let task = model.install(settings: settings) { images, selection, updated in
       settings.images = images
       settings.selection = selection
+      #expect(!updated)
     }
     await task?.value
     let selected = try #require(settings.selection)
     #expect(model.message == nil)
     #expect(!model.installing)
     #expect(model.manages(settings.images))
-    #expect(selected.digest == offer.release.identity)
-    #expect(selected.dataSizeGiB == 32)
-    let snapshot = InstanceStore(support: source.support).directory(for: selected)
-    let copy = snapshot.appending(path: "Images/super.img")
+    // The instance is a folder with the app's record. The engine makes the disks.
+    let instances = InstanceStore(support: source.support)
+    let folder = instances.directory(selected.id)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Instance.json"])
+    let record = try #require(try InstanceRecord.read(in: folder))
+    #expect(record.release == InstanceRecord.Release(offer.release))
+    #expect(record.release?.identity == offer.release.identity && record.name == "Android")
+    let copy = source.images.appending(path: "super.img")
     let original = fixture.root.appending(path: "source-1/super.img")
     #expect(FileManager.default.contentsEqual(atPath: copy.path, andPath: original.path))
-    await model.check(selection: selected)
+    // Its first start installs what the store holds, so there is nothing to offer.
+    await model.check(instance: try snapshot(source, selected))
     #expect(model.offer == nil)
     #expect(model.message == nil)
+  }
+
+  private let words: Set<String> = [EngineWord.instanceState, EngineWord.updatesInPlace]
+
+  /// An instance as the engine would describe it, without running one.
+  private func snapshot(
+    _ source: ImageSource, _ selection: InstanceSelection, running release: ImageRelease? = nil,
+    clone: Bool = true, engine: Set<String>? = nil
+  ) throws -> InstanceSnapshot {
+    let store = InstanceStore(support: source.support)
+    var record = try store.record(of: selection.id).record
+    var state = InstanceState(kind: .none)
+    if let release {
+      state = InstanceState(
+        kind: .confirmed, current: .init(number: 1, label: release.identity, vbmeta: nil),
+        android: .init(version: "17", patch: release.android.securityPatch),
+        rollback: release.android.rollbackIndex, boot: .green(key: release.android.avbKeySha256),
+        dataSize: 1 << 30, canClone: clone)
+      record.follow(state)
+    }
+    return InstanceSnapshot(
+      folder: store.directory(selection.id), record: record, state: state, engine: engine ?? words,
+      developerEngine: false)
   }
 
   @Test func cancelThenResumeOnNextLaunch() async throws {
@@ -149,8 +178,8 @@ struct ImageSourceTests {
     server.pause = signal
     let first = try source(fixture, server)
     let model = ImageSourceModel(source: first)
-    await model.check(selection: nil)
-    let task = model.install(settings: RuntimeConfiguration()) { _, _ in
+    await model.check(instance: nil)
+    let task = model.install(settings: RuntimeConfiguration()) { _, _, _ in
       Issue.record("Cancelled setup selected an instance")
     }
     let download = try #require(task)
@@ -166,9 +195,11 @@ struct ImageSourceTests {
     server.pause = nil
     server.requests = Requests()
     let resumed = ImageSourceModel(source: try source(fixture, server))
-    await resumed.check(selection: nil)
+    await resumed.check(instance: nil)
     var selected: InstanceSelection?
-    let retry = resumed.install(settings: RuntimeConfiguration()) { _, selection in selected = selection }
+    let retry = resumed.install(settings: RuntimeConfiguration()) { _, selection, _ in
+      selected = selection
+    }
     await retry?.value
     #expect(selected != nil)
     let chunks = await server.requests.chunks
@@ -197,7 +228,7 @@ struct ImageSourceTests {
       info: info, environment: [:], support: fixture.root.appending(path: "Support"),
       transport: Stalled()))
     let model = ImageSourceModel(source: source)
-    let check = Task { await model.check(selection: nil) }
+    let check = Task { await model.check(instance: nil) }
     while !model.checking { await Task.yield() }
     model.cancel()
     #expect(!model.checking)
@@ -209,7 +240,7 @@ struct ImageSourceTests {
     #expect(model.offer == nil && !model.checking)
 
     // Closing the page says nothing, and doesn't leave the next visit waiting.
-    let closed = Task { await model.check(selection: nil) }
+    let closed = Task { await model.check(instance: nil) }
     while !model.checking { await Task.yield() }
     closed.cancel()
     await closed.value
@@ -220,73 +251,170 @@ struct ImageSourceTests {
     let fixture = try Fixture()
     var server = try fixture.make()
     let model = ImageSourceModel(source: try source(fixture, server, minimum: 2))
-    await model.check(selection: nil)
+    await model.check(instance: nil)
     #expect(model.message == ImageSourceModel.explain(ImageStoreError.belowMinimum(2)))
     #expect(model.offer == nil)
     let low = ImageSourceModel(source: try source(fixture, server, index: 1002))
-    await low.check(selection: nil)
+    await low.check(instance: nil)
     #expect(low.message == ImageSourceModel.explain(ImageStoreError.belowRollbackMinimum(1002)))
     #expect(low.offer == nil)
     let other = ImageSourceModel(source: try source(fixture, server, androidKey: "another key"))
-    await other.check(selection: nil)
+    await other.check(instance: nil)
     #expect(other.message == ImageSourceModel.explain(ImageStoreError.otherAndroidKey))
     #expect(other.offer == nil)
     server.files["manifest.json.sig"] = Data()
     let invalid = ImageSourceModel(source: try source(fixture, server))
-    await invalid.check(selection: nil)
+    await invalid.check(instance: nil)
     #expect(invalid.message == ImageSourceModel.explain(ImageStoreError.badSignature))
     #expect(invalid.offer == nil)
     #expect(await server.requests.chunks.isEmpty)
   }
 
-  @Test func updateKeepsTheSelectedDisk() async throws {
+  @Test func anUpdateIsOfferedOnlyWhenItKeepsTheData() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()
     let initial = try source(fixture, server)
-    let model = ImageSourceModel(source: initial)
-    await model.check(selection: nil)
-    var settings = RuntimeConfiguration()
-    let task = model.install(settings: settings) { images, selection in
-      settings.images = images
-      settings.selection = selection
-    }
-    await task?.value
+    let settings = try await install(initial)
     let original = try #require(settings.selection)
-    let disk = InstanceStore(support: initial.support).directory(for: original)
-      .appending(path: "userdata.img")
-    let marker = Data("saved data".utf8)
-    try marker.write(to: disk)
+    let first = try #require(try initial.installed())
 
     let changed = try fixture.make(2)
-    let notice = ImageSourceModel(source: try source(fixture, changed))
-    await notice.check(selection: original)
+    let next = try source(fixture, changed)
+    let notice = ImageSourceModel(source: next)
+    await notice.check(instance: try snapshot(next, original, running: first))
     let update = try #require(notice.offer)
-    #expect(update.isUpdate && !update.canInstall)
-    #expect(update.sequence == 2)
-    let denied = notice.install(settings: settings) { _, _ in Issue.record("Changed disks") }
-    #expect(denied == nil)
+    #expect(update.isUpdate && update.canInstall && update.refusal == nil)
+    #expect(update.sequence == 2 && !update.leavesInstance && update.wentBackNote == nil)
+    var switched = settings
+    switched.selection = InstanceSelection(id: UUID())
+    let stale = notice.install(settings: switched) { _, _, _ in
+      Issue.record("An offer installed into a different Android instance")
+    }
+    #expect(stale == nil)
+    // Nothing is downloaded for the decision.
     #expect(await changed.requests.chunks.isEmpty)
 
+    // Each of these ends with an explanation and no download.
+    let cases: [(InstanceSnapshot, UpdateDecision.Refusal)] = [
+      (try snapshot(next, original, running: first, clone: false), .noClone),
+      (try snapshot(next, original, running: first, engine: [EngineWord.instanceState]), .engineTooOld),
+    ]
+    for (instance, refusal) in cases {
+      await notice.check(instance: instance)
+      let refused = try #require(notice.offer)
+      #expect(!refused.isUpdate && !refused.canInstall)
+      #expect(refused.refusal == refusal.explanation)
+      let denied = notice.install(settings: settings) { _, _, _ in Issue.record("Changed disks") }
+      #expect(denied == nil)
+    }
+    #expect(await changed.requests.chunks.isEmpty)
+
+    // The same images under a new number are the release that already runs.
     let same = try fixture.renumber(server, to: 3)
     let safe = ImageSourceModel(source: try source(fixture, same))
-    await safe.check(selection: original)
-    #expect(safe.offer?.canInstall == true)
-    var selected: InstanceSelection?
-    let install = safe.install(settings: settings) { _, selection in selected = selection }
-    await install?.value
-    #expect(selected == original)
-    #expect(await same.requests.chunks.isEmpty)
-    #expect(try Data(contentsOf: disk) == marker)
-    await model.check(selection: original)
-    #expect(model.message == ImageSourceModel.explain(ImageStoreError.downgrade))
-    #expect(model.offer == nil)
+    await safe.check(instance: try snapshot(next, original, running: first))
+    #expect(safe.offer == nil && safe.message == nil)
+  }
+
+  /// The engine of the UI smoke test, which keeps instances as the real one does.
+  private func simulated(_ fixture: Fixture, _ source: ImageSource, _ selection: InstanceSelection)
+    throws -> InstanceTools
+  {
+    let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let store = InstanceStore(support: source.support)
+    let release = try #require(try source.installed())
+    // What a first start does before Android runs, with the Android key of the fixtures.
+    let start = """
+      import sys
+      from pathlib import Path
+      tests = Path(sys.argv[1])
+      sys.path[:0] = [str(tests / "Fixtures"), str(tests / "UISmoke")]
+      import image_fixture, instances
+      Path(sys.argv[4]).write_bytes(image_fixture.android_key())
+      instances.start(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5], 1)[0].close()
+      """
+    let key = fixture.root.appending(path: "android.avbpubkey")
+    try fixture.run([
+      "python3", "-B", "-c", start, tests.path, store.directory(selection.id).path,
+      source.images.path, key.path, release.identity,
+    ])
+    let files = RuntimeConfiguration.Files(
+      engine: tests.appending(path: "UISmoke/avo-vmm"), boot: .release(try Data(contentsOf: key)),
+      canChooseKey: true, renderer: nil, layers: nil)
+    return InstanceTools(files: files, store: store)
+  }
+
+  @Test func anUpdateRunsTheEngineAndGoingBackIsRemembered() async throws {
+    let fixture = try Fixture()
+    let initial = try source(fixture, try fixture.make())
+    let selection = try #require(try await install(initial).selection)
+    let tools = try simulated(fixture, initial, selection)
+    let first = try #require(try initial.installed())
+    let before = try tools.snapshot(of: selection.id, known: initial.knownReleases)
+    #expect(before.state.kind == .confirmed && before.state.current?.label == first.identity)
+    #expect(before.record.release == InstanceRecord.Release(first))
+
+    let changed = try fixture.make(2)
+    let next = try source(fixture, changed)
+    let offer = try #require(try await next.check(instance: before))
+    #expect(offer.isUpdate)
+    let (events, sink) = AsyncStream.makeStream(of: ImageProgress.self)
+    let updated = try await next.install(offer, dataSizeGiB: 1, tools: tools, progress: sink)
+    for await _ in events {}
+    #expect(updated == selection)
+    #expect(await !changed.requests.chunks.isEmpty)
+    // The store now holds the new package, and the engine keeps both releases.
+    #expect(try next.installed()?.sequence == 2)
+    let waiting = try tools.snapshot(of: selection.id)
+    #expect(waiting.state.kind == .pending && waiting.state.attempts == 0)
+    #expect(waiting.state.current?.label == offer.release.identity)
+    #expect(waiting.state.previous?.label == first.identity)
+    #expect(waiting.record.waiting == InstanceRecord.Release(offer.release))
+    #expect(waiting.record.release == InstanceRecord.Release(first))
+    // The waiting release is not offered a second time.
+    #expect(try await next.check(instance: waiting) == nil)
+
+    let current = try #require(waiting.state.current?.number)
+    let back = try tools.revert(selection.id, automatic: true, current: current)
+    #expect(back.refusal == nil)
+    #expect(back.after.state.kind == .confirmed && back.after.state.current?.label == first.identity)
+    #expect(back.after.record.waiting == nil && back.after.record.release == InstanceRecord.Release(first))
+    #expect(back.after.record.wentBack?.identity == offer.release.identity)
+    #expect(back.after.record.wentBack?.automatic == true)
+    let again = try #require(try await next.check(instance: back.after))
+    #expect(again.isUpdate && again.wentBackNote?.contains("failed its check") == true)
+    // There is nothing left to go back from, and the engine says so.
+    let nothing = try tools.revert(selection.id, automatic: false, current: current)
+    #expect(nothing.refusal?.word(of: "update") == "not-pending")
+  }
+
+  @Test func aDevelopmentBuildReadsAPackageFromAFolder() async throws {
+    let fixture = try Fixture()
+    _ = try fixture.make()
+    let manifest = fixture.root.appending(path: "package-1/manifest.json")
+    let info = ["CFBundleShortVersionString": "1.2.0"]
+    let environment = [
+      "EMULATTE_IMAGE_MANIFEST_URL": manifest.absoluteString,
+      "EMULATTE_IMAGE_PUBLIC_KEY": fixture.key.publicKey.pemRepresentation,
+    ]
+    // A signed copy takes neither the folder nor the key.
+    #expect(ImageSource(info: info, environment: environment, signing: Signing(team: "TEAM123456")) == nil)
+    let source = try #require(ImageSource(
+      info: info, environment: environment, support: fixture.root.appending(path: "Support"),
+      signing: Signing()))
+    let model = ImageSourceModel(source: source)
+    #expect(model.testHost == manifest.deletingLastPathComponent().path)
+    #expect(source.root.lastPathComponent == "TestImageStore")
+    let settings = try await install(source)
+    #expect(model.manages(settings.images))
+    try fixture.check(fixture.store(Server(files: [:]), at: source.root), sequence: 1)
   }
 
   private func install(_ source: ImageSource) async throws -> RuntimeConfiguration {
     let model = ImageSourceModel(source: source)
-    await model.check(selection: nil)
+    await model.check(instance: nil)
     var settings = RuntimeConfiguration()
-    let task = model.install(settings: settings) { images, selection in
+    let task = model.install(settings: settings) { images, selection, _ in
       settings.images = images
       settings.selection = selection
     }
@@ -295,45 +423,51 @@ struct ImageSourceTests {
     return settings
   }
 
-  @Test(arguments: [false, true]) func aRecordNobodyCanConfirmGetsRepaired(firstRun: Bool)
-    async throws
-  {
+  @Test func aStoreRecordNobodyCanConfirmIsDownloadedAgainOnlyWhenNeeded() async throws {
     let fixture = try Fixture()
     var server = try fixture.make()
     let source = try source(fixture, server)
     let settings = try await install(source)
+    let selection = try #require(settings.selection)
+    let release = try #require(try source.installed())
     try Data("{}".utf8).write(to: source.images.appending(path: "installed.json"))
 
     server.requests = Requests()
     let model = ImageSourceModel(source: try self.source(fixture, server))
-    var current = firstRun ? RuntimeConfiguration() : settings
-    await model.check(selection: current.selection)
+    // An Android that runs this release needs nothing from the store.
+    await model.check(instance: try snapshot(source, selection, running: release))
+    #expect(model.offer == nil && model.message == nil)
+
+    // One that has yet to start needs images that the store can vouch for.
+    await model.check(instance: try snapshot(source, selection))
     let offer = try #require(model.offer)
-    #expect(model.message == nil)
-    #expect(offer.canInstall)
-    #expect(offer.isRepair == !firstRun)
-    let task = model.install(settings: current) { images, selection in
+    #expect(offer.canInstall && !offer.isUpdate && !offer.leavesInstance)
+    var current = settings
+    let task = model.install(settings: current) { images, selected, updated in
       current.images = images
-      current.selection = selection
+      current.selection = selected
+      #expect(!updated)
     }
     await task?.value
-    // The images themselves were fine, and so was the disk made from them.
+    // The images themselves were fine, so nothing is fetched and no instance is added.
     #expect(await server.requests.chunks.isEmpty)
-    #expect(current.selection == settings.selection)
-    await model.check(selection: current.selection)
+    #expect(current.selection == selection)
+    #expect(InstanceStore(support: source.support).entries().count == 1)
+    await model.check(instance: try snapshot(source, selection))
     #expect(model.offer == nil && model.message == nil)
   }
 
-  @Test func onlyConfirmedDownloadsBecomeANewInstance() async throws {
+  @Test func onlyConfirmedDownloadsNameTheirRelease() async throws {
     let fixture = try Fixture()
     let source = try source(fixture, try fixture.make())
     let support = source.support
-    let settings = try await install(source)
+    _ = try await install(source)
     let expected = try #require(
-      try ImageSource.identity(of: source.images, source: source, support: support))
-    #expect(expected == settings.selection?.digest)
+      try ImageSource.release(of: source.images, source: source, support: support))
+    #expect(expected == (try source.installed()))
+    #expect(source.knownReleases == [InstanceRecord.Release(expected)])
     // The engine checks a folder that the user chose.
-    #expect(try ImageSource.identity(of: fixture.root, source: source, support: support) == nil)
+    #expect(try ImageSource.release(of: fixture.root, source: source, support: support) == nil)
     // The app takes only newer images than when it downloaded these. Any program can
     // put an older signed release and its valid record in the folder.
     for newer in [
@@ -341,51 +475,82 @@ struct ImageSourceTests {
       try self.source(fixture, try fixture.make(4), index: 1002),
     ] {
       #expect(throws: PlayerError.self) {
-        try ImageSource.identity(of: source.images, source: newer, support: support)
+        try ImageSource.release(of: source.images, source: newer, support: support)
       }
     }
     // The app has another Android key than when it downloaded them.
     let rekeyed = try self.source(fixture, try fixture.make(2), androidKey: "another key")
     #expect(throws: PlayerError.self) {
-      try ImageSource.identity(of: source.images, source: rekeyed, support: support)
+      try ImageSource.release(of: source.images, source: rekeyed, support: support)
     }
     // Without the source that installed them, nothing vouches for these files.
     #expect(throws: PlayerError.self) {
-      try ImageSource.identity(of: source.images, source: nil, support: support)
+      try ImageSource.release(of: source.images, source: nil, support: support)
     }
-
-    try Data("changed".utf8).write(to: source.images.appending(path: "boot.img"))
-    let instances = InstanceStore(support: support)
-    func count() throws -> Int {
-      try FileManager.default.contentsOfDirectory(
-        atPath: support.appending(path: "Instances").path).count
-    }
-    let before = try count()
+    try Data("{}".utf8).write(to: source.images.appending(path: "installed.json"))
     let error = #expect(throws: PlayerError.self) {
-      try instances.resolve(
-        source: source.images, names: Manifest.names, selection: nil, dataSizeGiB: 32,
-        expecting: expected)
+      try ImageSource.release(of: source.images, source: source, support: support)
     }
     #expect(error?.message.contains("Download Android again") == true)
-    #expect(try count() == before)
+    #expect(source.knownReleases.isEmpty)
+  }
 
-    try Data("{}".utf8).write(to: source.images.appending(path: "installed.json"))
+  @Test func aChangedSystemImageNeedsRepairBeforeFirstBoot() async throws {
+    let fixture = try Fixture()
+    let source = try source(fixture, try fixture.make())
+    let settings = try await install(source)
+    let selection = try #require(settings.selection)
+    let before = try snapshot(source, selection)
+    let image = source.images.appending(path: "super.img")
+    var bytes = try Data(contentsOf: image)
+    bytes[0] ^= 1
+    try bytes.write(to: image)
     #expect(throws: PlayerError.self) {
-      try ImageSource.identity(of: source.images, source: source, support: support)
+      try ImageSource.release(of: source.images, source: source, support: source.support)
     }
+    let model = ImageSourceModel(source: source)
+    await model.check(instance: before)
+    #expect(model.offer?.kind == .repair)
+    let task = model.install(settings: settings) { _, selected, updated in
+      #expect(selected == selection && !updated)
+    }
+    await task?.value
+    #expect(model.message == nil && model.offer == nil)
+    #expect(try InstanceRecord.read(in: before.folder) == before.record)
+    let restored = try ImageSource.release(of: source.images, source: source, support: source.support)
+    #expect(restored?.identity == before.record.release?.identity)
+  }
+
+  @Test func aFirstInstallOfferExpiresWhenTheInstanceStarts() async throws {
+    let fixture = try Fixture()
+    let original = try source(fixture, try fixture.make())
+    let selection = try #require(try await install(original).selection)
+    let first = try snapshot(original, selection)
+    let next = try source(fixture, try fixture.make(2))
+    let offer = try #require(try await next.check(instance: first))
+    #expect(offer.kind == .install(leavesInstance: false))
+    let tools = try simulated(fixture, original, selection)
+    let (_, sink) = AsyncStream.makeStream(of: ImageProgress.self)
+    let error = await #expect(throws: PlayerError.self) {
+      try await next.install(offer, dataSizeGiB: 1, tools: tools, progress: sink)
+    }
+    #expect(error?.message.contains("Check for updates again") == true)
+    #expect(try InstanceRecord.read(in: first.folder) == first.record)
+    #expect(try tools.snapshot(of: selection.id).state.kind == .confirmed)
   }
 
   @Test func aNewReleaseSaysWhenItLeavesAnInstanceBehind() async throws {
     let fixture = try Fixture()
     let first = try fixture.make()
     let model = ImageSourceModel(source: try source(fixture, first))
-    await model.check(selection: nil)
+    await model.check(instance: nil)
     #expect(model.offer?.leavesInstance == false)
     _ = try await install(try source(fixture, first))
-    await model.check(selection: nil)
-    #expect(model.offer?.leavesInstance == false)
+    // Setting up again never reuses an instance, whatever its images are.
+    await model.check(instance: nil)
+    #expect(model.offer?.leavesInstance == true)
     let next = ImageSourceModel(source: try source(fixture, try fixture.make(2)))
-    await next.check(selection: nil)
+    await next.check(instance: nil)
     #expect(next.offer?.leavesInstance == true)
   }
 
@@ -394,14 +559,14 @@ struct ImageSourceTests {
     let server = try fixture.make()
     let source = try source(fixture, server)
     let model = ImageSourceModel(source: source)
-    await model.check(selection: nil)
+    await model.check(instance: nil)
     var settings = RuntimeConfiguration()
     settings.dataSizeGiB = Int.max
-    await model.install(settings: settings) { _, _ in Issue.record("Accepted the disk") }?.value
+    await model.install(settings: settings) { _, _, _ in Issue.record("Accepted the disk") }?.value
     #expect(model.message?.contains("whole number of GiB") == true)
 
     let lock = try SessionLock(support: source.support)
-    await model.install(settings: RuntimeConfiguration()) { _, _ in
+    await model.install(settings: RuntimeConfiguration()) { _, _, _ in
       Issue.record("Ignored the lock")
     }?.value
     withExtendedLifetime(lock) {}

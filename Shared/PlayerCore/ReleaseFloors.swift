@@ -9,7 +9,7 @@ struct ReleaseFloors: Equatable, Sendable {
 
   /// For downloads and for new instances.
   let imageSequence: Int
-  /// For every start. The engine compares it with each signed part of the images.
+  /// The engine checks this on every start, update and revert.
   let rollbackIndex: Int
 
   /// Nil in a development build that has neither. A release must have both.

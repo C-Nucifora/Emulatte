@@ -59,7 +59,9 @@ let package = Package(
     .testTarget(
       name: "FrameDisplayTests",
       dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),
-    .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore", "APKInspector", "FileLocks"]),
+    .testTarget(
+      name: "PlayerCoreTests",
+      dependencies: ["PlayerCore", "APKInspector", "EngineClient", "FileLocks", "ImageStore"]),
     .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
 
@@ -73,8 +75,15 @@ let package = Package(
       break
     case "APKInspector":
       target.dependencies = ["zlib"]
+    case "ImageStore":
+      target.dependencies = []
+      // The rule for replacing a release needs no Mac. The store itself does.
+      target.exclude += [
+        "ImageStore.swift", "ImageStoreError.swift", "Manifest.swift", "Storage.swift",
+        "Transport.swift", "XZ.swift",
+      ]
     case "PlayerCore":
-      target.dependencies = ["EngineClient"]
+      target.dependencies = ["EngineClient", "ImageStore"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
         "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
@@ -83,12 +92,12 @@ let package = Package(
         "GuestFiles.swift", "GuestFolder.swift", "GuestHostState.swift", "GuestLimits.swift",
         "GuestNotifications.swift", "GuestObb.swift", "GuestOffer.swift", "GuestSocket.swift",
         "ImageSource.swift", "ImageSourceModel.swift", "ImageSourcePreview.swift",
-        "InstanceStore.swift", "LauncherLock.swift", "LocationGuest.swift",
+        "LauncherLock.swift", "LocationGuest.swift",
         "RuntimeConfiguration.swift", "SessionRecord.swift", "TextInputSession.swift",
-        "ReleaseFloors.swift", "TextInputWire.swift", "VerifiedBoot.swift",
+        "ReleaseFloors.swift", "TextInputWire.swift",
       ]
     case "PlayerCoreTests":
-      target.dependencies = ["APKInspector", "EngineClient", "PlayerCore", "zlib"]
+      target.dependencies = ["APKInspector", "EngineClient", "ImageStore", "PlayerCore", "zlib"]
       target.exclude = ["DiagnosticsBundleTests.swift", "VerifiedBootTests.swift"]
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]

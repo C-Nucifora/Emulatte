@@ -14,6 +14,9 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import updates
+
 PROGRAM = HERE.parents[1] / "build/Emulatte.app/Contents/MacOS/Emulatte"
 # Seconds a launcher has to exit once its window has closed or the manager has quit.
 LAUNCHER_EXIT = 5
@@ -88,7 +91,8 @@ def configuration(home):
 def exercise(driver, output, home, stack, send_input):
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
-               SMOKE_TRACE=str(trace), PYTHONDONTWRITEBYTECODE="1")
+               SMOKE_TRACE=str(trace), SMOKE_EXPECT_KEY=str(home / "smoke.avbpubkey"),
+               PYTHONDONTWRITEBYTECODE="1")
     session = home / "Library/Application Support/Emulatte/Session.json"
     running = {}
     system = "Android System"
@@ -229,9 +233,15 @@ def exercise(driver, output, home, stack, send_input):
     check(record["manager"] == manager, "Wrong session owner")
     version, = session.parent.glob("Instances/*/EngineVersion.txt")
     check(version.read_text() == "avo-vmm 0.1.0 release", "Missing engine identity")
-    boot = json.loads(version.with_name("BootState.json").read_text())
-    check(boot["release"]["keyDigest"] == hashlib.sha256(b"smoke public key").hexdigest(),
-          "Wrong instance boot state")
+    # The engine keeps the key that the instance was made with, and says so in `state`.
+    line = subprocess.check_output([HERE / "avo-vmm", "state", "--instance", version.parent],
+                                   text=True, timeout=30)
+    check(f"boot=green key={hashlib.sha256(b'smoke public key').hexdigest()} " in line, line)
+    check("state=confirmed " in line and " label=- " in line, line)
+    note = json.loads(version.with_name("Instance.json").read_text())
+    # Images from a folder someone chose have no release for the app to note.
+    check(note["name"] == "Android" and "release" not in note, note)
+    check(not version.with_name("BootState.json").exists(), "The app kept a boot record of its own")
     apps = next(event["apps"] for event in events() if "apps" in event)
     library = {app["label"]: app for app in apps}
     check(set(library) == {"Lime", "Plum"}, library)
@@ -485,18 +495,27 @@ def main():
     output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="ui-smoke-") as folder:
         home = Path(folder).resolve()
-        before = crashes(home)
+        # The update walk has a home of its own, so each part finds one instance.
+        second = home / "updates"
+        second.mkdir()
+        before = crashes(home) | crashes(second)
         try:
             with ExitStack() as stack:
                 exercise(driver, output, home, stack, bool(sys.argv[3:]))
+            with ExitStack() as stack:
+                updates.walk(driver, PROGRAM, output, second, stack)
         finally:
             # The app keeps the engine's output here, and the folder is about to go.
             for log in home.glob("Library/Application Support/Emulatte/Instances/*/engine.log"):
                 (output / "engine.log").write_bytes(log.read_bytes())
+            for log in second.glob("Library/Application Support/Emulatte/Instances/*/engine.log"):
+                (output / "updates-engine.log").write_bytes(log.read_bytes())
+            for note in second.glob("Library/Application Support/Emulatte/Instances/*/Instance.json"):
+                (output / "updates-instance.log").write_bytes(note.read_bytes())
             for path in sorted(output.glob("*")):
                 if path.suffix in (".log", ".jsonl"):
                     print(path.name, path.read_text())
-            reports = crashes(home) - before
+            reports = (crashes(home) | crashes(second)) - before
             print("New crash reports", sorted(reports))
         check(not reports, "Player or engine crashed")
     print("UI smoke passed")

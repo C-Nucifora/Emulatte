@@ -36,7 +36,7 @@
         try files.moveItem(at: fake.engine, to: developer)
         let checked = try #require(try fake.validate())
         #expect(checked.engine.path == developer.path)
-        #expect(checked.boot.state == .developer)
+        #expect(checked.boot.state == .orange)
       }
     }
 
@@ -135,7 +135,7 @@
         settings.executable = bundled.developerEngine
         let explicit = try #require(
           try settings.checkedFiles(bundled: bundled, signing: FakeSignatures()))
-        #expect(explicit.boot.state == .developer)
+        #expect(explicit.boot.state == .orange)
       }
     }
 

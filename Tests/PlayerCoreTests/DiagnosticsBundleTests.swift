@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ImageStore
 import Testing
 
 @testable import PlayerCore
@@ -62,8 +63,8 @@ struct DiagnosticsBundleTests {
   @Test func theEnginesReasonReachesTheArchive() async throws {
     try await withTemporaryFolder { root in
       var settings = RuntimeConfiguration()
-      settings.selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
-      let instance = InstanceStore(support: root).directory(for: try #require(settings.selection))
+      settings.selection = InstanceSelection(id: UUID())
+      let instance = InstanceStore(support: root).directory(try #require(settings.selection).id)
       try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
       let state = "its disks were made in the orange boot state, and this start is green"
       let log = """
@@ -362,22 +363,25 @@ struct DiagnosticsBundleTests {
       let files = FileManager.default
       var settings = RuntimeConfiguration()
       settings.images = root.appending(path: "unrelated/Images")
-      settings.executable = root.appending(path: "bin/avo-vmm")
-      settings.selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
+      settings.executable = root.appending(path: "bin/avo-vmm-dev")
+      settings.selection = InstanceSelection(id: UUID())
       let selection = try #require(settings.selection)
-      let instance = InstanceStore(support: root).directory(for: selection)
+      let instance = InstanceStore(support: root).directory(selection.id)
       try files.createDirectory(at: instance, withIntermediateDirectories: true)
       let hash = String(repeating: "a", count: 64)
       let notices = root.appending(path: "bin/licenses-dev/avo")
       try files.createDirectory(at: notices, withIntermediateDirectories: true)
       let pin = String(repeating: "b", count: 40)
       try Data("[nizwar/avo at \(pin)]".utf8).write(to: notices.appending(path: "README.md"))
-      let metadata = """
-        {"id":"\(selection.id)","images":[{"name":"boot.img","sha256":"\(hash)",
-        "stamp":{"size":42,"inode":987654},"other":"private"}]}
-        """
-      try Data(metadata.utf8).write(to: instance.appending(path: "Manifest.json"))
-      try Data("androidboot.serialconsole = \"1\"".utf8).write(to: instance.appending(path: "bootconfig.txt"))
+      // The app's own record. Its name and settings are the person's and stay out.
+      var record = InstanceRecord(id: selection.id, name: "private name")
+      record.release = InstanceRecord.Release(
+        version: "2026.12.1", sequence: 42, identity: hash,
+        android: AndroidFacts(
+          avbKeySha256: hash, fingerprint: "emulatte/player/player_arm64:17/TEST/1:user/release-keys",
+          rollbackIndex: 7, securityPatch: .init(system: "2026-12-05", vendor: "2026-12-05", boot: "2026-12-05")))
+      record.set(["private"], for: "other")
+      try record.write(in: instance)
       let disk = instance.appending(path: "userdata.img")
       try Data("private".utf8).write(to: disk)
       try files.createSymbolicLink(at: instance.appending(path: "console.log"), withDestinationURL: disk)
@@ -432,11 +436,11 @@ struct DiagnosticsBundleTests {
       #expect(try contents(folder, "engine.json").contains("developer"))
       #expect(try contents(folder, "engine.json").contains(pin))
       #expect(try contents(folder, "engine.json").contains("--data-size-gib"))
-      let images = try contents(folder, "images.json")
-      #expect(images.contains(hash))
-      #expect(images.contains("42"))
-      #expect(!images.contains("inode"))
-      #expect(!images.contains("private"))
+      let release = try contents(folder, "release.json")
+      #expect(release.contains(hash))
+      #expect(release.contains("42"))
+      #expect(release.contains("2026-12-05"))
+      #expect(!release.contains("private"))
     }
   }
 

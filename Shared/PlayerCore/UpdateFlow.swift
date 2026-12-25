@@ -1,0 +1,451 @@
+import Foundation
+
+/// What the app does while an update waits for its confirm. It holds no files,
+/// processes or windows. The app tells it what happened and does what it answers.
+///
+/// The engine keeps the old release untouched until the confirm. So every
+/// failure before that has one safe answer, which is to go back.
+public struct UpdateFlow: Equatable, Sendable {
+  /// How long Android may take from `milestone start` to `milestone boot` before
+  /// the app suggests going back. A first boot took 30 seconds on an M3 Pro.
+  public static let bootPatience = Duration.seconds(300)
+  /// The wait before the app sends a confirm again that the engine could not save.
+  public static let confirmRetry = Duration.seconds(5)
+
+  /// An update that waits.
+  public struct Waiting: Equatable, Sendable {
+    /// The number of the `disks-<n>` folder that holds the new release.
+    public let current: Int
+    public var attempts: Int
+    /// The fingerprint that the new release reports. Nil if the app lost its note.
+    public var expected: String?
+    /// The fingerprint of the release before it.
+    public var previous: String?
+    public var milestones: BootMilestones = []
+    /// What Android answered, if that was not the new release.
+    public var otherAnswer: String?
+    public var confirm = Confirm.notSent
+  }
+
+  public enum Confirm: Equatable, Sendable {
+    case notSent
+    case sent
+    /// The engine could not write its manifest. The app keeps trying.
+    case notSaved(reason: String, tries: Int)
+    case refused(reason: String)
+  }
+
+  public enum Question: Equatable, Sendable {
+    /// Android asked to erase its data, and the engine stopped it with exit 82.
+    case erase
+    /// The new release stopped by itself more than once.
+    case failed(attempts: Int)
+  }
+
+  public enum Choice: Equatable, Sendable { case goBack, tryAgain, later }
+
+  public enum Notice: Equatable, Sendable {
+    case confirmed
+    /// `word` is the engine's word for why the new release failed its check.
+    case wentBack(automatic: Bool, word: String?)
+    /// The new release failed its check, and the old one did too.
+    case neitherRuns
+    case cannotGoBack(EngineRefusal)
+    /// The update had already been confirmed.
+    case tooLate
+    /// Exit 79, 81, or 78 with `no-key`. The app passed something wrong.
+    case ownMistake(EngineRefusal)
+    case startedAgain
+    case confirmNotSaved(reason: String)
+  }
+
+  public enum Action: Equatable, Sendable {
+    /// Start the engine on the instance.
+    case start
+    /// End the engine. `exited` with `asked` follows.
+    case stop
+    /// Run `update --revert`, read `state`, then send `reverted`. `automatic`
+    /// says that the app decided it, because the new release failed its check.
+    case revert(automatic: Bool)
+    case confirm(current: Int)
+    /// Send the confirm again after `confirmRetry`.
+    case confirmAgain(current: Int)
+    /// Read `state` and send `read`.
+    case readState
+    case ask(Question)
+    case tell(Notice)
+  }
+
+  public enum Event: Equatable, Sendable {
+    /// What `state` says, with the fingerprints from the app's record.
+    case read(InstanceState, expected: String?, previous: String?)
+    /// The engine process runs.
+    case started
+    case milestone(BootMilestones)
+    /// The guest service answered `image.info`.
+    case answered(fingerprint: String)
+    case confirm(ConfirmAnswer)
+    /// The engine ended. `asked` says that the person or the app stopped it.
+    /// `state` is what the engine says afterwards.
+    case exited(EngineRefusal, asked: Bool, androidRan: Bool, state: InstanceState?)
+    /// The person chose "Go Back to the Previous Version" and agreed to the loss.
+    case goBack
+    case chose(Choice)
+    /// `update --revert` ended. Nil means it worked.
+    case reverted(EngineRefusal?, state: InstanceState?)
+  }
+
+  private enum GoingBack: Equatable, Sendable {
+    case automatic(word: String?)
+    case byHand(restart: Bool)
+  }
+
+  public private(set) var waiting: Waiting?
+  public private(set) var running = false
+  public private(set) var question: Question?
+  private var goingBack: GoingBack?
+  /// `attempts` stays 0 for a start that fails before Android runs, so the app
+  /// counts its own restart too.
+  private var restarted = false
+
+  public init() {}
+
+  /// True from the moment the app decides to go back until `--revert` has ended.
+  public var isGoingBack: Bool { goingBack != nil }
+
+  public mutating func handle(_ event: Event) -> [Action] {
+    switch event {
+    case .read(let state, let expected, let previous):
+      follow(state, expected: expected, previous: previous)
+      return []
+
+    case .started:
+      running = true
+      question = nil
+      waiting?.milestones = []
+      waiting?.otherAnswer = nil
+      waiting?.confirm = .notSent
+      return []
+
+    case .milestone(let milestone):
+      if running { waiting?.milestones.formUnion(milestone) }
+      return []
+
+    case .answered(let fingerprint):
+      guard running, goingBack == nil, let update = waiting else { return [] }
+      switch update.confirm {
+      case .sent, .notSaved: return []
+      case .notSent, .refused: break
+      }
+      // Without a note of either release, an answer from the service is all the
+      // app can ask for. The engine started the new folder and nothing else.
+      let isNew = update.expected.map { $0 == fingerprint }
+        ?? update.previous.map { $0 != fingerprint } ?? true
+      guard isNew else {
+        waiting?.otherAnswer = fingerprint
+        return []
+      }
+      waiting?.otherAnswer = nil
+      waiting?.confirm = .sent
+      return [.confirm(current: update.current)]
+
+    case .confirm(let answer):
+      guard let update = waiting else { return [] }
+      switch answer {
+      case .confirmed:
+        waiting = nil
+        restarted = false
+        return [.tell(.confirmed), .readState]
+      case .notSaved(let reason):
+        var tries = 1
+        if case .notSaved(_, let before) = update.confirm { tries = before + 1 }
+        waiting?.confirm = .notSaved(reason: reason, tries: tries)
+        let again = Action.confirmAgain(current: update.current)
+        return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
+      case .otherDisks:
+        waiting?.confirm = .notSent
+        return [.readState]
+      case .refused(let reason):
+        waiting?.confirm = .refused(reason: reason)
+        return []
+      }
+
+    case .exited(let refusal, let asked, let androidRan, let state):
+      running = false
+      if let state, state.kind == .pending, state.current?.number != waiting?.current {
+        // This exit belongs to the previous disks. Never retry or undo a later update.
+        self = UpdateFlow()
+        return [.readState]
+      }
+      if let state { follow(state, expected: waiting?.expected, previous: waiting?.previous) }
+      guard let update = waiting else {
+        goingBack = nil
+        return []
+      }
+      if asked {
+        // A stop that somebody asked for is not a failure. The update goes on waiting.
+        if case .byHand = goingBack { return [.revert(automatic: false)] }
+        return []
+      }
+      switch refusal.status {
+      case 0:
+        // Android powered itself off.
+        return []
+      case 78 where refusal.word != "no-key":
+        goingBack = .automatic(word: refusal.word)
+        return [.revert(automatic: true)]
+      case 78, 79, 81:
+        return [.tell(.ownMistake(refusal))]
+      case 75 where !androidRan:
+        // The renderer failed before Android ran, and `attempts` did not go up.
+        return []
+      case 82:
+        question = .erase
+        return [.ask(.erase)]
+      default:
+        if update.attempts <= 1, !restarted {
+          restarted = true
+          return [.tell(.startedAgain), .start]
+        }
+        let question = Question.failed(attempts: max(update.attempts, 2))
+        self.question = question
+        return [.ask(question)]
+      }
+
+    case .goBack:
+      guard waiting != nil, goingBack == nil else { return [] }
+      question = nil
+      goingBack = .byHand(restart: running)
+      return running ? [.stop] : [.revert(automatic: false)]
+
+    case .chose(let choice):
+      guard question != nil, waiting != nil, !running else { return [] }
+      question = nil
+      switch choice {
+      case .goBack:
+        goingBack = .byHand(restart: true)
+        return [.revert(automatic: false)]
+      case .tryAgain: return [.start]
+      case .later: return []
+      }
+
+    case .reverted(let refusal, let state):
+      let reason = goingBack
+      goingBack = nil
+      if let state { follow(state, expected: waiting?.expected, previous: waiting?.previous) }
+      guard let refusal else {
+        waiting = nil
+        restarted = false
+        switch reason {
+        case .automatic(let word): return [.tell(.wentBack(automatic: true, word: word)), .start]
+        case .byHand(let restart):
+          return [.tell(.wentBack(automatic: false, word: nil))] + (restart ? [.start] : [])
+        case nil: return [.tell(.wentBack(automatic: false, word: nil))]
+        }
+      }
+      if refusal.status == 80, refusal.word == "not-pending" {
+        waiting = nil
+        return [.tell(.tooLate)]
+      }
+      if refusal.status == 78, refusal.word != "no-key", case .automatic = reason {
+        return [.tell(.neitherRuns)]
+      }
+      return [.tell(.cannotGoBack(refusal))]
+    }
+  }
+
+  private mutating func follow(_ state: InstanceState, expected: String?, previous: String?) {
+    guard state.kind == .pending, let current = state.current else {
+      waiting = nil
+      question = nil
+      restarted = false
+      return
+    }
+    if waiting?.current == current.number {
+      waiting?.attempts = state.attempts
+      if let expected { waiting?.expected = expected }
+      if let previous { waiting?.previous = previous }
+    } else {
+      waiting = Waiting(
+        current: current.number, attempts: state.attempts, expected: expected, previous: previous)
+      question = nil
+      restarted = false
+    }
+  }
+}
+
+extension UpdateFlow {
+  /// What the update waits for right now.
+  public enum Stage: Equatable, Sendable {
+    /// Android is not running.
+    case stopped
+    /// Android runs, and the image has said nothing about how far it is.
+    case starting
+    /// Android has started and has not finished booting.
+    case booting
+    /// The same, for longer than `bootPatience`.
+    case slow
+    /// Android has finished booting and waits for its owner.
+    case locked
+    /// Android is unlocked. Its service has yet to answer.
+    case unlocked
+    /// The service answered with another fingerprint than the new release's.
+    case otherRelease(String)
+    case confirming
+    case notSaved(reason: String)
+    case goingBack
+  }
+
+  /// `sinceStart` is the time since `milestone start`, if it came.
+  public func stage(sinceStart: Duration?) -> Stage? {
+    guard let update = waiting else { return nil }
+    if isGoingBack { return .goingBack }
+    guard running else { return .stopped }
+    switch update.confirm {
+    case .sent: return .confirming
+    case .notSaved(let reason, _): return .notSaved(reason: reason)
+    case .notSent, .refused: break
+    }
+    if let other = update.otherAnswer { return .otherRelease(other) }
+    let seen = update.milestones
+    if seen.contains(.unlock), seen.contains(.boot) { return .unlocked }
+    if seen.contains(.boot) { return .locked }
+    guard seen.contains(.start) else { return .starting }
+    if let sinceStart, sinceStart > Self.bootPatience { return .slow }
+    return .booting
+  }
+}
+
+/// The words a person reads about an update. They say what happened and what
+/// the person can do.
+public enum UpdateText {
+  public static let goBackCommand = "Go Back to the Previous Android Version…"
+
+  /// Shown before going back, and beside the command.
+  public static let goBackWarning =
+    "Emulatte puts back the Android you had before the update. Everything you did in Android since the update is lost. That includes new apps, messages, photos and settings."
+
+  public static func stage(_ stage: UpdateFlow.Stage) -> String {
+    switch stage {
+    case .stopped:
+      "The update is installed. Start Android to finish it. Until then you can go back to the previous version."
+    case .starting:
+      "The new version is starting. The update finishes once Android is unlocked and answers Emulatte."
+    case .booting: "The new version is starting."
+    case .slow:
+      "The new version has not finished starting after \(UpdateFlow.bootPatience.components.seconds / 60) minutes. You can keep waiting, or go back to the previous version."
+    case .locked: "Unlock Android in the Android System window to finish the update."
+    case .unlocked: "Android is unlocked. The update finishes when its apps are ready."
+    case .otherRelease:
+      "Android started, but it doesn't report the new version. Emulatte won't finish the update. Go back to the previous version, or wait for a newer release."
+    case .confirming: "Finishing the update."
+    case .notSaved:
+      "The Mac couldn't save that the update worked. Emulatte keeps trying. Free up space on the volume that holds this Android."
+    case .goingBack: "Going back to the previous version."
+    }
+  }
+
+  public static func question(_ question: UpdateFlow.Question) -> (title: String, detail: String) {
+    switch question {
+    case .erase:
+      (
+        "Android asked to erase its data after the update",
+        "Emulatte stopped it before anything was erased. The new version can't open your data. Go back to the previous version to keep your apps and data as they were before the update."
+      )
+    case .failed(let attempts):
+      (
+        "The new Android version stopped \(attempts) times",
+        "It may not work on this Mac. You can go back to the previous version, which loses what you did in Android since the update. Or try to start the new version again."
+      )
+    }
+  }
+
+  public static func notice(_ notice: UpdateFlow.Notice) -> String {
+    switch notice {
+    case .confirmed: return "Android is up to date. The previous version is gone."
+    case .wentBack(true, let word):
+      return "The new Android version failed its check, so Emulatte went back to the previous version. Your apps and data are as they were before the update. Wait for a newer release.\(engineWord(word))"
+    case .wentBack(false, _):
+      return "Emulatte went back to the previous Android version. Your apps and data are as they were before the update."
+    case .neitherRuns:
+      return "The new Android version failed its check, and so did the previous one, so neither can start. Nothing was erased. Restore the instance's whole folder from a backup, or set it aside and start with an empty Android."
+    case .cannotGoBack(let refusal):
+      return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
+    case .tooLate:
+      return "The update had already finished, so the previous version is gone. Android stays on the new version."
+    case .ownMistake:
+      return "Emulatte didn't go back, because the new version is not at fault. The update is still waiting."
+    case .startedAgain:
+      return "The new Android version stopped by itself. Emulatte is starting it once more."
+    case .confirmNotSaved(let reason):
+      return stage(.notSaved(reason: reason))
+    }
+  }
+
+  /// Why `update` did not make the update. The state is as it was before.
+  public static func explain(update refusal: EngineRefusal) -> String {
+    switch (refusal.status, refusal.word) {
+    case (78, let word):
+      return "The new Android images failed their check. Nothing changed, and your Android keeps working as it is. Wait for a newer release.\(engineWord(word))"
+    case (79, _):
+      return "This copy of Emulatte uses another key or engine than the one this Android was made with, so it can't update it. Nothing changed."
+    case (80, "no-clone"):
+      return UpdateDecision.Refusal.noClone.explanation
+    case (80, "no-space"):
+      return "There isn't enough free space to update Android. The update keeps your old Android until the new one has started, so it needs room for both.\(space(refusal.reason)) Free up space on the volume that holds this Android and try again."
+    case (80, "pending"):
+      return UpdateDecision.Refusal.pending.explanation
+    case (80, "older"):
+      return UpdateDecision.Refusal.older.explanation
+    case (80, "developer"):
+      return UpdateDecision.Refusal.developer.explanation
+    case (80, "io"):
+      return "The Mac couldn't read or write a file during the update. Check free space and make sure the instance folder belongs to this Mac account and is private to it. Then try again."
+    case (81, "busy"):
+      return "Android or another update is using this instance. Stop Android, wait a moment and try again."
+    case (81, "none"):
+      return "This instance has no Android yet, so there is nothing to update. Start Android once first."
+    case (81, _):
+      return UpdateDecision.Refusal.unusable.explanation
+    case (80, "not-pending"):
+      return "No Android update is waiting, so there is nothing to finish or undo. Check for updates again."
+    case (..<0, _):
+      return "The engine stopped before the update finished. Check the engine in Runtime."
+    default:
+      return "The engine couldn't install the update. It stopped with status \(refusal.status). Nothing changed, and your Android keeps working as it is. Choose Help > Collect Diagnostics if it happens again."
+    }
+  }
+
+  /// The two numbers that the engine puts in its reason for `no-space`: the bytes
+  /// it needs and the bytes that are free. The reason itself is never shown,
+  /// because it can name a folder.
+  static func space(_ reason: String?) -> String {
+    let numbers = (reason ?? "").split(whereSeparator: \.isWhitespace)
+      .filter { !$0.contains("/") }.flatMap { $0.split(whereSeparator: { !$0.isNumber }) }.suffix(2)
+    guard numbers.count == 2, let needed = numbers.first.flatMap({ Int64($0) }),
+      let free = numbers.last.flatMap({ Int64($0) }), needed > free else { return "" }
+    func gib(_ bytes: Int64) -> String { String(format: "%.1f GiB", Double(bytes) / Double(1 << 30)) }
+    return " It needs \(gib(needed)), and \(gib(free)) is free."
+  }
+
+  /// The engine's word for a failed check, for a report to the developers.
+  private static func engineWord(_ word: String?) -> String {
+    guard let word, [
+      "no-key", "missing", "malformed", "unsigned", "key", "signature", "hash", "flags", "rollback",
+    ].contains(word) else { return "" }
+    return " The engine's word for the failure is \"\(word)\"."
+  }
+
+  static func explain(revert refusal: EngineRefusal) -> String {
+    switch (refusal.status, refusal.word) {
+    case (..<0, _): "The engine stopped before it could go back. Check the engine in Runtime."
+    case (78, "rollback"): "The previous Android version is too old for this copy of Emulatte."
+    case (78, _): "The previous version failed its check."
+    case (79, _): "This copy of Emulatte uses another key or engine than the one this Android was made with."
+    case (81, "busy"): "Android is still running or stopping. Stop Android and try again."
+    case (80, "io"):
+      "The Mac couldn't read or write a file. Check free space and make sure the instance folder belongs to this Mac account and is private to it."
+    default: "The engine stopped with status \(refusal.status)."
+    }
+  }
+}

@@ -9,15 +9,12 @@ public struct CameraSettings: Codable, Equatable, Sendable {
   public var deviceID: String?
   public var facing: EngineCamera = .front
 
-  static func load(_ instance: UUID, defaults: UserDefaults) -> Self {
-    guard let data = defaults.data(forKey: "camera.\(instance)"),
-      let settings = try? JSONDecoder().decode(Self.self, from: data)
-    else { return Self() }
-    return settings
+  static func load(_ instance: UUID, store: InstanceStore) -> Self {
+    store.setting("camera", of: instance, fallback: Self())
   }
 
-  func save(_ instance: UUID, defaults: UserDefaults) {
-    defaults.set(try? JSONEncoder().encode(self), forKey: "camera.\(instance)")
+  func save(_ instance: UUID, store: InstanceStore) {
+    store.save(self, as: "camera", of: instance)
   }
 
   func bootCamera(authorized: Bool) -> EngineCamera? {
@@ -76,7 +73,8 @@ public final class CameraSharing {
   public private(set) var requesting = false
 
   private let source: any CameraCaptureSource
-  private let defaults: UserDefaults
+  /// Camera settings belong to an instance and are kept in its record.
+  private let store: InstanceStore
   private var instance: UUID?
   private var controlPath = ""
   private var bootCamera: EngineCamera?
@@ -89,20 +87,22 @@ public final class CameraSharing {
   private var generation = 0
   private var permission: Task<Void, Never>?
 
-  public init(source: any CameraCaptureSource, defaults: UserDefaults = .standard) {
+  public init(source: any CameraCaptureSource, store: InstanceStore = InstanceStore()) {
     self.source = source
-    self.defaults = defaults
+    self.store = store
     source.devicesChanged = { [weak self] in self?.refresh() }
   }
 
   public var authorized: Bool { source.access == .authorized }
 
   public func connect(instance: UUID, controlPath: String, camera: EngineCamera?) {
+    // A permission prompt or stream from the previous boot can still be open.
+    if self.instance != nil { disconnect() }
     self.instance = instance
     self.controlPath = controlPath
     bootCamera = camera
     halted = false
-    settings = .load(instance, defaults: defaults)
+    settings = .load(instance, store: store)
     refresh()
   }
 
@@ -161,13 +161,13 @@ public final class CameraSharing {
       update()
       return
     }
-    guard running, instance != nil else { return }
+    guard running, let instance else { return }
     if source.access == .undetermined {
       requesting = true
       status = "Waiting for camera access."
       permission = Task { [weak self, source] in
         let granted = await source.requestAccess()
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, self.instance == instance else { return }
         self.permission = nil
         self.requesting = false
         self.settings.enabled = granted
@@ -197,13 +197,13 @@ public final class CameraSharing {
     // Keep a disconnected camera's ID. Never silently switch to another lens.
     if settings.deviceID == nil, let first = devices.first {
       settings.deviceID = first.id
-      settings.save(instance, defaults: defaults)
+      settings.save(instance, store: store)
     }
     update()
   }
 
   private func save() {
-    if let instance { settings.save(instance, defaults: defaults) }
+    if let instance { settings.save(instance, store: store) }
   }
 
   private func update() {

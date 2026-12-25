@@ -1,0 +1,176 @@
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+import Foundation
+
+/// Runs the engine's commands that don't start Android: `state`, `update` and
+/// `update --revert`. Call it off the main thread.
+public struct InstanceEngine: Sendable {
+  /// The system disks copied together at first start and on each update.
+  static let systemImages = [
+    "boot.img", "init_boot.img", "vendor_boot.img", "super.img", "vbmeta.img",
+    "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img",
+  ]
+
+  static func requireImages(in folder: URL) throws {
+    let missing = systemImages.filter { name in
+      var info = stat()
+      return lstat(folder.appending(path: name).path, &info) != 0
+        || info.st_mode & S_IFMT != S_IFREG || info.st_size == 0
+    }
+    guard missing.isEmpty else {
+      throw PlayerError(
+        "The Android image folder is incomplete. Missing or invalid files: \(missing.joined(separator: ", ")). Choose a folder with all eight system images or download Android again.")
+    }
+  }
+
+  /// `state` takes no lock and starts nothing, so an answer comes at once. An
+  /// engine that hangs must not hold up the app.
+  public static let stateTimeout = Duration.seconds(10)
+  /// How long a cancelled command has to end by itself.
+  public static let endGrace = Duration.seconds(5)
+  /// How much of a command's output the app keeps.
+  static let outputBytes = 64 << 10
+
+  public let binary: URL
+
+  public init(binary: URL) {
+    self.binary = binary
+  }
+
+  struct Output {
+    let status: Int32
+    let output: String
+    let errors: String
+
+    var lastError: String? {
+      errors.split(whereSeparator: \.isNewline).last { $0.hasPrefix("error:") }.map(String.init)
+    }
+  }
+
+  /// What the engine says about the instance. It works while the engine runs.
+  public func state(of instance: URL) throws -> InstanceState {
+    let result = try run(["state", "--instance", instance.path], timeout: Self.stateTimeout)
+    guard result.status == 0 else {
+      throw PlayerError(
+        "The engine couldn't look at this Android instance. Its folder must belong to this Mac account and be private to it. Show it in the Finder and check who may open it.")
+    }
+    let line = result.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+    do {
+      return try InstanceState(line: line)
+    } catch {
+      throw PlayerError(
+        "This version of Emulatte doesn't understand what the engine says about the Android instance. Update Emulatte, or use its built-in engine.")
+    }
+  }
+
+  /// Makes the update. Nil means that it waits now. Whatever comes back, and
+  /// also after a cancellation, `state` says what is true.
+  public func update(
+    images: URL, instance: URL, key: URL, label: String?, minimumRollback: Int? = nil
+  ) throws -> EngineRefusal? {
+    var arguments = ["update", images.path, "--instance", instance.path]
+      + BootMode.arguments(key: key, minimumRollback: minimumRollback)
+    if let label { arguments += ["--label", label] }
+    return try change(arguments, title: "update", instance: instance)
+  }
+
+  /// Goes back to the release before the update. Nil means that it runs again.
+  public func revert(instance: URL, key: URL, minimumRollback: Int? = nil) throws -> EngineRefusal? {
+    try change(
+      ["update", "--revert", "--instance", instance.path]
+        + BootMode.arguments(key: key, minimumRollback: minimumRollback),
+      title: "update --revert", instance: instance)
+  }
+
+  /// A label is 1 to 128 characters of `A-Z a-z 0-9 . _ -`. Nil for anything else.
+  public static func label(_ text: String?) -> String? {
+    guard let text, (1...128).contains(text.utf8.count),
+      text.utf8.allSatisfy({ byte in
+        (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+          || byte == 46 || byte == 95 || byte == 45
+      })
+    else { return nil }
+    return text
+  }
+
+  private func change(_ arguments: [String], title: String, instance: URL) throws -> EngineRefusal? {
+    let result = try run(arguments, timeout: nil)
+    Self.log("\(title), exit \(result.status)", result.output + result.errors, in: instance)
+    return result.status == 0 ? nil : EngineRefusal(status: result.status, lastError: result.lastError)
+  }
+
+  /// A cancelled task ends the command with SIGTERM, which the engine allows at
+  /// any time, and throws once it has gone. A command that ignores the signal
+  /// is killed after `grace`.
+  func run(_ arguments: [String], timeout: Duration?, grace: Duration = endGrace) throws -> Output {
+    let files = FileManager.default
+    let scratch = files.temporaryDirectory.appending(
+      path: "emulatte-engine-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try files.createDirectory(
+      at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: scratch) }
+    let (output, errors) = (scratch.appending(path: "out"), scratch.appending(path: "err"))
+    for file in [output, errors] {
+      guard files.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+      else { throw PlayerError("Emulatte couldn't make a temporary file for the engine's answer.") }
+    }
+    let process = Process()
+    let exited = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in exited.signal() }
+    process.executableURL = binary
+    process.arguments = arguments
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = try FileHandle(forWritingTo: output)
+    process.standardError = try FileHandle(forWritingTo: errors)
+    do {
+      try process.run()
+    } catch {
+      throw PlayerError("Emulatte couldn't run the engine. Check the engine in Runtime.")
+    }
+    let deadline = timeout.map { ContinuousClock.now + $0 }
+    var cancelled = false
+    var killAt: ContinuousClock.Instant?
+    while exited.wait(timeout: .now() + .milliseconds(100)) == .timedOut {
+      if let deadline, ContinuousClock.now > deadline {
+        kill(process.processIdentifier, SIGKILL)
+        exited.wait()
+        throw PlayerError(
+          "The engine didn't answer within \(timeout?.components.seconds ?? 0) seconds. Try again, or restart the Mac if it stays this way.")
+      }
+      if Task.isCancelled, !cancelled {
+        cancelled = true
+        process.terminate()
+        killAt = ContinuousClock.now + grace
+      } else if let time = killAt, ContinuousClock.now > time {
+        // A crash leaves the instance in one state or the other, so this is safe too.
+        kill(process.processIdentifier, SIGKILL)
+        killAt = nil
+      }
+    }
+    if cancelled { throw CancellationError() }
+    // A signal is not one of the engine's exit codes.
+    let status = process.terminationReason == .exit ? process.terminationStatus : -1
+    return Output(status: status, output: Self.tail(of: output), errors: Self.tail(of: errors))
+  }
+
+  private static func tail(of file: URL) -> String {
+    guard let handle = try? FileHandle(forReadingFrom: file) else { return "" }
+    defer { try? handle.close() }
+    let size = (try? handle.seekToEnd()) ?? 0
+    try? handle.seek(toOffset: size > UInt64(outputBytes) ? size - UInt64(outputBytes) : 0)
+    return String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self)
+  }
+
+  /// Keeps what an update printed beside the engine's own output, for diagnostics.
+  private static func log(_ title: String, _ text: String, in instance: URL) {
+    let path = instance.appending(path: "engine.log").path
+    let descriptor = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard descriptor >= 0 else { return }
+    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    let entry = "\n=== Emulatte ran avo-vmm \(title) \(Date.now.ISO8601Format()) ===\n\(text)"
+    try? handle.write(contentsOf: Data(entry.utf8))
+  }
+}

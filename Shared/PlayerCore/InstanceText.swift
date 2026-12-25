@@ -1,0 +1,73 @@
+import Foundation
+
+/// The words a person reads when an instance can't start as it is.
+public enum InstanceText {
+  public static let engineTooOld =
+    "This engine is older than this version of Emulatte and can't open its Android instances. Click Use Built-in beside Engine in Runtime. If you built the engine yourself, build it again from this version's sources."
+
+  private static let restore =
+    "Emulatte changed nothing, so no data is lost. Restore the instance's whole folder from a backup."
+
+  /// Nil for a state that starts.
+  public static func cannotStart(_ kind: InstanceState.Kind) -> String? {
+    switch kind {
+    case .none, .confirmed, .pending: nil
+    case .oldLayout:
+      "An earlier test version of Emulatte made this Android instance, or left files behind in its folder. No version of Emulatte opens it now, and it can't be converted. Move it to the Trash or set it aside, then set up Android again. Emulatte shows what the folder holds before it moves anything."
+    case .newLayout:
+      "A newer version of Emulatte made this Android instance. Update Emulatte to use it. Nothing was changed."
+    case .damaged(reason: "no-manifest"):
+      "This Android instance has lost instance.manifest, the file that says which of its disks to start. \(restore) Putting back the right instance.manifest alone also works."
+    case .damaged(reason: "unknown-disks"):
+      "This Android instance holds a disk folder that its own list doesn't account for. \(restore)"
+    case .damaged(reason: "manifest"):
+      "The file that says which disks this Android instance starts from is unreadable. \(restore)"
+    case .damaged(reason: "disks"):
+      "A disk of this Android instance is missing or has the wrong size. \(restore)"
+    case .damaged:
+      "The files of this Android instance don't fit together. \(restore)"
+    case .other:
+      "This version of Emulatte doesn't understand the state of this Android instance. Update Emulatte. Nothing was changed."
+    }
+  }
+
+  /// Whether deleting is a sensible way out. It never is for a damaged instance,
+  /// whose data a restored backup brings back.
+  public static func offersRemoval(_ kind: InstanceState.Kind) -> Bool { kind == .oldLayout }
+
+  /// For exit 81 from a start. Nil for another code.
+  public static func refusedStart(_ refusal: EngineRefusal) -> String? {
+    guard refusal.status == 81 else { return nil }
+    switch refusal.word(of: "instance") {
+    case "busy":
+      return "Another engine or an update is still using this Android instance. Wait a moment and start Android again. If it stays this way, restart the Mac."
+    case "old-layout": return cannotStart(.oldLayout)
+    case "new-layout": return cannotStart(.newLayout)
+    case "damaged": return cannotStart(.damaged(reason: nil))
+    case "none":
+      return "There is no Android in this instance yet. Start Android to set it up."
+    default:
+      return "The engine can't open this Android instance. Nothing was changed. Choose Help > Collect Diagnostics to report this."
+    }
+  }
+
+  /// A start with another key or engine than the instance was made with would
+  /// make Android erase its data, so the app refuses first.
+  /// `canChooseKey` is false in a signed copy, which only uses its built-in key.
+  public static func otherBoot(made: InstanceState.Boot, now: InstanceState.Boot, canChooseKey: Bool)
+    -> String?
+  {
+    switch (made, now) {
+    case (.orange, .orange): nil
+    case (.green(let made), .green(let now)) where made == now: nil
+    case (.orange, .green):
+      "This instance ran without image verification, so the release engine can't open its data. Only the developer engine in a development build of Emulatte can."
+    case (.green, .orange):
+      "This instance needs the release engine. Choose avo-vmm and the original Android public key in Runtime."
+    case (.green, .green):
+      canChooseKey
+        ? "This instance was made with a different Android public key. Choose the original key in Runtime."
+        : "This instance was made with a different Android public key than the one in this copy of Emulatte, so this copy can't open it. Nothing was changed. A copy of Emulatte with the original key can still open it."
+    }
+  }
+}

@@ -1,0 +1,306 @@
+import AppKit
+import EngineClient
+import Foundation
+import PlayerCore
+
+/// Follows the instance that starts next: what the engine says about it, and an
+/// update that waits for its confirm. `UpdateFlow` decides. This class asks the
+/// engine, shows the questions and does what the flow answers.
+@MainActor
+final class InstanceUpdates: ObservableObject {
+  /// The instance as the engine last described it. Nil if the settings name none.
+  @Published private(set) var snapshot: InstanceSnapshot?
+  @Published private(set) var flow = UpdateFlow()
+  /// The last thing the app did about an update.
+  @Published private(set) var notice: String?
+  /// Why the engine couldn't say anything about the instance.
+  @Published private(set) var problem: String?
+  /// The app reads the state or goes back. Android can't start meanwhile.
+  @Published private(set) var busy = false
+  /// How far Android got in this start, from the image's milestones.
+  @Published private(set) var milestones: BootMilestones = []
+  private var bootStarted: ContinuousClock.Instant?
+
+  private unowned let session: RuntimeManager
+  /// A later selection cannot redirect a read, and a new boot of the same
+  /// instance cannot receive an old confirmation.
+  private var boot: (token: UUID, plan: RuntimePlan, settings: RuntimeConfiguration)?
+  private var control: EngineControl?
+  private var reading: Task<Void, Never>?
+  private var answering: Task<Void, Never>?
+
+  init(session: RuntimeManager) {
+    self.session = session
+  }
+
+  var isWaiting: Bool { flow.waiting != nil }
+
+  private var target: UUID? {
+    if let boot { return boot.plan.selection?.id }
+    return session.settings.mode == .managed ? session.settings.selection?.id : nil
+  }
+
+  /// What the update waits for. Ask again as time passes, since a slow boot
+  /// changes the answer.
+  var stage: UpdateFlow.Stage? {
+    flow.stage(sinceStart: bootStarted.map { ContinuousClock.now - $0 })
+  }
+
+  private nonisolated static func read(
+    _ id: UUID, _ settings: RuntimeConfiguration, _ source: ImageSource?, running: RuntimePlan? = nil
+  ) async -> Result<InstanceSnapshot?, any Error> {
+    let task = Task.detached(priority: .userInitiated) {
+      Result { try settings.instanceSnapshot(of: id, source: source, running: running) }
+    }
+    return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+  }
+
+  /// Asks the engine about the instance. Call it when the app opens, when the
+  /// settings name another instance, and after anything that can change the state.
+  func refresh() {
+    // An exit or a revert reads its own result before following a new selection.
+    guard !busy else { return }
+    reading?.cancel()
+    let settings = boot?.settings ?? session.settings
+    if snapshot?.id != target || !settings.isConfigured {
+      snapshot = nil
+      problem = nil
+      notice = nil
+      flow = UpdateFlow()
+    }
+    guard let id = target, settings.isConfigured else { return }
+    reading = Task { [weak self, source = session.imageSetup?.source, plan = boot?.plan] in
+      let result = await Self.read(id, settings, source, running: plan)
+      guard let self, !Task.isCancelled, self.target == id else { return }
+      self.take(result)
+    }
+  }
+
+  private func take(_ result: Result<InstanceSnapshot?, any Error>) {
+    switch result {
+    case .success(let found):
+      problem = nil
+      if let found { take(found) } else { snapshot = nil }
+    case .failure(let error):
+      // The start itself reports this with more to offer. Keep the last answer.
+      problem = error.localizedDescription
+    }
+  }
+
+  private func take(_ found: InstanceSnapshot) {
+    if snapshot?.id != found.id {
+      flow = UpdateFlow()
+      notice = nil
+    }
+    problem = nil
+    snapshot = found
+    perform(
+      flow.handle(
+        .read(
+          found.state, expected: found.record.waiting?.android.fingerprint,
+          previous: found.record.release?.android.fingerprint)))
+  }
+
+  func engineStarted(_ plan: RuntimePlan, token: UUID) {
+    reading?.cancel()
+    boot = (token, plan, session.settings)
+    milestones = []
+    bootStarted = nil
+    if let found = plan.snapshot { take(found) }
+    perform(flow.handle(.started))
+  }
+
+  func milestone(_ milestone: BootMilestones) {
+    if milestone == .start, !milestones.contains(.start) { bootStarted = .now }
+    milestones.formUnion(milestone)
+    perform(flow.handle(.milestone(milestone)))
+  }
+
+  /// The guest service answers. While an update waits, ask which Android it is
+  /// until it says. Its answer is what confirms the update.
+  func guestReady(_ guest: GuestClient, control: EngineControl) {
+    self.control = control
+    answering?.cancel()
+    guard isWaiting else {
+      // A first start has just made the instance. Learn its size and release.
+      refresh()
+      return
+    }
+    answering = Task { [weak self] in
+      while !Task.isCancelled {
+        if let info = try? await guest.imageInfo() {
+          guard let self, !Task.isCancelled else { return }
+          self.perform(self.flow.handle(.answered(fingerprint: info.fingerprint)))
+          return
+        }
+        try? await Task.sleep(for: .seconds(2))
+      }
+    }
+  }
+
+  func engineStopped() {
+    boot = nil
+    answering?.cancel()
+    answering = nil
+    control = nil
+    bootStarted = nil
+    milestones = []
+    reading?.cancel()
+    if !isWaiting { flow = UpdateFlow() }
+  }
+
+  /// The engine ended. `usual` is what the app would say about that exit code
+  /// without an update. It stays unsaid if the flow goes back, starts again or asks.
+  func engineExited(_ refusal: EngineRefusal, asked: Bool, androidRan: Bool, usual: String?) {
+    let ended = boot
+    engineStopped()
+    guard let ended, let id = ended.plan.selection?.id else {
+      if let usual, !asked { session.report(usual) }
+      return
+    }
+    busy = true
+    let settings = ended.settings
+    reading = Task { [weak self, source = session.imageSetup?.source] in
+      let result = await Self.read(id, settings, source)
+      guard let self else { return }
+      self.busy = false
+      guard self.target == id else {
+        self.refresh()
+        return
+      }
+      var state: InstanceState?
+      if case .success(let found?) = result {
+        self.snapshot = found
+        state = found.state
+      }
+      let actions = self.flow.handle(
+        .exited(refusal, asked: asked, androidRan: androidRan, state: state))
+      let takesOver = actions.contains { action in
+        switch action {
+        case .start, .revert, .ask: true
+        default: false
+        }
+      }
+      if !takesOver, let usual { self.session.report(usual) }
+      self.perform(actions)
+    }
+  }
+
+  /// The person has read how the last update ended.
+  func dismissNotice() { notice = nil }
+
+  /// The command that is on offer for as long as an update waits.
+  func goBack() {
+    guard let id = snapshot?.id, id == target, let current = flow.waiting?.current,
+      !flow.isGoingBack, !busy else { return }
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Go back to the previous Android version?"
+    alert.informativeText = UpdateText.goBackWarning
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Go Back").hasDestructiveAction = true
+    NSApp.activate()
+    guard alert.runModal() == .alertSecondButtonReturn, !busy, target == id,
+      snapshot?.id == id, flow.waiting?.current == current else { return }
+    perform(flow.handle(.goBack))
+  }
+
+  private func perform(_ actions: [UpdateFlow.Action]) {
+    for action in actions {
+      switch action {
+      case .start:
+        if let id = snapshot?.id, target == id { session.start() }
+      case .stop:
+        if let id = snapshot?.id, boot?.plan.selection?.id == id { session.endForUpdate() }
+      case .revert(let automatic): revert(automatic: automatic)
+      case .confirm(let current): confirm(current)
+      case .confirmAgain(let current):
+        guard let token = boot?.token else { continue }
+        Task { [weak self] in
+          try? await Task.sleep(for: UpdateFlow.confirmRetry)
+          guard let self, self.boot?.token == token, self.flow.waiting?.current == current,
+            !self.flow.isGoingBack, case .notSaved? = self.flow.waiting?.confirm else { return }
+          self.confirm(current)
+        }
+      case .readState: refresh()
+      case .ask(let question): ask(question)
+      case .tell(let told):
+        notice = UpdateText.notice(told)
+        switch told {
+        case .confirmed, .startedAgain: break
+        // The person has to read these, also with the library closed.
+        default: session.onShowLibrary?()
+        }
+      }
+    }
+  }
+
+  private func confirm(_ current: Int) {
+    guard let control, let token = boot?.token else {
+      perform(flow.handle(.confirm(.refused(reason: "The engine is not connected."))))
+      return
+    }
+    control.post(.updateConfirm(current: current)) { [weak self] result in
+      let answer = ConfirmAnswer(result)
+      Task { @MainActor in
+        guard let self, self.boot?.token == token, self.flow.waiting?.current == current else { return }
+        self.perform(self.flow.handle(.confirm(answer)))
+      }
+    }
+  }
+
+  private func revert(automatic: Bool) {
+    guard let id = snapshot?.id, target == id, let current = flow.waiting?.current else { return }
+    reading?.cancel()
+    busy = true
+    let settings = session.settings
+    Task { [weak self] in
+      let result = await Task.detached(priority: .userInitiated) {
+        Result { try settings.goBack(id, automatic: automatic, current: current) }
+      }.value
+      guard let self else { return }
+      self.busy = false
+      guard self.target == id else {
+        self.refresh()
+        return
+      }
+      switch result {
+      case .success(let (refusal, after)):
+        self.snapshot = after
+        self.perform(self.flow.handle(.reverted(refusal, state: after.state)))
+      case .failure(let error):
+        let actions = self.flow.handle(.reverted(EngineRefusal(status: -1), state: nil))
+        if let failure = error as? PlayerError {
+          self.notice = failure.message
+          self.session.onShowLibrary?()
+        } else {
+          self.perform(actions)
+        }
+        self.refresh()
+      }
+    }
+  }
+
+  private func ask(_ question: UpdateFlow.Question) {
+    guard let id = snapshot?.id, id == target, let current = flow.waiting?.current else { return }
+    let text = UpdateText.question(question)
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = text.title
+    alert.informativeText = text.detail
+    var choices: [UpdateFlow.Choice] = [.goBack]
+    alert.addButton(withTitle: "Go Back")
+    if case .failed = question {
+      alert.addButton(withTitle: "Try Again")
+      choices.append(.tryAgain)
+    }
+    alert.addButton(withTitle: "Not Now")
+    choices.append(.later)
+    session.onShowLibrary?()
+    NSApp.activate()
+    let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    guard target == id, snapshot?.id == id, flow.waiting?.current == current else { return }
+    let choice = choices.indices.contains(index) ? choices[index] : .later
+    perform(flow.handle(.chose(choice)))
+  }
+}

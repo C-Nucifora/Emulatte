@@ -52,9 +52,25 @@ public struct ImageStore: Sendable {
     self.transport = transport
   }
 
-  /// Checks the record's signature. It does not read the image files again.
-  public func installed() throws(ImageStoreError) -> ImageRelease? {
-    do { return try storage.installed(keys: keys) } catch { throw Self.failure(error) }
+  /// Checking the signed record alone is enough to identify a release. Before
+  /// its first boot, also check the files that have sat in the store since setup.
+  public func installed(verifyingSystemImages: Bool = false) throws(ImageStoreError) -> ImageRelease? {
+    do {
+      return try storage.installed(keys: keys, verifyingSystemImages: verifyingSystemImages)
+    } catch { throw Self.failure(error) }
+  }
+
+  /// Keep a freshly verified folder in place until the engine has copied it.
+  /// Another install can replace Images between install() returning and this call.
+  public func withInstalledImages<Result>(
+    for release: ImageRelease, _ use: (URL) throws -> Result
+  ) throws -> Result {
+    let fd = try storage.lock()
+    defer { storage.unlock(fd) }
+    guard try installed(verifyingSystemImages: true) == release else {
+      throw ImageStoreError.releaseChanged
+    }
+    return try use(images)
   }
 
   private func downloader(_ base: URL) -> Downloader {

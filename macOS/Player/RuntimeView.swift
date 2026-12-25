@@ -23,7 +23,7 @@ struct RuntimeView: View {
       if let setup = session.imageSetup, session.settings.mode == .managed,
         needsImage || setup.manages(session.settings.images)
       {
-        ImageSetupView(session: session, setup: setup) {
+        ImageSetupView(session: session, updates: session.updates, setup: setup) {
           choose("Android image folder", value: $session.settings.images, folder: true)
         }
         if needsImage {
@@ -35,12 +35,17 @@ struct RuntimeView: View {
           if session.phase == .stopped { session.settings.images = $0 }
         }
       }
+      UpdateSection(session: session, updates: session.updates)
       Section {
         HStack(spacing: 14) {
           Image(systemName: "cpu").font(.system(size: 28)).foregroundStyle(Color.accentColor)
           VStack(alignment: .leading, spacing: 3) {
             Text(session.phase.label).font(.headline)
-            Text(statusDetail).font(.callout).foregroundStyle(.secondary)
+            if session.phase == .waitingForAndroid, session.diskWarning == nil {
+              StartProgress(updates: session.updates, fallback: statusDetail)
+            } else {
+              Text(statusDetail).font(.callout).foregroundStyle(.secondary)
+            }
           }
           Spacer()
           controls
@@ -50,10 +55,17 @@ struct RuntimeView: View {
             Label("This Android instance can't start", systemImage: "exclamationmark.triangle.fill")
               .font(.callout.weight(.semibold)).foregroundStyle(.orange)
             Text(
-              "Restore its folder from a backup, or set it aside and start with an empty one. Setting it aside keeps your old apps and data in a renamed folder."
+              session.damagedInstanceIsRemovable
+                ? "Move it to the Trash, or set it aside and start with an empty one. Setting it aside keeps its files in a renamed folder, which takes up space."
+                : "Restore its folder from a backup, or set it aside and start with an empty one. Setting it aside keeps your old apps and data in a renamed folder."
             )
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button("Set Aside and Start Fresh…", action: session.setAsideAndStartFresh)
+            HStack {
+              Button("Set Aside and Start Fresh…", action: session.setAsideAndStartFresh)
+              if session.damagedInstanceIsRemovable {
+                Button("Move to Trash…", action: session.removeDamagedInstance)
+              }
+            }
           }
         }
         if session.instanceFolder != nil, session.hasControl || session.phase == .stopped {
@@ -118,9 +130,7 @@ struct RuntimeView: View {
           }
           if !needsImage {
             path("Android images", value: $session.settings.images)
-            if session.settings.selection != nil {
-              LabeledContent("Data disk", value: "\(session.settings.dataSizeGiB) GiB")
-            } else {
+            DataDiskRow(updates: session.updates) {
               numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
             }
           }
@@ -138,7 +148,7 @@ struct RuntimeView: View {
         if session.settings.mode == .managed, !needsImage {
           if session.settings.selection == nil {
             Text(
-              "The suggested capacity is \(RuntimeConfiguration.suggestedDataSizeGiB) GiB. The disk grows as Android writes data. Matching images keep their existing disk and capacity."
+              "The suggested capacity is \(RuntimeConfiguration.suggestedDataSizeGiB) GiB. The disk grows as Android writes data."
             ).task(id: session.phase) {
               availableGiB =
                 session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceGiB : nil
@@ -155,7 +165,7 @@ struct RuntimeView: View {
             }
           } else {
             Text(
-              "Emulatte starts from a private copy. Choose the image folder again to import a new build. A different build starts with its own data disk."
+              "This Android starts from its own disks. Choosing an image folder makes a new Android from it, with an empty data disk. The one you have now stays in its folder."
             )
           }
         }
