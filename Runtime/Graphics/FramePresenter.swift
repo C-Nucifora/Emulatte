@@ -22,6 +22,7 @@ final class FramePresenter: @unchecked Sendable {
 
   private let visible = Mutex(false)
   private let unreported = Mutex(0)
+  private let ringDraw = Mutex((attempt: UInt64(0), missed: false))
   let layer: CAMetalLayer
   private let commandQueue: any MTLCommandQueue
   /// Frames up to this one were blanked and stay hidden.
@@ -55,28 +56,52 @@ final class FramePresenter: @unchecked Sendable {
     visible.withLock { $0 = value }
   }
 
-  /// `onPresented` gets false when this call drew nothing or the drawable never
-  /// reached the screen. A surface frame that was not drawn stays pending, so
-  /// the caller only has to render again.
+  var missedRingFrame: Bool { ringDraw.withLock { $0.missed } }
+
+  /// A newer draw supersedes a miss, even if Metal reports it late. A forced
+  /// draw can reuse the same sequence, so track each attempt separately.
+  func ringOutcome(_ report: @escaping @Sendable (Bool) -> Void) -> @Sendable (Bool) -> Void {
+    let attempt = ringDraw.withLock { draw in
+      draw.attempt &+= 1
+      draw.missed = false
+      return draw.attempt
+    }
+    return { [weak self] displayed in
+      if displayed { return report(true) }
+      guard let self else { return }
+      let retry = self.ringDraw.withLock { draw in
+        guard draw.attempt == attempt, !draw.missed else { return false }
+        draw.missed = true
+        return true
+      }
+      if retry { report(false) }
+    }
+  }
+
+  /// `onPresented` gets false when an attempted draw fails or its drawable
+  /// never reaches the screen. A newer ring draw supersedes an earlier miss.
   ///
   /// `tap` gets each frame this call draws, before it is committed. A surface
   /// frame is still lent to the pool then, so the tap reads whole pictures.
   func render(
-    force: Bool, onPresented: (@Sendable (Bool) -> Void)? = nil,
+    force: Bool, onPresented report: (@Sendable (Bool) -> Void)? = nil,
     reportTime: (@Sendable (TimeInterval) -> Void)? = nil,
     tap: (@Sendable (LentFrame) -> Void)? = nil
   ) {
     guard visible.withLock({ $0 }) else { return }
+    let onPresented: (@Sendable (Bool) -> Void)?
     switch source {
     case .ring(let ring):
       let available = ring.publishedSequence
       guard available > blankedThrough, available > presented || (force && available == presented)
       else { return }
+      onPresented = report.map(ringOutcome)
     case .surfaces(let pool):
       guard pool.hasFrame else {
         if force { pool.refresh() }
         return
       }
+      onPresented = report
     }
 
     // nextDrawable can wait for the compositor. Sample the source again
@@ -125,6 +150,12 @@ final class FramePresenter: @unchecked Sendable {
     }
     if onPresented != nil || reportTime != nil || sequence != nil {
       let pool = source.pool
+      if case .ring = source, let onPresented {
+        // A failed command buffer may never present its drawable.
+        commands.addCompletedHandler { buffer in
+          if buffer.status == .error { onPresented(false) }
+        }
+      }
       drawable.addPresentedHandler { [weak self] displayed in
         let time = displayed.presentedTime
         if let self {

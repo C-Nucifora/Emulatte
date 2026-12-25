@@ -374,7 +374,7 @@ public final class FrameDisplayView: NSView {
 
   func retryPresentation() {
     cancelRetry()
-    if isOnScreen { render(force: true) }
+    if isOnScreen { render(force: true, retrying: true) }
   }
 
   private func setUpLayer() {
@@ -436,24 +436,20 @@ public final class FrameDisplayView: NSView {
       ?? (window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor)
   }
 
-  private func render(force: Bool = false) {
+  private func render(force: Bool = false, retrying: Bool = false) {
     guard let presenter else { return }
     let visible = isOnScreen
     presenter.setVisible(visible)
     guard visible else { return }
     hiddenInterval = nil
     let isShown = visibleLayer === presenter.layer
-    let outcome: (@Sendable (Bool) -> Void)?
-    if isShown, presenter.source.pool == nil {
-      outcome = nil
-    } else {
-      outcome = { [weak self, weak presenter] displayed in
-        // Once the layer is on screen only a missed surface frame matters.
-        guard !displayed || !isShown else { return }
-        Task { @MainActor in
-          guard let self, let presenter else { return }
-          self.presentation(of: presenter, displayed: displayed)
-        }
+    let outcome: @Sendable (Bool) -> Void = { [weak self, weak presenter] displayed in
+      // Once the layer is visible, only misses need the main thread.
+      guard !displayed || !isShown else { return }
+      Task { @MainActor in
+        guard let self, let presenter else { return }
+        if !displayed, case .ring = presenter.source, !presenter.missedRingFrame { return }
+        self.presentation(of: presenter, displayed: displayed)
       }
     }
     let report = observation?.report
@@ -468,7 +464,10 @@ public final class FrameDisplayView: NSView {
     // The view owns the presenter. A draw still queued when it is replaced
     // must not wait for a drawable or copy a frame nobody will see.
     renderQueue.async { [weak presenter, tap] in
-      presenter?.render(force: force, onPresented: outcome, reportTime: report, tap: tap)
+      guard let presenter else { return }
+      // A normal draw can overtake the display link on this queue.
+      if retrying, case .ring = presenter.source, !presenter.missedRingFrame { return }
+      presenter.render(force: force, onPresented: outcome, reportTime: report, tap: tap)
     }
   }
 
@@ -476,10 +475,7 @@ public final class FrameDisplayView: NSView {
     guard source === presenter else { return }
     let isFirst = visibleLayer !== source.layer
     guard displayed else {
-      // A new layer can miss its first presentation while Core Animation is
-      // attaching it. A static app may never send a second frame. Surfaces can
-      // miss a later one too, and the lease is held until it is drawn.
-      guard isFirst || source.source.pool != nil else { return }
+      // The engine skips identical pixels. Any miss can be the last frame.
       guard isOnScreen else { return }
       if retry == nil { retry = PresentationRetry(view: self) }
       retryLink?.isPaused = false
@@ -490,7 +486,8 @@ public final class FrameDisplayView: NSView {
       fallbackRing = nil
       fallbackFirstFrame = nil
     }
-    cancelRetry()
+    // The first success can arrive after a later frame has already missed.
+    if !source.missedRingFrame { cancelRetry() }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     if let previous = visibleLayer { retire(previous) }

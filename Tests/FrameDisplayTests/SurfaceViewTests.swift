@@ -391,6 +391,70 @@ struct SurfaceViewTests {
     #expect(link.isPaused)
   }
 
+  @Test func aVisibleRingRetriesTheLastChangeWithoutAnotherSignal() async throws {
+    try withFrameMemory(Self.layout) { name, base in
+      try view.map(sharedMemoryName: name, layout: Self.layout)
+      base.storeBytes(of: UInt64(1).littleEndian, toByteOffset: 48, as: UInt64.self)
+    }
+    let presenter = try #require(view.presenter)
+    view.presentation(of: presenter, displayed: true)
+    view.onFirstFrame = { Issue.record("The layer was already visible") }
+    // Before the first real draw, make any drawable the detached layer
+    // supplies the wrong size. A missing drawable is also a miss.
+    presenter.layer.drawableSize = CGSize(width: 32, height: 32)
+    view.visibility = { true }
+    view.signalNewFrame()
+    try await eventually { view.retryLink != nil }
+    let link = try #require(view.retryLink)
+    view.retryPresentation()
+    #expect(link.isPaused)
+    // The retry encounters the same mismatch without a second frame signal.
+    try await eventually { !link.isPaused }
+    view.presentation(of: presenter, displayed: true)
+    view.visibility = { false }
+    view.retryPresentation()
+    view.presentation(of: presenter, displayed: false)
+    #expect(link.isPaused)
+    view.releaseLayout()
+    view.visibility = { true }
+    view.presentation(of: presenter, displayed: false)
+    #expect(link.isPaused)
+  }
+
+  @Test func anEarlierRingSuccessDoesNotCancelANewerMiss() throws {
+    try mapRing()
+    let presenter = try #require(view.presenter)
+    view.visibility = { true }
+    let first = presenter.ringOutcome { _ in }
+    let latest = presenter.ringOutcome { _ in }
+    latest(false)
+    view.presentation(of: presenter, displayed: false)
+    let link = try #require(view.retryLink)
+    first(true)
+    view.presentation(of: presenter, displayed: true)
+    #expect(!link.isPaused)
+    view.retryPresentation()
+    #expect(link.isPaused)
+  }
+
+  @Test func onlyTheLatestRingDrawCanRequestARetry() throws {
+    try mapRing()
+    let presenter = try #require(view.presenter)
+    let outcomes = Mutex<[Bool]>([])
+    let report: @Sendable (Bool) -> Void = { value in outcomes.withLock { $0.append(value) } }
+    let first = presenter.ringOutcome(report)
+    let second = presenter.ringOutcome(report)
+    first(false)
+    #expect(!presenter.missedRingFrame)
+    second(false)
+    second(false)
+    #expect(presenter.missedRingFrame)
+    let third = presenter.ringOutcome(report)
+    third(true)
+    #expect(!presenter.missedRingFrame)
+    #expect(outcomes.withLock { $0 } == [false, true])
+  }
+
   @Test func replacementKeepsThePictureUntilTheNextLayerDraws() async throws {
     try mapRing()
     let first = try #require(view.presenter)
