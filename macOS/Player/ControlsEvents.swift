@@ -103,7 +103,7 @@ final class ControlsEvents: NSObject {
     return session.handle(state, at: now)
   }
 
-  private var isListening: Bool {
+  var isListening: Bool {
     guard monitor != nil, trackingMenus.isEmpty, NSApp.isActive,
       let view, let window = view.window else { return false }
     return window.isKeyWindow && window.attachedSheet == nil && window.firstResponder === view

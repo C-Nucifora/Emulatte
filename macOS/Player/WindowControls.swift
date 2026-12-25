@@ -123,7 +123,9 @@ final class WindowControls {
     // Motion moves on the monitor's ticks, so an empty profile needs it from here on.
     hasShaken = true
     watchEvents()
-    session.shake(at: ProcessInfo.processInfo.systemUptime)
+    session.shakeAfterMenuTracking { [weak self] in
+      self?.canShake == true && self?.events?.isListening == true
+    }
   }
 
   private func remember() {

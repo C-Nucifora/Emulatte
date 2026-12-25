@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import GameControls
@@ -133,6 +134,28 @@ struct MotionSessionTests {
     #expect(controls.needsTicks)
     controls.tick(at: 1.5)
     #expect(sink.resets == 2)
+    #expect(!controls.needsTicks)
+  }
+
+  @Test func aMenuShakeWaitsForDefaultModeAndChecksFocusAgain() throws {
+    let controls = try session(ControlProfile(name: "Empty"))
+    let tracking = RunLoop.Mode("MenuTracking")
+    // On Linux the main actor can run on a worker thread.
+    let loop = RunLoop.current
+    // A mode without an input source can return without running its blocks.
+    let timer = Timer(fire: .distantFuture, interval: 0, repeats: false) { _ in }
+    defer { timer.invalidate() }
+    loop.add(timer, forMode: tracking)
+    loop.add(timer, forMode: .default)
+    controls.shakeAfterMenuTracking(on: loop) { true }
+    #expect(!controls.needsTicks)
+    _ = loop.run(mode: tracking, before: Date())
+    #expect(!controls.needsTicks)
+    _ = loop.run(mode: .default, before: Date())
+    #expect(controls.needsTicks)
+    controls.focusLost()
+    controls.shakeAfterMenuTracking(on: loop) { false }
+    _ = loop.run(mode: .default, before: Date())
     #expect(!controls.needsTicks)
   }
 }

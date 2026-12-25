@@ -92,7 +92,7 @@ A controller's own motion sensor is not read. The library has no input for it.
 
 Motion moves on the event monitor's ticks. The monitor stops when a profile becomes empty, which closes the session and lets go of the sink, so `WindowControls` sets the sink again each time the monitor starts. Game > Shake starts the monitor for an empty profile, and it then stays on for that window.
 
-Game > Shake is enabled while the app shows a frame, the mapping is on and the engine takes motion. Tilt keys follow the key order above: while the window types text, they type.
+Game > Shake is enabled while the app shows a frame, the mapping is on and the engine takes motion. The shake starts after the menu closes if the window still has the keyboard. Tilt keys type while a text field has input.
 
 ### Steering and shake
 

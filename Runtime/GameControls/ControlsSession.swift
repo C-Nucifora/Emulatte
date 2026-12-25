@@ -178,6 +178,19 @@ public final class ControlsSession {
     if isEnabled { run(.shake, at: time) }
   }
 
+  /// AppKit can deliver the action while the Game menu still has the keyboard.
+  /// A tick in that mode would cancel the shake before the user felt it.
+  package func shakeAfterMenuTracking(
+    on loop: RunLoop = .main, if allowed: @escaping @MainActor @Sendable () -> Bool
+  ) {
+    loop.perform(inModes: [.default]) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, allowed() else { return }
+        self.shake(at: ProcessInfo.processInfo.systemUptime)
+      }
+    }
+  }
+
   public func releasePointerCapture() {
     run(.setMouseCapture(false), at: 0)
   }
