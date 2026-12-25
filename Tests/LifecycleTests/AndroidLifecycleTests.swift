@@ -61,27 +61,35 @@ struct AndroidLifecycleTests {
     #expect(policy.handle(.graceElapsed, in: state) == .pause)
     let transition = AndroidLifecycle.PauseTransition.pausing
     state.busy = true
-    var waiting = Set(["Notes"])
+    var waiting = Set<Int32>([7])
     state.hasApps = true
     #expect(policy.handle(.openApp, in: state) == .none)
     if cancel {
-      waiting.remove("Notes")
+      waiting.remove(7)
       state.hasApps = false
       #expect(policy.handle(.appClosed, in: state) == .none)
     }
     state.phase = .paused
     #expect(
-      transition.shouldResume(phase: state.phase, launcherWaiting: !waiting.isEmpty) == !cancel)
+      transition.shouldResume(phase: state.phase, waiting: waiting, isRunning: { _ in true })
+        == !cancel)
+  }
+
+  @Test func aQueuedExitDoesNotWakeAndroidButAnotherLauncherCan() {
+    let transition = AndroidLifecycle.PauseTransition.pausing
+    let isRunning: (Int32) -> Bool = { $0 == 8 }
+    #expect(!transition.shouldResume(phase: .paused, waiting: [7], isRunning: isRunning))
+    #expect(transition.shouldResume(phase: .paused, waiting: [7, 8], isRunning: isRunning))
   }
 
   @Test func windowFocusSurvivesLauncherExitWithoutRepeatingAResume() {
     var transition = AndroidLifecycle.PauseTransition.pausing
     transition.focusWindow()
-    #expect(transition.shouldResume(phase: .paused, launcherWaiting: false))
-    #expect(!transition.shouldResume(phase: .running, launcherWaiting: true))
+    #expect(transition.shouldResume(phase: .paused, waiting: [], isRunning: { _ in false }))
+    #expect(!transition.shouldResume(phase: .running, waiting: [7], isRunning: { _ in true }))
     transition = .resuming
     transition.focusWindow()
-    #expect(!transition.shouldResume(phase: .paused, launcherWaiting: true))
+    #expect(!transition.shouldResume(phase: .paused, waiting: [7], isRunning: { _ in true }))
   }
 
   @Test mutating func oldPreferenceOnlyPausesAfterLastApp() {

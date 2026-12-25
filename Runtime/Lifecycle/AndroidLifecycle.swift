@@ -16,9 +16,12 @@ public struct AndroidLifecycle {
       if self == .pausing { self = .pauseThenResume }
     }
 
-    /// A Dock launcher can quit while the pause is in flight.
-    public func shouldResume(phase: Phase, launcherWaiting: Bool) -> Bool {
-      phase == .paused && (self == .pauseThenResume || (self == .pausing && launcherWaiting))
+    /// A launcher can quit before its exit notification reaches the manager.
+    public func shouldResume(
+      phase: Phase, waiting: some Sequence<Int32>, isRunning: (Int32) -> Bool
+    ) -> Bool {
+      phase == .paused
+        && (self == .pauseThenResume || (self == .pausing && waiting.contains(where: isRunning)))
     }
   }
 

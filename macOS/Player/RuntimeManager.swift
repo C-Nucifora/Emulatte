@@ -354,6 +354,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   private func handle(_ held: HeldRequest, from source: NSRunningApplication) {
+    guard !source.isTerminated else { return }
     let request = held.request
     if let previous = launchers[request.pid], previous != source {
       // The old process exited and its termination notice is still queued.
@@ -953,7 +954,9 @@ final class RuntimeManager: NSObject, ObservableObject {
       if phase == .running { syncClock() }
     }
     pauseTarget = nil
-    if transition.shouldResume(phase: phase, launcherWaiting: !waiting.isEmpty) {
+    if transition.shouldResume(
+      phase: phase, waiting: waiting.keys, isRunning: { launchers[$0]?.isTerminated == false })
+    {
       togglePause()
     } else {
       answerWaitingLaunchers()
