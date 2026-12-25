@@ -39,6 +39,14 @@ func buttonLabels(_ element: AXUIElement) -> [String]? {
     .filter { !$0.isEmpty }
 }
 
+func find(_ elements: [AXUIElement], matching test: (AXUIElement) -> Bool) -> AXUIElement? {
+  for element in elements {
+    if test(element) { return element }
+    if let match = find(children(element), matching: test) { return match }
+  }
+  return nil
+}
+
 func buttonNames(_ element: AXUIElement) -> [String] {
   if let labels = buttonLabels(element) { return labels }
   return children(element).flatMap(buttonNames)
@@ -197,6 +205,29 @@ case "image-key":
 case "buttons":
   let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
   print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
+case "select-row":
+  let windows = appWindows(pid_t(args[2])!)
+  if let row = find(windows, matching: { element in
+    guard attribute(element, kAXRoleAttribute) as? String == kAXRowRole else { return false }
+    return find([element]) { item in
+      title(item) == args[3] || attribute(item, kAXDescriptionAttribute) as? String == args[3]
+        || attribute(item, kAXValueAttribute) as? String == args[3]
+    } != nil
+  }) {
+    let result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    guard result == .success else { fail("Selecting \(args[3]) failed with \(result.rawValue)") }
+    print("selected")
+  }
+case "toggle":
+  let windows = appWindows(pid_t(args[2])!)
+  if let control = find(windows, matching: {
+    attribute($0, kAXIdentifierAttribute) as? String == args[3]
+  }) {
+    guard attribute(control, kAXValueAttribute) as? Int == 0 else { fail("Expected \(args[3]) off") }
+    let result = AXUIElementPerformAction(control, kAXPressAction as CFString)
+    guard result == .success else { fail("Pressing \(args[3]) failed with \(result.rawValue)") }
+    print("pressed")
+  }
 case "make":
   let launcher = try AppLauncher.make(
     in: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications/Emulatte"),

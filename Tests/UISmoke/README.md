@@ -37,6 +37,9 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 
 ## What a pass means
 
+* The first start omits `--allow-local-network`. The driver turns on local
+  network access in Sharing and restarts the same instance. The simulator
+  receives the flag on the second start. It does not route network traffic.
 * The driver selects Start Android in the manager's status menu. The guest
   answers the app list request before the manager publishes its session.
   The driver builds launchers for the returned activities and passes the

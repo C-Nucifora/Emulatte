@@ -229,6 +229,21 @@ def exercise(driver, output, home, stack, send_input):
     wait("Manager status item", lambda: inspect("manager") and tool("status", manager))
     tool("menu", manager, "Start Android")
     wait("Session published", session.exists)
+    first_boot = events()[0]
+    check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
+    tool("menu", manager, "Open Library")
+    wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
+    wait("Allow local network access", lambda: tool("toggle", manager, "allowLocalNetwork"))
+    tool("menu", manager, "Stop Android")
+    wait("Android stopped", lambda: "Start Android" in json.loads(tool("items", manager)))
+    close_library()
+    # Keep the window checks and their command counts on the second boot.
+    trace.rename(output / "first-boot.jsonl")
+    tool("menu", manager, "Start Android")
+    wait("Session published after restart", session.exists)
+    second_boot = events()[0]
+    check(second_boot["instance"] == first_boot["instance"], "Restart changed instances")
+    check(second_boot["allowLocalNetwork"], "Missing --allow-local-network after restart")
     record = json.loads(session.read_text())
     check(record["manager"] == manager, "Wrong session owner")
     version, = session.parent.glob("Instances/*/EngineVersion.txt")

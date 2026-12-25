@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
@@ -301,7 +301,7 @@ def main():
         return
     if sys.argv[1:2] != ["cuttlefish"]:
         return change(sys.argv[1:])
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("mode", choices=["cuttlefish"])
     parser.add_argument("images", type=Path)
     parser.add_argument("--runtime", required=True, type=Path)
@@ -310,6 +310,7 @@ def main():
     parser.add_argument("--avb-min-rollback", type=int, default=0)
     parser.add_argument("--label")
     parser.add_argument("--data-size-gib", type=int, default=1)
+    parser.add_argument("--allow-local-network", action="store_true")
     args, _ = parser.parse_known_args()
     check_smoke_settings(parser, args)
     instances.check_folder(args.instance)
@@ -325,7 +326,8 @@ def main():
         engine.trace = trace
         engine.instance = args.instance
         engine.release = release
-        engine.log(pid=os.getpid(), runtime=str(args.runtime), pending=pending,
+        engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
+                   images=str(args.images), allowLocalNetwork=args.allow_local_network, pending=pending,
                    state=instances.state_line(args.instance), behaviour=release["behaviour"])
 
         def terminate(*_):
