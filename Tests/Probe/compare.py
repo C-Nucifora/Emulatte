@@ -1,15 +1,38 @@
-"""Compare two schema 1 capability reports."""
+"""Compare schema 1 and 2 capability reports."""
 
 import argparse
+import copy
 import json
 from pathlib import Path
 
 
 def read(path):
     report = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(report, dict) or report.get("schema") != 1:
-        raise ValueError(f"{path}: expected probe schema 1")
+    if not isinstance(report, dict) or report.get("schema") not in (1, 2):
+        raise ValueError(f"{path}: expected probe schema 1 or 2")
     return report
+
+
+def common_fields(report):
+    """Project a schema 2 report onto the fields a schema 1 run could measure."""
+    data = copy.deepcopy(report)
+    for key in ("nativeLibraries", "sharedLibraries", "webView", "locationProviders"):
+        data.pop(key, None)
+    for codec in data.get("codecs", []):
+        for key in ("canonicalName", "isAlias", "isVendor"):
+            codec.pop(key, None)
+        for old, new in (("hardwareAccelerated", "isHardwareAccelerated"), ("softwareOnly", "isSoftwareOnly")):
+            if new in codec:
+                codec[old] = codec.pop(new)
+    for camera in data.get("cameras", []):
+        for key in ("flashAvailable", "afModes", "capabilities"):
+            camera.pop(key, None)
+    for device in data.get("graphics", {}).get("vulkan", {}).get("devices", []):
+        device.pop("limits", None)
+        device.pop("queueFamilies", None)
+        for key in ("variablePointers", "variablePointersStorageBuffer", "samplerYcbcrConversion"):
+            device.get("features", {}).pop(key, None)
+    return data
 
 
 def label(section, item):
@@ -46,6 +69,11 @@ def display(value):
 
 
 def changes(old, new, path=""):
+    if not path and old.get("schema") != new.get("schema"):
+        if old.get("schema") == 2:
+            old = common_fields(old)
+        if new.get("schema") == 2:
+            new = common_fields(new)
     if old == new:
         return
     if isinstance(old, dict) and isinstance(new, dict):

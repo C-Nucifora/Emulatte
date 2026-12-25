@@ -62,13 +62,35 @@ class Compare(unittest.TestCase):
             "+ errors graphics.es3 EglError no config", "- graphics.es3",
         ])
 
+    def test_cross_schema_compares_only_shared_measurements(self):
+        self.old["codecs"][0].update(hardwareAccelerated=False, softwareOnly=False)
+        self.new.update(schema=2, nativeLibraries=["libvulkan.so"], locationProviders=["gps"])
+        self.new["codecs"][0].update(isHardwareAccelerated=False, isSoftwareOnly=True,
+                                     isVendor=False, canonicalName="codec", isAlias=False)
+        device, = self.new["graphics"]["vulkan"]["devices"]
+        device.update(limits={"maxPerStageDescriptorStorageBuffers": 16}, queueFamilies=[])
+        device["features"]["variablePointers"] = True
+        self.assertEqual(list(compare.changes(self.old, self.new)), [
+            "codecs [codec video/avc decoder].softwareOnly false -> true", "schema 1 -> 2"])
+        self.assertEqual(list(compare.changes(self.new, self.old)), [
+            "codecs [codec video/avc decoder].softwareOnly true -> false", "schema 2 -> 1"])
+
+    def test_schema_two_compares_new_measurements(self):
+        self.old.update(schema=2, sharedLibraries=["android.test.runner"])
+        self.new.update(schema=2, sharedLibraries=[])
+        self.old["codecs"][0]["isVendor"] = False
+        self.new["codecs"][0]["isVendor"] = True
+        self.assertEqual(list(compare.changes(self.old, self.new)), [
+            "codecs [codec video/avc decoder].isVendor false -> true",
+            "- sharedLibraries android.test.runner"])
+
     def test_command_line_and_unknown_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "report.json"
             command = [sys.executable, "-B", compare.__file__, path, path]
             path.write_text(json.dumps(self.old))
             self.assertEqual(subprocess.check_output(command, text=True), "No changes\n")
-            path.write_text('{"schema": 2}')
+            path.write_text('{"schema": 3}')
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("expected probe schema 1", result.stderr)
