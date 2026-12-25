@@ -26,7 +26,8 @@ enum Emulatte {
     let metadata = Bundle.main.infoDictionary ?? [:]
     if let name = metadata["PlayerPackage"] as? String,
       let activity = metadata["PlayerActivity"] as? String,
-      let label = metadata["PlayerLabel"] as? String
+      // The name macOS shows, which may say that this is the Android app.
+      let label = metadata["CFBundleName"] as? String
     {
       delegate = LauncherDelegate(app: GuestApp(package: name, activity: activity, label: label))
     } else {

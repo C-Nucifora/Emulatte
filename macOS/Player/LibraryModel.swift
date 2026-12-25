@@ -73,6 +73,8 @@ final class LibraryModel: ObservableObject {
   var rebuilt: Set<String> = []
   var launcherLock: LauncherLock?
   var repairedLaunchers = false
+  /// Looked up again with every list of apps.
+  var macNames: MacAppNames?
   var settled = SettledLaunchers()
   let iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
@@ -334,7 +336,7 @@ final class LibraryModel: ObservableObject {
           clearInstalledFlag(for: package)
         }
         // Ask Android again for the icons of the apps that changed.
-        for app in settled.changed(in: session.library.map(LauncherApp.init)) {
+        for app in settled.changed(in: session.library.map({ launcherApp($0) })) {
           iconTasks[app.package] = nil
         }
         syncLaunchers()

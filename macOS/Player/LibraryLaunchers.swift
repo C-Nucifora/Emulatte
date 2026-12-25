@@ -23,7 +23,8 @@ extension LibraryModel {
     repairedLaunchers = true
     DispatchQueue.global(qos: .utility).async {
       guard let program = try? AppLauncher.program else { return }
-      AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program)
+      let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
+      AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program, mac: mac)
         .forEach(AppLauncher.announce)
     }
   }
@@ -63,12 +64,23 @@ extension LibraryModel {
     }
   }
 
+  private func findMacNames() async {
+    macNames = try? await Self.offPool {
+      MacAppNames.installed(launchers: PlayerPaths.launchers)
+    }
+  }
+
+  func launcherApp(_ app: GuestApp) -> LauncherApp {
+    LauncherApp(app).compared(with: macNames ?? .none)
+  }
+
   /// Checks or rebuilds the launcher, and returns the bundle that passed.
   func makeLauncher(_ app: GuestApp, icns: Data?) async throws -> URL {
-    try await Self.offPool {
+    if macNames == nil { await findMacNames() }
+    let named = launcherApp(app)
+    return try await Self.offPool {
       let launcher = try AppLauncher.make(
-        in: PlayerPaths.launchers, executable: AppLauncher.program,
-        app: LauncherApp(app), icns: icns)
+        in: PlayerPaths.launchers, executable: AppLauncher.program, app: named, icns: icns)
       if launcher.changed { AppLauncher.announce(launcher.url) }
       return launcher.url
     }
@@ -81,7 +93,6 @@ extension LibraryModel {
     guard let record = session.record, session.ready else { return }
     syncTask?.cancel()
     let apps = session.library
-    let changed = Set(settled.changed(in: apps.map(LauncherApp.init)))
     let instance = session.instance?.path
     syncTask = Task {
       defer {
@@ -90,13 +101,17 @@ extension LibraryModel {
           session.pauseIfIdle()
         }
       }
-      for app in apps where changed.contains(LauncherApp(app)) {
+      // A Mac app may have arrived since the last list.
+      await findMacNames()
+      guard !Task.isCancelled, record.id == session.record?.id else { return }
+      let changed = Set(settled.changed(in: apps.map { launcherApp($0) }))
+      for app in apps where changed.contains(launcherApp(app)) {
         let icon = await icon(for: app)
         guard !Task.isCancelled, record.id == session.record?.id else { return }
         // If this fails, opening the app tries again and reports the reason.
         let launcher = try? await makeLauncher(app, icns: icon?.icns)
         guard !Task.isCancelled else { return }
-        if icon != nil, launcher != nil { settled.settle(LauncherApp(app)) }
+        if icon != nil, launcher != nil { settled.settle(launcherApp(app)) }
       }
       let packages = Set(apps.map(\.package))
       icons = icons.filter { packages.contains($0.key) }

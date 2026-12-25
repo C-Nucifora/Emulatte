@@ -55,6 +55,9 @@ public struct LauncherApp: Hashable, Sendable {
   public let category: Int
   public let versionName: String
   public let versionCode: Int64
+  /// Whether a Mac app has the same name, so that this one has to say that it
+  /// is the Android app.
+  public var sharesMacName = false
 
   /// Every string is untrusted. The launcher cleans what it shows and refuses
   /// a package or activity that Android itself would not accept.
@@ -86,6 +89,9 @@ enum LauncherName {
   static func display(_ label: String) -> String {
     line(label, maximumBytes: maximumBytes) ?? fallback
   }
+
+  /// What macOS shows for an app that shares its name with a Mac app.
+  static func android(_ name: String) -> String { name + " (Android)" }
 
   /// Returns nil if the text has nothing to see in it.
   static func line(_ text: String, maximumBytes: Int) -> String? {

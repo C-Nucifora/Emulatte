@@ -39,7 +39,8 @@ public enum AppLauncher {
   /// Makes sure the launcher on disk is what this copy of Emulatte would write,
   /// and returns it. Anything that differs, down to one byte, is rebuilt first.
   ///
-  /// The bundle keeps the path it was first given, even if the label changes.
+  /// The bundle keeps the path it was first given, even if the label changes. It
+  /// also keeps a suffix it was once given for sharing its name with a Mac app.
   ///
   /// - Parameters:
   ///   - executable: The manager's self-contained arm64 program.
@@ -62,8 +63,10 @@ public enum AppLauncher {
   /// Android is not running to supply them, such as after an Emulatte update.
   /// Returns nil if the bundle does not say which app it is for.
   ///
-  /// - Parameter patience: How long to keep trying after an error. macOS refuses
-  ///   changes inside a bundle for a moment after its program first starts.
+  /// - Parameters:
+  ///   - mac: The Mac apps whose names need a suffix here.
+  ///   - patience: How long to keep trying after an error. macOS refuses changes
+  ///     inside a bundle for a moment after its program first starts.
   public static func repair(
     _ launcher: URL, in directory: URL, executable: URL, patience: Duration
   ) throws -> Launcher? {
@@ -80,21 +83,24 @@ public enum AppLauncher {
 
   /// Tries once.
   public static func repair(
-    _ launcher: URL, in directory: URL, executable: URL
+    _ launcher: URL, in directory: URL, executable: URL, mac: MacAppNames = .none
   ) throws -> Launcher? {
     let program = try LauncherProgram(contentsOf: executable)
-    guard let bundle = try LauncherBundle(reading: launcher, program: program),
+    guard var bundle = try LauncherBundle(reading: launcher, program: program),
       isPlaced(launcher, in: directory, as: bundle.identity),
       let folder = try LockedFolder(for: bundle.identity, in: directory, create: false)
     else { return nil }
     defer { folder.unlock() }
+    bundle.compare(with: mac)
     return try folder.publish(bundle)
   }
 
   /// Repairs every launcher in `directory` and returns the ones that changed.
   /// Run this when the app starts. After an update the old launchers still hold
   /// the old program, which may not understand the new app.
-  public static func repairAll(in directory: URL, executable: URL) -> [URL] {
+  public static func repairAll(
+    in directory: URL, executable: URL, mac: MacAppNames = .none
+  ) -> [URL] {
     let files = FileManager.default
     func names(in folder: URL) -> [String] {
       (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
@@ -103,7 +109,7 @@ public enum AppLauncher {
     for folder in names(in: directory).map({ directory.appending(path: $0) }) {
       for name in names(in: folder) where name.hasSuffix(".app") && !name.hasPrefix(".") {
         let launcher = try? repair(
-          folder.appending(path: name), in: directory, executable: executable)
+          folder.appending(path: name), in: directory, executable: executable, mac: mac)
         if let launcher, launcher.changed { changed.append(launcher.url) }
       }
     }
@@ -289,7 +295,7 @@ private struct LockedFolder {
       throw AppLauncherError.occupied(destination)
     }
     if previous != nil {
-      try bundle.keepIcon(of: destination)
+      try bundle.keepIconAndSuffix(of: destination)
       if (try? bundle.verify(destination)) != nil {
         return AppLauncher.Launcher(url: destination, changed: false)
       }

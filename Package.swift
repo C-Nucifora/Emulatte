@@ -86,6 +86,7 @@ let package = Package(
     case "AppLaunchers":
       target.exclude = [
         "AppLauncher.swift", "LauncherBundle.swift", "LauncherIcon.swift", "LauncherTools.swift",
+        "MacAppNames.swift",
       ]
     case "WindowCapture":
       target.exclude += [

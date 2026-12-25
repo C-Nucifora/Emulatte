@@ -6,11 +6,14 @@ import Foundation
 /// Nothing in an existing bundle is taken on trust. `verify` works out what
 /// Emulatte would write now and compares every file with it.
 struct LauncherBundle {
-  private static let executable = "Contents/MacOS/PlayerLauncher"
+  static let executable = "Contents/MacOS/PlayerLauncher"
   private static let seal = "Contents/_CodeSignature/CodeResources"
   private static let icon = "Contents/Resources/AppIcon.icns"
+  /// True once the shown name has had its suffix. The launcher is the only
+  /// record of that, so it goes when the Android app does.
+  private static let suffixKey = "PlayerNameHasSuffix"
 
-  let app: LauncherApp
+  private(set) var app: LauncherApp
   let identity: LauncherIdentity
   private let program: LauncherProgram
   private var icns: Data?
@@ -39,14 +42,21 @@ struct LauncherBundle {
         versionName: info["CFBundleShortVersionString"] as? String ?? "",
         versionCode: (info["CFBundleVersion"] as? String).flatMap(Int64.init) ?? 0),
       program: program, icns: nil)
-    try keepIcon(of: url)
+    try keepIconAndSuffix(of: url)
   }
 
-  /// Without an icon from Android, the one already in the bundle has to do.
-  mutating func keepIcon(of url: URL) throws {
+  /// Without an icon from Android, the one already in the bundle has to do. A
+  /// suffix stays even if the Mac app is gone, so a name changes at most once.
+  mutating func keepIconAndSuffix(of url: URL) throws {
+    if try Self.info(of: url)?[Self.suffixKey] as? Bool == true { app.sharesMacName = true }
     let icon = url.appending(path: Self.icon)
     guard icns == nil, try FileStatus(icon)?.kind == S_IFREG else { return }
     icns = try Data(contentsOf: icon)
+  }
+
+  /// Adds the suffix if a Mac app has this name by now.
+  mutating func compare(with mac: MacAppNames) {
+    if mac.contains(app.label) { app.sharesMacName = true }
   }
 
   /// The name for a new bundle. An existing one keeps the name it has.
@@ -59,8 +69,10 @@ struct LauncherBundle {
   /// A Dock pin follows the bundle's path, so the file keeps its first name when
   /// Android changes the label. `InfoPlist.strings` then supplies the new name.
   /// macOS shows it only while `CFBundleDisplayName` matches the file's name.
+  /// The suffix for a Mac app of the same name is added there too.
   private func contents(named fileName: String) throws -> [String: Data] {
     let label = LauncherName.display(app.label)
+    let shown = app.sharesMacName ? LauncherName.android(label) : label
     var info: [String: Any] = [
       "CFBundleDevelopmentRegion": "en",
       // A URL can hand back accents in another Unicode form.
@@ -69,7 +81,7 @@ struct LauncherBundle {
       "CFBundleExecutable": (Self.executable as NSString).lastPathComponent,
       "CFBundleIdentifier": identity.bundleIdentifier,
       "CFBundleInfoDictionaryVersion": "6.0",
-      "CFBundleName": label,
+      "CFBundleName": shown,
       "CFBundlePackageType": "APPL",
       "CFBundleShortVersionString": app.displayVersion,
       "CFBundleVersion": String(max(app.versionCode, 1)),
@@ -86,13 +98,14 @@ struct LauncherBundle {
       "PlayerPackage": identity.package,
     ]
     var files: [String: Data] = [:]
+    if app.sharesMacName { info[Self.suffixKey] = true }
     if let icns {
       info["CFBundleIconFile"] = "AppIcon"
       files[Self.icon] = icns
     }
     for notice in notices { files["Contents/Resources/\(notice.path)"] = notice.data }
     files["Contents/Resources/en.lproj/InfoPlist.strings"] = try Self.plist([
-      "CFBundleDisplayName": label, "CFBundleName": label,
+      "CFBundleDisplayName": shown, "CFBundleName": shown,
     ])
     files["Contents/Info.plist"] = try Self.plist(info)
     return files
