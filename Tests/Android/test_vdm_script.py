@@ -92,6 +92,12 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("0 failed, 0 skipped", report)
         self.assertIn('"event": "blocked"', (self.folder / "messages.jsonl").read_text())
         self.assertIn("EmulatteVDM", (self.folder / "logcat-vdm.txt").read_text())
+        self.assertIn("CREATE_VIRTUAL_DEVICE: granted=true",
+                      (self.folder / "dumpsys-package.txt").read_text())
+        self.assertIn("mSelfManaged=true", (self.folder / "associations.txt").read_text())
+        for name in ("dumpsys-virtualdevice.txt", "dumpsys-window-displays.txt",
+                     "dumpsys-display.txt", "dumpsys-input.txt", "getprop.txt"):
+            self.assertTrue((self.folder / name).exists(), name)
         shell = [c[1] for c in self.guest.commands if c[0] == "shell"]
         self.assertIn("am start --display 101 -a android.intent.action.VIEW "
                       "-d https://example.org/ -p org.cromite.cromite", shell)

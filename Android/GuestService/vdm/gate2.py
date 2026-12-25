@@ -738,6 +738,12 @@ class Script:
             self.listed("routing.devices", ("dumpsys", "input"),
                         [f"Emulatte {w} {kind}" for w in live for kind in ("touch", "keys")],
                         "dumpsys-input.txt")
+            # Not checked. These explain a failure without a second device run.
+            self.adb.shell("dumpsys", "virtualdevice", save="dumpsys-virtualdevice.txt")
+            self.adb.shell("dumpsys", "window", "displays", save="dumpsys-window-displays.txt")
+            self.adb.shell("dumpsys", "package", "org.local.emulatte.guest",
+                           save="dumpsys-package.txt")
+            self.adb.shell("cmd", "companiondevice", "list", "0", save="associations.txt")
         else:
             self.skip("routing.displays", "needs adb and a launched window")
             self.skip("routing.devices", "needs adb and a launched window")

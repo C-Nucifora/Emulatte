@@ -69,7 +69,7 @@ class Guest:
         self.session, self.sessions, self.generation, self.asleep = None, 0, 0, False
         self.commands = []
         # What the setup script changes: the installed APK digest and the association.
-        self.installed, self.update, self.associated = "stock", "update", False
+        self.installed, self.update, self.associated = "stock", "update", True
         self.adb = self.folder / "adb"
         self.adb.write_text(FAKE_ADB.format(python=sys.executable))
         self.adb.chmod(0o755)

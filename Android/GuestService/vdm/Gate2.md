@@ -55,7 +55,7 @@ The role grants device creation. The platform signature supplies the signature p
 
 ### What the scripted mode checks
 
-`--script` opens no window. It opens logical windows 17 and 42 at 540 by 900, launches Markor and Cromite, sends touches and keys, and saves frames as PNG files. It prints one line per check, `PASS`, `FAIL` or `SKIP`, each with its evidence. It exits 0 when nothing failed. The folder gets `report.txt`, `messages.jsonl` with every control message and frame header, the PNG files, the adb dumps and `logcat-vdm.txt`. Keep the whole folder with the build and renderer details.
+`--script` opens no window. It opens logical windows 17 and 42 at 540 by 900, launches Markor and Cromite, sends touches and keys, and saves frames as PNG files. It prints one line per check, `PASS`, `FAIL` or `SKIP`, each with its evidence. It exits 0 when nothing failed. The folder gets `report.txt`, `messages.jsonl` with every control message and frame header, the PNG files, `logcat-vdm.txt` and adb dumps of the displays, input devices, virtual devices, windows, package grants and associations. Keep the whole folder with the build and renderer details.
 
 The simulated run takes a few seconds. A device run has not been timed. Checks that need adb are skipped with `--no-adb`. `--timeout` sets the longest wait for one reply, event or frame, 20 seconds by default. `--settle` sets how long a window must stay still before its picture is judged, 1 second by default. Raise both on a slow renderer.
 
