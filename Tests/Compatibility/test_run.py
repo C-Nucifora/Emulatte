@@ -382,6 +382,10 @@ class RunnerTests(unittest.TestCase):
         self.need_ring()
         self.add("live")
         self.add("gone", "exit")
+        self.add("moving", "changing")
+        self.add("unknown")
+        anr = "I/am_anr  ( 13): [0,45,org.example.moving:worker,0,Timeout]"
+        crash = "I/am_crash( 13): [0,46,org.example.unknown,0,Error]"
         commands = []
 
         def device(command, **kwargs):
@@ -394,6 +398,8 @@ class RunnerTests(unittest.TestCase):
             elif args == ["shell", "dumpsys", "activity", "activities"]:
                 with self.sim.lock:
                     for screen in self.sim.screens.values():
+                        if screen.package == "org.example.unknown":
+                            continue
                         output += f"Display #{screen.display} (activities from top to bottom):\n"
                         if screen.package:
                             output += f"    Resumed: ActivityRecord{{a u0 {screen.package}/.Main}}\n"
@@ -404,11 +410,12 @@ class RunnerTests(unittest.TestCase):
                 self.assertIn("1234567890.123456789", args)
                 output = ("I/ActivityTaskManager: Displayed org.example.live.other/.Main: +19ms\n"
                           "I/ActivityTaskManager: Displayed org.example.live/.Main for user 0: +1s82ms")
-            elif args[0] == "logcat":
-                self.assertIn("1234567890.123456789", args)
+            elif args[:3] == ["logcat", "-b", "events"]:
+                self.assertEqual(args[3:6], ["-d", "-T", "1234567890.123456789"])
                 output = ("I/am_crash( 13): [0,42,org.example.gone,0,Error]\n"
                           "I/am_anr( 13): [0,43,org.example.gone:worker,0,Timeout]\n"
-                          "I/am_crash( 13): [0,44,org.example.gone.more,0,Error]")
+                          "I/am_crash( 13): [0,44,org.example.gone.more,0,[0,42,org.example.live,0]]\n"
+                          f"{anr}\n{crash}")
             elif args[0] == "uninstall":
                 output = "Success"
             return subprocess.CompletedProcess(command, 0, output, "")
@@ -425,11 +432,26 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(rows["gone"]["foreground"])
         self.assertEqual(rows["gone"]["outcome"], "not_foreground")
         self.assertEqual(len(rows["gone"]["logcat"]), 2)
+        self.assertTrue(rows["moving"]["foreground"])
+        self.assertEqual(rows["moving"]["frames"], "changing")
+        self.assertEqual(rows["moving"]["logcat"], [anr])
+        self.assertEqual(rows["moving"]["outcome"], "crash_or_anr")
+        self.assertIsNone(rows["unknown"]["foreground"])
+        self.assertEqual(rows["unknown"]["frames"], "stable")
+        self.assertEqual(rows["unknown"]["logcat"], [crash])
+        self.assertEqual(rows["unknown"]["outcome"], "crash_or_anr")
+        report = (self.output / "results.md").read_text()
+        self.assertIn("crash_or_anr | 2", report)
+        self.assertNotIn(anr, report)
+        self.assertNotIn(crash, report)
         for row in rows.values():
             self.assertIn(["shell", "am", "force-stop", row["package"]], commands)
             self.assertIn(["uninstall", row["package"]], commands)
             self.assertEqual(row["removal"], "removed")
-            self.assertEqual(row["errors"], [])
+            if row["id"] == "unknown":
+                self.assertIn("foreground:", row["errors"][0])
+            else:
+                self.assertEqual(row["errors"], [])
 
     def test_permission_prompt_is_reported_without_answering(self):
         self.need_ring()

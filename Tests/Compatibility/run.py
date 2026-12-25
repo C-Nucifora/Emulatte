@@ -149,8 +149,9 @@ def observe(engine, start, before, row):
 def crash_lines(args, since, package):
     output = adb(args, "logcat", "-b", "events", "-d", "-T", since, "-v", "brief",
                  "am_crash:I", "am_anr:I", "*:S")
-    process = re.compile(r"\[\d+,\s*\d+,\s*" + re.escape(package) + r"(?::[^,]+)?,")
-    return [line for line in output.splitlines() if process.search(line)]
+    # Only the event's third field identifies the process. Ignore lists in crash details.
+    process = re.compile(r"\d+,\s*\d+,\s*" + re.escape(package) + r"(?::[^,]+)?,")
+    return [line for line in output.splitlines() if process.match(line.partition("[")[2])]
 
 
 def attempt(row, operation, action):
@@ -283,7 +284,8 @@ def run_app(args, guest, port, app):
             attempt(row, "close sockets", engine.close)
         if row["install"]:
             row["removal"] = remove(args, row, since)
-            if row["logcat"] and row["outcome"] in ("healthy_stable", "permission_prompt"):
+            if row["logcat"] and row["outcome"] in (
+                    "healthy_stable", "permission_prompt", "stable", "changing"):
                 row["outcome"] = "crash_or_anr"
     return row
 

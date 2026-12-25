@@ -156,9 +156,14 @@ a menu or a first-run dialog. A resumed Android permission activity gives
 `permission_prompt` when its caller or task ties it to the tested app on
 that display. The runner never answers it. The current manifest has no
 permission response instructions. Other dialogs and responsiveness still
-need a person. Without foreground evidence the runner reports `stable`.
-A crash or ANR overrides either foreground outcome. A changing splash can
-still hide a failed startup. Use `--redo` to replace old timing records.
+need a person. Without foreground evidence, the runner reports a stable
+picture as `stable`.
+
+The runner checks for crashes and ANRs in the package and its subprocesses
+since installation began. A match gives `crash_or_anr` in place of `healthy_stable`,
+`permission_prompt`, `stable` or `changing`. The `frames` field keeps the
+original observation. A changing splash can still hide a failed startup.
+Use `--redo` to replace old records.
 
 The runners share the [launch measurement rules](../Acceptance/README.md#launch-measurements).
 Prefer `draw_ms`. Android reports when the activity drew. The fallback uses
@@ -186,7 +191,7 @@ means the measurement was unavailable or the step did not run.
 | `closed` | Whether the engine accepted unplugging the display and Android stopped listing it. If the attach reply was lost, the runner sends the unplug request on a fresh connection. |
 | `removal` | `not_attempted` without a confirmed install, `left_installed` without adb, `removed` on success or `failed` if removal could not be confirmed. |
 | `errors` | Array of error strings, including failed diagnostics and cleanup. |
-| `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, `permission_prompt`, `healthy_stable` or `crash_or_anr` for stable foreground content, the frame classification, or `no_frame` if none was readable. |
+| `outcome` | `cache_failed`, `install_failed`, `launch_failed` or `observation_failed` for a failed stage. Otherwise `not_foreground` if confirmed, `permission_prompt`, `healthy_stable`, the frame classification or `no_frame` if none was readable. See above for when `crash_or_anr` takes precedence. |
 
 A completed run exits successfully even when individual apps fail. Check
 the records for those failures. A setup or report error stops the run.
