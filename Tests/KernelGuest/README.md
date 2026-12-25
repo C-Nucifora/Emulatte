@@ -73,6 +73,8 @@ python3 -B check.py build/Engine/avo-vmm-dev "$images"
 - **Instance.** A first start makes it and a second one opens it without the
   image folder. A second engine, a lost manifest and an instance from an
   earlier engine must be refused with status 81, and no file may change.
+- **Updates.** The developer engine must refuse one with status 80. This part
+  starts no guest.
 - **Milestones.** The guest writes the lines that init writes on an Emulatte
   image, at init's log level. Each must arrive as one event, and again on a
   stream that opens later. A message that quotes one must not count.

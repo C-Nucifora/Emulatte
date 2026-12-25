@@ -1,0 +1,1685 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 11:49:27 +1000
+Subject: [PATCH] update an instance and keep its data
+
+---
+ engine/hvf/vmm/src/control.rs                |   7 +
+ engine/hvf/vmm/src/cuttlefish.rs             | 102 +++-
+ engine/hvf/vmm/src/instance.rs               | 540 ++++++++++++++++---
+ engine/hvf/vmm/src/instance/tests.rs         |  36 +-
+ engine/hvf/vmm/src/instance/tests/updates.rs | 465 ++++++++++++++++
+ engine/hvf/vmm/src/main.rs                   |  57 +-
+ 6 files changed, 1098 insertions(+), 109 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/instance/tests/updates.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index dbfddafe53638d20cd6f22d7e126763419838f25..c6c807a35f5b0f91d561585200e7b8318cd8cfaa 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -47,6 +47,9 @@
+ //!                                     runs guest code, an error when one does
+ //!                                     not stop within 5 s (the others go on)
+ //! resume                             let them run again (both idempotent)
++//! update-confirm <number>            the new release in disks-<number> works, so
++//!                                     the one before it goes (instance.rs).
++//!                                     Fine to send again
+ //! stats                              `ok` and the engine's counters on one line
+ //!                                     (stats.rs)
+ //! features                           `ok` and a word for each thing this engine
+@@ -633,6 +636,7 @@ impl Controls {
+                 std::thread::sleep(Duration::from_millis(60));
+                 self.touch(by, 0, &[])?;
+             }
++            Some("update-confirm") => crate::cuttlefish::confirm_update(u32::try_from(int(1)?).map_err(|_| "bad argument 1")?)?,
+             Some("pause") => {
+                 if crate::pause::GATE.pause(Duration::from_secs(5))? {
+                     eprintln!("[vmm] paused");
+@@ -988,6 +992,9 @@ mod tests {
+         let words: Vec<&str> = features.split_whitespace().collect();
+         assert_eq!((words[0], &words[1..]), ("ok", &crate::features::FEATURES[..]));
+         assert_eq!(line(&mut answers), "error unknown command: features all\n");
++        commands.write_all(b"update-confirm 2\nupdate-confirm -2\n").unwrap();
++        assert_eq!(line(&mut answers), "error there is no instance\n");
++        assert_eq!(line(&mut answers), "error bad argument 1\n");
+         commands.write_all(b"stats\nsubscribe 16\n").unwrap();
+         let stats = line(&mut answers);
+         assert!(stats.starts_with("ok ") && stats.contains(" disk.flushes="), "{stats}");
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index f710e0b92c18c8312025e2cda9636203bffc46e2..4433b3f9e9f4389c6aa909ab666bb43f75f2a14e 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -5,7 +5,7 @@ use crate::bluetooth::Bluetooth;
+ use crate::camera;
+ use crate::cpu;
+ use crate::gnss::Gnss;
+-use crate::instance;
++use crate::instance::{self, Instance};
+ use crate::oemlock::OemLock;
+ use crate::android;
+ use crate::control::{self, Controls, TOUCH_RANGE};
+@@ -110,18 +110,66 @@ fn boot_state() -> instance::Boot {
+     instance::Boot::Orange
+ }
+ 
++/// Looks at a release before an instance gets it.
++fn check_release(images: &Path) -> Result<instance::Identity, instance::Problem> {
++    let vbmeta = |name: &str| Some(images.join(format!("{name}.img"))).filter(|path| path.exists());
++    let (_, vbmeta) = android::vbmeta_digest(&images.join("vbmeta.img"), vbmeta).map_err(io::Error::other)?;
++    // Nobody signed what the images say about themselves.
++    Ok(instance::Identity { vbmeta, facts: None, rollback: instance::Indexes::new() })
++}
++
++/// The instance this process holds, once it does.
++static INSTANCE: std::sync::OnceLock<Instance> = std::sync::OnceLock::new();
++
++/// `update-confirm` on the control socket.
++pub fn confirm_update(number: u32) -> Result<(), String> {
++    INSTANCE.get().ok_or("there is no instance")?.confirm(number)
++}
++
++/// What `avo-vmm update` was asked for.
++pub struct UpdateOptions {
++    /// Without a folder, back to the release from before the update.
++    pub images: Option<PathBuf>,
++    pub instance: PathBuf,
++    pub label: String,
++}
++
++/// Prints the new state of the instance last.
++pub fn update(options: UpdateOptions) -> Result<(), String> {
++    let UpdateOptions { images, instance, label } = &options;
++    let (boot, check): (_, instance::Check) = (boot_state(), &|images, _| check_release(images));
++    let done = match images {
++        Some(images) => instance::update(&instance::Update { instance, images, label, boot, check }),
++        None => instance::revert(instance, &boot, check),
++    };
++    done.map_err(|problem| match problem {
++        instance::Problem::Io(e) => instance_problem(instance, instance::Problem::Update("io", e.to_string())),
++        problem => instance_problem(instance, problem),
++    })?;
++    println!("{}", instance::state(instance).map_err(|e| format!("{}: {e}", instance.display()))?);
++    Ok(())
++}
++
+ /// Ends the process if `problem` has a status of its own.
+-fn instance_problem(options: &Options, problem: instance::Problem) -> String {
++fn instance_problem(instance: &Path, problem: instance::Problem) -> String {
+     match problem {
++        instance::Problem::NotVerified(partition, word, why) => {
++            eprintln!("error: verified boot: {partition}: {word}: {why}");
++            exit(EXIT_NOT_VERIFIED)
++        }
++        instance::Problem::Update(word, why) => {
++            eprintln!("error: update: {word}: {why}");
++            exit(EXIT_UPDATE)
++        }
+         instance::Problem::Refused(word, why) => {
+             eprintln!("error: instance: {word}: {why}");
+             exit(EXIT_INSTANCE)
+         }
+         instance::Problem::BootState(why) => {
+-            eprintln!("error: {}: {why}", options.instance.display());
++            eprintln!("error: {}: {why}", instance.display());
+             exit(EXIT_OTHER_BOOT_STATE)
+         }
+-        instance::Problem::Io(e) => format!("{}: {e}", options.instance.display()),
++        instance::Problem::Io(e) => format!("{}: {e}", instance.display()),
+     }
+ }
+ 
+@@ -387,6 +435,10 @@ fn handle_termination() {
+             return;
+         }
+         if !crate::machine::VCPUS_RAN.load(std::sync::atomic::Ordering::Relaxed) {
++            // `boot` may be about to count this start.
++            if let Some(instance) = INSTANCE.get() {
++                instance.asked_to_stop();
++            }
+             unsafe {
+                 libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                 libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+@@ -467,6 +519,9 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
+ fn power_off(why: &str, wait: Duration) -> ! {
+     static BEGUN: std::sync::Once = std::sync::Once::new();
+     eprintln!("[vmm] {why}; powering Android off");
++    if let Some(instance) = INSTANCE.get() {
++        instance.asked_to_stop();
++    }
+     begin_shutdown(&BEGUN, &crate::pause::GATE, GUEST_SOCKET.get().cloned(), wait);
+     std::thread::sleep(wait);
+     eprintln!("[vmm] Android did not power off; exiting");
+@@ -601,6 +656,10 @@ pub const EXIT_GUEST_REBOOT: i32 = 77;
+ /// off; it simply ends the process so the daemon can start Android again.
+ pub const EXIT_VCPU_FAULT: i32 = 70;
+ 
++/// Exit code for images that are not what they should be. The last line on
++/// stderr names the partition and has a word for what is wrong with it.
++pub const EXIT_NOT_VERIFIED: i32 = 78;
++
+ /// Exit code for an instance whose disks were made in another boot state
+ /// (instance.rs). Nothing has run, and its disks are as they were.
+ pub const EXIT_OTHER_BOOT_STATE: i32 = 79;
+@@ -610,6 +669,14 @@ pub const EXIT_OTHER_BOOT_STATE: i32 = 79;
+ /// which. Nothing has run, and nothing of it was removed.
+ pub const EXIT_INSTANCE: i32 = 81;
+ 
++/// Exit code for an update that did not happen (instance.rs). The last line on
++/// stderr has a word for why, and the instance is as it was.
++pub const EXIT_UPDATE: i32 = 80;
++
++/// Exit code instead of EXIT_FACTORY_RESET while an update waits. The data
++/// from before the update is still there, so nobody may erase anything.
++pub const EXIT_WIPE_WHILE_PENDING: i32 = 82;
++
+ /// Exit code for a panic (a bug of avo-vmm's own) on any thread but the
+ /// renderer's, the status Rust gives a panicking main thread: the daemon
+ /// reports it as the engine's failure, never the GPU's (GPURenderer.swift).
+@@ -748,10 +815,12 @@ pub fn run(mut options: Options) -> Result<(), String> {
+         data_size: options.data_size_bytes,
+         label: &options.label,
+         boot: boot_state(),
++        check: &|images, _| check_release(images),
+     };
+-    let (_lock, disks) = instance::prepare(&request).map_err(|problem| instance_problem(&options, problem))?;
+-    options.images = disks.clone();
+-    options.disks = disks;
++    let prepared = instance::prepare(&request).map_err(|problem| instance_problem(&options.instance, problem))?;
++    let instance = INSTANCE.get_or_init(|| prepared);
++    options.disks = instance.disks();
++    options.images = options.disks.clone();
+     modem::CELLULAR.set(options.cellular);
+     crate::virtio::sound::MICROPHONE.set(options.microphone);
+     // MARK: GPU — the renderer starts once, before the first boot, and
+@@ -789,30 +858,39 @@ pub fn run(mut options: Options) -> Result<(), String> {
+     let misc = options.disks.join("misc.img");
+     loop {
+         clear_recovery_request(&misc)?;
+-        let stop = boot(&options, renderer.as_ref(), bluetooth.as_ref())?;
++        let stop = boot(&options, instance, renderer.as_ref(), bluetooth.as_ref())?;
+         if read_bcb(&misc).is_some_and(|bcb| bcb_wipes_data(&bcb)) {
++            if instance.is_pending() {
++                eprintln!("error: android: wipe: it wants to erase its data after an update. The data from before is untouched");
++                exit(EXIT_WIPE_WHILE_PENDING);
++            }
+             eprintln!("[vmm] Android asked for a factory reset");
+             exit(EXIT_FACTORY_RESET);
+         }
+         match stop {
+-            machine::Stop::Reset if options.exit_on_reboot => {
++            // A new release that keeps restarting must not do so in here.
++            machine::Stop::Reset if options.exit_on_reboot || instance.is_pending() => {
+                 eprintln!("[vmm] guest rebooted: the daemon starts it again");
+                 exit(EXIT_GUEST_REBOOT);
+             }
+             machine::Stop::Reset => {
+-                instance::check(&options.instance).map_err(|problem| instance_problem(&options, problem))?;
++                instance::check(&options.instance).map_err(|problem| instance_problem(&options.instance, problem))?;
+                 eprintln!("[vmm] guest rebooted");
+             }
+             machine::Stop::Failed => {
+                 eprintln!("[vmm] a vCPU faulted; exiting so the daemon can start Android again");
+                 exit(EXIT_VCPU_FAULT);
+             }
++            machine::Stop::PowerOff => {
++                instance.asked_to_stop();
++                return Ok(());
++            }
+             _ => return Ok(()),
+         }
+     }
+ }
+ 
+-fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
++fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
+     let image_init_boot = options.images.join("init_boot.img");
+     let init_boot = options.init_boot.as_deref().or(Some(image_init_boot.as_path()).filter(|p| p.exists()));
+     let images = android::load(&options.images.join("boot.img"), init_boot, &options.images.join("vendor_boot.img"))?;
+@@ -1008,7 +1086,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+         machine.add_virtio(Box::new(Balloon::new()));
+     }
+ 
+-    instance::mark_started(&options.disks).map_err(|e| format!("{}: {e}", options.disks.display()))?;
++    instance.begin(instance::Indexes::new()).map_err(|e| format!("{}: {e}", options.instance.display()))?;
+     let stop = machine.run(&images.kernel, &initrd, &cmdline, options.timeout)?;
+     eprintln!("[vmm] {stop:?}");
+     Ok(stop)
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 20facd15d965d3e474144954a3f1c31ca89b9949..67e0f6014ddd57d8a40a6f13b07a75c2916d9c15 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -1,9 +1,10 @@
+ //! An instance on the Mac's disk: one Android with its data.
+ //!
+ //! ```text
+-//! instance.manifest   which folder starts
++//! instance.manifest   which folder starts, and whether an update waits
+ //! disks-1/            one release: its eight images and the four data disks
+ //!   started           there once Android has run from this folder
++//! disks-2/            the next release, while an update waits
+ //! vm.lock             held by the engine that uses the instance
+ //! ```
+ //!
+@@ -13,6 +14,10 @@
+ //! as going away. Whatever else is there makes the instance `damaged`, and
+ //! stays: a manifest that got lost must not cost anybody their data.
+ //!
++//! An update gets a folder of its own, with clones of the data disks. Android
++//! runs from that, and the old folder stays as it was until the update is
++//! confirmed. So going forward and going back are one rename each too.
++//!
+ //! The folder's owner can write all of this. It protects against accidents
+ //! and against the guest, which reaches the disks alone.
+ 
+@@ -23,6 +28,7 @@ use std::fs::{self, File};
+ use std::io::{self, Read, Write};
+ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+ use std::path::{Path, PathBuf};
++use std::sync::Mutex;
+ 
+ const MANIFEST: &str = "instance.manifest";
+ const MANIFEST_MAX: u64 = 64 << 10;
+@@ -59,14 +65,27 @@ pub enum Boot {
+     Green(String),
+ }
+ 
+-/// What a release's signed properties say.
++/// What a release's signed properties say. No word has a space in it.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+-struct Facts {
+-    android: String,
++pub struct Facts {
++    pub android: String,
+     /// The security patch levels of system, vendor and boot.
+-    patches: [String; 3],
++    pub patches: [String; 3],
+ }
+ 
++/// Rollback indexes by location: each release has a higher one than the last.
++pub type Indexes = BTreeMap<String, u64>;
++
++/// What images turned out to be.
++pub struct Identity {
++    pub vbmeta: String,
++    pub facts: Option<Facts>,
++    pub rollback: Indexes,
++}
++
++/// Looks at the images in a folder. None may be older than the indexes say.
++pub type Check<'a> = &'a dyn Fn(&Path, &Indexes) -> Result<Identity, Problem>;
++
+ /// One `disks-<n>` folder.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ struct Release {
+@@ -82,11 +101,28 @@ struct Release {
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ struct Ready {
+     current: Release,
++    waiting: Option<Waiting>,
+     boot: Boot,
+     /// The data disks' sizes, in the order of `DATA`.
+     sizes: [u64; 4],
+-    /// The highest rollback index of a confirmed release, by location.
+-    rollback: BTreeMap<String, u64>,
++    /// The highest index of a confirmed release.
++    rollback: Indexes,
++}
++
++/// An update that nobody has confirmed yet. `Ready`'s current release is the
++/// new one.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Waiting {
++    previous: Release,
++    /// Starts of the new release that did not end because somebody asked.
++    attempts: u32,
++}
++
++impl Ready {
++    /// The folders it needs, the older one first.
++    fn releases(&self) -> impl Iterator<Item = &Release> {
++        self.waiting.iter().map(|waiting| &waiting.previous).chain([&self.current])
++    }
+ }
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+@@ -119,6 +155,11 @@ pub enum Problem {
+     Refused(&'static str, String),
+     /// It was made in another boot state (EXIT_OTHER_BOOT_STATE).
+     BootState(String),
++    /// Why there is no update, likewise (EXIT_UPDATE).
++    Update(&'static str, String),
++    /// A partition's images are not what they should be: its name, a stable
++    /// word, and the reason (EXIT_NOT_VERIFIED).
++    NotVerified(String, &'static str, String),
+     Io(io::Error),
+ }
+ 
+@@ -137,8 +178,23 @@ pub struct Request<'a> {
+     pub data_size: Option<u64>,
+     pub label: &'a str,
+     pub boot: Boot,
++    pub check: Check<'a>,
+ }
+ 
++/// A release for an instance that is there already.
++pub struct Update<'a> {
++    pub instance: &'a Path,
++    pub images: &'a Path,
++    pub label: &'a str,
++    pub boot: Boot,
++    pub check: Check<'a>,
++}
++
++/// Free space an update leaves for Android. While it waits, whatever Android
++/// writes takes new space, because the old disks keep theirs. An estimate of
++/// what the first boot of a new release writes.
++const RESERVE: u64 = 2 << 30;
++
+ /// `open` keeps the file out of every child from its start. O_CLOEXEC alone
+ /// leaves a child a copy until its exec, and a lock lasts as long as any copy.
+ /// macOS 15 takes this flag here, but not from fcntl's F_SETFD.
+@@ -229,16 +285,26 @@ impl Manifest {
+     fn text(&self) -> String {
+         let mut text = format!("emulatte-instance {LAYOUT}\n");
+         let mut line = |line: String| writeln!(text, "{line}").unwrap();
+-        line(format!("state {}", if self.ready.is_some() { "confirmed" } else { "new" }));
++        line(match &self.ready {
++            None => "state new".into(),
++            Some(Ready { waiting: None, .. }) => "state confirmed".into(),
++            Some(Ready { waiting: Some(waiting), .. }) => format!("state pending {}", waiting.attempts),
++        });
+         line(format!("last {}", self.last));
+         for (name, number) in [("making", self.making), ("dropping", self.dropping)] {
+             if let Some(number) = number {
+                 line(format!("{name} {number}"));
+             }
+         }
+-        if let Some(Ready { current, boot, sizes, rollback }) = &self.ready {
++        if let Some(ready) = &self.ready {
++            let Ready { current, waiting, boot, sizes, rollback } = ready;
+             line(format!("current {}", current.number));
+-            line(format!("disks {}", current.line()));
++            if let Some(waiting) = waiting {
++                line(format!("previous {}", waiting.previous.number));
++            }
++            for release in ready.releases() {
++                line(format!("disks {}", release.line()));
++            }
+             line(match boot {
+                 Boot::Orange => "boot orange".into(),
+                 Boot::Green(key) => format!("boot green {key}"),
+@@ -267,17 +333,20 @@ impl Manifest {
+ 
+     fn read(text: &str) -> Option<Manifest> {
+         let mut manifest = Manifest::default();
+-        let (mut current, mut release, mut boot, mut state) = (None, None, None, None);
++        let (mut current, mut previous, mut boot, mut state) = (None, None, None, None);
++        let (mut attempts, mut releases) = (None, Vec::new());
+         let (mut sizes, mut rollback) = (Vec::new(), BTreeMap::new());
+         for line in text.lines().skip(1) {
+             let words: Vec<&str> = line.split(' ').collect();
+             match words[..] {
+                 ["state", word] => state = Some(word),
++                ["state", "pending", count] => (state, attempts) = (Some("pending"), Some(count.parse().ok()?)),
+                 ["last", number] => manifest.last = number.parse().ok()?,
+                 ["making", number] => manifest.making = Some(number.parse().ok()?),
+                 ["dropping", number] => manifest.dropping = Some(number.parse().ok()?),
+                 ["current", number] => current = Some(number.parse::<u32>().ok()?),
+-                ["disks", ref words @ ..] => release = Some(Release::parse(words)?),
++                ["previous", number] => previous = Some(number.parse::<u32>().ok()?),
++                ["disks", ref words @ ..] => releases.push(Release::parse(words)?),
+                 ["boot", "orange"] => boot = Some(Boot::Orange),
+                 ["boot", "green", key] if is_digest(key) => boot = Some(Boot::Green(key.into())),
+                 ["size", _, size] => sizes.push(size.parse().ok()?),
+@@ -286,13 +355,17 @@ impl Manifest {
+                 _ => return None,
+             }
+         }
+-        if state? == "confirmed" {
+-            let current = release.filter(|release| Some(release.number) == current)?;
+-            manifest.ready = Some(Ready { current, boot: boot?, sizes: sizes.try_into().ok()?, rollback });
++        if state? != "new" {
++            let mut release = |number: Option<u32>| releases.extract_if(.., |release| Some(release.number) == number).next();
++            let waiting = match attempts {
++                Some(attempts) => Some(Waiting { previous: release(previous)?, attempts }),
++                None => None,
++            };
++            manifest.ready = Some(Ready { current: release(current)?, waiting, boot: boot?, sizes: sizes.try_into().ok()?, rollback });
+         }
+         // It has to make sense as well. A number is only ever used once.
+-        let current = manifest.ready.as_ref().map(|ready| ready.current.number);
+-        let named: Vec<u32> = [manifest.making, manifest.dropping, current].into_iter().flatten().collect();
++        let ready = manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number);
++        let named: Vec<u32> = [manifest.making, manifest.dropping].into_iter().flatten().chain(ready).collect();
+         let sound = named.iter().all(|number| (1..=manifest.last).contains(number)) && (1..named.len()).all(|at| !named[..at].contains(&named[at]));
+         sound.then_some(manifest)
+     }
+@@ -347,10 +420,18 @@ fn numbers(instance: &Path) -> io::Result<Vec<u32>> {
+     Ok(found)
+ }
+ 
+-/// Whether `ready`'s folder has everything, at the size it had.
++/// Whether each folder of `ready` has everything, at the size it had.
+ fn whole(instance: &Path, ready: &Ready) -> io::Result<bool> {
+-    let folder = folder(instance, ready.current.number);
+-    if !metadata(&folder)?.is_some_and(|folder| folder.is_dir()) {
++    for release in ready.releases() {
++        if !whole_folder(&folder(instance, release.number), ready)? {
++            return Ok(false);
++        }
++    }
++    Ok(true)
++}
++
++fn whole_folder(folder: &Path, ready: &Ready) -> io::Result<bool> {
++    if !metadata(folder)?.is_some_and(|folder| folder.is_dir()) {
+         return Ok(false);
+     }
+     for name in IMAGES {
+@@ -389,10 +470,9 @@ fn judge(instance: &Path, text: Option<&[u8]>) -> io::Result<Look> {
+     {
+         return Ok(Look::Damaged("disks"));
+     }
+-    let current = manifest.ready.as_ref().map(|ready| ready.current.number);
+     for number in there {
+         let removable = manifest.making == Some(number) || manifest.dropping == Some(number);
+-        let known = Some(number) == current || removable && metadata(&folder(instance, number))?.is_none_or(|folder| folder.is_dir());
++        let known = manifest.ready.iter().flat_map(Ready::releases).any(|release| release.number == number) || removable && metadata(&folder(instance, number))?.is_none_or(|folder| folder.is_dir());
+         // An older manifest calls disks unfinished that Android has run from.
+         let ran = manifest.making == Some(number) && metadata(&folder(instance, number).join(STARTED))?.is_some();
+         if !known || ran {
+@@ -462,10 +542,17 @@ pub fn state(instance: &Path) -> io::Result<String> {
+         Look::Manifest(Manifest { ready: Some(ready), .. }) => ready,
+     };
+     let Release { number, label, vbmeta, facts } = &ready.current;
+-    let mut line = format!("state=confirmed current={number} label={label} vbmeta={vbmeta}");
++    let state = match &ready.waiting {
++        None => "confirmed".into(),
++        Some(waiting) => format!("pending attempts={}", waiting.attempts),
++    };
++    let mut line = format!("state={state} current={number} label={label} vbmeta={vbmeta}");
+     if let Some(Facts { android, patches: [system, vendor, boot] }) = facts {
+         write!(line, " android={android} patch-system={system} patch-vendor={vendor} patch-boot={boot}").unwrap();
+     }
++    if let Some(Waiting { previous: Release { number, label, vbmeta, .. }, .. }) = &ready.waiting {
++        write!(line, " previous={number} previous-label={label} previous-vbmeta={vbmeta}").unwrap();
++    }
+     if let Some(index) = ready.rollback.values().max() {
+         write!(line, " rollback={index}").unwrap();
+     }
+@@ -491,18 +578,13 @@ fn lock(instance: &Path) -> Result<File, Problem> {
+     }
+ }
+ 
+-/// Finds the instance's disks, or makes them for a first start. The lock is
+-/// the VM's for as long as it lives.
+-pub fn prepare(request: &Request) -> Result<(File, PathBuf), Problem> {
++/// Finds the instance's disks, or makes them for a first start.
++pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+     let instance = request.instance;
+     private_directory(instance)?;
+     let lock = lock(instance)?;
+     let manifest = checked(instance)?;
+-    if let Some(ready) = &manifest.ready
+-        && ready.boot != request.boot
+-    {
+-        return Err(Problem::BootState(other_boot_state(&ready.boot, &request.boot)));
+-    }
++    same_boot_state(&manifest, &request.boot)?;
+     let mut manifest = clear(instance, manifest)?;
+     if manifest.ready.is_none() {
+         let made = make(request, &mut manifest);
+@@ -512,8 +594,277 @@ pub fn prepare(request: &Request) -> Result<(File, PathBuf), Problem> {
+         }
+         made?;
+     }
+-    let ready = manifest.ready.expect("made above");
+-    Ok((lock, folder(instance, ready.current.number)))
++    let held = Held { manifest, running: Indexes::new(), counted: false, asked: false };
++    Ok(Instance { folder: instance.into(), held: Mutex::new(held), _lock: lock })
++}
++
++/// An instance that starts. It is this process's until that ends, and only one
++/// thread at a time changes it.
++pub struct Instance {
++    folder: PathBuf,
++    held: Mutex<Held>,
++    _lock: File,
++}
++
++struct Held {
++    manifest: Manifest,
++    /// The indexes of the release that runs.
++    running: Indexes,
++    /// Whether this start is in `attempts`.
++    counted: bool,
++    /// Whether somebody asked for its end.
++    asked: bool,
++}
++
++impl Held {
++    fn ready(&self) -> &Ready {
++        self.manifest.ready.as_ref().expect("`prepare` found or made it")
++    }
++
++    /// Changes the manifest, on the disk first.
++    fn change(&mut self, instance: &Path, change: impl FnOnce(&mut Manifest)) -> io::Result<()> {
++        let mut manifest = self.manifest.clone();
++        change(&mut manifest);
++        manifest.write(instance)?;
++        self.manifest = manifest;
++        Ok(())
++    }
++
++    fn count(&mut self, instance: &Path, counts: bool) -> io::Result<()> {
++        if self.ready().waiting.is_some() && self.counted != counts {
++            self.change(instance, |manifest| {
++                let waiting = manifest.ready.as_mut().and_then(|ready| ready.waiting.as_mut()).expect("looked above");
++                waiting.attempts = if counts { waiting.attempts.saturating_add(1) } else { waiting.attempts.saturating_sub(1) };
++            })?;
++        }
++        self.counted = counts;
++        Ok(())
++    }
++}
++
++impl Instance {
++    /// The folder with the images and disks to start.
++    pub fn disks(&self) -> PathBuf {
++        folder(&self.folder, self.held.lock().unwrap().ready().current.number)
++    }
++
++    /// Whether an update waits for `confirm`.
++    pub fn is_pending(&self) -> bool {
++        self.held.lock().unwrap().ready().waiting.is_some()
++    }
++
++    /// Comes right before Android runs, from images with these indexes.
++    pub fn begin(&self, running: Indexes) -> io::Result<()> {
++        // From here on the folder holds somebody's data.
++        mark_started(&self.disks())?;
++        let mut held = self.held.lock().unwrap();
++        held.running = running;
++        let counts = !held.asked;
++        held.count(&self.folder, counts)
++    }
++
++    /// Somebody wants this start to end, or Android itself did. However it
++    /// does now, that says nothing about the release.
++    pub fn asked_to_stop(&self) {
++        let mut held = self.held.lock().unwrap();
++        held.asked = true;
++        if let Err(e) = held.count(&self.folder, false) {
++            eprintln!("[vmm] this start counts as a failed one: {e}");
++        }
++    }
++
++    /// The new release works. From here on there is no way back.
++    pub fn confirm(&self, number: u32) -> Result<(), String> {
++        let mut held = self.held.lock().unwrap();
++        let ready = held.ready();
++        if ready.current.number != number {
++            return Err(format!("the current disks are {}", ready.current.number));
++        }
++        if ready.waiting.is_none() {
++            return Ok(());
++        }
++        let running = held.running.clone();
++        let saved = held.change(&self.folder, |manifest| {
++            let ready = manifest.ready.as_mut().expect("looked above");
++            manifest.dropping = ready.waiting.take().map(|waiting| waiting.previous.number);
++            for (location, index) in running {
++                let highest = ready.rollback.entry(location).or_default();
++                *highest = index.max(*highest);
++            }
++        });
++        saved.map_err(|e| format!("not saved: {e}"))?;
++        eprintln!("[vmm] the update is confirmed");
++        // The next start does it otherwise.
++        match clear(&self.folder, held.manifest.clone()) {
++            Ok(manifest) => held.manifest = manifest,
++            Err(e) => eprintln!("[vmm] the old disks are still there: {e}"),
++        }
++        Ok(())
++    }
++}
++
++/// An instance that is there, for a change to it that no engine makes.
++fn open(instance: &Path, boot: &Boot) -> Result<(File, Manifest, Ready), Problem> {
++    if *boot == Boot::Orange {
++        return Err(Problem::Update("developer", "this engine starts any image, so it cannot tell a good update".into()));
++    }
++    let none = || Problem::Refused("none", "there is no instance in this folder".into());
++    metadata(instance)?.ok_or_else(none)?;
++    check_private(instance)?;
++    let lock = lock(instance)?;
++    let manifest = checked(instance)?;
++    same_boot_state(&manifest, boot)?;
++    let ready = manifest.ready.clone().ok_or_else(none)?;
++    Ok((lock, manifest, ready))
++}
++
++/// Puts a new release beside the one that is there, to start from now on.
++pub fn update(update: &Update) -> Result<(), Problem> {
++    let instance = update.instance;
++    let (_lock, manifest, ready) = open(instance, &update.boot)?;
++    if ready.waiting.is_some() {
++        return Err(Problem::Update("pending", "another update waits. Confirm it or go back first".into()));
++    }
++    if !clones(instance) {
++        return Err(no_clone());
++    }
++    let mut manifest = clear(instance, manifest)?;
++    room(to_copy(update.images, instance)?, free(instance)?)?;
++    let made = add(update, &mut manifest, ready);
++    if made.is_err() {
++        let _ = clear(instance, manifest);
++    }
++    made.map_err(|problem| match problem {
++        Problem::Io(e) if e.kind() == io::ErrorKind::StorageFull => Problem::Update("no-space", format!("the disk ran full: {e}")),
++        other => other,
++    })
++}
++
++fn add(update: &Update, manifest: &mut Manifest, ready: Ready) -> Result<(), Problem> {
++    let old = folder(update.instance, ready.current.number);
++    let (new, ()) = build(update.instance, update.images, manifest, |folder| {
++        DATA.iter().try_for_each(|(name, _)| {
++            eprintln!("[vmm] cloning {name}");
++            clone(&old.join(name), &folder.join(name))
++        })
++    })?;
++    let found = (update.check)(&folder(update.instance, new), &ready.rollback)?;
++    if let Some(why) = older(found.facts.as_ref(), ready.current.facts.as_ref()) {
++        return Err(Problem::Update("older", why));
++    }
++    let current = Release { number: new, label: update.label.into(), vbmeta: found.vbmeta, facts: found.facts };
++    let waiting = Some(Waiting { previous: ready.current, attempts: 0 });
++    *manifest = Manifest { last: new, ready: Some(Ready { current, waiting, ..ready }), ..Manifest::default() };
++    Ok(manifest.write(update.instance)?)
++}
++
++/// Makes the release from before the update the current one again.
++pub fn revert(instance: &Path, boot: &Boot, check: Check) -> Result<(), Problem> {
++    let (_lock, manifest, ready) = open(instance, boot)?;
++    let Some(Waiting { previous, .. }) = ready.waiting else {
++        return Err(Problem::Update("not-pending", "nothing to go back from".into()));
++    };
++    let found = check(&folder(instance, previous.number), &ready.rollback)?;
++    if found.vbmeta != previous.vbmeta {
++        return Err(another_release());
++    }
++    let dropping = Some(ready.current.number);
++    let ready = Some(Ready { current: previous, waiting: None, ..ready });
++    let manifest = Manifest { dropping, ready, ..clear(instance, manifest)? };
++    manifest.write(instance)?;
++    // It is done. The next start clears up otherwise.
++    if let Err(e) = clear(instance, manifest) {
++        eprintln!("[vmm] the new disks are still there: {e}");
++    }
++    Ok(())
++}
++
++fn another_release() -> Problem {
++    Problem::NotVerified("vbmeta".into(), "hash", "these images are another release than instance.manifest says".into())
++}
++
++/// Why Android could not open its data with `new` images. KeyMint refuses keys
++/// that a later Android or security patch has used.
++fn older(new: Option<&Facts>, old: Option<&Facts>) -> Option<String> {
++    let old = old?;
++    let Some(new) = new else { return Some("it does not say which Android it is".into()) };
++    let number = |version: &str| version.split('.').map(|part| part.parse().unwrap_or(0)).collect::<Vec<u64>>();
++    if number(&new.android) < number(&old.android) {
++        return Some(format!("it is Android {}, and this instance has {}", new.android, old.android));
++    }
++    let patches = new.patches.iter().zip(&old.patches).zip(["system", "vendor", "boot"]);
++    // Dates like 2026-12-05 are in order as text.
++    patches.into_iter().find(|((new, old), _)| new < old)
++        .map(|((new, old), part)| format!("its {part} security patch is {new}, and this instance has {old}"))
++}
++
++fn no_clone() -> Problem {
++    Problem::Update("no-clone", "this volume cannot clone files. APFS can".into())
++}
++
++/// Bytes of `images` that have to be written again, not cloned.
++fn to_copy(images: &Path, instance: &Path) -> io::Result<u64> {
++    let volume = fs::metadata(instance)?.dev();
++    let mut bytes = 0;
++    for name in IMAGES {
++        let path = images.join(name);
++        let found = image(&path)?;
++        // A sparse image is about as long as what it unpacks to takes.
++        bytes += if sparse::is_sparse(&path).map_err(|e| named(&path, e))? {
++            found.len()
++        } else if found.dev() != volume {
++            found.blocks() * 512
++        } else {
++            0
++        };
++    }
++    Ok(bytes)
++}
++
++fn free(path: &Path) -> io::Result<u64> {
++    #[cfg(test)]
++    if let Some(free) = tests::FREE.get() {
++        return Ok(free);
++    }
++    let path = c_path(path)?;
++    // SAFETY: a C string, and a struct of plain numbers for the answer.
++    unsafe {
++        let mut answer: libc::statvfs = std::mem::zeroed();
++        if libc::statvfs(path.as_ptr(), &mut answer) != 0 {
++            return Err(io::Error::last_os_error());
++        }
++        Ok(answer.f_bavail as u64 * answer.f_frsize as u64)
++    }
++}
++
++fn room(copied: u64, free: u64) -> Result<(), Problem> {
++    let needed = copied + RESERVE;
++    if free < needed {
++        return Err(Problem::Update("no-space", format!("it needs {needed} bytes, and {free} are free")));
++    }
++    Ok(())
++}
++
++/// A clone and never a copy: two copies of the data may not fit.
++fn clone(source: &Path, target: &Path) -> Result<(), Problem> {
++    // An engine that was killed may have left writes behind.
++    File::open(source)?.sync_all()?;
++    let (from, to) = (c_path(source)?, c_path(target)?);
++    step();
++    // SAFETY: two C strings.
++    if unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) } != 0 {
++        let e = io::Error::last_os_error();
++        return Err(if e.raw_os_error() == Some(libc::ENOTSUP) { no_clone() } else { named(source, e).into() });
++    }
++    Ok(File::open(target)?.sync_all()?)
++}
++
++fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
++    Ok(std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?)
++}
++
++fn named(path: &Path, e: io::Error) -> io::Error {
++    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+ }
+ 
+ /// The manifest of an instance that is sound, or a new one.
+@@ -536,13 +887,18 @@ pub fn check(instance: &Path) -> Result<(), Problem> {
+     checked(instance).map(drop)
+ }
+ 
+-fn other_boot_state(was: &Boot, is: &Boot) -> String {
++/// A boot state is for good: Android could not read its data in another.
++fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
++    let was = match &manifest.ready {
++        Some(ready) if ready.boot != *is => &ready.boot,
++        _ => return Ok(()),
++    };
+     let name = |boot: &Boot| if *boot == Boot::Orange { "orange" } else { "green" };
+     let how = match (was, is) {
+         (Boot::Green(_), Boot::Green(_)) => "with another key, in the same green boot state".into(),
+         _ => format!("in the {} boot state, and this start is {}", name(was), name(is)),
+     };
+-    format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance")
++    Err(Problem::BootState(format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance")))
+ }
+ 
+ /// Removes the folders that `manifest` gives up, and then says so.
+@@ -571,68 +927,74 @@ fn clear(instance: &Path, manifest: Manifest) -> io::Result<Manifest> {
+     Ok(manifest)
+ }
+ 
+-/// Makes the first disks. The manifest names the folder before it is there,
+-/// and turns it into the instance at the end.
+-fn make(request: &Request, manifest: &mut Manifest) -> Result<(), Problem> {
+-    let instance = request.instance;
+-    let number = manifest.last + 1;
+-    *manifest = Manifest { last: number, making: Some(number), ..Manifest::default() };
++/// Makes a folder with `images`, and with the data disks that `data` puts
++/// there. The manifest names it before it is there, as one to remove. Whoever
++/// calls this turns it into a release.
++fn build<T>(instance: &Path, images: &Path, manifest: &mut Manifest, data: impl FnOnce(&Path) -> Result<T, Problem>) -> Result<(u32, T), Problem> {
++    let number = manifest.last.checked_add(1).ok_or_else(|| io::Error::other("no numbers for disks are left"))?;
++    *manifest = Manifest { last: number, making: Some(number), ..manifest.clone() };
+     manifest.write(instance)?;
+     let folder = folder(instance, number);
+     step();
+     fs::DirBuilder::new().mode(0o700).create(&folder)?;
+     for name in IMAGES {
+         eprintln!("[vmm] preparing {name}");
+-        copy(&request.images.join(name), &folder.join(name))?;
+-    }
+-    let mut sizes = [0; 4];
+-    for ((name, fixed), size) in DATA.iter().zip(&mut sizes) {
+-        eprintln!("[vmm] preparing {name}");
+-        let target = folder.join(name);
+-        *size = match if *name == "userdata.img" { request.data_size } else { *fixed } {
+-            Some(size) => {
+-                step();
+-                let file = File::options().write(true).create_new(true).mode(0o600).open(&target)?;
+-                file.set_len(size)?;
+-                file.sync_all()?;
+-                size
+-            }
+-            None => copy(&request.images.join(name), &target)?,
+-        };
++        copy(&images.join(name), &folder.join(name))?;
+     }
++    let data = data(&folder)?;
+     step();
+     sync_folder(&folder)?;
+     sync_folder(instance)?;
+-    let (_, vbmeta) = android::vbmeta_digest(&folder.join("vbmeta.img"), |name| Some(folder.join(format!("{name}.img"))).filter(|path| path.exists()))
+-        .map_err(io::Error::other)?;
+-    *manifest = Manifest {
+-        last: number,
+-        ready: Some(Ready {
+-            current: Release { number, label: request.label.into(), vbmeta, facts: None },
+-            boot: request.boot.clone(),
+-            sizes,
+-            rollback: BTreeMap::new(),
+-        }),
+-        ..Manifest::default()
+-    };
+-    manifest.write(instance)?;
+-    Ok(())
++    Ok((number, data))
+ }
+ 
+-/// Copies an image, which may be a sparse one, and gives its size.
+-fn copy(source: &Path, target: &Path) -> io::Result<u64> {
+-    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", source.display()));
+-    let found = fs::symlink_metadata(source).map_err(named)?;
++/// Makes the first disks.
++fn make(request: &Request, manifest: &mut Manifest) -> Result<(), Problem> {
++    let (number, sizes) = build(request.instance, request.images, manifest, |folder| {
++        let mut sizes = [0; 4];
++        for ((name, fixed), size) in DATA.iter().zip(&mut sizes) {
++            eprintln!("[vmm] preparing {name}");
++            let target = folder.join(name);
++            *size = match if *name == "userdata.img" { request.data_size } else { *fixed } {
++                Some(size) => {
++                    step();
++                    let file = File::options().write(true).create_new(true).mode(0o600).open(&target)?;
++                    file.set_len(size)?;
++                    file.sync_all()?;
++                    size
++                }
++                None => copy(&request.images.join(name), &target)?,
++            };
++        }
++        Ok(sizes)
++    })?;
++    // Nothing older has run here, so the indexes begin with this release's.
++    let found = (request.check)(&folder(request.instance, number), &Indexes::new())?;
++    let current = Release { number, label: request.label.into(), vbmeta: found.vbmeta, facts: found.facts };
++    let ready = Ready { current, waiting: None, boot: request.boot.clone(), sizes, rollback: found.rollback };
++    *manifest = Manifest { last: number, ready: Some(ready), ..Manifest::default() };
++    Ok(manifest.write(request.instance)?)
++}
++
++/// What the file system says about an image that somebody gives us.
++fn image(path: &Path) -> io::Result<fs::Metadata> {
++    let found = fs::symlink_metadata(path).map_err(|e| named(path, e))?;
+     if !plain(&found) {
+-        return Err(named(io::Error::other("must be a nonempty regular file without links")));
++        return Err(named(path, io::Error::other("must be a nonempty regular file without links")));
+     }
++    Ok(found)
++}
++
++/// Copies an image, which may be a sparse one, and gives its size.
++fn copy(source: &Path, target: &Path) -> io::Result<u64> {
++    let named = |e| named(source, e);
++    let found = image(source)?;
+     step();
+     let size = if sparse::is_sparse(source).map_err(named)? {
+         sparse::unsparse(source, target).map_err(named)?
+     } else {
+-        // On macOS fs::copy tries an APFS clone before falling back to a copy.
+         // Either keeps the mode of the image. The folder is private.
+-        fs::copy(source, target).map_err(named)?;
++        clone_or_copy(source, target).map_err(named)?;
+         let copied = File::open(target)?;
+         copied.set_permissions(fs::Permissions::from_mode(0o600))?;
+         copied.sync_all()?;
+@@ -645,8 +1007,26 @@ fn copy(source: &Path, target: &Path) -> io::Result<u64> {
+     Ok(size)
+ }
+ 
+-/// Marks `disks` as holding somebody's data. Comes before Android runs.
+-pub fn mark_started(disks: &Path) -> io::Result<()> {
++/// An APFS clone, or on another volume a copy without the holes: a raw
++/// super.img is 8 GiB long, and three quarters of that are holes.
++fn clone_or_copy(source: &Path, target: &Path) -> io::Result<()> {
++    let (from, to) = (c_path(source)?, c_path(target)?);
++    // SAFETY: two C strings, and no state.
++    let done = unsafe {
++        libc::clonefile(from.as_ptr(), to.as_ptr(), 0) == 0 || copy_data(&from, &to) == 0
++    };
++    if done { Ok(()) } else { Err(io::Error::last_os_error()) }
++}
++
++/// # Safety
++/// Both have to be C strings, as they are.
++unsafe fn copy_data(from: &std::ffi::CStr, to: &std::ffi::CStr) -> libc::c_int {
++    let flags = libc::COPYFILE_DATA | libc::COPYFILE_DATA_SPARSE | libc::COPYFILE_EXCL;
++    unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), flags) }
++}
++
++/// Marks `disks` as holding somebody's data.
++fn mark_started(disks: &Path) -> io::Result<()> {
+     let mark = disks.join(STARTED);
+     if metadata(&mark)?.is_some() {
+         return Ok(());
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index 1156f36fc18af878a770ad1389d4620b82880a58..c4cf2d7f22895b5196aa61c38f861874631c1aad 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -6,7 +6,11 @@ use super::*;
+ use std::cell::Cell;
+ use std::panic::AssertUnwindSafe;
+ 
++mod updates;
++
+ thread_local! {
++    /// What `free` finds, if a test says so.
++    pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };
+     /// Changes this thread may still make before it crashes.
+     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+ }
+@@ -69,14 +73,15 @@ impl Place {
+             data_size: None,
+             label: "first",
+             boot: Boot::Orange,
++            check: &unsigned,
+         }
+     }
+ 
+     /// A start, up to where Android runs.
+     fn start(&self) -> PathBuf {
+-        let (_lock, disks) = prepare(&self.request()).unwrap();
+-        mark_started(&disks).unwrap();
+-        disks
++        let instance = prepare(&self.request()).unwrap();
++        instance.begin(Indexes::new()).unwrap();
++        instance.disks()
+     }
+ 
+     fn state(&self) -> String {
+@@ -86,7 +91,7 @@ impl Place {
+     fn word(&self) -> &'static str {
+         match prepare(&self.request()) {
+             Err(Problem::Refused(word, _)) => word,
+-            other => panic!("{other:?}"),
++            other => panic!("{:?}", other.err()),
+         }
+     }
+ 
+@@ -132,6 +137,15 @@ impl Drop for Place {
+     }
+ }
+ 
++/// Finds nothing but the digest, like the developer engine.
++fn unsigned(images: &Path, _: &Indexes) -> Result<Identity, Problem> {
++    let vbmeta = fs::read(images.join("vbmeta.img"))?;
++    if !vbmeta.starts_with(b"AVB0") {
++        return Err(io::Error::other("no vbmeta struct").into());
++    }
++    Ok(Identity { vbmeta: digest(&vbmeta[..256]), facts: None, rollback: Indexes::new() })
++}
++
+ /// The digest of the images' only vbmeta struct: a header and nothing else.
+ fn vbmeta() -> String {
+     let mut header = b"AVB0".to_vec();
+@@ -173,13 +187,13 @@ fn a_first_start_makes_the_instance_and_later_ones_find_it() {
+     fs::write(disks.join("userdata.img"), [7; 4096]).unwrap();
+     fs::remove_dir_all(&place.images).unwrap();
+     let before = place.everything();
+-    let (_lock, again) = prepare(&Request {
++    let again = prepare(&Request {
+         data_size: Some(1 << 30),
+         label: "other",
+         ..place.request()
+     })
+     .unwrap();
+-    assert_eq!((again, place.everything()), (disks, before));
++    assert_eq!((again.disks(), place.everything()), (disks, before));
+ }
+ 
+ #[test]
+@@ -210,12 +224,13 @@ fn new_files_are_private_whatever_the_images_are() {
+     let raw = fs::read(place.images.join("vbmeta.img")).unwrap();
+     sparse.extend_from_slice(&raw);
+     fs::write(place.images.join("vbmeta.img"), sparse).unwrap();
+-    let (_lock, disks) = prepare(&Request {
++    let instance = prepare(&Request {
+         data_size: Some(1 << 30),
+         ..place.request()
+     })
+     .unwrap();
+-    mark_started(&disks).unwrap();
++    instance.begin(Indexes::new()).unwrap();
++    let disks = instance.disks();
+     assert_eq!(fs::read(disks.join("vbmeta.img")).unwrap(), raw);
+     assert_eq!(
+         fs::metadata(disks.join("userdata.img")).unwrap().len(),
+@@ -471,7 +486,7 @@ fn an_instance_stays_in_its_boot_state() {
+         ..place.request()
+     }) {
+         Err(Problem::BootState(why)) => why,
+-        other => panic!("{other:?}"),
++        other => panic!("{:?}", other.err()),
+     };
+     place.start();
+     let before = place.everything();
+@@ -499,6 +514,7 @@ fn an_instance_stays_in_its_boot_state() {
+         Manifest {
+             ready: Some(Ready {
+                 current,
++                waiting: None,
+                 boot: green("a"),
+                 rollback,
+                 sizes: ready.sizes,
+@@ -526,7 +542,7 @@ fn an_instance_stays_in_its_boot_state() {
+ #[test]
+ fn one_engine_at_a_time() {
+     let place = Place::new("busy");
+-    let (lock, _) = prepare(&place.request()).unwrap();
++    let lock = prepare(&place.request()).unwrap();
+     assert_eq!(place.word(), "busy");
+     // `state` asks nobody.
+     assert!(place.state().starts_with("state=confirmed"));
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8e50eb67673b6b3c473b247aad0eff8731a9436c
+--- /dev/null
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -0,0 +1,465 @@
++//! Updates, with releases that only this file's `check` can read.
++
++use super::*;
++
++/// A place whose images say what they are: `index` in vbmeta's header, and
++/// what Android it is in boot.img.
++struct Release<'a> {
++    index: u64,
++    facts: &'a str,
++}
++
++const FIRST: Release = Release { index: 7, facts: "17 2026-12-05 2026-12-05 2026-12-05" };
++const SECOND: Release = Release { index: 8, facts: "17 2027-01-05 2027-01-05 2027-01-05" };
++
++fn check(images: &Path, stored: &Indexes) -> Result<Identity, Problem> {
++    let Identity { vbmeta, .. } = unsigned(images, stored)?;
++    let index = u64::from_be_bytes(fs::read(images.join("vbmeta.img"))?[112..120].try_into().unwrap());
++    if stored.get("0").is_some_and(|highest| index < *highest) {
++        return Err(Problem::NotVerified("vbmeta".into(), "rollback", "it is older".into()));
++    }
++    let boot = fs::read_to_string(images.join("boot.img"))?;
++    let words: Vec<&str> = boot.trim_end_matches('\0').split(' ').collect();
++    let facts = match words[..] {
++        [android, system, vendor, boot] => Some(Facts { android: android.into(), patches: [system, vendor, boot].map(String::from) }),
++        _ => None,
++    };
++    Ok(Identity { vbmeta, facts, rollback: [("0".to_string(), index)].into() })
++}
++
++fn green() -> Boot {
++    Boot::Green("a".repeat(64))
++}
++
++impl Place {
++    fn release(&self, release: &Release) -> &Path {
++        let mut vbmeta = b"AVB0".to_vec();
++        vbmeta.resize(4096, 0);
++        vbmeta[112..120].copy_from_slice(&release.index.to_be_bytes());
++        fs::write(self.images.join("vbmeta.img"), vbmeta).unwrap();
++        fs::write(self.images.join("boot.img"), release.facts).unwrap();
++        &self.images
++    }
++
++    /// An instance with `FIRST`, and Android has written to its data.
++    fn installed(name: &str) -> Place {
++        let place = Place::new(name);
++        place.release(&FIRST);
++        place.run("written by 1");
++        place
++    }
++
++    fn hold(&self) -> Instance {
++        prepare(&Request { boot: green(), check: &check, ..self.request() }).unwrap()
++    }
++
++    /// A start, up to where Android runs.
++    fn begin(&self) -> Instance {
++        let instance = self.hold();
++        instance.begin(check(&instance.disks(), &Indexes::new()).unwrap().rollback).unwrap();
++        instance
++    }
++
++    /// A start that Android writes `data` in, and that nobody ended.
++    fn run(&self, data: &str) -> Instance {
++        let instance = self.begin();
++        fs::write(instance.disks().join("userdata.img"), format!("{data:4096}")).unwrap();
++        instance
++    }
++
++    fn update_to(&self, release: &Release) -> Result<(), Problem> {
++        let images = self.release(release);
++        update(&Update { instance: &self.instance, images, label: "second", boot: green(), check: &check })
++    }
++
++    fn revert(&self) -> Result<(), Problem> {
++        revert(&self.instance, &green(), &check)
++    }
++
++    fn data(&self, number: u32) -> String {
++        fs::read_to_string(folder(&self.instance, number).join("userdata.img")).unwrap().trim_end().into()
++    }
++
++    /// The value of `key` in `state`, or nothing.
++    fn says(&self, key: &str) -> String {
++        let state = self.state();
++        state.split(' ').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default().into()
++    }
++
++    fn folders(&self) -> Vec<u32> {
++        let mut found = numbers(&self.instance).unwrap();
++        found.sort_unstable();
++        found
++    }
++}
++
++/// The word of an update that did not happen.
++fn word(done: Result<(), Problem>) -> &'static str {
++    match done {
++        Err(Problem::Update(word, _) | Problem::Refused(word, _) | Problem::NotVerified(_, word, _)) => word,
++        other => panic!("{other:?}"),
++    }
++}
++
++#[test]
++fn an_update_waits_until_somebody_confirms_it() {
++    let place = Place::installed("update");
++    let first = place.state();
++    place.update_to(&SECOND).unwrap();
++    let state = place.state();
++    let digest = |number| unsigned(&folder(&place.instance, number), &Indexes::new()).unwrap().vbmeta;
++    let key = "a".repeat(64);
++    assert_eq!(
++        state,
++        format!(
++            "state=pending attempts=0 current=2 label=second vbmeta={} android=17 patch-system=2027-01-05 patch-vendor=2027-01-05 \
++             patch-boot=2027-01-05 previous=1 previous-label=first previous-vbmeta={} rollback=7 boot=green key={key} data-size=4096 clone=yes",
++            digest(2),
++            digest(1)
++        )
++    );
++    let text = format!(
++        "emulatte-instance 1\nstate pending 0\nlast 2\ncurrent 2\nprevious 1\ndisks 1 first {} {}\ndisks 2 second {} {}\nboot green {key}\n\
++         size userdata.img 4096\nsize metadata.img 67108864\nsize misc.img 1048576\nsize frp.img 1048576\nrollback 0 7\n",
++        digest(1),
++        FIRST.facts,
++        digest(2),
++        SECOND.facts
++    );
++    assert_eq!(place.manifest(), with_sum(&text));
++    // The new Android starts with the person's data, on a copy of its own.
++    assert_eq!(place.data(2), "written by 1");
++    let old = folder(&place.instance, 1);
++    let untouched = fs::read(old.join("userdata.img")).unwrap();
++    let running = place.run("written by 2");
++    assert!(running.is_pending() && running.disks().ends_with("disks-2"));
++    assert_eq!((place.says("attempts"), place.data(2)), ("1".into(), "written by 2".into()));
++    assert_eq!(fs::read(old.join("userdata.img")).unwrap(), untouched);
++    // Android may have answered for other disks than the app thinks.
++    assert_eq!(running.confirm(1), Err("the current disks are 2".into()));
++    assert_eq!(place.says("state"), "pending");
++    running.confirm(2).unwrap();
++    assert_eq!(place.folders(), [2]);
++    let confirmed = place.state();
++    assert!(confirmed.starts_with("state=confirmed current=2 label=second ") && confirmed.contains(" rollback=8 "), "{confirmed}");
++    assert!(!running.is_pending());
++    running.confirm(2).unwrap();
++    running.asked_to_stop();
++    assert_eq!((place.state(), first.contains(" rollback=7 ")), (confirmed, true));
++    drop(running);
++    drop(place.run("written by 2 again"));
++    // The release before is too old now, and the next one goes on from here.
++    assert_eq!(word(place.update_to(&FIRST)), "rollback");
++    place.update_to(&Release { index: 9, ..SECOND }).unwrap();
++    assert_eq!((place.says("previous"), place.data(place.says("current").parse().unwrap())), ("2".into(), "written by 2 again".into()));
++}
++
++#[test]
++fn going_back_is_as_if_nothing_had_happened() {
++    let place = Place::installed("back");
++    let before = (place.state(), place.data(1));
++    // Before the new release ran, and after it changed the data.
++    for runs in 0..3 {
++        place.update_to(&SECOND).unwrap();
++        (0..runs).for_each(|_| drop(place.run("written by 2")));
++        assert_eq!(place.says("attempts"), runs.to_string());
++        place.revert().unwrap();
++        assert_eq!((place.state(), place.data(1)), before);
++        assert_eq!(place.folders(), [1]);
++        assert_eq!(word(place.revert()), "not-pending");
++        drop(place.run("written by 1"));
++    }
++    // The old images have to be good, and the ones that were there.
++    place.update_to(&SECOND).unwrap();
++    let vbmeta = folder(&place.instance, 1).join("vbmeta.img");
++    let good = fs::read(&vbmeta).unwrap();
++    for (index, why) in [(6u64, "rollback"), (9, "hash")] {
++        let mut bad = good.clone();
++        bad[112..120].copy_from_slice(&index.to_be_bytes());
++        fs::write(&vbmeta, bad).unwrap();
++        let all = place.everything();
++        assert_eq!(word(place.revert()), why);
++        assert_eq!(place.everything(), all);
++    }
++    fs::write(&vbmeta, good).unwrap();
++    place.revert().unwrap();
++}
++
++#[test]
++fn only_starts_that_nobody_ended_count() {
++    let place = Place::installed("attempts");
++    place.update_to(&SECOND).unwrap();
++    let attempts = |expected: &str| assert_eq!(place.says("attempts"), expected);
++    // Checks that fail come before the count.
++    drop(place.hold());
++    attempts("0");
++    drop(place.run("crashed"));
++    attempts("1");
++    let instance = place.run("stopped");
++    attempts("2");
++    instance.asked_to_stop();
++    attempts("1");
++    instance.asked_to_stop();
++    attempts("1");
++    drop(instance);
++    // Somebody asked while the images were still being checked.
++    let instance = place.hold();
++    instance.asked_to_stop();
++    instance.begin(Indexes::new()).unwrap();
++    attempts("1");
++    instance.confirm(2).unwrap();
++    attempts("");
++}
++
++#[test]
++fn a_confirm_that_cannot_be_saved_changes_nothing() {
++    let place = Place::installed("unsaved");
++    place.update_to(&SECOND).unwrap();
++    let instance = place.run("written by 2");
++    let (state, way) = (place.state(), place.instance.join(".instance.manifest"));
++    fs::create_dir(&way).unwrap();
++    let refused = instance.confirm(2).unwrap_err();
++    assert!(refused.starts_with("not saved: "), "{refused}");
++    assert_eq!((place.state(), place.folders()), (state, vec![1, 2]));
++    assert!(instance.is_pending());
++    fs::remove_dir(&way).unwrap();
++    instance.confirm(2).unwrap();
++    assert_eq!((place.says("state"), place.says("rollback"), place.folders()), ("confirmed".into(), "8".into(), vec![2]));
++}
++
++#[test]
++fn an_update_that_is_refused_leaves_the_instance_as_it_was() {
++    let place = Place::new("refusals");
++    assert_eq!(word(place.update_to(&FIRST)), "none");
++    assert!(!place.instance.exists(), "nothing is made for it");
++    let place = Place::installed("refusals");
++    // The number that a failed update takes is all that stays of it.
++    let same = |place: &Place| (place.state(), place.data(1), place.folders());
++    let before = same(&place);
++    let release = |index, facts| Release { index, facts };
++    for (release, expected) in [
++        (release(6, SECOND.facts), "rollback"),
++        (release(8, "16 2027-01-05 2027-01-05 2027-01-05"), "older"),
++        (release(8, "9.1 2027-01-05 2027-01-05 2027-01-05"), "older"),
++        (release(8, "17 2026-11-05 2027-01-05 2027-01-05"), "older"),
++        (release(8, "17 2027-01-05 2026-11-05 2027-01-05"), "older"),
++        (release(8, "17 2027-01-05 2027-01-05 2026-11-05"), "older"),
++        (release(8, "nothing"), "older"),
++    ] {
++        let (facts, done) = (release.facts, place.update_to(&release));
++        assert_eq!(word(done), expected, "{facts}");
++        assert_eq!(same(&place), before, "{facts}");
++    }
++    let images = place.release(&SECOND);
++    let ask = |boot: Boot| update(&Update { instance: &place.instance, images, label: "-", boot, check: &check });
++    assert!(matches!(ask(Boot::Green("b".repeat(64))), Err(Problem::BootState(_))));
++    assert_eq!(word(ask(Boot::Orange)), "developer");
++    assert_eq!(word(revert(&place.instance, &Boot::Orange, &check)), "developer");
++    // One byte less than it leaves for Android, then just enough.
++    FREE.set(Some(RESERVE - 1));
++    let Err(Problem::Update("no-space", why)) = ask(green()) else { panic!() };
++    assert_eq!(why, "it needs 2147483648 bytes, and 2147483647 are free");
++    assert_eq!(same(&place), before);
++    let away = place.root.join("away");
++    fs::rename(images.join("super.img"), &away).unwrap();
++    FREE.set(Some(RESERVE));
++    assert!(matches!(ask(green()), Err(Problem::Io(e)) if e.to_string().contains("super.img")));
++    assert_eq!(same(&place), before);
++    fs::rename(&away, images.join("super.img")).unwrap();
++    let held = place.hold();
++    assert_eq!(word(ask(green())), "busy");
++    drop(held);
++    ask(green()).unwrap();
++    FREE.set(None);
++    let pending = place.everything();
++    assert_eq!(word(ask(green())), "pending");
++    assert_eq!(place.everything(), pending);
++}
++
++#[test]
++fn newer_is_by_number_and_date() {
++    let facts = |android: &str, patch: &str| Facts { android: android.into(), patches: [patch, patch, patch].map(String::from) };
++    let old = facts("9", "2026-12-05");
++    assert_eq!(older(Some(&old), Some(&old)), None);
++    assert_eq!(older(Some(&facts("10", "2026-12-05")), Some(&old)), None);
++    assert_eq!(older(Some(&facts("9.0.1", "2027-01-01")), Some(&old)), None);
++    assert!(older(Some(&facts("8.1", "2027-01-01")), Some(&old)).unwrap().contains("Android 8.1"));
++    assert!(older(Some(&facts("9", "2026-12-01")), Some(&old)).unwrap().contains("system security patch"));
++    assert!(older(None, Some(&old)).is_some());
++    assert_eq!(older(Some(&old), None), None, "nothing to compare with");
++}
++
++/// A copy of an instance, much faster than another first start.
++fn copied(from: &Place, name: &str) -> Place {
++    let place = Place::new(name);
++    let copy = |from: &Path, to: &Path| {
++        fs::DirBuilder::new().mode(0o700).create(to).unwrap();
++        for entry in fs::read_dir(from).unwrap() {
++            let entry = entry.unwrap();
++            if entry.file_type().unwrap().is_file() {
++                fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
++            }
++        }
++    };
++    copy(&from.instance, &place.instance);
++    from.folders().iter().for_each(|number| copy(&folder(&from.instance, *number), &folder(&place.instance, *number)));
++    place
++}
++
++#[test]
++fn a_crash_at_any_moment_leaves_one_release_with_its_own_data() {
++    type Step = fn(&Place);
++    let (new, run): (Step, Step) = (|place| place.update_to(&SECOND).unwrap(), |place| drop(place.run("written by 2")));
++    let confirm: Step = |place| place.begin().confirm(2).unwrap();
++    let back: Step = |place| place.revert().unwrap();
++    let base = Place::installed("cuts");
++    for (name, before, step, changes) in [
++        ("update", &[][..], new, 22),
++        ("first start", &[new], run, 6),
++        ("confirm", &[new, run], confirm, 27),
++        ("go back", &[new, run], back, 23),
++    ] {
++        let from = copied(&base, "cuts-from");
++        before.iter().for_each(|step| step(&from));
++        let mut cut = 0;
++        for at in 0.. {
++            let place = copied(&from, "cuts-at");
++            let done = crash(at, || step(&place)).is_some();
++            // And again in whatever clears up.
++            let _ = crash(at % 9, || drop(place.hold()));
++            drop(place.hold());
++            let state = place.says("state");
++            let current: u32 = place.says("current").parse().unwrap();
++            let index = check(&folder(&place.instance, current), &Indexes::new()).unwrap().rollback["0"];
++            assert_eq!((index, place.says("label")), if current == 1 { (7, "first".into()) } else { (8, "second".into()) }, "{name} {at}");
++            assert_eq!(place.data(current), if current == 2 && !before.is_empty() && (name != "first start" || done) { "written by 2" } else { "written by 1" }, "{name} {at}");
++            assert_eq!(place.folders(), if state == "pending" { vec![1, 2] } else { vec![current] }, "{name} {at}");
++            if state == "pending" {
++                assert_eq!((place.data(1).as_str(), place.says("rollback").as_str()), ("written by 1", "7"), "{name} {at}");
++            } else {
++                assert_eq!(place.says("rollback"), index.to_string(), "{name} {at}: the index of what is confirmed");
++            }
++            if done {
++                break;
++            }
++            cut += 1;
++        }
++        assert_eq!(cut, changes, "{name}: every file, folder, rename and sync");
++    }
++}
++
++#[test]
++fn an_older_manifest_never_costs_data_that_android_wrote() {
++    let place = Place::installed("older");
++    let mut history = vec![place.manifest()];
++    place.update_to(&SECOND).unwrap();
++    // What it said while the new folder was being made.
++    let making = Manifest { last: 2, making: Some(2), ..Manifest::parse(&history[0]).unwrap().unwrap() };
++    history.extend([making.text(), place.manifest()]);
++    drop(place.run("written by 2"));
++    history.push(place.manifest());
++    let pending = place.manifest();
++    for (at, text) in history.iter().enumerate() {
++        place.set_manifest(text);
++        if at < 2 {
++            // `making 2`, but Android has run from that.
++            place.is_refused_at("unknown-disks");
++        } else {
++            assert_eq!(place.says("state"), "pending");
++        }
++    }
++    place.set_manifest(&pending);
++    place.begin().confirm(2).unwrap();
++    for text in &history {
++        place.set_manifest(text);
++        // The one from the first start does not know folder 2, and misses 1.
++        place.is_refused_at("disks");
++    }
++    fs::remove_file(place.instance.join(MANIFEST)).unwrap();
++    place.is_refused_at("no-manifest");
++    assert_eq!(place.data(2), "written by 2");
++}
++
++impl Place {
++    fn is_refused_at(&self, reason: &str) {
++        let before = self.everything();
++        assert_eq!(self.state(), format!("state=damaged reason={reason}"));
++        let request = Request { boot: green(), check: &check, ..self.request() };
++        assert!(matches!(prepare(&request), Err(Problem::Refused("damaged", _))));
++        assert_eq!(word(self.update_to(&SECOND)), "damaged");
++        assert_eq!(word(self.revert()), "damaged");
++        assert_eq!(self.everything(), before);
++    }
++}
++
++#[test]
++fn a_waiting_update_has_to_make_sense() {
++    let place = Place::installed("sense");
++    place.update_to(&SECOND).unwrap();
++    let text = place.manifest();
++    let body = &text[..text.find("end ").unwrap()];
++    let line = |start: &str| body.lines().find(|line| line.starts_with(start)).unwrap().to_string() + "\n";
++    let (one, two) = (line("disks 1 "), line("disks 2 "));
++    for (old, new) in [
++        ("state pending 0\n", "state pending\n"),
++        ("state pending 0\n", "state pending -1\n"),
++        ("state pending 0\n", "state confirmed\n"),
++        ("previous 1\n", ""),
++        ("previous 1\n", "previous 2\n"),
++        ("current 2\nprevious 1\n", "current 1\nprevious 2\n"),
++        (&one, ""),
++        (&two, ""),
++        (&one, &two),
++        (&(one.clone() + &two), &(two.clone() + &one)),
++    ] {
++        assert_eq!(body.matches(old).count(), 1, "{old}");
++        place.set_manifest(with_sum(&body.replace(old, new)));
++        assert_eq!(place.state(), "state=damaged reason=manifest", "{old} {new}");
++    }
++    place.set_manifest(&text);
++    // Both releases have to be whole.
++    for number in [1, 2] {
++        let (disk, away) = (folder(&place.instance, number).join("frp.img"), place.root.join("away"));
++        fs::rename(&disk, &away).unwrap();
++        assert_eq!(place.state(), "state=damaged reason=disks");
++        fs::rename(&away, &disk).unwrap();
++    }
++    place.revert().unwrap();
++}
++
++#[test]
++fn a_copy_leaves_the_holes_out() {
++    let place = Place::new("holes");
++    let (from, to) = (place.root.join("from"), place.root.join("to"));
++    let mut file = File::create(&from).unwrap();
++    file.write_all(&[1; 65536]).unwrap();
++    file.set_len(1 << 30).unwrap();
++    // SAFETY: two C strings.
++    assert_eq!(unsafe { copy_data(&c_path(&from).unwrap(), &c_path(&to).unwrap()) }, 0);
++    let found = fs::metadata(&to).unwrap();
++    assert_eq!(found.len(), 1 << 30);
++    assert!(found.blocks() * 512 < 1 << 20, "{} blocks", found.blocks());
++    assert_eq!(fs::read(&to).unwrap()[65530..65542], [1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
++}
++
++#[test]
++#[ignore = "needs a private folder on a volume that cannot clone (EMULATTE_OTHER_VOLUME)"]
++fn a_volume_without_clones() {
++    let other = PathBuf::from(std::env::var_os("EMULATTE_OTHER_VOLUME").expect("EMULATTE_OTHER_VOLUME"));
++    let place = Place::installed("clones");
++    let far = Place { instance: other.join("instance"), images: place.images.clone(), root: other.join("nothing") };
++    drop(far.run("written by 1"));
++    assert_eq!(far.says("clone"), "no");
++    let before = far.everything();
++    assert_eq!(word(far.update_to(&SECOND)), "no-clone");
++    assert_eq!(far.everything(), before);
++    // Images from there are copied, and need the room for it.
++    let images = other.join("images");
++    fs::create_dir(&images).unwrap();
++    place.release(&SECOND);
++    IMAGES.iter().for_each(|name| _ = fs::copy(place.images.join(name), images.join(name)).unwrap());
++    let needed = to_copy(&images, &place.instance).unwrap();
++    assert_eq!((needed, to_copy(&place.images, &place.instance).unwrap()), (8 * 4096, 0));
++    update(&Update { instance: &place.instance, images: &images, label: "far", boot: green(), check: &check }).unwrap();
++    assert_eq!((place.says("label"), place.data(2)), ("far".into(), "written by 1".into()));
++}
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 147e1a68eb20607f0124c964ca9e6bad9066ce45..f0a4b34f705127b5523125798891016e57ae5701 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -12,6 +12,7 @@
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
+ //!   avo-vmm state --instance DIR
++//!   avo-vmm update <image dir> | --revert --instance DIR [--label TEXT]
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -19,6 +20,10 @@
+ //! nothing (instance.rs). The images, --data-size-gib and --label, the app's
+ //! name for the images, only count when there is no instance yet.
+ //!
++//! update puts a new release into an instance and keeps its data, and
++//! update --revert goes back to the one before (instance.rs). The engine must
++//! not run. This one answers `developer`: an update needs signed images.
++//!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+ //!
+@@ -148,7 +153,7 @@ mod sparse;
+ mod stats;
+ mod virtio;
+ 
+-use cuttlefish::Options;
++use cuttlefish::{Options, UpdateOptions};
+ use std::path::{Path, PathBuf};
+ use std::process::ExitCode;
+ use std::time::Duration;
+@@ -165,7 +170,8 @@ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--r
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+ [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
+-       avo-vmm state --instance DIR";
++       avo-vmm state --instance DIR
++       avo-vmm update <image dir> | --revert --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -229,11 +235,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 data_size_bytes = Some(bytes);
+             }
+             "--label" => {
+-                let text = value(i)?;
+-                if !instance::is_label(&text) {
+-                    return Err("bad --label (1-128 of A-Z, a-z, 0-9, ., _ and -)".into());
+-                }
+-                label = Some(text);
++                label = Some(parse_label(value(i)?)?);
+             }
+             "--cpus" => cpus = value(i)?.parse().map_err(|_| "bad --cpus")?,
+             "--mem" => memory_mib = value(i)?.parse().map_err(|_| "bad --mem")?,
+@@ -327,6 +329,34 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     })
+ }
+ 
++fn parse_label(text: String) -> Result<String, String> {
++    if !instance::is_label(&text) {
++        return Err("bad --label (1-128 of A-Z, a-z, 0-9, ., _ and -)".into());
++    }
++    Ok(text)
++}
++
++fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
++    let (mut images, mut revert, mut instance, mut label) = (None, false, None, "-".to_string());
++    let mut args = args.iter();
++    while let Some(arg) = args.next() {
++        let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
++        match arg.as_str() {
++            "--revert" => revert = true,
++            "--instance" => instance = Some(PathBuf::from(value()?)),
++            "--label" => label = parse_label(value()?)?,
++            // Nothing is signed here.
++            "--avb-key" | "--avb-min-rollback" => _ = value()?,
++            other if images.is_none() && !other.starts_with("--") => images = Some(PathBuf::from(other)),
++            other => return Err(format!("unknown argument {other}")),
++        }
++    }
++    if images.is_some() == revert {
++        return Err("update needs an image folder, or --revert".into());
++    }
++    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label })
++}
++
+ /// A name `ro.hardware` can hold that is also safe in a bootconfig value and
+ /// a file name (init imports `init.${ro.hardware}.rc`): what phones use, like
+ /// `qcom`, `mt6789`, `s5e8835` or `husky`.
+@@ -386,6 +416,7 @@ fn main() -> ExitCode {
+             }
+             _ => Err(USAGE.into()),
+         },
++        Some("update") => parse_update(&args[1..]).and_then(cuttlefish::update),
+         Some("--version") => {
+             println!("{}", version());
+             Ok(())
+@@ -477,6 +508,18 @@ mod tests {
+         let _ = std::fs::remove_dir_all(&root);
+     }
+ 
++    #[test]
++    fn an_update_takes_a_folder_or_goes_back() {
++        let parse = |line: &str| parse_update(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
++        let update = parse("/new --instance /i --avb-key /k --label v2 --avb-min-rollback 7").unwrap();
++        assert_eq!((update.images, update.instance, update.label), (Some("/new".into()), PathBuf::from("/i"), "v2".into()));
++        let back = parse("--revert --instance /i --avb-key /k").unwrap();
++        assert_eq!((back.images, back.label.as_str()), (None, "-"));
++        for bad in ["", "/new", "--revert", "--instance /i", "/new --revert --instance /i", "/new /newer --instance /i", "/new --instance", "/new --instance /i --label a/b", "/new --instance /i --cpus 4"] {
++            assert!(parse(bad).is_err(), "{bad}");
++        }
++    }
++
+     #[test]
+     fn gpu_flags_go_together() {
+         assert_eq!(gpu_mode(None, None, None), Ok(GpuMode::TwoD));

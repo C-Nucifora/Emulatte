@@ -419,11 +419,25 @@ These are ours. The last line on standard error starts with `error:`.
 
 | Code | Line | Meaning |
 | --- | --- | --- |
+| 78 | `error: verified boot: <partition>: <word>: <reason>` | The images are not what they should be |
 | 79 | `error: <instance>: <reason>` | The disks were made in another boot state. They are unchanged |
-| 81 | `error: instance: busy: <reason>` | Another engine uses the instance |
+| 80 | `error: update: <word>: <reason>` | The [update](#update-an-instance) didn't happen, and the instance is as it was |
+| 81 | `error: instance: busy: <reason>` | An engine or an update holds the instance |
+| 81 | `error: instance: none: <reason>` | `update` or `--revert` without an instance |
 | 81 | `error: instance: old-layout: <reason>`, or `new-layout`, or `damaged` | The instance can't start. See [state](#the-state-of-an-instance). Nothing was removed or changed |
+| 82 | `error: android: wipe: <reason>` | Android asked to erase its data while an update is pending |
 
-The word after `instance:` is for programs and stays the same. The reason is for people and can change.
+The word is for programs and stays the same. The reason is for people and can change.
+
+| Word after `update:` | Meaning |
+| --- | --- |
+| `no-clone` | The volume can't clone files |
+| `no-space` | The reason says how many bytes it needs and how many are free, or that the disk ran full |
+| `pending` | Another update waits. Confirm it or go back |
+| `not-pending` | Nothing to go back from |
+| `older` | A lower Android version or security patch. Android could not open the data |
+| `developer` | The developer engine makes no updates |
+| `io` | A file operation failed |
 
 ### Access to the Mac's own servers
 
@@ -453,6 +467,7 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | `subscribe none` | The same without any frames. All other events still arrive |
 | `subscribe` | Frames from every display, as before |
 | `stats` | Answers `ok` and one line of counters |
+| `update-confirm <number>` | The release in `disks-<number>` works. See [Update an instance](#update-an-instance) |
 | `features` | Answers `ok` and what the engine supports, as words on one line |
 | `surface-enable`, `surface-accept`, `surface-release`, `surface-refresh`, `surface-fallback` | The window's side of [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `motion <ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>` | Sets the accelerometer in m/s², the gyroscope in rad/s and the magnetometer in µT |
@@ -620,17 +635,18 @@ Emulatte keeps a private snapshot of the nine images and identifies the set by f
 The engine copies the images into the instance on the first start and never needs the folder again. All eight images have to be there.
 
 ```text
-instance.manifest   which folder starts
+instance.manifest   which folder starts, and whether an update waits
 disks-1/            one release: its eight images and the four data disks
   boot.img init_boot.img vendor_boot.img super.img
   vbmeta.img vbmeta_system.img vbmeta_system_dlkm.img vbmeta_vendor_dlkm.img
   userdata.img metadata.img misc.img frp.img
   started           an empty file, there once Android has run from this folder
+disks-2/            the next release, while an update waits
 ```
 
 The engine never writes the eight images again. The guest can write `super.img` and `vbmeta.img`. It refuses separate `--userdata` or `--disks` paths. One engine at a time can use an instance. It locks `vm.lock` there, and the lock ends with the engine, also when it is killed. Stop the VM before backing up the instance, and restore the whole folder together.
 
-**The engine removes a `disks-` folder only if the manifest says that it may.** The manifest names a folder as being made before the folder exists. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data.
+**The engine removes a `disks-` folder only if the manifest says that it may.** The manifest names a folder as being made before the folder exists, and as going away before it goes. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data.
 
 You can cancel the first start at any point. Until its last step, one rename, there is no instance. The next start clears what is left and begins again.
 
@@ -647,6 +663,7 @@ This prints one line and exits with 0. It starts nothing, changes nothing and ta
 ```text
 state=none clone=yes
 state=confirmed current=1 label=remix-3 vbmeta=<64 hex digits> boot=orange data-size=68719476736 clone=yes
+state=pending attempts=1 current=2 label=remix-4 vbmeta=<64 hex digits> previous=1 previous-label=remix-3 previous-vbmeta=<64 hex digits> boot=orange data-size=68719476736 clone=yes
 state=damaged reason=no-manifest
 ```
 
@@ -654,13 +671,15 @@ state=damaged reason=no-manifest
 | --- | --- | --- |
 | `none` | No instance. A first start that was cut off counts as this too, as long as its manifest is there | Makes it |
 | `confirmed` | An instance | Starts it. The image folder, `--label` and `--data-size-gib` have no effect |
+| `pending` | An update waits for `update-confirm` | Starts the new release |
 | `old-layout` | From an earlier engine, or what is left of that. The engine goes by `disks.manifest` or a disk image beside the logs | Exit 81 |
 | `new-layout` | From a newer engine | Exit 81 |
 | `damaged` | The manifest and the folders don't fit together | Exit 81 |
 
 | Key | Meaning |
 | --- | --- |
-| `current` | The number of the folder that starts. Numbers only go up, and a first start that failed uses one too |
+| `current`, `previous` | The numbers of the folders that start now and before the update. `previous`, `previous-label` and `previous-vbmeta` are there only while `pending`. Numbers only go up, and a start or an update that failed uses one too |
+| `attempts` | Only while `pending`. Starts of the new release that did not end because somebody asked. A running one counts |
 | `label` | What `--label` said, or `-` |
 | `vbmeta` | The SHA-256 of all vbmeta structs, as Android has it in `ro.boot.vbmeta.digest` |
 | `boot` | `orange`. An instance made by an engine with verified boot has `green`, `key` and what its signed images say about themselves |
@@ -669,6 +688,45 @@ state=damaged reason=no-manifest
 | `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for |
 
 Ignore keys you don't know.
+
+#### Update an instance
+
+```sh
+avo-vmm update IMAGES --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
+avo-vmm update --revert --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
+```
+
+Both engines refuse updates for now, with `error: update: developer`. An update needs images that the engine can verify.
+
+The first puts a new release into an instance and keeps its data. The second goes back to the release from before. Both need a stopped engine, and print the new `state` line last. You can end them at any time and look at `state` afterwards. The package's `userdata.img` is never used for an existing instance.
+
+An update makes a new folder with the new images and clones of the data disks. The new Android runs on the clones, and the old folder stays as it was until the update is confirmed. So going forward and going back are one rename of the manifest each. A crash leaves the instance in one state or the other. The volume has to be able to clone files, as APFS can.
+
+While an update is pending, the engine works like this.
+
+- It adds 1 to `attempts` after all its checks, right before Android runs. It takes that back if the start ends because somebody asked. That is `SIGTERM`, the end of the parent process, or Android powering itself off.
+- A guest restart always ends the engine with 77, also without `--exit-on-reboot`.
+- A request to erase the data ends it with 82 instead of 76. **Never erase the data of a pending instance.** The old data is untouched, so go back instead.
+- Android's writes take new space, because the old disks keep theirs.
+
+`update-confirm <current>` on `control.sock` ends the update. Send it once the guest service has answered `image.info` with the fingerprint of the new release. The service starts after the first unlock, so a person at the lock screen has not failed. [Milestones](#milestones) don't confirm anything.
+
+| State | Answer |
+| --- | --- |
+| `pending`, right number | `ok`. The new state is on the disk. The engine raises the rollback indexes in the same step, then deletes the old folder. There is no way back |
+| `confirmed`, right number | `ok`. Nothing changes, so sending it twice is safe |
+| Another number | `error the current disks are 3` |
+| The manifest can't be written | `error not saved: <reason>`. Still `pending`, and Android goes on. Try again |
+
+`--revert` is safe at any time while the state is `pending`, with a stopped engine, whatever `attempts` says. Before the first start it loses nothing. After it, what the person did since the update is lost. An app should offer it for as long as the update is pending.
+
+| After a start that was `pending` | The app |
+| --- | --- |
+| 78 with a word other than `no-key` | Goes back without asking, starts the old release and says so. If `--revert` answers 78 too, neither release can run, and the app says that |
+| 79, 81, or 78 with `no-key` | Reports its own mistake. It doesn't go back |
+| 75 before Android ran | Handles the renderer as always. `attempts` did not go up |
+| 82 | Asks at once whether to go back |
+| Anything else that nobody asked for | Starts again if `attempts` is 1. From 2 it asks whether to go back or try again |
 
 ## Defaults and limits
 
@@ -683,6 +741,7 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | Refresh rate | 24 to 240 Hz |
 | `instance.manifest` | 64 KiB. A real one is under 1 KiB |
 | `--label` | 128 characters |
+| Free space for an update | 2 GiB, and the size of the images that can't be cloned. The 2 GiB are an estimate of what the first boot of a new release writes |
 
 Display 0 belongs to Android System. Displays 1 to 15 each support ten touch contacts, with one keyboard and one gamepad across the VM. Android's multi-file EGL cache is 128 MiB. The engine's Mac GPU cache uses up to 2 GiB, a 512 MiB file limit and a 30-day retention period. Console logs rotate at 16 MiB. The hybrid vsock transport accepts up to 256 guest-initiated connections and uses a 256 KiB host receive buffer per connection. Darwin's Unix socket paths leave 103 bytes for the complete path before the terminating NUL.
 
@@ -700,7 +759,7 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 272 passed for `avo-vmm`, 273 for `avo-vmm-dev`, and 3 ignored each. The developer engine has a test of its console more. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. No Android image sends [milestones](#milestones) yet.
+The engine's own tests pass for both engines, with 277 passed for `avo-vmm`, 278 for `avo-vmm-dev`, and 4 ignored each. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). The developer engine has a test of its console more. The ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. No Android image sends [milestones](#milestones) yet, and no guest has run after an [update](#update-an-instance).
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 

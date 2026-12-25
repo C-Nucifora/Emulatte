@@ -168,6 +168,17 @@ def instance(engine, images):
         refused(engine, images, old, runtime, "old-layout")
 
 
+def updates(engine, images):
+    """This engine starts any image, so it can't tell a good update."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="kgu.") as temporary:
+        folder = Path(temporary) / "i"
+        for what in ([images], ["--revert"]):
+            done = subprocess.run([engine, "update", *what, "--instance", folder], capture_output=True, text=True, timeout=30)
+            last = done.stderr.splitlines()[-1]
+            check(done.returncode == 80 and last.startswith("error: update: developer: "), last)
+        check(not folder.exists(), "and it makes no folder for one")
+
+
 def milestones(engine, images):
     """init's lines arrive as events, once, and again on a later stream."""
     with Guest(engine, images) as guest:
@@ -244,6 +255,7 @@ def main():
     args = parser.parse_args()
     try:
         instance(args.engine, args.images)
+        updates(args.engine, args.images)
         milestones(args.engine, args.images)
         held_input(args.engine, args.images)
         cameras(args.engine, args.images)

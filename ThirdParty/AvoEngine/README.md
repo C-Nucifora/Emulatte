@@ -32,8 +32,8 @@ They also refuse connections from Android to the Mac's loopback address, sync
 only the partitions a guest wrote, publish only frames that changed and that
 somebody watches, open the microphone during a recording,
 keep the instance and runtime folders private, keep an instance in the boot
-state it was made in, keep the images and disks of a release in one folder and
-report which variant runs. Apps hear how far Android got.
+state it was made in, keep the images and disks of a release in one folder,
+update it with a way back and report which variant runs. Apps hear how far Android got.
 New control commands return counters, list the engine's features and set the
 motion sensors. Input ends with the connection that set it, and every stop asks
 Android once it runs. Cameras tell Android which way they look. With a flag, memory
