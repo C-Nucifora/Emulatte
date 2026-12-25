@@ -60,7 +60,7 @@ jobs:
             "$PWD"/Runtime/Launchers/*.swift Tests/UISmoke/main.swift -o "$RUNNER_TEMP/windows"
 
       - name: Exercise app windows
-        run: python3 -Bu Tests/UISmoke/run.py "$RUNNER_TEMP/windows" "$RUNNER_TEMP/ui-smoke"
+        run: python3 -Bu Tests/UISmoke/run.py "$RUNNER_TEMP/windows" "$RUNNER_TEMP/ui-smoke" --input
 
       - name: Save window images and trace
         if: always()

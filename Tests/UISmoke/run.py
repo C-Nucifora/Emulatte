@@ -85,7 +85,7 @@ def configuration(home):
     return "<" + json.dumps(settings).encode().hex() + ">"
 
 
-def exercise(driver, output, home, stack):
+def exercise(driver, output, home, stack, send_input):
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
                SMOKE_TRACE=str(trace), PYTHONDONTWRITEBYTECODE="1")
@@ -97,6 +97,9 @@ def exercise(driver, output, home, stack):
     def tool(*args):
         return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
                                        timeout=30).strip()
+
+    if send_input:
+        print("Core Graphics allows posting. Initial pointer", tool("hid", "pointer"))
 
     def start(name, *args, bundle=None):
         if bundle:
@@ -303,6 +306,11 @@ def exercise(driver, output, home, stack):
     resized, = inspect("Plum")
     old_width, old_height = rows[1]["frame"]
     check(resized["frame"] == [old_width + dx, old_height + dy], resized)
+    if send_input:
+        left, top = resized["corner"]
+        for x, y in ((left + 60, top + 100), (left + 120, top + 140)):
+            tool("hid", "move", x, y)
+            wait(f"HID pointer at {x} {y}", lambda: tool("hid", "pointer") == f"{x} {y}")
     tool("menu", manager, "Pause Android")
     wait("Menu pause", lambda: "pause" in commands())
     tool("menu", manager, "Resume Android")
@@ -454,14 +462,16 @@ def exercise(driver, output, home, stack):
 
 
 def main():
-    driver, output = map(Path, sys.argv[1:])
+    if sys.argv[3:] not in ([], ["--input"]):
+        raise SystemExit("Usage: run.py DRIVER OUTPUT [--input]")
+    driver, output = map(Path, sys.argv[1:3])
     output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="ui-smoke-") as folder:
         home = Path(folder).resolve()
         before = crashes(home)
         try:
             with ExitStack() as stack:
-                exercise(driver, output, home, stack)
+                exercise(driver, output, home, stack, bool(sys.argv[3:]))
         finally:
             # The app keeps the engine's output here, and the folder is about to go.
             for log in home.glob("Library/Application Support/Emulatte/Instances/*/engine.log"):

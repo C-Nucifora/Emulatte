@@ -118,6 +118,27 @@ func readStatusMenu(_ pid: pid_t) -> [String] {
 
 let args = CommandLine.arguments
 switch args[1] {
+case "hid":
+  let environment = ProcessInfo.processInfo.environment
+  guard environment["GITHUB_ACTIONS"] == "true",
+    environment["RUNNER_ENVIRONMENT"] == "github-hosted"
+  else { fail("Input smoke tests require a GitHub-hosted runner") }
+  guard CGPreflightPostEventAccess() else {
+    fail("Core Graphics denied PostEvent access. Accessibility trusted: \(AXIsProcessTrusted())")
+  }
+  switch args[2] {
+  case "pointer":
+    guard let point = CGEvent(source: nil)?.location else { fail("Cannot read the pointer") }
+    print(Int(point.x), Int(point.y))
+  case "move":
+    let point = CGPoint(x: Int(args[3])!, y: Int(args[4])!)
+    guard let event = CGEvent(
+      mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
+    else { fail("Cannot create a mouse event") }
+    event.post(tap: .cghidEventTap)
+  default:
+    fail("Unknown HID action")
+  }
 case "image-key":
   print(P256.Signing.PrivateKey().publicKey.pemRepresentation)
 case "buttons":

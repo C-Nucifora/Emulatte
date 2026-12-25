@@ -88,7 +88,12 @@ when capture works, images of Lime and Plum and the resized Plum window.
 Missing screen recording permission does not fail the test. The helper can
 read a redacted window title through Accessibility. The menu actions, window
 placement, menu titles, resize and close buttons require Accessibility. The hosted runner
-already grants it. The driver never sends mouse or keyboard events.
+already grants it.
+
+The workflow passes `--input` to the runner. This moves the real pointer
+inside Plum through the HID event tap. The driver checks Core Graphics
+posting access without prompting and refuses HID actions outside a
+GitHub-hosted runner. Without the flag the test posts no input events.
 
 The hosted Mac's display never reports when Metal showed a drawable. The player
 takes a picture as shown after 30 drawables without a time, so a pass covers
