@@ -231,8 +231,9 @@ class MacClientTests(unittest.TestCase):
                                 f'{where}: no Swift property "{field}"')
 
     def test_sends_only_known_operations(self):
-        known = set(OPERATIONS) | {followup for op in OPERATIONS.values()
-                                   for followup in op.get("followups", {})}
+        operations = OPERATIONS | VDM
+        known = set(operations) | {followup for op in operations.values()
+                                    for followup in op.get("followups", {})}
         self.assertEqual(sorted(self.swift.sent() - known), [])
 
     def test_fields_and_events(self):

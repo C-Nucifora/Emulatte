@@ -187,6 +187,9 @@ class Swift:
         found = set()
         for text in self.files.values():
             found |= set(re.findall(r'(?:\bop:\s*|\blet op = |Socket\(\s*)"([a-z0-9_.]+)"', text))
+            # The optional streams use enum raw values and choose the frame
+            # request or release at runtime. Match each complete wire name.
+            found |= set(re.findall(r'"(vdm\.[^"\n]*)"', text))
         return found
 
     def scope(self, op):
