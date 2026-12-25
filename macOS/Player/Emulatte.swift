@@ -30,9 +30,14 @@ enum Emulatte {
     {
       delegate = LauncherDelegate(app: GuestApp(package: name, activity: activity, label: label))
     } else {
-      delegate = LibraryDelegate()
+      // Before the library exists, because that reads settings and listens for launchers.
+      switch LauncherLock.claim() {
+      case .mine(let lock): delegate = LibraryDelegate(lock: lock)
+      case .unavailable: delegate = LibraryDelegate(lock: nil)
+      case .taken: delegate = SecondCopyDelegate()
+      }
     }
-    app.setActivationPolicy(delegate is LibraryDelegate ? .accessory : .regular)
+    app.setActivationPolicy(delegate is LauncherDelegate ? .regular : .accessory)
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
   }
@@ -40,11 +45,13 @@ enum Emulatte {
 
 @MainActor
 final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-  let model = LibraryModel()
+  let model: LibraryModel
   private var library: NSWindow?
   private var libraryIsOpen = false
   private static let systemQuitLimit = Duration.seconds(60)
   private var status: MenuBar?
+
+  init(lock: LauncherLock?) { model = LibraryModel(lock: lock) }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     model.bringForward = { [weak self] in self?.showLibrary() }

@@ -72,10 +72,12 @@ final class LibraryModel: ObservableObject {
   /// Launchers rebuilt after a failed check, until one there passes.
   var rebuilt: Set<String> = []
   var launcherLock: LauncherLock?
+  var repairedLaunchers = false
   var settled = SettledLaunchers()
   let iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
-  init() {
+  init(lock: LauncherLock?) {
+    launcherLock = lock
     session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
     session.canPauseWhenIdle = { [weak self] in
       guard let self else { return false }

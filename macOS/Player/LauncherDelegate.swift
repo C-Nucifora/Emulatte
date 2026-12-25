@@ -104,6 +104,11 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
   }
 
+  private static func openManager() -> NSRunningApplication? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: PlayerPaths.identifier)
+      .first { !$0.isTerminated }
+  }
+
   private func findSession(_ request: RuntimeManager.WakeRequest) async throws -> SessionRecord {
     let workspace = NSWorkspace.shared
     let id = PlayerPaths.identifier
@@ -114,9 +119,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       manager = existing
     } else if request.session != nil {
       throw PlayerError("The Android session ended.")
-    } else if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: id)
-      .first
-    {
+    } else if let existing = Self.openManager() {
       manager = existing
     } else {
       guard let url = workspace.urlForApplication(withBundleIdentifier: id) else {
@@ -141,7 +144,10 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     // Retry dropped notifications without delaying a successful warm launch.
     let retry = Task {
       defer { reply.finish() }
-      while !Task.isCancelled && !manager.isTerminated {
+      while !Task.isCancelled {
+        // A copy that finds another one open quits. Ask the one that stays.
+        if self.manager?.isTerminated != false, let other = Self.openManager() { self.manager = other }
+        guard let manager = self.manager, !manager.isTerminated else { return }
         if manager.isFinishedLaunching { post(RuntimeManager.requestWake, request) }
         do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
       }
@@ -160,7 +166,8 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       NSApp.terminate(nil)
       throw CancellationError()
     }
-    guard let record = SessionRecord.current(), record.manager == manager.processIdentifier,
+    guard let record = SessionRecord.current(),
+      record.manager == self.manager?.processIdentifier,
       request.session == nil || request.session == record.id
     else { throw PlayerError("The Android session ended.") }
     return record
@@ -238,6 +245,11 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       let exited = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
       manager == exited
     else { return }
+    // Still waiting for a session, which the copy that stays open can give.
+    if wakeReply != nil, sessionID == nil, let other = Self.openManager() {
+      self.manager = other
+      return
+    }
     quit()
   }
   /// For the notifications above, which macOS delivers on the main queue. AppKit

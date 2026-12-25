@@ -5,7 +5,7 @@
 
   @testable import PlayerCore
 
-  @Suite("Launcher lock")
+  @Suite("Launcher lock", .timeLimit(.minutes(1)))
   struct LauncherLockTests {
     @Test func onlyOneCopyLooksAfterTheLaunchers() async throws {
       try await withTemporaryFolder { support in
@@ -14,6 +14,29 @@
         #expect(LauncherLock(support: support) == nil)
         first = nil
         _ = try afterRelease { try #require(LauncherLock(support: support)) }
+      }
+    }
+
+    @Test func onlyOneCopyOpensAndABadFolderIsNotAnotherCopy() async throws {
+      try await withTemporaryFolder { support in
+        guard case .mine(let lock) = LauncherLock.claim(support: support) else {
+          Issue.record("The first copy did not get the lock.")
+          return
+        }
+        withExtendedLifetime(lock) {
+          guard case .taken = LauncherLock.claim(support: support) else {
+            Issue.record("A second copy would open.")
+            return
+          }
+        }
+        // Another account can read this folder, so nothing may be kept in it.
+        let shared = support.appending(path: "shared")
+        try FileManager.default.createDirectory(
+          at: shared, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+        guard case .unavailable = LauncherLock.claim(support: shared) else {
+          Issue.record("A folder problem looked like another copy.")
+          return
+        }
       }
     }
 

@@ -57,6 +57,8 @@ boots and the simulator checks no image signatures.
 * With Keep Android ready on and the library open, Android stays awake for
   13 seconds after the last app closes. The grace period is ten seconds.
   Closing the library then pauses it.
+* A second copy started while the first manages Android quits at once. The first
+  opens its library, unless a launcher asked for the copy. The session stays.
 * The manager is a regular app with a Dock icon while Android System is open,
   alone or after the library has closed. With both closed it is not.
 * A second window opens about 28 points down and to the right of the first. After

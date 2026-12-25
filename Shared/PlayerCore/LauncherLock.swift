@@ -1,11 +1,12 @@
 import Darwin
 import Foundation
 
-/// Belongs to the one copy of Emulatte that may rebuild every launcher.
+/// Belongs to the one open copy of Emulatte.
 ///
-/// Launchers hold a copy of the program that made them, and a manager refuses
-/// any other. A second, different copy must therefore leave them alone while
-/// the first is open. The lock ends with this object or with the process.
+/// Two copies would save old settings over each other and both answer a
+/// launcher. Launchers also hold a copy of the program that made them, and a
+/// manager refuses any other. The launchers themselves never take this lock.
+/// It ends with this object or with the process.
 public final class LauncherLock: Sendable {
   private let descriptor: Int32
 
@@ -25,6 +26,30 @@ public final class LauncherLock: Sendable {
   }
 
   deinit { close(descriptor) }
+
+  public enum Claim: Sendable {
+    case mine(LauncherLock)
+    case taken
+    /// The folder can't be used. That is no other copy, so open and say what is wrong.
+    case unavailable
+  }
+
+  public static func claim() -> Claim { claim(support: PlayerPaths.support) }
+
+  static func claim(support: URL) -> Claim {
+    if let lock = LauncherLock(support: support) { return .mine(lock) }
+    if isLocked("Launchers.lock", in: support) { return .taken }
+    // The other copy can have quit between the two.
+    return LauncherLock(support: support).map(Claim.mine) ?? .unavailable
+  }
+}
+
+/// Whether some process holds this lock, including the one that asks.
+private func isLocked(_ name: String, in support: URL) -> Bool {
+  let fd = open(support.appending(path: name).path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+  guard fd >= 0 else { return false }
+  defer { close(fd) }
+  return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
 }
 
 extension SessionLock {
@@ -32,10 +57,5 @@ extension SessionLock {
   /// is not, because its own lock counts too.
   public static var isTaken: Bool { isTaken(support: PlayerPaths.support) }
 
-  static func isTaken(support: URL) -> Bool {
-    let fd = open(support.appending(path: "Manager.lock").path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
-    guard fd >= 0 else { return false }
-    defer { close(fd) }
-    return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
-  }
+  static func isTaken(support: URL) -> Bool { isLocked("Manager.lock", in: support) }
 }
