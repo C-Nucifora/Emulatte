@@ -56,7 +56,7 @@
     }
   }
 
-  private func openControlSocket(at path: String) throws -> Int32 {
+  func openControlSocket(at path: String) throws -> Int32 {
     #if canImport(Darwin)
       let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     #else
@@ -82,7 +82,7 @@
     return fd
   }
 
-  private func readLine(from fd: Int32) throws -> String {
+  func readLine(from fd: Int32) throws -> String {
     var bytes: [UInt8] = []
     var byte: UInt8 = 0
     while true {
@@ -94,7 +94,7 @@
     }
   }
 
-  private func writeAll(_ data: Data, to fd: Int32) throws {
+  func writeAll(_ data: Data, to fd: Int32) throws {
     try data.withUnsafeBytes { buffer in
       var sent = 0
       while sent < buffer.count {

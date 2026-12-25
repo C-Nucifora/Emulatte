@@ -1,0 +1,156 @@
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+import Foundation
+import Synchronization
+import Testing
+
+@testable import EngineClient
+
+@Suite("Engine control socket")
+struct LineSocketTests {
+  private let path = FileManager.default.temporaryDirectory
+    .appending(path: "ctl-\(UUID().uuidString.prefix(8)).sock").path
+
+  private func acceptPeer(_ listener: Int32) throws -> Int32 {
+    var peer: Int32
+    repeat {
+      peer = accept(listener, nil, nil)
+    } while peer < 0 && errno == EINTR
+    try #require(peer >= 0)
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    let size = socklen_t(MemoryLayout.size(ofValue: timeout))
+    guard setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &timeout, size) == 0 else {
+      let code = errno
+      close(peer)
+      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+    return peer
+  }
+
+  @Test func wakingTheDisplayPressesAndReleasesWakeup() throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let control = try EngineControl(socketPath: path)
+    defer { control.close() }
+    let peer = try acceptPeer(listener)
+    defer { close(peer) }
+
+    control.wakeDisplay()
+    #expect(try readLine(from: peer) == "key 143 1")
+    #expect(try readLine(from: peer) == "key 143 0")
+  }
+
+  @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let control = try EngineControl(socketPath: path)
+    defer { control.close() }
+    let peer = try acceptPeer(listener)
+    defer { close(peer) }
+
+    let query = Task.detached { try await control.features() }
+    #expect(try readLine(from: peer) == "features")
+    try writeAll(Data("bad reply\n".utf8), to: peer)
+    await #expect(throws: EngineError.protocolViolation(line: "bad reply")) {
+      try await query.value
+    }
+  }
+
+  @Test func aSocketPathNeedsRoomForTheTerminator() {
+    let full = String(repeating: "x", count: MemoryLayout.size(ofValue: sockaddr_un().sun_path))
+    #expect(throws: EngineError.socketPathTooLong(full)) { try EngineControl(socketPath: full) }
+  }
+
+  @Test(arguments: [false, true])
+  func closingDuringDeliveryStopsTheBatchAndKeepsTheFirstReason(thenThrow: Bool) async throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let lines = Mutex<[String]>([])
+    let connection = Mutex<LineSocket?>(nil)
+    let (ends, sink) = AsyncStream.makeStream(of: EngineError.self)
+    let socket = try LineSocket(
+      path: path,
+      onLine: { line throws(EngineError) in
+        lines.withLock { $0.append(line) }
+        connection.withLock { $0 }?.close()
+        if thenThrow { throw .protocolViolation(line: line) }
+      },
+      onEnd: { reason in
+        sink.yield(reason)
+        sink.finish()
+      })
+    connection.withLock { $0 = socket }
+    defer {
+      connection.withLock { $0 = nil }
+      socket.close()
+    }
+    let peer = try acceptPeer(listener)
+    defer { close(peer) }
+
+    try writeAll(Data("one\ntwo\n".utf8), to: peer)
+    var iterator = ends.makeAsyncIterator()
+    #expect(await iterator.next() == .closed)
+    #expect(lines.withLock { $0 } == ["one"])
+  }
+
+  @Test func closeReleasesTheConnectedSocket() async throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let control = try EngineControl(socketPath: path)
+    // A closed descriptor can immediately be reused by a different socket.
+    func connected(_ fd: Int32) -> Bool {
+      var address = sockaddr_un()
+      var length = socklen_t(MemoryLayout.size(ofValue: address))
+      let result = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          getpeername(fd, $0, &length)
+        }
+      }
+      guard result == 0, address.sun_family == AF_UNIX else { return false }
+      return withUnsafeBytes(of: address.sun_path) { bytes in
+        bytes.prefix { $0 != 0 }.elementsEqual(path.utf8)
+      }
+    }
+    let entries = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd")
+    let fd = try #require(entries.compactMap { Int32($0) }.first(where: connected))
+    control.close()
+    // The write queue closes the descriptor after the read source cancels.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while connected(fd), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!connected(fd))
+  }
+
+  #if compiler(>=6.2)
+    @Test func aFailedConnectionReleasesItsDescriptor() async {
+      // Check the next free descriptor in isolation from the other tests.
+      await #expect(processExitsWith: .success) {
+        let path = LineSocketTests().path
+        let fd = open("/dev/null", O_RDONLY)
+        guard fd >= 0 else { throw POSIXError(.EBADF) }
+        close(fd)
+        do {
+          _ = try EngineControl(socketPath: path)
+          throw POSIXError(.EISCONN)
+        } catch EngineError.cannotConnect {}
+        guard fcntl(fd, F_GETFD) == -1, errno == EBADF else { throw POSIXError(.EBUSY) }
+      }
+    }
+  #endif
+}
