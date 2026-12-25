@@ -6,23 +6,35 @@ Emulatte runs Android 17 in a virtual machine on Apple silicon Macs. Each Androi
 
 Emulatte is experimental and has had no release. There is nothing to download, no signing identity and no update feed. You build every part from source.
 
-On 24 December 2026, on one M3 Pro Mac, we saw the following.
+On 24 and 25 December 2026, on one M3 Pro Mac, we saw the following with development images, which are repacks of a Google CI build of Android 17.
 
-- A repack of a Google CI build of Android 17 booted under the engine.
-- The Mac app listed the installed apps with their icons and opened each in its own window with its own Dock icon.
-- A second start reached the app list in 5 to 6 seconds.
+- Android booted under the engine. A second start reached the app list in about 6 seconds, and a first start of a new instance in about 15.
+- The Mac app listed the installed apps with their icons and opened each in its own window with its own Dock icon. Closing a window removed the app's task. The app quit cleanly with windows open.
+- Installing a plain APK and a split package through the app worked. So did the first-apps guide that fetches F-Droid.
 - A Markdown editor, a Chromium-based browser and a 3D kart game ran. All are open source. The game ran at about 60 frames per second.
+- Wi-Fi inside Android connected and validated.
+- A display resized in place with the patched composer, 17 times without a failure.
+- Audio plays, with dropouts when a stream starts. A 30 second tone played without a dropped period.
 
-These do not work yet, or are built and have not been tried on a device.
+These are the limits we measured.
 
-- Resizing an app window
-- Reliable audio
-- Wi-Fi inside Android
-- Verified boot with release images
-- Downloading the Android image on first run
-- VoiceOver support
+- OpenGL ES 3.1 without the Android extension pack, so no geometry shaders, tessellation or texture border clamp
+- Vulkan 1.4 through MoltenVK
+- All video decoding in software
 
 The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
+
+This does not work yet.
+
+- Verified boot. A release-style image boots with an engine check that is not on `main`, but the check is not yet sound.
+
+We have not tried these on a device, or tried and could not tell.
+
+- Mouse and typing from the Mac into an Android window. Synthetic events did not reach the window, and nobody has used real ones.
+- Resizing a real window, as opposed to a display
+- VoiceOver
+- Downloading the Android image on first run
+- Game controls
 
 ## What you need
 
@@ -52,8 +64,8 @@ There are three ways to make the Android image.
 
 | Way | State |
 | --- | --- |
-| [Repack a Google CI build](Android/Image/remix/README.md) | For development only. This is the one that has booted. The image starts adb and uses public test keys. |
-| [Re-sign a Google CI build with private keys](Android/Image/release/README.md) | Meant for releases. No image from it has booted. |
+| [Repack a Google CI build](Android/Image/remix/README.md) | For development only. The runs above used it. The image starts adb and uses public test keys. |
+| [Re-sign a Google CI build with private keys](Android/Image/release/README.md) | Meant for releases. The engine on `main` does not verify these images yet. |
 | [Build from AOSP source](Android/Image/README.md) | The complete image has not been built or booted. AOSP asks for 400 GB of disk and at least 64 GB of RAM. |
 
 ## Build and run from source
