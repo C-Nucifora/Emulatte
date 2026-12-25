@@ -28,6 +28,23 @@ struct SettledLaunchersTests {
     #expect(settled.changed(in: [app("notes")]) == [app("notes")])
   }
 
+  @Test mutating func reinstallChecksEveryActivityEvenAtTheSameVersion() {
+    let notes = app("notes")
+    let edit = LauncherApp(package: "notes", activity: ".Edit", label: "Edit", versionCode: 1)
+    let apps = [notes, app("maps"), edit]
+    for app in apps { settled.settle(app) }
+    let previous = settled.installation(of: "notes")
+    let maps = settled.installation(of: "maps")
+    settled.installed("notes")
+    #expect(settled.installation(of: "notes") != previous)
+    #expect(settled.installation(of: "maps") == maps)
+    #expect(settled.changed(in: apps) == [notes, edit])
+    settled.settle(notes)
+    #expect(settled.changed(in: apps) == [edit])
+    settled.settle(edit)
+    #expect(settled.changed(in: apps).isEmpty)
+  }
+
   @Test mutating func appsWithoutAVersionAreAlwaysChecked() {
     settled.settle(app("notes", version: 0))
     #expect(settled.changed(in: [app("notes", version: 0)]) == [app("notes", version: 0)])

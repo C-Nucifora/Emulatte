@@ -121,8 +121,10 @@ extension LibraryModel {
       var changed = Set(settled.changed(in: named)).union(missing)
       for (app, name) in zip(apps, named) {
         guard changed.remove(name) != nil else { continue }
+        let installation = settled.installation(of: app.package)
         let icon = await icon(for: app)
         guard !Task.isCancelled, record.id == session.record?.id else { return }
+        guard installation == settled.installation(of: app.package) else { continue }
         // Opening it from the library makes one.
         guard automatic.contains(name) else {
           if icon != nil { settled.settle(name) }
@@ -131,6 +133,7 @@ extension LibraryModel {
         // If this fails, opening the app tries again and reports the reason.
         let launcher = try? await makeLauncher(name, icns: icon?.icns)
         guard !Task.isCancelled else { return }
+        guard installation == settled.installation(of: app.package) else { continue }
         if icon != nil, launcher != nil { settled.settle(name) }
       }
       let packages = Set(apps.map(\.package))

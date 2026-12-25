@@ -94,11 +94,13 @@ struct InstallResultTests {
       let other = items[2].id
       items.recordInstall(.installed, for: original)
       items.recordInstall(.installed, for: other)
-      items.recordInstall(.rejected, for: replacement)
+      let rejected = items.recordInstall(.rejected, for: replacement)
+      #expect(rejected == nil)
       #expect(items[0].result.complete)
       #expect(!items[1].result.complete)
 
-      items.recordInstall(.installed, for: replacement)
+      let installed = items.recordInstall(.installed, for: replacement)
+      #expect(installed == playerPackage)
       #expect(!items[0].result.complete)
       #expect(items[1].result.complete)
       #expect(items[2].result.complete)
@@ -124,7 +126,8 @@ struct InstallResultTests {
       items.recordInstall(.rejected, for: first)
       #expect(items[0].lastCopy?.copied == ["main.obb"])
 
-      items.recordInstall(.incomplete(interrupted), for: second)
+      let installed = items.recordInstall(.incomplete(interrupted), for: second)
+      #expect(installed == playerPackage)
       #expect(items[0].lastCopy == nil)
       #expect(items[0].result.message == nil)
       #expect(items[1].lastCopy?.copied == ["main.obb"])

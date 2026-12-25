@@ -58,20 +58,23 @@ package struct PackageItem: Identifiable, Sendable {
 }
 
 extension Array where Element == PackageItem {
-  package mutating func recordInstall(_ result: InstallResult, for id: UUID) {
-    guard let index = firstIndex(where: { $0.id == id }) else { return }
+  /// Returns the package whose APKs Android confirmed, if any.
+  @discardableResult
+  package mutating func recordInstall(_ result: InstallResult, for id: UUID) -> String? {
+    guard let index = firstIndex(where: { $0.id == id }) else { return nil }
     self[index].result = result
     // Android has confirmed the APKs even if the game data copy stopped.
-    guard result.complete || result.gameDataFailure != nil else { return }
+    guard result.complete || result.gameDataFailure != nil else { return nil }
     self[index].lastCopy = result.gameDataFailure
 
     // A replacement can change splits or overwrite an OBB with the same name
     // and size, even when the version code hasn't changed.
-    guard let package = self[index].archive?.summary.packageName else { return }
+    guard let package = self[index].archive?.summary.packageName else { return nil }
     for other in indices where other != index && self[other].archive?.summary.packageName == package
     {
       self[other].result = .ready
       self[other].lastCopy = nil
     }
+    return package
   }
 }

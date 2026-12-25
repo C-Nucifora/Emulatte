@@ -312,7 +312,11 @@ final class LibraryModel: ObservableObject {
         result = Task.isCancelled ? .cancelled : .unconfirmed
       }
       guard record.id == session.record?.id else { return }
-      packages.recordInstall(result, for: item.id)
+      if let package = packages.recordInstall(result, for: item.id) {
+        settled.installed(package)
+        iconResults.forget(package)
+        icons[package] = nil
+      }
       // Android can finish after the reply is lost or the Mac stops waiting.
       // A fresh task can still list the apps when this task has been cancelled.
       if session.ready {
@@ -376,10 +380,19 @@ final class LibraryModel: ObservableObject {
         }
       }
       do {
-        let icon = await icon(for: app)
-        guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
-        let url = try await makeLauncher(app, icns: icon?.icns)
-        guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+        // A reinstall can finish while we fetch the icon or sign the launcher.
+        let url: URL
+        while true {
+          let installation = settled.installation(of: app.package)
+          let icon = await icon(for: app)
+          guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+          guard installation == settled.installation(of: app.package) else { continue }
+          let launcher = try await makeLauncher(app, icns: icon?.icns)
+          guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+          guard installation == settled.installation(of: app.package) else { continue }
+          url = launcher
+          break
+        }
         let launch = NSWorkspace.OpenConfiguration()
         // A launch already submitted to Launch Services cannot be cancelled
         // when the user stops Android. Bind this launch to the original VM.
