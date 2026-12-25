@@ -141,6 +141,21 @@ public struct InstanceStore: Sendable {
     return record
   }
 
+  /// Preparation failed before launch. Only discard the unchanged record and
+  /// lock that we made. Never recursively remove an instance or its disks.
+  func discardUnstarted(_ original: InstanceRecord) {
+    let folder = directory(original.id)
+    guard let lock = try? InstanceLock(folder: folder) else { return }
+    defer { withExtendedLifetime(lock) {} }
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+      Set(names) == [InstanceRecord.fileName, InstanceLock.fileName],
+      (try? InstanceRecord.read(in: folder)) == original
+    else { return }
+    guard unlink(folder.appending(path: InstanceRecord.fileName).path) == 0,
+      unlink(folder.appending(path: InstanceLock.fileName).path) == 0 else { return }
+    _ = rmdir(folder.path)
+  }
+
   fileprivate static func checkFolder(_ folder: URL) throws {
     var info = stat()
     let found = lstat(folder.path, &info) == 0

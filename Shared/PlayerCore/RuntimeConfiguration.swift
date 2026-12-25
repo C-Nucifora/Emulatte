@@ -203,14 +203,13 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         cameraAuthorized: cameraAuthorized)
     }
     try InstanceStore.validateDataSize(dataSizeGiB)
-    let made = InstanceSelection(id: try instanceStore.create(release: nil).id)
+    let made = try instanceStore.create(release: nil)
     do {
       return try plan(
-        made, images: images, files: files, tools: tools, source: source,
+        InstanceSelection(id: made.id), images: images, files: files, tools: tools, source: source,
         cameraAuthorized: cameraAuthorized)
     } catch {
-      // Nothing started, so the folder holds only what this call wrote.
-      try? FileManager.default.removeItem(at: made.folder)
+      instanceStore.discardUnstarted(made)
       throw error
     }
   }
@@ -258,10 +257,6 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let process = Process()
     process.executableURL = files.engine
     process.currentDirectoryURL = instance
-    let log = try EngineLog(folder: instance)
-    let output = try log.handle()
-    process.standardOutput = output
-    process.standardError = output
     if files.renderer != nil {
       // avo-vmm prunes stale cache keys. Never let it touch another app's cache.
       let cache = URL.cachesDirectory.appending(
@@ -293,8 +288,13 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let renderer = files.renderer {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
+    let log: EngineLog
     do {
       arguments += try files.boot.arguments(in: runtime)
+      log = try EngineLog(folder: instance)
+      let output = try log.handle()
+      process.standardOutput = output
+      process.standardError = output
     } catch {
       try? FileManager.default.removeItem(at: runtime)
       throw error

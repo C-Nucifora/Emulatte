@@ -41,6 +41,32 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func failedPreparationDiscardsOnlyItsOwnUnusedFolder() throws {
+    try withStore { store in
+      let empty = try store.create(release: nil)
+      let folder = store.directory(empty.id)
+      let busy = try InstanceLock(folder: folder)
+      store.discardUnstarted(empty)
+      #expect(try InstanceRecord.read(in: folder) == empty)
+      busy.unlock()
+      store.discardUnstarted(empty)
+      #expect(!FileManager.default.fileExists(atPath: folder.path))
+
+      let changed = try store.create(release: nil)
+      store.save(true, as: "camera", of: changed.id)
+      store.discardUnstarted(changed)
+      #expect(store.setting("camera", of: changed.id, fallback: false))
+
+      let other = try store.create(release: nil)
+      let disks = store.directory(other.id).appending(path: "disks-7")
+      try PlayerPaths.privateDirectory(disks)
+      try Data("unchanged".utf8).write(to: disks.appending(path: "userdata.img"))
+      store.discardUnstarted(other)
+      #expect(try store.record(of: other.id).record == other)
+      #expect(try Data(contentsOf: disks.appending(path: "userdata.img")) == Data("unchanged".utf8))
+    }
+  }
+
   @Test func aFolderWithoutARecordGetsOneOnlyWhenTheCallerSavesIt() throws {
     try withStore { store in
       let id = UUID()
