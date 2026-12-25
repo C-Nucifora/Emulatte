@@ -18,10 +18,13 @@ Next, [SurfaceProbe](../SurfaceProbe/WindowCheck.swift) opens a native window.
 A separate process supplies synthetic frames through the IOSurface broker.
 The check waits for the first picture at 640×400, resizes to 480×480 and
 checks that the first layer stays visible until its replacement draws.
-Each size needs both a visible layer and a positive presentation time
-from Metal. Both layers must detach by the end of the test. Falling back
-to the frame ring fails the check. This step uses no Android guest and
-saves no pictures.
+The hosted Mac reports zero Metal presentation times. At each size the
+probe checks the visible layer and samples the centre of its own window
+with `screencapture -l`. The first pattern is blue and the second green,
+so stretching the old layer cannot pass. The probe deletes each temporary
+image after reading it. Away from the hosted runner it requires a positive
+Metal presentation time instead and captures nothing. Both layers must
+detach by the end. Falling back to the frame ring fails the check.
 
 The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
 The Swift helper compiles the same launcher sources with the package's debug
@@ -224,14 +227,14 @@ the last `Instance.json`.
 
 Download the `ui-smoke` artifact for the simulator trace, player log and,
 when capture works, images of Lime and Plum and the resized Plum window.
-Missing screen recording permission does not fail the test. The helper can
-read a redacted window title through Accessibility. The menu actions, window
+Only the synthetic IOSurface step requires a window capture on the hosted Mac.
+The helper can read a redacted window title through Accessibility.
+The menu actions, window
 placement, menu titles, resize and close buttons require Accessibility. The hosted runner
 already grants it.
 
-The hosted Mac's display never reports when Metal showed a drawable. The player
-takes a picture as shown after 30 drawables without a time, so a pass covers
-that path and not Metal's own first presentation time.
+The player counts a picture as shown after 30 drawables without a time.
+The hosted test covers this path. It cannot measure Metal's first presentation time.
 
 The test sets the window size once. It cannot prove drag coalescing, pixel
 correctness, Android boot or guest app behaviour. The update walk proves the

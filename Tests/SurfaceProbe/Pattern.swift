@@ -21,9 +21,12 @@ struct Pattern {
         #include <metal_stdlib>
         using namespace metal;
         kernel void fill(texture2d<float, access::write> dst [[texture(0)]],
-                         constant uint &seq [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
+                         constant uint &seq [[buffer(0)]], constant uint &generation [[buffer(1)]],
+                         uint2 p [[thread_position_in_grid]]) {
           uint v = (p.x + 3*p.y + seq) & 255;
-          dst.write(float4(v, 47, 181, 13) / 255.f, p);
+          // A scaled copy of the first pool must not pass the resize check.
+          float4 colour = generation == 2 ? float4(v, 205, 55, 13) : float4(v, 47, 181, 13);
+          dst.write(colour / 255.f, p);
         }
         kernel void convert(texture2d<float, access::read> src [[texture(0)]],
                             texture2d<float, access::write> dst [[texture(1)]],
@@ -75,7 +78,9 @@ struct Pattern {
       encoder.setTexture(pool.source, index: 0)
       if index == 0 {
         var sequence = UInt32(frame.sequence)
+        var generation = frame.id.generation
         encoder.setBytes(&sequence, length: 4, index: 0)
+        encoder.setBytes(&generation, length: 4, index: 1)
       } else {
         encoder.setTexture(pool.slots[frame.slot], index: 1)
       }

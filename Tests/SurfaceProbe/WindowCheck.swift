@@ -7,30 +7,88 @@ func windowTrace(_ message: String) {
   FileHandle.standardError.write(Data("SurfaceProbe: \(message)\n".utf8))
 }
 
-/// The view can reveal a layer even on displays that never report host
-/// times. Wait for both callbacks, in either order, for this exact pool.
+/// The hosted display reports zero presentation times even for visible
+/// pictures. Read only this synthetic window, in the broker's private folder.
+@MainActor
+private func checkPicture(in window: NSWindow, generation: UInt32) async throws {
+  let number = window.windowNumber
+  let expected = generation == 1 ? (47, 181) : (205, 55)
+  var logged = false
+  while true {
+    // Give Core Animation a chance to commit the layer change. The probe's
+    // alarm covers both generations, including any compositor delay.
+    try await Task.sleep(for: .milliseconds(100))
+    precondition(number > 0 && window.windowNumber == number && window.isVisible)
+    let data = try await Task.detached {
+      let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+      let file = folder.appending(path: "\(UUID().uuidString).png")
+      defer { try? FileManager.default.removeItem(at: file) }
+      let capture = Process()
+      capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+      capture.arguments = ["-x", "-o", "-l", String(number), file.path]
+      try capture.run()
+      capture.waitUntilExit()
+      precondition(capture.terminationStatus == 0, "Cannot capture the synthetic window")
+      return try Data(contentsOf: file)
+    }.value
+    guard let bitmap = NSBitmapImageRep(data: data),
+      let colour = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?
+        .usingColorSpace(.sRGB)
+    else { fatalError("Cannot read the synthetic window") }
+    // Red moves with the sequence number. Allow for display colour conversion.
+    let green = Int((colour.greenComponent * 255).rounded())
+    let blue = Int((colour.blueComponent * 255).rounded())
+    if abs(green - expected.0) <= 20 && abs(blue - expected.1) <= 20 {
+      windowTrace(
+        "generation \(generation) visible in window \(number), green \(green) blue \(blue)")
+      return
+    }
+    if !logged {
+      windowTrace("waiting for generation \(generation), saw green \(green) blue \(blue)")
+      logged = true
+    }
+  }
+}
+
+/// Require a visible layer and independent evidence for this exact pool.
 @MainActor
 private final class Presentation {
+  private let hosted =
+    ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
+    && ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"
   private var visible = false
-  private var timed = false
+  private var verified = false
   private var advance: (() -> Void)?
 
   init(_ advance: @escaping () -> Void) {
     self.advance = advance
   }
 
-  func revealed() {
+  func revealed(in window: NSWindow, generation: UInt32) {
     visible = true
-    check()
+    if hosted {
+      Task {
+        do {
+          try await checkPicture(in: window, generation: generation)
+          verified = true
+          check()
+        } catch {
+          fatalError("Window capture failed: \(error)")
+        }
+      }
+    } else {
+      check()
+    }
   }
 
   func presented() {
-    timed = true
+    guard !hosted else { return }
+    verified = true
     check()
   }
 
   private func check() {
-    guard visible, timed, let advance else { return }
+    guard visible, verified, let advance else { return }
     self.advance = nil
     advance()
   }
@@ -103,9 +161,8 @@ func checkWindow(
       current = offer
       sequence = 0
       let proof = Presentation {
-        precondition(current == offer)
+        precondition(current == offer && shown === newestLayer() && visible(newestLayer()))
         view.onPresentation = nil
-        windowTrace("generation \(offer.id.generation) presented with a Metal host time")
         if first {
           host.setContentSize(resized)
           precondition(view.bounds.size == resized && visible(newestLayer()))
@@ -122,7 +179,7 @@ func checkWindow(
         precondition(view.hasSurfaces && visible(layer) && layer.drawableSize == size)
         shown = layer
         windowTrace("generation \(offer.id.generation) layer visible after frame \(sequence)")
-        proof.revealed()
+        proof.revealed(in: host, generation: offer.id.generation)
       }
     case .surfaceFrame(let frame):
       precondition(frame.id == current?.id && frame.sequence > sequence)
