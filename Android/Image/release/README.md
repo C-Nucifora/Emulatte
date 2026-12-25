@@ -153,7 +153,7 @@ The tool compares two releases. It cannot see what an app does to its own data, 
 
 ### Facts for the packaging step
 
-`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. It holds the SHA-256 of the AVB public key, the fingerprint, the release number, the SDK level and OS version, three patch levels, every rollback index with the lowest, and a digest over all signers.
+`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. It holds the SHA-256 of the AVB public key, the fingerprint, the release number, the SDK level and OS version, three patch levels, every rollback index with the lowest, a digest over all signers and the SHA-256 of the display composer's program.
 
 Equal signer digests mean the same packages and APEXes with the same signers. Different ones can also mean that a package came or went, so run the comparison then.
 

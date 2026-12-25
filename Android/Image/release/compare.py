@@ -41,6 +41,9 @@ FINGERPRINT = re.compile(r"ro\.(?:\w+\.)?build\.fingerprint")
 # KeyMint binds its keys to these and the OS version (kmr hal env.rs:21, keymint_hal lib.rs:172).
 PATCH_LEVELS = {"system": "ro.build.version.security_patch", "vendor": "ro.vendor.build.security_patch",
                 "boot": "ro.vendor.boot_security_patch"}
+# The engine selects this composer. Our signature changes its APEX, so name the program inside.
+COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
+COMPOSER_PROGRAM = "bin/hw/android.hardware.graphics.composer3-service.ranchu"
 # These choose how vold reads the disk (MetadataCrypt.cpp:298, fscrypt.cpp:139, FsCrypt.cpp:364).
 ENCRYPTION = re.compile(r"ro\.crypto\..*|ro\.product\.first_api_level|external_storage\..*")
 
@@ -171,7 +174,7 @@ class Reader:
                         release["fstab"][f"ramdisk/{name}"] = parse_fstab(data.decode())
 
     def packages(self, fs, work, release):
-        apks, release["apexes"] = [], {}
+        apks, release["apexes"], release["composer"] = [], {}, None
         for path in sorted(fs.rglob("*")):
             if path.is_symlink() or not path.is_file() or path.suffix not in (".apk", ".apex"):
                 continue
@@ -187,6 +190,8 @@ class Reader:
             inner.parent.mkdir(exist_ok=True)
             out("deapexer", "--debugfs_path", "ota/bin/debugfs_static", "--fsckerofs_path",
                 "ota/bin/fsck.erofs", "extract", path, inner)
+            if path.name == COMPOSER:
+                release["composer"] = remix.sha256(inner / COMPOSER_PROGRAM)
             # The build number in the folder name changes with every CI build.
             apks += [(f"{rel}!{re.sub('@[^/]*', '', str(p.relative_to(inner)))}", p) for p in sorted(inner.rglob("*.apk"))]
         with ThreadPoolExecutor(os.cpu_count()) as pool:
@@ -292,6 +297,13 @@ def signers_digest(release):
     return hashlib.sha256("\n".join(signers(release)).encode()).hexdigest()
 
 
+def composer(release):
+    """The display composer's program. Releases that differ only in it are otherwise hard to tell apart."""
+    if not release["composer"]:
+        raise ValueError(f"there is no {COMPOSER}")
+    return release["composer"]
+
+
 # The names in the facts file. Change them here and nowhere else.
 FACTS = {
     "avb_public_key_sha256": avb_key,
@@ -303,6 +315,7 @@ FACTS = {
     "rollback_indexes": rollback_indexes,
     "lowest_rollback_index": lowest_rollback_index,
     "signers_sha256": signers_digest,
+    "composer_sha256": composer,
 }
 
 
@@ -312,6 +325,20 @@ def facts(release):
 
 def facts_text(release):
     return json.dumps(facts(release), indent=2) + "\n"
+
+
+def write_facts(folder, path, version, index):
+    """Write the facts of what release.py built. Stop if that is not what was asked for."""
+    release = Reader().read(folder, Path("facts"))
+    check_facts(release, version, index)
+    path.write_text(facts_text(release))
+
+
+def check_facts(release, version, index):
+    if release_number(release) != version:
+        raise ValueError(f"the images call themselves release {release_number(release)}")
+    if set(rollback_indexes(release).values()) != {index}:
+        raise ValueError("the images carry other rollback indexes")
 
 
 # Rules between two releases -------------------------------------------------

@@ -11,7 +11,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "Android/Image/release"), str(ROOT / "Android/Image/remix")]
 import compare
-import release as flow
 
 DATA = ("/dev/block/by-name/userdata /data f2fs nodev,inlinecrypt latemount,formattable,"
         "keydirectory=/metadata/vold/metadata_encryption,fileencryption=aes-256-xts:aes-256-hctr2")
@@ -43,7 +42,7 @@ def made(number=1, patch="2026-12-05"):
         },
         "fstab": {path: [DATA, METADATA] for path in compare.FSTABS},
         "namespaces": {"100": "u:object_r:vold_key:s0", "103": "u:object_r:locksettings_key:s0"},
-        "page": 4096,
+        "page": 4096, "composer": "9" * 64,
         "packages": {
             "system/system/framework/framework-res.apk":
                 dict(name="android", version=37, shared="android.uid.system", signer=PLATFORM),
@@ -185,7 +184,8 @@ class Facts(unittest.TestCase):
         self.assertEqual(facts, {
             "avb_public_key_sha256": "d" * 64, "fingerprint": fingerprint("100.3"), "release": 3, "sdk": 37,
             "os_version": "17", "patch_levels": {"system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05"},
-            "rollback_indexes": {"vbmeta at 0": 1003, "boot at 2": 7, "system_other": 1003}, "lowest_rollback_index": 7})
+            "rollback_indexes": {"vbmeta at 0": 1003, "boot at 2": 7, "system_other": 1003}, "lowest_rollback_index": 7,
+            "composer_sha256": "9" * 64})
 
     def test_signers_digest(self):
         first = compare.signers_digest(made(1))
@@ -211,11 +211,24 @@ class Facts(unittest.TestCase):
             compare.release_number(stock)
 
     def test_the_flow_checks_what_it_built(self):
-        flow.check_facts(made(3), 3, 1003)
+        compare.check_facts(made(3), 3, 1003)
         with self.assertRaisesRegex(ValueError, "release 3"):
-            flow.check_facts(made(3), 4, 1003)
+            compare.check_facts(made(3), 4, 1003)
         with self.assertRaisesRegex(ValueError, "rollback"):
-            flow.check_facts(made(3), 3, 1002)
+            compare.check_facts(made(3), 3, 1002)
+
+    def test_another_composer(self):
+        # It is an APEX like any other to the rules. Only the fact tells the two apart.
+        old, new = made(1), made(2)
+        new["composer"] = "8" * 64
+        report = compare.Report()
+        with contextlib.redirect_stdout(io.StringIO()):
+            compare.compare(old, new, report)
+        self.assertEqual(report.failed, 0)
+        self.assertNotEqual(compare.facts(old)["composer_sha256"], compare.facts(new)["composer_sha256"])
+        new["composer"] = None
+        with self.assertRaisesRegex(ValueError, "composer.ranchu.apex"):
+            compare.facts(new)
 
 
 class Parsers(unittest.TestCase):

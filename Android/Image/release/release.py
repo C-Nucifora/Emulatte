@@ -178,14 +178,6 @@ def assemble(stock):
             shutil.copyfileobj(source, out)
 
 
-def check_facts(built, version, index):
-    """The facts say what was built. Stop if that is not what was asked for."""
-    if compare.release_number(built) != version:
-        raise ValueError(f"the images call themselves release {compare.release_number(built)}")
-    if set(compare.rollback_indexes(built).values()) != {index}:
-        raise ValueError("the images carry other rollback indexes")
-
-
 def main(argv):
     args = arguments(argv)
     directory = keys.check(args.keys)
@@ -226,9 +218,7 @@ def main(argv):
         # Beside the folder. An image must not bring the key that vouches for it.
         shutil.copyfile("release.avbpubkey", args.work / f"{name}.avbpubkey")
         with remix.step("Read the facts for the packaging step"):
-            built = compare.Reader().read(output, Path("facts"))
-            check_facts(built, args.version, index)
-            (args.work / f"{name}.facts.json").write_text(compare.facts_text(built))
+            compare.write_facts(output, args.work / f"{name}.facts.json", args.version, index)
         (args.work / f"{name}.signers.json").write_text(json.dumps(signed, indent=1, sort_keys=True) + "\n")
         print(f"Images in {output}")
         print(f"Key for the engine's --avb-key in {output}.avbpubkey")
