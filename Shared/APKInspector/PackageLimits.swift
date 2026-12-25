@@ -35,8 +35,8 @@ enum PackageLimits {
   /// XML elements plus attributes.
   static let xmlNodes = 1_000_000
   /// Type chunks in resource tables. The most seen in one real table is 444. A table within its
-  /// size limit can hold millions of empty ones.
-  static let typeChunks = 1 << 16
+  /// size limit can hold millions, and each lookup of a label or icon scans them.
+  static let typeChunks = 1 << 14
 
   /// Compressed APKs in a bundle are unpacked to a temporary file. Installing them needs the same
   /// space again in Android's disk, so a package that needs over half would not fit anyway.
