@@ -6,6 +6,22 @@ import Testing
 
 @Suite("Control connection peer")
 struct SurfacePeerTests {
+  @Test func aProcessStartTimeStopsMatchingAfterExit() throws {
+    let input = Pipe()
+    let child = Process()
+    child.executableURL = URL(filePath: "/bin/cat")
+    child.standardInput = input
+    child.standardOutput = FileHandle.nullDevice
+    try child.run()
+    let pid = child.processIdentifier
+    let started = EnginePeer.startTime(of: pid)
+    input.fileHandleForWriting.closeFile()
+    child.waitUntilExit()
+    #expect(child.terminationStatus == 0)
+    #expect(started != nil)
+    #expect(EnginePeer.startTime(of: pid) != started)
+  }
+
   @Test func identifiesTheProcessThatListens() throws {
     let path = FileManager.default.temporaryDirectory
       .appending(path: "peer-\(UUID().uuidString.prefix(8)).sock").path

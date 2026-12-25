@@ -134,9 +134,13 @@ final class RuntimeManager: NSObject, ObservableObject {
   private struct HeldRequest: Equatable {
     let name: Notification.Name
     let request: WakeRequest
+    let started: UInt64
+
+    // AppKit can report a stale isTerminated until the next run loop turn.
+    var isRunning: Bool { EnginePeer.startTime(of: request.pid) == started }
   }
   private var checks = LauncherChecks<NSRunningApplication, HeldRequest>()
-  private var waiting: [pid_t: WakeRequest] = [:]
+  private var waiting: [pid_t: HeldRequest] = [:]
   private var failed: [pid_t: UUID] = [:]
   // A Dock launcher starts without a session. Once answered it belongs to
   // that VM for its lifetime, including retries already in the event queue.
@@ -329,8 +333,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     // its launchers may hold a program that this copy would refuse.
     // An image installation takes the same lock in this copy.
     if phase == .stopped, imageSetup?.installing != true, SessionLock.isTaken { return }
-    let held = HeldRequest(name: note.name, request: request)
-    guard let bundle = claimedLauncher(source) else { return }
+    guard let bundle = claimedLauncher(source), let started = EnginePeer.startTime(of: request.pid)
+    else { return }
+    let held = HeldRequest(name: note.name, request: request, started: started)
     switch checks.receive(held, from: source, pid: request.pid) {
     case .ignore: return
     case .handle: handle(held, from: source)
@@ -354,7 +359,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   private func handle(_ held: HeldRequest, from source: NSRunningApplication) {
-    guard !source.isTerminated else { return }
+    guard !source.isTerminated, held.isRunning else { return }
     let request = held.request
     if let previous = launchers[request.pid], previous != source {
       // The old process exited and its termination notice is still queued.
@@ -381,8 +386,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       answer(request, success: false)
       return
     }
-    let first = waiting[request.pid] != request
-    waiting[request.pid] = request
+    let first = waiting[request.pid] != held
+    waiting[request.pid] = held
     if phase == .stopped && !settings.isConfigured {
       onShowLibrary?()
       failWaitingLaunchers()
@@ -398,7 +403,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   private func answer(_ request: WakeRequest, success: Bool) {
-    if waiting[request.pid] == request { waiting[request.pid] = nil }
+    if waiting[request.pid]?.request == request { waiting[request.pid] = nil }
     if success {
       launcherSessions[request.pid] = record?.id
     } else {
@@ -415,7 +420,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if clockSyncTask == nil { syncClock(forWaitingLaunchers: true) }
       return
     }
-    for request in waiting.values { answer(request, success: true) }
+    for held in waiting.values { answer(held.request, success: true) }
   }
 
   var canChangeInstance: Bool {
@@ -955,7 +960,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     pauseTarget = nil
     if transition.shouldResume(
-      phase: phase, waiting: waiting.keys, isRunning: { launchers[$0]?.isTerminated == false })
+      phase: phase, waiting: waiting.keys, isRunning: { waiting[$0]?.isRunning == true })
     {
       togglePause()
     } else {
@@ -1169,7 +1174,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   private func failWaitingLaunchers() {
-    for request in waiting.values { answer(request, success: false) }
+    for held in waiting.values { answer(held.request, success: false) }
   }
 
   private func finish() {

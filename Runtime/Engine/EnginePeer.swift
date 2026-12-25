@@ -73,8 +73,10 @@ public struct EnginePeerRule: Sendable {
     }
 
     /// In microseconds. With the process ID this names one process for good.
+    /// An exited child can still have a process table entry until it is reaped.
     public static func startTime(of process: Int32) -> UInt64? {
-      info(process).map { $0.pbi_start_tvsec * 1_000_000 + $0.pbi_start_tvusec }
+      guard let info = info(process), info.pbi_status != SZOMB else { return nil }
+      return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
     }
 
     private static func info(_ process: Int32) -> proc_bsdinfo? {
