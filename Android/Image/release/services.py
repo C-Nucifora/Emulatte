@@ -18,7 +18,7 @@ REMOVED = {
 }
 # The engine takes the first byte of that log as the sign that Android is up. Without it the engine never
 # raises the rollback indexes, and SIGTERM ends it at once. Empty this when init writes marker lines to
-# the console instead and the engine reads those. release.py --drop-log-stream does it for one build.
+# /dev/kmsg, which reach the engine through hvc0, and the engine no longer needs this log. release.py --drop-log-stream does it for one build.
 WAITING = ("seriallogging",)
 # A user build of a phone runs these too. All but the last are in AOSP's
 # base_system.mk for every variant. They stay, and the facts file names them.

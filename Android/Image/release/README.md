@@ -67,7 +67,7 @@ Three services come with Cuttlefish and send Android's inside to the machine it 
 
 The six that stay are AOSP's. `base_system.mk` lists the first five for every build variant.
 
-`seriallogging` has to go before a release ships, because app logs hold private data. It stays until the engine has another sign that Android is up. Today that sign is the first byte of this log. Without it the engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. The plan is that init writes a few fixed marker lines to the same console and the engine reads those. Then empty `WAITING` in `services.py`. `--drop-log-stream` removes the service from one build, to test that.
+`seriallogging` has to go before a release ships, because app logs hold private data. It stays until the engine has another sign that Android is up. Today that sign is the first byte of this log. Without it the engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. The plan is that init writes a few fixed marker lines to `/dev/kmsg`. They reach the engine through the kernel's console, `hvc0`, and not through this one, `hvc2`. An image without those lines still needs this service. Once the engine reads the lines, empty `WAITING` in `services.py`. `--drop-log-stream` removes the service from one build, to test that.
 
 The tool stops if a service it should have removed is in the finished images. `compare.py` fails if a new release regains one.
 
