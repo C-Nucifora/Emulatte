@@ -12,10 +12,16 @@ import Foundation
 @MainActor
 final class TextTyping {
   var channel: (any TextInputChannel)? {
-    didSet { if channel == nil { editorLost() } }
+    didSet {
+      guard channel == nil else { return }
+      editorLost()
+      rawPasswordChanged(false)
+    }
   }
 
   private(set) var editor: TextInputEditor?
+  /// There is no editor, but the keys go into a password, such as the one of the lock screen.
+  private(set) var takesRawPassword = false
   private(set) var composer = TextComposer()
   private(set) var caret: TextCaret?
   private var gate = KeyGate()
@@ -106,6 +112,7 @@ final class TextTyping {
       caret = nil
     }
     editor = new
+    takesRawPassword = false
     if usesTextSystem != usedTextSystem { editorPresenceChanged() }
     caretChanged()
     editorDidChange()
@@ -125,6 +132,12 @@ final class TextTyping {
     editorDidChange()
     // Without an editor each of them is a key.
     replayHeld()
+  }
+
+  func rawPasswordChanged(_ takes: Bool) {
+    guard takes != takesRawPassword else { return }
+    takesRawPassword = takes
+    editorDidChange()
   }
 
   func caretMoved(to caret: TextCaret?) {

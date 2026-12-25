@@ -1350,6 +1350,33 @@
       #expect(held(calls) == 0)
     }
 
+    @Test func theLockScreenIsAPasswordThoughItHasNoEditor() throws {
+      let calls = watchSecureInput()
+      view.textInputEditorLost()
+      view.textInputTakesRawPassword(true)
+      #expect(held(calls) == 1)
+      #expect(view.isTypingText)
+      // Raw keys type it, and macOS sees no text view.
+      #expect(view.inputContext == nil)
+      #expect(!view.typeText(with: try press(kVK_ANSI_H, "h")))
+      #expect(channel.calls.isEmpty)
+      view.textInputTakesRawPassword(true)
+      #expect(calls.values.count == 1)
+
+      // Unlocking, an editor and the end of the session each end it.
+      view.textInputTakesRawPassword(false)
+      #expect(held(calls) == 0)
+      #expect(!view.isTypingText)
+      view.textInputTakesRawPassword(true)
+      focusEditor()
+      #expect(held(calls) == 0)
+      view.textInputEditorLost()
+      #expect(held(calls) == 0)
+      view.textInputTakesRawPassword(true)
+      view.textInput = nil
+      #expect(held(calls) == 0)
+    }
+
     @Test func aWindowThatIsNotKeyNeverTurnsSecureInputOn() {
       // Nothing stands in for the window here. The view has none.
       let calls = Recorder<Bool>()

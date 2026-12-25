@@ -13,6 +13,8 @@ public protocol TextInputSessionDelegate: AnyObject {
     restarted: Bool)
   /// No editor on the display has input, or the guest is not connected.
   func textInputEditorLost()
+  /// Without an editor, whether raw keys go into a password, such as the one of the lock screen.
+  func textInputTakesRawPassword(_ takes: Bool)
   /// `caret` is in pixels of the unrotated display, with y running down. It is nil if the
   /// editor cannot say where its caret is.
   func textInputCaretMoved(to caret: CGRect?, displaySize: CGSize)
@@ -172,8 +174,9 @@ public final class TextInputSession {
       delegate?.textInputEditorChanged(
         package: editor.package, inputType: editor.inputType, imeOptions: editor.imeOptions,
         action: editor.action, isPassword: editor.isPassword, restarted: restarted)
-    case .idle:
+    case .idle(let password):
       delegate?.textInputEditorLost()
+      delegate?.textInputTakesRawPassword(password)
     case .caret(let caret):
       delegate?.textInputCaretMoved(to: caret?.rect, displaySize: caret?.displaySize ?? .zero)
     case .applied(let sequence):
@@ -194,6 +197,7 @@ public final class TextInputSession {
     // Nothing more will be heard about what was sent on that connection.
     applied = sequence
     delegate?.textInputEditorLost()
+    delegate?.textInputTakesRawPassword(false)
   }
 
   /// Closes a connection whose guest has stopped answering, so that typing falls back to raw

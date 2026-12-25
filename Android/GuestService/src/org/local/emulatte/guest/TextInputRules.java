@@ -75,6 +75,18 @@ final class TextInputRules {
                         || "com.android.settings".equals(packageName));
     }
 
+    /** Android shows the lock screen's password and PIN on its first display. */
+    static final int LOCK_SCREEN_PORT = 0;
+
+    /**
+     * Whether the raw keyboard types a password on this port, where the Mac hears of no editor.
+     * {@code credentialPort} is the port of a field that {@link #isLockCredential} describes, or
+     * negative for none. The PIN pad of the lock screen is no field at all, so its state counts.
+     */
+    static boolean takesRawPassword(int port, int credentialPort, boolean lockScreenAsks) {
+        return port == credentialPort || (port == LOCK_SCREEN_PORT && lockScreenAsks);
+    }
+
     /** Takes KeyEvent.getMaxKeyCode() as the last code. */
     static boolean isKey(long code, long meta, int lastCode) {
         return code > 0 && code <= lastCode && (meta & ~(long) META_MODIFIERS) == 0;

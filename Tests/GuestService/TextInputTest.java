@@ -256,6 +256,11 @@ final class TextInputTest {
             check(!TextInputRules.isLockCredential("com.android.settings", 0x1), "a search box");
             check(!TextInputRules.isLockCredential("com.example.bank", 0x81), "an app's password");
             check(!TextInputRules.isLockCredential(null, 0x81), "no package");
+            check(TextInputRules.takesRawPassword(2, 2, false), "the field's own port");
+            check(!TextInputRules.takesRawPassword(1, 2, false), "another port");
+            check(!TextInputRules.takesRawPassword(0, -1, false), "no field, no lock screen");
+            check(TextInputRules.takesRawPassword(0, -1, true), "the lock screen's PIN pad");
+            check(!TextInputRules.takesRawPassword(3, -1, true), "an app's port while locked");
         });
         test("rules: keys need a real code and only modifier bits", () -> {
             check(TextInputRules.isKey(66, 0, 320), "Enter");

@@ -97,8 +97,9 @@ enum TextInputEvent: Equatable, Sendable {
   case ready
   /// An editor took input, or the same one started over because the app changed its text.
   case editor(Editor, restarted: Bool)
-  /// No editor on this display has input.
-  case idle
+  /// No editor on this display takes text. `password` says that Android asks for one all the
+  /// same, such as its screen lock, and takes it from the raw keyboard.
+  case idle(password: Bool)
   /// Nil if the editor cannot say where its caret is.
   case caret(Caret?)
   /// The guest has dealt with every operation up to this number.
@@ -119,7 +120,7 @@ enum TextInputEvent: Equatable, Sendable {
     case "ready":
       return .ready
     case "idle":
-      return .idle
+      return .idle(password: frame.password ?? false)
     case "editor":
       guard let display = frame.display, let package = frame.package,
         let inputType = frame.inputType, let imeOptions = frame.imeOptions,

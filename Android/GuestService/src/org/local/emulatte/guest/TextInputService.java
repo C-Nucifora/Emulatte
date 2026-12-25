@@ -50,6 +50,9 @@ public final class TextInputService extends InputMethodService {
 
     private static final ArrayList<TextInputSession> sSessions = new ArrayList<>();
     private static TextInputService sService;
+    /** Whether the lock screen is showing and wants a password, PIN or pattern. */
+    private static boolean sLockScreenAsks;
+    private static BroadcastReceiver sLockScreen;
 
     /** An operation and the session it came from. */
     private record Pending(TextInputSession session, TextInputSession.Operation operation) {}
@@ -122,6 +125,10 @@ public final class TextInputService extends InputMethodService {
     private int mPort = NONE;
     /** A port whose sessions have yet to hear that its editor lost input, or NONE. */
     private int mIdlePort = NONE;
+    /** The port of a screen lock password field, which takes raw keys only, or NONE. */
+    private int mCredentialPort = NONE;
+    private int mReportedCredentialPort = NONE;
+    private final Runnable mSendCredential = this::sendCredential;
     /** What a session that attaches now needs to hear about the editor and its caret. */
     private String mEditor;
     private String mCaret;
@@ -148,16 +155,58 @@ public final class TextInputService extends InputMethodService {
         }
     };
 
-    static void attached(TextInputSession session) {
+    static void attached(Context context, TextInputSession session) {
         sSessions.add(session);
+        watchLockScreen(context.getApplicationContext());
         TextInputService service = sService;
         if (service == null || service.mPort != session.port()) {
-            session.send(TextInputSession.IDLE);
+            session.send(idle(session.port()));
             return;
         }
         session.send(service.mEditor);
         if (service.mCaret != null) {
             session.send(service.mCaret);
+        }
+    }
+
+    /** What a session hears while no editor on its port takes text from the Mac. */
+    private static String idle(int port) {
+        TextInputService service = sService;
+        boolean password = TextInputRules.takesRawPassword(port,
+                service == null ? NONE : service.mCredentialPort, sLockScreenAsks);
+        return password ? TextInputSession.frame("idle", "password", true)
+                : TextInputSession.frame("idle");
+    }
+
+    /**
+     * The lock screen appears without a word to the input method where it has only a PIN pad.
+     * The Mac learns that a password is asked for and nothing else about the lock screen.
+     */
+    private static void watchLockScreen(Context context) {
+        if (sLockScreen == null) {
+            sLockScreen = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context unused, Intent intent) {
+                    lockScreenChanged(context);
+                }
+            };
+            IntentFilter transitions = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            transitions.addAction(Intent.ACTION_SCREEN_ON);
+            transitions.addAction(Intent.ACTION_USER_PRESENT);
+            context.registerReceiver(sLockScreen, transitions, Context.RECEIVER_NOT_EXPORTED);
+        }
+        lockScreenChanged(context);
+    }
+
+    private static void lockScreenChanged(Context context) {
+        boolean asks = GuestApplication.lockScreenAsksForCredential(context);
+        if (asks == sLockScreenAsks) {
+            return;
+        }
+        sLockScreenAsks = asks;
+        TextInputService service = sService;
+        if (service == null || service.mPort != TextInputRules.LOCK_SCREEN_PORT) {
+            send(TextInputRules.LOCK_SCREEN_PORT, idle(TextInputRules.LOCK_SCREEN_PORT));
         }
     }
 
@@ -292,8 +341,11 @@ public final class TextInputService extends InputMethodService {
     public void onDestroy() {
         unregisterReceiver(mUnlocked);
         leave();
+        credential(NONE);
         mMain.removeCallbacks(mSendIdle);
+        mMain.removeCallbacks(mSendCredential);
         sendIdle();
+        sendCredential();
         if (sService == this) {
             sService = null;
         }
@@ -355,6 +407,7 @@ public final class TextInputService extends InputMethodService {
             enter(info, restarting);
         } catch (RuntimeException e) {
             Log.w(TAG, "text input could not start: " + e.getClass().getSimpleName());
+            credential(NONE);
             leave();
         }
     }
@@ -363,12 +416,14 @@ public final class TextInputService extends InputMethodService {
     public void onFinishInput() {
         // Turns the composing text into ordinary text.
         super.onFinishInput();
+        credential(NONE);
         leave();
     }
 
     @Override
     public void onUnbindInput() {
         super.onUnbindInput();
+        credential(NONE);
         leave();
     }
 
@@ -413,6 +468,9 @@ public final class TextInputService extends InputMethodService {
     private void enter(EditorInfo info, boolean restarting) {
         InputConnection connection = editorConnection();
         int port = connection == null || info == null || !typable(info) ? NONE : port();
+        credential(connection != null && info != null
+                && TextInputRules.isLockCredential(info.packageName, info.inputType)
+                        ? port() : NONE);
         if (port == NONE) {
             leave();
             return;
@@ -425,7 +483,7 @@ public final class TextInputService extends InputMethodService {
         }
         mIdlePort = NONE;
         if (mPort != NONE && mPort != port) {
-            send(mPort, TextInputSession.IDLE);
+            send(mPort, idle(mPort));
             flush();
         }
         boolean same = restarting && mPort == port;
@@ -467,10 +525,30 @@ public final class TextInputService extends InputMethodService {
 
     private void sendIdle() {
         if (mIdlePort != NONE) {
-            send(mIdlePort, TextInputSession.IDLE);
+            send(mIdlePort, idle(mIdlePort));
             mIdlePort = NONE;
             // No other editor took over, so what still waits has nowhere to go.
             flush();
+        }
+    }
+
+    /** Waits a turn too, so that going from one such field to the next says nothing. */
+    private void credential(int port) {
+        mCredentialPort = port;
+        mMain.removeCallbacks(mSendCredential);
+        mMain.post(mSendCredential);
+    }
+
+    private void sendCredential() {
+        int before = mReportedCredentialPort;
+        if (mCredentialPort == before) {
+            return;
+        }
+        mReportedCredentialPort = mCredentialPort;
+        for (int port : new int[] {before, mCredentialPort}) {
+            if (port != NONE && port != mPort) {
+                send(port, idle(port));
+            }
         }
     }
 

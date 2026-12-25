@@ -1,5 +1,6 @@
 package org.local.emulatte.guest;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.system.ErrnoException;
@@ -36,8 +37,6 @@ final class TextInputSession {
             int selectionStart, int selectionEnd, int code, int meta, int[] keys, int skipped,
             boolean settle) {}
 
-    static final String IDLE = frame("idle");
-
     /** Events waiting for the Mac to read them. A Mac that falls this far behind is cut off. */
     private static final int MAX_EVENTS = 256;
     /** Operations read but not yet applied. Reading stops here until the main thread catches up. */
@@ -59,7 +58,7 @@ final class TextInputSession {
         mOut = out;
     }
 
-    static void attach(JSONObject request, FileInputStream in, OutputStream out)
+    static void attach(Context context, JSONObject request, FileInputStream in, OutputStream out)
             throws IOException, RequestException {
         int port = TextInputRules.port(RequestHandler.requireInteger(request, "port"));
         TextInputSession session = new TextInputSession(port, in, out);
@@ -71,7 +70,7 @@ final class TextInputSession {
         }
         Thread writer = new Thread(session::write, "text-input-events");
         writer.start();
-        sMain.post(() -> TextInputService.attached(session));
+        sMain.post(() -> TextInputService.attached(context, session));
         try {
             session.read();
         } catch (IOException | RequestException | JSONException | RuntimeException

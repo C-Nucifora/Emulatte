@@ -121,7 +121,7 @@ final class RequestHandler {
                     mContext, NotificationMirror.token(request.opt("id")));
             // Text input: one Mac window types through the input method. See TextInputSession.
             case "text.attach" -> {
-                TextInputSession.attach(request, in, out);
+                TextInputSession.attach(mContext, request, in, out);
                 return true;
             }
             case "a11y.session" -> {

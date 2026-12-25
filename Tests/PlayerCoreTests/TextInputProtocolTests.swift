@@ -88,6 +88,7 @@
           try guest.expectRequest(["v": 1, "op": "text.attach", "port": 0])
           try guest.reply(Self.ready)
           try guest.reply(#"{"v":1,"ok":true,"event":"idle"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"idle","password":true}"#)
           try guest.reply(
             #"{"v":1,"ok":true,"event":"editor","display":4,"package":"com.example.notes","#
               + #""inputType":131073,"imeOptions":1073741824,"password":false,"restart":false}"#)
@@ -107,7 +108,7 @@
         test: { client in
           let connection = try await TextInputConnection.open(client, port: 0)
           var events: [TextInputEvent?] = []
-          for _ in 0..<9 { events.append(try await connection.next()) }
+          for _ in 0..<10 { events.append(try await connection.next()) }
           connection.close()
           let notes = TextInputEvent.Editor(
             display: 4, package: "com.example.notes", inputType: 0x20001,
@@ -120,7 +121,8 @@
             displaySize: CGSize(width: 1080, height: 2400))
           #expect(
             events == [
-              .idle, .editor(notes, restarted: false), .caret(caret), .caret(nil), .applied(7),
+              .idle(password: false), .idle(password: true), .editor(notes, restarted: false),
+              .caret(caret), .caret(nil), .applied(7),
               .moved(through: 7, composing: true), .editor(bank, restarted: true), nil,
               .applied(.max),
             ])
@@ -314,6 +316,8 @@
         .editor(package: package, inputType: inputType, imeOptions: imeOptions, action: action))
     }
     func textInputEditorLost() { record(.lost) }
+    func textInputTakesRawPassword(_ takes: Bool) { rawPasswords.append(takes) }
+    var rawPasswords: [Bool] = []
     func textInputCaretMoved(to caret: CGRect?, displaySize: CGSize) {
       record(.caret(caret, displaySize))
     }

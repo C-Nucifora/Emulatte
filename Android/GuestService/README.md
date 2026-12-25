@@ -627,7 +627,7 @@ Events carry `v`, `ok: true` and `event`.
 | --- | --- |
 | `ready` | none |
 | `editor` | `display`, `package`, `inputType`, `imeOptions`, `password`, `restart`, optional `action` |
-| `idle` | none. No editor on this display has input. |
+| `idle` | optional `password`. No editor on this display takes text from the Mac. |
 | `caret` | `rect` as `[left, top, right, bottom]` and `size` as `[width, height]`, or neither |
 | `applied` | `seq` |
 | `moved` | `seq`, `composing` |
@@ -651,8 +651,10 @@ The guest reports no editor, and the Mac keeps using raw keys, in these cases:
 
 - The focused view is not a text editor. It gave no input connection of its own, or its input type is `TYPE_NULL`. Games and terminals ask for raw keys this way. Android offers a fallback connection for a view without one, and the guest does not type into it.
 - Android is locked, under the rule in [Lock state](#lock-state).
-- The field is a password in `com.android.systemui` or `com.android.settings`. That covers the screen lock password or PIN where it is chosen, confirmed and entered. The lock screen also appears before this service starts, when only the raw keyboard works. A raw key types what Android's key map says and the session types what the Mac's layout says. Typing one secret both ways could lock a user out, so the lock credential always uses raw keys.
+- The field is a password in `com.android.systemui` or `com.android.settings`. That covers the screen lock password or PIN where it is chosen, confirmed and entered. The lock screen also appears before this service starts, when only the raw keyboard works. A raw key types what Android's key map says and the session types what the Mac's layout says. Typing one secret both ways could lock a user out, so the lock credential always uses raw keys. `idle` then carries `password` set to true, so that the Mac can guard the keys.
 - Another input method is selected.
+
+`idle` also carries `password` on port 0 while the lock screen shows and Android has a password, PIN or pattern. A PIN pad is no editor, so the guest asks Android for the lock state when the screen turns on or off and when the user unlocks. This is the one thing the Mac hears about input while Android is locked. After a restart of Android, this service does not run before the first unlock. The Mac hears nothing then.
 
 The guest knows an editor's display only because Android puts the input method on that display, which it does where the display's IME policy is local. Editors also report their caret only to an input method on their own display. [The image](../Image/keyboard/README.md) sets that for every port. Where it is missing, Android keeps the input method on display 0, the guest reports every editor on port 0, and app windows on the Mac keep using raw keys.
 
@@ -699,6 +701,7 @@ Limits:
 - If the answer takes longer than 500 ms, the layout types the letter as into a password field, with secure event input on. Input methods come back with the answer. A click gets 100 ms to reach the app before the Mac asks about it.
 - While a letter waits, secure event input is not on yet. A Mac process that watches the keyboard can see it.
 - The Mac keeps none of what was typed, so nothing can ask for it back.
+- The screen lock password goes through raw keys, but the Mac guards it in the same way while `idle` carries `password`.
 - The Mac turns on secure event input for as long as the password field has input, the window is key, the view has the keyboard and the app is in front. Other Mac processes cannot watch the keys then. It gives it back when any of that ends, and when the session to the guest ends. A secure event input that stays on breaks the shortcuts of other apps, so `SecureInput` takes it at most once and the tests walk every way out.
 
 **Trust.** An app controls its editor's type, options and caret, and can change them as often as it likes. The Mac keeps the caret inside the window and treats the numbers as untrusted. The guest drops repeated caret reports and cuts off a session whose Mac has stopped reading 256 events behind. A session's operations can type and press keys in the focused editor, which the engine's keyboard already allows.

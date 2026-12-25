@@ -30,6 +30,21 @@ public final class GuestApplication extends Application {
         return sharingState(context) == SharingState.ALLOWED;
     }
 
+    /**
+     * Whether the lock screen shows and wants a password, PIN or pattern, or a SIM card's PIN.
+     * A failed query counts as yes, because a password that is not known to be one is typed in
+     * the open.
+     */
+    static boolean lockScreenAsksForCredential(Context context) {
+        try {
+            return WindowManagerGlobal.getWindowManagerService().isKeyguardLocked()
+                    && WindowManagerGlobal.getWindowManagerService()
+                            .isKeyguardSecure(context.getUserId());
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
     static SharingState sharingState(Context context) {
         // KeyguardManager turns Binder failures into false for all three lock queries.
         // Ask the same services directly so a failed check denies access.

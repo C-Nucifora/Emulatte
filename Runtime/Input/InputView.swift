@@ -130,7 +130,9 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// An Android editor has input on this display, or the Mac's input method has text open.
   /// Keys belong to typing then. Whatever maps keys to something else, such as game
   /// controls, should let them pass while this holds.
-  public var isTypingText: Bool { typing.hasEditor || typing.isComposing }
+  public var isTypingText: Bool {
+    typing.hasEditor || typing.isComposing || typing.takesRawPassword
+  }
 
   /// The Mac's input method has text open. Every key is then its own: Space picks a
   /// candidate and Esc cancels. Game controls need this apart from `isTypingText`, because
@@ -232,7 +234,7 @@ public final class InputView: NSView, NSMenuItemValidation {
       )
     secureInput.update(
       SecureInput.Facts(
-        isPasswordEditor: typing.typesPassword,
+        isPasswordEditor: typing.typesPassword || typing.takesRawPassword,
         isInputEnabled: isInputEnabled, isFirstResponder: isResponder,
         isKeyWindow: focus.isKeyWindow, isAppActive: focus.isAppActive))
   }
@@ -802,6 +804,11 @@ extension InputView {
   /// No editor on this display has Android's input now, or the guest is not connected.
   public func textInputEditorLost() {
     typing.editorLost()
+  }
+
+  /// Android takes a password from the raw keyboard here, as its lock screen does.
+  public func textInputTakesRawPassword(_ takes: Bool) {
+    typing.rawPasswordChanged(takes)
   }
 
   /// `caret` is in pixels of the display, with y running down. Pass nil if the editor cannot say.
