@@ -247,8 +247,9 @@ struct Resources {
     -> ResourceValue?
   {
     var current = id
-    var visited = Set<UInt32>()
-    while visited.insert(current).inserted {
+    // AssetManager2::ResolveReference follows this many references after the first lookup. Each
+    // one scans every chunk of the type, so a long chain would take quadratic time.
+    for _ in 0...PackageLimits.referenceHops {
       let values = tables.flatMap { $0.values(for: current) }.filter {
         $0.config.sdkVersion <= guestSDK
       }

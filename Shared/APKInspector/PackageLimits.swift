@@ -15,6 +15,9 @@ enum PackageLimits {
   /// Width and height of an icon in pixels. Its bitmap then needs at most 64 MiB.
   static let iconSide = 4096
 
+  /// References followed from one resource to the next. Android stops at the same number.
+  static let referenceHops = 20
+
   // The rest add up over the package, including every APK inside a bundle.
 
   /// Entries expanded into memory. Leaves room for two of the largest resource tables.

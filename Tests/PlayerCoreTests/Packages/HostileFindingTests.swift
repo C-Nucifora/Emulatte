@@ -135,6 +135,29 @@
       #expect(!summary.isInstallable)
     }
 
+    // MARK: Resources
+
+    /// `AssetManager2::ResolveReference` follows 20 references after the first lookup.
+    @Test(arguments: [(21, true), (22, false)])
+    func referencesAreFollowedAsFarAsAndroidFollowsThem(lookups: Int, resolves: Bool) throws {
+      let entries =
+        (1..<lookups).map { (0x01, labelID + $0) } + [(0x03, 0)]
+      let apk = try labelled(table([package(typeChunk(entries))], label: "Deep"))
+      #expect(try summary(of: apk).label == (resolves ? "Deep" : playerPackage))
+    }
+
+    @Test func aLongReferenceChainOverManyChunksIsQuick() throws {
+      let entries = (1..<20_000).map { (0x01, labelID + $0) } + [(0x03, 0)]
+      let chunks = [typeChunk(entries)] + Array(repeating: typeChunk([]), count: 8000)
+      let resources = table([package(chunks.reduce(Data(), +))], label: "Deep")
+      let apk = try labelled(resources)
+      #expect(apk.count < 1 << 20)
+      try expectQuick {
+        let label = try summary(of: apk).label
+        #expect(label == playerPackage)
+      }
+    }
+
     // MARK: Helpers
 
     /// An APK whose label is the first resource of the table.
