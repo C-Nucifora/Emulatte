@@ -33,8 +33,9 @@ final class ControlsEditorModel {
   @ObservationIgnored private var monitor: Any?
 
   init(
-    package: String, title: String, store: ProfileStore, preview: NSImage?, displaySize: CGSize,
-    toggleKey: UInt16, onSaved: @escaping (ControlProfile) -> Void
+    package: String, title: String, store: ProfileStore, draft: ControlProfile? = nil,
+    preview: NSImage?, displaySize: CGSize, toggleKey: UInt16,
+    onSaved: @escaping (ControlProfile) -> Void
   ) {
     self.package = package
     self.store = store
@@ -53,9 +54,15 @@ final class ControlsEditorModel {
     } catch {
       problem = "\(error.localizedDescription) Saving replaces a damaged file."
     }
-    history = ProfileHistory(profile)
+    var history = ProfileHistory(profile)
+    // Changes that Android's stop left unsaved come back as changes, to save or revert.
+    if let draft { history.change(to: draft) }
+    self.history = history
     isStored = found
-    message = problem
+    message =
+      problem
+      ?? (history.hasUnsavedChanges
+        ? "Your unsaved changes from last time are back. Save or revert them." : nil)
   }
 
   var draft: ControlProfile { history.current }

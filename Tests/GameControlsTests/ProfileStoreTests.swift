@@ -37,6 +37,28 @@ struct ProfileStoreTests {
 
   private func remove() { try? FileManager.default.removeItem(at: root) }
 
+  /// Unsaved changes are kept in a folder inside the profiles' own.
+  @Test func draftsInsideTheFolderAreNotProfiles() throws {
+    defer { remove() }
+    let store = makeStore()
+    let drafts = ProfileStore(
+      folder: folder.appending(path: "Drafts", directoryHint: .isDirectory), bundled: [:])
+    try store.save(profile("Saved"), for: package)
+    try drafts.save(profile("Draft"), for: package)
+    try drafts.save(profile("Other"), for: "org.example.other")
+
+    #expect(try store.packages() == [package])
+    #expect(try store.userProfile(for: package)?.name == "Saved")
+    #expect(try drafts.userProfile(for: package)?.name == "Draft")
+    #expect(try store.userProfile(for: "Drafts") == nil)
+
+    // A draft is used once, and taking it leaves the profile alone.
+    #expect(try drafts.delete(for: package))
+    #expect(try drafts.userProfile(for: package) == nil)
+    #expect(try store.userProfile(for: package)?.name == "Saved")
+    #expect(try contents() == ["Drafts", "\(package).json"])
+  }
+
   @Test func startsEmpty() throws {
     defer { remove() }
     #expect(try makeStore().packages().isEmpty)

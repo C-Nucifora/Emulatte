@@ -136,7 +136,9 @@ The mapping's on or off state is saved under `usesGameControls` in the launcher'
 
 ## The editor
 
-The editor opens in its own window over a still picture of the app, taken with `FrameDisplayView.snapshot()`. Without a frame it draws a plain rectangle of the display's shape. Quitting the app or pressing the window's close button asks about unsaved changes. A window that closes because Android stopped does not ask.
+The editor opens in its own window over a still picture of the app, taken with `FrameDisplayView.snapshot()`. Without a frame it draws a plain rectangle of the display's shape. Quitting the app or pressing the window's close button asks about unsaved changes.
+
+A window that closes because Android stopped does not ask, because that close must not wait for an answer. It keeps the unsaved changes as a draft in `Controls/Drafts/<package>.json` instead. The next time the editor opens for that package, it opens with those changes as unsaved changes and says so. Save keeps them and Revert drops them. The draft file is removed as soon as the editor has read it. A draft that is not a valid profile cannot be kept and is lost.
 
 ## Layouts from the earlier editor
 

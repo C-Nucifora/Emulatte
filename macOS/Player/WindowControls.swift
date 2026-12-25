@@ -29,6 +29,14 @@ final class WindowControls {
   /// One file per Android package, in Application Support.
   private let store = ProfileStore(
     folder: PlayerPaths.support.appending(path: "Controls", directoryHint: .isDirectory))
+  /// Changes that a forced close left unsaved, one file per package. Android
+  /// stopping must not wait for an answer, so the editor's changes are kept
+  /// here and come back when the editor next opens.
+  private let drafts = ProfileStore(
+    folder: PlayerPaths.support.appending(path: "Controls/Drafts", directoryHint: .isDirectory),
+    bundled: [:])
+  /// The person was asked about unsaved changes and chose to save or discard them.
+  private var isSettled = false
   private var session: ControlsSession?
   private var events: ControlsEvents?
   private var editor: ControlsEditorWindow?
@@ -149,8 +157,12 @@ final class WindowControls {
     if let editor { return editor.show() }
     guard let session else { return }
     session.focusLost()
+    // A draft is used once. A file that cannot be read is dropped with it.
+    let draft = try? drafts.userProfile(for: package)
+    _ = try? drafts.delete(for: package)
+    isSettled = false
     let editor = ControlsEditorWindow(
-      package: package, title: title, store: store, preview: frames.snapshot(),
+      package: package, title: title, store: store, draft: draft, preview: frames.snapshot(),
       displaySize: input.sourceSize
     ) { [weak self] profile in self?.saved(profile) }
     editor.onClose = { [weak self] in self?.editor = nil }
@@ -169,10 +181,16 @@ final class WindowControls {
   }
 
   /// False when the user cancels, to keep unsaved controls.
-  func confirmClose() -> Bool { editor?.confirmClose() ?? true }
+  func confirmClose() -> Bool {
+    isSettled = editor?.confirmClose() ?? true
+    return isSettled
+  }
 
   /// The window is closing. Releases everything and closes the editor unasked.
+  /// If nobody was asked, because Android stopped under the editor, its unsaved
+  /// changes are kept as a draft.
   func close() {
+    if !isSettled, let draft = editor?.unsavedDraft { try? drafts.save(draft, for: package) }
     remember()
     events?.stop()
     events = nil

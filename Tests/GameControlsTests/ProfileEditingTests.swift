@@ -201,6 +201,27 @@ struct ProfileEditingTests {
     #expect(warnings([look]) == [.noCaptureBinding(control: "c")])
   }
 
+  /// How the editor opens with changes that a forced close left unsaved.
+  @Test func aDraftComesBackAsAnUnsavedChange() {
+    let saved = ControlProfile(name: "Saved")
+    let draft = ControlProfile(name: "Draft", controls: [tapButton("a", 0.5, 0.5, .key(1))])
+    var history = ProfileHistory(saved)
+    history.change(to: draft)
+    #expect(history.current == draft && history.saved == saved)
+    #expect(history.hasUnsavedChanges)
+    // Reverting drops the draft, and saving keeps it.
+    history.revert()
+    #expect(history.current == saved && !history.hasUnsavedChanges)
+    history.undo()
+    history.markSaved()
+    #expect(history.saved == draft && !history.hasUnsavedChanges)
+
+    // A draft equal to the saved profile is no change at all.
+    var same = ProfileHistory(saved)
+    same.change(to: saved)
+    #expect(!same.hasUnsavedChanges && !same.canUndo)
+  }
+
   @Test func undoesAndRedoes() {
     let first = ControlProfile(name: "1")
     let second = ControlProfile(name: "2")

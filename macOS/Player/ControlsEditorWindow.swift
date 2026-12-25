@@ -10,16 +10,18 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
   var onClose: (() -> Void)?
 
   /// - Parameters:
+  ///   - draft: changes a forced close left unsaved, to open with.
   ///   - preview: the app's last frame, or nil to edit over a plain background.
   ///   - displaySize: the display's size in pixels.
   ///   - onSaved: gets each saved profile.
   init(
-    package: String, title: String, store: ProfileStore, preview: NSImage?, displaySize: CGSize,
-    toggleKey: UInt16 = ControlsEvents.toggleKey, onSaved: @escaping (ControlProfile) -> Void
+    package: String, title: String, store: ProfileStore, draft: ControlProfile? = nil,
+    preview: NSImage?, displaySize: CGSize, toggleKey: UInt16 = ControlsEvents.toggleKey,
+    onSaved: @escaping (ControlProfile) -> Void
   ) {
     model = ControlsEditorModel(
-      package: package, title: title, store: store, preview: preview, displaySize: displaySize,
-      toggleKey: toggleKey, onSaved: onSaved)
+      package: package, title: title, store: store, draft: draft, preview: preview,
+      displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
     window = NSWindow(
       contentViewController: NSHostingController(rootView: ControlsEditorView(model: model)))
     super.init()
@@ -37,6 +39,9 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
   func show() {
     window.makeKeyAndOrderFront(nil)
   }
+
+  /// The profile as edited, if it differs from the saved one.
+  var unsavedDraft: ControlProfile? { model.hasUnsavedChanges ? model.draft : nil }
 
   /// Offers to keep unsaved changes. False when the user cancels. Ask this
   /// before quitting.
