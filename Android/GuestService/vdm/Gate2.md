@@ -2,7 +2,7 @@
 
 Use a disposable Cuttlefish phone VM with the original platform-signed privileged guest service installed, SELinux enforcing, user 0 unlocked and adb connected to that guest. The [development repack](../../Image/remix/README.md) is suitable. Keep its public test keys and adb off untrusted networks. A fresh sideload on stock Android will lack the domain, system identity and role eligibility.
 
-The gate takes three commands. Get the APK, run the scripted gate, then run the preview for the rows that need a person. No Android device has run any of this yet.
+Get the APK, run the scripted gate, then run the preview for the rows that need a person. A new APK requires a reboot and a second invocation of the setup script.
 
 The update replaces the whole guest service with the copy on this branch. Operations that the Mac app gained on other branches after this one was cut answer `unknown operation` while the update is installed. Use a guest you can discard.
 
@@ -41,14 +41,16 @@ out=$(mktemp -d)
 Android/GuestService/vdm/gate2.sh "$apk" "$RUNTIME" --script "$out"
 ```
 
-The [setup script](gate2.sh) stops with a reason when a precondition fails. It does the following.
+If the APK changed, the [setup script](gate2.sh) reboots Android immediately after installation and exits with status 2. Wait for Android to boot, unlock display 0 and set `RUNTIME` to the new socket folder. Repeat the same command with the same APK and output path. No gate rows run before this reboot.
+
+The setup script stops with a reason when a precondition fails. It does the following.
 
 - Checks for `userdebug`, `Enforcing`, current user 0 and the installed system app.
 - Installs the update with `pm install -r --allow-persistent`, unless the same file is already installed.
 - Adds the package to `android.app.role.COMPANION_DEVICE_NEARBY_DEVICE_STREAMING` and creates a self-managed association for it, unless one exists. `cmd companiondevice associate` has two grammars, chosen by the `cmd_options` build flag. The script tries the option form first, which fails without side effects where Android expects positions, then the positional form with a dummy locally administered MAC.
 - Prints which of the five VDM permissions `dumpsys package` reports as granted. This is evidence only.
 - Wakes display 0 and sets `show_ime_with_hard_keyboard` to 1 for the IME row.
-- Asks the running service whether it has the VDM streams. An update never restarts a persistent app, so the first run finds the old process. The script then stops that process with `su 0 kill` and waits for Android to restart it. If the old code still answers after 30 seconds it tells you to run `adb reboot`. After a reboot wait for adb, unlock, and run the same command with the new socket folder.
+- Checks whether the running service has the VDM streams. Killing the persistent process loaded the old system image copy during the device run. If the installed APK already matches but the old process answers, the script reports that and stops to avoid a reboot loop.
 - Starts the [driver](gate2.py) with the options you gave.
 
 The role grants device creation. The platform signature supplies the signature permissions. These are not runtime permissions for `pm grant`. A non-debuggable image needs the integrated APK and grants. Do not disable SELinux.

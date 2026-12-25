@@ -9,7 +9,7 @@ shift 2
 pkg=org.local.emulatte.guest
 role=android.app.role.COMPANION_DEVICE_NEARBY_DEVICE_STREAMING
 driver=$(dirname "$0")/gate2.py
-# Longest wait for Android to store an association or restart the service, in seconds.
+# Longest wait for Android to store an association, in seconds.
 patience=30
 
 say() {
@@ -63,13 +63,17 @@ expect 'Current user' 'am get-current-user' 0
 installed=$(guest pm path "$pkg" | sed -n 's/^package://p' | head -n 1)
 test -n "$installed" || stop "$pkg is not installed. Gate 2 updates the system app in the image."
 
-# Installing the same file again would only cost another service restart.
+# Installing the same file again would only cost another reboot.
 if test "$(guest sha256sum "$installed" | cut -d ' ' -f 1)" = "$(digest "$apk")"; then
     say "The update is already installed at $installed"
 else
     bytes=$(wc -c < "$apk" | tr -d ' ')
     adb shell -T pm install -r --allow-persistent -S "$bytes" < "$apk" ||
         stop 'pm install failed. Check the signer and the version code.'
+    # Killing the persistent process starts the system image copy again.
+    say 'Rebooting Android to load the updated guest service.'
+    adb reboot || stop 'Update installed but adb reboot failed. Reboot Android before continuing.'
+    stop 'Update installed. Wait for Android, unlock display 0 and rerun this command with the new runtime folder.'
 fi
 
 adb shell cmd role add-role-holder --user 0 "$role" "$pkg" 0 ||
@@ -114,26 +118,9 @@ guest wm dismiss-keyguard
 # The IME row needs the soft keyboard to show beside the virtual hardware keyboard.
 guest settings put secure show_ime_with_hard_keyboard 1
 
-# An update never restarts a persistent app, so the old code can still hold the port.
-probe() {
-    status=0
-    python3 -B "$driver" "$runtime" --probe || status=$?
-}
-probe
-if test "$status" -eq 3; then
-    pid=$(guest pidof "$pkg")
-    if test -n "$pid"; then
-        say "Stopping process $pid so Android restarts the service from the update"
-        adb shell su 0 kill "$pid" || say 'su could not stop the process'
-    fi
-    # The port does not answer while the service restarts, so only a good answer ends the wait.
-    waited=0
-    while test "$status" -ne 0 && test "$waited" -lt "$patience"; do
-        sleep 2
-        waited=$((waited + 2))
-        probe
-    done
-fi
+# A matching file on disk does not prove that the running process loaded it.
+status=0
+python3 -B "$driver" "$runtime" --probe || status=$?
 case $status in
 0) ;;
 3) stop 'the old service is still running. Run: adb reboot

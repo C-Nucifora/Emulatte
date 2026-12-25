@@ -70,8 +70,6 @@ class Guest:
         self.commands = []
         # What the setup script changes: the installed APK digest and the association.
         self.installed, self.update, self.associated = "stock", "update", True
-        # Connections the engine refuses while the service restarts.
-        self.down = 0
         self.adb = self.folder / "adb"
         self.adb.write_text(FAKE_ADB.format(python=sys.executable))
         self.adb.chmod(0o755)
@@ -108,10 +106,6 @@ class Guest:
     def engine(self, connection, stream):
         if stream.readline() != b"CONNECT 5701\n":
             return
-        if self.down:
-            self.down -= 1
-            stream.write(b"ERR refused\n")
-            return stream.flush()
         stream.write(b"OK 101\n")
         stream.flush()
         request = receive(stream)
@@ -249,6 +243,8 @@ class Guest:
         if command[0] == "sha256sum":
             return 0, f"{self.installed}  {command[1]}\n"
         if command[:2] == ["pm", "install"]:
+            if self.faults.get("install_failed"):
+                return 1, "Failure\n"
             self.installed = self.update
             return 0, "Success\n"
         if command[:3] == ["cmd", "role", "get-role-holders"]:
@@ -267,11 +263,6 @@ class Guest:
             return 0, ""
         if command[:2] == ["dumpsys", "package"]:
             return 0, "".join(f"      android.permission.{g}: granted=true\n" for g in GRANTS)
-        if command == ["pidof", SERVICE]:
-            return 0, "4242\n"
-        if command == ["su", "0", "kill", "4242"]:
-            self.faults["old"], self.down = False, 1
-            return 0, ""
         return (0, "") if command[0] == "cmd" else None
 
     # The adb socket
@@ -287,12 +278,17 @@ class Guest:
 
     def answer(self, arguments):
         windows = self.session.windows.values() if self.session and self.session.alive else ()
+        if arguments == ["reboot"]:
+            if self.faults.get("reboot_failed"):
+                return 1, "reboot failed"
+            self.faults["old"] = self.installed != self.update
+            return 0, ""
         if arguments[0] == "logcat":
             lines = ["12-24 10:00:00.500 I EmulatteVDM: session ready"]
             return 0, "\n".join(lines + [DENIAL] * bool(self.faults.get("denial"))) + "\n"
         # adb joins its arguments with spaces and the guest shell splits them again.
         command = shlex.split(" ".join(a for a in arguments[1:] if a != "-T"))
-        if command[0] in ("getprop", "getenforce", "am", "pm", "sha256sum", "cmd", "pidof", "su") \
+        if command[0] in ("getprop", "getenforce", "am", "pm", "sha256sum", "cmd") \
                 or command[:2] == ["dumpsys", "package"]:
             setup = self.setup(command)
             if setup:
