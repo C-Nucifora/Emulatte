@@ -235,6 +235,38 @@ struct VirtualDeviceControlTests {
     #expect(events == [.pending, .disconnected])
   }
 
+  @Test func cancellingDuringRetirementSkipsTheReplacementBind() async {
+    let resized = #"{"v":1,"ok":true,"request":2,"window":0,"generation":3,"display":5}"#
+    let peer = ControlPeer([[ready], [opened], [resized]], idle: true)
+    let control = client(peer)
+    let original = VirtualWindowID(session: session, window: 0, generation: 2)
+    var events: [VirtualDeviceEvent] = []
+    let task = Task {
+      try await control.run { event in
+        events.append(event)
+        do {
+          switch event {
+          case .ready:
+            try control.open(window: 0, package: "app", geometry: size, ime: .hide)
+          case .bind(original, _, _):
+            try control.send(.resize(size), to: original)
+          case .retire(original):
+            withUnsafeCurrentTask { $0?.cancel() }
+          default: break
+          }
+        } catch {
+          Issue.record(error)
+          control.disconnect()
+        }
+      }
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    let replacement = VirtualWindowID(session: session, window: 0, generation: 3)
+    #expect(!events.contains(.bind(replacement, geometry: size, display: 5)))
+    #expect(events.last == .disconnected)
+    #expect(peer.isCancelled)
+  }
+
   @Test func aStalledWriteCannotDelayLockOrSendQueuedInputAfterwards() async {
     let peer = ControlPeer([[ready], [opened], [locked]], stallLastWrite: true)
     let control = client(peer)

@@ -93,6 +93,8 @@ public final class VirtualDeviceControl {
           for event in effects.events {
             guard case .active = connection else { return }
             receive(event)
+            // A resize retires one generation and binds the next in the same reply.
+            try Task.checkCancellation()
           }
         }
       } onCancel: {
