@@ -1035,3 +1035,9 @@ swift run Emulatte --probe "$RUNTIME"
 ```
 
 This checks `list` and `displays` only. It does not exercise the other operations or show the image's SELinux mode.
+
+## Virtual window experiment
+
+The [VDM proof of concept](vdm/README.md) adds two opt-in protocol v1 streams on port 5701. Only `vdm.session` starts companion setup and creates a device. Existing launch, display and input paths still use physical displays. No VDM operation runs on boot.
+
+Use the [Gate 2 checklist](vdm/Gate2.md) on a disposable userdebug guest. The [host contract](vdm/Host.md) covers input, launch replay, frame ownership and the proposed IOSurface handoff. The production Mac app and engine do not consume these streams yet.
