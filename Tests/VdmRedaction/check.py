@@ -64,12 +64,14 @@ def observe(sock, identity, previous, scene, args):
         now = time.monotonic()
         if now >= deadline:
             raise ValueError(f"{name} did not settle on {outside} around {centre}")
-        # A still image may arrive once or be republished continuously.
-        if matched is not None and now - matched >= args.settle:
-            print(f"PASS {name}: {outside} around {centre}, sequence {previous}", flush=True)
-            return previous
+        # We release before scanning, so a new frame can be waiting when the
+        # interval ends. Gate 2 allows one outstanding frame. Check that one
+        # without waiting for a continuously publishing stream to go quiet.
         until = min(deadline, matched + args.settle) if matched is not None else deadline
-        if not select.select([sock], [], [], until - now)[0]:
+        settled = now >= until
+        if not select.select([sock], [], [], max(0, until - now))[0]:
+            if settled:
+                break
             continue
         sock.settimeout(max(0, deadline - time.monotonic()))
         header = expect(receive(sock), event="FRAME", format="RGBA8888", resource=0,
@@ -81,10 +83,14 @@ def observe(sock, identity, previous, scene, args):
         send(sock, "vdm.release", sequence=sequence, **identity)
         previous = sequence
         if matches(pixels, outside, centre):
+            if settled and time.monotonic() < deadline:
+                break
             if matched is None:
                 matched = time.monotonic()
         else:
             matched = None
+    print(f"PASS {name}: {outside} around {centre}, sequence {previous}", flush=True)
+    return previous
 
 
 def run(args):

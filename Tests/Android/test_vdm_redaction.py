@@ -4,13 +4,25 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from vdm_guest import Guest
 
-CHECK = Path(__file__).resolve().parents[1] / "VdmRedaction/check.py"
+with mock.patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
+    from VdmRedaction import check
+
+CHECK = Path(check.__file__)
 GREEN, CYAN = bytes.fromhex("00ff00ff"), bytes.fromhex("00ffffff")
 BLUE, YELLOW, BLACK = (bytes.fromhex(s) for s in ("0000ffff", "ffff00ff", "000000ff"))
+COLOURS = [(outside, centre) for outside in (GREEN, CYAN) for centre in (BLUE, BLACK, YELLOW)]
+
+
+def pattern(outside, centre, width=check.WIDTH, height=check.HEIGHT):
+    border = outside * (width // 4)
+    rows = outside * (width * (height // 4))
+    return rows + (border + centre * (width // 2) + border) * (height // 2) + rows
 
 
 class ColourGuest(Guest):
@@ -34,22 +46,92 @@ class ColourGuest(Guest):
                 self.changed.notify_all()
             pixel = bytes.fromhex("ff0000ff" if version == 2 else "ff00ffff")
             return pixel + BLACK * (width * height - 1)
-        outside = GREEN if version <= 3 else CYAN
-        centre = (BLUE, BLACK, YELLOW)[(version - 1) % 3]
+        outside, centre = COLOURS[version - 1]
         if version == self.faults.get("blank"):
             outside = centre = BLACK
         if version == self.faults.get("missing"):
             centre = outside
         if version == self.faults.get("stuck"):
             centre = BLACK
-        border = outside * (width // 4)
-        rows = outside * (width * (height // 4))
-        return rows + (border + centre * (width // 2) + border) * (height // 2) + rows
+        return pattern(outside, centre, width, height)
 
     def publish(self, session, window, peer, generation):
         if self.faults.get("gpu"):
             window.mode = "gpu"
         super().publish(session, window, peer, generation)
+
+
+class ObservationTest(unittest.TestCase):
+    def observe(self, scene, *frames, previous=0):
+        # Each scan takes one settle interval. The next frame is ready as soon
+        # as the checker releases its predecessor, even during that scan.
+        args = SimpleNamespace(timeout=20, settle=1)
+        identity = dict(window=17, generation=1)
+        now = 0
+        pending = list(frames)
+
+        def poll(readers, writers, errors, timeout):
+            nonlocal now
+            if pending:
+                return readers, [], []
+            now += timeout
+            return [], [], []
+
+        def receive(sock):
+            sequence, pixels = pending[0]
+            return dict(v=1, ok=True, event="FRAME", format="RGBA8888", resource=0,
+                        width=check.WIDTH, height=check.HEIGHT, bytes=len(pixels),
+                        sequence=sequence, **identity)
+
+        def release(sock, op, **fields):
+            nonlocal now
+            self.assertEqual(op, "vdm.release")
+            self.assertEqual(fields, dict(sequence=pending.pop(0)[0], **identity))
+            now += args.settle
+
+        with mock.patch.multiple(check, time=SimpleNamespace(monotonic=lambda: now),
+                                 select=SimpleNamespace(select=poll), receive=receive,
+                                 read_exact=lambda *_: bytearray(pending[0][1]),
+                                 send=release), mock.patch.object(check, "print", create=True):
+            return check.observe(mock.Mock(), identity, previous, scene, args)
+
+    def test_stale_sequence_fails_even_with_correct_pixels(self):
+        for sequence in (7, 8):
+            with self.subTest(sequence=sequence), self.assertRaisesRegex(ValueError, "stale frame"):
+                self.observe(check.SCENES[1], (sequence, pattern(GREEN, BLACK)), previous=8)
+
+    def test_blank_or_previous_picture_cannot_settle(self):
+        blank = pattern(BLACK, BLACK)
+        for index, scene in enumerate(check.SCENES):
+            cases = {"blank": blank}
+            if index:
+                cases["previous"] = pattern(*COLOURS[index - 1])
+            if index >= 3:
+                cases["window instead of child"] = pattern(*COLOURS[index - 3])
+            for fault, pixels in cases.items():
+                with self.subTest(scene=scene[0], fault=fault):
+                    with self.assertRaisesRegex(ValueError, scene[0] + " did not settle"):
+                        self.observe(scene, (9, pixels), previous=8)
+
+    def test_queued_blank_or_stale_frame_interrupts_a_match(self):
+        scene = check.SCENES[-1]
+        yellow = pattern(CYAN, YELLOW)
+        for bad in (pattern(BLACK, BLACK), pattern(CYAN, BLACK)):
+            with self.subTest(blank=bad[:4] == BLACK):
+                with self.assertRaisesRegex(ValueError, "child.replaced did not settle"):
+                    self.observe(scene, (1, yellow), (2, yellow), (3, bad))
+
+    def test_queued_protected_pixel_fails_on_the_last_scene(self):
+        yellow = pattern(CYAN, YELLOW)
+        leak = bytes.fromhex("ff00ffff") + yellow[4:]
+        with self.assertRaisesRegex(ValueError, "protected test colour"):
+            self.observe(check.SCENES[-1], (1, yellow), (2, yellow), (3, leak))
+
+    def test_matching_stream_can_settle_after_a_stale_frame(self):
+        black = pattern(GREEN, BLACK)
+        blue = pattern(GREEN, BLUE)
+        frames = enumerate((black, black, blue, black, black, black, black), start=1)
+        self.assertEqual(self.observe(check.SCENES[1], *frames), 6)
 
 
 class RedactionTest(unittest.TestCase):
