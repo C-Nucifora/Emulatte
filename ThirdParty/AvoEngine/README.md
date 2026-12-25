@@ -28,7 +28,8 @@ shutdown through the guest service, create sparse data disks, check the
 writable disk set on restart and reject malformed sparse images. They preserve
 display changes that arrive while the guest acknowledges an earlier change.
 
-They also refuse connections from Android to the Mac's loopback address, sync
+They also refuse connections from Android to the Mac's loopback address and
+local networks, sync
 only the partitions a guest wrote, publish only frames that changed and that
 somebody watches, open the microphone during a recording
 and drop what it heard when sharing stops,
@@ -47,7 +48,8 @@ signed with a given key. `avo-vmm` has every patch. `avo-vmm-dev` leaves out the
 `harden` patches.
 
 Under `engine/hvf/vmm/src` the patches add `avb.rs`, `avb/`, `features.rs`,
-`instance.rs`, `instance/`, `milestones.rs`, `stats.rs`, `virtio/balloon.rs`,
+`instance.rs`, `instance/`, `milestones.rs`, `net/`, `stats.rs`,
+`virtio/balloon.rs`,
 `virtio/gpu/surfaces.rs` and `virtio/gpu/surfaces/`, and change these files.
 
 - `android.rs`, `control.rs`, `cuttlefish.rs`, `disk.rs`, `frames.rs`,

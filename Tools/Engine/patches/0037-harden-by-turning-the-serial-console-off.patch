@@ -11,7 +11,7 @@ the guest service as the only shutdown path.
  1 file changed, 11 insertions(+), 119 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b20445e6e3911 100644
+index 1ebae84eb34a1b07f5c0c82f3df885dc4fa75b4e..42b45590d214a4e77d22a5353e1fe347a88b8883 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -18,7 +18,7 @@ use crate::net::Network;
@@ -32,7 +32,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
  use std::path::{Path, PathBuf};
  use std::sync::{Arc, Mutex};
  use std::time::Duration;
-@@ -221,8 +221,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+@@ -223,8 +223,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
      set("androidboot.vbmeta.digest", &vbmeta_digest);
      set("androidboot.vbmeta.invalidate_on_error", "yes");
      set("androidboot.selinux", "enforcing");
@@ -42,7 +42,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
      set("androidboot.fstab_suffix", "cf.f2fs.hctr2");
      set("androidboot.ddr_size", &format!("{}MB", options.memory_mib));
      set("androidboot.lcd_density", &options.density.to_string());
-@@ -364,8 +363,6 @@ impl Write for Tee {
+@@ -366,8 +365,6 @@ impl Write for Tee {
      }
  }
  
@@ -51,7 +51,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
  /// EmulatteGuestService accepts shutdown only from the host CID.
  static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
  static WATCH: std::sync::Once = std::sync::Once::new();
-@@ -459,9 +456,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
+@@ -461,9 +458,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
          std::thread::spawn(move || {
              // A paused Android would never read it.
              gate.resume_for_shutdown();
@@ -61,7 +61,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
              if let Some(path) = path
                  && let Err(error) = request_shutdown(&path, wait)
              {
-@@ -484,14 +478,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
+@@ -486,14 +480,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
      exit(1);
  }
  
@@ -79,7 +79,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
      GUEST_SOCKET.get_or_init(|| runtime.join("vsock.sock"));
      WATCH.call_once(|| {
          let parent = unsafe { getppid() };
-@@ -508,20 +500,6 @@ fn watch_parent(shell: ConsoleInput, runtime: &Path) {
+@@ -510,20 +502,6 @@ fn watch_parent(shell: ConsoleInput, runtime: &Path) {
      });
  }
  
@@ -100,7 +100,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
  /// Writes guest output to one console client without blocking the vCPU:
  /// the socket is non-blocking, so what it cannot take now is dropped (the
  /// console is lossy under backpressure) and only a broken connection (false)
-@@ -536,57 +514,6 @@ fn feed_console_client(client: &mut UnixStream, data: &[u8]) -> bool {
+@@ -538,57 +516,6 @@ fn feed_console_client(client: &mut UnixStream, data: &[u8]) -> bool {
      }
  }
  
@@ -158,7 +158,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
  /// Exit code when GPU mode cannot start (no guest code has run yet): the
  /// daemon starts Android again in software. A panic on the renderer's
  /// threads ends the process with it too (`exit_on_panic`): the daemon then
-@@ -899,7 +826,6 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -901,7 +828,6 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
      machine.add_virtio(Box::new(block));
  
      // hvc0..hvc19 in Cuttlefish order (crosvm_manager.cpp), eight per PCI device.
@@ -166,7 +166,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
      let sensors = Sensors::new();
      let mut sensor_ports = Vec::new();
      // /dev/gnss1 (hvc7): the GNSS HAL asks for the Mac's location here.
-@@ -910,7 +836,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -912,7 +838,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
      for index in 0..20 {
          let sink: Option<Sink> = match index {
              0 => Some(kernel_log()),
@@ -175,7 +175,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
              2 => Some(Box::new(log("logcat.log")?)),
              // /dev/hvc5: the Bluetooth HAL's H4 (bluetooth.rs).
              5 => bluetooth.map(|bluetooth| bluetooth.sink()),
-@@ -921,10 +847,8 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -923,10 +849,8 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
          };
          let console = Console::new(sink);
          match index {
@@ -188,7 +188,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
              5 => {
                  if let Some(bluetooth) = bluetooth { bluetooth.connect(console.input()) }
              }
-@@ -1051,6 +975,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -1053,6 +977,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
  #[cfg(test)]
  mod shutdown_tests {
      use super::*;
@@ -196,7 +196,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
      use std::io::{BufRead, BufReader};
      use std::sync::mpsc;
  
-@@ -1171,39 +1096,6 @@ mod recovery_request_tests {
+@@ -1173,39 +1098,6 @@ mod recovery_request_tests {
      }
  }
  
@@ -236,7 +236,7 @@ index 45a686c07d192a7fcd4db0d6d7d1ff1d5e591a48..89ff811aeaad84770d603264055b2044
  #[cfg(test)]
  mod exit_tests {
      use super::*;
-@@ -1246,7 +1138,7 @@ mod exit_tests {
+@@ -1248,7 +1140,7 @@ mod exit_tests {
              keep_new_files_private();
              let folder = Path::new(folder);
              drop(CappedLog::create(folder.join("kernel.log"), LOG_LIMIT).unwrap());

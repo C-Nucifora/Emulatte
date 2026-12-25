@@ -1,0 +1,881 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 12:19:25 +1000
+Subject: [PATCH] guard local networks by default
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs     |   4 +-
+ engine/hvf/vmm/src/features.rs       |   4 +-
+ engine/hvf/vmm/src/main.rs           |  23 +-
+ engine/hvf/vmm/src/net.rs            | 338 +++++++++++++++++++++------
+ engine/hvf/vmm/src/net/guard.rs      | 103 ++++++++
+ engine/hvf/vmm/src/net/interfaces.rs |  98 ++++++++
+ 6 files changed, 496 insertions(+), 74 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/net/guard.rs
+ create mode 100644 engine/hvf/vmm/src/net/interfaces.rs
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index eb8a76d6f58dcfa6f0015c03c3209a1a9e03ded7..c98c45dd1aea41852c719df493a4f01c4e26f076 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -88,6 +88,8 @@ pub struct Options {
+     pub microphone: bool,
+     /// Whether Android reaches the Mac's 127.0.0.1 at 10.0.2.2 (net.rs).
+     pub host_loopback: bool,
++    /// Whether Android can reach the Mac's networks (net.rs).
++    pub local_network: bool,
+     /// Emulatte's folder with the windows' leases (virtio/gpu/surfaces.rs).
+     pub support: PathBuf,
+     /// Memory Android has free goes back to the Mac (virtio/balloon.rs).
+@@ -997,7 +999,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     for index in 0..3u8 {
+         let mut nic = Net::new([0x02, 0x61, 0x76, 0x6f, 0x00, index]);
+         if index == 0 || index == 2 {
+-            let network = Network::start(nic.downlink(), options.host_loopback)?;
++            let network = Network::start(nic.downlink(), options.host_loopback, options.local_network)?;
+             nic.connect(network.uplink());
+         }
+         nics.push(Box::new(nic));
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 87ff9df0fa83055e113567428efb54b793d567b7..c427be40f68432a9fcb71e0aee73bbd7aeb4ea43 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 15] = [
++pub const FEATURES: [&str; 16] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -18,6 +18,8 @@ pub const FEATURES: [&str; 15] = [
+     "instance-state",
+     // `microphone on` reaches a recording that already runs (virtio/sound.rs).
+     "live-microphone",
++    // Local destinations need --allow-local-network (net.rs).
++    "local-network-guard",
+     // Android cannot reach the Mac's 127.0.0.1 without `--allow-host-loopback` (net.rs).
+     "loopback-guard",
+     // The `milestone` events, if the image sends them (milestones.rs).
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index f0a4b34f705127b5523125798891016e57ae5701..3e30d132a0951d1e94cef62c9881f43268be0ffe 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -10,7 +10,7 @@
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+-//!                       [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
++//!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--support-dir DIR]
+ //!   avo-vmm state --instance DIR
+ //!   avo-vmm update <image dir> | --revert --instance DIR [--label TEXT]
+ //!   avo-vmm --version
+@@ -83,6 +83,9 @@
+ //! --allow-host-loopback lets Android apps reach servers that listen on the
+ //! Mac's 127.0.0.1, at 10.0.2.2. Without it the engine refuses them (net.rs).
+ //!
++//! --allow-local-network lets Android reach devices on the local network
++//! and the Mac's network addresses. Loopback has its own flag.
++//!
+ //! --support-dir names Emulatte's own folder, ~/Library/Application
+ //! Support/Emulatte unless given. A window gets its frames in IOSurfaces only
+ //! while it holds the lock on Displays/<window>.lock there
+@@ -169,7 +172,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--return-free-memory] [--support-dir DIR]
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--support-dir DIR]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+@@ -215,6 +218,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut microphone = true;
+     let mut exit_on_reboot = false;
+     let mut host_loopback = false;
++    let mut local_network = false;
+     let mut return_free_memory = false;
+     let mut support = None;
+     let mut refresh_rate = virtio::gpu::edid::DEFAULT_RATE;
+@@ -283,6 +287,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 i += 1;
+                 continue;
+             }
++            "--allow-local-network" => {
++                local_network = true;
++                i += 1;
++                continue;
++            }
+             "--allow-host-loopback" => {
+                 host_loopback = true;
+                 i += 1;
+@@ -325,7 +334,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, return_free_memory, support, exit_on_reboot, refresh_rate,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, support, exit_on_reboot, refresh_rate,
+     })
+ }
+ 
+@@ -482,7 +491,13 @@ mod tests {
+         assert!(!parse(&args(&["--no-microphone"])).unwrap().microphone);
+         // Nor the servers on the Mac's loopback.
+         assert!(!options.host_loopback);
+-        assert!(parse(&args(&["--allow-host-loopback"])).unwrap().host_loopback);
++        assert!(!options.local_network);
++        let local = parse(&args(&["--allow-local-network"])).unwrap();
++        assert!(local.local_network && !local.host_loopback);
++        let loopback = parse(&args(&["--allow-host-loopback"])).unwrap();
++        assert!(loopback.host_loopback && !loopback.local_network);
++        let both = parse(&args(&["--allow-host-loopback", "--allow-local-network"])).unwrap();
++        assert!(both.local_network && both.host_loopback);
+         // The app's own folder unless told otherwise.
+         assert!(options.support.ends_with("Library/Application Support/Emulatte") && options.support.is_absolute());
+         assert_eq!(parse(&args(&["--support-dir", "/s"])).unwrap().support, PathBuf::from("/s"));
+diff --git a/engine/hvf/vmm/src/net.rs b/engine/hvf/vmm/src/net.rs
+index 0ed0be69bdbca5df5c2d4a4bab834a3e425fbcd0..61dfa13197ee9cbe5372a3d4ed7e2dc16ca33f13 100644
+--- a/engine/hvf/vmm/src/net.rs
++++ b/engine/hvf/vmm/src/net.rs
+@@ -10,6 +10,9 @@
+ //!   (/etc/resolv.conf),
+ //! - 10.0.2.15, the guest, leased over DHCP.
+ //!
++//! Local destinations need --allow-local-network. Both network threads
++//! check addresses after name resolution (guard.rs and interfaces.rs).
++//!
+ //! Guest TCP connections end in smoltcp and each goes on over a socket the
+ //! engine opens like any Mac app would, so the Mac's routes, VPN and firewall
+ //! apply and nothing needs privileges or an entitlement (vmnet does). The
+@@ -18,6 +21,9 @@
+ //! datagram by datagram through one host socket per guest port, ICMP echo
+ //! through the Mac's unprivileged ICMP socket. No ports are opened on the Mac.
+ 
++mod guard;
++mod interfaces;
++
+ use crate::link::{LINK, Lane};
+ use crate::stats::{self, STATS, Stats};
+ use crate::virtio::net::{Downlink, Uplink};
+@@ -63,8 +69,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
+ const UDP_TIMEOUT: Duration = Duration::from_secs(120);
+ const DNS_TIMEOUT: Duration = Duration::from_secs(15);
+ const PING_TIMEOUT: Duration = Duration::from_secs(30);
+-/// A refused gateway port, or an error that UDP runs into, is logged again
+-/// only after this long.
++/// A refused port, or an error that UDP runs into, is logged again only after
++/// this long.
+ const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
+ 
+ /// The network behind one port; frames reach it through [`Network::uplink`].
+@@ -76,12 +82,12 @@ pub struct Network {
+ impl Network {
+     /// Starts the network thread; it answers the guest through `downlink`.
+     /// `host_loopback` lets the guest reach the Mac's 127.0.0.1 at 10.0.2.2.
+-    pub fn start(downlink: Downlink, host_loopback: bool) -> Result<Network, String> {
++    pub fn start(downlink: Downlink, host_loopback: bool, local_network: bool) -> Result<Network, String> {
+         let error = |e: std::io::Error| format!("network: {e}");
+         let poll = Poll::new().map_err(error)?;
+         let waker = Arc::new(Waker::new(poll.registry(), WAKER).map_err(error)?);
+         let inbox = Arc::new(Mutex::new(Vec::new()));
+-        let stack = Stack::new(poll, downlink, inbox.clone(), host_loopback);
++        let stack = Stack::new(poll, downlink, inbox.clone(), host_loopback, local_network);
+         std::thread::Builder::new().name("avo-net".into()).spawn(move || stack.run()).map_err(error)?;
+         Ok(Network { inbox, waker })
+     }
+@@ -204,8 +210,11 @@ struct Stack {
+     udp_keys: HashMap<UdpKey, Token>,
+     /// The gateway's ports are the Mac's loopback ports.
+     host_loopback: bool,
+-    /// When each refused gateway port was last logged, for UDP (true) and TCP apart.
+-    refusals: HashMap<(bool, u16), Instant>,
++    local_network: bool,
++    /// None means that we could not read the Mac's addresses. Fail closed.
++    networks: Option<Vec<guard::Subnet>>,
++    /// When each refused port was last logged, by protocol (port 0 for echo).
++    refusals: HashMap<(&'static str, u16), Instant>,
+     /// When each error of a datagram on its way out was last logged, for the
+     /// Mac's DNS server (true) and others apart.
+     send_errors: HashMap<(bool, Option<i32>), Instant>,
+@@ -231,7 +240,7 @@ impl Drop for Stack {
+ }
+ 
+ impl Stack {
+-    fn new(poll: Poll, downlink: Downlink, inbox: Arc<Mutex<Vec<Vec<u8>>>>, host_loopback: bool) -> Stack {
++    fn new(poll: Poll, downlink: Downlink, inbox: Arc<Mutex<Vec<Vec<u8>>>>, host_loopback: bool, local_network: bool) -> Stack {
+         let mut device = Packets::default();
+         let mut config = Config::new(HardwareAddress::Ip);
+         config.random_seed = random_seed();
+@@ -262,6 +271,8 @@ impl Stack {
+             udp: HashMap::new(),
+             udp_keys: HashMap::new(),
+             host_loopback,
++            local_network,
++            networks: if local_network { None } else { interfaces::snapshot() },
+             refusals: HashMap::new(),
+             send_errors: HashMap::new(),
+             icmp,
+@@ -287,6 +298,7 @@ impl Stack {
+     fn run(mut self) {
+         let mut events = Events::with_capacity(256);
+         let mut housekeeping = Instant::now();
++        let changes = (!self.local_network).then(interfaces::Changes::new);
+         loop {
+             let now = self.now();
+             let mut delay = self
+@@ -306,6 +318,10 @@ impl Stack {
+                 eprintln!("[vmm] network stopped: {e}");
+                 return;
+             }
++            let maintain = housekeeping.elapsed() >= Duration::from_secs(1);
++            if let Some(changes) = &changes && (changes.changed() || maintain) {
++                self.update_networks(interfaces::snapshot());
++            }
+             for event in events.iter() {
+                 let token = event.token();
+                 let readable = event.is_readable() || event.is_read_closed() || event.is_error();
+@@ -335,7 +351,7 @@ impl Stack {
+                 self.guest_frame(frame);
+             }
+             self.pump();
+-            if housekeeping.elapsed() >= Duration::from_secs(1) {
++            if maintain {
+                 housekeeping = Instant::now();
+                 // The port went with its machine (a guest reboot starts
+                 // another network): the flows' Mac sockets go with this one.
+@@ -511,48 +527,80 @@ impl Stack {
+         self.device.rx.push_back(raw.to_vec());
+     }
+ 
+-    /// Whether `remote` is on the Mac's loopback and the guest may not have it.
+-    fn refuses(&mut self, protocol: &str, remote: SocketAddrV4) -> bool {
+-        if self.host_loopback || *remote.ip() != GATEWAY {
+-            return false;
++    fn allows(&self, ip: IpAddr) -> bool {
++        match guard::classify(ip, self.networks.as_deref().unwrap_or_default()) {
++            guard::Scope::Never => false,
++            guard::Scope::Local => self.local_network,
++            guard::Scope::Internet => self.local_network || self.networks.is_some(),
++        }
++    }
++
++    fn update_networks(&mut self, networks: Option<Vec<guard::Subnet>>) {
++        if self.networks == networks {
++            return;
++        }
++        self.networks = networks;
++        // UDP and echo check each datagram in both directions. TCP keeps
++        // a host socket, so retire connections that have become local.
++        let closed: Vec<_> = self.tcp.iter().filter_map(|(&token, flow)| {
++            let remote = flow.key.remote;
++            let ip = *remote.ip();
++            (ip != DNS && ip != GATEWAY && !self.allows(ip.into())).then_some((token, remote))
++        }).collect();
++        for (token, remote) in closed {
++            self.refused("TCP", remote);
++            self.close_tcp(token);
++        }
++    }
++
++    fn refused(&mut self, protocol: &'static str, remote: SocketAddrV4) {
++        if !self.should_log_refusal(protocol, remote.port(), Instant::now()) {
++            return;
+         }
+-        if self.should_log_refusal(protocol == "UDP", remote.port(), Instant::now()) {
++        if *remote.ip() == GATEWAY {
+             eprintln!("[vmm] network: refused {protocol} to the Mac's loopback port {} (--allow-host-loopback allows it)", remote.port());
++        } else {
++            let reason = match guard::classify((*remote.ip()).into(), self.networks.as_deref().unwrap_or_default()) {
++                guard::Scope::Never => "reserved destination",
++                guard::Scope::Local => "local network access is off",
++                guard::Scope::Internet => "cannot read the Mac's network addresses",
++            };
++            eprintln!("[vmm] network: refused {protocol} port {} ({reason})", remote.port());
+         }
+-        true
+     }
+ 
+     /// A refused TCP port says nothing about UDP to the same number: a log
+     /// that named only the first would hide the second for a minute.
+-    fn should_log_refusal(&mut self, udp: bool, port: u16, now: Instant) -> bool {
+-        if self.refusals.get(&(udp, port)).is_some_and(|&last| now.duration_since(last) < REFUSAL_LOG_INTERVAL) {
++    fn should_log_refusal(&mut self, protocol: &'static str, port: u16, now: Instant) -> bool {
++        if self.refusals.get(&(protocol, port)).is_some_and(|&last| now.duration_since(last) < REFUSAL_LOG_INTERVAL) {
+             return false;
+         }
+-        self.refusals.insert((udp, port), now);
++        self.refusals.insert((protocol, port), now);
+         true
+     }
+ 
+-    /// Where a guest connection goes on the Mac; None refuses it.
+-    fn host_address(remote: SocketAddrV4, dns_port_only: bool) -> Option<SocketAddr> {
++    /// Only the engine's DNS alias may reach a local resolver without
++    /// permission. Every connection to an answer goes through here again.
++    fn host_address(&mut self, protocol: &'static str, remote: SocketAddrV4) -> Option<SocketAddr> {
+         let ip = *remote.ip();
+-        if ip == GATEWAY {
+-            return Some(SocketAddr::from((Ipv4Addr::LOCALHOST, remote.port())));
++        if ip == DNS && remote.port() == 53 {
++            return nameserver();
+         }
+-        if ip == DNS {
+-            return if remote.port() == 53 || !dns_port_only { nameserver() } else { None };
++        if ip == GATEWAY && self.host_loopback {
++            return Some(SocketAddr::from((Ipv4Addr::LOCALHOST, remote.port())));
+         }
+-        let private = u32::from(ip) & u32::from(NETMASK) == u32::from(GATEWAY) & u32::from(NETMASK);
+-        if private || ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || ip.is_loopback() {
++        if !self.allows(ip.into()) {
++            self.refused(protocol, remote);
+             return None;
+         }
+         Some(SocketAddr::V4(remote))
+     }
+ 
+     fn open_tcp(&mut self, key: FlowKey) -> bool {
+-        if self.tcp.len() >= MAX_TCP || self.refuses("TCP", key.remote) {
++        let Some(address) = self.host_address("TCP", key.remote) else { return false };
++        if self.tcp.len() >= MAX_TCP {
+             return false;
+         }
+-        let Some(address) = Self::host_address(key.remote, true) else { return false };
+         let Ok(mut host) = TcpStream::connect(address) else { return false };
+         let _ = host.set_nodelay(true);
+         let token = self.token();
+@@ -728,15 +776,19 @@ impl Stack {
+             return self.dhcp(payload);
+         }
+         let destination = packet.destination;
++        // Discovery and other chatter on the link. It goes nowhere, and the log
++        // is for connections that somebody misses.
+         if destination.is_broadcast() || destination == SUBNET_BROADCAST || destination.is_multicast() || packet.source.is_unspecified() {
+             return;
+         }
+         let remote = SocketAddrV4::new(destination, destination_port);
+-        if self.refuses("UDP", remote) {
+-            return;
+-        }
+-        let Some(target) = Self::host_address(remote, true) else { return };
++        let Some(target) = self.host_address("UDP", remote) else { return };
+         let key = UdpKey { guest: SocketAddrV4::new(packet.source, source_port), dns: destination == DNS };
++        // A new resolver can use a different address family. Recreate
++        // the host socket so it matches the new family.
++        if let Some(&token) = self.udp_keys.get(&key) && self.udp[&token].server.is_ipv4() != target.is_ipv4() {
++            self.close_udp(token);
++        }
+         let token = match self.udp_keys.get(&key) {
+             Some(&token) => token,
+             None => {
+@@ -810,17 +862,19 @@ impl Stack {
+             if flow.key.dns && from != flow.server {
+                 continue;
+             }
+-            flow.last = Instant::now();
+             let key = flow.key;
+             let source = if key.dns {
+                 SocketAddrV4::new(DNS, 53)
+             } else {
+                 match from {
+-                    SocketAddr::V4(from) if from.ip().is_loopback() => SocketAddrV4::new(GATEWAY, from.port()),
+-                    SocketAddr::V4(from) => from,
+-                    SocketAddr::V6(_) => continue,
++                    SocketAddr::V4(peer) if self.host_loopback && peer.ip().is_loopback() => {
++                        SocketAddrV4::new(GATEWAY, peer.port())
++                    }
++                    SocketAddr::V4(peer) if self.allows(from.ip()) => peer,
++                    _ => continue,
+                 }
+             };
++            self.udp.get_mut(&token).unwrap().last = Instant::now();
+             let datagram = udp_datagram(source, key.guest, &buffer[..len]);
+             let packets = self.ipv4_packets(*source.ip(), *key.guest.ip(), PROTOCOL_UDP, &datagram);
+             self.to_guest(packets);
+@@ -834,18 +888,21 @@ impl Stack {
+         if message.len() < 8 || message[0] != 8 {
+             return; // only echo requests; the guest's errors stay in the guest
+         }
+-        let Some(icmp) = self.icmp.as_ref() else { return };
+         let destination = packet.destination;
+-        let target = if destination == GATEWAY || destination == DNS {
+-            Ipv4Addr::LOCALHOST
+-        } else if Self::host_address(SocketAddrV4::new(destination, 0), false).is_some() {
+-            destination
+-        } else {
++        if destination == GATEWAY || destination == DNS {
++            // These addresses belong to the virtual link. Answer here
++            // without sending the guest's packet to the Mac's loopback.
++            self.echo_reply(destination, packet.source, message);
+             return;
+-        };
++        }
++        if !self.allows(destination.into()) {
++            self.refused("ICMP", SocketAddrV4::new(destination, 0));
++            return;
++        }
++        let Some(icmp) = self.icmp.as_ref() else { return };
+         let id = u16::from_be_bytes([message[4], message[5]]);
+         self.pings.insert(id, (packet.source, Instant::now()));
+-        let _ = icmp.send_to(message, SocketAddr::from((target, 0)));
++        let _ = icmp.send_to(message, SocketAddr::from((destination, 0)));
+     }
+ 
+     fn receive_pings(&mut self) {
+@@ -871,21 +928,22 @@ impl Stack {
+             }
+             let id = u16::from_be_bytes([message[4], message[5]]);
+             let Some(&(guest, _)) = self.pings.get(&id) else { continue };
+-            let source = match from {
+-                SocketAddr::V4(from) if from.ip().is_loopback() => GATEWAY,
+-                SocketAddr::V4(from) => *from.ip(),
+-                SocketAddr::V6(_) => continue,
+-            };
+-            let mut reply = message.to_vec();
+-            reply[2] = 0;
+-            reply[3] = 0;
+-            let sum = checksum(&reply, 0);
+-            reply[2..4].copy_from_slice(&sum.to_be_bytes());
+-            let packets = self.ipv4_packets(source, guest, PROTOCOL_ICMP, &reply);
+-            self.to_guest(packets);
++            if let IpAddr::V4(source) = from.ip() && self.allows(from.ip()) {
++                self.echo_reply(source, guest, message);
++            }
+         }
+     }
+ 
++    fn echo_reply(&mut self, source: Ipv4Addr, guest: Ipv4Addr, message: &[u8]) {
++        let mut reply = message.to_vec();
++        reply[0] = 0;
++        reply[2..4].fill(0);
++        let sum = checksum(&reply, 0);
++        reply[2..4].copy_from_slice(&sum.to_be_bytes());
++        let packets = self.ipv4_packets(source, guest, PROTOCOL_ICMP, &reply);
++        self.to_guest(packets);
++    }
++
+     // MARK: Housekeeping
+ 
+     fn expire(&mut self) {
+@@ -1191,7 +1249,7 @@ mod tests {
+     #[test]
+     fn large_packets_are_fragmented() {
+         let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
+-        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), false);
++        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), false, false);
+         let packets = stack.ipv4_packets(DNS, FIRST_GUEST, PROTOCOL_UDP, &vec![7u8; 4000]);
+         assert_eq!(packets.len(), 3);
+         let mut offset = 0;
+@@ -1209,7 +1267,7 @@ mod tests {
+     fn the_network_stops_once_its_port_is_gone() {
+         let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
+         let inbox = Arc::new(Mutex::new(Vec::new()));
+-        let stack = Stack::new(Poll::new().unwrap(), downlink, inbox.clone(), false);
++        let stack = Stack::new(Poll::new().unwrap(), downlink, inbox.clone(), false, false);
+         let thread = std::thread::spawn(move || stack.run());
+         std::thread::sleep(Duration::from_millis(1500));
+         assert!(!thread.is_finished(), "runs while the port can send");
+@@ -1223,14 +1281,15 @@ mod tests {
+ 
+     #[test]
+     fn a_dns_flow_takes_the_answer_of_the_resolver_it_last_asked() {
+-        // Two resolvers on the Mac: its network changes from one to the other
++        // The Mac changes resolvers, including between IPv4 and IPv6,
+         // while Android goes on asking from the same socket.
+-        let resolvers = [(); 2].map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
++        let resolvers = ["127.0.0.1:0", "127.0.0.1:0", "[::1]:0", "127.0.0.1:0"]
++            .map(|address| std::net::UdpSocket::bind(address).unwrap());
+         for resolver in &resolvers {
+             resolver.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+         }
+         let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
+-        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), false);
++        let stack = &mut Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), false, false);
+         let guest = SocketAddrV4::new(FIRST_GUEST, 40000);
+         for (round, resolver) in resolvers.iter().enumerate() {
+             NAMESERVER.set(Some(resolver.local_addr().unwrap()));
+@@ -1288,7 +1347,148 @@ mod tests {
+ 
+     fn stack(host_loopback: bool) -> Stack {
+         let downlink = crate::virtio::net::Net::new([2, 0, 0, 0, 0, 1]).downlink();
+-        Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), host_loopback)
++        Stack::new(Poll::new().unwrap(), downlink, Arc::new(Mutex::new(Vec::new())), host_loopback, false)
++    }
++
++    #[test]
++    fn a_dns_answer_gets_no_special_access() {
++        let mut stack = stack(false);
++        let dns = SocketAddrV4::new(DNS, 53);
++        let resolver = "192.168.1.1:53".parse().unwrap();
++        NAMESERVER.set(Some(resolver));
++        for protocol in ["UDP", "TCP"] {
++            assert_eq!(stack.host_address(protocol, dns), Some(resolver));
++            assert_eq!(stack.host_address(protocol, SocketAddrV4::new(DNS, 80)), None);
++            for answer in ["192.168.1.1:53", "10.1.2.3:80", "169.254.1.2:443"] {
++                assert_eq!(stack.host_address(protocol, answer.parse().unwrap()), None);
++            }
++        }
++        NAMESERVER.set(None);
++    }
++
++    #[test]
++    fn the_macs_networks_can_change_under_a_running_guest() {
++        let mut stack = stack(false);
++        let host = "192.0.2.1:80".parse::<SocketAddrV4>().unwrap();
++        let peer = "192.0.2.2:80".parse::<SocketAddrV4>().unwrap();
++        let public = "203.0.113.1:80".parse::<SocketAddrV4>().unwrap();
++        stack.update_networks(Some(Vec::new()));
++        assert_eq!(stack.host_address("TCP", host), Some(host.into()));
++        stack.update_networks(Some(vec![((*host.ip()).into(), "255.255.255.0".parse().unwrap())]));
++        assert_eq!(stack.host_address("TCP", host), None);
++        assert_eq!(stack.host_address("UDP", peer), None);
++        assert_eq!(stack.host_address("TCP", public), Some(public.into()));
++        stack.update_networks(None);
++        assert_eq!(stack.host_address("TCP", public), None);
++        stack.update_networks(Some(Vec::new()));
++        assert_eq!(stack.host_address("UDP", peer), Some(peer.into()));
++    }
++
++    #[test]
++    fn a_tcp_flow_ends_when_its_address_becomes_local() {
++        // Use a real connection inside this process to stand in for a
++        // connection that was public before a network change.
++        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++        let mut stack = stack(true);
++        let gateway = SocketAddrV4::new(GATEWAY, listener.local_addr().unwrap().port());
++        assert_eq!(answer_to_syn(&mut stack, gateway).unwrap() & 0x12, 0x12);
++        let (mut key, token) = stack.tcp_keys.drain().next().unwrap();
++        key.remote = "192.0.2.1:80".parse().unwrap();
++        stack.tcp.get_mut(&token).unwrap().key = key;
++        stack.tcp_keys.insert(key, token);
++        stack.update_networks(Some(vec![((*key.remote.ip()).into(), "255.255.255.255".parse().unwrap())]));
++        assert!(stack.tcp.is_empty() && stack.tcp_keys.is_empty());
++        assert!(stack.refusals.contains_key(&("TCP", 80)));
++    }
++
++    #[test]
++    fn local_access_does_not_open_loopback_or_multicast() {
++        let mut stack = stack(false);
++        let local = "192.168.1.1:443".parse::<SocketAddrV4>().unwrap();
++        let flags = answer_to_syn(&mut stack, local).expect("TCP must answer");
++        assert_ne!(flags & 0x04, 0);
++        assert!(stack.tcp.is_empty());
++        stack.local_network = true;
++        for protocol in ["TCP", "UDP"] {
++            assert_eq!(stack.host_address(protocol, local), Some(local.into()));
++            for ip in [GATEWAY, Ipv4Addr::LOCALHOST, Ipv4Addr::BROADCAST, Ipv4Addr::new(224, 0, 0, 251)] {
++                assert_eq!(stack.host_address(protocol, SocketAddrV4::new(ip, 443)), None);
++            }
++        }
++    }
++
++    #[test]
++    fn udp_checks_each_datagram_on_the_same_port() {
++        let mut stack = stack(true);
++        let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let guest = SocketAddrV4::new(FIRST_GUEST, 40000);
++        let key = UdpKey { guest, dns: false };
++        for ip in [GATEWAY, Ipv4Addr::new(192, 168, 1, 1)] {
++            let datagram = udp_datagram(guest, SocketAddrV4::new(ip, port), b"test");
++            let header = ipv4_header(FIRST_GUEST, ip, PROTOCOL_UDP, datagram.len(), 1, 0x4000);
++            stack.guest_udp(&Ipv4::parse(&[header, datagram].concat()).unwrap());
++            assert_eq!(stack.udp[&stack.udp_keys[&key]].server, listener.local_addr().unwrap());
++        }
++        assert!(stack.refusals.contains_key(&("UDP", port)));
++    }
++
++    #[test]
++    fn chatter_on_the_link_is_dropped_without_a_line() {
++        let mut stack = stack(false);
++        stack.local_network = true;
++        let guest = SocketAddrV4::new(FIRST_GUEST, 5353);
++        for ip in [Ipv4Addr::new(224, 0, 0, 251), Ipv4Addr::BROADCAST, SUBNET_BROADCAST] {
++            let datagram = udp_datagram(guest, SocketAddrV4::new(ip, 5353), b"mdns");
++            let header = ipv4_header(FIRST_GUEST, ip, PROTOCOL_UDP, datagram.len(), 1, 0x4000);
++            stack.guest_udp(&Ipv4::parse(&[header, datagram].concat()).unwrap());
++        }
++        assert!(stack.refusals.is_empty() && stack.udp.is_empty());
++    }
++
++    #[test]
++    fn one_socket_hears_every_loopback_server_it_talks_to() {
++        let mut stack = stack(true);
++        let servers = [(); 2].map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
++        let guest = SocketAddrV4::new(FIRST_GUEST, 40000);
++        let mut flow = None;
++        for server in &servers {
++            server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
++            let datagram = udp_datagram(guest, SocketAddrV4::new(GATEWAY, server.local_addr().unwrap().port()), b"hello");
++            let header = ipv4_header(FIRST_GUEST, GATEWAY, PROTOCOL_UDP, datagram.len(), 1, 0x4000);
++            stack.guest_udp(&Ipv4::parse(&[header, datagram].concat()).unwrap());
++            flow = Some(server.recv_from(&mut [0; 16]).unwrap().1);
++        }
++        // The first one answers after the second one was asked.
++        servers[0].send_to(b"late", flow.unwrap()).unwrap();
++        let token = stack.udp_keys[&UdpKey { guest, dns: false }];
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while stack.out.is_empty() && Instant::now() < deadline {
++            stack.receive_udp(token);
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        let reply = Ipv4::parse(&stack.out.first().expect("the answer reaches Android")[14..]).unwrap();
++        let port = u16::from_be_bytes([reply.data[0], reply.data[1]]);
++        assert_eq!((reply.source, port), (GATEWAY, servers[0].local_addr().unwrap().port()));
++    }
++
++    #[test]
++    fn only_the_virtual_addresses_answer_echo_on_the_link() {
++        let mut stack = stack(false);
++        stack.icmp = None;
++        let request = [8, 0, 0xf7, 0xff, 0, 0, 0, 0];
++        for ip in [GATEWAY, DNS, Ipv4Addr::new(10, 1, 2, 3), Ipv4Addr::LOCALHOST] {
++            let header = ipv4_header(FIRST_GUEST, ip, PROTOCOL_ICMP, request.len(), 1, 0x4000);
++            stack.guest_ping(&Ipv4::parse(&[header, request.to_vec()].concat()).unwrap());
++            if ip == GATEWAY || ip == DNS {
++                let frame = stack.out.pop().expect("answered by the engine");
++                let reply = Ipv4::parse(&frame[14..]).unwrap();
++                assert_eq!((reply.source, reply.destination, reply.data[0]), (ip, FIRST_GUEST, 0));
++                assert_eq!(checksum(&reply.data, 0), 0);
++            }
++            assert!(stack.out.is_empty() && stack.pings.is_empty());
++        }
++        assert!(stack.refusals.contains_key(&("ICMP", 0)));
+     }
+ 
+     #[test]
+@@ -1366,12 +1566,14 @@ mod tests {
+         let mut stack = stack(false);
+         let start = Instant::now();
+         let later = |seconds| start + Duration::from_secs(seconds);
+-        assert!(stack.should_log_refusal(false, 5432, start));
+-        assert!(!stack.should_log_refusal(false, 5432, later(59)));
+-        assert!(stack.should_log_refusal(false, 6379, later(59)), "each port on its own");
+-        assert!(stack.should_log_refusal(true, 5432, later(59)), "and UDP apart from TCP");
+-        assert!(!stack.should_log_refusal(true, 5432, later(60)));
+-        assert!(stack.should_log_refusal(false, 5432, later(60)));
+-        assert!(!stack.should_log_refusal(false, 5432, later(61)));
++        assert!(stack.should_log_refusal("ICMP", 0, start));
++        assert!(stack.should_log_refusal("TCP", 0, start));
++        assert!(stack.should_log_refusal("TCP", 5432, start));
++        assert!(!stack.should_log_refusal("TCP", 5432, later(59)));
++        assert!(stack.should_log_refusal("TCP", 6379, later(59)), "each port on its own");
++        assert!(stack.should_log_refusal("UDP", 5432, later(59)), "and UDP apart from TCP");
++        assert!(!stack.should_log_refusal("UDP", 5432, later(60)));
++        assert!(stack.should_log_refusal("TCP", 5432, later(60)));
++        assert!(!stack.should_log_refusal("TCP", 5432, later(61)));
+     }
+ }
+diff --git a/engine/hvf/vmm/src/net/guard.rs b/engine/hvf/vmm/src/net/guard.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..704b6bca606c5ca276c13ead44a4893e1fd5fd49
+--- /dev/null
++++ b/engine/hvf/vmm/src/net/guard.rs
+@@ -0,0 +1,103 @@
++//! Address policy for ordinary guest traffic. Only net.rs can grant the
++//! virtual gateway and DNS exceptions, before translating those addresses.
++
++use std::net::{IpAddr, Ipv4Addr};
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(super) enum Scope {
++    Never,
++    Local,
++    Internet,
++}
++
++/// Interface address and mask. A point-to-point link contributes just
++/// the Mac's own address, with all mask bits set.
++pub(super) type Subnet = (IpAddr, IpAddr);
++
++fn subnet_contains(&(address, mask): &Subnet, ip: IpAddr) -> bool {
++    match (address, mask, ip) {
++        (IpAddr::V4(a), IpAddr::V4(m), IpAddr::V4(i)) => a & m == i & m,
++        (IpAddr::V6(a), IpAddr::V6(m), IpAddr::V6(i)) => a & m == i & m,
++        _ => false,
++    }
++}
++
++/// Apply both the fixed ranges and the Mac's current networks to the
++/// embedded address, including when it names a publicly numbered LAN.
++pub(super) fn classify(ip: IpAddr, networks: &[Subnet]) -> Scope {
++    use Scope::*;
++    let v4 = match ip {
++        IpAddr::V4(v4) => Some(v4),
++        IpAddr::V6(v6) => match v6.segments() {
++            [0, 0, 0, 0, 0, 0xffff, a, b] | [0x64, 0xff9b, 0, 0, 0, 0, a, b] => {
++                Some(Ipv4Addr::from((u32::from(a) << 16) | u32::from(b)))
++            }
++            [0, 0, 0, 0, 0, 0, ..] | [0xff00..=0xffff, ..] => return Never,
++            [0xfc00..=0xfdff | 0xfe80..=0xfebf, ..] => return Local,
++            _ => None,
++        },
++    };
++    if let Some(address) = v4 {
++        match address.octets() {
++            [0 | 127 | 224.., ..] | [10, 0, 2, _] => return Never,
++            [10, ..] | [100, 64..=127, ..] | [169, 254, ..] | [172, 16..=31, ..]
++            | [192, 168, ..] | [198, 18..=19, ..] => return Local,
++            _ => {}
++        }
++    }
++    if networks.iter().any(|net| {
++        subnet_contains(net, ip)
++            || matches!(ip, IpAddr::V6(_)) && v4.is_some_and(|a| subnet_contains(net, a.into()))
++    }) {
++        Local
++    } else {
++        Internet
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Scope::*, *};
++
++    #[test]
++    fn ipv4_ranges_and_their_ipv6_spellings() {
++        for (expected, addresses) in [
++            (Never, &["0.0.0.0", "0.255.255.255", "10.0.2.0", "10.0.2.2", "10.0.2.3",
++                "10.0.2.255", "127.0.0.1", "127.255.255.255", "224.0.0.0",
++                "239.255.255.255", "240.0.0.0", "255.255.255.255"][..]),
++            (Local, &["10.0.0.0", "10.0.1.255", "10.0.3.0", "10.255.255.255",
++                "100.64.0.0", "100.127.255.255", "169.254.0.0", "169.254.255.255",
++                "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255",
++                "198.18.0.0", "198.19.255.255"]),
++            (Internet, &["1.0.0.0", "9.255.255.255", "11.0.0.0", "100.63.255.255",
++                "100.128.0.0", "126.255.255.255", "128.0.0.0", "169.253.255.255",
++                "169.255.0.0", "172.15.255.255", "172.32.0.0", "192.167.255.255",
++                "192.169.0.0", "198.17.255.255", "198.20.0.0", "223.255.255.255"]),
++        ] {
++            for address in addresses {
++                for prefix in ["", "::ffff:", "64:ff9b::"] {
++                    let ip = format!("{prefix}{address}").parse().unwrap();
++                    assert_eq!(classify(ip, &[]), expected, "{ip}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn ipv6_ranges_and_interfaces() {
++        let networks = [
++            ("192.0.2.8".parse().unwrap(), "255.255.255.255".parse().unwrap()),
++            ("198.51.100.1".parse().unwrap(), "255.255.255.0".parse().unwrap()),
++            ("2001:db8:1::8".parse().unwrap(), "ffff:ffff:ffff:ffff::".parse().unwrap()),
++        ];
++        for (ip, expected) in [
++            ("::", Never), ("::1", Never), ("::127.0.0.1", Never), ("ff02::fb", Never),
++            ("fc00::", Local), ("fdff::1", Local), ("fe80::1", Local), ("febf::1", Local),
++            ("2001:db8:1::1", Local), ("2001:db8:2::1", Internet), ("2606:4700::1", Internet),
++            ("192.0.2.8", Local), ("192.0.2.9", Internet), ("198.51.100.33", Local),
++            ("::ffff:198.51.100.33", Local), ("64:ff9b::192.0.2.8", Local),
++        ] {
++            assert_eq!(classify(ip.parse().unwrap(), &networks), expected, "{ip}");
++        }
++    }
++}
+diff --git a/engine/hvf/vmm/src/net/interfaces.rs b/engine/hvf/vmm/src/net/interfaces.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..88e1a41856767d39107f979b62f29540896dab00
+--- /dev/null
++++ b/engine/hvf/vmm/src/net/interfaces.rs
+@@ -0,0 +1,98 @@
++//! One view per network thread. Check for a change before handling the
++//! next batch of traffic. Housekeeping also refreshes the list in case
++//! a notification was missed.
++
++use super::guard::Subnet;
++use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
++use std::ptr;
++
++unsafe extern "C" {
++    fn notify_register_check(name: *const libc::c_char, token: *mut i32) -> u32;
++    fn notify_check(token: i32, changed: *mut i32) -> u32;
++    fn notify_cancel(token: i32) -> u32;
++}
++
++pub(super) struct Changes(Option<i32>);
++
++impl Changes {
++    pub fn new() -> Self {
++        let mut token = 0;
++        let name = c"com.apple.system.config.network_change";
++        let status = unsafe { notify_register_check(name.as_ptr(), &mut token) };
++        Changes((status == 0).then_some(token))
++    }
++
++    pub fn changed(&self) -> bool {
++        // Without notifications take a fresh snapshot on every poll.
++        let Some(token) = self.0 else { return true };
++        let mut changed = 0;
++        unsafe { notify_check(token, &mut changed) != 0 || changed != 0 }
++    }
++}
++
++impl Drop for Changes {
++    fn drop(&mut self) {
++        if let Some(token) = self.0 {
++            unsafe { notify_cancel(token); }
++        }
++    }
++}
++
++/// BSD can omit trailing zero bytes from a netmask. Use the address's
++/// family for both, and never read past sa_len.
++unsafe fn octets<const N: usize>(sa: *const libc::sockaddr, offset: usize) -> [u8; N] {
++    let mut bytes = [0; N];
++    let len = unsafe { (*sa).sa_len as usize };
++    if len > offset {
++        unsafe { ptr::copy_nonoverlapping(sa.cast::<u8>().add(offset), bytes.as_mut_ptr(), N.min(len - offset)); }
++    }
++    bytes
++}
++
++pub(super) fn snapshot() -> Option<Vec<Subnet>> {
++    let mut first = ptr::null_mut();
++    if unsafe { libc::getifaddrs(&mut first) } != 0 {
++        return None;
++    }
++    let mut result = Vec::new();
++    // getifaddrs owns each entry and its socket addresses until freeifaddrs.
++    unsafe {
++        let mut next = first;
++        while !next.is_null() {
++            let entry = &*next;
++            next = entry.ifa_next;
++            let addr = entry.ifa_addr;
++            if addr.is_null() {
++                continue;
++            }
++            let mask = entry.ifa_netmask;
++            let lan = entry.ifa_flags & libc::IFF_BROADCAST as u32 != 0 && !mask.is_null();
++            match (*addr).sa_family as i32 {
++                libc::AF_INET => {
++                    let offset = std::mem::offset_of!(libc::sockaddr_in, sin_addr);
++                    let ip = Ipv4Addr::from(octets::<4>(addr, offset));
++                    let bits = if lan { octets::<4>(mask, offset) } else { [255; 4] };
++                    result.push((IpAddr::V4(ip), IpAddr::V4(bits.into())));
++                }
++                libc::AF_INET6 => {
++                    let offset = std::mem::offset_of!(libc::sockaddr_in6, sin6_addr);
++                    let ip = Ipv6Addr::from(octets::<16>(addr, offset));
++                    let bits = if lan { octets::<16>(mask, offset) } else { [255; 16] };
++                    result.push((IpAddr::V6(ip), IpAddr::V6(bits.into())));
++                }
++                _ => {}
++            }
++        }
++        libc::freeifaddrs(first);
++    }
++    (!result.is_empty()).then_some(result)
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn the_snapshot_includes_loopback() {
++        let networks = super::snapshot().expect("the Mac's network addresses");
++        assert!(networks.iter().any(|(ip, _)| ip.is_loopback()));
++    }
++}

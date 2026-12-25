@@ -386,7 +386,7 @@ Both engines have these changes.
 - Keys, touches, the gamepad and motion last only as long as the connection that set them. See [Input that lasts](#input-that-lasts).
 - `--data-size-gib` creates a sparse data disk. The engine checks the writable disks as one set and rejects malformed sparse images.
 - A display change that arrives while the guest acknowledges an earlier one is signalled again.
-- Android apps can't reach servers on the Mac's `127.0.0.1`. See [Access to the Mac's own servers](#access-to-the-macs-own-servers).
+- Android can't reach the Mac's `127.0.0.1`, the Mac's network addresses or other devices on its local networks. See [Access to the Mac's own servers](#access-to-the-macs-own-servers).
 - A guest flush syncs only the partitions written since the last one. Before, it synced all seven writable partitions. Each sync is still an `F_FULLFSYNC` that finishes before the guest gets its answer.
 - The engine skips the frames of a display that nobody watches. When a subscriber comes, it publishes the current picture at once.
 - It publishes a ring frame only if its pixels changed. Android presents every display when any of them draws, so an idle window would otherwise get as many frames as the busiest one. The engine still reads each of them back to compare.
@@ -489,11 +489,37 @@ If a `confirmed` instance answers with `rollback`, offer the update.
 
 ### Access to the Mac's own servers
 
-Android sees the Mac at `10.0.2.2`. Upstream connects that address to the Mac's `127.0.0.1`, so any app with internet permission can reach a local database or development server. This engine refuses those connections by default. TCP gets a reset, UDP is dropped, and the log names each refused port at most once a minute, for TCP and UDP apart.
+By default both engines refuse connections from Android to the Mac and to its local networks. Upstream allows both, so any app with internet permission could reach a local database, a router or a printer. Two flags open them, and neither one includes the other.
 
-Pass `--allow-host-loopback` to get the upstream behaviour back. The app has no setting for it. DNS through `10.0.2.3` and ping work either way.
+| Flag | Lets Android reach |
+| --- | --- |
+| `--allow-host-loopback` | The Mac's `127.0.0.1`, for TCP and UDP to the same port at `10.0.2.2` |
+| `--allow-local-network` | Devices on local networks, private addresses behind a VPN, and the Mac's own network addresses with every service that listens there |
 
-This covers only servers that listen on `127.0.0.1`. An app can still reach a server that listens on all of the Mac's network addresses, as another device on your network could. It can also reach the other devices on your network.
+TCP gets a reset. The engine drops UDP and echo requests. The log has a refusal at most once a minute for each protocol and port, with port 0 for echo, and leaves the address out. Discovery messages to multicast and broadcast addresses, such as mDNS, go nowhere and are not logged.
+
+macOS may still ask for [Local Network permission](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) when Android may reach local networks. That decision covers the Mac app and its helpers. The flag is for one instance.
+
+| Destination | Rule |
+| --- | --- |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | Local. Private networks, also routed ones |
+| `100.64.0.0/10`, `198.18.0.0/15` | Local. Shared carrier space and benchmarking space, which private tunnels use too |
+| `169.254.0.0/16` | Local. Link-local addresses |
+| Every address of the Mac, and every subnet on an interface that can broadcast | Local. This covers VPN addresses of the Mac and local networks with public numbers. A public address that is routed through a VPN stays reachable |
+| `10.0.2.0/24` | Never forwarded, also if a real network has the same numbers. This is the virtual link, with the exceptions below |
+| `0.0.0.0/8`, `127.0.0.0/8` | Never forwarded |
+| `224.0.0.0/4`, `240.0.0.0/4` | Never forwarded. Multicast, reserved addresses and broadcast |
+| Other IPv4 addresses | Allowed, by the Mac's own routes and firewall |
+
+These are the exceptions on the virtual link.
+
+- `10.0.2.3:53` leads to the Mac's DNS server for TCP and UDP, also if that is on a local network. The engine reads `/etc/resolv.conf` for each UDP query and each new TCP connection. It prefers an IPv4 server and otherwise takes an IPv6 one. It takes UDP answers only from the server that was asked last.
+- An address in a DNS answer gets no special access. A connection to it is checked like any other.
+- The engine answers ping to `10.0.2.2` and `10.0.2.3` itself, whatever the flags are. It also answers DHCP.
+
+The Mac's addresses can change while Android runs. The engine reads them before it forwards anything, after each network change that macOS reports, and about once a second. It then closes TCP connections that have become local, and it checks each UDP datagram and echo both ways. If it can't read the addresses, it forwards nothing but the exceptions until it can.
+
+The virtual link has no IPv6. The rules cover IPv6 addresses all the same, including IPv4 addresses that are written as IPv6 ones.
 
 ### Flags and control commands we added
 
@@ -503,6 +529,7 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | `--label TEXT` | `-` | The app's name for the images, on first use. 1 to 128 characters of `A-Z a-z 0-9 . _ -`. `state` gives it back |
 | `--avb-key FILE` | None. `avo-vmm` needs it | The public key that must have signed the images. See [Verified boot](#verified-boot). `avo-vmm-dev` knows it only for `update` |
 | `--avb-min-rollback INDEX` | 0 | The lowest rollback index that may run, for all images |
+| `--allow-local-network` | Off | Lets Android reach local devices and the Mac's network addresses. See [Access to the Mac's own servers](#access-to-the-macs-own-servers) |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
@@ -566,6 +593,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
 | `instance-state` | `avo-vmm state`, `--label` and exit 81. See [Instance storage](#instance-storage) |
 | `live-microphone` | `microphone on` reaches a recording that is already running |
+| `local-network-guard` | Android can't reach local networks or the Mac's network addresses unless you pass `--allow-local-network` |
 | `loopback-guard` | Android can't reach the Mac's `127.0.0.1` unless you pass `--allow-host-loopback` |
 | `milestones` | The `milestone` events, if the image sends them. See [Milestones](#milestones) |
 | `min-rollback` | `--avb-min-rollback`. Only in `avo-vmm` |
@@ -831,7 +859,7 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-Patches 0033 and 0034 have not run with Android, and their tests are not in the numbers below.
+Patches 0033 to 0035 have not run with Android, and their tests are not in the numbers below.
 
 The engine's own tests pass for both engines, with 299 passed and 5 ignored for `avo-vmm`, and 278 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed releases on an M3 Pro and refused changed ones. This version has not run with a guest.
 
