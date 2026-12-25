@@ -1,16 +1,18 @@
 {
-  "version": 1,
+  "version": 2,
+  "engineStages": ["main", "instances", "updates"],
+  "activeEngine": "main",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
     "changed-frames": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "data-size": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
-    "instance-state": {"status": "held", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
+    "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "loopback-guard": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
-    "milestones": {"status": "held", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
-    "min-rollback": {"status": "app-only", "variants": [], "app": "main", "smoke": "main", "releaseRequired": true},
+    "milestones": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
+    "min-rollback": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true},
     "motion": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true},
     "private-folders": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "return-free-memory": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
@@ -18,8 +20,8 @@
     "subscribe-displays": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
     "surface-subscriptions": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},
     "surfaces": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},
-    "updates-in-place": {"status": "app-held", "variants": [], "app": "held", "smoke": "held"},
-    "verified-boot": {"status": "held-avb", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true}
+    "updates-in-place": {"status": "updates", "variants": ["avo-vmm"], "app": "held", "smoke": "held"},
+    "verified-boot": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true}
   },
   "samples": {
     "<display>": "2", "<width>": "640", "<height>": "480", "<hz>": "75",
@@ -36,7 +38,9 @@
     "<x>": "33", "<y>": "66", "<x1>": "0", "<y1>": "1", "<x2>": "90", "<y2>": "100",
     "<path>": "shot.bmp", "<down-kbps>": "256", "<up-kbps>": "64", "<latency-ms>": "50",
     "<bars>": "3", "<device>": "Apple M3", "<port>": "1024",
-    "<dir>": "instance", "<file>": "public.key", "<images>": "images", "<label>": "v2"
+    "<dir>": "instance", "<file>": "public.key", "<images>": "images", "<label>": "v2",
+    "<index>": "1796428801", "<count>": "4", "<MiB>": "4096", "<GiB>": "64",
+    "<widthxheight>": "720x1280", "<Hz>": "60"
   },
   "commands": {
     "camera": {"status": "main", "args": ["feed"], "app": "main", "reply": "jpeg-stream"},
@@ -63,7 +67,7 @@
     "swipe": {"status": "main", "args": ["<x1> <y1> <x2> <y2> <ms>?"]},
     "tap": {"status": "main", "args": ["<x> <y>"]},
     "touch": {"status": "main", "args": ["<display> <id:x:y>*"], "app": "main", "sim": true},
-    "update-confirm": {"status": "app-held", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "]}
+    "update-confirm": {"status": "updates", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "]}
   },
   "events": {
     "audio": {"status": "main", "args": ["playback <epoch> shm:<name>"], "app": "main"},
@@ -75,7 +79,7 @@
     "frames-off": {"status": "main", "args": ["<display>"], "app": "main", "sim": true},
     "gpu": {"status": "main", "args": ["active <device>", "context", "first-frame <display>", "stalled <ms>"], "app": "main"},
     "microphone": {"status": "main", "args": [""]},
-    "milestone": {"status": "held", "args": ["start|data|boot|unlock"], "app": "held"},
+    "milestone": {"status": "instances", "args": ["start|data|boot|unlock"], "app": "held"},
     "paused": {"status": "main", "args": [""], "app": "main", "sim": true},
     "resumed": {"status": "main", "args": ["<ms>"], "app": "main", "sim": true},
     "sound": {"status": "main", "args": ["playback|capture on|off"]},
@@ -85,13 +89,28 @@
   "verbs": {
     "--features": {"status": "main", "args": [""], "app": "main"},
     "--version": {"status": "main", "args": [""], "app": "main"},
-    "cuttlefish": {"status": "main", "args": ["<images>"], "app": "main"},
-    "state": {"status": "held", "args": ["--instance <dir>"], "app": "held"},
-    "update": {"status": "app-held", "args": ["<images> --instance <dir> --avb-key <file>", "<images> --instance <dir> --avb-key <file> --label <label>", "--revert --instance <dir> --avb-key <file>"], "app": "held"}
+    "cuttlefish": {
+      "status": "main", "app": "main",
+      "args": ["<images> --runtime <dir> --instance <dir> --data-size-gib <GiB> --cpus <count> --mem <MiB> --display <widthxheight> --refresh-rate <Hz> --no-microphone --exit-on-reboot"],
+      "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory"],
+      "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback"]
+    },
+    "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
+    "update": {
+      "status": "updates", "app": "held", "feature": "updates-in-place",
+      "args": [
+        "<images> --instance <dir> --avb-key <file>",
+        "<images> --instance <dir> --avb-key <file> --label <label>",
+        "<images> --instance <dir> --avb-key <file> --avb-min-rollback <index>",
+        "<images> --instance <dir> --avb-key <file> --avb-min-rollback <index> --label <label>",
+        "--revert --instance <dir> --avb-key <file>",
+        "--revert --instance <dir> --avb-key <file> --avb-min-rollback <index>"
+      ]
+    }
   },
   "flags": {
-    "--avb-key": {"status": "held-avb", "arg": "file", "app": "main", "feature": "verified-boot"},
-    "--avb-min-rollback": {"status": "app-only", "arg": "index", "app": "main", "feature": "min-rollback"},
+    "--avb-key": {"status": "updates", "arg": "file", "app": "main", "feature": "verified-boot"},
+    "--avb-min-rollback": {"status": "updates", "arg": "index", "app": "main", "feature": "min-rollback"},
     "--cameras": {"status": "main", "arg": "back|front", "app": "main"},
     "--cpus": {"status": "main", "arg": "count", "app": "main"},
     "--data-size-gib": {"status": "main", "arg": "GiB", "app": "main"},
@@ -100,12 +119,12 @@
     "--gfxstream-dir": {"status": "main", "arg": "dir", "app": "main"},
     "--gpu": {"status": "main", "arg": "gfxstream", "app": "main"},
     "--instance": {"status": "main", "arg": "dir", "app": "main"},
-    "--label": {"status": "held", "arg": "label", "app": "held"},
+    "--label": {"status": "instances", "arg": "label", "app": "held"},
     "--mem": {"status": "main", "arg": "MiB", "app": "main"},
     "--no-microphone": {"status": "main", "app": "main"},
     "--refresh-rate": {"status": "main", "arg": "Hz", "app": "main"},
     "--return-free-memory": {"status": "main", "app": "main"},
-    "--revert": {"status": "app-held", "app": "held"},
+    "--revert": {"status": "updates", "app": "held"},
     "--runtime": {"status": "main", "arg": "dir", "app": "main"}
   },
   "exits": {
@@ -115,31 +134,31 @@
     "75": {"status": "main", "constant": "EXIT_GPU_UNAVAILABLE", "subject": "gpu", "app": "main"},
     "76": {"status": "main", "constant": "EXIT_FACTORY_RESET", "app": "main"},
     "77": {"status": "main", "constant": "EXIT_GUEST_REBOOT", "app": "main"},
-    "78": {"status": "held-avb", "constant": "EXIT_NOT_VERIFIED", "subject": "verified boot", "partition": true, "words": ["no-key", "missing", "malformed", "unsigned", "key", "signature", "hash", "flags", "rollback"], "app": "main"},
+    "78": {"status": "updates", "feature": "verified-boot", "constant": "EXIT_NOT_VERIFIED", "subject": "verified boot", "partition": true, "words": ["no-key", "missing", "malformed", "unsigned", "key", "signature", "hash", "flags", "rollback"], "app": "main"},
     "79": {"status": "main", "constant": "EXIT_OTHER_BOOT_STATE", "subject": "<instance>", "app": "main"},
-    "80": {"status": "app-held", "subject": "update", "words": ["no-clone", "no-space", "pending", "older", "developer", "io", "not-pending"], "app": "held"},
-    "81": {"status": "held", "constant": "EXIT_INSTANCE", "subject": "instance", "words": ["busy", "old-layout", "new-layout", "damaged"], "app": "held", "appOnlyWords": ["none"]},
-    "82": {"status": "app-held", "subject": "android", "words": ["wipe"], "app": "held"},
+    "80": {"status": "updates", "constant": "EXIT_UPDATE", "subject": "update", "words": ["no-clone", "no-space", "pending", "older", "developer", "io", "not-pending"], "app": "held"},
+    "81": {"status": "instances", "constant": "EXIT_INSTANCE", "subject": "instance", "words": ["busy", "old-layout", "new-layout", "damaged"], "app": "held", "updateWords": ["none"]},
+    "82": {"status": "updates", "constant": "EXIT_WIPE_WHILE_PENDING", "subject": "android", "words": ["wipe"], "app": "held"},
     "101": {"status": "main", "constant": "EXIT_PANIC"}
   },
   "state": {
-    "state": {"status": "held", "values": ["none", "confirmed", "old-layout", "new-layout", "damaged"], "appOnlyValues": ["pending"]},
-    "reason": {"status": "held", "values": ["no-manifest", "manifest", "disks", "unknown-disks"]},
-    "current": {"status": "held", "type": "positive"},
-    "label": {"status": "held", "type": "label-or-dash"},
-    "vbmeta": {"status": "held", "type": "sha256"},
-    "boot": {"status": "held", "values": ["orange", "green"]},
-    "key": {"status": "held", "type": "sha256"},
-    "android": {"status": "held", "type": "version"},
-    "patch-system": {"status": "held", "type": "date"},
-    "patch-vendor": {"status": "held", "type": "date"},
-    "patch-boot": {"status": "held", "type": "date"},
-    "rollback": {"status": "held", "type": "unsigned"},
-    "data-size": {"status": "held", "type": "positive"},
-    "clone": {"status": "held", "values": ["yes", "no"]},
-    "previous": {"status": "app-held", "type": "positive"},
-    "previous-label": {"status": "app-held", "type": "label-or-dash"},
-    "previous-vbmeta": {"status": "app-held", "type": "sha256"},
-    "attempts": {"status": "app-held", "type": "unsigned"}
+    "state": {"status": "instances", "values": ["none", "confirmed", "old-layout", "new-layout", "damaged"], "updateValues": ["pending"]},
+    "reason": {"status": "instances", "values": ["no-manifest", "manifest", "disks", "unknown-disks"]},
+    "current": {"status": "instances", "type": "positive"},
+    "label": {"status": "instances", "type": "label-or-dash"},
+    "vbmeta": {"status": "instances", "type": "sha256"},
+    "boot": {"status": "instances", "values": ["orange", "green"]},
+    "key": {"status": "instances", "type": "sha256"},
+    "android": {"status": "instances", "type": "version"},
+    "patch-system": {"status": "instances", "type": "date"},
+    "patch-vendor": {"status": "instances", "type": "date"},
+    "patch-boot": {"status": "instances", "type": "date"},
+    "rollback": {"status": "instances", "type": "unsigned"},
+    "data-size": {"status": "instances", "type": "positive"},
+    "clone": {"status": "instances", "values": ["yes", "no"]},
+    "previous": {"status": "updates", "type": "positive"},
+    "previous-label": {"status": "updates", "type": "label-or-dash"},
+    "previous-vbmeta": {"status": "updates", "type": "sha256"},
+    "attempts": {"status": "updates", "type": "unsigned"}
   }
 }

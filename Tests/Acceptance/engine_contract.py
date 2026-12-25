@@ -19,6 +19,7 @@ def unique_keys(pairs):
 
 CONTRACT = json.loads((ROOT / "Tools/Engine/contract.json").read_text(encoding="utf-8"),
                       object_pairs_hook=unique_keys)
+ENGINES = CONTRACT["engineStages"]
 
 
 def without_comments(source):

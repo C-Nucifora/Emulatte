@@ -621,23 +621,25 @@ Only the release engine lists `guarded-revert`, `min-rollback`, `updates-in-plac
 
 [contract.json](contract.json) records the words each variant advertises, the lines on `control.sock`, the arguments the app passes, exit codes and the fields of a `state` reply. The tests read it directly. There is no code generation.
 
-The `status` field tells you where to find the engine code.
+Version 2 lists the patch series in `engineStages`. Each series includes the earlier ones. An entry's `status` gives the first series that implements it.
 
-| Status | Implementation |
+| Stage | Engine patches |
 | --- | --- |
-| `main` | In the main patch series |
-| `held` | In the instance or milestone patches on `work/mac-engine-7` |
-| `held-avb` | In the older release-only verified boot patches on `work/avb-review` |
-| `app-only` | Used by the current app with no implementation in the engine series |
-| `app-held` | Expected by `work/app-updates` with no engine implementation yet |
+| `main` | Current engine at `7e6d9d4` |
+| `instances` | Instance state and boot milestones at `c09b0c9` |
+| `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 
-`app` marks the words Swift uses on main or on the held app branch. `appOnlyWords` and `appOnlyValues` record additions to an existing exit or state field. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test. A fixture can advertise a feature before the engine has it.
+The default check uses `activeEngine`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check another series before promotion, use its own checkout script and patches, then run e.g. `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
-`releaseRequired` marks the words the packaging scripts require. The current engine series lacks both `verified-boot` and `min-rollback`. The app passes the built-in key's minimum rollback index as `--avb-min-rollback` only when it has a floor and the engine advertises `min-rollback`. The minimum image sequence applies to downloads and new instances. It never goes to the engine.
+`app` marks the words Swift uses on main or in the held update client. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test. A fixture can advertise a feature before the engine has it.
+
+`releaseRequired` marks the words packaging requires. The current engine lacks both `verified-boot` and `min-rollback`. In the updates series, only the release binary advertises those words and `updates-in-place`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
+
+The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
 Each string in `args` is one form after the command, event or verb. An empty string means no arguments. Angle brackets name fields with examples in `samples`. A vertical bar separates alternatives. The suffixes `?`, `*` and `+` mean optional, zero or more and one or more. For example, `display` takes `<display> <width> <height> <hz>?` or `<display> off`. An exit can lack a stable word. Exit 78 adds a partition before the word.
 
-To add a feature, put the word in `features.rs`, export the patches and update the table above. Add it under `features` with its status and the binaries that print it. Mark each consumer that uses it. Add any new lines, flags or replies and exercise them in the corresponding client or simulator tests. Change held entries to `main` as their code lands.
+To add a feature, put the word in `features.rs`, export the patches and update the table above. Add it under `features` with its status and the binaries that print it. Mark each consumer that uses it. Add any new lines, flags or replies and exercise them in the corresponding client or simulator tests.
 
 Run these checks from the repository root on Linux. Set `engine_dir` to a new directory outside the repository for the patched engine.
 
@@ -648,7 +650,7 @@ python3 -B -m unittest discover -s Tests/Acceptance
 PATH="$(Tools/linux-swift.sh):$PATH" swift test --filter EngineContractTests
 ```
 
-The first check reads the patched Rust source at the `series` tag and just before the first hardening patch. It checks held code when the corresponding Rust module exists. The offline tests inspect Swift launch code, run the portable Swift encoders and parsers, and talk to the simulator over a socket. Source checks depend on the spelling of the dispatch and format expressions. They can't establish how a running guest behaves.
+The first check reads the patched Rust source at the `series` tag and just before the first hardening patch. It compares the release and developer variants against the selected series. The offline tests inspect Swift launch code, run the portable Swift encoders and parsers, and talk to the simulator over a socket. Source checks depend on the spelling of the dispatch and format expressions. They can't establish how a running guest behaves.
 
 ### Frames in IOSurfaces
 

@@ -4,13 +4,14 @@ Run separately from unittest discovery so the offline tests never need Git or
 an upstream download. The Linux CI job prepares the same checkout as Engine CI.
 """
 
+import argparse
 from pathlib import Path
 import re
 import subprocess
 import sys
 import unittest
 
-from engine_contract import CONTRACT, quoted, without_comments
+from engine_contract import CONTRACT, ENGINES, quoted, without_comments
 
 
 def git(*args):
@@ -32,22 +33,31 @@ def sources(revision):
     return result
 
 
+def parser_flags(body):
+    """Read one match at a time. Boot uses value(i), update uses value()."""
+    arms = re.split(r'^\s*("--[\w-]+"(?: \| "--[\w-]+")*) => ', body, flags=re.M)
+    return {flag: bool(re.search(r'\bvalue\(i?\)\?', code))
+            for names, code in zip(arms[1::2], arms[2::2]) for flag in quoted(names)}
+
+
 class EngineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         commits = git("log", "--reverse", "--format=%H %s", "upstream..series").splitlines()
         first = next(line.split()[0] for line in commits if line.split()[1] == "harden")
         cls.builds = {"avo-vmm": sources("series"), "avo-vmm-dev": sources(first + "^")}
+        cls.stages = ENGINES[:ENGINES.index(ENGINE) + 1]
 
-    def entries(self, files, group):
-        # Staged patches can land separately. Never infer presence from the
-        # word under test: removing it must still break the check.
-        for name, item in CONTRACT[group].items():
-            marker = "milestones.rs" if name in ("milestone", "milestones") else "instance.rs"
-            if item["status"] == "held-avb" and "avb.rs" in files:
-                yield name, item
-            elif item["status"] == "main" or (item["status"] == "held" and marker in files):
-                yield name, item
+    def entries(self, group):
+        return ((name, item) for name, item in CONTRACT[group].items() if item["status"] in self.stages)
+
+    def test_series(self):
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary, engine=ENGINE):
+                for module in ("instance.rs", "milestones.rs"):
+                    self.assertEqual(module in files, "instances" in self.stages, module)
+                avb = CONTRACT["features"][CONTRACT["exits"]["78"]["feature"]]
+                self.assertEqual("avb.rs" in files, avb["status"] in self.stages and binary in avb["variants"])
 
     def test_features_and_variant(self):
         for binary, files in self.builds.items():
@@ -57,7 +67,7 @@ class EngineTests(unittest.TestCase):
                 features = files["features.rs"]
                 body = re.search(r'const FEATURES:.*?=\s*\[(.*?)\];', features, re.S)
                 self.assertIsNotNone(body)
-                expected = [word for word, item in self.entries(files, "features")
+                expected = [word for word, item in self.entries("features")
                             if binary in item["variants"]]
                 self.assertCountEqual(quoted(body[1]), expected)
                 self.assertIn('FEATURES.join(" ")', features)
@@ -78,7 +88,7 @@ class EngineTests(unittest.TestCase):
                 names.update(re.findall(r'words.first\(\) == Some\(&"(\w+)"\)', control))
                 surfaces = files["virtio/gpu/surfaces.rs"]
                 names.update(re.findall(r'(?:words\[0\] == |\()"(surface-[a-z-]+)"', surfaces))
-                self.assertEqual(names, {name for name, _ in self.entries(files, "commands")})
+                self.assertEqual(names, {name for name, _ in self.entries("commands")})
                 self.assertIn('word.starts_with("surface-")', control)
 
     def test_command_arguments(self):
@@ -110,7 +120,7 @@ class EngineTests(unittest.TestCase):
             source = "\n".join(files.values())
             # Count formatted arguments, including the named ones in Rust.
             formats = re.findall(r'(?:format!|emit(?:_sticky)?)\(\s*"([^"]+)"', source)
-            for name, entry in self.entries(files, "events"):
+            for name, entry in self.entries("events"):
                 for args in entry["args"]:
                     with self.subTest(binary=binary, event=name, args=args):
                         fields = [name, *args.split()]
@@ -118,41 +128,110 @@ class EngineTests(unittest.TestCase):
                         self.assertTrue(any(len(s.split()) == len(fields) and all(
                             value.startswith("{") or value in field.split("|")
                             for value, field in zip(s.split(), fields)) for s in matches), matches)
-            if "milestones.rs" in files:
+            if "instances" in self.stages:
                 words = re.search(r'const MILESTONES:.*?=\s*\[(.*?)\];', files["milestones.rs"], re.S)
                 self.assertEqual(quoted(words[1]), CONTRACT["events"]["milestone"]["args"][0].split("|"))
+                self.assertIn('emit_sticky(format!("milestone {}"', files["milestones.rs"])
 
     def test_cli(self):
+        launch = CONTRACT["verbs"]["cuttlefish"]
         for binary, files in self.builds.items():
-            main = files["main.rs"]
-            verbs = set(re.findall(r'Some\("([\w-]+)"\)', main.split("fn main()")[1]))
-            flags = dict(re.findall(r'^\s*"(--[\w-]+)" => (.*?)(?=^\s*"(?:--|$)|^\s*other )',
-                                    main, re.M | re.S))
-            self.assertIn(f'Some("{CONTRACT["flags"]["--gpu"]["arg"]}")', main)
-            for camera in CONTRACT["flags"]["--cameras"]["arg"].split("|"):
-                self.assertIn(f'"{camera}" =>', files["camera.rs"])
-            for group, found in (("verbs", verbs), ("flags", flags)):
-                active = dict(self.entries(files, group))
-                for name in CONTRACT[group]:
-                    with self.subTest(binary=binary, name=name):
-                        self.assertEqual(name in found, name in active)
-                        if group == "flags" and name in active:
-                            self.assertEqual("value(i)" in flags[name], "arg" in active[name])
+            with self.subTest(binary=binary):
+                main = files["main.rs"]
+                verbs = set(re.findall(r'Some\("([\w-]+)"\)', main.split("fn main()")[1]))
+                self.assertEqual(verbs & CONTRACT["verbs"].keys(), dict(self.entries("verbs")).keys())
+                self.assertIn(f'Some("{CONTRACT["flags"]["--gpu"]["arg"]}")', main)
+                for camera in CONTRACT["flags"]["--cameras"]["arg"].split("|"):
+                    self.assertIn(f'"{camera}" =>', files["camera.rs"])
+                boot = main.split("fn parse(")[1].split("\n}")[0]
+                self.assertIn("images.ok_or(USAGE)?", boot)
+                flags = parser_flags(boot)
+                expected = {}
+                for flag, entry in self.entries("flags"):
+                    if flag == "--revert":
+                        continue
+                    if "feature" in entry and binary not in CONTRACT["features"][entry["feature"]]["variants"]:
+                        continue
+                    expected[flag] = "arg" in entry
+                self.assertEqual(flags.keys(), expected.keys() | set(launch["engineOnly"]))
+                self.assertEqual({k: flags[k] for k in expected}, expected)
+                if "instances" in self.stages:
+                    self.assertIn('[flag, instance] if flag == "--instance"', main)
+                    self.assertIn("instance::state(Path::new(instance))", main)
+                if "updates" in self.stages:
+                    self.check_update(binary, files, boot)
+
+    def check_update(self, binary, files, boot):
+        main = files["main.rs"]
+        update = main.split("fn parse_update(")[1].split("\n}")[0]
+        verb = CONTRACT["verbs"]["update"]
+        names = {field for form in verb["args"] for field in form.split() if field.startswith("--")}
+        self.assertEqual(parser_flags(update), {name: "arg" in CONTRACT["flags"][name] for name in names})
+        self.assertIn('Some("update") => parse_update(&args[1..]).and_then(cuttlefish::update)', main)
+        self.assertIn("images.is_some() == revert", update)
+        self.assertIn("instance.ok_or(", update)
+        self.assertIn('"--instance" => instance = Some(PathBuf::from(value()?))', update)
+        self.assertIn('label = Some(parse_label(value(i)?)?)', boot)
+        self.assertIn('"--revert" => revert = true', update)
+        self.assertIn('"--label" => label = parse_label(value()?)?', update)
+        engine = files["cuttlefish.rs"]
+        self.assertIn("None => instance::revert(instance, &boot, check)", engine)
+        self.assertIn("Some(images) => instance::update(", engine)
+        if binary in CONTRACT["features"][verb["feature"]]["variants"]:
+            for body, value in ((boot, "value(i)?"), (update, "value()?")):
+                self.assertIn(f'"--avb-key" => avb_key = Some(PathBuf::from({value}))', body)
+                self.assertIn(f'"--avb-min-rollback" => avb_min_rollback = parse_index(&{value})?', body)
+            self.assertIn("Trust::new(options.avb_key.as_deref(), options.avb_min_rollback)", engine)
+            self.assertIn("Trust::new(avb_key.as_deref(), *avb_min_rollback)", engine)
+            self.assertIn("(update.check)(&folder(update.instance, new), &ready.rollback)?", files["instance.rs"])
+            self.assertIn("check(&folder(instance, previous.number), &ready.rollback)?", files["instance.rs"])
+        else:
+            # Both binaries parse update. Only the signed engine can carry it out.
+            self.assertIn('"--avb-key" | "--avb-min-rollback" => _ = value()?', update)
+            self.assertIn("instance::Boot::Orange", engine)
+            self.assertIn("open(instance, &update.boot)?", files["instance.rs"])
+            self.assertIn("open(instance, boot)?", files["instance.rs"])
+            self.assertRegex(files["instance.rs"], r'if \*boot == Boot::Orange \{\s*return Err\(Problem::Update\("developer"')
+
+    def test_confirmation(self):
+        if "updates" not in self.stages:
+            return
+        self.assertEqual(CONTRACT["commands"]["update-confirm"]["args"], ["<current>"])
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                self.assertIn('Some("update-confirm") => crate::cuttlefish::confirm_update(u32::try_from(int(1)?)',
+                              files["control.rs"])
+                confirm = files["instance.rs"].split("pub fn confirm(")[1].split("\n    }")[0]
+                self.assertLess(confirm.index("ready.current.number != number"), confirm.index("ready.waiting.is_none()"))
+                self.assertRegex(confirm, r'if ready.waiting.is_none\(\) \{\s*return Ok\(\(\)\)')
+                for prefix in CONTRACT["commands"]["update-confirm"]["errors"]:
+                    self.assertIn(f'format!("{prefix}', confirm)
+                self.assertIn("ready.waiting.take()", confirm)
+                self.assertIn("ready.rollback.entry(location)", confirm)
 
     def test_exits(self):
         for binary, files in self.builds.items():
             with self.subTest(binary=binary):
                 engine = files["cuttlefish.rs"]
                 codes = dict(re.findall(r'const (EXIT_\w+): i32 = (\d+);', engine))
-                expected = {entry["constant"]: code for code, entry in self.entries(files, "exits")
+                expected = {entry["constant"]: code for code, entry in self.entries("exits")
                             if "constant" in entry}
                 self.assertEqual(codes, expected)
-                for code, entry in self.entries(files, "exits"):
+                for code, entry in self.entries("exits"):
                     if "constant" not in entry:
                         self.assertIn(f"cuttlefish::exit({code})", files["main.rs"])
                     if "subject" in entry:
                         subject = entry["subject"].replace("<instance>", "{}")
                         self.assertRegex(engine, rf'error: {re.escape(subject)}:[^\n]*\n\s*exit\({entry["constant"]}\)')
+                if "updates" in self.stages:
+                    update = CONTRACT["exits"]["80"]
+                    words = re.findall(r'Problem::Update\("([\w-]+)"', files["instance.rs"] + engine)
+                    self.assertEqual(set(words), set(update["words"]))
+                    wipe = CONTRACT["exits"]["82"]
+                    self.assertIn(f'error: {wipe["subject"]}: {wipe["words"][0]}:', engine)
+                    self.assertRegex(engine, r'if instance\.is_pending\(\) \{\s*eprintln!.*\s*exit\(EXIT_WIPE_WHILE_PENDING\)')
+                    self.assertRegex(engine, r'options.exit_on_reboot \|\| instance\.is_pending\(\) => \{'
+                                             r'\s*eprintln!.*\s*exit\(EXIT_GUEST_REBOOT\)')
                 if "avb.rs" in files:
                     avb = files["avb.rs"]
                     words = re.findall(r'(?:refuse\([^,]+, |word: )"([\w-]+)"', avb)
@@ -160,7 +239,9 @@ class EngineTests(unittest.TestCase):
                     self.assertIn('self.partition, self.word, self.why', avb)
                 if "instance.rs" in files:
                     words = re.findall(r'(?:refused|Problem::Refused)\("([\w-]+)"', files["instance.rs"])
-                    self.assertEqual(set(words), set(CONTRACT["exits"]["81"]["words"]))
+                    instance = CONTRACT["exits"]["81"]
+                    extra = instance["updateWords"] if "updates" in self.stages else []
+                    self.assertEqual(set(words), set(instance["words"] + extra))
 
     def test_state(self):
         for binary, files in self.builds.items():
@@ -170,10 +251,19 @@ class EngineTests(unittest.TestCase):
                 source = files["instance.rs"]
                 state = source.split("pub fn state(")[1].split("\n}")[0]
                 keys = set(re.findall(r'\b([a-z][a-z-]*)=', state))
-                self.assertEqual(keys, dict(self.entries(files, "state")).keys())
-                for key in ("state", "boot"):
-                    self.assertCountEqual(re.findall(rf'{key}=([a-z-]+)', state),
-                                          CONTRACT["state"][key]["values"])
+                self.assertEqual(keys, dict(self.entries("state")).keys())
+                values = re.findall(r'state=([a-z-]+)', state)
+                expected = CONTRACT["state"]["state"]["values"]
+                if "updates" in self.stages:
+                    self.assertIn("state={state} current={number} label={label} vbmeta={vbmeta}", state)
+                    self.assertIn('None => "confirmed".into()', state)
+                    self.assertIn('Some(waiting) => format!("pending attempts={}", waiting.attempts)', state)
+                    self.assertIn("previous={number} previous-label={label} previous-vbmeta={vbmeta}", state)
+                    waiting = state.split("let state = match &ready.waiting {")[1].split("};")[0]
+                    values += re.findall(r'=> (?:format!\()?"([a-z-]+)', waiting)
+                    expected = expected + CONTRACT["state"]["state"]["updateValues"]
+                self.assertCountEqual(values, expected)
+                self.assertCountEqual(re.findall(r'boot=([a-z-]+)', state), CONTRACT["state"]["boot"]["values"])
                 reasons = re.findall(r'Look::Damaged\("([a-z-]+)"\)', source)
                 self.assertEqual(set(reasons), set(CONTRACT["state"]["reason"]["values"]))
                 for value in CONTRACT["state"]["clone"]["values"]:
@@ -181,5 +271,9 @@ class EngineTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    TREE = Path(sys.argv.pop(1)).resolve()
-    unittest.main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tree", type=Path)
+    parser.add_argument("--engine", choices=ENGINES, default=CONTRACT["activeEngine"])
+    options, remaining = parser.parse_known_args()
+    TREE, ENGINE = options.tree.resolve(), options.engine
+    unittest.main(argv=[sys.argv[0], *remaining])

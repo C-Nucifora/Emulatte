@@ -14,6 +14,7 @@ private struct Contract: Decodable {
     let app: String?
   }
 
+  let engineStages: [String]
   let samples: [String: String]
   let variants: [String: String]
   let features: [String: Feature]
@@ -117,11 +118,14 @@ struct EngineContractTests {
     for (binary, variant) in contract.variants {
       let identity = try #require(EngineIdentity(line: "avo-vmm 0.1.0 \(variant)"))
       #expect(identity.variant == variant)
-      let words = contract.features.filter {
-        $0.value.status == "main" && $0.value.variants.contains(binary)
-      }.keys
-      let reply = words.sorted().joined(separator: " ")
-      #expect(EngineQuery.capabilities(reply) == Set(words))
+      var words = Set<String>()
+      for stage in contract.engineStages {
+        words.formUnion(contract.features.filter {
+          $0.value.status == stage && $0.value.variants.contains(binary)
+        }.keys)
+        let reply = words.sorted().joined(separator: " ")
+        #expect(EngineQuery.capabilities(reply) == words)
+      }
     }
   }
 }
