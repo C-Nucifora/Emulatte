@@ -1,8 +1,8 @@
 # First run on macOS
 
-No Emulatte Android image has been built or run. An ARM64 Linux diagnostic drove two native Mac launcher windows and a system display. Both windows resized, paused, resumed and closed. Android app compatibility and performance remain **unmeasured**.
+This guide lists the checks for a first run with an Android image. It records no results of its own. Treat an app's compatibility and performance as **unmeasured** until you have logged them as the last section describes.
 
-You'll need an Apple silicon Mac running macOS 15 or later, the [player and engine](../Tools/Engine/README.md) and a self-built [Android 17 arm64 `user` image](../Android/Image/README.md) with Emulatte Guest Service. Google Play is unavailable.
+You'll need an Apple silicon Mac running macOS 15 or later, the [player and engine](../Tools/Engine/README.md) and an [Android 17 arm64 `user` image](../Android/Image/README.md) with Emulatte Guest Service. Build the image yourself, or download a signed package as described below. Google Play is unavailable.
 
 ## Start or connect
 
@@ -58,7 +58,7 @@ To unlock Android, choose **Window > Show Android System** from an app window, o
 
 ## Install an app
 
-1. Drop a trusted APK, APKS, APKM or XAPK into **Installer**. Check the package ID, version, **Requested permissions** and **Selected APKs**. Android verifies signatures. The installer cannot transfer OBB files.
+1. Drop a trusted APK, APKS, APKM or XAPK into **Installer**. Check the package ID, version, **Requested permissions** and **Selected APKs**. Android verifies signatures. An XAPK's OBB files show as **Game data**, and Emulatte copies them into Android after Android confirms the install. A loose OBB file beside an APK is refused, so choose the XAPK that includes it.
 2. Click **Install…**. Emulatte opens **Android System** and transfers the selected APKs. If you close the window, click **Show Android System** in **Installer**. If another app covers the prompt, right-click inside Android System to go back.
 3. After the transfer, Android 17 may ask you to approve Emulatte Guest Service as the source. Choose the one-time option if offered. Confirm each installation in **Android System**.
 4. When **Installed** appears, click **Show Applications** and find the app.
@@ -115,6 +115,21 @@ Opting in grants Emulatte Guest Service broad notification access. It filters al
 In SuperTuxKart, choose **Game > Edit Game Controls…**. The editor opens in its own window over a still picture of the game. Choose **Add > Tap**, drag the new marker onto a touch control, click **Add Key**, press a key and click **Save**. Click inside the game and hold the key. The touch should last until you release the key or switch windows. Check that the mapping survives relaunch. Uncheck **Game > Enable Game Controls**, or press the key above Tab, to restore normal keys.
 
 With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
+
+Change a control in the editor without saving, then click **Stop** in **Android Runtime**. The app's window closes without a question. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.
+
+In a game that steers by tilting, open the editor and choose **Presets > Tilt with A, D and the arrow keys**, then **Save**. Hold A and D and check that the game leans left and right, and that it returns upright when you let go. Choose **Game > Shake** and check that the game notices one shake. Both need an engine that lists `motion`. Without it **Shake** stays disabled.
+
+## Check screenshots and recordings
+
+1. With an app showing, choose **File > Copy Screenshot** and paste into Preview. Choose **File > Save Screenshot** and find a file like `Markor Screenshot 2026-03-01 at 14.05.09.png` on the Desktop. Both should show the app's picture in Android's own pixels, without the title bar.
+2. Choose **File > Start Recording**. The line under the window's title should count up from `Recording 0:00`, and the menu item should read **Stop Recording**. Use the app, resize the window, then cover it with another window for a few seconds.
+3. Choose **File > Stop Recording**. The Finder should show an `.mp4` on the Desktop. Play it. Expect the resized picture scaled to fit the first size, and the last picture held for as long as the window was covered.
+4. Start another recording and quit the app with Cmd-Q. Check that the file on the Desktop plays to its end. Repeat by clicking **Stop** in **Android Runtime** instead.
+
+## Check VoiceOver and typing
+
+Follow the checks at the end of the [accessibility guide](../Runtime/Accessibility/README.md) with VoiceOver on, and the typing checks in the [guest service guide](../Android/GuestService/README.md). With VoiceOver on, also cover an app's window with another window and check that VoiceOver still finds the app's controls.
 
 ## Check a local instance after restart
 
