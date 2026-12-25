@@ -29,6 +29,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "remix")]
 import engine
 import packages
 import remix
+import services
 
 # avo-vmm passes this as androidboot.fstab_suffix. libfstab reads the vendor
 # partition's copy once it is mounted and the ramdisk's before (fstab.cpp:479).
@@ -161,6 +162,9 @@ class Reader:
             release["fstab"][f"odm/etc/{FSTAB}"] = parse_fstab((fs / f"odm/etc/{FSTAB}").read_text())
         self.boot(folder, work, release)
         self.packages(fs, work, release)
+        # An APEX keeps its scripts in etc.
+        scripts = [p for p in fs.rglob("etc/init/**/*.rc")] + list((work / "apex").glob("*/etc/*.rc"))
+        release["services"] = sorted(set().union(*(services.names(p.read_text()) for p in scripts if p.is_file())))
         return release
 
     def boot(self, folder, work, release):
@@ -271,8 +275,12 @@ def rollback_indexes(release):
     return release["indexes"]
 
 
-def lowest_rollback_index(release):
-    return min(release["indexes"].values())
+def rollback_index(release):
+    """The one index that every signed struct carries."""
+    found = set(release["indexes"].values())
+    if len(found) != 1:
+        raise ValueError(f"the images carry different rollback indexes: {sorted(found)}")
+    return found.pop()
 
 
 def patch_levels(release):
@@ -312,42 +320,74 @@ def virtualization_module(release):
     return max(versions, default=None)
 
 
-# The names in the facts file. Change them here and nowhere else.
-FACTS = {
-    "avb_public_key_sha256": avb_key,
+def watched_services(release):
+    """Which of the services in services.py the release defines."""
+    return [name for name in services.WATCHED if name in release["services"]]
+
+
+def debuggable(release):
+    return one(release, "ro.debuggable") != "0"
+
+
+def secure(release):
+    return one(release, "ro.secure") == "1"
+
+
+# The names in the facts file. Change them here and nowhere else. Tools/Release/image-package.md
+# sets the form of the file and what "android" holds. The packager ignores the rest.
+ANDROID = {
+    "avbKeySha256": avb_key,
     "fingerprint": fingerprint,
+    "rollbackIndex": rollback_index,
+    "securityPatch": patch_levels,
+}
+OTHERS = {
     "release": release_number,
     "sdk": sdk_level,
-    "os_version": os_version,
-    "patch_levels": patch_levels,
-    "rollback_indexes": rollback_indexes,
-    "lowest_rollback_index": lowest_rollback_index,
-    "signers_sha256": signers_digest,
-    "composer_sha256": composer,
-    "virtualization_module": virtualization_module,
+    "osVersion": os_version,
+    "rollbackIndexes": rollback_indexes,
+    "signersSha256": signers_digest,
+    "composerSha256": composer,
+    "virtualizationModule": virtualization_module,
+    "debuggable": debuggable,
+    "secure": secure,
+    "watchedServices": watched_services,
 }
 
 
 def facts(release):
-    return {name: read(release) for name, read in FACTS.items()}
+    return {"android": {name: read(release) for name, read in ANDROID.items()},
+            **{name: read(release) for name, read in OTHERS.items()}}
 
 
-def facts_text(release):
-    return json.dumps(facts(release), indent=2) + "\n"
+def identity(folder):
+    """The digest over the images that the packager and the app use to name an image set."""
+    lines = [f"{image.name}\0{remix.sha256(image)}\n" for image in sorted(folder.glob("*.img"))]
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
 
 
-def write_facts(folder, path, version, index):
+def facts_text(release, folder):
+    head = {"kind": "emulatte-image-facts", "format": 1, "identity": identity(folder)}
+    return json.dumps(head | facts(release), indent=2) + "\n"
+
+
+def write_facts(folder, path, version, index, keep=()):
     """Write the facts of what release.py built. Stop if that is not what was asked for."""
     release = Reader().read(folder, Path("facts"))
-    check_facts(release, version, index)
-    path.write_text(facts_text(release))
+    check_facts(release, version, index, keep)
+    path.write_text(facts_text(release, folder))
 
 
-def check_facts(release, version, index):
+def check_facts(release, version, index, keep=()):
     if release_number(release) != version:
         raise ValueError(f"the images call themselves release {release_number(release)}")
     if set(rollback_indexes(release).values()) != {index}:
         raise ValueError("the images carry other rollback indexes")
+    if debuggable(release) or not secure(release):
+        raise ValueError("the images are debuggable")
+    left = [name for name in watched_services(release) if name in services.REMOVED and name not in keep]
+    if left:
+        raise ValueError(f"the images still have {', '.join(left)}")
 
 
 # Rules between two releases -------------------------------------------------
@@ -401,6 +441,18 @@ def compare(old, new, report):
     check_shared_users(old, new, report)
     check_versions(old, new, report)
     check_disks(old, new, report)
+    check_exposure(old, new, report)
+
+
+def check_exposure(old, new, report):
+    """Rules about NEW itself. Data would survive, but nobody should run it."""
+    report.line("not debuggable", ["NEW is debuggable"] * (debuggable(new) or not secure(new)),
+                "ro.debuggable=0, ro.secure=1", "Build NEW with release.py",
+                "adb could become root and read every app's data (adb daemon/main.cpp, should_drop_privileges)")
+    was, now = ([s for s in watched_services(release) if s in services.REMOVED] for release in (old, new))
+    report.line("services that report to the host", [f"NEW regains {name}" for name in now if name not in was],
+                f"none regained, {', '.join(now) or 'none'} in NEW", "Build NEW without --keep-log-stream",
+                "They send logs, crash dumps or an adb port out of Android (services.py)")
 
 
 def check_keys(old, new, report):
@@ -581,7 +633,7 @@ def main(argv):
         releases = [reader.read(folder, Path(str(n))) for n, folder in enumerate(folders)]
         os.chdir(work)
     if single:
-        print(facts_text(releases[0]), end="")
+        print(facts_text(releases[0], folders[0]), end="")
         return 0
     print(f"OLD {folders[0].name}\nNEW {folders[1].name}\n")
     report = Report()

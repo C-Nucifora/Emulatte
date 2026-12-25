@@ -2,9 +2,11 @@
 
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,12 +39,13 @@ def made(number=1, patch="2026-12-05"):
                 "ro.product.product.brand": "generic", "ro.product.product.name": "player",
                 "ro.product.product.device": "device",
                 "ro.product.build.fingerprint": fingerprint(f"100.{number}")}),
+            "system_ext/etc/build.prop": {"ro.debuggable": "0", "ro.secure": "1"},
             "vendor/build.prop": {"ro.vendor.build.security_patch": patch, "ro.vendor.boot_security_patch": patch,
                                   "ro.product.first_api_level": "37", "external_storage.projid.enabled": "1"},
         },
         "fstab": {path: [DATA, METADATA] for path in compare.FSTABS},
         "namespaces": {"100": "u:object_r:vold_key:s0", "103": "u:object_r:locksettings_key:s0"},
-        "page": 4096, "composer": "9" * 64,
+        "page": 4096, "composer": "9" * 64, "services": ["incidentd", "surfaceflinger", "traced"],
         "packages": {
             "system/system/framework/framework-res.apk":
                 dict(name="android", version=37, shared="android.uid.system", signer=PLATFORM),
@@ -151,6 +154,19 @@ class Rules(unittest.TestCase):
         # The engine keeps one number for each location.
         self.fails(lambda new: new["indexes"].update({"boot at 9": new["indexes"].pop("boot at 2")}), "rollback indexes")
 
+    def test_exposure(self):
+        def prop(key, value):
+            return lambda new: new["props"]["system_ext/etc/build.prop"].update({key: value})
+        self.fails(prop("ro.debuggable", "1"), "not debuggable")
+        self.fails(prop("ro.secure", "0"), "not debuggable")
+        text = self.fails(lambda new: new["services"].append("seriallogging"), "services that report to the host")
+        self.assertIn("regains seriallogging", text)
+        # Two test releases may both have it.
+        old, new = made(1), made(2)
+        for one in (old, new):
+            one["services"].append("seriallogging")
+        self.assertEqual(self.run_rules(old, new)[0], 0)
+
     def test_disks(self):
         ramdisk, vendor = sorted(compare.FSTABS)
         name = "fstab of userdata and metadata"
@@ -178,14 +194,26 @@ class Rules(unittest.TestCase):
 class Facts(unittest.TestCase):
     def test_every_fact(self):
         release = made(3)
-        release["indexes"]["boot at 2"] = 7
-        facts = json.loads(compare.facts_text(release))
-        self.assertEqual(facts.pop("signers_sha256"), compare.signers_digest(release))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "vbmeta.img").write_bytes(b"two")
+            (folder / "boot.img").write_bytes(b"one")
+            facts = json.loads(compare.facts_text(release, folder))
+        listing = "".join(f"{name}\0{hashlib.sha256(data).hexdigest()}\n"
+                          for name, data in (("boot.img", b"one"), ("vbmeta.img", b"two")))
+        self.assertEqual(facts.pop("signersSha256"), compare.signers_digest(release))
         self.assertEqual(facts, {
-            "avb_public_key_sha256": "d" * 64, "fingerprint": fingerprint("100.3"), "release": 3, "sdk": 37,
-            "os_version": "17", "patch_levels": {"system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05"},
-            "rollback_indexes": {"vbmeta at 0": 1003, "boot at 2": 7, "system_other": 1003}, "lowest_rollback_index": 7,
-            "composer_sha256": "9" * 64, "virtualization_module": None})
+            "kind": "emulatte-image-facts", "format": 1, "identity": hashlib.sha256(listing.encode()).hexdigest(),
+            "android": {
+                "avbKeySha256": "d" * 64, "fingerprint": fingerprint("100.3"), "rollbackIndex": 1003,
+                "securityPatch": {"system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05"}},
+            "release": 3, "sdk": 37, "osVersion": "17",
+            "rollbackIndexes": {"vbmeta at 0": 1003, "boot at 2": 1003, "system_other": 1003},
+            "composerSha256": "9" * 64, "virtualizationModule": None,
+            "debuggable": False, "secure": True, "watchedServices": ["traced", "incidentd"]})
+        release["indexes"]["boot at 2"] = 7
+        with self.assertRaisesRegex(ValueError, "different rollback indexes"):
+            compare.facts(release)
 
     def test_signers_digest(self):
         first = compare.signers_digest(made(1))
@@ -216,13 +244,22 @@ class Facts(unittest.TestCase):
             compare.check_facts(made(3), 4, 1003)
         with self.assertRaisesRegex(ValueError, "rollback"):
             compare.check_facts(made(3), 3, 1002)
+        built = made(3)
+        built["services"].append("seriallogging")
+        with self.assertRaisesRegex(ValueError, "still have seriallogging"):
+            compare.check_facts(built, 3, 1003)
+        compare.check_facts(built, 3, 1003, ("seriallogging",))
+        built = made(3)
+        built["props"]["system_ext/etc/build.prop"]["ro.debuggable"] = "1"
+        with self.assertRaisesRegex(ValueError, "debuggable"):
+            compare.check_facts(built, 3, 1003)
 
     def test_virtualization_module(self):
         release = made(1)
-        self.assertIn('"virtualization_module": null', compare.facts_text(release))
+        self.assertIsNone(compare.facts(release)["virtualizationModule"])
         # The package name counts, whatever the file is called.
         release["apexes"]["renamed.apex"] = dict(release["apexes"]["m.apex"], name="com.android.virt", version=372899999)
-        self.assertEqual(compare.facts(release)["virtualization_module"], 372899999)
+        self.assertEqual(compare.facts(release)["virtualizationModule"], 372899999)
 
     def test_another_composer(self):
         # It is an APEX like any other to the rules. Only the fact tells the two apart.
@@ -232,7 +269,7 @@ class Facts(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             compare.compare(old, new, report)
         self.assertEqual(report.failed, 0)
-        self.assertNotEqual(compare.facts(old)["composer_sha256"], compare.facts(new)["composer_sha256"])
+        self.assertNotEqual(compare.facts(old)["composerSha256"], compare.facts(new)["composerSha256"])
         new["composer"] = None
         with self.assertRaisesRegex(ValueError, "composer.ranchu.apex"):
             compare.facts(new)
