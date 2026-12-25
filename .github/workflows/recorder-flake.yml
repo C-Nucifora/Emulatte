@@ -37,16 +37,23 @@ jobs:
             fi
           }
           for i in $(seq 1 50); do one "quiet-$i" CaptureTests; done
-          for copies in 2 4 8; do
-            for round in $(seq 1 8); do
-              for copy in $(seq 1 "$copies"); do one "load$copies-$round-$copy" CaptureTests & done
-              wait
-            done
+          for round in $(seq 1 5); do
+            for copy in $(seq 1 8); do one "load8-$round-$copy" CaptureTests & done
+            wait
           done
-          sed -i '' 's/longestSampleTicks: Int64 = 3_600 /longestSampleTicks: Int64 = 3_600_000 /' Runtime/Capture/MovieFile.swift
-          git diff --stat
-          swift build --build-tests -Xswiftc -warnings-as-errors > /dev/null
-          for i in 1 2 3; do one "withoutfix-$i" "keepsAStillStretch|recordsOnTheHardware"; done
+          python3 - <<'EOF'
+          def sub(path, old, new):
+              text = open(path).read()
+              assert text.count(old) == 1, old
+              open(path, "w").write(text.replace(old, new))
+          movie = "Runtime/Capture/MovieFile.swift"
+          sub(movie, "longestSampleTicks: Int64 = 3_600 ", "longestSampleTicks: Int64 = 3_600_000 ")
+          sub(movie, "ending.wait(atMost: quitLimit)", "ending.wait(atMost: quitLimit * 100_000)")
+          sub(movie, "  private func advance() {\n", "  private func advance() {\n    while pending != nil, endTime != nil, !isInputReady { Thread.sleep(forTimeInterval: 0.005) }\n")
+          sub("Tests/CaptureTests/MovieSupport.swift", "hangGuard: TimeInterval = 300", "hangGuard: TimeInterval = 15")
+          EOF
+          swift build --build-tests -Xswiftc -warnings-as-errors 2>&1 | grep error: || true
+          one broken-1 "keepsAStillStretch|recordsOnTheHardware|quittingGivesUp|stoppingHoldsUp|releasingARecorder"
           true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
