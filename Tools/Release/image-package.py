@@ -5,8 +5,8 @@ The format is described in image-package.md. Needs Python 3.9 or later and an
 openssl command for signatures. The one in macOS is enough.
 
     image-package.py keygen --private image-key.pem --public image-key.pub.pem
-    image-package.py build IMAGE_DIR PACKAGE_DIR --key image-key.pem --avb-key IMAGE_DIR.avbpubkey \
-        --version 2026.12.1 --sequence 1
+    image-package.py build IMAGE_DIR PACKAGE_DIR --key image-key.pem --facts IMAGE_DIR.facts.json \
+        --version 2026.12.1 --sequence 1 --replaces-from 1
     image-package.py verify PACKAGE_DIR --public-key image-key.pub.pem [--extract IMAGE_DIR]
 """
 
@@ -29,6 +29,7 @@ from pathlib import Path
 
 FORMAT = 1
 KIND = "emulatte-android-image"
+FACTS_KIND = "emulatte-image-facts"
 # RuntimeConfiguration.imageNames in the app. A test keeps the two lists equal.
 IMAGE_NAMES = (
     "boot.img", "init_boot.img", "super.img", "userdata.img", "vbmeta.img",
@@ -41,11 +42,18 @@ MAX_IMAGE = 1 << 40
 MAX_MANIFEST = 16 << 20
 MAX_SIGNATURE = 1024
 MAX_SEQUENCE = 2**53
+MAX_FACTS = 64 << 10
 DECODER_MEMORY = 128 << 20
 # DER header of a P-256 public key, the one kind CryptoKit's P256 type reads.
 P256_PUBLIC_KEY = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 HEX = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"[0-9]+(\.[0-9]+){0,3}")
+# brand/product/device:release/id/incremental:type/tags, in ASCII without spaces.
+FINGERPRINT = re.compile(r"P/P/P:P/P/P:P/P".replace("P", "[!-.0-9;-~]+"))
+MAX_FINGERPRINT = 255
+PATCH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])")
+PATCHES = ("system", "vendor", "boot")
+VBMETA = ("vbmeta.img", "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img")
 WRONG = "The signed package itself is wrong, so downloading it again won't help. Tell whoever published it."
 
 
@@ -70,16 +78,39 @@ def avb_digest(path):
         raise PackageError(str(error)) from error
 
 
-def check_signer(images, wanted):
-    """Fail unless the images say that this key signed them. release.py checks the signatures."""
+def read_facts(path):
+    """The facts file that the release image flow writes beside the images."""
+    path = Path(path)
     try:
-        found = avb.signer_digest(images / "vbmeta.img")
-    except avb.KeyProblem as error:
-        raise PackageError(str(error)) from error
-    if found != wanted:
-        raise PackageError(
-            "vbmeta.img is signed with the Android key %s, but --avb-key is %s. "
-            "Pass the .avbpubkey file from the same release.py run." % (found, wanted))
+        facts = parse(read_bounded(path, MAX_FACTS))
+        require(isinstance(facts, dict) and facts.get("kind") == FACTS_KIND, "it is not a facts file")
+        require(facts.get("format") == FORMAT, "its format is not %d" % FORMAT)
+        hex_digest(facts.get("identity"), "identity")
+        check_android(facts.get("android"))
+        # A field this tool doesn't know would get lost on the way to the app.
+        known = {"avbKeySha256", "fingerprint", "rollbackIndex", "securityPatch"}
+        unknown = sorted(set(facts["android"]) - known) + sorted(set(facts["android"]["securityPatch"]) - set(PATCHES))
+        require(not unknown, "it has the unknown field %s" % ", ".join(unknown))
+    except PackageError as error:
+        problem = str(error).replace("Bad manifest: ", "").replace(" " + WRONG, "")
+        raise PackageError("Cannot use the facts file %s: %s Write it again for these images." % (path.name, problem)) from error
+    return facts
+
+
+def check_images(images, android):
+    """Compare the facts with what the images say. release.py and compare.py check the rest."""
+    for name in VBMETA:
+        try:
+            key, index = avb.signer(images / name)
+        except avb.KeyProblem as error:
+            raise PackageError(str(error)) from error
+        # vbmeta.img names the keys of the other three.
+        if name == "vbmeta.img" and key != android["avbKeySha256"]:
+            raise PackageError("vbmeta.img is signed with the Android key %s, but the facts file says %s." % (
+                key, android["avbKeySha256"]))
+        if index != android["rollbackIndex"]:
+            raise PackageError("%s has rollback index %d, but the facts file says %d." % (
+                name, index, android["rollbackIndex"]))
 
 
 def compressed_limit(size):
@@ -219,7 +250,7 @@ def pack_image(path, chunks, chunk_size, pool, jobs):
     return {"name": path.name, "size": size, "sha256": whole.hexdigest(), "chunks": results}
 
 
-def build(images, output, key, version, sequence, minimum_app_version,
+def build(images, output, key, version, sequence, minimum_app_version, facts, replaces_from,
           chunk_size=DEFAULT_CHUNK, jobs=None, passphrase_file=None, openssl="openssl", avb_key=None):
     images, output = Path(images), Path(output)
     jobs = jobs or os.cpu_count() or 1
@@ -229,6 +260,9 @@ def build(images, output, key, version, sequence, minimum_app_version,
         raise PackageError("The image version must be 1 to 64 printable characters.")
     if not 1 <= sequence <= MAX_SEQUENCE:
         raise PackageError("The sequence number starts at 1 and goes up with each image, to at most %d." % MAX_SEQUENCE)
+    if not 1 <= replaces_from <= sequence:
+        raise PackageError(
+            "--replaces-from must be from 1 to the package's own sequence. Use its own sequence if it replaces nothing in place.")
     if not 0 < chunk_size <= MAX_CHUNK:
         raise PackageError("The chunk size must be from 1 to %d bytes." % MAX_CHUNK)
     if jobs < 1:
@@ -238,9 +272,13 @@ def build(images, output, key, version, sequence, minimum_app_version,
     missing = [name for name in IMAGE_NAMES if not (images / name).is_file()]
     if missing:
         raise PackageError("%s is missing %s." % (images, ", ".join(missing)))
-    android_key = avb_digest(avb_key) if avb_key else None
-    if android_key:
-        check_signer(images, android_key)
+    facts = read_facts(facts)
+    android = facts["android"]
+    if avb_key and avb_digest(avb_key) != android["avbKeySha256"]:
+        raise PackageError(
+            "The images are signed with the Android key %s, and --avb-key is another one. "
+            "The app that carries that key would refuse them." % android["avbKeySha256"])
+    check_images(images, android)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".image-package.", dir=output.parent))
@@ -255,6 +293,8 @@ def build(images, output, key, version, sequence, minimum_app_version,
             "kind": KIND,
             "version": version,
             "sequence": sequence,
+            "minimumReplaceableSequence": replaces_from,
+            "android": android,
             "architecture": "arm64",
             "identity": identity(files),
             "minimumAppVersion": minimum_app_version,
@@ -262,8 +302,8 @@ def build(images, output, key, version, sequence, minimum_app_version,
             "chunkSize": chunk_size,
             "files": files,
         }
-        if android_key:
-            manifest["avbKeySha256"] = android_key
+        if manifest["identity"] != facts["identity"]:
+            raise PackageError("The facts file was written for other images. Write it again for these.")
         path = staging / "manifest.json"
         path.write_bytes((json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode())
         if path.stat().st_size > MAX_MANIFEST:
@@ -304,6 +344,22 @@ def hex_digest(value, name):
     require(isinstance(value, str) and HEX.fullmatch(value) is not None, "%s must be a SHA-256" % name)
 
 
+def check_android(android):
+    """What a release says about its Android system."""
+    require(isinstance(android, dict), "android is missing")
+    hex_digest(android.get("avbKeySha256"), "avbKeySha256")
+    fingerprint = android.get("fingerprint")
+    require(isinstance(fingerprint, str) and len(fingerprint) <= MAX_FINGERPRINT
+            and FINGERPRINT.fullmatch(fingerprint) is not None, "fingerprint must be an Android build fingerprint")
+    integer(android.get("rollbackIndex"), 1, MAX_SEQUENCE, "rollbackIndex")
+    patches = android.get("securityPatch")
+    require(isinstance(patches, dict), "securityPatch is missing")
+    for name in PATCHES:
+        value = patches.get(name)
+        require(isinstance(value, str) and PATCH.fullmatch(value) is not None,
+                "the %s security patch must be a date like 2026-12-05" % name)
+
+
 def validate(manifest):
     """Everything a downloader must check before it uses a field."""
     require(isinstance(manifest, dict), "it is not an object")
@@ -314,7 +370,9 @@ def validate(manifest):
     require(manifest.get("architecture") == "arm64", "the images are not for arm64")
     require(manifest.get("compression") == "xz", "the compression is not xz")
     require(valid_version(manifest.get("version")), "version must be 1 to 64 printable characters")
-    integer(manifest.get("sequence"), 1, MAX_SEQUENCE, "sequence")
+    sequence = integer(manifest.get("sequence"), 1, MAX_SEQUENCE, "sequence")
+    integer(manifest.get("minimumReplaceableSequence"), 1, sequence, "minimumReplaceableSequence")
+    check_android(manifest.get("android"))
     version_tuple(manifest.get("minimumAppVersion"))
     chunk_size = integer(manifest.get("chunkSize"), 1, MAX_CHUNK, "chunkSize")
     files = manifest.get("files")
@@ -338,8 +396,6 @@ def validate(manifest):
             integer(chunk.get("compressedSize"), 1, compressed_limit(expected), name + " compressedSize")
             hex_digest(chunk.get("compressedSha256"), name + " compressedSha256")
     require(manifest.get("identity") == identity(files), "identity does not match the files")
-    if "avbKeySha256" in manifest:
-        hex_digest(manifest["avbKeySha256"], "avbKeySha256")
     return manifest
 
 
@@ -405,7 +461,7 @@ def load(package, public_key, openssl="openssl"):
 
 
 def verify(package, public_key, extract=None, app_version=None, openssl="openssl", installed_sequence=None,
-           avb_key=None):
+           avb_key=None, minimum_sequence=1):
     package = Path(package)
     manifest = load(package, public_key, openssl)
     # An old package keeps its valid signature, so only the sequence shows that it is old.
@@ -414,11 +470,12 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
             manifest["sequence"], installed_sequence))
     if app_version and version_tuple(app_version) < version_tuple(manifest["minimumAppVersion"]):
         raise PackageError("These images need app version %s or later. Update Emulatte first." % manifest["minimumAppVersion"])
+    if manifest["sequence"] < minimum_sequence:
+        raise PackageError("This package has sequence %d, and this app takes %d or later. Download the newest package." % (
+            manifest["sequence"], minimum_sequence))
     if avb_key:
         # Before any chunk, so that nobody fetches gigabytes the engine would refuse.
-        wanted, found = avb_digest(avb_key), manifest.get("avbKeySha256")
-        if found is None:
-            raise PackageError("This package does not name the Android key that signed its images. Build it again with --avb-key.")
+        wanted, found = avb_digest(avb_key), manifest["android"]["avbKeySha256"]
         if found != wanted:
             raise PackageError(
                 "The images are signed with the Android key %s, but this app has %s. The engine would refuse them. "
@@ -483,8 +540,11 @@ def main(arguments=None):
     pack.add_argument("images")
     pack.add_argument("output")
     pack.add_argument("--key", required=True)
+    pack.add_argument("--facts", required=True, help="the .facts.json file that belongs to these images")
     pack.add_argument(
-        "--avb-key", help="the .avbpubkey file that release.py wrote with these images. Needed for a release")
+        "--replaces-from", type=int, required=True,
+        help="lowest installed sequence that this release can replace in place. Its own sequence means none")
+    pack.add_argument("--avb-key", help="fail unless this Android public key, from the app, signed the images")
     pack.add_argument("--passphrase-file", help="passphrase of an encrypted key")
     pack.add_argument("--version", required=True, help="name of this image build")
     pack.add_argument("--sequence", type=int, required=True, help="higher for every newer image")
@@ -497,6 +557,7 @@ def main(arguments=None):
     check.add_argument("--extract", help="write the images into this new folder")
     check.add_argument("--app-version", help="fail if this app version is too old")
     check.add_argument("--avb-key", help="fail if another Android key than this public one signed the images")
+    check.add_argument("--minimum-sequence", type=int, default=1, help="lowest sequence the app takes")
     check.add_argument("--installed-sequence", type=int, help="fail if the package is older than this sequence")
     args = parser.parse_args(arguments)
     try:
@@ -506,21 +567,22 @@ def main(arguments=None):
         elif args.command == "build":
             manifest = build(
                 args.images, args.output, args.key, args.version, args.sequence,
-                args.min_app_version or release_version(), args.chunk_mib << 20, args.jobs,
-                args.passphrase_file, args.openssl, args.avb_key)
+                args.min_app_version or release_version(), args.facts, args.replaces_from, args.chunk_mib << 20,
+                args.jobs, args.passphrase_file, args.openssl, args.avb_key)
             packed = {c["compressedSha256"]: c["compressedSize"]
                       for f in manifest["files"] for c in f["chunks"] if not c.get("zero")}
             print("Wrote %s: identity %s, %d bytes of images in %d chunk files, %d bytes compressed" % (
                 args.output, manifest["identity"], sum(f["size"] for f in manifest["files"]),
                 len(packed), sum(packed.values())))
-            if args.avb_key:
-                print("Signed for the Android key %s" % manifest["avbKeySha256"])
-            else:
-                print("This package names no Android key. Pass --avb-key for a release.")
+            lowest = manifest["minimumReplaceableSequence"]
+            print("Android key %s. %s" % (
+                manifest["android"]["avbKeySha256"],
+                "Replaces sequence %d and later in place" % lowest if lowest < manifest["sequence"]
+                else "Replaces nothing in place"))
         else:
             manifest = verify(
                 args.package, args.public_key, args.extract, args.app_version, args.openssl, args.installed_sequence,
-                args.avb_key)
+                args.avb_key, args.minimum_sequence)
             print("Signature, chunks and all nine images match. Version %s, sequence %d, identity %s" % (
                 manifest["version"], manifest["sequence"], manifest["identity"]))
     except (PackageError, OSError) as error:

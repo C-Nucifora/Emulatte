@@ -26,6 +26,8 @@ SPEC.loader.exec_module(check_licenses)
 SPEC = importlib.util.spec_from_file_location("avb_key", RELEASE / "avb-key.py")
 avb_key = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(avb_key)
+sys.path.insert(0, str(ROOT / "Tests/Fixtures"))
+import image_fixture
 
 LIBRARIES = ("libgfxstream_backend", "libvulkan", "libMoltenVK", "libVkLayer_avo_native_astc")
 TOOLS = (
@@ -98,14 +100,8 @@ target.write_bytes(plistlib.dumps({"files2": files}))
 """
 
 
-def make_key(bits=4096, seed=b"release"):
-    """A file with the arithmetic of a real key. Nobody has a private half."""
-    size = bits // 8
-    number = b"".join(hashlib.sha256(seed + bytes([n])).digest() for n in range(size // 32))
-    modulus = int.from_bytes(number, "big") | 1 << bits - 1 | 1
-    return b"".join([
-        struct.pack(">II", bits, -pow(modulus, -1, 1 << 32) % (1 << 32)), modulus.to_bytes(size, "big"),
-        pow(2, 2 * bits, modulus).to_bytes(size, "big")])
+def make_key(bits=4096):
+    return image_fixture.android_key(bits=bits)
 
 
 KEY = make_key()

@@ -7,7 +7,7 @@ import lzma
 import os
 import re
 import shutil
-import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("image_package", ROOT / "Tools/Release/image-package.py")
 image_package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(image_package)
+
+sys.path.insert(0, str(ROOT / "Tests/Fixtures"))
+import image_fixture
 
 CHUNK = 1024
 
@@ -28,7 +31,13 @@ def contents():
     images["super.img"] = noise[:CHUNK] + bytes(3 * CHUNK) + noise[:CHUNK] + b"tail"
     images["userdata.img"] = bytes(2 * CHUNK)
     images["boot.img"] = b"x"
+    images.update({name: image_fixture.vbmeta(image_fixture.android_key(), 1000) for name in image_fixture.VBMETA})
     return images
+
+
+def build(images, output, key, version="test-1", sequence=1, minimum="0.1.0", *, facts, replaces_from=1, **options):
+    return image_package.build(
+        images, output, key, version, sequence, minimum, facts, replaces_from, **{"chunk_size": CHUNK, **options})
 
 
 @unittest.skipUnless(shutil.which("openssl"), "signatures need openssl")
@@ -46,7 +55,9 @@ class ImagePackageTests(unittest.TestCase):
         for name, data in contents().items():
             (cls.images / name).write_bytes(data)
         cls.built = base / "package"
-        image_package.build(cls.images, cls.built, cls.key, "test-1", 1, "0.1.0", chunk_size=CHUNK)
+        cls.facts = base / "images.facts.json"
+        image_fixture.write_facts(cls.images, cls.facts, image_fixture.android_key(), 1000)
+        build(cls.images, cls.built, cls.key, facts=cls.facts)
 
     @classmethod
     def tearDownClass(cls):
@@ -101,7 +112,7 @@ class ImagePackageTests(unittest.TestCase):
 
     def test_building_twice_gives_the_same_manifest(self):
         again = self.folder / "again"
-        image_package.build(self.images, again, self.key, "test-1", 1, "0.1.0", chunk_size=CHUNK, jobs=1)
+        build(self.images, again, self.key, facts=self.facts, jobs=1)
         self.assertEqual((again / "manifest.json").read_bytes(), (self.built / "manifest.json").read_bytes())
 
     def test_rejects_a_changed_manifest(self):
@@ -201,6 +212,16 @@ class ImagePackageTests(unittest.TestCase):
             "number of chunks": lambda m: m["files"][2]["chunks"].pop(),
             "chunk size": lambda m: m["files"][2]["chunks"][0].update(size=CHUNK + 1),
             "chunkSize": lambda m: m.update(chunkSize=1 << 40),
+            "minimumReplaceableSequence": lambda m: m.update(minimumReplaceableSequence=2),
+            "minimumReplaceableSequence must": lambda m: m.pop("minimumReplaceableSequence"),
+            "android is missing": lambda m: m.pop("android"),
+            "avbKeySha256": lambda m: m["android"].update(avbKeySha256="ABC"),
+            "build fingerprint": lambda m: m["android"].update(fingerprint="a/b/c:17/T/1:user/release keys"),
+            "fingerprint must": lambda m: m["android"].update(fingerprint="a/b/c:17/T/%s:user/k" % ("1" * 255)),
+            "rollbackIndex": lambda m: m["android"].update(rollbackIndex=0),
+            "securityPatch is": lambda m: m["android"].pop("securityPatch"),
+            "vendor security patch": lambda m: m["android"]["securityPatch"].pop("vendor"),
+            "boot security patch": lambda m: m["android"]["securityPatch"].update(boot="2026-13-05"),
             "SHA-256": lambda m: m["files"][2]["chunks"][0].update(compressedSha256="../../etc/passwd"),
             "identity": lambda m: m.update(identity="0" * 64),
             "format": lambda m: m.update(format=2),
@@ -247,7 +268,7 @@ class ImagePackageTests(unittest.TestCase):
         output = self.folder / "out"
         with mock.patch.object(image_package.json, "dumps", return_value=text):
             with self.assertRaisesRegex(image_package.PackageError, "repeats the field name"):
-                image_package.build(self.images, output, self.key, "test-1", 1, "0.1.0", chunk_size=CHUNK)
+                build(self.images, output, self.key, facts=self.facts)
         self.assertFalse(output.exists())
 
     def test_rejects_a_manifest_that_is_not_utf_8(self):
@@ -266,8 +287,7 @@ class ImagePackageTests(unittest.TestCase):
             with self.subTest(pattern):
                 settings = {"version": "v", "sequence": 1, "chunk_size": CHUNK, **options}
                 with self.assertRaisesRegex(image_package.PackageError, pattern):
-                    image_package.build(
-                        self.images, self.folder / "out", self.key, minimum_app_version="0.1.0", **settings)
+                    build(self.images, self.folder / "out", self.key, facts=self.facts, **settings)
                 self.assertFalse((self.folder / "out").exists())
 
     def test_requires_a_new_enough_app(self):
@@ -275,63 +295,66 @@ class ImagePackageTests(unittest.TestCase):
         image_package.verify(self.package, self.public, app_version="1.0")
         self.rejects("app version 0.1.0", app_version="0.0.9")
 
-    def android_key(self, name, seed):
-        """The arithmetic of an RSA key, which is all these files carry."""
-        number = b"".join(hashlib.sha256(seed + bytes([n])).digest() for n in range(8))
-        modulus = int.from_bytes(number, "big") | 1 << 2047 | 1
+    def key_file(self, name, seed):
         path = self.folder / name
-        path.write_bytes(
-            struct.pack(">II", 2048, (1 << 32) - pow(modulus, -1, 1 << 32)) + modulus.to_bytes(256, "big")
-            + pow(2, 4096, modulus).to_bytes(256, "big"))
+        path.write_bytes(image_fixture.android_key(seed))
         return path
 
-    def signed_images(self, key):
-        """The test images, with a vbmeta header that names the key after 64 bytes of hash and signature."""
-        images = self.folder / "signed"
-        shutil.copytree(self.images, images)
-        data = key.read_bytes()
-        header = bytearray(256)
-        header[:4] = b"AVB0"
-        struct.pack_into(">QQI", header, 12, 64, 576, 1)
-        struct.pack_into(">QQ", header, 64, 8, len(data))
-        (images / "vbmeta.img").write_bytes(bytes(header) + bytes(64) + bytes(8) + data + bytes(100))
-        return images
-
-    def test_names_the_android_key_and_refuses_another(self):
-        key, other = self.android_key("a.avbpubkey", b"a"), self.android_key("b.avbpubkey", b"b")
-        images, package = self.signed_images(key), self.folder / "named"
-        with self.assertRaisesRegex(image_package.PackageError, "vbmeta.img is signed with the Android key"):
-            image_package.build(images, package, self.key, "v", 1, "0.1.0", chunk_size=CHUNK, avb_key=other)
-        self.assertFalse(package.exists())
-        manifest = image_package.build(images, package, self.key, "v", 1, "0.1.0", chunk_size=CHUNK, avb_key=key)
-        self.assertEqual(manifest["avbKeySha256"], hashlib.sha256(key.read_bytes()).hexdigest())
-        image_package.verify(package, self.public, avb_key=key)
-        # An app that doesn't know the field still reads the package.
-        image_package.verify(package, self.public)
-        # The refusal comes from the manifest. No chunk has to be there.
-        shutil.rmtree(package / "chunks")
-        with self.assertRaisesRegex(image_package.PackageError, "The engine would refuse them"):
-            image_package.verify(package, self.public, avb_key=other)
-
-    def test_a_package_without_an_android_key_stays_readable(self):
-        self.assertNotIn("avbKeySha256", self.manifest())
-        image_package.verify(self.package, self.public)
-        self.rejects("does not name the Android key", avb_key=self.android_key("a.avbpubkey", b"a"))
+    def test_says_what_android_it_carries(self):
         manifest = self.manifest()
-        manifest["avbKeySha256"] = "ABC"
-        self.resign(manifest)
-        self.rejects("avbKeySha256 must be a SHA-256")
+        self.assertEqual(manifest["android"], json.loads(self.facts.read_text())["android"])
+        self.assertEqual(manifest["android"]["rollbackIndex"], 1000)
+        self.assertEqual(manifest["minimumReplaceableSequence"], 1)
 
-    def test_build_refuses_unsigned_images_for_a_key(self):
-        key = self.android_key("a.avbpubkey", b"a")
-        for name, data in (("no data", b"vbmeta"), ("no signature", b"AVB0" + bytes(400))):
-            with self.subTest(name):
-                images = self.signed_images(key)
-                (images / "vbmeta.img").write_bytes(data)
-                with self.assertRaisesRegex(image_package.PackageError, "not signed for verified boot"):
-                    image_package.build(
-                        images, self.folder / "out", self.key, "v", 1, "0.1.0", chunk_size=CHUNK, avb_key=key)
-                shutil.rmtree(images)
+    def test_another_android_key_is_refused_before_any_chunk(self):
+        ours, other = self.key_file("a", b"release"), self.key_file("b", b"other")
+        image_package.verify(self.package, self.public, avb_key=ours)
+        shutil.rmtree(self.package / "chunks")
+        self.rejects("The engine would refuse them", avb_key=other)
+        with self.assertRaisesRegex(image_package.PackageError, "--avb-key is another one"):
+            build(self.images, self.folder / "out", self.key, facts=self.facts, avb_key=other)
+        build(self.images, self.folder / "out", self.key, facts=self.facts, avb_key=ours)
+
+    def test_the_minimum_sequence_wins(self):
+        image_package.verify(self.package, self.public, minimum_sequence=1)
+        self.rejects("this app takes 2 or later", minimum_sequence=2)
+
+    def test_build_checks_the_facts_against_the_images(self):
+        images, facts = self.folder / "images", self.folder / "facts.json"
+        good = json.loads(self.facts.read_text())
+
+        def refuses(pattern, change=lambda f: None, **options):
+            changed = json.loads(json.dumps(good))
+            change(changed)
+            facts.write_text(json.dumps(changed))
+            with self.subTest(pattern), self.assertRaisesRegex(image_package.PackageError, pattern):
+                build(images, self.folder / "out", self.key, facts=facts, **options)
+            self.assertFalse((self.folder / "out").exists())
+
+        shutil.copytree(self.images, images)
+        refuses("written for other images", lambda f: f.update(identity="0" * 64))
+        refuses("signed with the Android key", lambda f: f["android"].update(avbKeySha256="0" * 64))
+        refuses("has rollback index 1000", lambda f: f["android"].update(rollbackIndex=1001))
+        refuses("not a facts file", lambda f: f.update(kind="other"))
+        refuses("format is not 1", lambda f: f.update(format=2))
+        refuses("unknown field later", lambda f: f["android"].update(later=1))
+        refuses("unknown field odm", lambda f: f["android"]["securityPatch"].update(odm="2026-12-05"))
+        refuses("rollbackIndex must be a number", lambda f: f["android"].update(rollbackIndex="1000"))
+        refuses("--replaces-from", replaces_from=2)
+        refuses("--replaces-from", replaces_from=0)
+        (images / "vbmeta_system.img").write_bytes(image_fixture.vbmeta(image_fixture.android_key(), 999))
+        refuses("vbmeta_system.img has rollback index 999")
+        for data in (b"vbmeta", b"AVB0" + bytes(400)):
+            (images / "vbmeta.img").write_bytes(data)
+            refuses("not signed for verified boot")
+        facts.unlink()
+        with self.assertRaisesRegex(image_package.PackageError, "Cannot use the facts file"):
+            build(images, self.folder / "out", self.key, facts=facts)
+
+    def test_a_release_that_replaces_nothing(self):
+        out = self.folder / "out"
+        build(self.images, out, self.key, sequence=7, facts=self.facts, replaces_from=7)
+        self.assertEqual(image_package.verify(out, self.public)["minimumReplaceableSequence"], 7)
 
     def test_refuses_an_older_package_than_the_installed_one(self):
         output = self.folder / "out"
@@ -350,7 +373,7 @@ class ImagePackageTests(unittest.TestCase):
 
         def refuses(pattern, key=self.key, target=output):
             with self.assertRaisesRegex(image_package.PackageError, pattern):
-                image_package.build(images, target, key, "v", 1, "0.1.0", chunk_size=CHUNK)
+                build(images, target, key, facts=self.facts)
 
         refuses("already exists", target=self.package)
         (images / "boot.img").write_bytes(b"")

@@ -88,8 +88,8 @@ def app_digest(app):
     return result
 
 
-def signer_digest(vbmeta):
-    """The digest of the key that a vbmeta image says it is signed with."""
+def signer(vbmeta):
+    """The digest of the key a vbmeta image says it is signed with, and its rollback index."""
     def number(at):
         return int.from_bytes(header[at:at + 8], "big")
 
@@ -102,7 +102,7 @@ def signer_digest(vbmeta):
             key = image.read(min(number(72), 8 + SIZES[-1] // 4 + 1))
     except OSError as error:
         raise KeyProblem("Cannot read %s: %s" % (vbmeta.name, error.strerror)) from error
-    return digest(key, "The key in " + vbmeta.name)
+    return digest(key, "The key in " + vbmeta.name), number(112)
 
 
 def main(arguments):

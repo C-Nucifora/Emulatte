@@ -48,11 +48,15 @@ final class Fixture: Sendable {
       (folder / 'super.img').write_bytes(noise + bytes(1 << 20) + noise + b'tail')
       (folder / 'userdata.img').write_bytes(bytes(2 << 20))
       """, images.path])
+    let facts = root.appending(path: "source-\(sequence).facts.json")
+    let helper = tool.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .appending(path: "Tests/Fixtures/image_fixture.py")
+    try run(["python3", "-B", helper.path, images.path, facts.path, String(1000 + sequence)])
     let folder = root.appending(path: "package-\(sequence)")
     try run([
       "python3", "-B", tool.path, "build", images.path, folder.path, "--key", "key.pem",
       "--sequence", String(sequence), "--version", "test-\(sequence)", "--min-app-version", "1.2",
-      "--chunk-mib", "1",
+      "--chunk-mib", "1", "--facts", facts.path, "--replaces-from", "1",
     ])
     var files = [String: Data]()
     let chunks = folder.appending(path: "chunks")
