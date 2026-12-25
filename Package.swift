@@ -83,7 +83,7 @@ let package = Package(
         "Transport.swift", "XZ.swift",
       ]
     case "PlayerCore":
-      target.dependencies = ["EngineClient", "ImageStore"]
+      target.dependencies = ["APKInspector", "EngineClient", "ImageStore"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
         "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",

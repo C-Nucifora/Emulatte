@@ -23,16 +23,6 @@ enum LibraryPage: String, CaseIterable, Identifiable {
   }
 }
 
-struct PackageItem: Identifiable {
-  let id = UUID()
-  let url: URL
-  var archive: PackageArchive?
-  var failure: String?
-  var result = InstallResult.ready
-  // A cancelled or rejected retry can end before the next game data transfer.
-  var lastCopy: GameDataFailure?
-}
-
 @MainActor
 final class LibraryModel: ObservableObject {
   enum RefreshState { case idle, refreshing, failed }
@@ -312,12 +302,7 @@ final class LibraryModel: ObservableObject {
         result = Task.isCancelled ? .cancelled : .unconfirmed
       }
       guard record.id == session.record?.id else { return }
-      if let index = packages.firstIndex(where: { $0.id == item.id }) {
-        packages[index].result = result
-        if result.complete || result.gameDataFailure != nil {
-          packages[index].lastCopy = result.gameDataFailure
-        }
-      }
+      packages.recordInstall(result, for: item.id)
       // Android can finish after the reply is lost or the Mac stops waiting.
       // A fresh task can still list the apps when this task has been cancelled.
       if session.ready {

@@ -1,9 +1,74 @@
+import APKInspector
+import Foundation
 import Testing
 
 @testable import PlayerCore
 
 @Suite("Installer recovery")
 struct InstallResultTests {
+  private func inspectedItems(_ urls: [URL]) throws -> [PackageItem] {
+    try PackageArchive.inspectBatch(urls).map { url, result in
+      var item = PackageItem(url: url)
+      item.archive = try result.get()
+      return item
+    }
+  }
+
+  @Test func onlyTheConfirmedUpgradeStaysInstalled() throws {
+    let upgrade = try zip([
+      ZipFile("base.apk", try makeAPK(version: 8)),
+      ZipFile("fr.apk", try makeAPK(split: "config.fr", version: 8)),
+    ])
+    try withFiles([
+      ("player.apk", try makeAPK(version: 7)), ("upgrade.apks", upgrade),
+      ("other.apk", try makeAPK("com.example.other")),
+    ]) { urls in
+      var items = try inspectedItems(urls)
+      try #require(items.count == 3)
+      #expect(items[1].archive?.summary.parts.count == 2)
+      let original = items[0].id
+      let replacement = items[1].id
+      let other = items[2].id
+      items.recordInstall(.installed, for: original)
+      items.recordInstall(.installed, for: other)
+      items.recordInstall(.rejected, for: replacement)
+      #expect(items[0].result.complete)
+      #expect(!items[1].result.complete)
+
+      items.recordInstall(.installed, for: replacement)
+      #expect(!items[0].result.complete)
+      #expect(items[1].result.complete)
+      #expect(items[2].result.complete)
+    }
+  }
+
+  @Test func replacingGameDataInvalidatesTheEarlierCopyEvenAtTheSameVersion() throws {
+    func game(_ byte: UInt8) throws -> Data {
+      try zip([
+        ZipFile("base.apk", try makeAPK()),
+        ZipFile("Android/obb/\(playerPackage)/main.obb", Data([byte])),
+        ZipFile("Android/obb/\(playerPackage)/patch.obb", Data([byte])),
+      ])
+    }
+    try withFiles([("first.xapk", try game(1)), ("second.xapk", try game(2))]) { urls in
+      var items = try inspectedItems(urls)
+      try #require(items.count == 2)
+      let first = items[0].id
+      let second = items[1].id
+      let interrupted = GameDataFailure(
+        reason: .cancelled, confirmed: 1, total: 2, file: "patch.obb", copied: ["main.obb"])
+      items.recordInstall(.incomplete(interrupted), for: first)
+      items.recordInstall(.rejected, for: first)
+      #expect(items[0].lastCopy?.copied == ["main.obb"])
+
+      items.recordInstall(.incomplete(interrupted), for: second)
+      #expect(items[0].lastCopy == nil)
+      #expect(items[0].result.message == nil)
+      #expect(items[1].lastCopy?.copied == ["main.obb"])
+      #expect(!items[1].result.complete)
+    }
+  }
+
   @Test func aMissingReplyNeverConfirmsAnInstall() throws {
     for result in [InstallResult.cancelled, .unconfirmed, .interrupted] {
       #expect(!result.complete)
