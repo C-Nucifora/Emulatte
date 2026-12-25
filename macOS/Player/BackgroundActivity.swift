@@ -16,7 +16,7 @@ extension AndroidLifecycle.Phase {
 
 @MainActor
 final class BackgroundActivity {
-  private static let keepReadyKey = "keepAndroidReady"
+  static let keepReadyKey = "keepAndroidReady"
   var keepReady = UserDefaults.standard.bool(forKey: BackgroundActivity.keepReadyKey) {
     didSet { UserDefaults.standard.set(keepReady, forKey: Self.keepReadyKey) }
   }

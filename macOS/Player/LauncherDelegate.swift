@@ -1,4 +1,5 @@
 import AppKit
+import Lifecycle
 import PlayerCore
 
 /// Runs in the process of an Android app's own bundle. It owns its window,
@@ -18,7 +19,33 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private var sessionID: UUID?
   private var reopenAfterClose = false
 
+  private var relaunch = LoginRelaunch()
+  /// The manager's settings. Another process's changes arrive through KVO.
+  private let settings = UserDefaults(suiteName: PlayerPaths.identifier)
+
   init(app: GuestApp) { self.app = app }
+
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    updateRelaunch()
+    settings?.addObserver(
+      self, forKeyPath: BackgroundActivity.keepReadyKey, options: [], context: nil)
+  }
+
+  nonisolated override func observeValue(
+    forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?,
+    context: UnsafeMutableRawPointer?
+  ) {
+    Task { @MainActor in updateRelaunch() }
+  }
+
+  private func updateRelaunch() {
+    let keepReady = settings?.bool(forKey: BackgroundActivity.keepReadyKey) == true
+    switch relaunch.update(keepReady: keepReady) {
+    case .disable: NSApp.disableRelaunchOnLogin()
+    case .enable: NSApp.enableRelaunchOnLogin()
+    case nil: break
+    }
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     installMenus(name: app.label)
