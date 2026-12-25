@@ -26,28 +26,24 @@ jobs:
         run: |
           export FLAKE_FOLDER="$RUNNER_TEMP/flake"
           mkdir -p "$FLAKE_FOLDER"
-          for name in writesTheSameSamplesEveryTime readsOneFileManyTimesAtOnce readsWhileOthersRecord; do
-            log="$FLAKE_FOLDER/$name.log"
-            swift test --skip-build -Xswiftc -warnings-as-errors --filter "$name" > "$log" 2>&1 &
-            for second in $(seq 1 150); do
-              jobs -r | grep -q . || break
-              sleep 1
-            done
-            if jobs -r | grep -q .; then
-              echo "STUCK $name"
-              for pid in $(pgrep -f swiftpm-testing-helper; pgrep xctest); do
-                sample "$pid" 2 -file "$FLAKE_FOLDER/$name-$pid.txt" > /dev/null 2>&1 || true
-              done
-              pkill -f swiftpm-testing-helper || true
-              pkill xctest || true
-              kill %% 2> /dev/null || true
-              wait || true
-            fi
-            grep -E "PROBE|✘|Test run with|uses the hard" "$log" | cut -c1-900 || true
-          done
-          for file in "$FLAKE_FOLDER"/*.txt; do
-            [ -f "$file" ] && grep -vE "^ *$" "$file" | head -220
-          done
+          run() {
+            swift test --skip-build --ignore-lock -Xswiftc -warnings-as-errors --filter "$1" 2>&1 \
+              | grep --line-buffered -E "PROBE|✘|Test run with|uses the hard|no hardware" | cut -c1-900
+          }
+          limited() {
+            "$@" &
+            for second in $(seq 1 180); do jobs -r | grep -q . || return 0; sleep 1; done
+            echo "STUCK $*"
+            pkill -f swiftpm-testing-helper || true
+            wait || true
+          }
+          several() {
+            for copy in $(seq 1 "$1"); do FLAKE_LABEL="processes $1" run readsKnownMovie & done
+            wait
+          }
+          limited run writesKnownMovie
+          limited run readsWhileEncodersAreHeld
+          for copies in 1 2 4 8; do limited several "$copies"; done
           true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
