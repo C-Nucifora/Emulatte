@@ -2,6 +2,8 @@ package org.local.emulatte.guest.vdm;
 
 /** A retired reader lives until its sole consumer has finished with the buffer. */
 final class FrameLease {
+    enum Retirement { DESTROY, WAKE, NONE }
+
     private final long mWindow;
     private final long mGeneration;
     private long mSequence;
@@ -41,12 +43,14 @@ final class FrameLease {
         return true;
     }
 
-    synchronized boolean retire() {
+    synchronized Retirement retire() {
+        if (mRetired) return Retirement.NONE;
         mRetired = true;
-        return !mAttached;
+        return mAttached ? Retirement.WAKE : Retirement.DESTROY;
     }
 
     synchronized boolean detach() {
+        if (!mAttached) return false;
         mAttached = false;
         mOutstanding = false;
         return mRetired;

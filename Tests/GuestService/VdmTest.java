@@ -1,5 +1,7 @@
 package org.local.emulatte.guest.vdm;
 
+import org.local.emulatte.guest.vdm.FrameLease.Retirement;
+
 /** Host tests for display coordinates, one-shot launches and buffer ownership. */
 final class VdmTest {
     public static void main(String[] args) {
@@ -61,7 +63,8 @@ final class VdmTest {
         check(!old.release(17, 11, 1));
         check(!old.release(Long.MAX_VALUE, 11, 2));
         check(!old.release(Long.MAX_VALUE, 12, 1));
-        check(!old.retire());
+        check(old.retire() == Retirement.WAKE);
+        check(old.retire() == Retirement.NONE);
         FrameLease resized = new FrameLease(Long.MAX_VALUE, 12);
         resized.attach(12);
         check(resized.publish() == 1);
@@ -69,6 +72,8 @@ final class VdmTest {
         check(!old.release(Long.MAX_VALUE, 11, 1));
         check(old.publish() == 0);
         check(old.detach());
+        check(old.retire() == Retirement.NONE);
+        check(!old.detach());
         reject(() -> old.attach(11));
         check(!resized.detach());
         resized.attach(12);
@@ -76,8 +81,18 @@ final class VdmTest {
         check(!resized.release(Long.MAX_VALUE, 12, 1));
         check(resized.release(Long.MAX_VALUE, 12, 2));
         check(!resized.detach());
-        check(resized.retire());
+        check(resized.retire() == Retirement.DESTROY);
+        check(resized.retire() == Retirement.NONE);
         System.out.println("pass: resize, stale releases, disconnect, reattach and disposal");
+
+        FrameLease abandoned = new FrameLease(42, 13);
+        abandoned.attach(13);
+        check(abandoned.publish() == 1);
+        check(abandoned.retire() == Retirement.WAKE);
+        check(abandoned.detach());
+        check(!abandoned.release(42, 13, 1));
+        check(abandoned.retire() == Retirement.NONE);
+        System.out.println("pass: disconnect before release destroys a retired reader only once");
 
         FrameConnections<String> streams = new FrameConnections<>();
         check(streams.add("first") && streams.add("second"));

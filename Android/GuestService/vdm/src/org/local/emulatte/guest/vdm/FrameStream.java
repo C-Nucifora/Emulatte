@@ -105,11 +105,12 @@ final class FrameStream implements AutoCloseable {
     @Override
     public void close() {
         surface.release();
+        // Keep detach from destroying the reader until the native wake completes.
         synchronized (mLease) {
-            if (mLease.retire()) {
-                destroy(mReader);
-            } else {
-                retire(mReader);
+            switch (mLease.retire()) {
+                case DESTROY -> destroy(mReader);
+                case WAKE -> retire(mReader);
+                case NONE -> { }
             }
         }
     }
