@@ -43,13 +43,14 @@
         "[vmm] disk: no room for a write (No space left on device (os error 28)); Android's I/O waits until there is",
         "error: vsock: Address already in use (os error 48)",
         "error: gpu: no Vulkan device",
-      ]
-      // An image or log file name reads as an app's package name, and a line with
-      // a path is left out whole.
-      let lost = [
         "[vmm] preparing super.img",
         "[vmm] preparing userdata.img",
         "error: kernel.log: Permission denied (os error 13)",
+      ]
+      // Other names with dots read as an app's package name, and a line with a path
+      // is left out whole.
+      let lost = [
+        "[vmm] preparing org.example.img",
         "error: /var/folders/ab/cd/T/ap.x1Y2z3/control.sock: Address already in use (os error 48)",
         "error: /Users/pat/Library/Application Support/Emulatte/Instances/6F9619FF: No space left on device (os error 28)",
         "[gpu] shader cache /Users/pat/Library/Caches/org.local.emulatte/GPU/1 (12 MiB)",

@@ -30,6 +30,63 @@ struct DiagnosticsBundleTests {
     #expect(DiagnosticsBundle.redact(path, includeApps: true, excludePaths: true).isEmpty)
   }
 
+  @Test func aRefusalKeepsItsPartitionAndWord() {
+    func redact(_ line: String) -> String {
+      DiagnosticsBundle.redact(line, home: "/Users/pat", user: "pat", computer: [], excludePaths: true)
+    }
+    let words = [
+      "no-key", "missing", "malformed", "unsigned", "key", "signature", "flags", "hash", "rollback",
+    ]
+    for word in words {
+      let head = "error: verified boot: vbmeta_system: \(word): "
+      #expect(redact(head + "/var/folders/ab/T/key: No such file") == head + "<details removed>")
+      #expect(redact(head + "/Users/pat/My Images/boot.img: gone") == head + "<details removed>")
+      #expect(redact(head + "net.example.reader") == head + "<details removed>")
+      #expect(redact(head + "it is not what was signed") == head + "it is not what was signed")
+    }
+    let damaged = "error: verified boot: vbmeta: rollback: avb.rollback: it is damaged"
+    #expect(redact(damaged) == damaged)
+    let verity = "reboot: Restarting system with command 'dm-verity device corrupted'"
+    #expect(redact(verity) == verity)
+    // Only the engine's own form is kept, and only its own file names.
+    for line in [
+      "error: verified boot: /Users/pat/x: key: detail", "logcat: error: verified boot: x: key: /tmp/a",
+      "opened com.super.img", "opened super.img.example", "opened /tmp/super.img",
+      "error: /Users/pat/other: its disks",
+    ] {
+      #expect(redact(line).isEmpty, "\(line)")
+    }
+  }
+
+  @Test func theEnginesReasonReachesTheArchive() async throws {
+    try await withTemporaryFolder { root in
+      var settings = RuntimeConfiguration()
+      settings.selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
+      let instance = InstanceStore(support: root).directory(for: try #require(settings.selection))
+      try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
+      let state = "its disks were made in the orange boot state, and this start is green"
+      let log = """
+        error: \(instance.path): \(state)
+        error: \(instance.path): bootconfig.txt: stream did not contain valid UTF-8
+        error: \(instance.path): \(root.path)/private: gone
+        opened \(instance.path)/private
+        error: verified boot: boot: missing: \(instance.path)/Images/boot.img: gone
+        """
+      try Data(log.utf8).write(to: instance.appending(path: "engine.log"))
+      var bundle = DiagnosticsBundle(settings: settings)
+      bundle.support = root
+      let folder = root.appending(path: "diagnostics")
+      try await bundle.collect(in: folder)
+      #expect(
+        try contents(folder, "engine.log") == """
+          error: <instance>: \(state)
+          error: <instance>: bootconfig.txt: stream did not contain valid UTF-8
+          error: <instance>: <details removed>
+          error: verified boot: boot: missing: <details removed>
+          """)
+    }
+  }
+
   @Test func redactsNetworkAddresses() {
     let input = """
       lease 192.168.1.20 from 10.0.2.2:53

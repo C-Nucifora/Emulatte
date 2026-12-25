@@ -212,15 +212,27 @@ extension DiagnosticsBundle {
       .map { NSRegularExpression.escapedPattern(for: $0.precomposedStringWithCanonicalMapping) }
     let name = names.isEmpty ? nil : try! NSRegularExpression(
       pattern: #"(?i)(?<![\p{L}\p{N}])(?:\#(names.joined(separator: "|")))(?=['’]?s?(?![\p{L}\p{N}]))"#)
-    return text.split(whereSeparator: \.isNewline).compactMap { raw -> String? in
-      var line = String(raw).precomposedStringWithCanonicalMapping
+    func clean(_ raw: String) -> String? {
+      var line = raw.precomposedStringWithCanonicalMapping
       if excludePaths, path.matches(line) { return nil }
       if !home.isEmpty {
         line = line.replacingOccurrences(of: home, with: "~", options: .caseInsensitive)
       }
-      guard !privateLine.matches(line), includeApps || !package.matches(line) else { return nil }
+      guard !privateLine.matches(line),
+        includeApps || !package.matches(ownFile.replacing(line, with: " "))
+      else { return nil }
       if let name { line = name.replacing(line, with: "~") }
       return address.replacing(line, with: "<address>")
+    }
+    return text.split(whereSeparator: \.isNewline).compactMap { raw -> String? in
+      let line = String(raw)
+      // The engine's reason can name a file. The words before it are the ones a
+      // report is for, so they stay.
+      guard
+        let error = line.wholeMatch(
+          of: /(error: (?:verified boot: [a-z0-9_]{1,64}: [a-z-]{1,32}|<instance>): )(.+)/)
+      else { return clean(line) }
+      return clean(String(error.1)).map { $0 + (clean(String(error.2)) ?? "<details removed>") }
     }.joined(separator: "\n")
   }
 
@@ -240,8 +252,19 @@ extension DiagnosticsBundle {
   private static let package = try! NSRegularExpression(
     pattern: #"(?i)\b[0-9_]*[a-z][a-z0-9_]*(?:\.[a-z]|(?:/[a-z][a-z0-9_]*){2})|\b(?:package|pkg|apps?)\s*[:=]"#)
 
+  /// Names that Emulatte and the engine give their own files. They look like packages.
+  private static let ownFile = try! NSRegularExpression(
+    pattern: #"(?<![\w./-])(?:avb\.rollback|bootconfig\.txt|disks\.manifest|"#
+      + #"(?:kernel|console|logcat|avo-vmm|engine)(?:\.1)?\.log|"#
+      + #"(?:boot|init_boot|vendor_boot|super|userdata|metadata|misc|frp|"#
+      + #"vbmeta(?:_system|_system_dlkm|_vendor_dlkm)?)\.img)(?![\w/-]|\.\w)"#)
+
   private func clean(_ value: String) -> String {
-    Self.redact(value, includeApps: includeApps, excludePaths: true)
+    // The engine puts this folder in front of the reason it refused an instance.
+    let text = instance.map {
+      value.replacingOccurrences(of: "error: \($0.path): ", with: "error: <instance>: ")
+    }
+    return Self.redact(text ?? value, includeApps: includeApps, excludePaths: true)
   }
 
   /// What this Mac is called in Sharing settings, on the local network and by programs.
