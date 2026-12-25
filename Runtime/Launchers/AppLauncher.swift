@@ -125,6 +125,13 @@ public enum AppLauncher {
     return changed
   }
 
+  /// Whether this app has a launcher's folder, in whatever state.
+  public static func exists(for app: LauncherApp, in directory: URL) -> Bool {
+    guard let identity = try? LauncherIdentity(package: app.package, activity: app.activity)
+    else { return false }
+    return FileManager.default.fileExists(atPath: directory.appending(path: identity.key).path)
+  }
+
   /// Deletes the launcher of an uninstalled app. Leaves anything Emulatte did
   /// not make where it is.
   public static func remove(package: String, activity: String, in directory: URL) throws {

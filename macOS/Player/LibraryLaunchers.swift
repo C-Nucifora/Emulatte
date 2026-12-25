@@ -71,8 +71,11 @@ extension LibraryModel {
   /// Checks or rebuilds the launcher, and returns the bundle that passed.
   func makeLauncher(_ app: GuestApp, icns: Data?) async throws -> URL {
     if macNames == nil { await findMacNames() }
-    let named = launcherApp(app)
-    return try await Self.offPool {
+    return try await makeLauncher(launcherApp(app), icns: icns)
+  }
+
+  private func makeLauncher(_ named: LauncherApp, icns: Data?) async throws -> URL {
+    try await Self.offPool {
       let launcher = try AppLauncher.make(
         in: PlayerPaths.launchers, executable: AppLauncher.program, app: named, icns: icns)
       if launcher.changed { AppLauncher.announce(launcher.url) }
@@ -80,32 +83,45 @@ extension LibraryModel {
     }
   }
 
-  /// Gives every listed app a launcher, so Spotlight can find apps that have
-  /// never been opened here, and removes the launchers of uninstalled apps.
+  /// Makes launchers for Spotlight within the automatic allowance and removes
+  /// the launchers of uninstalled apps.
   /// The first list of a session checks them all, and later ones only changes.
   func syncLaunchers() {
     guard let record = session.record, session.ready else { return }
-    syncTask?.cancel()
     let apps = session.library
     let instance = session.instance?.path
-    syncTask = Task {
+    syncTask = launcherWork.run { [self] in
       defer {
         if !Task.isCancelled {
           syncTask = nil
           session.pauseIfIdle()
         }
       }
+      guard !Task.isCancelled else { return }
       // A Mac app may have arrived since the last list.
       await findMacNames()
       guard !Task.isCancelled, record.id == session.record?.id else { return }
-      let changed = Set(settled.changed(in: apps.map { launcherApp($0) }))
-      for app in apps where changed.contains(launcherApp(app)) {
+      let named = apps.map { launcherApp($0) }
+      guard let (automatic, missing) = try? await Self.offPool({
+        let existing = Set(named.filter { AppLauncher.exists(for: $0, in: PlayerPaths.launchers) })
+        let automatic = LauncherAllowance.automatic(in: named, hasLauncher: existing.contains)
+        return (automatic, automatic.subtracting(existing))
+      }), !Task.isCancelled, record.id == session.record?.id else { return }
+      // A previously skipped app may now fit, even if its icon hasn't changed.
+      var changed = Set(settled.changed(in: named)).union(missing)
+      for (app, name) in zip(apps, named) {
+        guard changed.remove(name) != nil else { continue }
         let icon = await icon(for: app)
         guard !Task.isCancelled, record.id == session.record?.id else { return }
+        // Opening it from the library makes one.
+        guard automatic.contains(name) else {
+          if icon != nil { settled.settle(name) }
+          continue
+        }
         // If this fails, opening the app tries again and reports the reason.
-        let launcher = try? await makeLauncher(app, icns: icon?.icns)
+        let launcher = try? await makeLauncher(name, icns: icon?.icns)
         guard !Task.isCancelled else { return }
-        if icon != nil, launcher != nil { settled.settle(launcherApp(app)) }
+        if icon != nil, launcher != nil { settled.settle(name) }
       }
       let packages = Set(apps.map(\.package))
       icons = icons.filter { packages.contains($0.key) }

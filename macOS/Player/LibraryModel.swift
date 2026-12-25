@@ -65,6 +65,7 @@ final class LibraryModel: ObservableObject {
   private var launchTasks: [String: Task<Void, Never>] = [:]
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
+  let launcherWork = LatestTask()
   let iconResults = NewestResults<String, LauncherIconCache.Rendered>()
   /// Launchers rebuilt after a failed check, until one there passes.
   var rebuilt: Set<String> = []

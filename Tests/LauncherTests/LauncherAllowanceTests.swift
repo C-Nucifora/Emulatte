@@ -1,0 +1,64 @@
+import AppLaunchers
+import Testing
+
+@Suite("Launchers nobody asked for")
+struct LauncherAllowanceTests {
+  private func app(_ package: String, _ activity: Int = 0) -> LauncherApp {
+    LauncherApp(package: package, activity: ".Entry\(activity)", label: "App", versionCode: 1)
+  }
+
+  private func automatic(_ apps: [LauncherApp], kept: Set<LauncherApp> = []) -> Set<LauncherApp> {
+    LauncherAllowance.automatic(in: apps) { kept.contains($0) }
+  }
+
+  @Test func ordinaryAppsAllGetOne() {
+    let apps = (0..<60).map { app("com.example.app\($0)") } + [app("com.example.app0", 1)]
+    #expect(automatic(apps) == Set(apps))
+  }
+
+  @Test func aPackageWithManyEntriesGetsOnlyTheFirstFew() {
+    let many = (0..<500).map { app("com.example.flood", $0) }
+    let other = app("com.example.notes")
+    #expect(automatic(many + [other]) == Set(many.prefix(4) + [other]))
+  }
+
+  @Test func launchersThatExistStayAndCount() {
+    let many = (0..<10).map { app("com.example.many", $0) }
+    #expect(automatic(many, kept: Set(many.suffix(6))) == Set(many.suffix(6)))
+    #expect(automatic(many, kept: [many[9]]) == Set(many.prefix(3) + [many[9]]))
+  }
+
+  @Test func inventedPackagesStopAtTheTotal() {
+    let apps = (0..<5000).map { app("com.example.app\($0)") }
+    #expect(automatic(apps) == Set(apps.prefix(256)))
+    let kept = Set(apps.suffix(300))
+    #expect(automatic(apps, kept: kept) == kept)
+  }
+}
+
+@MainActor
+@Suite("Latest task")
+struct LatestTaskTests {
+  @Test func newWorkWaitsUntilCancelledWorkHasEnded() async {
+    let tasks = LatestTask()
+    var steps: [String] = []
+    let (reached, reach) = AsyncStream.makeStream(of: Void.self)
+    let (released, release) = AsyncStream.makeStream(of: Void.self)
+    let first = tasks.run {
+      // Deleting files goes on after a cancellation. A task of its own does too.
+      await Task {
+        reach.finish()
+        for await _ in released {}
+      }.value
+      steps.append(Task.isCancelled ? "cancelled work ended" : "not cancelled")
+    }
+    for await _ in reached {}
+    let second = tasks.run { steps.append("new work") }
+    for _ in 0..<100 { await Task.yield() }
+    #expect(steps == [])
+    release.finish()
+    await first.value
+    await second.value
+    #expect(steps == ["cancelled work ended", "new work"])
+  }
+}
