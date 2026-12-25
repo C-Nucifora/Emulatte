@@ -100,7 +100,7 @@ Click to touch and type to send keys. F2 requests the local IME and F3 hides it.
 
 Omit every mode option to print events and drain CPU frames without Tk. `--gpu` does the same with GPU windows.
 
-Check a secure test window with harmless content. Expect blank protected pixels or a blocked activity in the preview. The guest does not request secure capture. Repeat lock and wake with a PIN and without a lock screen. The previews must close in both cases.
+Run the [redaction check](../../../Tests/VdmRedaction/README.md) separately with the previews closed. It needs only the colour fixture and a CPU frame stream. Repeat lock and wake in the previews with a PIN and without a lock screen. The previews must close in both cases.
 
 ## After the gate
 
