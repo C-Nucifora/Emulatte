@@ -1,4 +1,4 @@
-"""Check the unsigned guest APK and optionally build the signed probe and lab update."""
+"""Check the unsigned guest APK and optionally build the signed test apps and lab update."""
 
 import argparse
 import hashlib
@@ -58,10 +58,16 @@ def build_probe(output):
                     source / "ReportTest.java"], check=True)
     subprocess.run(["java", "-ea", "-cp", f"tests:{classes}:android.jar",
                     "org.local.emulatte.probe.ReportTest"], check=True)
-    # Only the signed probe leaves the temporary build directory.
-    subprocess.run(["keytool", "-genkeypair", "-keystore", "probe.p12", "-alias", "probe",
-                    "-keyalg", "RSA", "-dname", "CN=Emulatte Probe", "-storepass", "throwaway"], check=True)
-    subprocess.run(["apksigner", "sign", "--ks", "probe.p12", "--ks-pass", "pass:throwaway",
+    sign_fixture(apk, output, "probe")
+
+
+def sign_fixture(apk, output, name):
+    # Each standalone test app gets a fresh key that stays in the temporary build directory.
+    key = name + ".p12"
+    subprocess.run(["keytool", "-genkeypair", "-keystore", key, "-alias", name,
+                    "-keyalg", "RSA", "-dname", f"CN=Emulatte {name.title()}",
+                    "-storepass", "throwaway"], check=True)
+    subprocess.run(["apksigner", "sign", "--ks", key, "--ks-pass", "pass:throwaway",
                     "--v4-signing-enabled", "false", "--out", output, apk], check=True)
     packages.check_alignment(output)
     packages.certificate(output)
@@ -72,6 +78,7 @@ def main():
     parser.add_argument("work", help="private work directory outside the checkout")
     parser.add_argument("--cache-key", action="store_true")
     parser.add_argument("--probe", action="store_true", help="also test and sign the standalone probe")
+    parser.add_argument("--redaction", action="store_true", help="also build the Gate 2 colour fixture")
     parser.add_argument("--vdm", action="store_true", help="also sign the development virtual window APK")
     args = parser.parse_args()
     guest = remix.arguments(["--guest-only", args.work])
@@ -114,6 +121,10 @@ def main():
         if args.probe:
             with remix.step("Build and test the probe"):
                 build_probe(guest.work / "EmulatteProbe.apk")
+        if args.redaction:
+            with remix.step("Build the virtual display redaction fixture"):
+                app = {"name": "VdmRedaction", "source": remix.ROOT / "Tests/VdmRedaction"}
+                sign_fixture(packages.build_unsigned(app), guest.work / "VdmRedaction.apk", "redaction")
 
 
 if __name__ == "__main__":
