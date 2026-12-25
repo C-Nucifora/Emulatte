@@ -1,6 +1,6 @@
 # Android image package, format 1
 
-The Android image is a separate download of about 1.3 GB. A package is a folder of static files that [image-package.py](image-package.py) builds and checks. The app's downloader can be written from this page.
+The Android image is a separate download of about 1.3 GB. A package is a folder of static files that [image-package.py](image-package.py) builds and checks. The app's downloader, `Runtime/ImageStore`, follows this page. `Shared/PlayerCore/ImageSource.swift` connects it to the app.
 
 ```text
 manifest.json

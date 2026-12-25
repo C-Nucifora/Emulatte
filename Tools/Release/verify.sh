@@ -245,7 +245,7 @@ if grep -qaF VK_ADD_LAYER_PATH "$contents/MacOS/Emulatte"; then
 elif [[ $kind == developerid ]]; then
     fail 'the app does not set VK_ADD_LAYER_PATH, so the engine cannot load its Vulkan layer'
 else
-    warn 'the app does not set VK_ADD_LAYER_PATH yet (README.md, "Changes the app still needs")'
+    warn 'the app does not set VK_ADD_LAYER_PATH, so games lose the Vulkan layer. Build the app from the current source'
 fi
 ok "version $(plist_value "$contents/Info.plist" CFBundleShortVersionString), build $(plist_value "$contents/Info.plist" CFBundleVersion)"
 

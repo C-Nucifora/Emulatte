@@ -2,7 +2,7 @@
 
 These scripts turn the development build into an app the public can download. They sign with a Developer ID certificate, or ad hoc so the layout can be tested without one.
 
-**Status.** Ad hoc packaging works and passes `verify.sh`. Nothing has been signed with Developer ID, notarised or downloaded by another Mac. The packaged app can't use its own engine yet, because the app still needs [a few changes](#changes-the-app-still-needs).
+**Status.** Ad hoc packaging works and passes `verify.sh`. Nothing has been signed with Developer ID, notarised or downloaded by another Mac. The app [finds its own engine and renderer](#how-the-app-finds-them), but nobody has started a packaged app yet.
 
 ## What you need
 
@@ -172,23 +172,11 @@ Ad hoc builds can ask again after every rebuild. Apple says local network privac
 
 **Launchers have no entitlements.** They show windows and send input. Only the app captures the camera, reads the location and starts the engine. The app also rejects a launcher that carries an entitlement.
 
-## Changes the app still needs
+## How the app finds them
 
-The packaged files are in place, but the app doesn't look for them. These are small changes in `Shared/PlayerCore/RuntimeConfiguration.swift`.
-
-1. When `Contents/Helpers/avo-vmm` exists in the running bundle, use it and `Contents/Resources/Renderer` without asking. Work the paths out at each launch. Don't save them, because the app can move.
-2. `validate()` must follow links. `resourceValues` on a link reports that it isn't a regular file, so the check rejects the renderer as it is laid out. Call `file.resolvingSymlinksInPath()` first.
-3. In `prepare()`, give a bundled engine `VK_ADD_LAYER_PATH`, set to `Contents/Resources/Renderer/avo-layer`. If the variable already has a value, the bundled folder goes first.
-
-```swift
-environment["VK_ADD_LAYER_PATH"] = renderer.appending(path: "avo-layer").path
-```
-
-`verify.sh` warns about the third on an ad hoc build and fails a Developer ID build.
+`Shared/PlayerCore/BundledRuntime.swift` looks for `Contents/Helpers/avo-vmm`, `Contents/Resources/Renderer` and the Android public key in the running app at each launch, and uses them without asking. It never saves the paths, because the app can move. It follows the renderer's links and refuses one that leads out of the bundle. It names `Contents/Resources/Renderer/avo-layer` first in `VK_ADD_LAYER_PATH`. If the program doesn't mention that variable, `verify.sh` warns on an ad hoc build and fails a Developer ID build.
 
 Launchers copy the app's own program, which breaks once Sparkle is linked into it. Read [launchers.md](launchers.md) before adding Sparkle.
-
-`NOTICE` and the two READMEs still say the engine stays outside the app. Update them before the first release.
 
 ## What `verify.sh` checks
 
