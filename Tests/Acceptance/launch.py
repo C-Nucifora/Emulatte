@@ -142,7 +142,17 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
                 break
         if event is None or when >= end:
             break
-        if when < start or event[0] != "frame" or not engine.ring:
+        if when < start:
+            continue
+        if event[0] in ("frames", "frames-off"):
+            # A silent producer may still be showing its last frame. A retired
+            # layout is gone, so its pixels cannot complete a visibility interval.
+            visible = None
+            if event[0] == "frames":
+                last = layout = None
+                changing = False
+            continue
+        if event[0] != "frame" or not engine.ring:
             continue
         current = engine.layout
         if size and (current.width, current.height) != size:
@@ -161,7 +171,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
         elif visible is None:
             visible = when
     if last is not None:
-        if visible is None or row["frame_draw_ms"] is None:
+        if visible is None or visible + VISIBLE_SECONDS > end:
             row["frames"] = "blank" if solid else "transition"
         else:
             row["frames"] = "changing" if changing else "stable"

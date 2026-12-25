@@ -161,6 +161,38 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(report["checks"]["warm"]["status"], "skip")
         self.assertFalse(self.sim.screens)
 
+    def test_warm_content_must_persist_on_the_same_display(self):
+        self.need_ring()
+        original = self.sim.event
+        removed = False
+
+        def unplug_after_warm_frame(line):
+            nonlocal removed
+            original(line)
+            if (line.startswith("frame ") and len(self.sim.launches) == 2
+                    and self.sim.screens[1].sequence == 2):
+                removed = True
+                self.sim.command("display 1 off")
+
+        self.sim.faults.add("idle")
+        with patch.object(self.sim, "event", unplug_after_warm_frame):
+            report = self.run_cli("warm", expected=1)
+        self.assertTrue(removed)
+        self.assertEqual(report["checks"]["replug"]["status"], "pass")
+        self.assertEqual(report["checks"]["warm"]["status"], "fail")
+        self.assertEqual(report["checks"]["cleanup"]["status"], "pass")
+
+    def test_idle_touch_announces_the_layout_before_drawing(self):
+        self.need_ring()
+        self.sim.faults.add("idle")
+        with self.sim.lock, patch.object(self.sim, "event") as publish:
+            self.sim.command("display 1 96 80 60")
+            publish.assert_not_called()
+            self.sim.command("touch 1 1:0:0")
+            self.assertEqual([call.args[0] for call in publish.call_args_list],
+                             [self.sim.screens[1].layout, "frame 1 1"])
+            self.sim.command("display 1 off")
+
     def test_interactive_export_and_install(self):
         apk = self.runtime / "test.apk"
         apk.write_bytes(b"simulated payload")

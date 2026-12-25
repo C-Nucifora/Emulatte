@@ -165,8 +165,9 @@ need a person. Without foreground evidence, the runner reports a stable
 picture as `stable`.
 
 If the engine reports `frames-off` after a readable frame and the display
-stays disconnected, the runner keeps the frame classification and reports
-`observation_failed`. Check `errors` for the cause of a failed stage.
+stays disconnected, the runner reports `observation_failed`. A frame that
+disappears before it meets the visibility interval earns no draw time.
+Check `errors` for the cause of a failed stage.
 When an exception has no message, the runner records its type, such as
 `ConnectionResetError` or `TimeoutError`.
 

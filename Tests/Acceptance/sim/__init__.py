@@ -336,6 +336,13 @@ class Simulator(Android):
             except OSError:
                 self.unsubscribe(subscriber)
 
+    def paint(self, screen):
+        frame = screen.paint()
+        if screen.sequence == 1:
+            self.event(screen.layout)
+            self.changed.set()
+        self.event(frame)
+
     def publish(self):
         while not self.stop.is_set():
             with self.lock:
@@ -347,7 +354,7 @@ class Simulator(Android):
                     active = [s for s in self.screens.values() if s.next_frame is not None]
                     for screen in active:
                         if time.monotonic() >= screen.next_frame:
-                            self.event(screen.paint())
+                            self.paint(screen)
                     if active:
                         delay = min(s.next_frame for s in active) - time.monotonic()
             self.changed.wait(delay)
@@ -420,8 +427,7 @@ class Simulator(Android):
             if "idle" in self.faults and not (previous and previous.sequence):
                 screen.next_frame = None
             else:
-                self.event(screen.layout)
-                self.event(screen.paint())
+                self.paint(screen)
         elif op == "touch" and args:
             port = int(args[0])
             if port not in range(16) or any(not re.fullmatch(r"[0-9]+:[0-9]+:[0-9]+", point)
@@ -432,7 +438,7 @@ class Simulator(Android):
                 screen = self.screens[port]
                 screen.touched = not screen.touched
                 screen.editor = True
-                self.event(screen.paint())
+                self.paint(screen)
         elif op == "key" and len(args) == 2 and args[1] in ("0", "1"):
             self.key(int(args[0]), args[1] == "1")
         else:
@@ -461,9 +467,7 @@ class Simulator(Android):
                 screen.behaviour = behaviour
                 screen.pattern = behaviour != "blank"
                 screen.transition = screen.pattern
-                if not screen.sequence:
-                    self.event(screen.layout)
-                self.event(screen.paint())
+                self.paint(screen)
                 self.changed.set()
                 return {}
             raise ValueError("Unknown activity or display")
@@ -476,6 +480,6 @@ class Simulator(Android):
             return dict(locked=self.locked)
         if op == "paint":
             for screen in self.screens.values():
-                self.event(screen.paint())
+                self.paint(screen)
             return {}
         return self.operation(op, req)

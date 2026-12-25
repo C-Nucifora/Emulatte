@@ -67,6 +67,8 @@ class ObservationTests(unittest.TestCase):
                 if not events:
                     raise TimeoutError
                 when, sequence = events.pop(0)
+                if sequence in ("frames", "frames-off"):
+                    return when, [sequence, "1"]
                 return when, ["frame", "1", str(sequence)]
 
         display = Display()
@@ -99,6 +101,25 @@ class ObservationTests(unittest.TestCase):
         row = self.observe([(1.01, 1), (1.02, 2)], Solid())
         self.assertIsNone(row["first_change_ms"])
         self.assertEqual(row["frames"], "blank")
+
+    def test_replacement_layout_needs_its_own_sustained_picture(self):
+        class Picture:
+            layout = Layout(1, 2, 1, 8, 0, "/test")
+
+            def snapshot(self, sequence, **kwargs):
+                return b"\0\0\0\xff\xff\xff"
+
+        replaced = [(1.01, 1), (1.08, "frames")]
+        empty = self.observe(replaced.copy(), Picture())
+        self.assertIsNone(empty["frame_draw_ms"])
+        self.assertIsNone(empty["frames"])
+        same = self.observe(replaced + [(1.12, 1)], Picture())
+        self.assertEqual(same["frame_draw_ms"], 120)
+        self.assertEqual(same["frames"], "stable")
+
+        late = self.observe([(1.01, 1), (1.3, "frames"), (1 + run.OBSERVE - 0.05, 1)], Picture())
+        self.assertEqual(late["frame_draw_ms"], 10)
+        self.assertEqual(late["frames"], "transition")
 
 
 class RunnerTests(unittest.TestCase):
@@ -452,7 +473,8 @@ class RunnerTests(unittest.TestCase):
             row = self.invoke("--all")["lost"]
         self.assertEqual(row["outcome"], "observation_failed")
         self.assertIn("frames-off", row["errors"][0])
-        self.assertEqual(row["frames"], "stable")
+        self.assertEqual(row["frames"], "transition")
+        self.assertIsNone(row["frame_draw_ms"])
         self.assertIsNone(row["png"])
         self.assertFalse((self.output / "frames").exists())
 
