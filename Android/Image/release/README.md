@@ -35,7 +35,7 @@ Two options choose another composer. `--composer FILE` installs an APEX you buil
 
 `ro.emulatte.composer_sha256` holds the hash of the composer APEX before our signature, or `stock`. A development image from the same checkout reports the same value, and the signed file in the image hashes to another. The revision ends in `-dirty` if [the composer's pins](../composer/README.md#the-expected-result) do not list FILE, because the commit then does not lead back to its source.
 
-The result is a `player-*` folder with the nine images. Beside it are the engine's [key file](#the-key-file), a [facts file](#facts-for-the-packaging-step), a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
+The result is a `player-*` folder with the nine images. `super.img` is a raw image of 8 GiB, not an Android sparse one, so the engine can clone it. About 1.9 GB of it is data and the rest is holes. Copy it with a tool that keeps holes, such as `rsync -S`. Beside it are the engine's [key file](#the-key-file), a [facts file](#facts-for-the-packaging-step), a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
 
 ## What it does
 
@@ -52,11 +52,11 @@ The checks cover AVB hashes, signatures and chains with our key, the engine's ow
 
 ## Services that report to the host
 
-Three services come with Cuttlefish and send Android's inside to the machine it runs on. No phone has them. The tool removes them from the init scripts before it signs, with their programs. [services.py](services.py) holds the list.
+Three services come with Cuttlefish and send Android's inside to the machine it runs on. No phone has them. The tool takes them out of the init scripts before it signs, with their programs. One waits for a change in the engine. [services.py](services.py) holds the list.
 
 | Service | What it does | On a phone's `user` build | In a release |
 | --- | --- | --- | --- |
-| `seriallogging` | Copies the whole log to a console that the engine writes to `logcat.log` | No | Removed |
+| `seriallogging` | Copies the whole log to a console that the engine writes to `logcat.log` | No | **Stays for now** |
 | `socket_vsock_proxy` | Forwards vsock port 6520 to TCP port 5555, adb's | No | Removed |
 | `tombstone_transmit` | Sends crash dumps, with memory of the app, to the host. Sleeps if the engine names no port | No | Removed |
 | `traced`, `traced_probes` | Collect traces when somebody asks for one | Yes | Stays |
@@ -67,9 +67,23 @@ Three services come with Cuttlefish and send Android's inside to the machine it 
 
 The six that stay are AOSP's. `base_system.mk` lists the first five for every build variant.
 
-**The engine must stop relying on the log before a release ships.** It takes the first output of `seriallogging` as the sign that Android is up. Without it the engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. Until the engine has another sign, test updates with `--keep-log-stream`, which keeps `seriallogging`. Never publish such a release, because app logs hold private data.
+`seriallogging` has to go before a release ships, because app logs hold private data. It stays until the engine has another sign that Android is up. Today that sign is the first byte of this log. Without it the engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. The plan is that init writes a few fixed marker lines to the same console and the engine reads those. Then empty `WAITING` in `services.py`. `--drop-log-stream` removes the service from one build, to test that.
 
-The tool stops if one of the three is in the finished images. `compare.py` fails if a new release regains one.
+The tool stops if a service it should have removed is in the finished images. `compare.py` fails if a new release regains one.
+
+## Compiled app code in system_other
+
+`system_b` in `super` holds `system_other`, 4.6 MB of compiled code for 90 apps. Android copies it to the data disk on its first boot, so that those apps start fast. Nothing in the vbmeta chain covers it. AOSP mounts it without dm-verity, although it carries a hash tree and `product/etc/security/avb/system_other.avbpubkey` is there to check it with.
+
+The tool adds `avb_keys=` with that file to `fstab.postinstall`, and the signer puts our key into it. Android then refuses a partition with another signature, and dm-verity checks each block as Android reads it. The key and the fstab sit in partitions that dm-verity guards too. The tool also deletes the other lines for that mount point. `fs_mgr` would go on to the next line after a failed check and mount the partition without one.
+
+| What happens to `system_b` | What Android does, by its source |
+| --- | --- |
+| No signature, or another key | It does not mount the partition and copies nothing. Those apps start slower at first |
+| A changed block | The kernel repairs it or restarts Android, as for any other partition |
+| The one from an older release of ours | It mounts it. `libfs_avb` has no rollback check here |
+
+`--without-system-other` builds a release without the partition's contents and without the copy step. It is there to measure what the copy is worth.
 
 ## Traps in the standard signing flow
 
@@ -89,7 +103,7 @@ The [AOSP guide](https://source.android.com/docs/core/ota/sign_builds) suggests 
 | `init` and `fs_mgr` compiled for `userdebug` | `init` accepts permissive SELinux and a first-stage console if the boot configuration asks. Only the engine writes that. `init` also reads `/data/local.prop`. `fs_mgr` still allows writable overlays on system partitions once dm-verity is off, so the engine attaches `vbmeta` and `super` read-only. |
 | `userdebug` SELinux rules | The platform policy keeps 354 debug-only allow rules that do not name `su`. The image has no permissive domain. |
 | Debug variants inside APEXes, such as `adbd` | `adbd` allows root only while `ro.debuggable` is 1. |
-| `system_other` in slot B | It holds compiled code for some system apps. Android copies that to the data partition on first boot without checking it. A source build has the same hole. The flow signs the image and the engine checks it at every start. |
+| `system_other` in slot B | A source build mounts it without a check. Ours [checks it](#compiled-app-code-in-system_other). |
 | Security fixes | We cannot patch the framework ourselves. A fix needs a newer build from Google. |
 | Display overlay | A separate static overlay APK sets the value. The source build changes the framework's own resource. |
 | Kernel | The same Google build either way. |
@@ -100,7 +114,7 @@ Three published keys still appear in two packages. Two sit in files for nested V
 
 ## Verified boot
 
-The release engine, `avo-vmm`, starts an image only if everything leads back to our AVB key. [Its guide](../../../Tools/Engine/README.md#verified-boot) has the details. No image has booted under it yet, and the app does not pass it the key yet. The developer engine checks nothing and reports orange.
+The release engine, `avo-vmm`, starts an image only if everything leads back to our AVB key. [Its guide](../../../Tools/Engine/README.md#verified-boot) has the details. One test release has booted under it, from before [Android checked `system_other`](#compiled-app-code-in-system_other). The app does not pass it the key yet. The developer engine checks nothing and reports orange.
 
 `release.py` runs the same checks on the finished images, in [engine.py](engine.py), and stops if one fails.
 
@@ -119,17 +133,25 @@ Android then gets `green`, `locked` and the digest of our key. Its init checks t
 
 Each run writes `player-*.avbpubkey` beside the image folder, in the format the engine takes. The tool also prints its SHA-256. The file is public.
 
-The app must ship this file itself, as `Contents/Resources/Emulatte.avbpubkey`, and pass that path to the engine. The app's signature then protects it. Never take the key from an image folder or a download, because any image can bring a key that matches itself.
+One key has three names. This is the way it takes.
+
+1. `release.py` writes `player-*.avbpubkey`.
+2. You pass that file to `Tools/Release/package.sh` with `--avb-key`.
+3. The app carries it as `Contents/Resources/Emulatte.avbpubkey` and passes that path to the engine.
+
+The app must bring the file itself. The app's signature then protects it. Never take the key from an image folder or a download, because any image can bring a key that matches itself.
 
 `avbtool info_image --image vbmeta.img --output_pubkey FILE` recovers the key from an image. Compare its SHA-256 with a trusted record before using it.
 
 ### Rollback indexes
 
-The engine keeps the highest index each instance has run and refuses a lower one. It raises them when Android starts to log, which is after the data disk is mounted and before anyone unlocks it. An update that never gets that far can still be replaced by the older release. One that fails later cannot, unless `--rollback` allowed it.
+The engine keeps the highest index each instance has run and refuses a lower one. It raises them when Android starts to log, which is after the data disk is mounted and before anyone unlocks it. If an update never gets that far, the older release still starts. After that there is no way back.
 
 Stock uses 1796428800 in all seven signed structs, the time of the December 2026 patch level. The flow adds the release number to it. Release 3 has 1796428803. A later patch level is always higher, and so is a later release on the same one.
 
-By default an instance that ran a release cannot go back to an older one. To allow it, name the oldest release people may return to. Release 5 with `--rollback 3` carries release 3's index, so releases 3 and 4 still start after it. Raise it when a release fixes a security hole.
+The index is a security floor, not a way to go back. An instance that ran a release cannot return to an older one, whatever the index says. KeyMint upgrades its keys to the newer patch level and Android version and then refuses them under an older one. Two releases on the same patch level could share keys, but the older one would meet app data from its own future. Replace a bad release with a newer one.
+
+`--rollback N` gives a release the index of release N instead of its own. Leave the default.
 
 ### When the engine refuses
 
@@ -160,7 +182,7 @@ The kernel's own count, also of successful repairs only, is in the device's stat
 
 ### What nothing checks
 
-- The partition table in `super` is unsigned, as on any Android device. It can point a partition at other blocks, but dm-verity and the engine then refuse their contents.
+- The partition table in `super` is unsigned, as on any Android device. It can point a partition at other blocks, but dm-verity then refuses their contents. The table has two copies and Android reads the second when it refuses the first. The tool wants both to be the same and `system_b` to be named once.
 - The empty `userdata.img` template is unsigned. The engine's `--data-size-gib` avoids it.
 - Whoever can write to the instance folder can delete the stored rollback indexes.
 
@@ -203,7 +225,7 @@ The tool compares two releases. It cannot see what an app does to its own data, 
 | `release`, `sdk`, `osVersion` | The release number, the SDK level and the Android version |
 | `rollbackIndexes` | The index of each signed struct |
 | `signersSha256` | A digest over all packages and APEXes with their signers |
-| `composerSha256` | The hash of the display composer's program |
+| `composerServiceSha256` | The hash of the display composer's program inside the signed APEX. `ro.emulatte.composer_sha256` in the image is the hash of the whole APEX before our signature, as the pins list it. The two name the same composer and are never equal |
 | `virtualizationModule` | The version of `com.android.virt.apex`, or `null` without it. A release that has it owes the source of [two more kernels and U-Boot](#licences) |
 | `debuggable`, `secure` | From `ro.debuggable` and `ro.secure`. The tool stops unless they are `false` and `true` |
 | `watchedServices` | Which services of the [table above](#services-that-report-to-the-host) the release has |
@@ -232,14 +254,16 @@ Use a fresh instance, the release engine and the key file from the same run.
 2. `ro.boot.verifiedbootstate` is `green`, `ro.boot.vbmeta.device_state` is `locked` and `ro.boot.veritymode` is `enforcing`.
 3. `kernel.log` has no `Compiling SELinux policy` line, no AVB error and no APEX activation failure. That line means init rejected the precompiled policy.
 4. Install an app and save a file. After a clean shutdown and a second start both are still there.
-5. `avb.rollback` in the instance folder holds seven lines with the index the tool printed. This needs an engine that [does not rely on the log](#services-that-report-to-the-host), or a release built with `--keep-log-stream`.
+5. `avb.rollback` in the instance folder holds seven lines with the index the tool printed. A release built with `--drop-log-stream` needs an engine that [does not rely on the log](#services-that-report-to-the-host).
 6. The guest service answers the app. Open two apps, resize them, type and touch in both.
 7. The composer, KeyMint, Gatekeeper and camera APEXes are active.
 8. Fingerprint, `ro.build.type`, `ro.debuggable`, `ro.adb.secure` and `ro.emulatte.*` have the released values.
-9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running. `getprop` shows no `init.svc.seriallogging`, `init.svc.socket_vsock_proxy` or `init.svc.tombstone_transmit`.
+9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running. `getprop` shows no `init.svc.socket_vsock_proxy` or `init.svc.tombstone_transmit`.
 10. An APK signed with the public AOSP platform key installs as an ordinary app. It gets no signature permission and cannot join `android.uid.system`.
 11. WebView, networking, sound, camera, clipboard, file sharing and clean shutdown work.
 12. Release 2 with the same keys opens release 1's data, once the app can update an instance. Today it treats a new image as a new instance.
+
+13. On the first boot `kernel.log` has a `Built verity table` line for `system_b`, `/postinstall` is mounted, and the log says `cppreopts took` with a time.
 
 Then check the refusals, each on a copy of a stopped instance.
 
