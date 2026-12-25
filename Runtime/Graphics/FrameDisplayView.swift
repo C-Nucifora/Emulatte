@@ -386,6 +386,7 @@ public final class FrameDisplayView: NSView {
   }
 
   private func show(_ next: FramePresenter?, keepPicture: Bool = false) {
+    presenter?.setVisible(false)
     hiddenInterval = nil
     if !stills.isEmpty {
       let outstanding = stills
@@ -395,15 +396,14 @@ public final class FrameDisplayView: NSView {
     cancelRetry()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if !keepPicture {
-      visibleLayer?.removeFromSuperlayer()
+    if let previous = presenter?.layer, previous !== visibleLayer { retire(previous) }
+    if !keepPicture, let previous = visibleLayer {
+      retire(previous)
       visibleLayer = nil
     }
-    if presenter?.layer !== visibleLayer { presenter?.layer.removeFromSuperlayer() }
     // Blanking can reuse the same ring and layout generation. Give every
     // presenter its own observation, even when the old layer stays visible.
     observation = onPresentation.map(PresentationObservation.init)
-    presenter?.setVisible(false)
     if let old = presenter?.source.pool, old !== next?.source.pool {
       old.discardPending(retiring: true)
     }
@@ -414,6 +414,19 @@ public final class FrameDisplayView: NSView {
     }
     fitVideo()
     CATransaction.commit()
+  }
+
+  /// Blank immediately. A draw that already passed the visibility check can
+  /// still submit to this layer. Let it finish submitting before detaching it.
+  private func retire(_ layer: CAMetalLayer) {
+    layer.isHidden = true
+    let detach: @MainActor @Sendable () -> Void = {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      layer.removeFromSuperlayer()
+      CATransaction.commit()
+    }
+    renderQueue.async { DispatchQueue.main.async { detach() } }
   }
 
   /// Whether anybody can see this view. Tests replace it.
@@ -480,7 +493,7 @@ public final class FrameDisplayView: NSView {
     cancelRetry()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    visibleLayer?.removeFromSuperlayer()
+    if let previous = visibleLayer { retire(previous) }
     source.layer.isOpaque = true
     visibleLayer = source.layer
     visibleSize = CGSize(width: source.source.layout.width, height: source.source.layout.height)
@@ -508,9 +521,11 @@ public final class FrameDisplayView: NSView {
   }
 
   private func fit(_ layer: CAMetalLayer, source: CGSize) {
-    guard source.width > 0, source.height > 0 else { return }
+    guard source.width > 0, source.height > 0, bounds.width.isFinite, bounds.height.isFinite
+    else { return }
     let scale = min(bounds.width / source.width, bounds.height / source.height)
     let size = CGSize(width: source.width * scale, height: source.height * scale)
+    guard size.width.isFinite, size.height.isFinite else { return }
     layer.frame = CGRect(
       x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
       width: size.width, height: size.height)

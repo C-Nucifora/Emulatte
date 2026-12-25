@@ -179,6 +179,31 @@ struct SurfacePresenterTests {
     #expect(refreshes() == 1)
   }
 
+  @Test func hidingDuringEncodingReturnsTheSlotWithoutPresenting() throws {
+    let frames = try pool()
+    let frame = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 0)
+    let layer = DetachedLayer(queue.device, size: 64)
+    try layer.requireDrawables()
+    let presenter = FramePresenter(
+      source: .surfaces(frames), commandQueue: queue, drawables: { layer.next() })
+    presenter.setVisible(true)
+    let outcomes = Mutex<[Bool]>([])
+    autoreleasepool {
+      presenter.render(
+        force: false, onPresented: { value in outcomes.withLock { $0.append(value) } },
+        reportTime: { _ in Issue.record("A hidden frame reported a presentation time") },
+        tap: { _ in presenter.setVisible(false) })
+    }
+    #expect(outcomes.withLock { $0 } == [false])
+    let fence = try #require(queue.makeCommandBuffer())
+    fence.commit()
+    fence.waitUntilCompleted()
+    #expect(log.commands == [.release(frame)])
+    presenter.setVisible(true)
+    presenter.render(force: true)
+    #expect(log.commands == [.release(frame), .refresh(frames.id)])
+  }
+
   /// A recording reads each frame here, while its slot is still lent to the pool.
   @Test func aDrawnSurfaceFrameIsLentToTheTap() throws {
     let frames = try pool()

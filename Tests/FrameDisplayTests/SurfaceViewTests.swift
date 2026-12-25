@@ -391,6 +391,23 @@ struct SurfaceViewTests {
     #expect(link.isPaused)
   }
 
+  @Test func replacementKeepsThePictureUntilTheNextLayerDraws() async throws {
+    try mapRing()
+    let first = try #require(view.presenter)
+    view.presentation(of: first, displayed: true)
+    try mapRing()
+    let next = try #require(view.presenter)
+    #expect(first.layer.superlayer === view.layer && !first.layer.isHidden)
+    view.presentation(of: next, displayed: true)
+    #expect(first.layer.isHidden && !next.layer.isHidden)
+    try await eventually { first.layer.superlayer == nil }
+    #expect(next.layer.superlayer === view.layer)
+    view.blank()
+    #expect(next.layer.isHidden)
+    try await eventually { next.layer.superlayer == nil }
+    #expect(view.presenter?.layer.superlayer === view.layer)
+  }
+
   @Test func layoutNeverWritesTheDrawableSize() throws {
     let offer = surfaceOffer()
     let device = try #require(MTLCreateSystemDefaultDevice())

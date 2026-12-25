@@ -116,6 +116,13 @@ final class FramePresenter: @unchecked Sendable {
       }
       if let tap, let slot = pool.drawnSlot { _ = pool.lend(slot: slot, tap) }
     }
+    // The view can hide or replace this layer while we encode. Submit the
+    // copy so the GPU returns its slot, without presenting a retired frame.
+    guard visible.withLock({ $0 }) else {
+      commands.commit()
+      onPresented?(false)
+      return
+    }
     if onPresented != nil || reportTime != nil || sequence != nil {
       let pool = source.pool
       drawable.addPresentedHandler { [weak self] displayed in
