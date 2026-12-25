@@ -125,7 +125,8 @@ extension LibraryModel {
   func clearInstalledFlag(for package: String) {
     appManagement.pendingRemovals.remove(package)
     for index in packages.indices where packages[index].archive?.summary.packageName == package {
-      packages[index].installed = false
+      packages[index].lastCopy = nil
+      packages[index].result = .ready
     }
   }
 }

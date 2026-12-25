@@ -28,12 +28,9 @@ struct PackageItem: Identifiable {
   let url: URL
   var archive: PackageArchive?
   var failure: String?
-  var gameDataFailure: GameDataFailure?
-  var installed = false {
-    didSet {
-      if !installed { gameDataFailure = nil }
-    }
-  }
+  var result = InstallResult.ready
+  // A cancelled or rejected retry can end before the next game data transfer.
+  var lastCopy: GameDataFailure?
 }
 
 @MainActor
@@ -147,7 +144,12 @@ final class LibraryModel: ObservableObject {
       self?.opening.removeAll()
       self?.icons.removeAll()
       if let self {
-        for i in self.packages.indices { self.packages[i].installed = false }
+        for i in self.packages.indices {
+          let item = self.packages[i]
+          self.packages[i].lastCopy = nil
+          self.packages[i].result = item.result.disconnected(
+            installing: item.id == self.installing, copyingGameData: self.gameDataBytes != nil)
+        }
       }
     }
     session.onShowLibrary = { [weak self] in self?.configure() }
@@ -251,16 +253,15 @@ final class LibraryModel: ObservableObject {
     do { try showSystem() } catch { self.error = error.localizedDescription }
   }
 
-  func install(_ item: PackageItem) {
-    guard let archive = item.archive, installing == nil, let record = session.record, session.ready
+  func install(_ id: UUID) {
+    guard let index = packages.firstIndex(where: { $0.id == id }) else { return }
+    let item = packages[index]
+    guard let archive = item.archive, installing == nil, let record = session.record, session.ready,
+      !archive.summary.compatibility(forSDK: session.sdk).contains(where: \.isBlocking)
     else { return }
-    if let issue = archive.summary.compatibility(forSDK: session.sdk).first(where: \.isBlocking) {
-      error = issue.message
-      return
-    }
     let alreadyVisible = systemDisplay?.isClosing == false
     do { try showSystem() } catch {
-      self.error = error.localizedDescription
+      packages[index].result = .cannotOpen
       return
     }
     installing = item.id
@@ -275,9 +276,6 @@ final class LibraryModel: ObservableObject {
     }
     installTask = Task {
       defer {
-        // Android can finish a confirmed install as the Mac cancels the transfer.
-        // Ask for the app list in a fresh task before closing the last window.
-        if Task.isCancelled, session.ready, session.record?.id == record.id { refresh() }
         installing = nil
         installTask = nil
         installPresentation = nil
@@ -285,10 +283,10 @@ final class LibraryModel: ObservableObject {
         closePrompt()
         session.pauseIfIdle()
       }
-      let gameDataFailure: GameDataFailure?
+      let result: InstallResult
       do {
         try await record.guest.install(
-          archive, guestSDK: session.sdk, resuming: item.gameDataFailure
+          archive, guestSDK: session.sdk, resuming: item.lastCopy
         ) { bytes in
           Task { @MainActor in
             guard self.installPresentation == presentation, bytes >= (self.gameDataBytes ?? 0)
@@ -297,19 +295,31 @@ final class LibraryModel: ObservableObject {
             self.gameDataBytes = bytes
           }
         }
-        gameDataFailure = nil
+        result = .installed
       } catch let failure as GameDataFailure {
-        gameDataFailure = failure
+        // Android confirmed the app even if Cancel interrupted the copy.
+        result = .incomplete(failure)
+      } catch is CancellationError {
+        result = .cancelled
+      } catch GuestError.rejected {
+        result = .rejected
       } catch {
-        if !Task.isCancelled { self.error = error.localizedDescription }
-        return
+        result = Task.isCancelled ? .cancelled : .unconfirmed
       }
       guard record.id == session.record?.id else { return }
       if let index = packages.firstIndex(where: { $0.id == item.id }) {
-        packages[index].installed = true
-        packages[index].gameDataFailure = gameDataFailure
+        packages[index].result = result
+        if result.complete || result.gameDataFailure != nil {
+          packages[index].lastCopy = result.gameDataFailure
+        }
       }
-      if !Task.isCancelled { refresh() }
+      // Android can finish after the reply is lost or the Mac stops waiting.
+      // A fresh task can still list the apps when this task has been cancelled.
+      if session.ready {
+        refresh(reportsFailure: false)
+      } else {
+        appManagement.refreshOnResume = true
+      }
     }
   }
 
@@ -346,7 +356,9 @@ final class LibraryModel: ObservableObject {
       } catch {
         if !Task.isCancelled {
           refreshState = .failed
-          if reportsFailure { self.error = error.localizedDescription }
+          if reportsFailure {
+            self.error = "Emulatte couldn't refresh Applications. Check Android System and try again."
+          }
         }
       }
     }

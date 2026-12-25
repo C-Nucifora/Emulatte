@@ -111,11 +111,18 @@ struct InstallerView: View {
         .padding(24)
       }
       Divider()
-      if let failure = item.gameDataFailure, model.installing != item.id {
+      if let message = item.result.message, model.installing != item.id {
         VStack(alignment: .leading, spacing: 8) {
-          Label(failure.localizedDescription, systemImage: "exclamationmark.triangle.fill")
+          Label(message, systemImage: "exclamationmark.triangle.fill")
             .fixedSize(horizontal: false, vertical: true)
-          if failure.reason == .needsPermission, session.ready, model.appManagement.supported {
+          if item.result.needsCheck {
+            checkInstallation(summary)
+          } else if item.lastCopy != nil && model.refreshState == .failed && session.ready {
+            Button("Refresh Applications", action: model.refresh)
+          }
+          if item.result.gameDataFailure?.reason == .needsPermission, session.ready,
+            model.appManagement.supported
+          {
             Button("Open Guest Service Settings") {
               model.showAndroidPage(.app("org.local.emulatte.guest"))
             }
@@ -124,7 +131,8 @@ struct InstallerView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 22).padding(.top, 12)
       }
-      let deciding = !item.installed && model.installing != item.id && unavailable(summary) == nil
+      let deciding =
+        !item.result.complete && model.installing != item.id && unavailable(summary) == nil
       let notices = [deciding ? summary.gameDataNotice : nil, summary.leftOutNotice]
       ForEach(notices.compactMap(\.self), id: \.self) { notice in
         Label(notice, systemImage: "info.circle")
@@ -145,7 +153,7 @@ struct InstallerView: View {
           Spacer()
           Button("Cancel", action: model.cancelInstall)
             .help("Keep the installed app and any completed files.")
-        } else if item.installed && item.gameDataFailure == nil {
+        } else if item.result.complete && model.installing != item.id {
           Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
           Spacer()
           if model.refreshState == .refreshing {
@@ -178,8 +186,11 @@ struct InstallerView: View {
           Text("\(summary.parts.count) \(summary.parts.count == 1 ? "APK" : "APKs") selected")
             .foregroundStyle(.secondary)
           Spacer()
-          Button("Install…") { model.install(item) }.buttonStyle(.borderedProminent).disabled(
-            model.installing != nil)
+          let retry = item.result.needsCheck || item.lastCopy != nil
+          Button(retry ? "Install Again…" : "Install…") {
+            model.install(item.id)
+          }
+          .buttonStyle(.borderedProminent).disabled(model.installing != nil)
         } else {
           Text("Android must be running to install.").foregroundStyle(.secondary)
           Spacer()
@@ -191,6 +202,24 @@ struct InstallerView: View {
         }
       }
       .controlSize(.large).padding(.horizontal, 22).padding(.vertical, 12)
+    }
+  }
+
+  @ViewBuilder private func checkInstallation(_ summary: PackageSummary) -> some View {
+    if !session.ready {
+      Text("Start or resume Android, then check Applications before installing again.")
+    } else if model.refreshState == .refreshing {
+      ProgressView("Refreshing applications…").controlSize(.small)
+    } else {
+      if model.refreshState == .failed {
+        Text("Applications couldn't be refreshed. Check Android Settings before installing again.")
+      } else if session.library.contains(where: { $0.package == summary.packageName }) {
+        Text("This app appears in Applications. Check its version before installing again.")
+        Button("Show Applications", action: showApplications)
+      } else {
+        Text("This app isn't listed. Check Android Settings before installing again.")
+      }
+      Button("Refresh Applications", action: model.refresh)
     }
   }
 
