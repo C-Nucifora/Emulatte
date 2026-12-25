@@ -77,6 +77,7 @@ The pinned Avo archive supplies `Cargo.lock`. Both engine builds use the 11 thir
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
 | gfxstream | [google/gfxstream](https://github.com/google/gfxstream) | `ec3143b4ac34` | Apache-2.0 | 7 [patches](../Tools/Engine/renderer-patches). The first is Avo's. | Text, Notice, Mark |
+| ANGLE shader in gfxstream | [EtcToBc.comp](https://github.com/google/angle/blob/836cc5e2ce6926325f87bf609654f78ebfb8dcf4/src/libANGLE/renderer/vulkan/shaders/src/EtcToBc.comp) | `836cc5e2ce69` | [BSD-3-Clause](../ThirdParty/ANGLE/LICENSE) | gfxstream adapted it. We make no further changes. | [Notice](../ThirdParty/ANGLE/NOTICE), Text |
 | Avo's ASTC fix, renderer patch 0001 | [nizwar/avo](https://github.com/nizwar/avo) | `8758854f168b` | Apache-2.0 | None | Text, Notice, Avo's `NOTICE` |
 | GLM, inside gfxstream | gfxstream `third_party/glm` | Same as gfxstream | Happy Bunny or MIT | None | Notice, Text |
 | libdrm headers, inside gfxstream | `third_party/drm` | Same | MIT | None | Notice, Text |
@@ -97,7 +98,7 @@ The pinned Avo archive supplies `Cargo.lock`. Both engine builds use the 11 thir
 
 **Wine note, possible LGPL.** MoltenVK's `MoltenVK/MoltenVK/Utility/MVKCodec.mm` carries an Apache-2.0 header with a CodeWeavers copyright. A comment says its DXTn decoder is largely derived from Wine code by Connor McAdams. [Wine's licence](https://github.com/wine-mirror/wine/blob/master/LICENSE) is LGPL-2.1 or later. Whether the author gave permission to relicense it is **not established**.
 
-A gfxstream shader, `astc_to_bc3.comp`, credits an ANGLE shader. [ANGLE](https://github.com/google/angle/blob/main/LICENSE) uses BSD terms. Whether code was copied, and so whether ANGLE's notice is owed, is **not established**.
+gfxstream [imported ANGLE's shader](https://github.com/google/gfxstream/commit/6ce6ee88e3646338bca01821e60e66366e0b333d) and adapted it into [astc_to_bc3.comp](https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/host/vulkan/emulated_textures/shaders/astc_to_bc3.comp#L15-L19). The renderer builds with [three compiled variants](https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/host/vulkan/emulated_textures/shaders/decompression_shaders.h#L27-L35). The renderer's `angle/` folder holds the shader's 2019 copyright and ANGLE's [2018 licence](https://github.com/google/angle/blob/836cc5e2ce6926325f87bf609654f78ebfb8dcf4/LICENSE). The 2015 notice in `gfxstream/third_party/qnx/` stays separate.
 
 ## Android image
 
@@ -283,7 +284,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 ## Not established
 
 - Exact Rust standard library version and notices, because the toolchain is not pinned.
-- Permission behind the Wine-derived code in MoltenVK, and the status of the ANGLE credit.
+- Permission behind the Wine-derived code in MoltenVK.
 - Whether patched gfxstream and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
 - Whether the stock notice of the composer module covers every tree in the composer table.
 - Which files in APEX modules hold LGPL code. MediaProvider's use of libfuse, whose library is LGPL, is one place to look. We did not check it.

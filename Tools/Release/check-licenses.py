@@ -138,6 +138,13 @@ def check_renderer(folder, sources, properties, problems):
     for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE") + BORROWED:
         if not filled(folder / name):
             problems.append("Renderer/%s is missing" % name)
+    angle = Path(__file__).resolve().parents[2] / "ThirdParty/ANGLE"
+    for name in ("LICENSE", "NOTICE"):
+        path = folder / "angle" / name
+        if not filled(path):
+            problems.append("Renderer/angle/%s is missing" % name)
+        elif path.read_bytes() != (angle / name).read_bytes():
+            problems.append("Renderer/angle/%s differs from ThirdParty/ANGLE/%s" % (name, name))
 
     if sources:
         wanted = {}

@@ -158,6 +158,10 @@ for item in gfxstream/LICENSE \
     cp -R "$item" "$out/licenses/$(dirname "$item")/"
 done
 
+# The shader credits ANGLE, but gfxstream only carries ANGLE's older QNX notice.
+mkdir -p "$out/licenses/angle"
+cp "$root"/ThirdParty/ANGLE/{LICENSE,NOTICE} "$out/licenses/angle/"
+
 # Some upstream licences are templates or differ from the headers used on macOS.
 # Copy the first block or line comment, skipping any include guards.
 source_notice() {
@@ -254,6 +258,8 @@ as glslang compiled them. It contains no glslang code.
 loader/cJSON-LICENSE and source-notices.txt retain notices from the pinned files.
 source-notices.txt also quotes comments crediting Boost, Wine and ANGLE for code in
 cereal, MoltenVK and a gfxstream shader. The Wine and ANGLE comments name no licence.
+angle/NOTICE and angle/LICENSE cover the adaptation of ANGLE's EtcToBc.comp
+in gfxstream's astc_to_bc3.comp.
 The Boost text is in mvk/External/cereal/include/cereal/external/rapidxml/license.txt.
 MoltenVK does not include rapidxml itself.
 copyright-holders.txt lists the copyright lines in each source tree. Some come from

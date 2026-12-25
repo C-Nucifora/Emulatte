@@ -159,6 +159,8 @@ def make_licences(folder):
         write(folder / "Renderer" / directory / "LICENSE")
     for name in getattr(check_licenses, "BORROWED", ()):
         write(folder / "Renderer" / name)
+    for name in ("LICENSE", "NOTICE"):
+        write(folder / "Renderer/angle" / name, (ROOT / "ThirdParty/ANGLE" / name).read_bytes())
     for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
         write(folder / "Renderer" / name, "\n".join(index) + "\n")
     index.extend(["", "gfxstream patches in the order applied, each with the files it changes"])
@@ -551,6 +553,23 @@ class PackageTests(ScriptCase):
         self.assertIn("Pkg.BuildId", result.stdout)
         self.assertFalse(self.output.exists())
 
+    def test_package_requires_the_angle_shader_attribution(self):
+        angle = self.renderer / "licenses/angle"
+        for name in ("LICENSE", "NOTICE"):
+            path = angle / name
+            original = path.read_bytes()
+            for replacement in (None, b"other text"):
+                with self.subTest(name=name, replacement=replacement):
+                    if replacement is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(replacement)
+                    result = self.package("--avb-key", self.key)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("Renderer/angle/" + name, result.stdout)
+                    self.assertFalse(self.output.exists())
+                    path.write_bytes(original)
+
     def test_the_key_is_in_place_before_signing(self):
         # A link here must not send the key to another file.
         write(self.folder / "victim")
@@ -665,6 +684,13 @@ class LicenceTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         make_licences(self.folder)
+
+    def test_angle_texts_match_the_shader_and_licence_at_836cc5e2ce69(self):
+        angle = ROOT / "ThirdParty/ANGLE"
+        self.assertEqual(hashlib.sha256((angle / "LICENSE").read_bytes()).hexdigest(),
+                         "bf4da21bd20bcfb5b60b7ecc67fa864a79be049e21d6178076887f178dd6c71a")
+        self.assertIn("Copyright 2019 The ANGLE Project Authors. All rights reserved.",
+                      (angle / "NOTICE").read_text().splitlines())
 
     def test_a_missing_text_is_found(self):
         self.assertEqual(check_licenses.check(self.folder, SOURCES)[0], [])

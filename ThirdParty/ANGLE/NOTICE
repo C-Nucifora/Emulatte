@@ -1,0 +1,12 @@
+Copyright 2019 The ANGLE Project Authors. All rights reserved.
+
+gfxstream adapted ANGLE's EtcToBc.comp for its astc_to_bc3.comp shader.
+The adjacent LICENSE contains ANGLE's BSD terms.
+
+ANGLE shader and licence
+https://github.com/google/angle/blob/836cc5e2ce6926325f87bf609654f78ebfb8dcf4/src/libANGLE/renderer/vulkan/shaders/src/EtcToBc.comp
+https://github.com/google/angle/blob/836cc5e2ce6926325f87bf609654f78ebfb8dcf4/LICENSE
+
+gfxstream import and renderer source
+https://github.com/google/gfxstream/commit/6ce6ee88e3646338bca01821e60e66366e0b333d
+https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/host/vulkan/emulated_textures/shaders/astc_to_bc3.comp
