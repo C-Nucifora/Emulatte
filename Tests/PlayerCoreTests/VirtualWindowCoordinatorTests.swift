@@ -1,0 +1,524 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import PlayerCore
+
+private let initialSize = VirtualWindowGeometry(width: 2, height: 2, density: 240)
+
+/// Feed exact reads independently on the two streams. An empty queue blocks until send or EOF.
+private final class WindowPeer: VirtualDeviceSocket, VirtualFrameSocket {
+  private let queue = Mutex<[Data]>([])
+  private let closed = Mutex(false)
+  private let available = DispatchSemaphore(value: 0)
+  private let writes = AsyncStream.makeStream(of: Data.self)
+  private let reads = AsyncStream.makeStream(of: Int.self)
+
+  var isCancelled: Bool { closed.withLock { $0 } }
+  func connect(path: String) {}
+
+  func cancel() {
+    closed.withLock { $0 = true }
+    available.signal()
+    writes.continuation.finish()
+    reads.continuation.finish()
+  }
+
+  func read(_ size: Int) throws -> Data {
+    reads.continuation.yield(size)
+    available.wait()
+    guard !isCancelled else { throw POSIXError(.ECONNRESET) }
+    let bytes = queue.withLock { $0.removeFirst() }
+    guard bytes.count == size else { throw POSIXError(.EIO) }
+    return bytes
+  }
+
+  func write(_ data: Data) throws {
+    guard !isCancelled else { throw POSIXError(.EPIPE) }
+    writes.continuation.yield(data)
+  }
+
+  func send(_ data: Data) {
+    queue.withLock { $0.append(data) }
+    available.signal()
+  }
+
+  func reply(_ fields: String, ok: Bool = true) {
+    let body = Data(#"{"v":1,"ok":\#(ok),\#(fields)}"#.utf8)
+    send(withUnsafeBytes(of: UInt32(body.count).bigEndian) { Data($0) })
+    send(body)
+  }
+
+  @MainActor @discardableResult
+  func expect(_ operation: String) async throws -> [String: Any] {
+    var iterator = writes.stream.makeAsyncIterator()
+    let bytes = try #require(await iterator.next())
+    let message = try #require(
+      try JSONSerialization.jsonObject(with: bytes.dropFirst(4)) as? [String: Any])
+    try #require(message["op"] as? String == "vdm." + operation)
+    return message
+  }
+
+  func waitForRead(_ size: Int) async throws {
+    var iterator = reads.stream.makeAsyncIterator()
+    while let count = await iterator.next() {
+      if count == size { return }
+    }
+    throw CancellationError()
+  }
+
+  func header(_ sequence: Int, generation: Int = 1, size: VirtualWindowGeometry = initialSize) {
+    reply(
+      """
+      "event":"FRAME","window":17,"generation":\(generation),"sequence":\(sequence),
+      "width":\(size.width),"height":\(size.height),"format":"RGBA8888","resource":0,"bytes":16
+      """)
+  }
+
+  @MainActor
+  func draw(
+    _ sequence: Int, generation: Int = 1, size: VirtualWindowGeometry = initialSize,
+    blank: Bool = false
+  ) async throws {
+    header(sequence, generation: generation, size: size)
+    try await waitForRead(16)
+    var bytes = Data(count: 16)
+    if !blank { bytes[14] = 42 }
+    send(bytes)
+    let release = try await expect("release")
+    #expect(release["sequence"] as? Int == sequence)
+    #expect(release["generation"] as? Int == generation)
+    // The next header read starts after the owner queues delivery on the main queue.
+    try await waitForRead(4)
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+  }
+}
+
+@MainActor
+private final class Lab {
+  let control = WindowPeer()
+  let original = WindowPeer()
+  let replacement = WindowPeer()
+  let session = UUID()
+  let events = AsyncStream.makeStream(of: VirtualWindowCoordinator.Event.self)
+  let coordinator: VirtualWindowCoordinator
+  var first: VirtualWindowID { VirtualWindowID(session: session, window: 17, generation: 1) }
+  var second: VirtualWindowID { VirtualWindowID(session: session, window: 17, generation: 2) }
+
+  init() {
+    let path = "/tmp/\(session)/vsock.sock"
+    let client = VirtualDeviceControl(
+      path: path, features: { ["vdm"] }, makeSocket: { [control] in control })
+    coordinator = VirtualWindowCoordinator(control: client, path: path) {
+      [original, replacement] id in id.generation == 1 ? original : replacement
+    }
+  }
+
+  func start() -> Task<Void, any Error> {
+    Task {
+      defer { events.continuation.finish() }
+      try await coordinator.run { [events] event in events.continuation.yield(event) }
+    }
+  }
+
+  func next() async throws -> VirtualWindowCoordinator.Event {
+    var iterator = events.stream.makeAsyncIterator()
+    return try #require(await iterator.next())
+  }
+
+  func expect(_ event: VirtualDeviceEvent) async throws {
+    guard case .control(let actual) = try await next() else {
+      Issue.record("Expected control event \(event)")
+      throw VirtualDeviceError.invalidReply
+    }
+    try #require(actual == event)
+  }
+
+  func expectBlank(_ id: VirtualWindowID) async throws {
+    guard case .blank(id) = try await next() else {
+      Issue.record("Expected blank for \(id)")
+      throw VirtualDeviceError.invalidReply
+    }
+  }
+
+  func expectPicture(_ id: VirtualWindowID, sequence: Int64 = 1) async throws {
+    guard case .present(let frame) = try await next() else {
+      Issue.record("Expected a picture")
+      throw VirtualDeviceError.invalidReply
+    }
+    #expect(frame.id == id && frame.sequence == sequence)
+    #expect(frame.bgra[12] == 42)
+    #expect(coordinator.acceptsInput(for: id))
+  }
+
+  func reply(_ request: Int, generation: Int = 1) {
+    control.reply(
+      #""request":\#(request),"window":17,"generation":\#(generation),"display":5"#)
+  }
+
+  func reject(_ request: Int) {
+    control.reply(#""request":\#(request),"error":"rejected""#, ok: false)
+  }
+
+  func top(_ package: String = "app") {
+    control.reply(
+      """
+      "event":"top","window":17,"generation":1,"display":5,"package":"\(package)","activity":"A"
+      """)
+  }
+
+  func open() async throws {
+    try await control.expect("session")
+    control.reply(#""event":"ready","session":"\#(session)","association":1,"device":2"#)
+    try await expect(.ready(session: session, association: 1, device: 2))
+    try coordinator.open(
+      window: 17, package: "app", activity: "Listed", geometry: initialSize, ime: .hide)
+    try await control.expect("open")
+  }
+
+  func bind(_ id: VirtualWindowID, peer: WindowPeer, size: VirtualWindowGeometry = initialSize)
+    async throws
+  {
+    try await expect(.bind(id, geometry: size, display: 5))
+    #expect(!coordinator.acceptsInput(for: id))
+    let request = try await peer.expect("frames")
+    #expect(request["generation"] as? Int64 == id.generation)
+    peer.reply(#""event":"ready","window":17,"generation":\#(id.generation)"#)
+  }
+
+  func launch() async throws {
+    try await open()
+    reply(1)
+    try await bind(first, peer: original)
+    let request = try await control.expect("launch")
+    #expect(request["activity"] as? String == "Listed")
+  }
+
+  func place() async throws {
+    try await launch()
+    reply(2)
+    top()
+    try await expect(.launched(first))
+    try await expect(.top(first, package: "app", activity: "A"))
+    try await original.draw(1)
+    try await expectPicture(first)
+  }
+}
+
+@MainActor
+@Suite("Virtual window coordinator", .timeLimit(.minutes(1)))
+struct VirtualWindowCoordinatorTests {
+  private let key = VirtualWindowCommand.key(.down, keyCode: 29)
+  private let touch = VirtualWindowCommand.touch(.down, pointer: 0, x: 1, y: 0)
+
+  @Test func needsAcceptedLaunchMatchingTopAndNonblankPixelsInEitherOrder() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.launch()
+    let window = lab.coordinator
+    try await lab.original.draw(1, blank: true)
+    lab.reply(2)
+    lab.top()
+    try await lab.expect(.launched(lab.first))
+    try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    #expect(throws: VirtualDeviceError.notBound) { try window.send(key, to: lab.first) }
+    try await lab.original.draw(2)
+    try await lab.expectPicture(lab.first, sequence: 2)
+    try window.send(key, to: lab.first)
+    lab.top("other")
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.top(lab.first, package: "other", activity: "A"))
+    try await lab.control.expect("key")
+    #expect(try await lab.control.expect("key")["action"] as? String == "up")
+    try await lab.original.draw(3)
+    lab.top()
+    try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    #expect(!window.acceptsInput(for: lab.first))
+    try await lab.original.draw(4)
+    try await lab.expectPicture(lab.first, sequence: 4)
+    window.disconnect()
+    try await lab.expectBlank(lab.first)
+    try await task.value
+  }
+
+  @Test func frameAndTopCanPrecedeLaunchReply() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.launch()
+    try await lab.original.draw(1)
+    lab.top()
+    try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    #expect(!lab.coordinator.acceptsInput(for: lab.first))
+    lab.reply(2)
+    try await lab.expect(.launched(lab.first))
+    try await lab.expectPicture(lab.first)
+  }
+
+  @Test func blockFailsOwnLaunchAndOnlyDismissesTickets() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.launch()
+    lab.reply(2)
+    try await lab.expect(.launched(lab.first))
+    for package in ["other", "app"] {
+      lab.control.reply(
+        """
+        "event":"blocked","window":17,"generation":1,"display":5,
+        "package":"\(package)","activity":"B","ticket":"ticket"
+        """)
+      if package == "app" {
+        guard case .failed(lab.first, .blocked) = try await lab.next() else {
+          Issue.record("Missing blocked launch failure")
+          return
+        }
+      }
+      try await lab.expect(.blocked(lab.first, package: package, activity: "B"))
+      try await lab.control.expect("dismiss")
+    }
+    lab.top()
+    try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    try await lab.original.draw(1)
+    #expect(!lab.coordinator.acceptsInput(for: lab.first))
+    try lab.coordinator.send(.close, to: lab.first)
+    try await lab.control.expect("close")
+  }
+
+  @Test func releasesBeforeFocusLossPauseAndResizeAndSurfacesRejections() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let window = lab.coordinator
+    try window.send(key, to: lab.first)
+    try window.setFocused(false, for: lab.first)
+    #expect(!window.acceptsInput(for: lab.first))
+    try window.setFocused(true, for: lab.first)
+    try window.send(touch, to: lab.first)
+    try window.setPaused(true)
+    #expect(throws: VirtualDeviceError.notBound) { try window.send(key, to: lab.first) }
+    try window.setPaused(false)
+    try window.send(key, to: lab.first)
+    try window.send(.resize(initialSize), to: lab.first)
+    #expect(!window.acceptsInput(for: lab.first))
+    for (index, action) in ["down", "up", "down", "cancel", "down", "up"].enumerated() {
+      let command = try await lab.control.expect((2...3).contains(index) ? "touch" : "key")
+      #expect(command["action"] as? String == action)
+      lab.reply(index + 3)
+    }
+    try await lab.control.expect("resize")
+    try await lab.original.draw(2)
+    lab.reject(9)
+    try await lab.expect(.rejected(lab.first, .resize))
+    try await lab.expectPicture(lab.first, sequence: 2)
+    try window.send(key, to: lab.first)
+    try await lab.control.expect("key")
+    lab.reject(10)
+    try await lab.expect(.rejected(lab.first, .key))
+    try window.send(.close, to: lab.first)
+    try await lab.control.expect("close")
+    lab.reject(11)
+    try await lab.expect(.rejected(lab.first, .close))
+    #expect(window.acceptsInput(for: lab.first))
+  }
+
+  @Test func rejectedAutomaticCloseDoesNotRestoreAnEmptyDisplay() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    lab.control.reply(#""event":"empty","window":17,"generation":1,"display":5"#)
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.empty(lab.first))
+    try await lab.control.expect("close")
+    lab.reject(3)
+    try await lab.expect(.rejected(lab.first, .close))
+    try await lab.original.draw(2)
+    #expect(!lab.coordinator.acceptsInput(for: lab.first))
+    lab.control.reply(#""event":"stopped","window":17,"generation":1,"display":5"#)
+    try await lab.expect(.retire(lab.first))
+    try await lab.expect(.stopped(lab.first))
+    #expect(throws: VirtualDeviceError.staleWindow) {
+      try lab.coordinator.send(.close, to: lab.first)
+    }
+  }
+
+  @Test func openAndLaunchRejectionsCannotEnableInput() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.open()
+    lab.reject(1)
+    try await lab.expect(.openRejected(window: 17))
+    let window = lab.coordinator
+    try window.open(
+      window: 17, package: "app", activity: "Listed", geometry: initialSize, ime: .hide)
+    try await lab.control.expect("open")
+    lab.reply(2)
+    try await lab.bind(lab.first, peer: lab.original)
+    try await lab.control.expect("launch")
+    lab.reject(3)
+    try await lab.expect(.rejected(lab.first, .launch))
+    lab.top()
+    try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    try await lab.original.draw(1)
+    #expect(throws: VirtualDeviceError.notBound) { try window.send(touch, to: lab.first) }
+    #expect(throws: VirtualDeviceError.invalidArgument) {
+      try window.send(.launch(activity: "Again"), to: lab.first)
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func resizeDrainsOldReaderAndRequiresFreshPixels(eofFirst: Bool) async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let window = lab.coordinator
+    let resized = VirtualWindowGeometry(width: 4, height: 1, density: 320)
+    try window.send(.resize(resized), to: lab.first)
+    try await lab.control.expect("resize")
+    if eofFirst {
+      lab.original.cancel()
+      try await lab.expectBlank(lab.first)
+    } else {
+      lab.original.header(2)
+      try await lab.original.waitForRead(16)
+    }
+    lab.reply(3, generation: 2)
+    if !eofFirst { try await lab.expectBlank(lab.first) }
+    try await lab.expect(.retire(lab.first))
+    try await lab.bind(lab.second, peer: lab.replacement, size: resized)
+    #expect(throws: VirtualDeviceError.staleWindow) { try window.send(key, to: lab.first) }
+    #expect(throws: VirtualDeviceError.notBound) { try window.send(key, to: lab.second) }
+    if !eofFirst {
+      lab.original.send(Data(repeating: 1, count: 16))
+      let release = try await lab.original.expect("release")
+      #expect(release["generation"] as? Int == 1)
+      #expect(release["sequence"] as? Int == 2)
+    }
+    try await lab.replacement.draw(1, generation: 2, size: resized)
+    try await lab.expectPicture(lab.second)
+    try window.send(.close, to: lab.second)
+    try await lab.control.expect("close")
+    lab.reply(4, generation: 2)
+    try await lab.expectBlank(lab.second)
+    try await lab.expect(.retire(lab.second))
+    try await lab.expect(.closed(lab.second))
+    window.disconnect()
+    try await task.value
+    #expect(lab.original.isCancelled && lab.replacement.isCancelled)
+  }
+
+  @Test func closeDuringResizeSkipsBindAndCanRetryRejectedClose() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let window = lab.coordinator
+    try window.send(.resize(initialSize), to: lab.first)
+    try window.send(.close, to: lab.first)
+    try await lab.control.expect("resize")
+    lab.original.cancel()
+    try await lab.expectBlank(lab.first)
+    lab.reply(3, generation: 2)
+    try await lab.expect(.retire(lab.first))
+    #expect(try await lab.control.expect("close")["generation"] as? Int == 2)
+    lab.reject(4)
+    try await lab.expect(.rejected(lab.second, .close))
+    #expect(!window.acceptsInput(for: lab.second))
+    try window.send(.close, to: lab.second)
+    try await lab.control.expect("close")
+    lab.reply(5, generation: 2)
+    try await lab.expect(.closed(lab.second))
+  }
+
+  @Test func idleEOFReleasesAndRequestsOneStaticRedraw() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let window = lab.coordinator
+    try window.send(touch, to: lab.first)
+    try await lab.control.expect("touch")
+    lab.original.cancel()
+    try await lab.expectBlank(lab.first)
+    #expect(!window.acceptsInput(for: lab.first))
+    #expect(try await lab.control.expect("touch")["action"] as? String == "cancel")
+    let resize = try await lab.control.expect("resize")
+    #expect(resize["width"] as? Int == initialSize.width)
+    #expect(resize["height"] as? Int == initialSize.height)
+    #expect(resize["density"] as? Int == initialSize.density)
+    lab.reply(3)
+    lab.reply(4)
+    lab.reply(5, generation: 2)
+    try await lab.expect(.retire(lab.first))
+    try await lab.bind(lab.second, peer: lab.replacement)
+    try await lab.replacement.draw(1, generation: 2)
+    try await lab.expectPicture(lab.second)
+    lab.replacement.cancel()
+    try await lab.expectBlank(lab.second)
+    guard case .failed(lab.second, .frame(.ended)) = try await lab.next() else {
+      Issue.record("Expected a failure on a second EOF")
+      return
+    }
+    try window.send(.close, to: lab.second)
+    try await lab.control.expect("close")
+  }
+
+  @Test func failedPayloadIsNotAnIdleDisconnect() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    lab.original.header(2)
+    try await lab.original.waitForRead(16)
+    lab.original.cancel()
+    try await lab.expectBlank(lab.first)
+    guard case .failed(lab.first, .transport) = try await lab.next() else {
+      Issue.record("Expected a partial read failure")
+      return
+    }
+    try lab.coordinator.send(.close, to: lab.first)
+    try await lab.control.expect("close")
+  }
+
+  @Test(arguments: [false, true])
+  func terminalLossAbortsCurrentAndRetiredPayloads(cancel: Bool) async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    lab.original.header(2)
+    try await lab.original.waitForRead(16)
+    try lab.coordinator.send(.resize(initialSize), to: lab.first)
+    try await lab.control.expect("resize")
+    lab.reply(3, generation: 2)
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.retire(lab.first))
+    try await lab.bind(lab.second, peer: lab.replacement)
+    try await lab.replacement.draw(1, generation: 2)
+    try await lab.expectPicture(lab.second)
+    lab.replacement.header(2, generation: 2)
+    try await lab.replacement.waitForRead(16)
+    if cancel {
+      task.cancel()
+    } else {
+      lab.control.reply(#""error":"locked""#, ok: false)
+    }
+    try await lab.expectBlank(lab.second)
+    try await lab.expect(.retire(lab.second))
+    try await lab.expect(.disconnected)
+    if cancel {
+      await #expect(throws: CancellationError.self) { try await task.value }
+    } else {
+      await #expect(throws: VirtualDeviceError.locked) { try await task.value }
+    }
+    #expect(lab.control.isCancelled && lab.original.isCancelled && lab.replacement.isCancelled)
+    #expect(!lab.coordinator.acceptsInput(for: lab.second))
+  }
+}
