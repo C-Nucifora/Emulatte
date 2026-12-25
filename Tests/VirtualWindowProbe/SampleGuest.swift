@@ -34,6 +34,7 @@ enum SampleGuest {
       ended.finish()
     }
     try child.run()
+    if windows { WindowExercise.report("started the synthetic guest") }
     let pid = child.processIdentifier
     EnginePeer.require { $0.process == pid && EnginePeer.parent(of: pid) == getpid() }
     var failure: Error?
@@ -43,11 +44,13 @@ enum SampleGuest {
         throw ProbeError("Test guest failed to start.")
       }
       let exercise = WindowExercise()
+      if windows { WindowExercise.report("connecting to the synthetic guest") }
       session.exercise = exercise
       try await session.connect(
         runtime: runtime, packages: ["local.emulatte.lime", "local.emulatte.plum"], windows: windows
       )
       try exercise.verify(runtime.appending(path: "trace.jsonl"))
+      if windows { WindowExercise.report("verified the guest trace") }
     } catch {
       failure = error
     }

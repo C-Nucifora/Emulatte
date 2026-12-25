@@ -10,8 +10,31 @@ final class WindowExercise {
   private var second: VirtualWindowID?
   private var replacement: VirtualWindowID?
   private var expected: [Input] = []
+  private var previous = ""
+
+  static func report(_ status: String) {
+    FileHandle.standardError.write(Data("VirtualWindowProbe \(status)\n".utf8))
+  }
+
+  private func logState(_ session: ProbeSession) {
+    let state = session.panels.keys.sorted().compactMap { number -> String? in
+      guard let panel = session.panels[number], let window = panel.window else { return nil }
+      let id = panel.id?.generation ?? 0
+      let picture = panel.picture?.id.generation ?? 0
+      let drawn = panel.drawn?.generation ?? 0
+      return "\(number) bound=\(id) picture=\(picture) drawn=\(drawn) key=\(window.isKeyWindow) "
+        + "visible=\(window.occlusionState.contains(.visible)) input=\(session.focused(panel))"
+    }
+    guard !state.isEmpty else { return }
+    let message = "\(phase) active=\(NSApp.isActive) " + state.joined(separator: " | ")
+    if message != previous {
+      previous = message
+      Self.report(message)
+    }
+  }
 
   func step(_ session: ProbeSession) throws {
+    logState(session)
     let lime = session.panels[1]
     let plum = session.panels[2]
     switch phase {
@@ -105,6 +128,7 @@ final class WindowExercise {
   private func activate(_ panel: ProbePanel) {
     if let window = panel.window {
       window.makeKeyAndOrderFront(nil)
+      if !NSApp.isActive { NSApp.activate() }
       panel.session.updateFocus()
     } else {
       panel.session.select(panel)
