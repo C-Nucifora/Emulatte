@@ -3,10 +3,12 @@ package org.local.emulatte.probe;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.pm.FeatureInfo;
+import android.content.pm.PackageInfo;
 import android.graphics.Rect;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.hardware.display.DisplayManager;
+import android.location.LocationManager;
 import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
@@ -16,6 +18,7 @@ import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
+import android.webkit.WebView;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -40,6 +43,19 @@ final class Devices {
         report.read("sensors", this::sensors);
         report.read("inputs", this::inputs);
         report.read("features", this::features);
+        report.read("sharedLibraries", () -> {
+            String[] libraries = context.getPackageManager().getSystemSharedLibraryNames();
+            root.put("sharedLibraries", libraries == null ? new JSONArray() : new JSONArray(libraries));
+        });
+        report.read("nativeLibraries", () -> Libraries.collect(report));
+        report.read("webView", () -> {
+            PackageInfo provider = WebView.getCurrentWebViewPackage();
+            root.put("webView", provider == null ? JSONObject.NULL : new JSONObject()
+                    .put("package", provider.packageName).put("versionName", provider.versionName)
+                    .put("versionCode", provider.getLongVersionCode()));
+        });
+        report.read("locationProviders", () -> root.put("locationProviders",
+                new JSONArray(context.getSystemService(LocationManager.class).getAllProviders())));
         report.read("memory", () -> {
             ActivityManager manager = context.getSystemService(ActivityManager.class);
             root.put("memory", new JSONObject().put("classMiB", manager.getMemoryClass())

@@ -1,5 +1,6 @@
 package org.local.emulatte.probe;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
@@ -44,8 +45,9 @@ final class Media {
                     report.read("codecs." + codec.getName() + "." + type, () -> {
                         JSONObject item = new JSONObject().put("name", codec.getName())
                                 .put("type", type).put("encoder", codec.isEncoder())
-                                .put("hardwareAccelerated", codec.isHardwareAccelerated())
-                                .put("softwareOnly", codec.isSoftwareOnly());
+                                .put("canonicalName", codec.getCanonicalName()).put("isAlias", codec.isAlias())
+                                .put("isHardwareAccelerated", codec.isHardwareAccelerated())
+                                .put("isSoftwareOnly", codec.isSoftwareOnly()).put("isVendor", codec.isVendor());
                         codecs.put(item);
                         MediaCodecInfo.CodecCapabilities caps = codec.getCapabilitiesForType(type);
                         JSONArray profiles = new JSONArray();
@@ -109,12 +111,21 @@ final class Media {
             report.read(path, () -> {
                 CameraCharacteristics info = manager.getCameraCharacteristics(id);
                 camera.put("facing", info.get(CameraCharacteristics.LENS_FACING))
-                        .put("level", info.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL));
+                        .put("level", info.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL))
+                        .put("flashAvailable", info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+                report.read(path + ".afModes", () -> camera.put("afModes",
+                        new JSONArray(info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES))));
+                report.read(path + ".capabilities", () -> camera.put("capabilities",
+                        new JSONArray(info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES))));
                 StreamConfigurationMap streams = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
                 report.read(path + ".jpeg", () -> camera.put("jpeg", sizes(streams, ImageFormat.JPEG)));
                 report.read(path + ".yuv", () -> camera.put("yuv", sizes(streams, ImageFormat.YUV_420_888)));
             });
-            report.read(path + ".opened", () -> open(manager, id, camera));
+            if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                report.read(path + ".opened", () -> open(manager, id, camera));
+            } else {
+                camera.put("opened", JSONObject.NULL);
+            }
         }
     }
 

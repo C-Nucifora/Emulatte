@@ -39,9 +39,28 @@ static int success(JNIEnv *env, const char *call, VkResult result) {
   return 0;
 }
 
-static void describe(JNIEnv *env, jobject sink, VkPhysicalDevice gpu) {
+static void queues(JNIEnv *env, jobject sink, jclass clazz, VkPhysicalDevice gpu) {
+  jmethodID family = (*env)->GetMethodID(env, clazz, "queueFamily", "(II)V");
+  if (!family) return;
+  uint32_t count = 0;
+  vkGetPhysicalDeviceQueueFamilyProperties(gpu, &count, NULL);
+  if (!count) return;
+  VkQueueFamilyProperties *families = calloc(count, sizeof(*families));
+  if (!families) {
+    success(env, "vkGetPhysicalDeviceQueueFamilyProperties", VK_ERROR_OUT_OF_HOST_MEMORY);
+    return;
+  }
+  vkGetPhysicalDeviceQueueFamilyProperties(gpu, &count, families);
+  for (uint32_t i = 0; i < count; i++) {
+    (*env)->CallVoidMethod(env, sink, family, families[i].queueFlags, families[i].queueCount);
+    if ((*env)->ExceptionCheck(env)) break;
+  }
+  free(families);
+}
+
+static void describe(JNIEnv *env, jobject sink, VkPhysicalDevice gpu, uint32_t instanceVersion) {
   jclass clazz = (*env)->GetObjectClass(env, sink);
-  jmethodID device = (*env)->GetMethodID(env, clazz, "device", "([BII)V");
+  jmethodID device = (*env)->GetMethodID(env, clazz, "device", "([BIII)V");
   if (!device) return;
   jmethodID feature = (*env)->GetMethodID(env, clazz, "feature", "(Ljava/lang/String;Z)V");
   if (!feature) return;
@@ -55,12 +74,33 @@ static void describe(JNIEnv *env, jobject sink, VkPhysicalDevice gpu) {
   jbyteArray name = (*env)->NewByteArray(env, length);
   if (!name) return;
   (*env)->SetByteArrayRegion(env, name, 0, length, (const jbyte *)properties.deviceName);
-  (*env)->CallVoidMethod(env, sink, device, name, properties.deviceType, properties.apiVersion);
+  (*env)->CallVoidMethod(env, sink, device, name, properties.deviceType, properties.apiVersion,
+                        properties.limits.maxPerStageDescriptorStorageBuffers);
   (*env)->DeleteLocalRef(env, name);
   if ((*env)->ExceptionCheck(env)) return;
 
+  queues(env, sink, clazz, gpu);
+  if ((*env)->ExceptionCheck(env)) return;
+
   VkPhysicalDeviceFeatures features;
-  vkGetPhysicalDeviceFeatures(gpu, &features);
+  if (instanceVersion >= VK_API_VERSION_1_1 && properties.apiVersion >= VK_API_VERSION_1_1) {
+    // Both features became core in 1.1. The extension list alone cannot tell us their values.
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures conversion = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES};
+    VkPhysicalDeviceVariablePointersFeatures pointers = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES, .pNext = &conversion};
+    VkPhysicalDeviceFeatures2 extended = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &pointers};
+    vkGetPhysicalDeviceFeatures2(gpu, &extended);
+    features = extended.features;
+    jmethodID extra = (*env)->GetMethodID(env, clazz, "extendedFeatures", "(ZZZ)V");
+    if (!extra) return;
+    (*env)->CallVoidMethod(env, sink, extra, pointers.variablePointersStorageBuffer == VK_TRUE,
+                          pointers.variablePointers == VK_TRUE, conversion.samplerYcbcrConversion == VK_TRUE);
+    if ((*env)->ExceptionCheck(env)) return;
+  } else {
+    vkGetPhysicalDeviceFeatures(gpu, &features);
+  }
 #define FEATURE(field) do { \
     jstring key = (*env)->NewStringUTF(env, #field); \
     if (!key) return; \
@@ -168,7 +208,7 @@ JNIEXPORT void JNICALL Java_org_local_emulatte_probe_Vulkan_enumerate(JNIEnv *en
       success(env, call, VK_ERROR_OUT_OF_HOST_MEMORY);
     } else if (success(env, call, vkEnumeratePhysicalDevices(handle, &count, devices))) {
       for (uint32_t i = 0; i < count; i++) {
-        describe(env, sink, devices[i]);
+        describe(env, sink, devices[i], version);
         if ((*env)->ExceptionCheck(env)) break;
       }
     }

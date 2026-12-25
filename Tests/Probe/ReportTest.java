@@ -4,6 +4,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Set;
+import java.util.TreeSet;
 
 public final class ReportTest {
     public static void main(String[] args) throws Exception {
@@ -14,7 +18,7 @@ public final class ReportTest {
         report.read("last", () -> report.root.put("last", new JSONArray(new int[]{2, 3})));
 
         JSONObject decoded = new JSONObject(report.root.toString(2));
-        assert decoded.getInt("schema") == 1;
+        assert decoded.getInt("schema") == 2;
         assert decoded.getInt("first") == 42;
         assert decoded.getJSONArray("last").getInt(1) == 3;
         JSONArray errors = decoded.getJSONArray("errors");
@@ -26,10 +30,13 @@ public final class ReportTest {
         JSONObject graphics = new JSONObject();
         Vulkan vulkan = new Vulkan(graphics);
         vulkan.instance((1 << 22) | (3 << 12) | 280);
-        vulkan.device("GPU 1".getBytes(StandardCharsets.UTF_8), 4, 1 << 22);
+        vulkan.device("GPU 1".getBytes(StandardCharsets.UTF_8), 4, 1 << 22, 8);
         vulkan.feature("geometryShader", false);
         vulkan.extension("VK_KHR_swapchain");
-        vulkan.device("GPU 2".getBytes(StandardCharsets.UTF_8), 2, 1 << 22);
+        vulkan.device("GPU 2".getBytes(StandardCharsets.UTF_8), 2, (1 << 22) | (1 << 12), 16);
+        vulkan.extendedFeatures(true, false, true);
+        vulkan.queueFamily(7, 2);
+        vulkan.queueFamily(4, 1);
         vulkan.feature("geometryShader", true);
         assert graphics.getString("instanceVersion").equals("1.3.280");
         JSONArray devices = graphics.getJSONArray("devices");
@@ -39,6 +46,22 @@ public final class ReportTest {
         assert devices.getJSONObject(1).getJSONObject("features").getBoolean("geometryShader");
         assert devices.getJSONObject(0).getJSONArray("extensions").length() == 1;
         assert devices.getJSONObject(1).getJSONArray("extensions").length() == 0;
-        System.out.println("Report round trip, error isolation and Vulkan devices passed");
+        assert !devices.getJSONObject(0).getJSONObject("features").has("variablePointers");
+        JSONObject gpu = devices.getJSONObject(1);
+        assert gpu.getJSONObject("limits").getInt("maxPerStageDescriptorStorageBuffers") == 16;
+        assert gpu.getJSONObject("features").getBoolean("variablePointersStorageBuffer");
+        assert !gpu.getJSONObject("features").getBoolean("variablePointers");
+        assert gpu.getJSONObject("features").getBoolean("samplerYcbcrConversion");
+        assert gpu.getJSONArray("queueFamilies").getJSONObject(0).getInt("flags") == 7;
+        assert gpu.getJSONArray("queueFamilies").getJSONObject(1).getInt("index") == 1;
+        assert devices.getJSONObject(0).getJSONArray("queueFamilies").length() == 0;
+
+        Path file = Path.of("public.libraries.txt");
+        Files.writeString(file, "# test\nlibA.so 64 nopreload\nlibB.so nopreload 32\n"
+                + " libA.so  # duplicate\nlibC.so\t64\n\n");
+        Set<String> names = new TreeSet<>();
+        Libraries.parse(names, file);
+        assert names.equals(Set.of("libA.so", "libC.so"));
+        System.out.println("Report round trip, error isolation, libraries and Vulkan devices passed");
     }
 }

@@ -25,6 +25,7 @@ final class Vulkan {
     private final JSONArray devices = new JSONArray();
     private JSONObject features;
     private JSONArray extensions;
+    private JSONArray queueFamilies;
 
     Vulkan(JSONObject result) throws JSONException {
         this.result = result;
@@ -35,12 +36,24 @@ final class Vulkan {
         result.put("instanceVersion", Report.version(version));
     }
 
-    void device(byte[] name, int type, int version) throws JSONException {
+    void device(byte[] name, int type, int version, int maxStorageBuffers) throws JSONException {
         features = new JSONObject();
         extensions = new JSONArray();
+        queueFamilies = new JSONArray();
         devices.put(new JSONObject().put("name", new String(name, StandardCharsets.UTF_8))
                 .put("type", type).put("apiVersion", Report.version(version))
-                .put("features", features).put("extensions", extensions));
+                .put("limits", new JSONObject().put("maxPerStageDescriptorStorageBuffers", maxStorageBuffers))
+                .put("queueFamilies", queueFamilies).put("features", features).put("extensions", extensions));
+    }
+
+    void queueFamily(int flags, int count) throws JSONException {
+        queueFamilies.put(new JSONObject().put("index", queueFamilies.length())
+                .put("flags", flags).put("count", count));
+    }
+
+    void extendedFeatures(boolean storageBuffer, boolean pointers, boolean conversion) throws JSONException {
+        features.put("variablePointersStorageBuffer", storageBuffer)
+                .put("variablePointers", pointers).put("samplerYcbcrConversion", conversion);
     }
 
     void feature(String key, boolean value) throws JSONException {

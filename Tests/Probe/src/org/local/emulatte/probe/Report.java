@@ -14,7 +14,7 @@ final class Report {
     private final JSONArray errors = new JSONArray();
 
     Report() throws JSONException {
-        root.put("schema", 1).put("errors", errors);
+        root.put("schema", 2).put("errors", errors);
     }
 
     void read(String path, Query query) throws JSONException {
