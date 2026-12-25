@@ -277,7 +277,12 @@ class SwiftSourceTests(unittest.TestCase):
             state = self.files["InstanceState"]
             self.assertIn(f'let boot = "{verified["subject"]}: "', state)
             self.assertIn(f'switch refusal.word(of: "{verified["subject"]}")', boot)
-            self.assertEqual("Self.split(rest, into: 3).dropFirst()" in state, verified["partition"])
+            if self.guarded:
+                self.assertIn("let parts = Self.split(rest, into: 3)", state)
+                self.assertIn("parts.count == 3, parts.allSatisfy({ !$0.isEmpty })", state)
+                self.assertEqual('fields = ["verified boot"] + parts.dropFirst()' in state, verified["partition"])
+            else:
+                self.assertEqual("Self.split(rest, into: 3).dropFirst()" in state, verified["partition"])
         else:
             self.assertIn(f'"error: {verified["subject"]}: "', boot)
             self.assertEqual("switch fields[1]" in boot, verified["partition"])
@@ -293,6 +298,8 @@ class SwiftSourceTests(unittest.TestCase):
             for number, words in [("80", re.findall(r'case \(80, "([\w-]+)"\)', update)),
                                   ("81", re.findall(r'case "([\w-]+)":', instance))]:
                 entry = CONTRACT["exits"][number]
+                if number == "80" and self.guarded:
+                    words += re.findall(r'refusal\.status == 80,\s*refusal\.word\(of: "update"\) == "([\w-]+)"', update)
                 extra = entry.get("guardedWords", []) if self.guarded else []
                 self.assertEqual(set(words), set(entry["words"] + entry.get("updateWords", []) + extra))
             fixture = (ROOT / "Tests/UISmoke/instances.py").read_text()
@@ -428,7 +435,7 @@ class SimulatorTests(unittest.TestCase):
             stages.add("network")
         if CONTRACT["activeEngine"] == "guarded" or "args.if_unstarted" in source:
             stages.add("guarded")
-            self.assertIn('parser.add_argument("--if-unstarted", type=int)', source)
+            self.assertIn('parser.add_argument("--if-unstarted", type=disk_number)', source)
             self.assertIn("args.avb_min_rollback, args.if_unstarted", source)
             fixture = (script.parent / "instances.py").read_text()
             self.assertIn('Refusal(80, "update", "not-unused"', fixture)

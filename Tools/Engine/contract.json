@@ -1,7 +1,7 @@
 {
   "version": 2,
   "engineStages": ["main", "instances", "updates", "extended", "guarded"],
-  "activeEngine": "main",
+  "activeEngine": "guarded",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},

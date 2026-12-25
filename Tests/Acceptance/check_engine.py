@@ -215,7 +215,8 @@ class EngineTests(unittest.TestCase):
             self.assertIn('"--avb-key" | "--avb-min-rollback" => _ = value()?', update)
             self.assertIn("instance::Boot::Orange", engine)
             self.assertIn("open(instance, &update.boot)?", files["instance.rs"])
-            self.assertIn("open(instance, boot)?", files["instance.rs"])
+            if "guarded" not in self.stages:
+                self.assertIn("open(instance, boot)?", files["instance.rs"])
             self.assertRegex(files["instance.rs"], r'if \*boot == Boot::Orange \{\s*return Err\(Problem::Update\("developer"')
 
     def check_guarded_revert(self, update, engine, instance):
@@ -224,14 +225,24 @@ class EngineTests(unittest.TestCase):
         # open takes vm.lock. Check the identity and marker before replacing either release.
         opened = instance.split("fn open(")[1].split("\n}")[0]
         self.assertIn("let lock = lock(instance)?", opened)
+        self.assertLess(opened.index("let lock = lock(instance)?"), opened.index("checked(instance)?"))
         revert = instance.split("pub fn revert(")[1].split("\n}")[0]
-        self.assertIn("open(instance, boot)?", revert)
-        self.assertIn("manifest.write(instance)?", revert)
-        guard = revert.split("open(instance, boot)?")[1].split("manifest.write(instance)?")[0]
-        self.assertIn("if_unstarted", guard)
-        self.assertRegex(guard, r'ready\.current\.number\s*!=|!=\s*ready\.current\.number')
-        self.assertRegex(guard, r'\bSTARTED\b|\b\w*started\(')
-        self.assertRegex(guard, r'Problem::Update\(\s*"not-unused"')
+        self.assertIn('let not_unused = |why: String| Problem::Update("not-unused", why)', revert)
+        self.assertIn("let (_lock, manifest, ready) = open(instance, boot).map_err", revert)
+        self.assertIn('Problem::Refused("damaged", why) if if_unstarted.is_some() => not_unused(why)', revert)
+        self.assertIn("Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string())", revert)
+        check = revert.index("let found = check(")
+        self.assertLess(check, revert.index("manifest.write(instance)?"))
+        guard = revert[revert.index("open(instance, boot).map_err"):check]
+        self.assertIn("if let Some(number) = if_unstarted", guard)
+        self.assertIn("if ready.current.number != number", guard)
+        self.assertIn("if !unstarted(instance, &ready)", guard)
+        self.assertEqual(guard.count("return Err(not_unused("), 2)
+        unused = instance.split("fn unstarted(")[1].split("\n}")[0]
+        self.assertIn("folder(instance, ready.current.number)", unused)
+        self.assertIn("waiting.attempts == 0", unused)
+        self.assertIn("&& matches!(metadata(&folder.join(STARTED)), Ok(None))", unused)
+        self.assertIn("&& matches!(whole_folder(&folder, ready), Ok(true))", unused)
         self.assertIn("mark_started(&self.disks())?", instance)
 
     def test_confirmation(self):
@@ -304,11 +315,9 @@ class EngineTests(unittest.TestCase):
                     waiting = state.split("let state = match &ready.waiting {")[1].split("let mut line")[0]
                     if "guarded" in self.stages:
                         pending = waiting.split("Some(waiting) =>")[1]
-                        self.assertIn("started=", pending)
-                        self.assertIn("waiting.attempts", pending)
-                        self.assertRegex(pending, r'\bSTARTED\b|\b\w*started\(')
-                        for word in CONTRACT["state"]["started"]["values"]:
-                            self.assertIn(f'"{word}"', pending)
+                        self.assertIn("if unstarted(instance, ready)", state)
+                        self.assertIn('format!("pending attempts={} started={}", waiting.attempts, '
+                                      'if unstarted { "no" } else { "yes" })', pending)
                     else:
                         self.assertIn('Some(waiting) => format!("pending attempts={}", waiting.attempts)', state)
                     values += re.findall(r'"([a-z-]+)(?="\.into\(\)| attempts=)', waiting)
