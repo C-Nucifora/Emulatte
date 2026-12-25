@@ -212,7 +212,7 @@ struct RuntimeGatesTests {
     engine.arguments = ["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"]
     let output = Pipe()
     engine.standardOutput = output
-    try engine.run()
+    try launchProcess(engine)
     #expect(try output.fileHandleForReading.read(upToCount: 6) == Data("ready\n".utf8))
     EngineExit.request(engine, grace: .milliseconds(200))
     while engine.isRunning { try await Task.sleep(for: .milliseconds(10)) }

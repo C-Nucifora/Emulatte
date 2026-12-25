@@ -57,7 +57,14 @@ public final class VirtualWindowFrames {
     try await withTaskCancellationHandler {
       try Task.checkCancellation()
       let result = await withCheckedContinuation { continuation in
-        DispatchQueue.global(qos: .userInitiated).async {
+        #if os(Linux)
+          // A frame read can block for the entire session. Leave global workers
+          // available for the control messages that retire these readers.
+          let reader = DispatchQueue(label: "PlayerCore.VirtualWindow.frames", qos: .userInitiated)
+        #else
+          let reader = DispatchQueue.global(qos: .userInitiated)
+        #endif
+        reader.async {
           continuation.resume(
             returning: Result {
               try connection.receive(path: path, onReady: onReady, onFrame: onFrame)

@@ -132,7 +132,7 @@ public struct InstanceEngine: Sendable {
     process.standardOutput = try FileHandle(forWritingTo: output)
     process.standardError = try FileHandle(forWritingTo: errors)
     do {
-      try process.run()
+      try launchProcess(process)
     } catch {
       throw PlayerError("Emulatte couldn't run the engine. Check the engine in Runtime.")
     }

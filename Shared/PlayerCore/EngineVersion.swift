@@ -6,6 +6,20 @@
 import EngineClient
 import Foundation
 
+#if os(Linux)
+  // Foundation uses a socket pair to notice child exit. A concurrent spawn can
+  // inherit the socket after scanning open descriptors and delay that notice.
+  private let launchLock = NSLock()
+#endif
+
+func launchProcess(_ process: Process) throws {
+  #if os(Linux)
+    try launchLock.withLock { try process.run() }
+  #else
+    try process.run()
+  #endif
+}
+
 enum EngineBinary {
   /// macOS can check a new program for a while before it lets it run. After that
   /// the engine prints one line and exits.
@@ -30,7 +44,7 @@ enum EngineBinary {
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
     try Task.checkCancellation()
-    do { try process.run() } catch { return nil }
+    do { try launchProcess(process) } catch { return nil }
     let deadline = SuspendingClock.now + timeout
     var bytes = [UInt8](repeating: 0, count: answerBytes + 1)
     var count = 0

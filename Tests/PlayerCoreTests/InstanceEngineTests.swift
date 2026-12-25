@@ -177,7 +177,7 @@ struct InstanceEngineTests {
     let python = Process()
     python.executableURL = URL(filePath: "/usr/bin/env")
     python.arguments = ["python3", "-B", "-c", prepare, tests.path, root.path, instance.path]
-    try python.run()
+    try launchProcess(python)
     python.waitUntilExit()
     try #require(python.terminationStatus == 0)
 
@@ -223,6 +223,13 @@ struct InstanceEngineTests {
   ) throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "updates-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
+    let (tools, first, images, release) = try prepareInstance(in: root)
+    try test(tools, first, images, release)
+  }
+
+  private func prepareInstance(in root: URL) throws
+    -> (InstanceTools, InstanceRecord, URL, ImageRelease)
+  {
     let store = InstanceStore(support: root)
     var record = try store.create(release: nil)
     let folder = store.directory(record.id)
@@ -243,7 +250,7 @@ struct InstanceEngineTests {
     let release = ImageRelease(
       version: "2", sequence: 2, identity: next.identity, hashes: [:], android: next.android,
       minimumReplaceableSequence: 1)
-    try test(tools, record, root.appending(path: "1002"), release)
+    return (tools, record, root.appending(path: "1002"), release)
   }
 
   @Test func pickingAnInstanceChecksTheOriginalFolderRecordAndBootKey() throws {
@@ -387,20 +394,23 @@ struct InstanceEngineTests {
     }
   }
 
-  @MainActor
-  @Test func goingBackCannotRestoreAccessibilityAfterAnUnseenRevocation() throws {
+  @Test func goingBackCannotRestoreAccessibilityAfterAnUnseenRevocation() async throws {
     for automatic in [true, false] {
-      try withInstance { tools, first, images, release in
+      try await withTemporaryFolder { root in
+        let (tools, first, images, release) = try prepareInstance(in: root)
         let id = first.id
         let old = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
         let key = "accessibilitySharing.\(id.uuidString).\(old.instance.uuidString)"
         defer { UserDefaults.standard.removeObject(forKey: key) }
-        let permission = AccessibilityConsent(managedInstance: id)
-        let attempt = permission.begin()
-        try #require(permission.check(old, attempt: attempt) == .ask)
-        permission.answer(true, attempt: attempt)
-        try #require(permission.ready(attempt: attempt))
-        permission.invalidate()
+        let permission = try await MainActor.run {
+          let permission = AccessibilityConsent(managedInstance: id)
+          let attempt = permission.begin()
+          try #require(permission.check(old, attempt: attempt) == .ask)
+          permission.answer(true, attempt: attempt)
+          try #require(permission.ready(attempt: attempt))
+          permission.invalidate()
+          return permission
+        }
 
         let installed = try tools.update(id, images: images, release: release)
         let current = try #require(installed.after.state.current?.number)
@@ -410,11 +420,11 @@ struct InstanceEngineTests {
           try Data().write(to: marker)
           let guarded = try tools.revert(id, automatic: true, current: current)
           #expect(guarded.refusal?.word == "not-unused")
-          #expect(permission.canTurnOff)
+          #expect(await permission.canTurnOff)
           #expect(throws: PlayerError.self) {
             try tools.revert(id, automatic: false, current: current + 1)
           }
-          #expect(permission.canTurnOff)
+          #expect(await permission.canTurnOff)
           // A rejected rollback with the original disks still pending preserves the choice.
           let keyData = try Data(contentsOf: tools.store.support.appending(path: "key"))
           let restricted = try InstanceTools(
@@ -423,21 +433,22 @@ struct InstanceEngineTests {
           let refused = try restricted.revert(id, automatic: false, current: current)
           #expect(refused.refusal?.word == "rollback")
           #expect(refused.after.state.current == installed.after.state.current)
-          #expect(permission.canTurnOff)
+          #expect(await permission.canTurnOff)
         }
         let back = try tools.revert(id, automatic: automatic, current: current)
         try #require(back.refusal == nil && back.after.state.kind == .confirmed)
-        let restored = AccessibilityConsent(managedInstance: id)
-        let expected: AccessibilityConsent.Decision = automatic ? .allowed : .denied
-        #expect(restored.check(old, attempt: restored.begin()) == expected)
-        #expect(restored.grant == nil)
+        await MainActor.run {
+          let restored = AccessibilityConsent(managedInstance: id)
+          let expected: AccessibilityConsent.Decision = automatic ? .allowed : .denied
+          #expect(restored.check(old, attempt: restored.begin()) == expected)
+          #expect(restored.grant == nil)
+        }
       }
     }
   }
 
-  @MainActor
   @Test(arguments: [true, false])
-  func onlyAConfirmedRefusalRestoresSharingOnUnchangedDisks(signalled: Bool) throws {
+  func onlyAConfirmedRefusalRestoresSharingOnUnchangedDisks(signalled: Bool) async throws {
     let (engine, folder) = try engine(
       """
       case "$1" in
@@ -456,8 +467,10 @@ struct InstanceEngineTests {
     defer { UserDefaults.standard.removeObject(forKey: key) }
     let result = try tools.revert(id, automatic: false, current: 2)
     try #require(result.refusal?.status == (signalled ? -1 : 80))
-    let access = AccessibilityConsent(managedInstance: id)
-    #expect(access.check(guest, attempt: access.begin()) == (signalled ? .denied : .allowed))
+    await MainActor.run {
+      let access = AccessibilityConsent(managedInstance: id)
+      #expect(access.check(guest, attempt: access.begin()) == (signalled ? .denied : .allowed))
+    }
   }
 
   @Test func aVerifiedPackageRecoversThePendingReleaseAfterRecordLoss() throws {

@@ -18,7 +18,7 @@ func withVirtualSimulator(
     exit.finish()
   }
   try Task.checkCancellation()
-  try simulator.run()
+  try launchProcess(simulator)
   try await withTaskCancellationHandler {
     let failure: (any Error)?
     do {
