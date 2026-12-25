@@ -29,8 +29,13 @@ jobs:
         run: python3 -B Tools/ci_gate.py ci >> "$GITHUB_OUTPUT"
 
   macos:
-    needs: gate
-    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.macos != 'false') }}
+    needs: [gate, linux-swift]
+    # A failed gate still requests a Mac. Only work pushes require green portable tests.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+       (needs.linux-swift.result == 'success' &&
+        (needs.gate.result != 'success' || needs.gate.outputs.macos != 'false')))
     name: macOS
     runs-on: xcode-27
     steps:
