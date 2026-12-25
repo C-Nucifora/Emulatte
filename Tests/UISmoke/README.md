@@ -14,6 +14,13 @@ for foreground activation if needed. The hosted driver selects that process
 by PID. The probe checks focus, input, resize and close against the guest's
 command trace. This step uses no VM and saves no pictures.
 
+Next, [SurfaceProbe](../SurfaceProbe/WindowCheck.swift) opens a native window.
+A separate process supplies synthetic frames through the IOSurface broker.
+The check waits for the first picture at 640×400, resizes to 480×480 and
+checks that the first layer stays visible until its replacement draws.
+Both layers must detach by the end of the test. Falling back to the frame
+ring fails the check. This step uses no Android guest and saves no pictures.
+
 The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
 The Swift helper compiles the same launcher sources with the package's debug
 notice lookup so it can sign bundles from the checkout. Python starts the
@@ -68,8 +75,11 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   ends without a `Controls` folder in Application Support.
 * Making Plum 96 points wider and 80 points shorter sends exactly one new
   display mode. Its size change matches the window at the screen scale.
-  On the hosted Mac, reopening Plum restores both the native window size
-  and the Android display dimensions.
+  The simulator gives the resized display a new Android ID and no app.
+  On the hosted Mac, the driver selects File > Reopen App in the running
+  launcher. Plum launches once on that ID and port. It keeps its display
+  lease, PID, single window and resized dimensions. After Plum quits,
+  opening it again restores the window size and Android display dimensions.
   The manager's Pause Android and Resume Android actions reach the simulator.
 * The simulator's `features` answer has no `surfaces` word for the first two
   windows, and neither sends a `surface-` command. Before Lime reopens, the
@@ -150,8 +160,9 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   operation the guest sees is `a11y.status`. The driver checks that both
   local decisions survived and removes the temporary domain. This walk
   leaves VoiceOver and Switch Control off, so it cannot test the first prompt.
-* The manager, launchers and simulator exit normally. The driver checks for
-  new player and Python crash reports in the system and user log folders.
+* The manager, launchers and simulator exit normally. The driver checks the
+  system and user log folders for new player, engine, Python and WindowServer
+  crash reports.
 
 ## Real input on the hosted Mac
 

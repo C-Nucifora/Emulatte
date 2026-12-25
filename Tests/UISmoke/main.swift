@@ -364,6 +364,9 @@ case "inspect":
       $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == 0
     }
     var row: [String: Any] = ["pid": pid, "bundle": bundle, "count": windows.count]
+    row["copies"] =
+      NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+      .filter { !$0.isTerminated }.count
     if let window = windows.first, let bounds = window["kCGWindowBounds"] as? [String: CGFloat] {
       let frame = NSRect(x: 0, y: 0, width: bounds["Width"]!, height: bounds["Height"]!)
       row["window"] = window["kCGWindowNumber"]
@@ -422,6 +425,19 @@ case "status":
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
+case "reopen":
+  requireHostedRunner()
+  guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
+  let pid = pid_t(args[2])!
+  guard let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == args[3],
+    let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
+    let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
+  else { fail("Cannot find the launcher's File menu at pid \(pid)") }
+  let menu = openMenu(file)
+  guard let item = children(menu).first(where: { title($0) == "Reopen App" }),
+    attribute(item, kAXEnabledAttribute) as? Bool == true, press(item) == .success
+  else { fail("Cannot select File > Reopen App") }
+  waitForMenuToClose(pid)
 case "items":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let items = readStatusMenu(pid_t(args[2])!)

@@ -1,6 +1,7 @@
 """Drive Emulatte and two signed launcher bundles on a disposable macOS runner."""
 
 from contextlib import closing, ExitStack
+import fcntl
 import hashlib
 import json
 import os
@@ -36,7 +37,17 @@ def crashes(home):
             for path in (folder / REPORTS).glob("*")
             if path.suffix in (".ips", ".crash")
             and path.name.startswith(("Emulatte", "PlayerLauncher", "Lime", "Plum", "Fig",
-                                      "Python", "python", "avo-vmm"))}
+                                      "Python", "python", "avo-vmm", "WindowServer"))}
+
+
+def check_lease(session, port, owner):
+    with (session.parent / "Displays" / f"{port}.lock").open() as lease:
+        check(lease.read() == owner, f"Expected display {port} to belong to {owner}")
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # The launcher still holds its exclusive lock.
+    raise RuntimeError(f"Display {port} has no exclusive lease")
 
 
 def capture(window, path):
@@ -285,9 +296,10 @@ def exercise(driver, output, home, stack, send_input):
     watch = select.kevent(engine, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
                           fflags=select.KQ_NOTE_EXIT | 0x04000000)
     exits.control([watch], 0)
-    if send_input:
+    if hosted or send_input:
         from input_smoke import Guest, exercise_input, install_profile
         simulator = Guest(Path(events()[0]["runtime"]), timeout=30)
+    if send_input:
         profile = install_profile(session.parent / "Controls", library["Plum"]["package"])
     bundles = {}
     for label in ("Lime", "Plum"):
@@ -355,6 +367,27 @@ def exercise(driver, output, home, stack, send_input):
         gone("input", 30)
         simulator.call("test.resize")
 
+    if hosted:
+        # The simulator assigns a new logical display ID on resize. Reopen must
+        # use the one now on Plum's port, not the ID from the first launch.
+        displays = simulator.call("displays")["displays"]
+        current, = (d for d in displays if d["port"] == port)
+        check(current["id"] != launches["Plum"]["id"], "Resize did not replace Plum's display")
+        owner = f"{record['id']}:{resized['pid']}"
+        check_lease(session, port, owner)
+        check(resized["copies"] == resized["count"] == 1, resized)
+        reopen_start = len(events())
+        tool("reopen", resized["pid"], bundles["Plum"])
+        launch, = wait("File > Reopen App launched Plum",
+                       lambda: [e for e in events()[reopen_start:] if "launched" in e])
+        check(launch["launched"] == "Plum" and launch["port"] == port
+              and launch["id"] == current["id"]
+              and (launch["width"], launch["height"]) == (width, height), (current, launch))
+        wait("Plum finished reopening", lambda: not waiting("Plum"))
+        after = inspect("Plum")
+        check(after == [resized], (resized, after))
+        check_lease(session, port, owner)
+
     # Restoring starts a new frame stream. The old picture stays visible but
     # cannot take touches until a new frame has been presented.
     subscription = f"subscribe {port}"
@@ -390,6 +423,10 @@ def exercise(driver, output, home, stack, send_input):
     for label in ("Lime", "Plum"):
         wait(f"{label} recovered by itself", lambda: not complains(label))
     quit("Plum")
+    if hosted:
+        # Count through close so a second, delayed launch cannot pass the wait.
+        attempts = sum(e.get("request") == "launch" for e in events()[reopen_start:])
+        check(attempts == 1, f"Expected one Reopen App request, got {attempts}")
     if send_input:
         profile.unlink()
         profile.parent.rmdir()
@@ -557,7 +594,7 @@ def main():
                     print(path.name, path.read_text())
             reports = (crashes(home) | crashes(second)) - before
             print("New crash reports", sorted(reports))
-        check(not reports, "Player or engine crashed")
+        check(not reports, "Player, engine or WindowServer crashed")
     print("UI smoke passed")
 
 
