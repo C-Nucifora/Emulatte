@@ -153,6 +153,14 @@ To switch back to an existing Android, stop Android and choose it from **Android
 
 Choosing the same image folder again keeps the selected instance. To try a fresh build from that folder, choose **Set Up Another Android…** first. Choosing a different folder also asks before setting up Android with an empty disk. Your existing instances stay in the list. Only a signed release from the download can update an instance and keep its data, as [Instances and updates in the app](Instances.md) describes.
 
+## Check what macOS reopens at login
+
+1. Turn off **Keep Android ready** in the menu bar. Open two Android apps and the Emulatte library.
+2. Log out with **Reopen windows when logging back in** ticked, then log in.
+3. Check that the library says **Offline**. Both Android apps should stay closed, with no running dot in the Dock. Check that Activity Monitor shows no `avo-vmm`. Wait a minute and check again.
+4. Click one of the apps in the Dock. Android starts and the app opens.
+5. Turn on **Keep Android ready**, open both apps, then log out and in the same way. Expect Android to start and both apps to open again.
+
 ## Record each run
 
 Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics backend, app versions, pixel dimensions and refresh rate. Keep raw readings and failures. Leave missing values unmeasured.
