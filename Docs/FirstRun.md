@@ -41,11 +41,16 @@ build/Emulatte.app/Contents/MacOS/Emulatte
 Only a development build reads these variables. A copy signed with Developer ID ignores
 them, because any program can set them for an app it opens. The override has its own
 image store and its own Runtime settings, and the page names the host. Use the same
-variables to resume or check for updates. Open **Android Runtime**. Check the download size and free space estimate
-before choosing **Download Android**. The estimate covers a fresh install on a volume
-that supports sparse files and clones. It excludes filesystem metadata and future
-data disk writes. Cancel partway through, relaunch and choose **Download Android**
-again. The store reuses saved parts if the server supports range requests.
+variables to resume or check for updates.
+
+Open **Android Runtime**. Check the download size before choosing **Download Android**.
+On APFS, Emulatte estimates how much of an update it can reuse from the saved
+images. It also shows the full download size in case those files fail verification.
+The space estimate covers a fresh install on a volume that supports sparse files.
+Allow extra space for both versions during an update and for data you save in Android.
+
+To test resuming, cancel partway through, relaunch and choose **Download Android**
+again. Emulatte can resume a partial file if the server supports range requests.
 
 To boot a [release image](../Android/Image/release/README.md), check that
 `build/Engine/avo-vmm --features` lists `verified-boot` and `instance-state`. If either is missing,

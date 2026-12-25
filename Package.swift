@@ -95,7 +95,7 @@ let package = Package(
         "GuestClipboardTransport.swift", "GuestClock.swift", "GuestDisplays.swift",
         "GuestFiles.swift", "GuestFolder.swift", "GuestLimits.swift",
         "GuestNotifications.swift", "GuestObb.swift", "GuestOffer.swift", "GuestSocket.swift",
-        "ImageSource.swift", "ImageSourceModel.swift", "ImageSourcePreview.swift",
+        "ImageSource.swift", "ImageSourceModel.swift",
         "LauncherLock.swift", "LocationGuest.swift",
         "RuntimeConfiguration.swift", "SessionRecord.swift", "TextInputSession.swift",
         "ReleaseFloors.swift", "TextInputWire.swift",

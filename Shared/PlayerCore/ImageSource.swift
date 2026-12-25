@@ -75,7 +75,7 @@ public struct ImageSource: Sendable {
     self.androidKey = androidKey ?? (signing.isDevelopmentBuild ? nil : "")
   }
 
-  private func store(using transport: any ImageTransport) throws -> ImageStore {
+  private func store() throws -> ImageStore {
     let floors = try floors.get()
     return ImageStore(
       root: root, keys: keys, appVersion: appVersion, androidKey: androidKey,
@@ -97,7 +97,7 @@ public struct ImageSource: Sendable {
   /// Installing a release repairs that.
   func installed(verifyingSystemImages: Bool = false) throws -> ImageRelease? {
     do {
-      return try store(using: transport).installed(verifyingSystemImages: verifyingSystemImages)
+      return try store().installed(verifyingSystemImages: verifyingSystemImages)
     } catch ImageStoreError.untrustedRecord, ImageStoreError.imageMismatch {
       return nil
     }
@@ -140,9 +140,8 @@ public struct ImageSource: Sendable {
 
   /// A signed manifest can identify an update without downloading its images.
   func check(instance: InstanceSnapshot?) async throws -> Check {
-    let preview = ImageSourcePreview(transport)
-    let store = try store(using: preview)
-    let release = try await store.release(at: base)
+    let preview = try await store().preview(at: base)
+    let release = preview.release
     try Task.checkCancellation()
     let kind: ImageOffer.Kind
     if let instance {
@@ -170,9 +169,7 @@ public struct ImageSource: Sendable {
         leavesInstance: InstanceStore(support: support).hasInstance(otherThan: nil))
     }
     let wentBack = instance?.record.wentBack.flatMap { $0.identity == release.identity ? $0 : nil }
-    let offer = try ImageOffer(
-      release: release, instance: instance?.id, kind: kind, wentBack: wentBack,
-      sizes: preview.sizes(on: support))
+    let offer = ImageOffer(preview: preview, instance: instance?.id, kind: kind, wentBack: wentBack)
     return Check(offer: offer)
   }
 
@@ -192,7 +189,7 @@ public struct ImageSource: Sendable {
     }
     // Don't download a gigabyte first and then refuse the disk.
     if offer.instance == nil { try InstanceStore.validateDataSize(dataSizeGiB) }
-    let store = try store(using: transport)
+    let store = try store()
     let release: ImageRelease
     do {
       let session = try SessionLock(support: support)
@@ -240,16 +237,20 @@ public struct ImageOffer: Sendable {
     case refused(UpdateDecision.Refusal)
   }
 
-  let release: ImageRelease
+  let preview: ImagePreview
+  var release: ImageRelease { preview.release }
   /// The instance that the offer is for. Nil makes a new one.
   let instance: UUID?
   let kind: Kind
   /// The instance went back from this very release before.
   let wentBack: InstanceRecord.WentBack?
-  let sizes: (download: Int, space: Int)
 
   public var version: String { release.version }
   public var sequence: Int { release.sequence }
+  /// A failed first-start check ruled out trusting the saved images by size alone.
+  public var downloadBytes: Int { kind == .repair ? fullDownloadBytes : preview.downloadBytes }
+  public var fullDownloadBytes: Int { preview.fullDownloadBytes }
+  public var spaceBytes: Int { preview.cleanInstallBytes }
   public var isUpdate: Bool { kind == .update }
   public var canInstall: Bool { refusal == nil }
   /// Why this release can't update the instance, and what the person can do.
@@ -266,8 +267,6 @@ public struct ImageOffer: Sendable {
         : "You went back from this release before. Installing it again keeps your apps and data as they are now."
     }
   }
-  public var downloadBytes: Int { sizes.download }
-  public var spaceBytes: Int { sizes.space }
 }
 
 /// Serves a package from a folder on this Mac, for a development build that

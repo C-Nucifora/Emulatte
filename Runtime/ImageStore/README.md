@@ -83,6 +83,13 @@ Even an explicit downgrade cannot replace a sequence with different images.
 Compare the identity with the active instance to skip an update. Call
 `install` to record a newer sequence even when the image files are unchanged.
 
+The app calls `preview(at:)` to check the same signed manifest and estimate the
+download. On APFS it compares the two signed records and checks the saved files’
+type, size and link count. It neither reads image contents nor creates the store.
+The app shows the full download size for repairs. The installer verifies each
+clone before it skips a download and can reuse completed or partial downloads
+that the preview did not count.
+
 ## Update or new instance
 
 ```swift
@@ -132,8 +139,10 @@ image before publishing. Writes to the clone leave the installed image intact.
 If cloning fails, the old hash differs, or a new hole would leave old data in
 place, the installer rebuilds that image from the package.
 
-Space estimates count disk blocks for missing chunks, the extents that need
-writing and the record. They exclude filesystem metadata.
+The preview estimates space for a fresh install. The installer checks again
+after cloning. Both count disk blocks for compressed chunks, the image data
+that needs writing and the signed record. The installer credits saved chunks
+and partial files. Neither estimate includes filesystem metadata.
 
 ## Transfer and decoding
 

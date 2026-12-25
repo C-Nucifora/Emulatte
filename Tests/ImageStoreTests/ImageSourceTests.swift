@@ -114,9 +114,12 @@ struct ImageSourceTests {
     let model = ImageSourceModel(source: source)
     await model.check(instance: nil)
     let offer = try #require(model.offer)
-    #expect(await server.requests.chunks.isEmpty)
+    let requests = await server.requests.all.compactMap { $0.url?.lastPathComponent }
+    #expect(requests == ["manifest.json", "manifest.json.sig"])
+    #expect(!FileManager.default.fileExists(atPath: source.support.path))
     let compressed = server.files.filter { $0.key.hasSuffix(".xz") }.values.reduce(0) { $0 + $1.count }
     #expect(offer.downloadBytes == compressed)
+    #expect(offer.fullDownloadBytes == compressed)
     // Two copies of the same data, with holes in super and userdata.
     #expect(offer.spaceBytes >= compressed + (2 << 20))
     #expect(offer.spaceBytes < compressed + (5 << 20))
@@ -587,6 +590,7 @@ struct ImageSourceTests {
     let model = ImageSourceModel(source: source)
     await model.check(instance: before)
     #expect(model.offer?.kind == .repair)
+    #expect(model.offer?.downloadBytes == model.offer?.fullDownloadBytes)
     let task = model.install(settings: settings) { _, selected, updated in
       #expect(selected == selection && !updated)
     }

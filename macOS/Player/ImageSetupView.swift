@@ -113,19 +113,15 @@ struct ImageSetupView: View {
       if session.phase != .stopped {
         Text("Stop Android to install the update.")
       } else {
-        Text(
-          "Download \(size(offer.downloadBytes)) · About \(size(offer.spaceBytes)) of free space needed, and more while both versions are kept"
-        )
-        .foregroundStyle(.secondary)
+        sizes(offer)
       }
       if let note = offer.wentBackNote {
         Text(note).font(.callout).foregroundStyle(.secondary)
       }
     } else {
       Text("Android \(offer.version)")
-      Text("Download \(size(offer.downloadBytes)) · About \(size(offer.spaceBytes)) of free space needed")
-        .foregroundStyle(.secondary)
-      Text("Saved parts are reused. The data disk grows as you use Android.")
+      sizes(offer)
+      Text("The data disk grows as you use Android.")
         .font(.callout).foregroundStyle(.secondary)
       if offer.leavesInstance {
         Text(
@@ -134,6 +130,26 @@ struct ImageSetupView: View {
         .font(.callout).foregroundStyle(.secondary)
       }
     }
+  }
+
+  private func sizes(_ offer: ImageOffer) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if offer.downloadBytes < offer.fullDownloadBytes {
+        if offer.downloadBytes == 0 {
+          Text("All the files appear to be on this Mac.")
+        } else {
+          Text("Estimated download · \(size(offer.downloadBytes))")
+        }
+        Text("Up to \(size(offer.fullDownloadBytes)) if saved files can’t be reused.")
+      } else {
+        Text("Download up to \(size(offer.fullDownloadBytes))")
+      }
+      Text("A fresh install needs about \(size(offer.spaceBytes)) of free space.")
+      if offer.isUpdate {
+        Text("Allow more space while both versions are kept.")
+      }
+    }
+    .foregroundStyle(.secondary)
   }
 
   @ViewBuilder private func progress(_ step: String) -> some View {
