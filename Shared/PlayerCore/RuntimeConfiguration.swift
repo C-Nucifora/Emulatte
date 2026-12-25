@@ -120,12 +120,19 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let renderer: URL?
     /// The folder to name in VK_ADD_LAYER_PATH.
     let layers: URL?
+    /// Signed with Developer ID, so nothing outside the app may steer the engine.
+    let isRelease: Bool
   }
 
   /// Validates the settings and returns what a start uses. Nil in attach mode,
   /// where the app starts nothing.
   func checkedFiles(bundled: BundledRuntime?, signing: any SignatureChecking) throws -> Files? {
+    let isRelease = try signing.appTeam() != nil
     if mode == .attach {
+      guard !isRelease else {
+        throw PlayerError(
+          "This copy of Emulatte only uses the engine it starts itself. Choose Local engine in Runtime. To connect to a running engine, run a development build of Emulatte.")
+      }
       guard let activeRuntime else { throw PlayerError("Choose a running engine's socket folder.") }
       var status = stat()
       guard lstat(activeRuntime.path, &status) == 0, status.st_uid == getuid(),
@@ -142,6 +149,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     guard let engine = engine(with: bundled) else {
       throw PlayerError("Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.")
     }
+    if isRelease, let bundled { try refuseReplacements(of: bundled) }
     try RuntimeChecks.engine(engine, bundled: bundled)
     guard images != nil || selection != nil else {
       throw PlayerError("Choose the folder containing the Android images.")
@@ -184,7 +192,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     return Files(
       engine: engine, boot: try bootMode(engine: engine, bundled: bundled, signing: signing),
       canChooseKey: canChooseKey(bundled: bundled, signing: signing), renderer: renderer,
-      layers: layers)
+      layers: layers, isRelease: isRelease)
   }
 
   /// An existing instance never inherits the previous selection's image path.
@@ -295,14 +303,16 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let process = Process()
     process.executableURL = files.engine
     process.currentDirectoryURL = instance
+    var environment = tools.engine.environment
     if files.renderer != nil {
       // avo-vmm prunes stale cache keys. Never let it touch another app's cache.
       let cache = URL.cachesDirectory.appending(
         path: "org.local.emulatte/GPU", directoryHint: .isDirectory)
       try PlayerPaths.privateDirectory(cache)
-      process.environment = try RuntimeChecks.engineEnvironment(
-        ProcessInfo.processInfo.environment, cache: cache, layers: files.layers)
+      environment = try RuntimeChecks.engineEnvironment(
+        environment, cache: cache, layers: files.layers)
     }
+    process.environment = environment
     // Keep even the longest hybrid vsock name below Darwin's 104-byte sun_path.
     var template = FileManager.default.temporaryDirectory.appending(path: "ap.XXXXXX").path
       .utf8CString

@@ -9,7 +9,7 @@ struct RuntimeView: View {
   @State private var availableGiB: Int?
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
-  private static let acceptsOwnKey = SystemSignatures().isDevelopmentBuild
+  private static let acceptsOwnParts = SystemSignatures().isDevelopmentBuild
 
   private var imageFolder: Binding<URL?> {
     Binding(get: { session.settings.images }, set: session.chooseImages)
@@ -111,18 +111,21 @@ struct RuntimeView: View {
       }
       MatchMacSection(matcher: session.hostState)
       Section {
-        Picker("Connection", selection: Binding(
-          get: { session.settings.mode },
-          set: { if session.canChangeInstance { session.settings.mode = $0 } }
-        )) {
-          Text("Local engine").tag(RuntimeConfiguration.Mode.managed)
-          Text("Running engine").tag(RuntimeConfiguration.Mode.attach)
-        }.pickerStyle(.segmented)
+        // Saved settings can still say otherwise, and this is the way back.
+        if Self.acceptsOwnParts || session.settings.mode == .attach {
+          Picker("Connection", selection: Binding(
+            get: { session.settings.mode },
+            set: { if session.canChangeInstance { session.settings.mode = $0 } }
+          )) {
+            Text("Local engine").tag(RuntimeConfiguration.Mode.managed)
+            Text("Running engine").tag(RuntimeConfiguration.Mode.attach)
+          }.pickerStyle(.segmented)
+        }
         if session.settings.mode == .managed {
           engineRow
           if let key = bundled?.avbKey {
             builtIn("Android public key", value: $session.settings.avbKey, folder: false,
-                    version: nil, detail: key.path, canOverride: Self.acceptsOwnKey)
+                    version: nil, detail: key.path, canOverride: Self.acceptsOwnParts)
           } else {
             path("Android public key", value: $session.settings.avbKey, folder: false)
           }
@@ -289,7 +292,9 @@ struct RuntimeView: View {
     }
     if bundled != nil {
       return
-        "Android needs a Cuttlefish image with Emulatte Guest Service. Override the built-in engine or renderer only for development."
+        Self.acceptsOwnParts
+        ? "Android needs a Cuttlefish image with Emulatte Guest Service. Override the built-in engine or renderer only for development."
+        : "Android needs a Cuttlefish image with Emulatte Guest Service."
     }
     return
       "Use a trusted avo-vmm executable and a Cuttlefish image with Emulatte Guest Service. Select a gfxstream folder for GPU acceleration. Without one, Android uses software rendering."
@@ -299,7 +304,7 @@ struct RuntimeView: View {
     if let bundled {
       builtIn(
         "Engine", value: $session.settings.executable, folder: false,
-        version: bundled.version.map { "Emulatte \($0)" })
+        version: bundled.version.map { "Emulatte \($0)" }, canOverride: Self.acceptsOwnParts)
     } else {
       path("Engine", value: $session.settings.executable, folder: false)
     }
@@ -310,7 +315,7 @@ struct RuntimeView: View {
       builtIn(
         "GPU renderer", value: $session.settings.renderer, folder: true,
         version: bundled.rendererVersion, detail: bundled.rendererBuild,
-        software: $session.settings.softwareRendering)
+        canOverride: Self.acceptsOwnParts, software: $session.settings.softwareRendering)
     } else {
       path("GPU renderer", value: $session.settings.renderer, optional: true)
     }

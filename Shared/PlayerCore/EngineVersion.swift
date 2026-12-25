@@ -14,9 +14,9 @@ enum EngineBinary {
   private static let answerBytes = 64 << 10
 
   /// Run only during managed startup after validation, off the main thread.
-  private static func output(from binary: URL, argument: String, timeout: Duration) throws
-    -> String?
-  {
+  private static func output(
+    from binary: URL, argument: String, environment: [String: String]?, timeout: Duration
+  ) throws -> String? {
     let process = Process()
     let output = Pipe()
     let reader = output.fileHandleForReading.fileDescriptor
@@ -24,6 +24,7 @@ enum EngineBinary {
     let exited = DispatchSemaphore(value: 0)
     process.terminationHandler = { _ in exited.signal() }
     process.executableURL = binary
+    process.environment = environment
     process.arguments = [argument]
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
@@ -66,15 +67,17 @@ enum EngineBinary {
     return String(decoding: bytes.prefix(count), as: UTF8.self)
   }
 
-  static func identity(from binary: URL, timeout: Duration = answerTimeout) throws
-    -> EngineIdentity?
-  {
-    try output(from: binary, argument: "--version", timeout: timeout)
+  static func identity(
+    from binary: URL, environment: [String: String]? = nil, timeout: Duration = answerTimeout
+  ) throws -> EngineIdentity? {
+    try output(from: binary, argument: "--version", environment: environment, timeout: timeout)
       .flatMap(EngineIdentity.init(line:))
   }
 
-  static func features(from binary: URL, timeout: Duration = answerTimeout) throws -> Set<String> {
-    try output(from: binary, argument: "--features", timeout: timeout)
+  static func features(
+    from binary: URL, environment: [String: String]? = nil, timeout: Duration = answerTimeout
+  ) throws -> Set<String> {
+    try output(from: binary, argument: "--features", environment: environment, timeout: timeout)
       .map(EngineQuery.capabilities) ?? []
   }
 }

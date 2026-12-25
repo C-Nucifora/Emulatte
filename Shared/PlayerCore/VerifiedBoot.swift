@@ -9,6 +9,24 @@ extension RuntimeConfiguration {
   /// The chosen engine runs, or none. Another file beside it never takes its place.
   public func engine(with bundled: BundledRuntime?) -> URL? { executable ?? bundled?.defaultEngine }
 
+  /// The team's signature isn't enough for these. An engine from an old release has
+  /// it too, with every fault fixed since, and the renderer folder has a file that
+  /// nobody signs, which names the library to load.
+  func refuseReplacements(of bundled: BundledRuntime) throws {
+    let remedy = "To use your own, run a development build of Emulatte."
+    if renderer != nil {
+      throw PlayerError(
+        "This copy of Emulatte only uses its built-in GPU renderer. Click Use Built-in beside GPU renderer in Runtime. \(remedy)")
+    }
+    // `bootMode` has more to say about the developer engine.
+    if let executable, executable.lastPathComponent != Self.developerEngineName,
+      executable.standardizedFileURL.path != bundled.engine.standardizedFileURL.path
+    {
+      throw PlayerError(
+        "This copy of Emulatte only uses its built-in engine. Click Use Built-in beside Engine in Runtime. \(remedy)")
+    }
+  }
+
   /// Any program of this Mac user can edit the saved settings. A Developer ID build
   /// has the user's camera and microphone access, so they can't turn off its image
   /// checks or replace the key it carries.

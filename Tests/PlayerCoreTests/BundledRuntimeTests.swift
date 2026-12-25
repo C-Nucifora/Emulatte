@@ -112,6 +112,64 @@
       }
     }
 
+    /// Everything here is signed by the app's own team.
+    @Test func aDeveloperIDBuildOnlyUsesItsOwnEngineAndRenderer() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        let release = FakeSignatures(team: "TEAM123456")
+        var settings = RuntimeConfiguration()
+        settings.images = fake.images
+        try settings.validate(bundled: bundled, signing: release)
+        settings.executable = bundled.engine
+        try settings.validate(bundled: bundled, signing: release)
+
+        func refuses(_ part: String) throws {
+          let error = #expect(throws: PlayerError.self) {
+            try settings.validate(bundled: bundled, signing: release)
+          }
+          #expect(error?.message.contains("Use Built-in beside \(part)") == true)
+          try settings.validate(bundled: bundled, signing: FakeSignatures())
+        }
+        settings.executable = fake.root.appending(path: "old/avo-vmm")
+        try makeFile(settings.executable!, mode: 0o755)
+        try refuses("Engine")
+        settings.executable = nil
+        settings.renderer = fake.root.appending(path: "old/Renderer", directoryHint: .isDirectory)
+        try makeRenderer(settings.renderer!)
+        try refuses("GPU renderer")
+      }
+    }
+
+    @Test func aDeveloperIDBuildNeverConnectsToARunningEngine() throws {
+      try withFakeApp { fake in
+        var settings = RuntimeConfiguration()
+        settings.mode = .attach
+        settings.activeRuntime = fake.root
+        let bundled = BundledRuntime(app: fake.app)
+        let refused = #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: bundled, signing: FakeSignatures(team: "TEAM123456"))
+        }
+        #expect(refused?.message.contains("Choose Local engine") == true)
+        // A development build gets as far as looking for the sockets.
+        let missing = #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: bundled, signing: FakeSignatures())
+        }
+        #expect(missing?.message.contains("control.sock") == true)
+      }
+    }
+
+    @Test func theEnvironmentCannotSteerADeveloperIDEngine() {
+      let set = [
+        "HOME": "/Users/me", "PATH": "/usr/bin", "VK_ICD_FILENAMES": "/tmp/evil.json",
+        "VK_ADD_LAYER_PATH": "/tmp/evil", "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+        "EMULATTE_SURFACE_PROBE": "/tmp/evil",
+      ]
+      #expect(
+        RuntimeChecks.inheritedEnvironment(set, isRelease: true)
+          == ["HOME": "/Users/me", "PATH": "/usr/bin"])
+      #expect(RuntimeChecks.inheritedEnvironment(set, isRelease: false) == set)
+    }
+
     @Test func aKeySelectsReleaseAndAnOverrideTakesPrecedence() throws {
       try withFakeApp { fake in
         let bundled = try #require(BundledRuntime(app: fake.app))

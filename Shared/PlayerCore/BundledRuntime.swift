@@ -226,6 +226,19 @@ enum RuntimeChecks {
     }
   }
 
+  /// What the engine gets of the app's own environment. Any program can set that,
+  /// for one launch or for every later one, and variables such as VK_ICD_FILENAMES
+  /// choose what the engine loads.
+  static func inheritedEnvironment(
+    _ inherited: [String: String], isRelease: Bool
+  ) -> [String: String] {
+    let harmless: Set<String> = [
+      "HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TZ", "USER",
+      "__CF_USER_TEXT_ENCODING",
+    ]
+    return isRelease ? inherited.filter { harmless.contains($0.key) } : inherited
+  }
+
   static func engineEnvironment(
     _ inherited: [String: String], cache: URL, layers: URL?
   ) throws -> [String: String] {

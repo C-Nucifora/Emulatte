@@ -12,12 +12,15 @@ public struct InstanceTools: Sendable {
   public let features: Set<String>
   public let identity: EngineIdentity?
 
-  init(binary: URL, boot: BootMode, store: InstanceStore) throws {
-    engine = InstanceEngine(binary: binary)
+  init(
+    binary: URL, boot: BootMode, store: InstanceStore,
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) throws {
+    engine = InstanceEngine(binary: binary, environment: environment)
     self.boot = boot
     self.store = store
-    identity = try EngineBinary.identity(from: binary)
-    features = try EngineBinary.features(from: binary)
+    identity = try EngineBinary.identity(from: binary, environment: environment)
+    features = try EngineBinary.features(from: binary, environment: environment)
   }
 
   public var developerEngine: Bool {
@@ -229,7 +232,10 @@ public struct InstanceTools: Sendable {
 #if canImport(Darwin)
 extension InstanceTools {
   init(files: RuntimeConfiguration.Files, store: InstanceStore = InstanceStore()) throws {
-    try self.init(binary: files.engine, boot: files.boot, store: store)
+    // Probes, instance commands and startup all run the same checked engine.
+    let environment = RuntimeChecks.inheritedEnvironment(
+      ProcessInfo.processInfo.environment, isRelease: files.isRelease)
+    try self.init(binary: files.engine, boot: files.boot, store: store, environment: environment)
   }
 }
 

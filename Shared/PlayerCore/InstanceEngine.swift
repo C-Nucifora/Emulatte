@@ -35,9 +35,11 @@ public struct InstanceEngine: Sendable {
   static let outputBytes = 64 << 10
 
   public let binary: URL
+  let environment: [String: String]
 
-  public init(binary: URL) {
+  public init(binary: URL, environment: [String: String] = ProcessInfo.processInfo.environment) {
     self.binary = binary
+    self.environment = environment
   }
 
   struct Output {
@@ -124,6 +126,7 @@ public struct InstanceEngine: Sendable {
     let exited = DispatchSemaphore(value: 0)
     process.terminationHandler = { _ in exited.signal() }
     process.executableURL = binary
+    process.environment = environment
     process.arguments = arguments
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = try FileHandle(forWritingTo: output)
