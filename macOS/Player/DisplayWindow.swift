@@ -533,6 +533,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     case .framesOff(let display) where display == index:
       input.releaseInput()
       setSourceSize(.zero)
+      input.pictureSize = .zero
       frames.releaseLayout()
       window.guestPixels = .zero
       hasFrame = false
@@ -553,6 +554,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func showedFirstFrame(width: Int, height: Int) {
     guard !closing else { return }
     setSourceSize(CGSize(width: width, height: height))
+    input.pictureSize = input.sourceSize
     window.guestPixels = input.sourceSize
     hasFrame = true
     updateMessage()

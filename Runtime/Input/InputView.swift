@@ -168,6 +168,13 @@ public final class InputView: NSView, NSMenuItemValidation {
     }
   }
 
+  /// The size in pixels of the picture on screen, or zero when there is none. It outlasts
+  /// `sourceSize`, which is zero while touches wait for the next frame, as in a covered
+  /// window that kept its last picture. Accessibility places Android's elements by it.
+  public var pictureSize = CGSize.zero
+  /// Where that picture appears in the view: aspect fitted and centered.
+  public var pictureRect: CGRect { TouchMapping(source: pictureSize, bounds: bounds).video }
+
   private let display: Int
   private let control: EngineControl
   private let gamepad: GamepadInput

@@ -1791,6 +1791,26 @@
         control: try EngineControl(socketPath: engine.path))
     }
 
+    /// A covered window keeps its last picture while its touches wait for the next frame.
+    /// VoiceOver still has to find Android's elements on that picture.
+    @Test func thePictureKeepsItsPlaceWhileTouchesWait() {
+      #expect(view.pictureRect == .zero)
+      let size = CGSize(width: 1_000, height: 1_000)
+      view.sourceSize = size
+      view.pictureSize = size
+      // A square picture in a view 100 wide and 200 high.
+      let placed = CGRect(x: 0, y: 50, width: 100, height: 100)
+      #expect(view.videoRect == placed && view.pictureRect == placed)
+
+      view.sourceSize = .zero
+      #expect(view.videoRect == .zero)
+      #expect(view.pictureRect == placed && view.pictureSize == size)
+
+      // The display is gone, and so is its picture.
+      view.pictureSize = .zero
+      #expect(view.pictureRect == .zero)
+    }
+
     /// The engine replaces a display's whole set of contacts with each command.
     @Test func theFingersOfTheGameControlsGoOutAsOneSet() async throws {
       let stick = TouchContact(id: 2, x: 0.5, y: 0.25)

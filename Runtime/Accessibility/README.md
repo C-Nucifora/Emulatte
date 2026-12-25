@@ -152,11 +152,17 @@ for the press order, table role and naming conventions.
 Socket reads and JSON decoding run on a dispatch worker. A watch waits for
 the main actor to apply each event. Only the main actor touches the mirror
 and AppKit. Getters read local state. Frames use the current aspect-fitted
-`InputView.videoRect` in screen points and flip Android's Y axis. Android
+`InputView.pictureRect` in screen points and flip Android's Y axis. Android
 already rotates the bounds. The Mac turns the window and updates
-`input.sourceSize` on the first new frame. Use that size directly. The
+`input.pictureSize` on the first new frame. Use that size directly. The
 panel dimensions in `displays` ignore rotation. No window move or resize
 needs another snapshot.
+
+The picture's size is not the touch size. A covered window keeps its last
+picture and sets `input.sourceSize` to zero until the next frame, so that
+touches wait. Frames placed by that size would all collapse to nothing, and
+VoiceOver can read a window that is covered. `pictureSize` stays until the
+display itself goes away.
 
 Android assigns ids for the session. Keep a proxy for each reachable id
 within a watch. A new watch restarts sequence numbers and may belong to a

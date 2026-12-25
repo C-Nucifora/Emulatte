@@ -14,10 +14,11 @@ public final class AccessibilityWatch {
       guard let input, let window = input.window else {
         return DisplayGeometry(video: .zero, pixels: .zero)
       }
-      let video = window.convertToScreen(input.convert(input.videoRect, to: nil))
+      // The picture's own size, which a covered window keeps. Its touch size is zero then.
+      let video = window.convertToScreen(input.convert(input.pictureRect, to: nil))
       // The window has already turned. Use the displayed frame's dimensions,
       // since the panel mode from guest.displays() ignores rotation.
-      return DisplayGeometry(video: video, pixels: input.sourceSize)
+      return DisplayGeometry(video: video, pixels: input.pictureSize)
     }
     tree.canAct = { [weak input] asked in
       guard let input, input.isInputEnabled, let window = input.window,
