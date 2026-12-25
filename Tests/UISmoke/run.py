@@ -101,11 +101,11 @@ def exercise(driver, output, home, stack, send_input):
     if send_input:
         print("Core Graphics allows posting. Initial pointer", tool("hid", "pointer"))
 
-    def start(name, *args, bundle=None):
+    def start(name, *args, bundle=None, stdin=None):
         if bundle:
             process = Opened(int(tool("open", bundle, *args)))
         else:
-            process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
+            process = subprocess.Popen(args, env=env, stdin=stdin, stdout=log, stderr=log)
 
         def cleanup():
             if process.poll() is None:
@@ -303,8 +303,11 @@ def exercise(driver, output, home, stack, send_input):
     old_width, old_height = rows[1]["frame"]
     check(resized["frame"] == [old_width + dx, old_height + dy], resized)
     if send_input:
-        exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
-                       resized, width, height)
+        start("keyboard", driver, "hid", "keyboard", stdin=subprocess.PIPE)
+        with running["keyboard"].stdin:
+            exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
+                           resized, width, height)
+        gone("keyboard", 30)
         simulator.call("test.resize")
 
     # Restoring starts a new frame stream. The old picture stays visible but

@@ -102,12 +102,15 @@ from one trace, including input on the wrong display.
   The driver puts a `q` in the event for A. The password editor enables secure
   event input and types the layout's `a`. The ordinary editor ends secure
   input and gets `q` through the Mac text system.
-* The trace shows numbered text commits around Left and Right. The first
-  commit after Left names both the key press and its release.
+* Text reaches the guest before each arrow key reaches the engine. The Mac
+  asks whether input has settled after each press and release, naming the
+  key in each question. It asks again after the drag.
 
 Each check waits up to 30 seconds, polling every 0.1 seconds for the pointer,
-focus, prompt, secure input state or trace entries. Each driver invocation
-and simulator socket operation has a 30-second timeout. No input check sleeps
+focus, prompt, secure input state or trace entries. Each driver call and simulator
+socket operation has a 30-second timeout. One driver keeps the keyboard
+source open across focus changes. It has 30 seconds to exit after the last
+event. No input check sleeps
 for an assumed delivery time.
 
 This checks delivery to the simulated engine and guest. A booted Android

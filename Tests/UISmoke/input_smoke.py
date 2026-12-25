@@ -28,9 +28,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         hid("focus", pid)
         wait(f"{label} is key", lambda: hid("focused", pid) == "yes")
 
+    def key(action, code, *flags):
+        keyboard = running["keyboard"].stdin
+        keyboard.write((" ".join((action, str(code), *flags)) + "\n").encode())
+        keyboard.flush()
+
     def tap(code, *flags):
-        hid("press", code, *flags)
-        hid("release", code, *flags)
+        key("press", code, *flags)
+        key("release", code, *flags)
 
     def move(point):
         hid("move", *point)
@@ -110,21 +115,25 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tap(0)
     expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
     tap(1)
-    tap(2, "shift")
-    tap(3)
-    expect("S then Shift D then F", "key 31 1", "key 31 0", "key 42 1", "key 32 1",
-           "key 32 0", "key 42 0", "key 33 1", "key 33 0")
-    hid("press", 1)
+    key("press", 56)  # Left Shift
     try:
-        hid("press", 2)
+        tap(2)
+        expect("S then Shift D", "key 31 1", "key 31 0", "key 42 1", "key 32 1", "key 32 0")
+    finally:
+        key("release", 56)
+    tap(3)
+    expect("Shift released before F", "key 42 0", "key 33 1", "key 33 0")
+    key("press", 1)
+    try:
+        key("press", 2)
         expect("Two keys held", "key 31 1", "key 32 1")
         focus("Lime")
         released = take("Plum released both before physical key up", 2)
         if sorted(released) != ["key 31 0", "key 32 0"]:
             raise RuntimeError(f"Wrong releases on focus loss {released}")
     finally:
-        hid("release", 2)
-        hid("release", 1)
+        key("release", 2)
+        key("release", 1)
 
     focus("Plum")
     tap(0)
@@ -136,8 +145,25 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         state = "yes" if password else "no"
         wait(f"Secure event input {state}", lambda: hid("secure") == state)
 
-    def commit(sequence, text, **fields):
-        return port, dict(v=1, op="commit", seq=sequence, text=text, **fields)
+    def commit(sequence, text):
+        return port, dict(v=1, op="commit", seq=sequence, text=text)
+
+    def settle(sequence, key=None):
+        frame = dict(v=1, op="finish", seq=sequence, settle=True)
+        if key is not None:
+            frame["keys"] = [key]
+        return port, frame
+
+    def expect_settled(description, commits, commands, questions):
+        # Keys wait for earlier text. The engine and guest use separate sockets,
+        # so a key and the question that names it can arrive in either order.
+        actual = take(description, len(commits) + len(commands) + len(questions))
+        rest = actual[len(commits):]
+        if (actual[:len(commits)] != commits or
+                [event for event in rest if isinstance(event, str)] != commands or
+                [event for event in rest if isinstance(event, tuple)] != questions):
+            raise RuntimeError(f"{description} expected {commits} then {commands} and "
+                               f"{questions}, got {actual}")
 
     wait("Plum has a text session", lambda: any(e.get("attached") == port for e in events()))
     editor(True)
@@ -146,12 +172,13 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     editor(False)
     tap(0, "substitute")
     tap(123)  # Left arrow
-    expect("Mac text before Left", commit(2, "q"), "key 105 1", "key 105 0")
+    expect_settled("Mac text before Left", [commit(2, "q")], ["key 105 1", "key 105 0"],
+                   [settle(3, 105), settle(4, -105)])
     tap(0)
     tap(1)
     tap(124)  # Right arrow
-    expect("Text names both preceding keys", commit(3, "a", keys=[105, -105]),
-           commit(4, "s"), "key 106 1", "key 106 0")
+    expect_settled("Mac text before Right", [commit(5, "a"), commit(6, "s")],
+                   ["key 106 1", "key 106 0"], [settle(7, 106), settle(8, -106)])
 
     start, middle, end = point(0.71, 0.25), point(0.42, 0.58), point(0.33, 0.79)
     move(start)
@@ -162,7 +189,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         expect("Drag moved before mouse up", contact(middle))
     finally:
         hid("up", *end)
-    expect("Drag ended", contact(end), lift)
+    expect_settled("Drag ended", [], [contact(end), lift], [settle(9)])
 
     move(center)
     hid("scroll", *center)

@@ -161,18 +161,30 @@ case "hid":
     }
     guard let event else { fail("Cannot create a pointer event") }
     event.post(tap: .cghidEventTap)
-  case "press", "release":
-    guard let source = CGEventSource(stateID: .hidSystemState),
-      let event = CGEvent(
-        keyboardEventSource: source, virtualKey: CGKeyCode(args[3])!, keyDown: args[2] == "press")
-    else { fail("Cannot create a key event") }
-    event.flags = args.contains("shift") ? .maskShift : []
-    if args.contains("substitute") {
-      // The text system sees q. The password path reads the physical A key instead.
-      var unit: UniChar = 0x71
-      event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
+  case "keyboard":
+    // Use one source across presses, releases and switches between windows.
+    guard let source = CGEventSource(stateID: .hidSystemState) else { fail("No HID source") }
+    var shift = false
+    while let line = readLine() {
+      let fields = line.split(separator: " ")
+      guard fields.count >= 2, fields[0] == "press" || fields[0] == "release",
+        let code = CGKeyCode(fields[1])
+      else { fail("Invalid keyboard action") }
+      let down = fields[0] == "press"
+      guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+      else { fail("Cannot create a key event") }
+      if Int(code) == kVK_Shift {
+        shift = down
+        event.type = .flagsChanged
+      }
+      event.flags = shift ? .maskShift : []
+      if fields.last == "substitute" {
+        // The text system sees q. The password path reads the physical A key instead.
+        var unit: UniChar = 0x71
+        event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
+      }
+      event.post(tap: .cghidEventTap)
     }
-    event.post(tap: .cghidEventTap)
   default:
     fail("Unknown HID action")
   }
