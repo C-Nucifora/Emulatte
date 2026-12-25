@@ -81,7 +81,8 @@ final class WindowControls {
     else { return }
     session.setEnabled(defaults.object(forKey: Self.enabledKey) as? Bool ?? true)
     let events = ControlsEvents(session: session, view: input)
-    events.isAllowed = { [weak input] in input?.isInputEnabled == true }
+    // The monitor sees keys before InputView can ask for a click.
+    events.isAllowed = { [weak input] in input?.isFocusedForTyping == true }
     // While an Android text editor has input, the keyboard types. See `KeyOrder`.
     events.typing = { [weak input] in
       KeyOrder.Typing(

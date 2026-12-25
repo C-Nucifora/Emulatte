@@ -708,8 +708,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// Drags a finger from the pointer. Android adds its own fling when the
   /// finger lifts, so the momentum events of macOS are not used.
   public override func scrollWheel(with event: NSEvent) {
-    // A touch in another window would move Android's keyboard focus there.
-    guard isInputEnabled, window?.isKeyWindow == true, !isMouseDown, event.momentumPhase.isEmpty
+    // Scrolling sends touches. Let a click select the display first.
+    guard isFocusedForTyping, !isMouseDown, event.momentumPhase.isEmpty
     else { return }
     let isWheel = event.phase.isEmpty
     if event.phase.contains(.began) { liftPointer() }
