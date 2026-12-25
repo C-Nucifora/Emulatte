@@ -53,6 +53,7 @@ boots and the simulator checks no image signatures.
   Android System window later asks the same way for display 0.
 * VoiceOver and Switch Control are off on the runner, and the guest gets no
   `a11y.` request from the manager or from any window.
+* The frame rate readout is off, and no window sends `stats` to the engine.
 * Closing Plum leaves Lime running. The manager pauses Android after both
   display ports disconnect and keeps the session. Reopening Lime resumes
   that session. Quitting the manager shuts down the guest and removes the

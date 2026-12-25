@@ -1,5 +1,8 @@
 /// Counts since engine start. Network counts are the flows open now.
 public struct EngineStats: Encodable, Sendable {
+  /// The word in the engine's answer to `features` that says it takes `stats`.
+  public static let feature = "stats"
+
   public struct Display: Encodable, Sendable {
     public private(set) var published: UInt64 = 0
     public private(set) var read: UInt64 = 0

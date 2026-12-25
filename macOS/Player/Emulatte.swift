@@ -324,7 +324,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     shake.toolTip = "Shakes the phone once, as far as Android's motion sensors can tell."
     game.addItem(.separator())
     game.addItem(
-      withTitle: "Show Frame Rate", action: #selector(LauncherDelegate.toggleMetrics(_:)),
+      withTitle: "Show Frame Rates", action: #selector(LauncherDelegate.toggleMetrics(_:)),
       keyEquivalent: ""
     )
     .target = NSApp.delegate

@@ -94,7 +94,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window = WindowHost(
       contentRect: box, styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false)
-    status = WindowStatus(window: window, frames: frames)
+    status = WindowStatus(window: window, frames: frames, control: control, display: index)
     super.init()
     window.title = title
     captures.appName = title
@@ -102,6 +102,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       self?.status.recordingSince = self?.captures.recordingSince
     }
     captures.onError = { [weak self] in self?.showError($0, title: $1) }
+    status.isVisible = { [weak self] in self?.visibleDisplay != nil }
     window.isReleasedWhenClosed = false
     window.collectionBehavior = [.managed, .fullScreenPrimary, .fullScreenAllowsTiling]
     window.backgroundColor = .black
@@ -221,6 +222,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     surfaces.found(features: features)
     controls.engineHasMotion = features.contains(EngineCommand.motionFeature)
+    status.engineHasStats = features.contains(EngineStats.feature)
   }
 
   private func focusContent() { window.makeFirstResponder(input) }
@@ -252,6 +254,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window.prepare(for: app.id)
     show()
     controls.start(package: app.package, title: window.title)
+    status.restore()
     window.resizeState.stopSettling()
     let initial = mode()
     _ = window.resizeState.request(initial)

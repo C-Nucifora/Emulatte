@@ -341,6 +341,8 @@ def exercise(driver, output, home, stack):
 
     # The engine has not listed surface frames so far, and no window may ask for them.
     check(not surface_commands(), surface_commands())
+    # The frame rate readout is off unless someone switches it on, and so far only windows ran.
+    check("stats" not in commands(), "A window asked for the engine's counters unasked")
     (output / "offer-surfaces").touch()
     open_app("Lime")
     wait("Reopening resumed Android", lambda: commands().count("resume") == 2)
