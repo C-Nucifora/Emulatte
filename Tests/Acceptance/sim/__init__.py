@@ -207,6 +207,12 @@ class Service(socketserver.StreamRequestHandler):
                     sim.imported = (req["name"], data)
                     reply = dict(name=req["name"], size=len(data),
                                  sha256=hashlib.sha256(data).hexdigest())
+            elif op == "diagnostics.log":
+                self.reply({})
+                self.send(b"2026-01-01T00:00:00Z system 42 42 I Test: ready\n")
+                self.send(b"2026-01-01T00:00:01Z main 43 43 W Test: simulated warning\n")
+                self.send(b"")
+                reply = {}
             elif op == "file.export":
                 name, data = sim.imported
                 self.send(json.dumps(dict(v=1, ok=True, name=name)).encode())

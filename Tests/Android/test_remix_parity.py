@@ -404,13 +404,28 @@ esac
         ])
 
     def test_packages_and_policy(self):
-        app, = self.data["apps"]
+        app, reader = self.data["apps"]
+        self.assertEqual(reader, {
+            "name": "EmulatteLogReader", "partition": "system_ext", "source": GUEST / "LogReader",
+            "package": "org.local.emulatte.logreader",
+            "allowlist": GUEST / "LogReader/privapp-permissions-org.local.emulatte.logreader.xml",
+        })
         self.assertEqual(app, {
             "name": "EmulatteGuestService", "partition": "system_ext", "source": GUEST,
             "package": "org.local.emulatte.guest",
             "allowlist": GUEST / "privapp-permissions-org.local.emulatte.guest.xml",
         })
         tree = blueprint.Tree(GUEST)
+        activity = tree.module(reader["name"])
+        grant = tree.module(reader["allowlist"].stem)
+        self.assertTrue(activity["privileged"] and activity["system_ext_specific"])
+        self.assertEqual(activity["certificate"], "platform")
+        self.assertEqual(activity["srcs"], ["LogReader/" + packages.JAVA_SOURCES])
+        self.assertEqual(activity["manifest"], "LogReader/" + packages.MANIFEST)
+        self.assertEqual(activity["required"], [grant["name"]])
+        self.assertEqual(grant["src"], "LogReader/" + reader["allowlist"].name)
+        self.assertTrue(grant["system_ext_specific"] and grant["filename_from_src"])
+        self.assertEqual(grant["sub_dir"], "permissions")
         service = tree.module(app["name"])
         library = tree.module(packages.LIBRARY.removesuffix(".so"))
         permissions = tree.module(app["allowlist"].stem)
@@ -439,7 +454,8 @@ esac
                          "vendor/emulatte/GuestService/sepolicy/private")
         self.assertCountEqual(self.data["policy"], (GUEST / "sepolicy/private").glob("*"))
         self.assertCountEqual(self.product["PRODUCT_PACKAGES"].split(),
-                              [app["name"], "EmulatteFrameworkOverlay", "emulatte-composer.rc"])
+                              [app["name"], reader["name"], "EmulatteFrameworkOverlay",
+                               "emulatte-composer.rc"])
 
     def test_framework_resources(self):
         self.assertEqual(self.product["PRODUCT_PACKAGE_OVERLAYS"], "vendor/emulatte/Image/overlay")

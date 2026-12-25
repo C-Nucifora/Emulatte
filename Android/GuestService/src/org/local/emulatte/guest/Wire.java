@@ -48,7 +48,7 @@ final class Wire {
         out.flush();
     }
 
-    private static byte[] frame(String json) {
+    static byte[] frame(String json) {
         byte[] payload = json.getBytes(StandardCharsets.UTF_8);
         return ByteBuffer.allocate(Integer.BYTES + payload.length)
                 .putInt(payload.length)

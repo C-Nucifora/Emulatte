@@ -346,7 +346,7 @@ class StateChecks:
             "content.offer": dict(package=package, display=display, text="test"),
             "app.stop": dict(package=test), "uninstall": dict(package=test),
             "clipboard.set": dict(text="locked"), "clipboard.get": {},
-            "file.import": dict(name=self.token, size=0), "file.export": {},
+            "file.import": dict(name=self.token, size=0), "file.export": {}, "diagnostics.log": {},
             "obb.list": dict(package=package),
             "obb.import": dict(package=package, name=name, size=0),
             "obb.remove": dict(package=package, name=name), "folder.attach": dict(root=ROOT),

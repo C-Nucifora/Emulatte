@@ -44,3 +44,28 @@ prebuilt_etc {
     src: "privapp-permissions-org.local.emulatte.guest.xml",
     filename_from_src: true,
 }
+
+// The persistent service cannot enter the top app state that Android asks for.
+android_app {
+    name: "EmulatteLogReader",
+    system_ext_specific: true,
+    privileged: true,
+    certificate: "platform",
+    platform_apis: true,
+    java_version: "17",
+    manifest: "LogReader/AndroidManifest.xml",
+    resource_dirs: [],
+    srcs: ["LogReader/src/**/*.java"],
+    optimize: {
+        enabled: false,
+    },
+    required: ["privapp-permissions-org.local.emulatte.logreader"],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-org.local.emulatte.logreader",
+    system_ext_specific: true,
+    sub_dir: "permissions",
+    src: "LogReader/privapp-permissions-org.local.emulatte.logreader.xml",
+    filename_from_src: true,
+}

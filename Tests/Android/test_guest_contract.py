@@ -62,6 +62,18 @@ class GuestPackageTests(unittest.TestCase):
                    if block.get("package") == self.package for p in block.findall("permission")}
         self.assertEqual(allowed, {p for p in requested if PRIVILEGED[p]})
 
+    def test_only_the_foreground_reader_gets_log_access(self):
+        log = "android.permission.READ_LOGS"
+        self.assertNotIn(log, {p.get(NAME) for p in self.manifest.findall("uses-permission")})
+        folder = GUEST / "LogReader"
+        reader = ET.parse(folder / "AndroidManifest.xml").getroot()
+        self.assertEqual([p.get(NAME) for p in reader.findall("uses-permission")], [log])
+        self.assertIsNone(self.attribute(reader.find("application"), "persistent"))
+        permissions = ET.parse(folder / f"privapp-permissions-{reader.get('package')}.xml")
+        block, = permissions.findall("privapp-permissions")
+        self.assertEqual(block.get("package"), reader.get("package"))
+        self.assertEqual([p.get("name") for p in block], [log])
+
     def test_no_silent_power_over_other_apps(self):
         # Each has a route that asks the user. Holding one would remove the question.
         requested = {p.get(NAME) for p in self.manifest.findall("uses-permission")}

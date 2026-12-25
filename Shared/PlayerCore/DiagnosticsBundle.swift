@@ -7,6 +7,7 @@ import SystemConfiguration
 public struct DiagnosticsBundle: Sendable {
   public static let logBytes = 512 * 1024
   public static let requestTimeout: Duration = .seconds(1)
+  static let androidLogTimeout: Duration = .seconds(60)
   public static let crashCount = 5
   public static let crashBytes = 4 * 1024 * 1024
 
@@ -24,6 +25,8 @@ public struct DiagnosticsBundle: Sendable {
     }
   }
 
+  public private(set) var androidLog: Data?
+  private var requestedAndroidLog = false
   public var includeApps = false
   public var includeCrashes = false
   public var displays: [Display] = []
@@ -46,6 +49,24 @@ public struct DiagnosticsBundle: Sendable {
   private var instance: URL? {
     if settings.mode == .attach { return runtime }
     return settings.selection.map(InstanceStore(support: support).directory(for:))
+  }
+
+  /// Only the diagnostics sheet calls this. Save exactly what the person reviewed.
+  public func collectingAndroidLog() async -> Self {
+    var bundle = self
+    bundle.requestedAndroidLog = true
+    bundle.androidLog = nil
+    guard let runtime else { return bundle }
+    let files = GuestFiles(socketPath: GuestClient(runtime: runtime).socketPath)
+    let text: String? = await sample(timeout: Self.androidLogTimeout) { output in
+      if let text = try? await files.diagnosticLog() { output.yield(text) }
+    }
+    if let text {
+      let safe = Self.redact(text, includeApps: includeApps, excludePaths: true, android: true)
+      let bytes = Self.completeLines(Data(safe.utf8), limit: Self.logBytes)
+      if !bytes.isEmpty { bundle.androidLog = bytes }
+    }
+    return bundle
   }
 
   /// Always zip a fresh private folder. Updating a previous zip would retain old opt-ins.
@@ -93,7 +114,7 @@ public struct DiagnosticsBundle: Sendable {
     var omitted = [
       "Images, disks and Android user data are private. Only recorded image hashes and sizes are included.",
       "Clipboard, notifications and shared folders are private.",
-      "Emulatte does not save an app log.",
+      "Emulatte does not keep a log of the Mac app.",
       "Logs omit partial first lines, paths and likely secrets. Review for personal data before sharing.",
     ]
   }
@@ -145,7 +166,16 @@ public struct DiagnosticsBundle: Sendable {
       manifest.omitted.append("No readable image manifest for this instance.")
     }
 
-    for log in ["kernel", "console", "logcat", "avo-vmm", "engine"] {
+    if let androidLog {
+      try write("android.log", androidLog)
+    } else if requestedAndroidLog {
+      manifest.omitted.append("Android log unavailable. No complete log remained after collection and filtering.")
+    } else {
+      manifest.omitted.append("Android log not requested.")
+    }
+
+    // Development images may leave continuous logcat files on disk. Never copy them.
+    for log in ["kernel", "console", "avo-vmm", "engine"] {
       for name in ["\(log).log", "\(log).1.log"] {
         guard let instance, let tail = Self.read(instance.appending(path: name), tail: true) else {
           manifest.omitted.append("\(name) is missing or unreadable.")
@@ -206,7 +236,7 @@ extension DiagnosticsBundle {
   static func redact(
     _ text: String, home: String = NSHomeDirectory(), user: String = NSUserName(),
     fullName: String = NSFullUserName(), computer: [String] = computerNames,
-    includeApps: Bool = false, excludePaths: Bool = false
+    includeApps: Bool = false, excludePaths: Bool = false, android: Bool = false
   ) -> String {
     // Whole names only. Cutting a short name out of other words would spell it out.
     let names = ([fullName, user] + computer).filter { !$0.isEmpty }.sorted { $0.count > $1.count }
@@ -219,7 +249,7 @@ extension DiagnosticsBundle {
       if !home.isEmpty {
         line = line.replacingOccurrences(of: home, with: "~", options: .caseInsensitive)
       }
-      guard !privateLine.matches(line),
+      guard !privateLine.matches(line), !android || !androidPrivateLine.matches(line),
         includeApps || !package.matches(ownFile.replacing(line, with: " "))
       else { return nil }
       if let name { line = name.replacing(line, with: "~") }
@@ -250,6 +280,10 @@ extension DiagnosticsBundle {
       + #"serial[ _-]?n(?:o\b|um)|(?:hardware|platform)[ _-]?uuid|imei|imsi|iccid|\bmeid\b|android[_-]?id|ssid|"#
       + #"clipboard|clipdata|pasteboard|notif(?:y|ication)|shared[ _-]?(?:dir|folder)|avo_shared|"#
       + #"/data/|/sdcard/|/storage/|/Volumes/|/var/folders/|/Users/[^/\s]+/|@[^\s]+\."#)
+  private static let androidPrivateLine = try! NSRegularExpression(
+    pattern: #"(?i)account|e-?mail|phone[ _-]?(?:number|num|no\b)|msisdn|line1number|\btel:|\bsms\b|"#
+      + #"credential|passcode|\bpin\s*[:=]|auth[ _-]?(?:key|code)|session[ _-]?id|advertising[ _-]?id|"#
+      + #"latitude|longitude|location\[|(?:dat|extras|clip)\s*=|\bintent\s*\{|[\p{Cc}\p{Cf}]"#)
   private static let package = try! NSRegularExpression(
     pattern: #"(?i)\b[0-9_]*[a-z][a-z0-9_]*(?:\.[a-z]|(?:/[a-z][a-z0-9_]*){2})|\b(?:package|pkg|apps?)\s*[:=]"#)
 
@@ -522,11 +556,12 @@ extension DiagnosticsBundle {
   // Start the deadline before connecting. Ending the stream releases the collector even
   // if the peer never acknowledges subscribe. Cancellation closes the underlying socket.
   private func sample<Value: Sendable>(
+    timeout: Duration = DiagnosticsBundle.requestTimeout,
     _ read: @escaping @Sendable (AsyncStream<Value>.Continuation) async -> Void
   ) async -> Value? {
     let (stream, output) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let timer = Task { [wait] in
-      try await wait(Self.requestTimeout)
+      try await wait(timeout)
       output.finish()
     }
     let reader = Task.detached {

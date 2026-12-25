@@ -20,7 +20,8 @@ import uuid
 from accessibility import AccessibilityChecks, check_text
 from frames import Unavailable, save_png
 from launch import LaunchLog, app_picture, baseline, check_pause, oriented_size
-from protocol import Engine, Guest, Rejected, Unsupported, command, connect, receive, require
+from protocol import (Engine, Guest, Rejected, Unsupported, command, connect, read_exact, receive,
+                      require)
 from device_state import StateChecks
 from device_common import HUMAN, RESTORE, ROOT, SAFE, SERVICE, STOP, checked_reply, fields, need, refused
 
@@ -381,6 +382,9 @@ class Suite(StateChecks, AccessibilityChecks):
                 self.check("settings.open." + page, RESTORE, "page accepted", self.on_display,
                            "settings.open", page=page)
             self.file_checks()
+            # Only the diagnostics sheet should ask a real guest for logs.
+            if self.sim:
+                self.check("diagnostics.log", SAFE, "complete log stream", self.simulated_log)
             try:
                 self.check("install", HUMAN, "new test package", self.install)
                 self.lock_checks()
@@ -596,6 +600,21 @@ class Suite(StateChecks, AccessibilityChecks):
             self.check("obb.import", RESTORE, "new OBB listed with exact size", write)
         finally:
             self.check("obb.remove", RESTORE, "original listing", remove)
+
+    def simulated_log(self):
+        with self.guest.request("diagnostics.log") as (_, stream):
+            receive(stream)
+            total = 0
+            while True:
+                size, = struct.unpack(">I", read_exact(stream, 4))
+                if not size:
+                    break
+                total += size
+                require(size <= 32 * 1024 and total <= 512 * 1024, "Log too large")
+                read_exact(stream, size)
+            receive(stream)
+            require(total > 0, "Empty log")
+            return total
 
     def file_checks(self):
         names = []

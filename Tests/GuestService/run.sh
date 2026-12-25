@@ -6,13 +6,15 @@
 set -eu
 
 tests=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-source=$tests/../../Android/GuestService/src/org/local/emulatte/guest
+guest=$tests/../../Android/GuestService
+source=$guest/src/org/local/emulatte/guest
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/emulatte-guest-tests.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
+    "$guest/LogReader/src/org/local/emulatte/logreader/LogSlice.java" "$tests/LogSliceTest.java" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
@@ -30,6 +32,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java" \
     "$tests/HostStateRulesTest.java" "$tests/ManageRulesTest.java" "$tests/ObbFilesTest.java" \
     "$tests/TextInputTest.java" "$tests/TextInputOrderTest.java"
+java -cp "$work" org.local.emulatte.logreader.LogSliceTest
 java -cp "$work" org.local.emulatte.guest.WireTest
 java -cp "$work" org.local.emulatte.guest.WifiRetryTest
 java -cp "$work" org.local.emulatte.guest.ArgumentsTest

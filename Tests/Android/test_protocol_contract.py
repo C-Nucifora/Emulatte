@@ -73,6 +73,10 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(op["lock"], "unlocked")
             self.assertEqual(set(op["codes"]), {"locked", "stale", "refused"})
 
+    def test_log_is_an_unlocked_download_without_arguments(self):
+        self.assertEqual(OPERATIONS["diagnostics.log"],
+                         {"reply_bytes": True, "codes": ["locked"], "lock": "unlocked"})
+
     def test_every_lock_refusal_has_a_code(self):
         self.assertEqual([name for name, op in OPERATIONS.items() if op["lock"] == "unlocked"
                           and "locked" not in op.get("codes", [])], [])

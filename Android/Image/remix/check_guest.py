@@ -63,7 +63,7 @@ def main():
         print(hashlib.sha256("".join([*hashes, FRAMEWORK_SHA256]).encode()).hexdigest())
         return
 
-    app, = payload.load(remix.HERE / "payload.json", guest_only=True)["apps"]
+    apps = payload.load(remix.HERE / "payload.json")["apps"]
     cache = guest.work / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=guest.work) as tmp:
@@ -74,8 +74,9 @@ def main():
             for name, pin in inputs.items():
                 remix.fetch(cache / name, *pin)
             remix.unpack_tools(cache, inputs)
-        with remix.step("Build unsigned guest APK"):
-            packages.check_alignment(packages.build_unsigned(app))
+        for app in apps:
+            with remix.step("Build unsigned " + app["name"]):
+                packages.check_alignment(packages.build_unsigned(app))
         if args.probe:
             with remix.step("Build and test the probe"):
                 build_probe(guest.work / "EmulatteProbe.apk")

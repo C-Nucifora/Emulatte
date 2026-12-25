@@ -190,7 +190,7 @@ build/soong/soong_ui.bash --dumpvar-mode TARGET_DEVICE
 Check that `lunch` reports `TARGET_BUILD_VARIANT=user` and `TARGET_PRODUCT=aosp_player_cf_arm64`. The dump command should print `player_arm64`. If this output tree contains a build made without the patches, run `m installclean` before rebuilding.
 
 ```bash
-m selinux_policy EmulatteGuestService
+m selinux_policy EmulatteGuestService EmulatteLogReader
 m dist
 repo manifest -r -o out/dist/manifest-pinned.xml
 git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
@@ -222,7 +222,7 @@ vendor/emulatte/Image/microg/fetch.sh
 source build/envsetup.sh
 lunch aosp_player_cf_arm64_microg-cp4a-user
 build/soong/soong_ui.bash --dumpvar-mode TARGET_DEVICE
-m selinux_policy EmulatteGuestService EmulatteGmsCore EmulatteMicroGCompanion
+m selinux_policy EmulatteGuestService EmulatteLogReader EmulatteGmsCore EmulatteMicroGCompanion
 m dist
 repo manifest -r -o out/dist/manifest-pinned.xml
 git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt

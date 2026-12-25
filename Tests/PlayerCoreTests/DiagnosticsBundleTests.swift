@@ -123,6 +123,114 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  @Test func androidLogIsFilteredOnceBeforeSaving() async throws {
+    try await withTemporaryFolder { root in
+      let input = """
+        2026-01-01T00:00:00Z system 12 34 W Test: café 192.0.2.3
+        Account {name=private}
+        Intent {act=VIEW dat=private}
+        phone_number=private
+        sessionId=private
+        Authorization: private
+        /data/user/0/private
+        net.example.private
+        last line
+
+        """
+      let data = Data(input.utf8)
+      let split = try #require(data.firstIndex(of: 0xc3)) + 1
+      try await withGuest(
+        in: root,
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "diagnostics.log"])
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.writeFrame(data.prefix(split))
+          try guest.writeFrame(data.dropFirst(split))
+          try guest.writeFrame(Data())
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.waitForClose()
+        },
+        test: { _ in
+          var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+          bundle.runtime = root
+          let snapshot = await bundle.collectingAndroidLog()
+          let preview = try #require(snapshot.androidLog)
+          let expected = "2026-01-01T00:00:00Z system 12 34 W Test: café <address>\nlast line"
+          #expect(String(decoding: preview, as: UTF8.self) == expected)
+          let folder = root.appending(path: "preview")
+          try await snapshot.collect(in: folder)
+          #expect(try Data(contentsOf: folder.appending(path: "android.log")) == preview)
+          let manifest = try JSONDecoder().decode(
+            Manifest.self, from: Data(contentsOf: folder.appending(path: "manifest.json")))
+          #expect(manifest.files["android.log"] == preview.count)
+        })
+    }
+  }
+
+  @Test(arguments: ["old", "locked", "unfinished", "oversized", "excess", "refused"])
+  func unavailableLogDoesNotPreventCollection(_ failure: String) async throws {
+    try await withTemporaryFolder { root in
+      try await withGuest(
+        in: root,
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "diagnostics.log"])
+          if failure == "old" {
+            try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
+          } else if failure == "locked" {
+            try guest.reply(#"{"v":1,"ok":false,"code":"locked","error":"Unlock Android"}"#)
+          } else {
+            try guest.reply(#"{"v":1,"ok":true}"#)
+            if failure == "oversized" {
+              try guest.write(Data([0, 0, 128, 1]))
+            } else if failure == "excess" {
+              for _ in 0..<16 { try guest.writeFrame(Data(count: 32 * 1024)) }
+              try guest.write(Data([0, 0, 0, 1]))
+            } else {
+              try guest.writeFrame(Data("partial\n".utf8))
+              if failure == "unfinished" { return }
+              try guest.writeFrame(Data())
+              try guest.reply(#"{"v":1,"ok":false,"error":"Lock changed"}"#)
+            }
+          }
+          try guest.waitForClose()
+        },
+        test: { _ in
+          var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+          bundle.runtime = root
+          let snapshot = await bundle.collectingAndroidLog()
+          #expect(snapshot.androidLog == nil)
+          let folder = root.appending(path: "without-log")
+          try await snapshot.collect(in: folder)
+          #expect(try contents(folder, "manifest.json").contains("Android log unavailable"))
+          #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "android.log").path))
+        })
+    }
+  }
+
+  @Test func androidLogDeadlineClosesASilentConnection() async throws {
+    try await withTemporaryFolder { root in
+      let (started, signal) = AsyncStream<Void>.makeStream()
+      try await withGuest(
+        in: root,
+        script: { guest in
+          defer { signal.finish() }
+          try guest.expectRequest(["v": 1, "op": "diagnostics.log"])
+          signal.yield(())
+          try guest.waitForClose()
+        },
+        test: { _ in
+          var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+          bundle.runtime = root
+          bundle.wait = { timeout in
+            #expect(timeout == .seconds(60))
+            for await _ in started { break }
+          }
+          let snapshot = await bundle.collectingAndroidLog()
+          #expect(snapshot.androidLog == nil)
+        })
+    }
+  }
+
   @Test func redactsNetworkAddresses() {
     let input = """
       lease 192.168.1.20 from 10.0.2.2:53
@@ -247,7 +355,7 @@ struct DiagnosticsBundleTests {
       #expect(Set(names) == Set(manifest.files.keys))
       #expect(manifest.logTailBytes == size)
       let omissions = manifest.omitted.joined(separator: "\n")
-      #expect(omissions.contains("logcat.log"))
+      #expect(omissions.contains("Android log not requested"))
       #expect(omissions.contains("Crash reports"))
       #expect(omissions.contains("name apps, websites or files are left out"))
       #expect(!names.contains("packages.json"))
@@ -261,7 +369,8 @@ struct DiagnosticsBundleTests {
         #expect(!text.contains("unrelated"))
       }
       #expect(try contents(folder, "kernel.log") == "last complete line")
-      #expect(try contents(folder, "logcat.1.log") == "rotated")
+      #expect(!names.contains("logcat.1.log"))
+      #expect(!names.contains("android.log"))
       #expect(try contents(folder, "engine.json").contains("developer"))
       #expect(try contents(folder, "engine.json").contains(pin))
       #expect(try contents(folder, "engine.json").contains("--data-size-gib"))

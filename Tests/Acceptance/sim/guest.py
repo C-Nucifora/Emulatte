@@ -8,7 +8,8 @@ import uuid
 import zlib
 
 SERVICE = "org.local.emulatte.guest"
-PERSONAL = {"clipboard.get", "clipboard.set", "file.import", "file.export", "folder.attach"}
+PERSONAL = {"diagnostics.log", "clipboard.get", "clipboard.set", "file.import", "file.export",
+            "folder.attach"}
 MANAGE = {"uninstall", "app.info", "app.stop", "app.settings", "app.clear.request"}
 DEFAULTS = dict(appearance="light", languages=["en-US"], hour24=False, fontScale=1.0,
                 reduceMotion=False, increaseContrast=False)

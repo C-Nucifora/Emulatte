@@ -96,6 +96,30 @@ public struct GuestFiles: Sendable {
     return try await receipt
   }
 
+  /// Keep this in memory until both the stream and the final reply are complete.
+  func diagnosticLog() async throws -> String {
+    try await withSocket { socket in
+      try await Self.io {
+        try socket.connect(path: socketPath)
+        try Request(op: "diagnostics.log").write(to: socket)
+        guard case .complete = try Self.reply(socket) else { throw GuestError.invalidReply }
+        var data = Data()
+        while true {
+          let count = try Self.length(socket)
+          if count == 0 { break }
+          guard count <= 32 * 1024, count <= DiagnosticsBundle.logBytes - data.count else {
+            throw GuestError.invalidReply
+          }
+          data.append(try socket.read(count))
+        }
+        guard case .complete = try Self.reply(socket), data.last == 10,
+          let text = String(validating: data, as: UTF8.self)
+        else { throw GuestError.invalidReply }
+        return text
+      }
+    }
+  }
+
   /// Either picker can cancel. The guest supplies a suggestion only, never a Mac path.
   public func receive(
     destination: @escaping @MainActor @Sendable (String) async -> URL?

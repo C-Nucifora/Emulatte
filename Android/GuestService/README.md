@@ -20,7 +20,7 @@ Follow the [image guide](../Image/README.md). The overlay in this repository alr
 
 ```make
 # Android/Image/aosp_player_cf_arm64.mk
-PRODUCT_PACKAGES += EmulatteGuestService
+PRODUCT_PACKAGES += EmulatteGuestService EmulatteLogReader
 
 # Android/Image/player_arm64/BoardConfig.mk
 SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/emulatte/GuestService/sepolicy/private
@@ -109,7 +109,7 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 | Requirement | Operations |
 | --- | --- |
 | Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.session`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
+| User 0 in the foreground and unlocked | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
 Android counts as locked if either of these is true:
 
@@ -161,6 +161,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `clipboard.set` | `text` | none |
 | `clipboard.watch` | none | event stream |
 | `file.import` | `name`, `size`, then raw bytes | `name` |
+| `diagnostics.log` | none | none, then raw bytes and a final reply |
 | `file.export` | none, then `file.accept` | see below |
 | `content.offer` | `display`, `package`, and either `files` or `text` | none |
 | `notifications.status` | none | `allowed` |
@@ -463,6 +464,20 @@ Only one `clipboard.watch` can run at a time. A second request gets an error rep
 Android attaches shared storage a moment after the service starts. Until then MediaProvider [refuses the volume](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/MediaProvider.java#13619). `file.import` and `content.offer` try again every 100 ms for up to 5 seconds, then fail.
 
 The file stays pending under a random name until it is complete. Import and export recheck access on each chunk, including after a blocking read. The reply's `name` is what MediaStore assigned, which may differ from the request. A failed transfer removes the pending entry. `requireConnected` checks the connection just before publishing, but the Mac can still disconnect or cancel right after that check. A disconnect or confirmation error around publishing can still leave the finished file, so check Downloads before retrying.
+
+### Android log
+
+The Mac sends `{"v":1,"op":"diagnostics.log"}` only when someone selects Android logs in Collect Diagnostics. This option starts off. The guest checks [lock state](#lock-state) before opening the reader, while waiting and before each write. A lock, failed check, disconnect or timeout ends the request. Both sides allow 60 seconds, including time for consent.
+
+The first reply is a normal success or error frame. After success, read big-endian `uint32` lengths followed by that many bytes, up to 32 KiB per chunk. A zero length ends the bytes. Require a final success frame before using any of them. An older image returns an unknown operation error. The Mac records the omission and can still save the zip.
+
+The reader asks [logd](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/liblog/logd_reader.cpp#303) once for the last five minutes of main, system and crash. It uses the same local socket and `dumpAndClose` as logcat so consent can take longer than [liblog's five seconds](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/liblog/logd_reader.cpp#42). It keeps the newest 512 KiB of complete [records](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/liblog/include/log/log_read.h#34) in memory. Each UTF-8 line gives UTC time, buffer, process and thread IDs, priority, tag and message. Embedded line breaks become spaces. The reader skips its own UID, so a refusal that leaves only its own logs gives no result.
+
+Only the separate, platform-signed `EmulatteLogReader` app requests [READ_LOGS](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/AndroidManifest.xml#6012). Its [privileged permission list](LogReader/privapp-permissions-org.local.emulatte.logreader.xml) ships beside the app on `system_ext`. Android adds the [log group](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/data/etc/platform.xml#63). The security buffer [requires a system UID or GID](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogReader.cpp#48).
+
+[Logd](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogReader.cpp#254) exempts [UIDs below the app range](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogPermissions.cpp#186), readers of only their own logs and events-only reads. System apps with ordinary app UIDs still need consent. [Android 17](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/logcat/LogcatManagerService.java#426) approves instrumented tests, asks the top app and declines other apps. It remembers decisions for one minute. The persistent service runs in the background. It opens the reader on display 0 with a callback for this connection only. The reader checks the launching package and signature. The service checks the reader's signature and callback UID.
+
+The Mac filters the log before preview and writes those same bytes to `android.log`. It skips old continuous logcat files. Along with the usual path, address and secret checks, it drops lines with common account, credential, phone, location and intent fields. It filters package names unless the person also selects them. Unlabelled names, private messages, unusual encodings and secrets split across entries can survive. Review the log before sharing.
 
 ### File export
 

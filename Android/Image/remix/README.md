@@ -62,6 +62,8 @@ For a guest already running this development image, build just the APK on Linux.
 Android/Image/remix/guest.sh "$work"
 ```
 
+A guest-only update cannot install the separate log reader or grant its permission. Rebuild the image for Android log diagnostics.
+
 This took 16 to 18 seconds with cached inputs. It skips the image and OTA tools, but still needs the target-files archive for the stock framework. It replaces `$work/EmulatteGuestService.apk` and prints the install and reboot commands. Run them on the machine with adb connected to the intended guest. Copy the APK there first if needed.
 
 ```sh
@@ -98,6 +100,7 @@ The table lists changes from CI build 17174557. Product variables come from [aos
 | Same variable, [Quick Settings](../overlay/frameworks/base/packages/SystemUI/res/values/config.xml) | Leave `bt` out of both tile lists via the static system_ext `EmulatteQuickSettings` APK. Compare the lists when changing builds |
 | `PRODUCT_PACKAGES`, [EmulatteFrameworkOverlay](../overlay/EmulatteFrameworkOverlay/res/values/config.xml) | Install on system_ext with priority 1, `config_disableLockscreenByDefault=true`, `config_multiuserMaximumUsers=1`, `config_enableMultiUserUI=false` and `config_defaultFirstUserRestrictions=[no_bluetooth]` |
 | `PRODUCT_PACKAGES`, [GuestService](../../GuestService/Android.bp), [BoardConfig.mk](../player_arm64/BoardConfig.mk) | Install system_ext privileged `EmulatteGuestService`, `libplayerguest_jni.so`, permission allowlist and private SELinux rules and app mapping from `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS` |
+| `PRODUCT_PACKAGES`, [LogReader](../../GuestService/LogReader/AndroidManifest.xml) | Install `EmulatteLogReader` and its `READ_LOGS` allowlist on `system_ext` |
 | `BOARD_VENDOR_SEPOLICY_DIRS`, [setup_wifi.te](../sepolicy/vendor/setup_wifi.te) | Append the two [VirtWifi route messages](../../GuestService/README.md#networking) to `vendor/etc/selinux/vendor_sepolicy.cil` |
 | `PRODUCT_PACKAGES`, [emulatte-composer.rc](../composer/Android.bp) | Set `ro.emulatte.composer_sha256` to the SHA-256 of the installed composer APEX. The source build sets it from init, the repack in system_ext `build.prop` |
 | `PRODUCT_BUILD_PVMFW_IMAGE=false` | Omit the firmware disk and its AVB descriptors |

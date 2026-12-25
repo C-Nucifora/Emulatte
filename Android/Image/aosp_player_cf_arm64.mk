@@ -68,7 +68,7 @@ PRODUCT_DEVICE := player_arm64
 PRODUCT_SOONG_ONLY := $(RELEASE_SOONG_ONLY_CUTTLEFISH)
 
 # The privapp allowlist and JNI library come in as dependencies.
-PRODUCT_PACKAGES += EmulatteGuestService
+PRODUCT_PACKAGES += EmulatteGuestService EmulatteLogReader
 
 # Let each physical scanout host tasks independently of the phone display. Start
 # with Bluetooth off and without its Quick Settings tile.

@@ -15,6 +15,12 @@
             "source": "Android/GuestService",
             "partition": "system_ext",
             "allowlist": "Android/GuestService/privapp-permissions-org.local.emulatte.guest.xml"
+        },
+        {
+            "name": "EmulatteLogReader",
+            "source": "Android/GuestService/LogReader",
+            "partition": "system_ext",
+            "allowlist": "Android/GuestService/LogReader/privapp-permissions-org.local.emulatte.logreader.xml"
         }
     ],
     "overlays": [

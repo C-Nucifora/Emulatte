@@ -96,6 +96,10 @@ final class RequestHandler {
             case "clock.set" -> mClock.set(request);
             case "host.state" -> mHostState.apply(request, reply);
             case "file.import" -> reply.put("name", DownloadImport.receive(mContext, request, in));
+            case "diagnostics.log" -> {
+                DiagnosticLog.send(mContext, in);
+                return true;
+            }
             case "file.export" -> {
                 FileExport.send(mContext, in, out);
                 return true;
