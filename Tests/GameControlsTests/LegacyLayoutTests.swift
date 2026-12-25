@@ -1,4 +1,4 @@
-#if canImport(AppKit)
+#if canImport(PlayerInput)
   import Foundation
   import PlayerInput
   import Testing

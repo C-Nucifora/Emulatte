@@ -53,3 +53,28 @@ let package = Package(
     .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore", "APKInspector"]),
     .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
+
+#if os(Linux)
+  // Build the portable parts of mixed targets. Keep the full graph on macOS.
+  package.products = []
+  package.targets.removeAll { target in
+    switch target.name {
+    case "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests", "GameControlsTests":
+      break
+    case "GameControls":
+      target.exclude += ["ProfileStore.swift"]
+    case "PlayerInput":
+      target.dependencies = []
+      target.exclude = [
+        "GamepadInput.swift", "InputView.swift", "KeyMap.swift", "LayoutKeys.swift",
+        "SecureInput.swift", "TextInput.swift", "TextKeys.swift", "TextTyping.swift",
+        "TouchMapping.swift",
+      ]
+    case "PlayerInputTests":
+      target.dependencies = ["PlayerInput"]
+    default:
+      return true
+    }
+    return false
+  }
+#endif

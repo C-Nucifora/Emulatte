@@ -3,6 +3,7 @@ import Testing
 
 @testable import GameControls
 
+#if canImport(Darwin)
 @Suite("Profile store")
 struct ProfileStoreTests {
   private let root: URL
@@ -188,6 +189,7 @@ struct ProfileStoreTests {
     #expect(throws: ProfileStoreError.badPackage(name)) { try store.delete(for: name) }
   }
 }
+#endif
 
 @Suite("Presets")
 struct PresetTests {

@@ -1,14 +1,16 @@
-#if os(macOS)
+#if canImport(AppKit)
   import AppKit
   import Carbon.HIToolbox
   import Darwin
   import EngineClient
+#endif
   import Foundation
   import Testing
 
   @testable import PlayerInput
 
   private let noRange = NSRange(location: NSNotFound, length: 0)
+#if canImport(AppKit)
   /// What AppKit sends for a key press that no key binding claims.
   private let noop = NSSelectorFromString("noop:")
 
@@ -176,6 +178,7 @@
       #expect(action(6, custom: 0x1000) == 0x1000)
     }
   }
+#endif
 
   @Suite("Marked text")
   struct TextComposerTests {
@@ -450,6 +453,7 @@
     }
   }
 
+#if canImport(AppKit)
   @Suite("Keys and text in one order")
   struct KeyGateTests {
     private func key(_ code: UInt16, _ isDown: Bool = true) -> KeyGate.Item {
@@ -1815,6 +1819,8 @@
     var values: [Value] = []
   }
 
+#endif
+
   // Swift Testing cannot call a mutating method inside `#expect`, so the tests reach the two
   // structs through these.
 
@@ -1842,6 +1848,7 @@
     func forget() { composer.forget() }
   }
 
+#if canImport(AppKit)
   private final class Gate {
     private var gate = KeyGate()
     var namingKeys = true
