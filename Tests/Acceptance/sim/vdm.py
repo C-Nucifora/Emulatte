@@ -216,6 +216,13 @@ class VirtualWindows:
     def picture(self, version, width, height):
         if version == 0 or self.faults.get("blank"):
             return bytes(width * height * 4)
-        row = b"".join(bytes(((x + version * 40) & 255, (version * 90) & 255, (x * 2) & 255, 255))
-                       for x in range(width))
-        return row * height
+        # Red tracks columns, green tracks rows and blue always differs from red.
+        # Build the horizontal pattern once and replace only green for each row.
+        row = bytearray(b"\x00\x00\x00\xff") * width
+        row[0::4] = bytes((x + version * 40) & 255 for x in range(width))
+        row[2::4] = bytes(255 - red for red in row[0::4])
+        pixels = bytearray()
+        for y in range(height):
+            row[1::4] = bytes([(y + version * 90) & 255]) * width
+            pixels.extend(row)
+        return bytes(pixels)
