@@ -97,12 +97,30 @@ public struct DiagnosticsBundle: Sendable {
     try zip.run()
     zip.waitUntilExit()
     guard zip.terminationStatus == 0 else { throw PlayerError("Could not create the diagnostics zip.") }
-    if replacing {
-      try Data(contentsOf: archive, options: .mappedIfSafe).write(to: destination, options: .atomic)
-    } else {
-      // Collecting takes a moment, so look again. A move never replaces a file.
-      try refuseExisting()
-      try files.moveItem(at: archive, to: destination)
+    if !replacing { try refuseExisting() }
+
+    // Stage on the destination volume. A replacement must never inherit wider permissions.
+    let stage = destination.deletingLastPathComponent().appending(path: ".\(UUID().uuidString)")
+    let fd = open(stage.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    do {
+      var info = stat()
+      guard fchmod(fd, 0o600) == 0, fstat(fd, &info) == 0, info.st_uid == getuid(),
+        info.st_mode & 0o7777 == 0o600
+      else {
+        throw PlayerError("Choose a location that lets only your Mac account read the diagnostics zip.")
+      }
+      try output.write(contentsOf: Data(contentsOf: archive, options: .mappedIfSafe))
+      try output.close()
+      // A file may have appeared since the check above.
+      guard renamex_np(stage.path, destination.path, replacing ? 0 : UInt32(RENAME_EXCL)) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+    } catch {
+      try? output.close()
+      unlink(stage.path)
+      throw error
     }
   }
 

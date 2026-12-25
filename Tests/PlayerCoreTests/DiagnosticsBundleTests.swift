@@ -438,21 +438,29 @@ struct DiagnosticsBundleTests {
       var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
       bundle.support = root
       let output = root.appending(path: "output.zip")
+      func mode() throws -> Int {
+        let attributes = try files.attributesOfItem(atPath: output.path)
+        return try #require(attributes[.posixPermissions] as? Int)
+      }
       try await bundle.save(to: output, replacing: false)
+      #expect(try mode() == 0o600)
       try extract(output, to: root.appending(path: "first"))
 
       try Data("mine".utf8).write(to: output)
+      try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: output.path)
       let error = await #expect(throws: PlayerError.self) {
         try await bundle.save(to: output, replacing: false)
       }
       #expect(error?.localizedDescription.contains("output.zip already exists") == true)
       #expect(try Data(contentsOf: output) == Data("mine".utf8))
+      #expect(try mode() == 0o644)
 
       let link = root.appending(path: "link.zip")
       try files.createSymbolicLink(at: link, withDestinationURL: root.appending(path: "nowhere"))
       await #expect(throws: PlayerError.self) { try await bundle.save(to: link, replacing: false) }
 
       try await bundle.save(to: output)
+      #expect(try mode() == 0o600)
       try extract(output, to: root.appending(path: "second"))
     }
   }
