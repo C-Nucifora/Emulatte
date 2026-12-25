@@ -81,6 +81,20 @@ struct RuntimeGatesTests {
     }
   }
 
+  @Test func localNetworkMessageDescribesWhatTheEngineCanEnforce() {
+    let supported = RuntimeGates(engine: ["local-network-guard"], image: [])
+    #expect(supported.localNetworkMessage(allowed: false) ==
+      "Off by default. Turn this on for local multiplayer, smart-home apps or servers on your network. Android apps can then reach nearby devices and network services on this Mac. macOS may also ask for permission. Changes take effect the next time Android starts.")
+    #expect(supported.localNetworkMessage(allowed: true) ==
+      "Changes take effect the next time Android starts. With access on, Android apps can reach nearby devices and network services on this Mac. macOS may also ask for permission. If you can’t connect, check Emulatte in System Settings > Privacy & Security > Local Network.")
+
+    let unsupported = RuntimeGates(engine: ["loopback-guard"], image: ["local-network-guard"])
+    for allowed in [false, true] {
+      #expect(unsupported.localNetworkMessage(allowed: allowed) ==
+        "This engine does not restrict local network access. Android apps may reach nearby devices and network services on this Mac.")
+    }
+  }
+
   @Test func cameraAndMemoryNeedBothWordsAndConsent() throws {
     try withInstance { instance, store in try needsBoth(instance, store) }
   }

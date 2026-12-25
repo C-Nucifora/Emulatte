@@ -7,6 +7,7 @@ struct SharingView: View {
 
   var body: some View {
     Form {
+      LocalNetworkSection(session: session)
       FileTransferSection(transfers: model.transfers, model: model, session: session)
       SharedFolderSection(folder: model.sharedFolder, session: session)
       ClipboardSection(sync: session.clipboard, session: session)
@@ -87,6 +88,37 @@ struct SharingView: View {
     if session.settings.mode == .attach { return "Available with the local engine only." }
     if session.phase == .paused { return "Resume Android to receive notifications." }
     return notifications.status
+  }
+}
+
+private struct LocalNetworkSection: View {
+  @ObservedObject var session: RuntimeManager
+
+  var body: some View {
+    let message = session.gates.localNetworkMessage(
+      allowed: session.instanceFeatures.allowLocalNetwork)
+    Section {
+      if !session.hasControl {
+        Text("Emulatte checks for local network controls when it connects to the engine.")
+      } else if !session.gates.localNetworkGuard {
+        Text(message)
+      } else if !session.ownsEngine {
+        Text("The person who started this engine controls local network access.")
+      } else {
+        Toggle("Allow Android apps to reach your local network", isOn: Binding(
+          get: { session.instanceFeatures.allowLocalNetwork },
+          set: session.setLocalNetwork
+        ))
+        .toggleStyle(.switch)
+        .accessibilityIdentifier("allowLocalNetwork")
+      }
+    } header: {
+      Text("Local network")
+    } footer: {
+      if session.hasControl && session.ownsEngine && session.gates.localNetworkGuard {
+        Text(message)
+      }
+    }
   }
 }
 

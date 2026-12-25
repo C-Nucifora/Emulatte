@@ -37,6 +37,16 @@ public struct RuntimeGates: Sendable {
     localNetworkGuard = engine.contains("local-network-guard")
   }
 
+  public func localNetworkMessage(allowed: Bool) -> String {
+    guard localNetworkGuard else {
+      return "This engine does not restrict local network access. Android apps may reach nearby devices and network services on this Mac."
+    }
+    if allowed {
+      return "Changes take effect the next time Android starts. With access on, Android apps can reach nearby devices and network services on this Mac. macOS may also ask for permission. If you can’t connect, check Emulatte in System Settings > Privacy & Security > Local Network."
+    }
+    return "Off by default. Turn this on for local multiplayer, smart-home apps or servers on your network. Android apps can then reach nearby devices and network services on this Mac. macOS may also ask for permission. Changes take effect the next time Android starts."
+  }
+
   /// The engine can change between starts. Only reuse the image's answer.
   static func bootOptions(
     for instance: UUID, engine: Set<String>, cameraAuthorized: Bool,

@@ -608,6 +608,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     // primary generation even when the system window is closed.
     let frames = FrameSubscription.requesting(ownsEngine ? [] : [0], features: features)
     if ownsEngine, frames != .all { try ManagedFrameNames.prepare(in: plan.runtime) }
+    // Local network access depends only on the engine, even before Android answers.
+    if let selection = plan.selection { instanceFeatures = InstanceFeatures.load(selection.id) }
+    gates = RuntimeGates(engine: features, image: [])
     hasControl = true
     // Keep any stream request that arrives before the guest service is ready.
     if plan.camera != nil, features.contains("camera-facing"), let selection = plan.selection {
@@ -687,7 +690,6 @@ final class RuntimeManager: NSObject, ObservableObject {
         if let selection = plan.selection {
           let image = await session.guest.imageFeatures()
           guard !Task.isCancelled, record?.id == session.id else { return }
-          instanceFeatures = InstanceFeatures.load(selection.id)
           if let image {
             instanceFeatures.image = image
             instanceFeatures.save(selection.id)
@@ -718,6 +720,12 @@ final class RuntimeManager: NSObject, ObservableObject {
   func setReturnFreeMemory(_ enabled: Bool) {
     guard gates.memoryReturn, let selection = plan?.selection else { return }
     instanceFeatures.returnFreeMemory = enabled
+    instanceFeatures.save(selection.id)
+  }
+
+  func setLocalNetwork(_ allowed: Bool) {
+    guard gates.localNetworkGuard, let selection = plan?.selection else { return }
+    instanceFeatures.allowLocalNetwork = allowed
     instanceFeatures.save(selection.id)
   }
 

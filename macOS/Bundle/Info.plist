@@ -38,7 +38,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Emulatte uses your microphone only when you turn on microphone sharing for Android.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Emulatte connects Android apps to devices on your local network, such as game servers and media players.</string>
+	<string>Allow Emulatte to connect Android apps to local game servers, smart-home devices and other services on your network. With a supported engine, you can turn this access on or off in Sharing.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>Emulatte shares this Mac's location with Android apps only when you choose This Mac in Sharing.</string>
 	<key>NSCameraUsageDescription</key>
