@@ -78,7 +78,7 @@ A successful Gate 2 needs the scripted checks and the rows below, under enforcin
 
 ## Rows that need a person
 
-Use Python 3 with Tk for live, clickable CPU previews.
+Use Python 3 with Tk 8.6 or newer for live, clickable CPU previews. Check with `python3 -c 'import tkinter; print(tkinter.TkVersion)'`. The previews load each frame from memory, which the Tk 8.5 that ships with macOS may not support.
 
 ```sh
 Android/GuestService/vdm/gate2.sh "$apk" "$RUNTIME" --view
