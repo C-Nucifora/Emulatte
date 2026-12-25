@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 12:49:59 +1000
+Subject: [PATCH] go back unasked only from unused disks
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs             |   6 +-
+ engine/hvf/vmm/src/instance.rs               |  52 +++++--
+ engine/hvf/vmm/src/instance/tests/updates.rs | 137 ++++++++++++++++++-
+ engine/hvf/vmm/src/main.rs                   |  34 ++++-
+ 4 files changed, 211 insertions(+), 18 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 2ab69de720a449743f658b2a85634ce754237925..1b869156b9c1d0f5ecb4259cf4cb2eb88bff21ef 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -136,15 +136,17 @@ pub struct UpdateOptions {
+     pub images: Option<PathBuf>,
+     pub instance: PathBuf,
+     pub label: String,
++    /// Go back only if these are the current disks and nothing ran from them.
++    pub if_unstarted: Option<u32>,
+ }
+ 
+ /// Prints the new state of the instance last.
+ pub fn update(options: UpdateOptions) -> Result<(), String> {
+-    let UpdateOptions { images, instance, label } = &options;
++    let UpdateOptions { images, instance, label, if_unstarted } = &options;
+     let (boot, check): (_, instance::Check) = (boot_state(), &|images, _| check_release(images));
+     let done = match images {
+         Some(images) => instance::update(&instance::Update { instance, images, label, boot, check }),
+-        None => instance::revert(instance, &boot, check),
++        None => instance::revert(instance, &boot, check, *if_unstarted),
+     };
+     done.map_err(|problem| match problem {
+         instance::Problem::Io(e) => instance_problem(instance, instance::Problem::Update("io", e.to_string())),
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 67e0f6014ddd57d8a40a6f13b07a75c2916d9c15..ec0b02fcf60d6320738e4c6e1008bbe482f466ca 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -488,7 +488,7 @@ fn look(instance: &Path) -> io::Result<Look> {
+     settled(|| manifest_text(instance), |text| judge(instance, text))
+ }
+ 
+-fn settled(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge: impl FnMut(Option<&[u8]>) -> io::Result<Look>) -> io::Result<Look> {
++fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge: impl FnMut(Option<&[u8]>) -> io::Result<T>) -> io::Result<T> {
+     let mut text = read()?;
+     loop {
+         let found = judge(text.as_deref());
+@@ -500,6 +500,17 @@ fn settled(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge: imp
+     }
+ }
+ 
++/// Whether Android has certainly never run from the current disks of an update
++/// that waits. Every doubt says that it may have: whoever hears yes here can
++/// throw them away without asking anybody.
++fn unstarted(instance: &Path, ready: &Ready) -> bool {
++    let folder = folder(instance, ready.current.number);
++    ready.waiting.as_ref().is_some_and(|waiting| waiting.attempts == 0)
++        && matches!(metadata(&folder.join(STARTED)), Ok(None))
++        // The mark is missing from a folder that is there, and not with it.
++        && matches!(whole_folder(&folder, ready), Ok(true))
++}
++
+ /// Whether the volume of `path`, or of the folder it will be in, clones files.
+ fn clones(path: &Path) -> bool {
+     let Some(path) = std::path::absolute(path).ok().and_then(|path| path.ancestors().find(|path| path.exists()).map(Path::to_path_buf)) else {
+@@ -526,12 +537,18 @@ fn clones(path: &Path) -> bool {
+ 
+ /// What `avo-vmm state` prints. Changes nothing and waits for nobody.
+ pub fn state(instance: &Path) -> io::Result<String> {
+-    let found = match metadata(instance)? {
++    let (found, unstarted) = match metadata(instance)? {
+         Some(_) => {
+             check_private(instance)?;
+-            look(instance)?
++            // Both of the same moment, or an engine that clears up could make
++            // used disks look unused.
++            settled(|| manifest_text(instance), |text| {
++                let found = judge(instance, text)?;
++                let unstarted = matches!(&found, Look::Manifest(Manifest { ready: Some(ready), .. }) if unstarted(instance, ready));
++                Ok((found, unstarted))
++            })?
+         }
+-        None => Look::Nothing,
++        None => (Look::Nothing, false),
+     };
+     let clone = if clones(instance) { "yes" } else { "no" };
+     let ready = match found {
+@@ -544,7 +561,7 @@ pub fn state(instance: &Path) -> io::Result<String> {
+     let Release { number, label, vbmeta, facts } = &ready.current;
+     let state = match &ready.waiting {
+         None => "confirmed".into(),
+-        Some(waiting) => format!("pending attempts={}", waiting.attempts),
++        Some(waiting) => format!("pending attempts={} started={}", waiting.attempts, if unstarted { "no" } else { "yes" }),
+     };
+     let mut line = format!("state={state} current={number} label={label} vbmeta={vbmeta}");
+     if let Some(Facts { android, patches: [system, vendor, boot] }) = facts {
+@@ -758,12 +775,29 @@ fn add(update: &Update, manifest: &mut Manifest, ready: Ready) -> Result<(), Pro
+     Ok(manifest.write(update.instance)?)
+ }
+ 
+-/// Makes the release from before the update the current one again.
+-pub fn revert(instance: &Path, boot: &Boot, check: Check) -> Result<(), Problem> {
+-    let (_lock, manifest, ready) = open(instance, boot)?;
+-    let Some(Waiting { previous, .. }) = ready.waiting else {
++/// Makes the release from before the update the current one again, and throws
++/// the new disks away. With `if_unstarted` only if those have that number and
++/// Android has certainly never run from them: then nobody has to be asked.
++pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u32>) -> Result<(), Problem> {
++    let not_unused = |why: String| Problem::Update("not-unused", why);
++    let (_lock, manifest, ready) = open(instance, boot).map_err(|problem| match problem {
++        // Disks that nobody can judge are not certainly unused.
++        Problem::Refused("damaged", why) if if_unstarted.is_some() => not_unused(why),
++        Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string()),
++        other => other,
++    })?;
++    let Some(Waiting { previous, .. }) = ready.waiting.clone() else {
+         return Err(Problem::Update("not-pending", "nothing to go back from".into()));
+     };
++    // The lock keeps every engine from starting them after this.
++    if let Some(number) = if_unstarted {
++        if ready.current.number != number {
++            return Err(not_unused(format!("the current disks are {}", ready.current.number)));
++        }
++        if !unstarted(instance, &ready) {
++            return Err(not_unused("Android may have run from these disks. Ask before going back".into()));
++        }
++    }
+     let found = check(&folder(instance, previous.number), &ready.rollback)?;
+     if found.vbmeta != previous.vbmeta {
+         return Err(another_release());
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 8e50eb67673b6b3c473b247aad0eff8731a9436c..d6b1d984448b70f4940748dce18182e866e71c3b 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -73,7 +73,20 @@ impl Place {
+     }
+ 
+     fn revert(&self) -> Result<(), Problem> {
+-        revert(&self.instance, &green(), &check)
++        revert(&self.instance, &green(), &check, None)
++    }
++
++    fn revert_unused(&self, number: u32) -> Result<(), Problem> {
++        revert(&self.instance, &green(), &check, Some(number))
++    }
++
++    /// Nobody may take the current disks for unused, and going back unasked
++    /// changes nothing.
++    fn may_be_used(&self, number: u32, why: &str) {
++        let (before, state) = (self.everything(), self.state());
++        assert!(!state.contains("started=no"), "{why}: {state}");
++        assert_eq!(word(self.revert_unused(number)), "not-unused", "{why}");
++        assert_eq!(self.everything(), before, "{why}");
+     }
+ 
+     fn data(&self, number: u32) -> String {
+@@ -112,7 +125,7 @@ fn an_update_waits_until_somebody_confirms_it() {
+     assert_eq!(
+         state,
+         format!(
+-            "state=pending attempts=0 current=2 label=second vbmeta={} android=17 patch-system=2027-01-05 patch-vendor=2027-01-05 \
++            "state=pending attempts=0 started=no current=2 label=second vbmeta={} android=17 patch-system=2027-01-05 patch-vendor=2027-01-05 \
+              patch-boot=2027-01-05 previous=1 previous-label=first previous-vbmeta={} rollback=7 boot=green key={key} data-size=4096 clone=yes",
+             digest(2),
+             digest(1)
+@@ -185,6 +198,124 @@ fn going_back_is_as_if_nothing_had_happened() {
+     place.revert().unwrap();
+ }
+ 
++#[test]
++fn going_back_unasked_needs_disks_that_nothing_ran_from() {
++    let place = Place::installed("unused");
++    let before = (place.state(), place.data(1));
++    assert_eq!((word(place.revert_unused(1)), place.says("started")), ("not-pending", "".into()));
++    place.update_to(&SECOND).unwrap();
++    assert_eq!(place.says("started"), "no");
++    // Not the disks that somebody has in mind.
++    for number in [1, 3] {
++        let all = place.everything();
++        assert_eq!(word(place.revert_unused(number)), "not-unused");
++        assert_eq!(place.everything(), all);
++    }
++    // A start that ends before Android runs, as one with a bad image does.
++    drop(place.hold());
++    assert_eq!(place.says("started"), "no");
++    place.revert_unused(2).unwrap();
++    assert_eq!((place.state(), place.data(1)), before);
++    assert_eq!(place.folders(), [1]);
++    // The same command again, late, means other disks.
++    place.update_to(&SECOND).unwrap();
++    assert_eq!((place.says("current"), word(place.revert_unused(2))), ("3".into(), "not-unused"));
++
++    // Once Android ran, asked to stop or not, only a person decides.
++    let running = place.run("written by 2");
++    assert_eq!(place.says("started"), "yes");
++    assert_eq!(word(place.revert_unused(3)), "busy");
++    running.asked_to_stop();
++    drop(running);
++    assert_eq!((place.says("attempts"), place.says("started")), ("0".into(), "yes".into()));
++    place.may_be_used(3, "it ran and was asked to stop");
++    assert_eq!(place.data(3), "written by 2");
++    drop(place.run("written by 2"));
++    place.may_be_used(3, "it ran and ended by itself");
++    // The old images are still checked, and the ordinary way still works.
++    place.revert().unwrap();
++    assert_eq!((place.state().replace(" current=1 ", " "), place.data(1)), (before.0.replace(" current=1 ", " "), before.1));
++}
++
++#[test]
++fn every_doubt_about_the_disks_leaves_both_copies() {
++    let place = Place::installed("doubt");
++    place.update_to(&SECOND).unwrap();
++    let (new, away) = (folder(&place.instance, 2), place.root.join("away"));
++    let mark = new.join(STARTED);
++    // Anything by that name, whoever made it.
++    fs::write(&mark, b"").unwrap();
++    place.may_be_used(2, "a file");
++    fs::remove_file(&mark).unwrap();
++    fs::create_dir(&mark).unwrap();
++    place.may_be_used(2, "a folder");
++    fs::remove_dir(&mark).unwrap();
++    std::os::unix::fs::symlink("nowhere", &mark).unwrap();
++    place.may_be_used(2, "a link to nothing");
++    fs::remove_file(&mark).unwrap();
++    // The mark is lost, and the count still knows.
++    drop(place.run("written by 2"));
++    fs::remove_file(&mark).unwrap();
++    assert_eq!(place.says("attempts"), "1");
++    place.may_be_used(2, "a start without its mark");
++    let mut manifest = Manifest::parse(&place.manifest()).unwrap().unwrap();
++    manifest.ready.as_mut().unwrap().waiting.as_mut().unwrap().attempts = 0;
++    place.set_manifest(manifest.text());
++    assert_eq!(place.says("started"), "no");
++    // Disks that are missing or changed, and a manifest that is.
++    for name in ["userdata.img", "boot.img"] {
++        fs::rename(new.join(name), &away).unwrap();
++        place.may_be_used(2, name);
++        fs::rename(&away, new.join(name)).unwrap();
++    }
++    File::options().write(true).open(new.join("misc.img")).unwrap().set_len(1 << 19).unwrap();
++    place.may_be_used(2, "another size");
++    File::options().write(true).open(new.join("misc.img")).unwrap().set_len(1 << 20).unwrap();
++    fs::rename(&new, &away).unwrap();
++    // Also if it went after everything else had looked at it.
++    assert!(!unstarted(&place.instance, manifest.ready.as_ref().unwrap()));
++    place.may_be_used(2, "no folder");
++    fs::rename(&away, &new).unwrap();
++    let text = place.manifest();
++    place.set_manifest(&text[..text.len() - 9]);
++    place.may_be_used(2, "a torn manifest");
++    fs::remove_file(place.instance.join(MANIFEST)).unwrap();
++    place.may_be_used(2, "no manifest");
++    place.set_manifest(&text);
++    // A folder that nobody can look into. `state` has no answer then.
++    fs::set_permissions(&new, fs::Permissions::from_mode(0)).unwrap();
++    assert!(state(&place.instance).is_err());
++    assert_eq!(word(place.revert_unused(2)), "not-unused");
++    fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
++    // It was none of these. An old release that is no good stays the reason
++    // that it always was.
++    let vbmeta = folder(&place.instance, 1).join("vbmeta.img");
++    let good = fs::read(&vbmeta).unwrap();
++    let mut bad = good.clone();
++    bad[112..120].copy_from_slice(&6u64.to_be_bytes());
++    fs::write(&vbmeta, bad).unwrap();
++    let all = place.everything();
++    assert_eq!(word(place.revert_unused(2)), "rollback");
++    assert_eq!(place.everything(), all);
++    fs::write(&vbmeta, good).unwrap();
++    place.revert_unused(2).unwrap();
++    assert_eq!((place.says("state"), place.folders()), ("confirmed".into(), vec![1]));
++}
++
++#[test]
++fn a_mark_that_goes_with_its_folder_proves_nothing() {
++    let place = Place::installed("clearing");
++    place.update_to(&SECOND).unwrap();
++    drop(place.run("written by 2"));
++    // Going back removes the new folder's files one by one, in any order. The
++    // mark may be the first, and every state on the way says so or nothing.
++    for at in 0..30 {
++        let place = copied(&place, "clearing-at");
++        let _ = crash(at, || place.revert());
++        assert!(!place.state().contains("started=no"), "{at}: {}", place.state());
++    }
++}
++
+ #[test]
+ fn only_starts_that_nobody_ended_count() {
+     let place = Place::installed("attempts");
+@@ -254,7 +385,7 @@ fn an_update_that_is_refused_leaves_the_instance_as_it_was() {
+     let ask = |boot: Boot| update(&Update { instance: &place.instance, images, label: "-", boot, check: &check });
+     assert!(matches!(ask(Boot::Green("b".repeat(64))), Err(Problem::BootState(_))));
+     assert_eq!(word(ask(Boot::Orange)), "developer");
+-    assert_eq!(word(revert(&place.instance, &Boot::Orange, &check)), "developer");
++    assert_eq!(word(revert(&place.instance, &Boot::Orange, &check, Some(2))), "developer");
+     // One byte less than it leaves for Android, then just enough.
+     FREE.set(Some(RESERVE - 1));
+     let Err(Problem::Update("no-space", why)) = ask(green()) else { panic!() };
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 673be76fc0b955c653a9e5df02b7831cde63c7c6..d3b19a4b07f27ce73789eb32b3d7dfd25428622d 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -12,7 +12,7 @@
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+ //!   avo-vmm state --instance DIR
+-//!   avo-vmm update <image dir> | --revert --instance DIR [--label TEXT]
++//!   avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR [--label TEXT]
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -21,7 +21,9 @@
+ //! name for the images, only count when there is no instance yet.
+ //!
+ //! update puts a new release into an instance and keeps its data, and
+-//! update --revert goes back to the one before (instance.rs). The engine must
++//! update --revert goes back to the one before (instance.rs). With
++//! --if-unstarted N it does so only if the current disks have that number and
++//! Android has certainly never run from them. The engine must
+ //! not run. This one answers `developer`: an update needs signed images.
+ //!
+ //! --version prints a line like the first one of the log, which ends with
+@@ -178,7 +180,7 @@ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--r
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+ [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+        avo-vmm state --instance DIR
+-       avo-vmm update <image dir> | --revert --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
++       avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -357,11 +359,17 @@ fn parse_label(text: String) -> Result<String, String> {
+ 
+ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+     let (mut images, mut revert, mut instance, mut label) = (None, false, None, "-".to_string());
++    let mut if_unstarted = None;
+     let mut args = args.iter();
+     while let Some(arg) = args.next() {
+         let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
+         match arg.as_str() {
+             "--revert" => revert = true,
++            "--if-unstarted" => {
++                let text = value()?;
++                let number = text.parse().ok().filter(|number: &u32| *number > 0 && text.bytes().all(|b| b.is_ascii_digit()));
++                if_unstarted = Some(number.ok_or("bad --if-unstarted (the number of the current disks)")?);
++            }
+             "--instance" => instance = Some(PathBuf::from(value()?)),
+             "--label" => label = parse_label(value()?)?,
+             // Nothing is signed here.
+@@ -373,7 +381,10 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+     if images.is_some() == revert {
+         return Err("update needs an image folder, or --revert".into());
+     }
+-    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label })
++    if if_unstarted.is_some() && !revert {
++        return Err("--if-unstarted needs --revert".into());
++    }
++    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label, if_unstarted })
+ }
+ 
+ /// A name `ro.hardware` can hold that is also safe in a bootconfig value and
+@@ -547,6 +558,21 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn only_going_back_can_ask_for_unused_disks() {
++        let words = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();
++        let parse_line = |line: &str| parse_update(&words(line));
++        assert_eq!(parse_line("--revert --instance /i").unwrap().if_unstarted, None);
++        assert_eq!(parse_line("--revert --if-unstarted 12 --instance /i").unwrap().if_unstarted, Some(12));
++        assert_eq!(parse_line("--if-unstarted 1 --instance /i --revert").unwrap().if_unstarted, Some(1));
++        for bad in ["0", "-1", "+1", "1.0", "two", "4294967296"] {
++            assert!(parse_line(&format!("--revert --instance /i --if-unstarted {bad}")).is_err(), "{bad}");
++        }
++        assert!(parse_line("--revert --instance /i --if-unstarted").is_err());
++        assert!(parse_line("/new --instance /i --if-unstarted 2").is_err());
++        assert!(parse(&words("/images --instance /i --if-unstarted 2")).is_err(), "nor can a start");
++    }
++
+     #[test]
+     fn gpu_flags_go_together() {
+         assert_eq!(gpu_mode(None, None, None), Ok(GpuMode::TwoD));

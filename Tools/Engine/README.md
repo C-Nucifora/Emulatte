@@ -484,6 +484,7 @@ If a `confirmed` instance answers with `rollback`, offer the update.
 | `no-space` | The reason says how many bytes it needs and how many are free, or that the disk ran full |
 | `pending` | Another update waits. Confirm it or go back |
 | `not-pending` | Nothing to go back from |
+| `not-unused` | Only from `--if-unstarted`. The new disks may hold data, or can't be judged. Both copies are as they were. Ask the person |
 | `older` | A lower Android version or security patch. Android could not open the data |
 | `developer` | The developer engine makes no updates |
 | `io` | A file operation failed. Check that you own the instance folder and its mode is 0700. |
@@ -595,6 +596,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `camera-facing` | Cameras from `--cameras` tell Android which way they look. Without it, don't pass `--cameras` to an Android 17 image |
 | `changed-frames` | A `frame` event means new pixels. An idle display sends none, so silence is not a stall. This is about the ring. A `surface` event can repeat the picture |
 | `data-size` | `--data-size-gib` |
+| `guarded-revert` | `started` in `state`, `--if-unstarted` and `not-unused`. Only in `avo-vmm` |
 | `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
 | `instance-state` | `avo-vmm state`, `--label` and exit 81. See [Instance storage](#instance-storage) |
 | `live-microphone` | `microphone on` reaches a recording that is already running |
@@ -613,7 +615,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `updates-in-place` | `update`, `--revert`, `update-confirm`, exit 80 and 82. Only in `avo-vmm` |
 | `verified-boot` | It needs `--avb-key` and starts only images signed with that key. Only in `avo-vmm` |
 
-Apart from those three, both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
+Apart from `guarded-revert` and those three, both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
 
 ### Frames in IOSurfaces
 
@@ -773,7 +775,7 @@ This prints one line and exits with 0. It starts nothing, changes nothing and ta
 ```text
 state=none clone=yes
 state=confirmed current=1 label=a91b vbmeta=<64 hex digits> android=17 patch-system=2026-12-05 patch-vendor=2026-12-05 patch-boot=2026-12-05 rollback=1796428801 boot=green key=<64 hex digits> data-size=68719476736 clone=yes
-state=pending attempts=1 current=2 label=5f2c vbmeta=<64 hex digits> android=17 patch-system=2027-01-05 patch-vendor=2027-01-05 patch-boot=2027-01-05 previous=1 previous-label=a91b previous-vbmeta=<64 hex digits> rollback=1796428801 boot=green key=<64 hex digits> data-size=68719476736 clone=yes
+state=pending attempts=1 started=yes current=2 label=5f2c vbmeta=<64 hex digits> android=17 patch-system=2027-01-05 patch-vendor=2027-01-05 patch-boot=2027-01-05 previous=1 previous-label=a91b previous-vbmeta=<64 hex digits> rollback=1796428801 boot=green key=<64 hex digits> data-size=68719476736 clone=yes
 state=damaged reason=no-manifest
 ```
 
@@ -790,6 +792,7 @@ state=damaged reason=no-manifest
 | --- | --- |
 | `current`, `previous` | The numbers of the folders that start now and before the update. `previous`, `previous-label` and `previous-vbmeta` are there only while `pending`. Numbers only go up, and a start or an update that failed uses one too |
 | `attempts` | Only while `pending`. Starts of the new release that did not end because somebody asked. A running one counts |
+| `started` | Only while `pending`. `no` if Android has certainly never run from the disks of `current`. `yes` if it has, or if there is any doubt. A start that somebody stopped counts here, but not in `attempts` |
 | `label` | What `--label` said, or `-` |
 | `vbmeta` | The SHA-256 of all vbmeta structs, as Android has it in `ro.boot.vbmeta.digest` |
 | `android`, `patch-system`, `patch-vendor`, `patch-boot` | The Android version and security patch levels of `current`, from its signed properties. Not there with `boot=orange`, or if the images don't say all four |
@@ -805,7 +808,7 @@ Ignore keys you don't know.
 
 ```sh
 avo-vmm update IMAGES --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
-avo-vmm update --revert --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
+avo-vmm update --revert [--if-unstarted N] --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
 ```
 
 The developer engine refuses updates because it does not verify image signatures.
@@ -818,7 +821,7 @@ While an update is pending, the engine works like this.
 
 - It adds 1 to `attempts` after all its checks, right before Android runs. It takes that back if the start ends because somebody asked. That is `SIGTERM`, the end of the parent process, or Android powering itself off.
 - A guest restart always ends the engine with 77, also without `--exit-on-reboot`.
-- A request to erase the data ends it with 82 instead of 76. **Never erase the data of a pending instance.** The old data is untouched, so go back instead.
+- A request to erase the data ends it with 82 instead of 76. **Never erase the data of a pending instance.** The old data is untouched, so offer to go back instead.
 - Android's writes take new space, because the old disks keep theirs.
 
 `update-confirm <current>` on `control.sock` ends the update. Send it once the guest service has answered `image.info` with the fingerprint of the new release. The service starts after the first unlock, so a person at the lock screen has not failed. [Milestones](#milestones) don't confirm anything.
@@ -830,12 +833,18 @@ While an update is pending, the engine works like this.
 | Another number | `error the current disks are 3` |
 | The manifest can't be written | `error not saved: <reason>`. Still `pending`, and Android goes on. Try again |
 
-`--revert` is safe at any time while the state is `pending`, with a stopped engine, whatever `attempts` says. Before the first start it loses nothing. After it, what the person did since the update is lost. An app should offer it for as long as the update is pending.
+`--revert` works at any time while the state is `pending`, with a stopped engine. It checks the old system, makes the old folder current again and **deletes the new disks**. If Android has run from them, everything the person did since the update is lost. So it needs the person's yes. An app should offer it for as long as the update is pending.
+
+`--revert --if-unstarted N` is the only command an app may use to go back without asking. Use it only with an engine that lists `guarded-revert`. Pass the `current` number from the pending `state`. Under the instance lock, the engine checks the disk number, every required file, the absence of the `started` marker and a zero attempt count. A clean shutdown resets the count for that start but leaves the marker. Keep the whole instance together when restoring a backup. Deleting the marker can make used disks look unused.
+
+If the disks changed, may have been used or cannot be checked, the engine returns 80 with `not-unused` and keeps both copies. A completed update gives `not-pending`. A busy instance or unsupported layout still gives 81. The key, rollback floor and verification of the previous release apply to both forms of `--revert`.
 
 | After a start that was `pending` | The app |
 | --- | --- |
-| 78 with a word other than `no-key` | Goes back without asking, starts the old release and says so. If `--revert` answers 78 too, neither release can run, and the app says that |
-| 79, 81, or 78 with `no-key` | Reports its own mistake. It doesn't go back |
+| 78 before Android ran, with a complete line, a known image failure, `started=no` and zero attempts | Runs `--revert --if-unstarted` for those same disks if the engine supports it and the previous version meets the rollback floor. On success, starts the old release and says so. On `not-unused`, asks before going back. If the previous release also fails verification, keeps both copies |
+| The same with `started=yes`, without `started`, or with an engine that doesn't list `guarded-revert` | Asks whether to go back. dm-verity damage ends here, because Android was running |
+| 79, 81, or 78 with `no-key` | Reports its own mistake. It doesn't go back, and leaves both copies |
+| 78 with an incomplete line or a word it doesn't know | Leaves both copies, shows the error and lets the person decide |
 | 75 before Android ran | Handles the renderer as always. `attempts` did not go up |
 | 82 | Asks at once whether to go back |
 | Anything else that nobody asked for | Starts again if `attempts` is 1. From 2 it asks whether to go back or try again |
@@ -880,9 +889,9 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-Patches 0033 to 0037 have not run with Android, and their tests are not in the numbers below.
+Patches 0033 to 0038 have not run with Android.
 
-The engine's own tests pass for both engines, with 299 passed and 5 ignored for `avo-vmm`, and 278 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed releases on an M3 Pro and refused changed ones. This version has not run with a guest.
+The engine's own tests pass for both engines, with 322 passed and 5 ignored for `avo-vmm`, and 301 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed releases on an M3 Pro and refused changed ones. This version has not run with a guest.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
