@@ -178,7 +178,10 @@ def milestones(engine, images):
                 level = ask and guest.ask(ask)["consoleLevel"]
                 names = []
                 while len(names) < 4:
-                    word, _, rest = events.readline().rstrip().partition(" ")
+                    line = events.readline()
+                    if not line.endswith("\n"):
+                        raise SystemExit(f"Milestone stream ended after {names}")
+                    word, _, rest = line.rstrip().partition(" ")
                     if word == "milestone":
                         names.append(rest)
                 return names, level
