@@ -28,7 +28,7 @@ The workflows in [.github/workflows](.github/workflows) are the gate. Run the on
 | [CI](.github/workflows/ci.yml) | Always |
 | [Engine](.github/workflows/engine.yml) | `Tools/Engine` apart from the renderer files, or `ThirdParty`, changes |
 | [Renderer](.github/workflows/renderer.yml) | The renderer pins, scripts or patches change |
-| [Android guest](.github/workflows/guest.yml) | `Android/GuestService`, `Android/Image` or `Tests/Android` changes |
+| [Android guest](.github/workflows/guest.yml) | `Android/GuestService`, `Android/Image`, `Tests/Android` or `Tests/Probe` changes |
 | [UI smoke](.github/workflows/ui-smoke.yml) | The Mac app, `Package.swift`, the build script or the acceptance and smoke tests change |
 
 Each workflow also runs when its own file changes. On pushes to work branches, [ci_gate.py](Tools/ci_gate.py) can skip a macOS job that the branch does not affect. CI uses Xcode 27.3 on macOS.
@@ -43,6 +43,18 @@ swift test -Xswiftc -warnings-as-errors
 
 The Go version is in [go.mod](Tests/KernelGuest/go.mod).
 
+### Swift checks on Linux
+
+A Linux machine can run part of the Swift code. [The Linux guide](Docs/LinuxSwift.md) lists the supported systems and tools.
+
+```sh
+swift_bin=$(Tools/linux-swift.sh) && export PATH="$swift_bin:$PATH"
+swift build -Xswiftc -warnings-as-errors
+swift test -Xswiftc -warnings-as-errors
+```
+
+CI runs the last two commands on Ubuntu. When the Linux checks were added, they ran 329 of the 827 Swift tests. A Mac runs all of them.
+
 ### Python tests
 
 CI runs these on Linux. They need Python 3 and GNU Make.
@@ -52,7 +64,10 @@ python3 -B -m unittest discover -s Tests/Android -v
 python3 -B -m unittest discover -s Tests/Acceptance -v
 python3 -B -m unittest discover -s Tests/Compatibility -v
 python3 -B -m unittest discover -s Tests/CI -v
+python3 -B -m unittest discover -s Tests/Docs -v
 ```
+
+`Tests/Docs` checks the links, anchors and repository paths in the Markdown files.
 
 ### Guest service Java tests
 
@@ -64,12 +79,13 @@ sh Tests/GuestService/run.sh
 
 ### Guest service build, on x86-64 Linux
 
-This builds the unsigned guest APK with the repacker's pinned tools, which it downloads. Keep the work directory outside the repository.
+This builds the unsigned guest APK and the signed [probe app](Tests/Probe/README.md) with the repacker's pinned tools, which it downloads. Keep the work directory outside the repository.
 
 ```sh
 python3 -B -m unittest -v Tests.Android.test_guest_contract Tests.Android.test_remix_parity
 guest=$(mktemp -d)
-python3 -B Android/Image/remix/check_guest.py "$guest"
+python3 -B -m unittest discover -s Tests/Probe -v
+python3 -B Android/Image/remix/check_guest.py "$guest" --probe
 ```
 
 ### Linux guest program
@@ -114,23 +130,15 @@ Then test the release engine, which has every patch.
 cd "$work/engine/engine/hvf"
 export AVO_VMM_MUTE=1
 export TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
-skip=()
-for test in tiny_guest_traps_mmio_and_psci \
-    machine::pause_tests::a_pause_stops_the_vcpus_and_their_counter \
-    machine::pause_tests::each_vcpu_reports_its_clusters_core \
-    machine::pause_tests::memory_given_back_is_the_macs_again \
-    machine::pause_tests::a_vcpu_waits_for_memory_on_its_way_and_goes_on; do
-  skip+=(--skip "$test")
-done
-cargo test --workspace --locked -- --exact "${skip[@]}"
+cargo test --workspace --locked -- --skip hypervisor_tests
 ```
 
-CI skips those five because its runner has no access to Hypervisor.framework. Last, test the developer engine from the commit before the first hardening patch.
+CI skips the tests in `hypervisor_tests` modules because its runner has no access to Hypervisor.framework. Last, test the developer engine from the commit before the first hardening patch.
 
 ```sh
 harden=$(git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" {print $1; exit}')
 git switch --detach "${harden:?}^"
-cargo test --workspace --locked -- --exact "${skip[@]}"
+cargo test --workspace --locked -- --skip hypervisor_tests
 ```
 
 ### Renderer, on an Apple silicon Mac
@@ -144,7 +152,7 @@ diff -ru "$work/original" Tools/Engine/renderer-patches
 Tools/Engine/build-renderer.sh
 ```
 
-The build runs `sequence_number_test` and `surface_copy_test` on the Mac's GPU. Leave `RENDERER_SKIP_TESTS` unset.
+The build runs `sequence_number_test`, `surface_copy_test` and `draw_count_test`. They need the Mac's GPU. Leave `RENDERER_SKIP_TESTS` unset.
 
 ### UI smoke, on macOS
 
