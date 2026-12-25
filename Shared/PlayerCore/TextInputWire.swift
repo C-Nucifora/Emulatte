@@ -104,6 +104,8 @@ enum TextInputEvent: Equatable, Sendable {
   case caret(Caret?)
   /// The guest has dealt with every operation up to this number.
   case applied(UInt64)
+  /// The guest is well and still waits for the app to run what was typed.
+  case busy
   /// Something other than this session's operations moved the caret. What operations up to
   /// this number typed may no longer sit before it.
   case moved(through: UInt64, composing: Bool)
@@ -143,6 +145,8 @@ enum TextInputEvent: Equatable, Sendable {
     case "applied":
       guard let seq = frame.seq else { throw GuestError.invalidReply }
       return .applied(seq)
+    case "busy":
+      return .busy
     case "moved":
       guard let seq = frame.seq else { throw GuestError.invalidReply }
       return .moved(through: seq, composing: frame.composing ?? false)

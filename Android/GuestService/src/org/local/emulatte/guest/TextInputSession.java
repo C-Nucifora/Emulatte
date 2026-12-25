@@ -37,6 +37,8 @@ final class TextInputSession {
             int selectionStart, int selectionEnd, int code, int meta, int[] keys, int skipped,
             boolean settle) {}
 
+    static final String BUSY = frame("busy");
+
     /** Events waiting for the Mac to read them. A Mac that falls this far behind is cut off. */
     private static final int MAX_EVENTS = 256;
     /** Operations read but not yet applied. Reading stops here until the main thread catches up. */

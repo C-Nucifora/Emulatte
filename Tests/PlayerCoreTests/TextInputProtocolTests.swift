@@ -267,6 +267,39 @@
     }
   }
 
+  extension TextInputProtocolTests {
+    /// An app that hangs is not a guest that hangs. Dropping the session would type the rest of
+    /// a password as raw keys, in Android's layout.
+    @Test func aGuestThatWaitsForAnAppIsKept() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "text.attach", "port": 1])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.reply(#"{"v":1,"ok":true,"event":"idle"}"#)
+          try guest.expectRequest(["v": 1, "op": "commit", "seq": 1, "text": "a"])
+          // Three times as long as the session would wait in silence.
+          for _ in 0..<15 {
+            Thread.sleep(forTimeInterval: 0.1)
+            try guest.reply(#"{"v":1,"ok":true,"event":"busy"}"#)
+          }
+          try guest.reply(#"{"v":1,"ok":true,"event":"applied","seq":1}"#)
+          try guest.expectRequest(["v": 1, "op": "commit", "seq": 2, "text": "b"])
+          try guest.waitForClose()
+        },
+        test: { client in
+          let probe = await SessionProbe(client: client, port: 1)
+          await probe.session.setTimings(patience: .milliseconds(500), retryDelay: .seconds(30))
+          await probe.start()
+          #expect(await probe.next() == .lost)
+          #expect(await probe.session.commit("a", replacing: 0) == 1)
+          #expect(await probe.next() == .applied(1))
+          #expect(await probe.session.commit("b", replacing: 0) == 2)
+          try await Task.sleep(for: .milliseconds(200))
+          await probe.session.stop()
+        })
+    }
+  }
+
   extension TextInputSession {
     fileprivate func setTimings(patience: Duration, retryDelay: Duration) {
       self.patience = patience

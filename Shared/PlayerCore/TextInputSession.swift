@@ -37,7 +37,8 @@ public protocol TextInputSessionDelegate: AnyObject {
 public final class TextInputSession {
   public weak var delegate: (any TextInputSessionDelegate)?
 
-  /// A guest that leaves an operation unanswered this long is taken to be stuck.
+  /// A guest that leaves an operation unanswered this long, and does not say that it waits for
+  /// the app, is taken to be stuck.
   var patience = Duration.seconds(5)
   var retryDelay = Duration.seconds(2)
 
@@ -48,6 +49,8 @@ public final class TextInputSession {
   private var watchdog: Task<Void, Never>?
   private var sequence: UInt64 = 0
   private var applied: UInt64 = 0
+  /// How often the guest has said that it waits for the app.
+  private var busyReports = 0
   /// Raw keys the next operation names. See `keysSent`.
   private var keys: [Int] = []
   private var skippedKeys = 0
@@ -184,6 +187,8 @@ public final class TextInputSession {
       delegate?.textInputApplied(through: sequence)
     case .moved(let sequence, let composing):
       delegate?.textInputDisplaced(through: sequence, composing: composing)
+    case .busy:
+      busyReports += 1
     case .ready, nil:
       break
     }
@@ -206,14 +211,16 @@ public final class TextInputSession {
     guard watchdog == nil else { return }
     watchdog = Task { [weak self] in
       while !Task.isCancelled {
-        guard let newest = self?.sequence, let patience = self?.patience else { return }
+        guard let newest = self?.sequence, let patience = self?.patience,
+          let reports = self?.busyReports
+        else { return }
         do { try await Task.sleep(for: patience) } catch { return }
         guard let self, !Task.isCancelled else { return }
         if self.applied >= self.sequence {
           self.watchdog = nil
           return
         }
-        if self.applied < newest {
+        if self.applied < newest, self.busyReports == reports {
           self.watchdog = nil
           self.connection?.close()
           return

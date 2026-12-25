@@ -75,6 +75,12 @@ final class TextInputRules {
                         || "com.android.settings".equals(packageName));
     }
 
+    /**
+     * How often the Mac hears that an app has yet to run what it typed. It gives a silent guest
+     * up after five seconds.
+     */
+    static final long BUSY_REPORT_MILLIS = 1_000;
+
     /** Android shows the lock screen's password and PIN on its first display. */
     static final int LOCK_SCREEN_PORT = 0;
 

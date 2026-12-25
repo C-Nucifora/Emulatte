@@ -630,6 +630,7 @@ Events carry `v`, `ok: true` and `event`.
 | `idle` | optional `password`. No editor on this display takes text from the Mac. |
 | `caret` | `rect` as `[left, top, right, bottom]` and `size` as `[width, height]`, or neither |
 | `applied` | `seq` |
+| `busy` | none. The app has yet to run an operation from a second ago or longer. |
 | `moved` | `seq`, `composing` |
 
 Operations carry `v`, `op` and `seq`, a number that grows with every operation on the connection. [Order](#order-of-keys-and-text) explains `keys` and `skipped`, which any of them may carry.
@@ -686,6 +687,7 @@ Limits:
 - A key can also pass after the guest gave up on it. The guest expects such a key before those that the next operation names, so that it does not stand in for the same key pressed again. If only the named ones have passed, the guest waits out the 100 ms once more and goes on. After two such operations it stops expecting the late key. Android gives a key no number, so after several stalls in a row the guest can still take one press for another.
 - The guest waits 250 ms for the next editor after a closed connection.
 - The Mac stops holding a key after 1 second without `applied`. The order can break then. It takes an app that is stuck for that long. The limit has to be longer than the guest's own waits above.
+- The Mac gives up a session that leaves an operation unanswered for 5 seconds. Keys are then raw again, and a letter is what Android's layout says. An app that hangs must not cause that, so the guest sends `busy` every second while it waits for one, and each `busy` starts the 5 seconds over. The text reaches the app when it recovers.
 - The wait for an answer is Android's, two seconds. It happens on a thread of its own, so a stuck app delays `applied` and not the rest of the guest service.
 - An editor that runs its `InputConnection` on a thread of its own decides the order behind that thread itself. Chromium does that. It answers `getCursorCapsMode` only after its UI thread and the page have caught up (`ThreadedInputConnection.requestAndWaitForTextInputState`), which is why the guest waits with that call. Whether a web page then sees keys and text in order needs a device.
 - A key that goes out in the moment an editor takes or loses input may not be named.

@@ -55,7 +55,8 @@ public final class TextInputService extends InputMethodService {
     private static BroadcastReceiver sLockScreen;
 
     /** An operation and the session it came from. */
-    private record Pending(TextInputSession session, TextInputSession.Operation operation) {}
+    private record Pending(TextInputSession session, TextInputSession.Operation operation,
+            long since) {}
 
     /**
      * An editor's connection, and what the thread that waits on it knows about it. Only that
@@ -110,6 +111,7 @@ public final class TextInputService extends InputMethodService {
     private static final ArrayDeque<Pending> sUnconfirmed = new ArrayDeque<>();
     private static final Runnable sPump = TextInputService::pump;
     private static final Runnable sTimer = TextInputService::pump;
+    private static final Runnable sBusy = TextInputService::reportBusy;
     /** Goes up when the queue is emptied. A confirm from before that is ignored. */
     private static int sRound;
     private static final ExecutorService sConfirms = Executors.newSingleThreadExecutor(work -> {
@@ -231,10 +233,42 @@ public final class TextInputService extends InputMethodService {
             session.applied(operation);
             return;
         }
-        sPending.addLast(new Pending(session, operation));
-        sOrder.add(operation.keys(), operation.skipped(), operation.settle(),
-                SystemClock.uptimeMillis());
+        long now = SystemClock.uptimeMillis();
+        if (sPending.isEmpty() && sUnconfirmed.isEmpty()) {
+            sMain.removeCallbacks(sBusy);
+            sMain.postDelayed(sBusy, TextInputRules.BUSY_REPORT_MILLIS);
+        }
+        sPending.addLast(new Pending(session, operation, now));
+        sOrder.add(operation.keys(), operation.skipped(), operation.settle(), now);
         pump();
+    }
+
+    /**
+     * Tells the Mac that this service is well and waits for an app. Without that the Mac takes
+     * a long silence for a dead session, and then types raw keys in Android's own layout.
+     */
+    private static void reportBusy() {
+        if (sPending.isEmpty() && sUnconfirmed.isEmpty()) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        for (TextInputSession session : sSessions) {
+            if (waitsSince(session, sPending, now) || waitsSince(session, sUnconfirmed, now)) {
+                session.send(TextInputSession.BUSY);
+            }
+        }
+        sMain.postDelayed(sBusy, TextInputRules.BUSY_REPORT_MILLIS);
+    }
+
+    /** The oldest of a session's operations comes first. */
+    private static boolean waitsSince(TextInputSession session, ArrayDeque<Pending> queue,
+            long now) {
+        for (Pending waiting : queue) {
+            if (waiting.session() == session) {
+                return now - waiting.since() >= TextInputRules.BUSY_REPORT_MILLIS;
+            }
+        }
+        return false;
     }
 
     private static void pump() {
@@ -299,6 +333,7 @@ public final class TextInputService extends InputMethodService {
     private static void flush() {
         sRound++;
         sMain.removeCallbacks(sTimer);
+        sMain.removeCallbacks(sBusy);
         for (Pending waiting : sPending) {
             waiting.session().taken(waiting.operation());
             waiting.session().applied(waiting.operation());
