@@ -190,14 +190,8 @@ struct Manifest: Sendable {
     return true
   }
 
-  /// brand/product/device:release/id/incremental:type/tags, in ASCII without spaces.
   private static func fingerprint(_ value: Any?) throws -> String {
-    guard let text = value as? String, text.utf8.count <= 255,
-      text.utf8.allSatisfy({ (33...126).contains($0) })
-    else { throw ImageStoreError.badManifest }
-    let groups = text.split(separator: ":", omittingEmptySubsequences: false)
-      .map { $0.split(separator: "/", omittingEmptySubsequences: false) }
-    guard groups.map(\.count) == [3, 3, 2], groups.joined().allSatisfy({ !$0.isEmpty })
+    guard let text = value as? String, AndroidFacts.isFingerprint(text)
     else { throw ImageStoreError.badManifest }
     return text
   }

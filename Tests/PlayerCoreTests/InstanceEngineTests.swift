@@ -234,6 +234,33 @@ struct InstanceEngineTests {
     }
   }
 
+  @Test func aVerifiedPackageRecoversThePendingReleaseAfterRecordLoss() throws {
+    try withInstance { tools, first, images, release in
+      let folder = tools.store.directory(first.id)
+      let result = try tools.update(first.id, images: images, release: release)
+      #expect(result.refusal == nil)
+      let expected = InstanceRecord.Release(release)
+      try FileManager.default.removeItem(at: folder.appending(path: InstanceRecord.fileName))
+
+      let lost = try tools.snapshot(of: first.id, known: [TestRelease.make(3)])
+      #expect(lost.id == first.id && lost.state.kind == .pending && lost.pendingFingerprint == nil)
+      #expect(lost.record.release == nil && lost.record.waiting == nil)
+      let found = try tools.snapshot(of: first.id, known: [expected])
+      #expect(found.pendingFingerprint == release.android.fingerprint)
+      #expect(try InstanceRecord.read(in: folder)?.waiting == expected)
+
+      // The label alone cannot make facts from a different release correct.
+      let stale = InstanceRecord.Release(
+        version: expected.version, sequence: expected.sequence, identity: expected.identity,
+        android: TestRelease.make(3).android)
+      try InstanceRecord.update(in: folder) { $0.waiting = stale }
+      #expect(try tools.snapshot(of: first.id).pendingFingerprint == nil)
+      let repaired = try tools.snapshot(of: first.id, known: [expected])
+      #expect(repaired == found)
+      #expect(try InstanceRecord.read(in: folder)?.waiting == expected)
+    }
+  }
+
   @Test func maintenanceTargetsOneInstanceAndOnePendingUpdate() throws {
     try withInstance { tools, first, images, release in
       let store = tools.store

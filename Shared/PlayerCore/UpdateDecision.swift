@@ -112,6 +112,20 @@ public struct InstanceSnapshot: Equatable, Sendable {
 
   public var id: UUID { record.id }
 
+  /// Only a release identified by the pending disks can authorize confirmation.
+  /// The engine supplies their label and the signing key, but no fingerprint.
+  var pendingFingerprint: String? {
+    guard state.kind == .pending, let release = record.waiting,
+      let label = state.current?.label, !label.isEmpty, label == release.identity,
+      label != state.previous?.label, state.boot == .green(key: release.android.avbKeySha256)
+    else { return nil }
+    if let android = state.android, android.patch != release.android.securityPatch { return nil }
+    let fingerprint = release.android.fingerprint
+    guard AndroidFacts.isFingerprint(fingerprint), fingerprint != record.release?.android.fingerprint
+    else { return nil }
+    return fingerprint
+  }
+
   public func decision(for release: ImageRelease) -> UpdateDecision {
     UpdateDecision.decide(
       offered: release, running: record.release, state: state, engine: engine,

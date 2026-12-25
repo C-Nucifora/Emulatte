@@ -24,8 +24,8 @@ final class InstanceUpdates: ObservableObject {
   private unowned let session: RuntimeManager
   /// A later selection cannot redirect a read, and a new boot of the same
   /// instance cannot receive an old confirmation.
-  private var boot: (token: UUID, plan: RuntimePlan, settings: RuntimeConfiguration)?
-  private var control: EngineControl?
+  private var boot: (plan: RuntimePlan, settings: RuntimeConfiguration)?
+  private var connection: (guest: GuestClient, control: EngineControl)?
   private var reading: Task<Void, Never>?
   private var answering: Task<Void, Never>?
 
@@ -94,20 +94,18 @@ final class InstanceUpdates: ObservableObject {
     }
     problem = nil
     snapshot = found
-    perform(
-      flow.handle(
-        .read(
-          found.state, expected: found.record.waiting?.android.fingerprint,
-          previous: found.record.release?.android.fingerprint)))
+    let before = flow.attempt
+    perform(flow.handle(.read(found)))
+    if flow.attempt != before { askGuest() }
   }
 
   func engineStarted(_ plan: RuntimePlan, token: UUID) {
     reading?.cancel()
-    boot = (token, plan, session.settings)
+    boot = (plan, session.settings)
     milestones = []
     bootStarted = nil
     if let found = plan.snapshot { take(found) }
-    perform(flow.handle(.started))
+    perform(flow.handle(.started(token)))
   }
 
   func milestone(_ milestone: BootMilestones) {
@@ -119,18 +117,23 @@ final class InstanceUpdates: ObservableObject {
   /// The guest service answers. While an update waits, ask which Android it is
   /// until it says. Its answer is what confirms the update.
   func guestReady(_ guest: GuestClient, control: EngineControl) {
-    self.control = control
-    answering?.cancel()
+    connection = (guest, control)
     guard isWaiting else {
       // A first start has just made the instance. Learn its size and release.
       refresh()
       return
     }
+    askGuest()
+  }
+
+  private func askGuest() {
+    answering?.cancel()
+    guard let guest = connection?.guest, let attempt = flow.attempt else { return }
     answering = Task { [weak self] in
       while !Task.isCancelled {
         if let info = try? await guest.imageInfo() {
           guard let self, !Task.isCancelled else { return }
-          self.perform(self.flow.handle(.answered(fingerprint: info.fingerprint)))
+          self.perform(self.flow.handle(.answered(fingerprint: info.fingerprint, attempt: attempt)))
           return
         }
         try? await Task.sleep(for: .seconds(2))
@@ -142,7 +145,7 @@ final class InstanceUpdates: ObservableObject {
     boot = nil
     answering?.cancel()
     answering = nil
-    control = nil
+    connection = nil
     bootStarted = nil
     milestones = []
     reading?.cancel()
@@ -213,14 +216,12 @@ final class InstanceUpdates: ObservableObject {
       case .stop:
         if let id = snapshot?.id, boot?.plan.selection?.id == id { session.endForUpdate() }
       case .revert(let automatic): revert(automatic: automatic)
-      case .confirm(let current): confirm(current)
-      case .confirmAgain(let current):
-        guard let token = boot?.token else { continue }
+      case .confirm(let attempt): confirm(attempt)
+      case .confirmAgain(let attempt):
         Task { [weak self] in
           try? await Task.sleep(for: UpdateFlow.confirmRetry)
-          guard let self, self.boot?.token == token, self.flow.waiting?.current == current,
-            !self.flow.isGoingBack, case .notSaved? = self.flow.waiting?.confirm else { return }
-          self.confirm(current)
+          guard let self, case .notSaved? = self.flow.waiting?.confirm else { return }
+          self.confirm(attempt)
         }
       case .readState: refresh()
       case .ask(let question): ask(question)
@@ -235,16 +236,13 @@ final class InstanceUpdates: ObservableObject {
     }
   }
 
-  private func confirm(_ current: Int) {
-    guard let control, let token = boot?.token else {
-      perform(flow.handle(.confirm(.refused(reason: "The engine is not connected."))))
-      return
-    }
-    control.post(.updateConfirm(current: current)) { [weak self] result in
+  private func confirm(_ attempt: UpdateFlow.Attempt) {
+    guard attempt == flow.attempt, let control = connection?.control else { return }
+    control.post(.updateConfirm(current: attempt.current)) { [weak self] result in
       let answer = ConfirmAnswer(result)
       Task { @MainActor in
-        guard let self, self.boot?.token == token, self.flow.waiting?.current == current else { return }
-        self.perform(self.flow.handle(.confirm(answer)))
+        guard let self, self.boot != nil else { return }
+        self.perform(self.flow.handle(.confirm(answer, attempt: attempt)))
       }
     }
   }

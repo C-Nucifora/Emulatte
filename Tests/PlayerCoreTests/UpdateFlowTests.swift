@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import PlayerCore
@@ -80,7 +81,7 @@ struct UpdateFlowTests {
     app.engine.unsavedConfirms = 1_000
     _ = app.update(to: second, .bootsSilently)
     var flow = app.flow
-    _ = flow.handle(.started)
+    _ = flow.handle(.started(UUID()))
     #expect(flow.stage(sinceStart: nil) == .starting)
     #expect(flow.stage(sinceStart: .seconds(100_000)) == .starting)
   }
@@ -131,7 +132,7 @@ struct UpdateFlowTests {
       var app = Harness()
       _ = app.update(to: second)
       let state = app.engine.state
-      app.send(.started)
+      app.send(.started(UUID()))
       app.send(.exited(refusal, asked: false, androidRan: false, state: state))
       #expect(app.told == [.ownMistake(refusal)])
       #expect(app.engine.state.kind == .pending && app.asked.isEmpty && app.starts == 0)
@@ -142,7 +143,7 @@ struct UpdateFlowTests {
     var app = Harness()
     _ = app.update(to: second)
     let state = app.engine.state
-    app.send(.started)
+    app.send(.started(UUID()))
     app.send(.exited(EngineRefusal(status: 75, lastError: nil), asked: false, androidRan: false, state: state))
     #expect(app.told.isEmpty && app.asked.isEmpty && app.starts == 0)
     #expect(app.flow.waiting != nil)
@@ -190,14 +191,119 @@ struct UpdateFlowTests {
     #expect(app.confirms == 0 && app.engine.state.kind == .pending)
     #expect(app.flow.stage(sinceStart: nil) == .otherRelease(TestRelease.make(1).android.fingerprint))
 
-    // Without a note of the new release, any other answer than the old one counts.
-    var lost = Harness()
-    _ = lost.update(to: second, .answersAs("another/build"))
-    lost.record.waiting = nil
-    lost.relaunch()
-    #expect(lost.flow.waiting?.expected == nil && lost.flow.waiting?.previous != nil)
-    lost.start()
-    #expect(lost.confirms == 1 && lost.engine.state.kind == .confirmed)
+    var unknown = Harness()
+    _ = unknown.update(to: second, .answersAs(TestRelease.make(3).android.fingerprint))
+    unknown.start()
+    #expect(unknown.confirms == 0 && unknown.engine.deleted.isEmpty)
+  }
+
+  @Test func missingOrStaleReleaseNotesKeepBothCopies() {
+    for previous in [TestRelease.make(1), nil] {
+      for note in [TestRelease.make(3), nil] {
+        var app = Harness()
+        _ = app.update(to: second)
+        app.record.release = previous
+        app.record.waiting = note
+        app.relaunch()
+        #expect(app.flow.waiting?.expected == nil)
+        #expect(app.flow.stage(sinceStart: nil) == .unidentified)
+        app.start()
+        #expect(app.flow.attempt == nil && app.confirms == 0)
+        #expect(app.engine.state.kind == .pending && app.engine.deleted.isEmpty)
+        #expect(UpdateText.stage(.unidentified).contains("Instance.json"))
+        app.send(.goBack)
+        #expect(app.engine.state.kind == .confirmed && app.engine.deleted == [2])
+      }
+    }
+  }
+
+  @Test func aMatchingSavedReleaseRecoversTheFingerprint() {
+    var app = Harness()
+    _ = app.update(to: second)
+    app.record.release = nil
+    app.record.waiting = TestRelease.make(3)
+    app.relaunch(known: [TestRelease.make(3), second])
+    #expect(app.record.waiting == second)
+    app.start()
+    #expect(app.confirms == 1 && app.engine.deleted == [1])
+
+    var moved = Harness()
+    _ = moved.update(to: second)
+    moved.record.release = second
+    moved.record.waiting = nil
+    moved.relaunch()
+    moved.start()
+    #expect(moved.confirms == 1 && moved.record.release == second)
+  }
+
+  @Test func contradictoryReleaseNotesNeverAuthorizeConfirmation() {
+    var app = Harness()
+    _ = app.update(to: second)
+    // A note for different images must not authorize a matching guest reply.
+    app.record.waiting = TestRelease.make(3, patch: "2027-01-05")
+    #expect(app.snapshot.pendingFingerprint == nil)
+    // The same label on a release with the wrong signed patch is stale too.
+    app.record.waiting = TestRelease.make(2, patch: "2026-11-05")
+    #expect(app.snapshot.pendingFingerprint == nil)
+    for fingerprint in ["", " ", "unknown", TestRelease.make(1).android.fingerprint] {
+      app.record.waiting = .init(
+        version: second.version, sequence: second.sequence, identity: second.identity,
+        android: .init(
+          avbKeySha256: TestRelease.key, fingerprint: fingerprint, rollbackIndex: 1,
+          securityPatch: second.android.securityPatch))
+      #expect(app.snapshot.pendingFingerprint == nil)
+    }
+    app.record.release = second
+    app.read()
+    #expect(app.flow.waiting?.expected == nil)
+    app.read(known: [second])
+    #expect(app.flow.waiting?.expected == second.android.fingerprint)
+  }
+
+  @Test func aLateGuestReplyOrConfirmCannotFinishAnotherBoot() throws {
+    var app = Harness()
+    _ = app.update(to: second, .staysLocked)
+    app.start()
+    let old = try #require(app.flow.attempt)
+    let answer = UpdateFlow.Event.answered(fingerprint: second.android.fingerprint, attempt: old)
+    #expect(app.flow.handle(answer) == [.confirm(old)])
+    let failed = UpdateFlow.Event.confirm(.notSaved(reason: "full"), attempt: old)
+    #expect(app.flow.handle(failed).contains(.confirmAgain(old)))
+    let exit = app.engine.stop()
+    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    app.send(.confirm(.confirmed, attempt: old))
+    #expect(app.flow.waiting != nil && app.told.isEmpty)
+    app.start()
+    let fresh = try #require(app.flow.attempt)
+    #expect(old.current == fresh.current && old != fresh)
+    app.send(answer)
+    app.send(failed)
+    app.send(.confirm(.confirmed, attempt: old))
+    app.send(.confirm(.confirmed, attempt: fresh))
+    #expect(app.confirms == 0 && app.told.isEmpty && app.flow.waiting?.confirm == .notSent)
+    #expect(app.flow.handle(.answered(fingerprint: second.android.fingerprint, attempt: fresh)) == [.confirm(fresh)])
+    app.send(.confirm(.confirmed, attempt: old))
+    #expect(app.flow.waiting?.confirm == .sent && app.told.isEmpty)
+    app.send(.confirm(app.engine.confirm(fresh.current), attempt: fresh))
+    #expect(app.told == [.confirmed] && app.engine.deleted == [1])
+  }
+
+  @Test func losingTheRecordInvalidatesAnOutstandingRetry() throws {
+    var app = Harness()
+    _ = app.update(to: second, .staysLocked)
+    app.start()
+    let attempt = try #require(app.flow.attempt)
+    #expect(app.flow.handle(.answered(fingerprint: second.android.fingerprint, attempt: attempt)) == [.confirm(attempt)])
+    _ = app.flow.handle(.confirm(.notSaved(reason: "full"), attempt: attempt))
+    app.record.waiting = nil
+    app.read()
+    #expect(app.flow.attempt == nil && app.flow.waiting?.confirm == .notSent)
+    app.send(.answered(fingerprint: second.android.fingerprint, attempt: attempt))
+    app.send(.confirm(.confirmed, attempt: attempt))
+    #expect(app.engine.deleted.isEmpty && app.told.isEmpty && app.flow.waiting?.expected == nil)
+    app.read(known: [second])
+    app.answer(second.android.fingerprint)
+    #expect(app.confirms == 1 && app.told == [.confirmed])
   }
 
   @Test func aNewLaunchCarriesOnFromWhatTheEngineSays() {
@@ -227,14 +333,16 @@ struct UpdateFlowTests {
     #expect(early.record.release == TestRelease.make(1) && early.record.waiting == nil)
   }
 
-  @Test func otherDisksThanExpectedMeanReadingTheStateAgain() {
+  @Test func otherDisksThanExpectedMeanReadingTheStateAgain() throws {
     var app = Harness()
     _ = app.update(to: second)
     var flow = app.flow
-    _ = flow.handle(.started)
-    #expect(flow.handle(.answered(fingerprint: second.android.fingerprint)) == [.confirm(current: 2)])
-    #expect(flow.handle(.answered(fingerprint: second.android.fingerprint)).isEmpty)
-    #expect(flow.handle(.confirm(.otherDisks)) == [.readState])
+    _ = flow.handle(.started(UUID()))
+    let attempt = try #require(flow.attempt)
+    let reply = UpdateFlow.Event.answered(fingerprint: second.android.fingerprint, attempt: attempt)
+    #expect(flow.handle(reply) == [.confirm(attempt)])
+    #expect(flow.handle(reply).isEmpty)
+    #expect(flow.handle(.confirm(.otherDisks, attempt: attempt)) == [.readState])
   }
 
   @Test func goingBackFromAConfirmedUpdateIsTooLate() {
@@ -260,10 +368,14 @@ struct UpdateFlowTests {
     #expect(engine.update(Harness.images(second)) == nil)
     let new = try #require(engine.current)
     #expect(new > old + 1)
-    var flow = UpdateFlow()
-    _ = flow.handle(.read(engine.state, expected: second.android.fingerprint, previous: nil))
-    _ = flow.handle(.started)
-    #expect(flow.handle(.answered(fingerprint: second.android.fingerprint)) == [.confirm(current: new)])
+    var app = Harness()
+    app.engine = engine
+    app.read(known: [second])
+    app.send(.started(UUID()))
+    let attempt = try #require(app.flow.attempt)
+    #expect(attempt.current == new)
+    let reply = UpdateFlow.Event.answered(fingerprint: second.android.fingerprint, attempt: attempt)
+    #expect(app.flow.handle(reply) == [.confirm(attempt)])
     #expect(engine.revert() == nil)
     #expect(engine.update(Harness.images(second)) == nil)
     #expect(try #require(engine.current) > new)
@@ -273,7 +385,7 @@ struct UpdateFlowTests {
     var app = Harness()
     _ = app.update(to: second)
     var flow = app.flow
-    _ = flow.handle(.started)
+    _ = flow.handle(.started(UUID()))
     let newer = InstanceState(
       kind: .pending, current: .init(number: 9, label: "later", vbmeta: nil),
       previous: .init(number: 7, label: "previous", vbmeta: nil))

@@ -67,10 +67,14 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
   /// hand. `known` are other releases the app can vouch for, such as the one in
   /// the image store.
   public mutating func follow(_ state: InstanceState, known: [Release] = []) {
-    let candidates = [release, waiting].compactMap { $0 } + known
+    let saved = [release, waiting].compactMap { $0 }
     func find(_ disks: InstanceState.Disks?) -> Release? {
-      guard let label = disks?.label else { return nil }
-      return candidates.first { $0.identity == label }
+      guard let label = disks?.label, !label.isEmpty else { return nil }
+      // A verified package can repair a stale note. Conflicting local notes
+      // alone cannot identify the release that will lose its rollback copy.
+      if let verified = known.first(where: { $0.identity == label }) { return verified }
+      let matches = saved.filter { $0.identity == label }
+      return matches.first == matches.last ? matches.first : nil
     }
     switch state.kind {
     case .confirmed:

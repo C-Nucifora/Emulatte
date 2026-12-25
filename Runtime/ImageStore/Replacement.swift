@@ -52,6 +52,15 @@ public struct AndroidFacts: Codable, Equatable, Sendable {
     self.securityPatch = securityPatch
   }
 
+  /// The manifest and the saved release use the same Android build fingerprint.
+  /// brand/product/device:release/id/incremental:type/tags, in ASCII without spaces.
+  public static func isFingerprint(_ text: String) -> Bool {
+    guard text.utf8.count <= 255, text.utf8.allSatisfy({ (33...126).contains($0) }) else { return false }
+    let groups = text.split(separator: ":", omittingEmptySubsequences: false)
+      .map { $0.split(separator: "/", omittingEmptySubsequences: false) }
+    return groups.map(\.count) == [3, 3, 2] && groups.joined().allSatisfy({ !$0.isEmpty })
+  }
+
   /// Android and KeyMint refuse data that a newer system has used.
   public func isOlder(than other: Self) -> Bool {
     let (mine, theirs) = (securityPatch, other.securityPatch)

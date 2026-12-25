@@ -3,8 +3,8 @@ import Foundation
 /// What the app does while an update waits for its confirm. It holds no files,
 /// processes or windows. The app tells it what happened and does what it answers.
 ///
-/// The engine keeps the old release untouched until the confirm. So every
-/// failure before that has one safe answer, which is to go back.
+/// The engine keeps the old release untouched until confirmation. Only the
+/// identified new release can authorize deleting that copy.
 public struct UpdateFlow: Equatable, Sendable {
   /// How long Android may take from `milestone start` to `milestone boot` before
   /// the app suggests going back. A first boot took 30 seconds on an M3 Pro.
@@ -14,17 +14,24 @@ public struct UpdateFlow: Equatable, Sendable {
 
   /// An update that waits.
   public struct Waiting: Equatable, Sendable {
+    fileprivate let disks: InstanceState.Disks
     /// The number of the `disks-<n>` folder that holds the new release.
-    public let current: Int
+    public var current: Int { disks.number }
     public var attempts: Int
-    /// The fingerprint that the new release reports. Nil if the app lost its note.
-    public var expected: String?
-    /// The fingerprint of the release before it.
-    public var previous: String?
+    /// Nil if the release cannot be identified from the engine's label.
+    public fileprivate(set) var expected: String?
     public var milestones: BootMilestones = []
     /// What Android answered, if that was not the new release.
     public var otherAnswer: String?
     public var confirm = Confirm.notSent
+  }
+
+  /// A guest reply or a scheduled retry belongs to one boot of one release.
+  public struct Attempt: Equatable, Sendable {
+    fileprivate let boot: UUID
+    fileprivate let disks: InstanceState.Disks
+    fileprivate let expected: String
+    public var current: Int { disks.number }
   }
 
   public enum Confirm: Equatable, Sendable {
@@ -67,9 +74,9 @@ public struct UpdateFlow: Equatable, Sendable {
     /// Run `update --revert`, read `state`, then send `reverted`. `automatic`
     /// says that the app decided it, because the new release failed its check.
     case revert(automatic: Bool)
-    case confirm(current: Int)
+    case confirm(Attempt)
     /// Send the confirm again after `confirmRetry`.
-    case confirmAgain(current: Int)
+    case confirmAgain(Attempt)
     /// Read `state` and send `read`.
     case readState
     case ask(Question)
@@ -77,14 +84,13 @@ public struct UpdateFlow: Equatable, Sendable {
   }
 
   public enum Event: Equatable, Sendable {
-    /// What `state` says, with the fingerprints from the app's record.
-    case read(InstanceState, expected: String?, previous: String?)
+    case read(InstanceSnapshot)
     /// The engine process runs.
-    case started
+    case started(UUID)
     case milestone(BootMilestones)
     /// The guest service answered `image.info`.
-    case answered(fingerprint: String)
-    case confirm(ConfirmAnswer)
+    case answered(fingerprint: String, attempt: Attempt)
+    case confirm(ConfirmAnswer, attempt: Attempt)
     /// The engine ended. `asked` says that the person or the app stopped it.
     /// `state` is what the engine says afterwards.
     case exited(EngineRefusal, asked: Bool, androidRan: Bool, state: InstanceState?)
@@ -101,7 +107,12 @@ public struct UpdateFlow: Equatable, Sendable {
   }
 
   public private(set) var waiting: Waiting?
-  public private(set) var running = false
+  private var boot: UUID?
+  public var running: Bool { boot != nil }
+  public var attempt: Attempt? {
+    guard let boot, !isGoingBack, let waiting, let expected = waiting.expected else { return nil }
+    return Attempt(boot: boot, disks: waiting.disks, expected: expected)
+  }
   public private(set) var question: Question?
   private var goingBack: GoingBack?
   /// `attempts` stays 0 for a start that fails before Android runs, so the app
@@ -115,12 +126,12 @@ public struct UpdateFlow: Equatable, Sendable {
 
   public mutating func handle(_ event: Event) -> [Action] {
     switch event {
-    case .read(let state, let expected, let previous):
-      follow(state, expected: expected, previous: previous)
+    case .read(let snapshot):
+      follow(snapshot.state, expected: snapshot.pendingFingerprint)
       return []
 
-    case .started:
-      running = true
+    case .started(let token):
+      boot = token
       question = nil
       waiting?.milestones = []
       waiting?.otherAnswer = nil
@@ -131,26 +142,26 @@ public struct UpdateFlow: Equatable, Sendable {
       if running { waiting?.milestones.formUnion(milestone) }
       return []
 
-    case .answered(let fingerprint):
-      guard running, goingBack == nil, let update = waiting else { return [] }
+    case .answered(let fingerprint, let request):
+      guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
       case .sent, .notSaved: return []
       case .notSent, .refused: break
       }
-      // Without a note of either release, an answer from the service is all the
-      // app can ask for. The engine started the new folder and nothing else.
-      let isNew = update.expected.map { $0 == fingerprint }
-        ?? update.previous.map { $0 != fingerprint } ?? true
-      guard isNew else {
+      guard request.expected == fingerprint else {
         waiting?.otherAnswer = fingerprint
         return []
       }
       waiting?.otherAnswer = nil
       waiting?.confirm = .sent
-      return [.confirm(current: update.current)]
+      return [.confirm(request)]
 
-    case .confirm(let answer):
-      guard let update = waiting else { return [] }
+    case .confirm(let answer, let request):
+      guard request == attempt, let update = waiting else { return [] }
+      switch update.confirm {
+      case .sent, .notSaved: break
+      case .notSent, .refused: return []
+      }
       switch answer {
       case .confirmed:
         waiting = nil
@@ -160,7 +171,7 @@ public struct UpdateFlow: Equatable, Sendable {
         var tries = 1
         if case .notSaved(_, let before) = update.confirm { tries = before + 1 }
         waiting?.confirm = .notSaved(reason: reason, tries: tries)
-        let again = Action.confirmAgain(current: update.current)
+        let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
       case .otherDisks:
         waiting?.confirm = .notSent
@@ -171,13 +182,13 @@ public struct UpdateFlow: Equatable, Sendable {
       }
 
     case .exited(let refusal, let asked, let androidRan, let state):
-      running = false
-      if let state, state.kind == .pending, state.current?.number != waiting?.current {
+      boot = nil
+      if let state, state.kind == .pending, state.current != waiting?.disks {
         // This exit belongs to the previous disks. Never retry or undo a later update.
         self = UpdateFlow()
         return [.readState]
       }
-      if let state { follow(state, expected: waiting?.expected, previous: waiting?.previous) }
+      if let state { follow(state, expected: waiting?.expected) }
       guard let update = waiting else {
         goingBack = nil
         return []
@@ -232,7 +243,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case .reverted(let refusal, let state):
       let reason = goingBack
       goingBack = nil
-      if let state { follow(state, expected: waiting?.expected, previous: waiting?.previous) }
+      if let state { follow(state, expected: state.current == waiting?.disks ? waiting?.expected : nil) }
       guard let refusal else {
         waiting = nil
         restarted = false
@@ -254,20 +265,22 @@ public struct UpdateFlow: Equatable, Sendable {
     }
   }
 
-  private mutating func follow(_ state: InstanceState, expected: String?, previous: String?) {
+  private mutating func follow(_ state: InstanceState, expected: String?) {
     guard state.kind == .pending, let current = state.current else {
       waiting = nil
       question = nil
       restarted = false
       return
     }
-    if waiting?.current == current.number {
+    if waiting?.disks == current {
       waiting?.attempts = state.attempts
-      if let expected { waiting?.expected = expected }
-      if let previous { waiting?.previous = previous }
+      if waiting?.expected != expected {
+        waiting?.expected = expected
+        waiting?.otherAnswer = nil
+        waiting?.confirm = .notSent
+      }
     } else {
-      waiting = Waiting(
-        current: current.number, attempts: state.attempts, expected: expected, previous: previous)
+      waiting = Waiting(disks: current, attempts: state.attempts, expected: expected)
       question = nil
       restarted = false
     }
@@ -277,6 +290,8 @@ public struct UpdateFlow: Equatable, Sendable {
 extension UpdateFlow {
   /// What the update waits for right now.
   public enum Stage: Equatable, Sendable {
+    /// No reliable fingerprint for the pending disks.
+    case unidentified
     /// Android is not running.
     case stopped
     /// Android runs, and the image has said nothing about how far it is.
@@ -300,6 +315,7 @@ extension UpdateFlow {
   public func stage(sinceStart: Duration?) -> Stage? {
     guard let update = waiting else { return nil }
     if isGoingBack { return .goingBack }
+    if update.expected == nil { return .unidentified }
     guard running else { return .stopped }
     switch update.confirm {
     case .sent: return .confirming
@@ -327,6 +343,8 @@ public enum UpdateText {
 
   public static func stage(_ stage: UpdateFlow.Stage) -> String {
     switch stage {
+    case .unidentified:
+      "Emulatte can't identify this update, so it has kept both versions. Stop Android, restore the matching Instance.json from a backup and start Android again."
     case .stopped:
       "The update is installed. Start Android to finish it. Until then you can go back to the previous version."
     case .starting:

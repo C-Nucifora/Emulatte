@@ -196,18 +196,27 @@ struct UpdateHarness {
   }
 
   /// A new launch of the app, which remembers nothing but its record.
-  mutating func relaunch() {
+  mutating func relaunch(known: [InstanceRecord.Release] = []) {
     flow = UpdateFlow()
     engine.running = false
-    read()
+    read(known: known)
   }
 
-  mutating func read() {
-    record.follow(engine.state)
-    send(
-      .read(
-        engine.state, expected: record.waiting?.android.fingerprint,
-        previous: record.release?.android.fingerprint))
+  var snapshot: InstanceSnapshot {
+    InstanceSnapshot(
+      folder: URL(filePath: "/Instances").appending(path: record.id.uuidString),
+      record: record, state: engine.state, engine: [EngineWord.instanceState, EngineWord.updatesInPlace],
+      developerEngine: engine.developer)
+  }
+
+  mutating func read(known: [InstanceRecord.Release] = []) {
+    record.follow(engine.state, known: known)
+    send(.read(snapshot))
+  }
+
+  mutating func answer(_ fingerprint: String) {
+    guard let attempt = flow.attempt else { return }
+    send(.answered(fingerprint: fingerprint, attempt: attempt))
   }
 
   mutating func send(_ event: UpdateFlow.Event) {
@@ -223,19 +232,19 @@ struct UpdateHarness {
       send(.exited(refusal, asked: false, androidRan: ran, state: engine.state))
       return
     }
-    send(.started)
+    send(.started(UUID()))
     guard let images = engine.current.flatMap({ engine.folders[$0] }) else { return }
     switch images.behaviour {
     case .boots:
       for milestone in [BootMilestones.start, .data, .boot, .unlock] { send(.milestone(milestone)) }
-      send(.answered(fingerprint: images.fingerprint))
-    case .bootsSilently: send(.answered(fingerprint: images.fingerprint))
+      answer(images.fingerprint)
+    case .bootsSilently: answer(images.fingerprint)
     case .staysLocked:
       for milestone in [BootMilestones.start, .data, .boot] { send(.milestone(milestone)) }
     case .hangs: send(.milestone(.start))
     case .answersAs(let fingerprint):
       for milestone in [BootMilestones.start, .data, .unlock, .boot] { send(.milestone(milestone)) }
-      send(.answered(fingerprint: fingerprint))
+      answer(fingerprint)
     default: break
     }
   }
@@ -251,9 +260,10 @@ struct UpdateHarness {
       let refusal = engine.revert()
       record.follow(engine.state)
       send(.reverted(refusal, state: engine.state))
-    case .confirm(let current), .confirmAgain(let current):
+    case .confirm(let attempt), .confirmAgain(let attempt):
+      guard attempt == flow.attempt else { return }
       confirms += 1
-      send(.confirm(engine.confirm(current)))
+      send(.confirm(engine.confirm(attempt.current), attempt: attempt))
     case .readState: read()
     case .ask(let question): asked.append(question)
     case .tell(let notice): told.append(notice)
