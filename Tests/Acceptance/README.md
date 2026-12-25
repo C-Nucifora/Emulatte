@@ -209,6 +209,46 @@ same test discovery command. Simulation cannot establish Android behaviour.
   first use. Check app pages, share delivery, OBB ownership and game access
   in Android. A successful reply cannot establish those outcomes.
 
+## Check data across a signed update
+
+Use a disposable instance and two compatible [test releases](../../Android/Image/release/README.md#replace-a-release-and-keep-the-data).
+Use the engine directly so the Mac app cannot automatically confirm the update.
+Set `OLD_FACTS` and `NEW_FACTS` to the trusted `*.facts.json` files from the two
+builds. Set `RUNTIME` to the running engine's private socket folder on each boot.
+Run each command after Android unlocks. The script leaves a small expansion
+file in the guest service's own folder. Discard the instance after the test.
+
+1. Start the old release with fresh data and keep the printed name.
+
+   ```sh
+   marker=$(python3 -B Tests/Acceptance/release_marker.py --disposable-runtime "$RUNTIME" --facts "$OLD_FACTS" init)
+   ```
+
+2. Shut down, update and start the new release. Check the original size and
+   write a larger marker while the update is pending.
+
+   ```sh
+   python3 -B Tests/Acceptance/release_marker.py --disposable-runtime "$RUNTIME" --facts "$NEW_FACTS" update "$marker"
+   ```
+
+3. Shut down, revert and start the old release. Check the original size again.
+
+   ```sh
+   python3 -B Tests/Acceptance/release_marker.py --disposable-runtime "$RUNTIME" --facts "$OLD_FACTS" reverted "$marker"
+   ```
+
+4. Repeat step 2. Confirm the current disk number, shut down and restart the
+   new release. Check the larger marker survived.
+
+   ```sh
+   python3 -B Tests/Acceptance/release_marker.py --disposable-runtime "$RUNTIME" --facts "$NEW_FACTS" confirmed "$marker"
+   ```
+
+The script compares the build fingerprint, Android version, SDK, build type and
+system patch date with the supplied facts. Verify the key, boot state and
+rollback index separately with the engine. The guest reports file names and
+sizes. This check cannot compare file contents or inspect another app's data.
+
 ## Focused acceptance and performance checks
 
 The older `emulatte_acceptance.py` command below measures individual actions.
