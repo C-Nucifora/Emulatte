@@ -52,6 +52,15 @@ final class RecordingChannel: TextInputChannel {
   func performEditorAction(_ action: Int) -> UInt64 { record(.action(action)) }
   func sendKey(_ keyCode: Int, metaState: Int) -> UInt64 { record(.key(keyCode, metaState)) }
 
+  /// The numbers of the questions whether input has settled. They are not typing.
+  var questions: [UInt64] = []
+  func settle() -> UInt64 {
+    guard isConnected else { return 0 }
+    sequence += 1
+    questions.append(sequence)
+    return sequence
+  }
+
   /// The keys named for each operation that had some, by the operation's number.
   var keysBefore: [UInt64: [Int]] = [:]
   func keysSent(_ keys: [Int], skipped: Int) { keysBefore[sequence + 1] = keys }

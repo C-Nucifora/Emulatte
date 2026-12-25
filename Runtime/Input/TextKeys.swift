@@ -46,6 +46,17 @@ enum TextKeyRouter {
     return .text
   }
 
+  /// Keys that type nothing. While nobody knows which editor has input they need not wait for
+  /// it, unlike a letter or Return.
+  static func typesNothing(_ press: Press) -> Bool {
+    movementKeys.contains(Int(press.keyCode))
+  }
+
+  private static let movementKeys: Set<Int> = [
+    kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_Home, kVK_End, kVK_PageUp,
+    kVK_PageDown, kVK_Tab, kVK_Escape, kVK_Delete, kVK_ForwardDelete, kVK_Help,
+  ]
+
   enum Command: Equatable {
     /// Send the key press itself to Android.
     case key

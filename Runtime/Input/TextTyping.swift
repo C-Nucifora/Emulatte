@@ -22,6 +22,27 @@ final class TextTyping {
   /// Cancels the wait for Android to deal with the text before a key.
   private var deadline: Delay.Action?
   var delay = Delay.realTime
+  private var doubt = InputDoubt()
+  /// Presses that wait to hear which editor has input, and what was pressed after them.
+  private var held: [Held] = []
+  private var isReplaying = false
+  private var holdEnd: Delay.Action?
+  /// A click is under way or on its way to the app, so it is too early to ask about it.
+  private var isPointerBusy = false
+  private var pointerTravel: Delay.Action?
+
+  private struct Held {
+    /// The press may type, so it has to wait. Others only keep their place behind one.
+    let waits: Bool
+    let run: () -> Void
+  }
+
+  /// A press waits this long at most to hear which editor has input. The guest's own waits, for
+  /// a key and for the next editor, add up to 350 ms.
+  static let holdPatience = Duration.milliseconds(500)
+  /// A click gets this long to reach the app before the guest is asked about it. The guest gives
+  /// a key the same time.
+  static let clickTravel = Duration.milliseconds(100)
   /// Set while the Mac's input method is told to drop its open text. Some input methods
   /// answer that by committing the text, which by then may land in another editor.
   private var isDiscarding = false
@@ -54,7 +75,14 @@ final class TextTyping {
   var hasEditor: Bool { editor != nil && channel != nil }
   /// macOS's text input system types here. It does not for a password: an input method,
   /// dictation or the emoji picker would see or supply what is typed. See `LayoutKeys`.
-  var usesTextSystem: Bool { hasEditor && editor?.isPassword == false }
+  /// Nor does it while the guest takes too long to say which editor has input.
+  var usesTextSystem: Bool { hasEditor && editor?.isPassword == false && !doubt.isBlind }
+  /// The keyboard layout alone types here, because the field takes a password or may do so.
+  var typesPassword: Bool { hasEditor && (editor?.isPassword == true || doubt.isBlind) }
+  /// Input may have moved, and the guest has yet to say where.
+  var isUnsure: Bool { hasEditor && doubt.isOpen }
+  /// The answer took too long.
+  var isBlind: Bool { hasEditor && doubt.isBlind }
   var isComposing: Bool { composer.hasMarkedText }
 
   // MARK: - From the guest
@@ -90,8 +118,11 @@ final class TextTyping {
     caret = nil
     releaseKeys()
     gate.forgetKeys()
+    doubt = InputDoubt()
     if usedTextSystem { editorPresenceChanged() }
     editorDidChange()
+    // Without an editor each of them is a key.
+    replayHeld()
   }
 
   func caretMoved(to caret: TextCaret?) {
@@ -106,6 +137,13 @@ final class TextTyping {
     // The wait starts over for whatever is held next.
     stopWaiting()
     drain()
+    let wasBlind = isBlind
+    if doubt.answered(through: sequence) {
+      if wasBlind { blindnessChanged() }
+      replayHeld()
+    } else {
+      askWhetherSettled()
+    }
   }
 
   /// Something other than these operations moved the Android caret. `composing` says whether
@@ -122,7 +160,7 @@ final class TextTyping {
 
   func insert(_ text: String, replacing range: NSRange) {
     // Only the keyboard types into a password field. See `type`.
-    guard let editor, channel != nil, !isDiscarding, !editor.isPassword else { return }
+    guard let editor, usesTextSystem, !isDiscarding else { return }
     if press != nil, !text.isEmpty,
       text.unicodeScalars.allSatisfy({ (0xF700...0xF8FF).contains($0.value) })
     {
@@ -162,7 +200,7 @@ final class TextTyping {
       return
     }
     // A command without a key press comes from dictation, which has no place in a password.
-    if editor.isPassword, press == nil { return }
+    if typesPassword, press == nil { return }
     switch TextKeyRouter.command(selector, modifiers: press?.modifiers, editor: editor) {
     case .key:
       press?.wantsKey = true
@@ -209,6 +247,7 @@ final class TextTyping {
   func post(_ key: KeyGate.Key) {
     gate.add(.key(key))
     drain()
+    if InputDoubt.canMoveInput(key) { inputMayMove() }
   }
 
   /// Stops waiting for Android and sends everything that is held, in order.
@@ -218,6 +257,96 @@ final class TextTyping {
       release()
     }
     stopWaiting()
+  }
+
+  // MARK: - Which editor has input
+
+  /// A key, a click or an editor action went out, and input may be somewhere else after it.
+  /// Open text says that it is not. A question would also finish that text in Android.
+  private func inputMayMove() {
+    guard hasEditor, !isComposing else { return }
+    doubt.open()
+    askWhetherSettled()
+  }
+
+  /// One question at a time is enough while nobody types. A press that waits asks at once.
+  private func askWhetherSettled() {
+    guard hasEditor, !isComposing, !isPointerBusy, doubt.needsQuestion,
+      !doubt.isWaitingForAnswer || !held.isEmpty
+    else { return }
+    doubt.willAsk()
+    gate.add(.operation(.settle, closes: false))
+    drain()
+  }
+
+  /// A click started. It can move input when the finger goes down and when it lifts.
+  func pointerPressed() {
+    pointerTravel?()
+    pointerTravel = nil
+    isPointerBusy = true
+    inputMayMove()
+  }
+
+  func pointerLifted() {
+    guard isPointerBusy, pointerTravel == nil else { return }
+    pointerTravel = delay.start(Self.clickTravel) { [weak self] in
+      guard let self else { return }
+      self.pointerTravel = nil
+      self.isPointerBusy = false
+      self.askWhetherSettled()
+    }
+  }
+
+  private var mustWait: Bool { isUnsure && !isBlind }
+
+  /// Keeps `run` for later if it `waits` for an editor, or if something before it does. Returns
+  /// false if it can happen now.
+  func hold(waits: Bool, _ run: @escaping () -> Void) -> Bool {
+    guard !isReplaying, !held.isEmpty || (waits && mustWait) else { return false }
+    held.append(Held(waits: waits, run: run))
+    askWhetherSettled()
+    if holdEnd == nil { startHold() }
+    return true
+  }
+
+  /// Stops waiting for the guest. What was held is typed by the keyboard layout, as into a
+  /// password field, until the guest says which editor has input.
+  func releaseHeld() {
+    guard !held.isEmpty else { return }
+    let wasBlind = isBlind
+    doubt.goBlind()
+    if isBlind != wasBlind { blindnessChanged() }
+    replayHeld()
+  }
+
+  private func startHold() {
+    holdEnd = delay.start(Self.holdPatience) { [weak self] in
+      guard let self else { return }
+      self.holdEnd = nil
+      self.releaseHeld()
+    }
+  }
+
+  /// Does what was held, in order, up to a press that has to wait again.
+  private func replayHeld() {
+    guard !isReplaying else { return }
+    isReplaying = true
+    while let first = held.first, !(first.waits && mustWait) {
+      held.removeFirst()
+      first.run()
+    }
+    isReplaying = false
+    holdEnd?()
+    holdEnd = nil
+    guard !held.isEmpty else { return }
+    askWhetherSettled()
+    startHold()
+  }
+
+  private func blindnessChanged() {
+    guard editor?.isPassword == false else { return }
+    editorPresenceChanged()
+    editorDidChange()
   }
 
   // MARK: - Sending
@@ -249,6 +378,13 @@ final class TextTyping {
       gate.add(.operation(operation, closes: index == operations.count - 1))
     }
     drain()
+    let moves = operations.contains {
+      switch $0 {
+      case .action, .key: true
+      default: false
+      }
+    }
+    if moves { inputMayMove() }
   }
 
   private func drain() {
@@ -274,6 +410,9 @@ final class TextTyping {
       switch next.item {
       case .key(let key):
         postKey(key)
+      case .operation(.settle, _):
+        // Keys need not wait for the answer. They cannot overtake a question.
+        doubt.ask(perform(.settle, after: next))
       case .operation(let operation, let closes):
         let sequence = perform(operation, after: next)
         guard sequence != 0 else {
@@ -297,6 +436,8 @@ final class TextTyping {
       return channel.compose(text, selection: selection, replacing: replacing)
     case .finish:
       return channel.finishComposing()
+    case .settle:
+      return channel.settle()
     case .delete(let units):
       return channel.delete(before: units)
     case .action(let action):

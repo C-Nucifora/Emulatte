@@ -20,6 +20,9 @@ public protocol TextInputChannel: AnyObject {
   func compose(_ text: String, selection: Range<Int>, replacing units: Int) -> UInt64
   /// Makes the composing text ordinary text.
   func finishComposing() -> UInt64
+  /// Asks the guest to report this as applied once input has settled. It reports a new editor
+  /// before that. There is no composing text when this is called.
+  func settle() -> UInt64
   /// Deletes text before the caret.
   func delete(before units: Int) -> UInt64
   /// Does what the editor's Return key does: search, send, go to the next field.
@@ -38,6 +41,7 @@ enum TextOperation: Equatable {
   case commit(String, replacing: Int)
   case compose(String, selection: Range<Int>, replacing: Int)
   case finish
+  case settle
   case delete(Int)
   case action(Int)
   case key(Int, meta: Int)

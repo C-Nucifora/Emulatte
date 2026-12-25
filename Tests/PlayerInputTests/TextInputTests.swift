@@ -524,8 +524,10 @@
       typing.applied(through: 1)
       #expect(keys.values == [enterDown, enterUp])
       #expect(channel.calls == [.commit("a", 0), .commit("b", 0)])
-      // The guest lets Return pass before it types the letter.
-      #expect(channel.keysBefore == [2: [28, -28]])
+      // The guest lets Return pass before it types the letter. The question that follows the
+      // press of Return names the press.
+      #expect(channel.questions == [2])
+      #expect(channel.keysBefore == [2: [28], 3: [-28]])
       // Both letters still count as typed, for a later replacement.
       #expect(typing.composer.selectedRange.location == 2)
     }
@@ -542,16 +544,16 @@
       #expect(keys.values.count == 4)
       // A new editor in the same window keeps the keys, as after Tab. Losing the editor
       // drops them.
-      typing.applied(through: 1)
-      typing.post(KeyGate.Key(code: 15, isDown: true))
+      typing.applied(through: 2)
+      typing.post(KeyGate.Key(code: 14, isDown: true))
       typing.editorChanged(search, restarted: false)
       typing.insert("b", replacing: noRange)
-      typing.applied(through: 2)
-      typing.post(KeyGate.Key(code: 15, isDown: false))
+      typing.applied(through: 3)
+      typing.post(KeyGate.Key(code: 14, isDown: false))
       typing.editorLost()
       typing.editorChanged(notes, restarted: false)
       typing.insert("c", replacing: noRange)
-      #expect(channel.keysBefore == [1: [-30], 2: [15]])
+      #expect(channel.keysBefore == [1: [-30], 3: [14]])
     }
 
     @Test func returnSearchesWhereTheEditorSaysSo() {
@@ -1110,6 +1112,9 @@
         action: editor.customAction, isPassword: editor.isPassword, restarted: false)
     }
 
+    /// The guest answers everything it was asked.
+    private func inputSettles() { view.textInputApplied(through: channel.sequence) }
+
     @Test func macOSSeesATextViewOnlyWhileAnAndroidEditorHasInput() {
       #expect(view.inputContext == nil)
       focusEditor()
@@ -1206,6 +1211,7 @@
       // Return does what the editor says, and with Shift it is the app's business.
       #expect(view.typeText(with: try press(kVK_Return, "\r")))
       #expect(channel.calls.last == .action(6))
+      inputSettles()
       #expect(!view.typeText(with: try press(kVK_Return, "\r", .shift)))
     }
 
@@ -1474,6 +1480,63 @@
           isARepeat: false, keyCode: UInt16(keyCode)))
     }
 
+    /// The characters of these events are not what the layout types, so a letter that went
+    /// through the text system would show.
+    @Test func lettersAfterTabWaitUntilThePasswordFieldIsKnown() throws {
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
+      focusEditor()
+      #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
+      #expect(view.typeText(with: try press(kVK_ANSI_H, "x")))
+      #expect(view.typeText(with: try press(kVK_ANSI_I, "x", .shift)))
+      #expect(channel.calls.isEmpty)
+      focusEditor(bank)
+      #expect(channel.calls.isEmpty)
+      inputSettles()
+      #expect(channel.calls == [.commit("h", 0), .commit("I", 0)])
+      #expect(!view.hasMarkedText())
+    }
+
+    @Test func aGuestThatDoesNotSayGetsTheLayoutsLettersUnderSecureInput() throws {
+      let clock = ManualClock()
+      view.typing.delay = clock.delay
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
+      let calls = watchSecureInput()
+      focusEditor()
+      #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
+      #expect(view.typeText(with: try press(kVK_ANSI_H, "x")))
+      #expect(held(calls) == 0)
+      clock.advance(by: TextTyping.holdPatience)
+      #expect(channel.calls == [.commit("h", 0)])
+      #expect(view.inputContext == nil)
+      #expect(held(calls) == 1)
+      // Return may mean something else in the next field, so Android gets the key.
+      #expect(!view.typeText(with: try press(kVK_Return, "\r")))
+      inputSettles()
+      #expect(view.inputContext != nil)
+      #expect(held(calls) == 0)
+    }
+
+    @Test func lettersStillWaitingAreTypedWhenTheWindowLosesTheKeyboard() throws {
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
+      focusEditor()
+      #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
+      #expect(view.typeText(with: try press(kVK_ANSI_H, "x")))
+      view.releaseInput()
+      #expect(channel.calls == [.commit("h", 0)])
+
+      // A paused guest gets nothing. The release of Tab was a second question.
+      inputSettles()
+      inputSettles()
+      #expect(!view.typing.isUnsure)
+      #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
+      #expect(view.typeText(with: try press(kVK_ANSI_I, "x")))
+      view.isInputEnabled = false
+      #expect(channel.calls.count == 1)
+    }
+
     // The next four go through AppKit's own text input system, as a real key press does. They
     // are skipped while an input method such as Pinyin is selected on the Mac that runs them,
     // because it would take the letters for itself.
@@ -1523,7 +1586,9 @@
       focusEditor(search)
       #expect(view.typeText(with: try press(kVK_ANSI_C, "c")))
       #expect(view.typeText(with: try press(kVK_Return, "\r")))
+      inputSettles()
       #expect(view.typeText(with: try press(kVK_ANSI_KeypadEnter, "\u{3}", .numericPad)))
+      inputSettles()
       // With Shift it is the app's business, as on any hardware keyboard.
       #expect(!view.typeText(with: try press(kVK_Return, "\r", .shift)))
       #expect(channel.calls == [.commit("c", 0), .action(3), .action(3)])

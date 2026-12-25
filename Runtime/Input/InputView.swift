@@ -223,7 +223,7 @@ public final class InputView: NSView, NSMenuItemValidation {
       )
     secureInput.update(
       SecureInput.Facts(
-        isPasswordEditor: typing.hasEditor && typing.editor?.isPassword == true,
+        isPasswordEditor: typing.typesPassword,
         isInputEnabled: isInputEnabled, isFirstResponder: isResponder,
         isKeyWindow: focus.isKeyWindow, isAppActive: focus.isAppActive))
   }
@@ -249,6 +249,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   private func releaseHeldInput() {
+    typing.releaseHeld()
+    typing.pointerLifted()
     releaseKeys()
     setModifiers([])
     setCapsLock(false)
@@ -260,9 +262,19 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// Presses and releases Android's back key.
   public func sendBack() {
     guard canType() else { return }
-    typing.interrupt()
-    setModifiers([])
-    tap(KeyMap.back)
+    inOrder { view in
+      view.typing.interrupt()
+      view.setModifiers([])
+      view.tap(KeyMap.back)
+    }
+  }
+
+  /// Does something now, or after the presses that wait to hear which editor has input.
+  private func inOrder(_ action: @escaping (InputView) -> Void) {
+    let isHeld = typing.hold(waits: false) { [weak self] in
+      if let self, self.isInputEnabled { action(self) }
+    }
+    if !isHeld { action(self) }
   }
 
   @objc public func androidBack(_ sender: Any?) { sendBack() }
@@ -290,11 +302,13 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   private func edit(_ letter: String) {
     guard canType(), let code = KeyMap.controlShortcuts[letter] else { return }
-    typing.interrupt()
-    let held = modifiersDown
-    setModifiers([KeyMap.leftControl])
-    tap(code)
-    setModifiers(held)
+    inOrder { view in
+      view.typing.interrupt()
+      let held = view.modifiersDown
+      view.setModifiers([KeyMap.leftControl])
+      view.tap(code)
+      view.setModifiers(held)
+    }
   }
 
   // MARK: - Focus
@@ -378,9 +392,21 @@ public final class InputView: NSView, NSMenuItemValidation {
     syncModifiers(with: event)
     guard !event.modifierFlags.contains(.command) else { return super.keyDown(with: event) }
     if typeText(with: event) { return }
-    guard let code = KeyMap.code(for: event.keyCode) else { return super.keyDown(with: event) }
+    if !sendKey(with: event) { super.keyDown(with: event) }
+  }
+
+  /// A press that waited to hear which editor has input.
+  private func replay(_ event: NSEvent) {
+    guard isInputEnabled else { return }
+    syncModifiers(with: event)
+    if !typeText(with: event) { _ = sendKey(with: event) }
+  }
+
+  /// Sends a press to the engine. Returns false for a key that Android does not have.
+  func sendKey(with event: NSEvent) -> Bool {
+    guard let code = KeyMap.code(for: event.keyCode) else { return false }
     // A repeat of a press that the text system took, in an editor that has since lost input.
-    if event.isARepeat && typing.textKeys.contains(event.keyCode) { return }
+    if event.isARepeat && typing.textKeys.contains(event.keyCode) { return true }
     typing.interrupt()
     if event.modifierFlags.contains(.option), KeyMap.wordEditing.contains(code) {
       // In Android text fields Alt-Backspace deletes the entire line.
@@ -388,15 +414,19 @@ public final class InputView: NSView, NSMenuItemValidation {
       setModifiers(held.subtracting([KeyMap.leftOption, 100]).union([KeyMap.leftControl]))
       tap(code)
       setModifiers(held)
-      return
+      return true
     }
     // Android repeats held keys itself.
     if keysDown.insert(code).inserted { send(code, isDown: true) }
+    return true
   }
 
   /// Offers a key press to macOS's text input system if an Android editor has input. Returns
   /// false if Android should get the press as a key: there is no editor, the press is a
   /// shortcut, or the text system handed it back as a command such as an arrow or Return.
+  ///
+  /// Right after something that can move input, the press waits here until the guest says which
+  /// editor has it. The input method would otherwise see the first letters of a password.
   func typeText(with event: NSEvent) -> Bool {
     let press = TextKeyRouter.Press(
       keyCode: event.keyCode, modifiers: event.modifierFlags, isRepeat: event.isARepeat)
@@ -404,8 +434,14 @@ public final class InputView: NSView, NSMenuItemValidation {
       hasEditor: typing.hasEditor, isComposing: typing.isComposing,
       isHeldAsKey: KeyMap.code(for: event.keyCode).map(keysDown.contains) ?? false,
       isHeldAsText: typing.textKeys.contains(event.keyCode))
-    guard TextKeyRouter.route(press, state) == .text else { return false }
-    if typing.editor?.isPassword == true { return typePassword(with: event) }
+    if state.isHeldAsKey && event.isARepeat { return false }
+    let route = TextKeyRouter.route(press, state)
+    let typesNothing = TextKeyRouter.typesNothing(press)
+    if typing.hold(waits: route == .text && !typesNothing, { [weak self] in self?.replay(event) }) {
+      return true
+    }
+    guard route == .text, !(typing.isUnsure && typesNothing) else { return false }
+    if typing.typesPassword { return typePassword(with: event) }
     typing.press = TextTyping.Press(modifiers: event.modifierFlags)
     // Calls insertText, setMarkedText or doCommand below. It calls none of them when the
     // input method keeps the key for itself, and then Android must not see the key either.
@@ -431,7 +467,9 @@ public final class InputView: NSView, NSMenuItemValidation {
       break
     case .none:
       // Return does what the editor says, as it does through the text system.
-      guard [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) else { return false }
+      // Without knowing the editor it is a key.
+      guard [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)), !typing.isBlind
+      else { return false }
       typing.press = TextTyping.Press(modifiers: event.modifierFlags)
       typing.command(#selector(NSResponder.insertNewline(_:)))
       let wantsKey = typing.press?.wantsKey ?? false
@@ -443,6 +481,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   public override func keyUp(with event: NSEvent) {
+    if typing.hold(waits: false, { [weak self] in self?.keyUp(with: event) }) { return }
     typing.textKeys.remove(event.keyCode)
     guard let code = KeyMap.code(for: event.keyCode), keysDown.remove(code) != nil else { return }
     send(code, isDown: false)
@@ -450,7 +489,7 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func flagsChanged(with event: NSEvent) {
     guard isInputEnabled, hasTypingFocus, window?.isKeyWindow == true else { return }
-    syncModifiers(with: event)
+    inOrder { $0.syncModifiers(with: event) }
   }
 
   public override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -458,12 +497,14 @@ public final class InputView: NSView, NSMenuItemValidation {
       window?.firstResponder === self, let shortcut = KeyMap.shortcut(for: event)
     else { return super.performKeyEquivalent(with: event) }
     guard canType() else { return true }
-    typing.interrupt()
-    syncModifiers(with: event)
-    // Pressed and released at once: AppKit sends no key up while Command is held.
-    if let modifier = shortcut.modifier { send(modifier, isDown: true) }
-    tap(shortcut.code)
-    if let modifier = shortcut.modifier { send(modifier, isDown: false) }
+    inOrder { view in
+      view.typing.interrupt()
+      view.syncModifiers(with: event)
+      // Pressed and released at once: AppKit sends no key up while Command is held.
+      if let modifier = shortcut.modifier { view.send(modifier, isDown: true) }
+      view.tap(shortcut.code)
+      if let modifier = shortcut.modifier { view.send(modifier, isDown: false) }
+    }
     return true
   }
 
@@ -570,8 +611,10 @@ public final class InputView: NSView, NSMenuItemValidation {
     guard canStartTouch else { return }
     clickedContent = true
     lastClick = point
+    typing.releaseHeld()
     typing.interrupt()
     touch(point)
+    typing.pointerPressed()
     gamepad.setActive(true)
     onContentClick?()
   }
@@ -584,6 +627,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     guard isMouseDown else { return }
     touch(convert(event.locationInWindow, from: nil))
     liftPointer()
+    typing.pointerLifted()
   }
 
   public override func rightMouseDown(with event: NSEvent) {

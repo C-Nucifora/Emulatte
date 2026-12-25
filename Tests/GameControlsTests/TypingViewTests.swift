@@ -20,6 +20,7 @@
     func commit(_ text: String, replacing units: Int) -> UInt64 { next() }
     func compose(_ text: String, selection: Range<Int>, replacing units: Int) -> UInt64 { next() }
     func finishComposing() -> UInt64 { next() }
+    func settle() -> UInt64 { next() }
     func delete(before units: Int) -> UInt64 { next() }
     func performEditorAction(_ action: Int) -> UInt64 { next() }
     func sendKey(_ keyCode: Int, metaState: Int) -> UInt64 { next() }

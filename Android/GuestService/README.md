@@ -694,6 +694,9 @@ Limits:
 - Every keyboard layout types, also Cyrillic, Greek or Hebrew ones, and dead keys work. A password does not have to be Latin.
 - With an input method such as Pinyin selected, the layout under it types.
 - The emoji picker and press and hold for accents do not work in a password field. A held key repeats.
+- A key, a click or an editor action can move input into a password field, and the Mac hears of the field a moment later. So a letter typed right after one waits on the Mac. The Mac asks with `settle`, and lets the letter go when the guest has answered. Backspace and Forward Delete do not count, and keys that type nothing do not wait.
+- If the answer takes longer than 500 ms, the layout types the letter as into a password field, with secure event input on. Input methods come back with the answer. A click gets 100 ms to reach the app before the Mac asks about it.
+- While a letter waits, secure event input is not on yet. A Mac process that watches the keyboard can see it.
 - The Mac keeps none of what was typed, so nothing can ask for it back.
 - The Mac turns on secure event input for as long as the password field has input, the window is key, the view has the keyboard and the app is in front. Other Mac processes cannot watch the keys then. It gives it back when any of that ends, and when the session to the guest ends. A secure event input that stays on breaks the shortcuts of other apps, so `SecureInput` takes it at most once and the tests walk every way out.
 
