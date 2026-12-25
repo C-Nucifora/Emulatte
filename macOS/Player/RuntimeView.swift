@@ -29,7 +29,8 @@ struct RuntimeView: View {
       }
       if let setup = session.imageSetup, session.settings.mode == .managed,
         needsImage || setup.manages(session.settings.images)
-          || (session.settings.images == nil && updates.snapshot?.state.current?.label != nil)
+          || (session.settings.images == nil
+            && (updates.snapshot?.state.current?.label != nil || updates.isWaiting || updates.problem != nil))
       {
         ImageSetupView(session: session, updates: updates, setup: setup) {
           choose("Android image folder", value: imageFolder, folder: true)
@@ -410,7 +411,7 @@ struct RuntimeView: View {
 
 /// A packaged app without a download source needs a local folder.
 private struct AndroidImageSetup: View {
-  let chooseFolder: () -> Void
+  let chooseFolder: @MainActor () -> Void
 
   private static let guide = URL(
     string: "https://github.com/C-Nucifora/Emulatte/blob/main/Android/Image/README.md")!

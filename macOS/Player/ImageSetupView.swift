@@ -5,16 +5,24 @@ struct ImageSetupView: View {
   @ObservedObject var session: RuntimeManager
   @ObservedObject var updates: InstanceUpdates
   let setup: ImageSourceModel
-  let chooseFolder: () -> Void
+  let chooseFolder: @MainActor () -> Void
   @State private var retry = UUID()
 
   /// A new check follows a click, and anything the engine says anew about the instance.
   private struct CheckKey: Equatable {
     let retry: UUID
     let instance: InstanceSnapshot?
+    let failed: Bool
   }
 
   private var firstRun: Bool { session.settings.images == nil && session.settings.selection == nil }
+
+  private var currentOffer: ImageOffer? {
+    guard updates.problem == nil, session.settings.selection?.id == updates.snapshot?.id else {
+      return nil
+    }
+    return setup.offer(for: updates.snapshot)
+  }
 
   var body: some View {
     Section {
@@ -39,21 +47,23 @@ struct ImageSetupView: View {
               Spacer()
               Button("Cancel", action: setup.cancel)
             }
-          } else if let offer = setup.offer {
+          } else if let offer = currentOffer {
             details(offer)
           }
-          if let message = setup.message ?? updates.problem {
+          if let message = updates.problem ?? setup.message {
             Text(message).foregroundStyle(.secondary)
           }
           HStack(spacing: 12) {
-            if firstRun || setup.offer?.canInstall == true {
+            if firstRun || currentOffer?.canInstall == true {
               Button(installTitle, action: install)
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(
-                  setup.offer?.canInstall != true || setup.checking || !session.canChangeInstance
+                  currentOffer?.canInstall != true || setup.checking || !session.canChangeInstance
                     || session.invalidNumbers["New data disk"] != nil)
             }
-            if setup.message != nil && setup.offer == nil {
+            if updates.problem != nil {
+              Button("Check Again", action: updates.refresh)
+            } else if setup.message != nil && currentOffer == nil {
               Button("Check Again") { retry = UUID() }
             } else if !firstRun && !setup.checking {
               Button("Check for Updates") { retry = UUID() }
@@ -68,10 +78,10 @@ struct ImageSetupView: View {
       .fixedSize(horizontal: false, vertical: true)
       .padding(.vertical, 6)
     }
-    .task(id: CheckKey(retry: retry, instance: updates.snapshot)) {
+    .task(id: CheckKey(retry: retry, instance: updates.snapshot, failed: updates.problem != nil)) {
       // Without the engine's word on the instance, an offer could only be a guess.
       let instance = updates.snapshot
-      guard session.settings.selection?.id == instance?.id else { return }
+      guard updates.problem == nil, session.settings.selection?.id == instance?.id else { return }
       await setup.check(instance: instance) {
         // A fresh state read checks the label and key again under the instance
         // lock before the recovered note can reach the record.
@@ -84,7 +94,7 @@ struct ImageSetupView: View {
   }
 
   private var installTitle: String {
-    firstRun || setup.offer?.isUpdate != true ? "Download Android" : "Install Update"
+    firstRun || currentOffer?.isUpdate != true ? "Download Android" : "Install Update"
   }
 
   @ViewBuilder private func details(_ offer: ImageOffer) -> some View {
@@ -145,7 +155,7 @@ struct ImageSetupView: View {
   }
 
   private func install() {
-    guard session.canChangeInstance else { return }
+    guard session.canChangeInstance, currentOffer?.canInstall == true else { return }
     let requested = session.settings
     setup.install(settings: requested, onFailure: {
       guard session.settings.mode == .managed, session.settings.selection == requested.selection else {

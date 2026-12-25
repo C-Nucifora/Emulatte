@@ -36,6 +36,7 @@ struct InstancePicker: View {
           Text(title(entry)).tag(entry.instance)
         }
       }
+      .pickerStyle(.menu)
       .disabled(entries.isEmpty)
       .accessibilityIdentifier("android-instance")
       .help("Choose the Android instance and data disk to start")
@@ -60,7 +61,8 @@ struct InstancePicker: View {
 
   private func title(_ entry: InstanceEntry) -> String {
     let version = entry.record?.waiting?.version ?? entry.record?.release?.version
-    let name = version.map { "\(entry.name) · \($0)" } ?? entry.name
+    let detail = entry.record == nil ? "No readable record" : version
+    let name = detail.map { "\(entry.name) · \($0)" } ?? entry.name
     return "\(name) · \(entry.folder.lastPathComponent.prefix(8))"
   }
 }
