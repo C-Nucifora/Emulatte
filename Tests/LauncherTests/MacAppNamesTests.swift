@@ -23,6 +23,11 @@
       ("/Users/me/Applications/Emulatte Tools/Notes.app", true),
       ("/Applications/Big.app/Contents/Helpers/Notes.app", false),
       ("/Users/me/.Trash/Notes.app", false),
+      ("/System/Library/CoreServices/Finder.app", true),
+      ("/System/Library/CoreServices/Applications/Screen Sharing.app", true),
+      ("/System/Library/CoreServices/Dictation.app", false),
+      ("/Library/Image Capture/Support/Notes.app", false),
+      ("/Users/me/Library/Application Support/Games/Chess.app", true),
       ("/Users/me/Library/Developer/CoreSimulator/Devices/1/Notes.app", false),
     ])
     func onlyAppsPeopleOpenByNameCount(path: String, counts: Bool) {

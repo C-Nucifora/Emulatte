@@ -79,8 +79,9 @@ public struct MacAppNames: Sendable {
     }
   }
 
-  /// Leaves out the launchers, programs inside other apps, simulated iPhone apps
-  /// and anything in the Trash. Nobody finds those by name.
+  /// Leaves out the launchers, programs inside other apps, helpers that macOS
+  /// keeps to itself, simulated iPhone apps and anything in the Trash. Nobody
+  /// finds those by name.
   ///
   /// A launcher taken for a Mac app would clash with itself and keep a suffix it
   /// never needed. So it is known by its place, even when damaged, and by its
@@ -89,8 +90,15 @@ public struct MacAppNames: Sendable {
     let parents = path.split(separator: "/").dropLast()
     return !path.hasPrefix(launchers.path + "/")
       && !parents.contains { $0.hasSuffix(".app") || $0 == ".Trash" || $0 == ".Trashes" }
-      && !path.contains("/Library/Developer/")
+      && !path.contains("/Library/Developer/") && !isHelper(path)
       && !FileManager.default.fileExists(atPath: path + "/" + LauncherBundle.executable)
+  }
+
+  /// Programs macOS runs by itself, except the few that people open.
+  private static func isHelper(_ path: String) -> Bool {
+    let services = "/System/Library/CoreServices/"
+    return path != services + "Finder.app" && !path.hasPrefix(services + "Applications/")
+      && ["/System/Library/", "/Library/", "/usr/"].contains { path.hasPrefix($0) }
   }
 }
 

@@ -36,7 +36,7 @@ A launcher's file keeps the name it first got. `en.lproj/InfoPlist.strings` supp
 An Android app with the same name as a Mac app is shown as "Name (Android)":
 
 - The names compared are the ones the Finder and Spotlight show. Case and full or half width don't matter, and accents do.
-- `MacAppNames` looks three folders deep in the folders macOS keeps apps in, then asks Spotlight for apps anywhere else. It leaves out Emulatte's launchers, programs inside other apps, simulator apps and the Trash. With Spotlight turned off, only the first part works.
+- `MacAppNames` looks three folders deep in the folders macOS keeps apps in, then asks Spotlight for apps anywhere else. It leaves out Emulatte's launchers, programs inside other apps, macOS's own background helpers, simulator apps and the Trash. With Spotlight turned off, only the first part works.
 - The check runs when Emulatte starts and whenever the library gets a new list of apps. Nothing watches for new Mac apps in between.
 - A Mac app that arrives later adds the suffix at the next check. The suffix then stays, even if the Mac app is deleted, so it changes a name at most once.
 - The launcher's own `Info.plist` records it as `PlayerNameHasSuffix`, and a rebuild copies that over. Uninstalling the Android app deletes the launcher and the record, so a later install is judged afresh.
