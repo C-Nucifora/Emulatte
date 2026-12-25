@@ -15,6 +15,20 @@ struct DisplayRotationTests {
     DisplayMode(points: pixels, scale: 1, rate: 60)
   }
 
+  @Test func aTurnNeedsBothDimensionsToMatchAtReportAndAtUse() {
+    for changed in [CGSize(width: 401, height: 720), CGSize(width: 400, height: 721)] {
+      var rotation = DisplayRotation()
+      let resize = DisplayResize()
+      rotation.observe(degrees: 90, pixels: portrait, requested: mode(changed))
+      #expect(rotation.takeTurn(mode: mode(portrait), resize: resize) == false)
+
+      rotation.observe(degrees: 90, pixels: portrait, requested: mode(portrait))
+      #expect(rotation.takeTurn(mode: mode(changed), resize: resize) == false)
+      // Returning to the original size cannot revive the discarded turn.
+      #expect(rotation.takeTurn(mode: mode(portrait), resize: resize) == false)
+    }
+  }
+
   @Test func appFlipsBothWaysWithoutFollowingRepeatedQuarterTurns() {
     var rotation = DisplayRotation()
     let resize = DisplayResize()
@@ -95,6 +109,18 @@ struct DisplayRotationTests {
       original, in: small, titleHeight: 30, lockedAspect: portrait)
     #expect(small.contains(fitted))
     #expect(fitted.size == CGSize(width: 540, height: 330))
+  }
+
+  @Test func anExactFitKeepsTheFractionalContentSize() {
+    for (size, screen) in [
+      (CGSize(width: 400.5, height: 720), CGSize(width: 720, height: 720)),
+      (CGSize(width: 400, height: 720.5), CGSize(width: 800, height: 400)),
+    ] {
+      let frame = CGRect(origin: .zero, size: size)
+      let bounds = CGRect(origin: .zero, size: screen)
+      let turned = WindowGeometry.turnedFrame(frame, in: bounds, titleHeight: 0, lockedAspect: nil)
+      #expect(turned.size == CGSize(width: size.height, height: size.width))
+    }
   }
 }
 

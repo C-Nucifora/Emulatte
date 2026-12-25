@@ -19,6 +19,24 @@ struct WindowGeometryTests {
     #expect(landscape == CGRect(x: -1200, y: 120, width: 1200, height: 630))
   }
 
+  @Test func fitLeavesTheVisibleFrameAloneWithoutUsableContent() {
+    for pixels in [CGSize(width: 0, height: 800), CGSize(width: 400, height: 0)] {
+      #expect(WindowGeometry.fit(pixels, in: visible, titleHeight: 30) == visible)
+    }
+    let bar = CGRect(x: 0, y: 0, width: 500, height: 30)
+    #expect(WindowGeometry.fit(visible.size, in: bar, titleHeight: 30) == bar)
+  }
+
+  @Test func cascadeUsesBothAxesAndWrapsOnlyBeyondTheScreen() {
+    let frame = CGRect(x: -428, y: 48, width: 400, height: 700)
+    for neighbour in [frame.offsetBy(dx: 14, dy: 0), frame.offsetBy(dx: 0, dy: -14)] {
+      #expect(WindowGeometry.cascaded(frame, among: [neighbour], in: visible) == frame)
+    }
+    let next = WindowGeometry.cascaded(frame, among: [frame], in: visible)
+    #expect(next.maxX == visible.maxX)
+    #expect(next.minY == visible.minY)
+  }
+
   @Test func newWindowsCascadeFromTheOnesAlreadyOpen() {
     let first = CGRect(x: -900, y: 120, width: 400, height: 700)
     var open = [first]
@@ -102,6 +120,55 @@ struct WindowPlacementTests {
     #expect(invalid.restoredFrame(screens: [main], main: main, titleHeight: 30) == nil)
   }
 
+  @Test func restoredWindowsNeedUsableContentAndAspect() {
+    let frame = CGRect(x: 50, y: 60, width: 400, height: 730)
+    for size in [CGSize(width: 0, height: 730), CGSize(width: 400, height: 30)] {
+      let empty = CGRect(origin: frame.origin, size: size)
+      let invalid = WindowPlacement(frame: empty, screen: main, lockedAspect: nil)
+      #expect(invalid.restoredFrame(screens: [main], main: main, titleHeight: 30) == nil)
+      let screen = WindowScreen(id: "main", visible: empty)
+      let saved = WindowPlacement(frame: frame, screen: main, lockedAspect: nil)
+      #expect(saved.restoredFrame(screens: [screen], main: screen, titleHeight: 30) == nil)
+    }
+    for aspect in [CGSize(width: 0, height: 700), CGSize(width: 400, height: 0)] {
+      let saved = WindowPlacement(frame: frame, screen: main, lockedAspect: aspect)
+      #expect(saved.restoredFrame(screens: [main], main: main, titleHeight: 30) == nil)
+    }
+  }
+
+  @Test func theEntireHeightOfTheTitleBarMustStayReachable() {
+    for (top, restoredX, restoredY) in [(870, -40, 540), (871, 0, 540), (70, -40, -260), (69, 0, 40)] {
+      let frame = CGRect(x: -40, y: top - 330, width: 350, height: 330)
+      let saved = WindowPlacement(frame: frame, screen: main, lockedAspect: nil)
+      let result = saved.restoredFrame(screens: [main], main: main, titleHeight: 30)
+      #expect(result == CGRect(x: restoredX, y: restoredY, width: 350, height: 330))
+    }
+  }
+
+  @Test func movingTheScreenMovesEvenAStillReachableWindow() {
+    let frame = CGRect(x: 50, y: 100, width: 400, height: 500)
+    let saved = WindowPlacement(frame: frame, screen: main, lockedAspect: nil)
+    let moved = WindowScreen(id: main.id, visible: main.visible.offsetBy(dx: 20, dy: 30))
+    let restored = saved.restoredFrame(screens: [moved], main: moved, titleHeight: 30)
+    #expect(restored == frame.offsetBy(dx: 20, dy: 30))
+  }
+
+  @Test func aMissingScreenRequiresFittingOnlyWhenAnAxisOverflows() {
+    // Keep the saved size even if rounding the locked aspect again would change it.
+    for (size, aspect) in [
+      (CGSize(width: 1000, height: 592), CGSize(width: 16, height: 9)),
+      (CGSize(width: 451, height: 830), CGSize(width: 9, height: 16)),
+    ] {
+      let frame = CGRect(origin: .zero, size: size)
+      let saved = WindowPlacement(frame: frame, screen: external, lockedAspect: aspect)
+      #expect(saved.restoredFrame(screens: [main], main: main, titleHeight: 30)?.size == size)
+    }
+    let wide = CGRect(x: 0, y: 0, width: 1200, height: 630)
+    let saved = WindowPlacement(frame: wide, screen: external, lockedAspect: nil)
+    let result = saved.restoredFrame(screens: [main], main: main, titleHeight: 30)
+    #expect(result?.size == CGSize(width: 1000, height: 530))
+  }
+
   @Test func sliverOfTitleBarOnEitherSideIsMovedBack() {
     for (x, restored) in [(995, 650), (901, 650), (900, 900), (-250, -250), (-251, 0)] {
       let frame = CGRect(x: x, y: 100, width: 350, height: 330)
@@ -179,9 +246,9 @@ struct DisplayResizeTests {
       if let mode = state.request(DisplayMode(points: size, scale: 2, rate: 60)) { sent.append(mode) }
     }
     let end = DisplayMode(points: size, scale: 2, rate: 60)
-    for step in steps where state.settle(step) {
-      if let mode = state.request(end) { sent.append(mode) }
-    }
+    for step in steps.dropLast() { #expect(state.settle(step) == false) }
+    #expect(state.settle(steps[19]) == true)
+    if let mode = state.request(end) { sent.append(mode) }
     #expect(sent == [end])
     #expect(state.settle(steps[19]) == false)
   }
@@ -212,6 +279,8 @@ struct DisplayResizeTests {
     var state = DisplayResize()
     let low = DisplayMode(points: CGSize(width: 12, height: 9000), scale: 1, rate: 1)
     let high = DisplayMode(points: CGSize(width: 12, height: 9000), scale: 1, rate: 300)
+    let wide = DisplayMode(points: CGSize(width: 9000, height: 12), scale: 1, rate: 60)
+    #expect(wide.width == 8192 && wide.height == 64)
     #expect(low.width == 64 && low.height == 8192)
     #expect(low.rate == 24 && high.rate == 240)
     #expect(state.request(low) == low)
