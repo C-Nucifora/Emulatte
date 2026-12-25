@@ -147,6 +147,8 @@ public final class PackageArchive: Sendable {
 
   public let url: URL
   public let summary: PackageSummary
+  /// Reuse the open file with a fresh inspection budget when the guest changes.
+  package let selectVariant: (@Sendable (Int) throws -> PackageArchive)?
   private let sources: [APKPart: ZipArchive]
   private let expansionSources: [OBBFile: ZipArchive]
 
@@ -188,6 +190,7 @@ public final class PackageArchive: Sendable {
     self.url = url
     switch input {
     case .apk(let base):
+      selectVariant = nil
       guard base.part.splitName == nil else { throw PackageError.noBaseAPK }
       let selection = try Self.select(base: base, splits: splits)
       summary = try Self.summarize(
@@ -198,6 +201,16 @@ public final class PackageArchive: Sendable {
     case .bundle(let outer):
       summary = try Self.inspectBundle(
         outer, url: url, guestSDK: guestSDK, languages: languages, target: target)
+      if outer.entry("toc.pb") != nil, let file = outer.source as? FileSource {
+        selectVariant = { sdk in
+          try file.checkUnchanged()
+          return try PackageArchive(
+            url: url, input: .bundle(ZipArchive(source: file)), guestSDK: sdk,
+            languages: languages, target: target)
+        }
+      } else {
+        selectVariant = nil
+      }
       sources = Dictionary(uniqueKeysWithValues: summary.parts.map { ($0, outer) })
       expansionSources = Dictionary(uniqueKeysWithValues: summary.obbFiles.map { ($0, outer) })
     }

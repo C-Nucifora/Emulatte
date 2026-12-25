@@ -44,8 +44,15 @@ struct InstallerView: View {
         .padding(.horizontal, 22).padding(.vertical, 12)
         Divider()
         if let item = model.packages.first(where: { $0.id == model.selectedPackage }) {
-          if let archive = item.archive {
-            details(item, summary: archive.summary)
+          let sdk = session.sdk
+          if item.needsInspection(forSDK: sdk) {
+            Spacer()
+            ProgressView("Selecting APKs for Android API \(sdk)…")
+              .task(id: sdk) { await model.reinspect(item, sdk: sdk) }
+              .id(item.id)
+            Spacer()
+          } else if let archive = item.archive {
+            details(item, archive: archive)
           } else if let failure = item.failure {
             ContentUnavailableView {
               Label("Cannot read this package", systemImage: "exclamationmark.triangle")
@@ -62,8 +69,9 @@ struct InstallerView: View {
     }
   }
 
-  private func details(_ item: PackageItem, summary: PackageSummary) -> some View {
-    VStack(spacing: 0) {
+  private func details(_ item: PackageItem, archive: PackageArchive) -> some View {
+    let summary = archive.summary
+    return VStack(spacing: 0) {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           HStack(spacing: 16) {
@@ -188,7 +196,7 @@ struct InstallerView: View {
           Spacer()
           let retry = item.result.needsCheck || item.lastCopy != nil
           Button(retry ? "Install Again…" : "Install…") {
-            model.install(item.id)
+            model.install(item.id, reviewed: archive)
           }
           .buttonStyle(.borderedProminent).disabled(model.installing != nil)
         } else {

@@ -1,17 +1,59 @@
 import APKInspector
 import Foundation
 
-package struct PackageItem: Identifiable {
+package struct PackageItem: Identifiable, Sendable {
   package let id = UUID()
   package let url: URL
-  package var archive: PackageArchive?
-  package var failure: String?
+  package private(set) var archive: PackageArchive?
+  package private(set) var failure: String?
+  private var inspectedSDK: Int?
+  private var selectVariant: (@Sendable (Int) throws -> PackageArchive)?
   package var result = InstallResult.ready
   // A cancelled or rejected retry can end before the next game data transfer.
   package var lastCopy: GameDataFailure?
 
   package init(url: URL) {
     self.url = url
+  }
+
+  package init(url: URL, inspection: Result<PackageArchive, Error>, sdk: Int) {
+    self.init(url: url)
+    apply(inspection, sdk: sdk)
+  }
+
+  private mutating func apply(_ inspection: Result<PackageArchive, Error>, sdk: Int) {
+    inspectedSDK = sdk
+    switch inspection {
+    case .success(let archive):
+      self.archive = archive
+      failure = nil
+      selectVariant = archive.selectVariant
+    case .failure(let error):
+      archive = nil
+      failure = error.localizedDescription
+      // The first guest may have been too old for every variant.
+      if selectVariant == nil, url.pathExtension.lowercased() == "apks" {
+        selectVariant = { [url] in try PackageArchive(url: url, guestSDK: $0) }
+      }
+    }
+  }
+
+  package func needsInspection(forSDK sdk: Int) -> Bool {
+    selectVariant != nil && inspectedSDK != sdk
+  }
+
+  package func reinspected(forSDK sdk: Int) -> Self {
+    guard let selectVariant, inspectedSDK != sdk else { return self }
+    var item = self
+    item.apply(Result { try selectVariant(sdk) }, sdk: sdk)
+    item.result = .ready
+    item.lastCopy = nil
+    return item
+  }
+
+  package func canInstall(_ reviewed: PackageArchive, forSDK sdk: Int) -> Bool {
+    archive === reviewed && !needsInspection(forSDK: sdk)
+      && !reviewed.summary.compatibility(forSDK: sdk).contains(where: \.isBlocking)
   }
 }
 

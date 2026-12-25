@@ -190,16 +190,22 @@ final class LibraryModel: ObservableObject {
       }.value
       guard let index = packages.firstIndex(where: { $0.id == pending.id }) else { return }
       let items = results.map { url, result in
-        var item = PackageItem(url: url)
-        switch result {
-        case .success(let archive): item.archive = archive
-        case .failure(let error): item.failure = error.localizedDescription
-        }
-        return item
+        PackageItem(url: url, inspection: result, sdk: sdk)
       }
       packages.replaceSubrange(index...index, with: items)
       if selectedPackage == pending.id { selectedPackage = items.first?.id ?? packages.first?.id }
     }
+  }
+
+  func reinspect(_ item: PackageItem, sdk: Int) async {
+    let updated = await Task.detached(priority: .userInitiated) {
+      item.reinspected(forSDK: sdk)
+    }.value
+    guard !Task.isCancelled, session.sdk == sdk,
+      let index = packages.firstIndex(where: { $0.id == item.id }),
+      packages[index].needsInspection(forSDK: sdk)
+    else { return }
+    packages[index] = updated
   }
 
   func remove(_ id: UUID) {
@@ -248,11 +254,12 @@ final class LibraryModel: ObservableObject {
     do { try showSystem() } catch { self.error = error.localizedDescription }
   }
 
-  func install(_ id: UUID) {
+  func install(_ id: UUID, reviewed archive: PackageArchive) {
     guard let index = packages.firstIndex(where: { $0.id == id }) else { return }
     let item = packages[index]
-    guard let archive = item.archive, installing == nil, let record = session.record, session.ready,
-      !archive.summary.compatibility(forSDK: session.sdk).contains(where: \.isBlocking)
+    let sdk = session.sdk
+    guard installing == nil, let record = session.record, session.ready,
+      item.canInstall(archive, forSDK: sdk)
     else { return }
     let alreadyVisible = systemDisplay?.isClosing == false
     do { try showSystem() } catch {
@@ -278,10 +285,13 @@ final class LibraryModel: ObservableObject {
         closePrompt()
         session.pauseIfIdle()
       }
+      guard session.record?.id == record.id, session.sdk == sdk,
+        packages.contains(where: { $0.id == id && $0.archive === archive })
+      else { return }
       let result: InstallResult
       do {
         try await record.guest.install(
-          archive, guestSDK: session.sdk, resuming: item.lastCopy
+          archive, guestSDK: sdk, resuming: item.lastCopy
         ) { bytes in
           Task { @MainActor in
             guard self.installPresentation == presentation, bytes >= (self.gameDataBytes ?? 0)

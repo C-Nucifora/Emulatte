@@ -8,9 +8,72 @@ import Testing
 struct InstallResultTests {
   private func inspectedItems(_ urls: [URL]) throws -> [PackageItem] {
     try PackageArchive.inspectBatch(urls).map { url, result in
-      var item = PackageItem(url: url)
-      item.archive = try result.get()
-      return item
+      _ = try result.get()
+      return PackageItem(url: url, inspection: result, sdk: PackageArchive.guestSDK)
+    }
+  }
+
+  private var bundle: URL {
+    URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .appending(path: "Fixtures/bundletool-1.18.3/control.apks")
+  }
+
+  @Test func switchesBundleVariantBeforeAcceptingInstall() throws {
+    let url = bundle
+    let inspection = try #require(PackageArchive.inspectBatch([url]).first)
+    let offline = try inspection.result.get()
+    #expect(offline.summary.parts.first?.entryPath == "splits/base-master_2.apk")
+    var item = PackageItem(url: url, inspection: inspection.result, sdk: PackageArchive.guestSDK)
+    #expect(item.needsInspection(forSDK: 31))
+    #expect(!item.canInstall(offline, forSDK: 31))
+
+    item = item.reinspected(forSDK: 31)
+    let older = try #require(item.archive)
+    #expect(older.summary.parts.first?.entryPath == "splits/base-master.apk")
+    #expect(item.canInstall(older, forSDK: 31))
+    // The older base also passes the newer guest's minimum SDK check.
+    #expect(!item.canInstall(older, forSDK: 35))
+
+    item = item.reinspected(forSDK: 22)
+    #expect(item.archive == nil)
+    #expect(item.failure != nil)
+    #expect(!item.needsInspection(forSDK: 22))
+    item = item.reinspected(forSDK: 35)
+    let newer = try #require(item.archive)
+    #expect(newer.summary.parts.first?.entryPath == "splits/base-master_2.apk")
+    #expect(!item.canInstall(older, forSDK: 35))
+    #expect(item.canInstall(newer, forSDK: 35))
+
+    let failed = try #require(PackageArchive.inspectBatch([url], guestSDK: 22).first)
+    let unsupported = PackageItem(url: url, inspection: failed.result, sdk: 22)
+    #expect(unsupported.failure != nil)
+    #expect(unsupported.reinspected(forSDK: 31).archive?.summary.parts == older.summary.parts)
+  }
+
+  @Test func switchingGuestKeepsTheOriginalOpenFile() throws {
+    try withFiles([("app.apks", try Data(contentsOf: bundle))]) { urls in
+      let item = try #require(try inspectedItems(urls).first)
+      let original = try #require(item.archive)
+      // A replacement at the same path is a different package.
+      try makeAPK().write(to: urls[0], options: .atomic)
+      let updated = item.reinspected(forSDK: 31)
+      let selected = try #require(updated.archive)
+      #expect(selected.summary.packageName == original.summary.packageName)
+      #expect(selected.summary.parts.first?.entryPath == "splits/base-master.apk")
+      #expect(!updated.canInstall(original, forSDK: 31))
+    }
+  }
+
+  @Test func switchingGuestRefusesAnEditedBundle() throws {
+    try withFiles([("app.apks", try Data(contentsOf: bundle))]) { urls in
+      let item = try #require(try inspectedItems(urls).first)
+      let file = try FileHandle(forWritingTo: urls[0])
+      try file.truncate(atOffset: 1)
+      try file.close()
+      let changed = item.reinspected(forSDK: 31)
+      #expect(changed.archive == nil)
+      #expect(changed.failure?.contains("changed after inspection") == true)
     }
   }
 
