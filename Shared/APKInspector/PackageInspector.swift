@@ -470,6 +470,10 @@ public final class PackageArchive: Sendable {
         }
         return entry
       }
+      // Each listing unpacks the APK again, up to the limit on nested archives.
+      guard Set(candidates.map(\.path)).count == candidates.count else {
+        throw PackageError.malformed("The XAPK manifest lists an APK twice.")
+      }
     } else {
       let table = try outer.entry("toc.pb").map {
         try ProtoMessage([UInt8](outer.data(of: $0, limit: PackageLimits.metadataBytes)))

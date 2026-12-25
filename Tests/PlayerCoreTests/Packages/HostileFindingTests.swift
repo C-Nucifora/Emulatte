@@ -166,6 +166,20 @@
       try expectQuick { _ = try summary(of: apk) }
     }
 
+    // MARK: Archive manifests
+
+    /// Every listing unpacks the APK again.
+    @Test func anXAPKCannotListOneAPKTwice() throws {
+      let listing = #"{"split_apks":[{"file":"base.apk"},{"file":"base.apk"}]}"#
+      let bundle = try zip([
+        ZipFile("manifest.json", Data(listing.utf8)),
+        ZipFile("base.apk", try makeAPK(), deflated: true),
+      ])
+      #expect(throws: PackageError.malformed("The XAPK manifest lists an APK twice.")) {
+        try summary(of: bundle, as: "game.xapk")
+      }
+    }
+
     // MARK: Helpers
 
     /// An APK whose label is the first resource of the table.
