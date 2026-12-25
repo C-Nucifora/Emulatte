@@ -35,6 +35,12 @@ Schema 1 leaves library requirements unknown. Schema 2 checks `sharedLibraries` 
 `nativeLibraries`. If the probe could not read a library list in full, an unlisted
 library stays unknown.
 
+For schema 2, a Vulkan compute requirement needs variable pointers, at least
+16 storage buffer descriptors per stage and a compute queue on one device.
+For an app requiring Vulkan 1.1 or later, the predictor checks sampler YCbCr conversion
+and the Android hardware buffer extension. The probe does not test external
+sync handles.
+
 ```sh
 python3 -B Tests/Compatibility/predict.py report.json
 python3 -B Tests/Compatibility/predict.py report.json --json

@@ -459,6 +459,54 @@ def _check_aep(report: Dict[str, Any], errors: Dict[str, Dict[str, Any]]) -> Opt
     )
 
 
+def _check_vulkan_details(
+    devices: List[Dict[str, Any]], fname: str, version: Optional[Tuple[int, int, int]]
+) -> Optional[Dict[str, str]]:
+    """Check schema 2 capabilities together on each physical device."""
+    unknown = failure = None
+    for device in devices:
+        features = device.get("features") or {}
+        extensions = device.get("extensions")
+        if fname == "android.hardware.vulkan.compute":
+            extension = "VK_KHR_variable_pointers"
+            limit = (device.get("limits") or {}).get("maxPerStageDescriptorStorageBuffers")
+            queues = device.get("queueFamilies")
+            # VK_QUEUE_COMPUTE_BIT is 0x2.
+            compute = None
+            if isinstance(queues, list) and all(isinstance(q.get("flags"), int) for q in queues):
+                compute = any(q["flags"] & 0x2 and q.get("count", 1) > 0 for q in queues)
+            checks = [
+                ("features.variablePointers", features.get("variablePointers"), "variablePointers"),
+                ("limits.maxPerStageDescriptorStorageBuffers", None if limit is None else limit >= 16,
+                 "maxPerStageDescriptorStorageBuffers >= 16"),
+                ("queueFamilies", compute, "a compute queue"),
+            ]
+        else:
+            assert version is not None
+            extension = "VK_ANDROID_external_memory_android_hardware_buffer"
+            api = parse_vulkan_tuple(device.get("apiVersion"))
+            checks = [
+                ("apiVersion", None if api is None else api >= version, f"API {format_vulkan_version(version)}"),
+                ("features.samplerYcbcrConversion", features.get("samplerYcbcrConversion"), "samplerYcbcrConversion"),
+            ]
+        checks.append(("extensions", None if extensions is None else extension in extensions, extension))
+        missing = None
+        for field, supported, requirement in checks:
+            path = f"graphics.vulkan.devices[].{field}"
+            if supported is False:
+                failure = _finding(STATUS_FAIL, f"required_features:{fname}", path,
+                                   f"Vulkan device lacks {requirement} for {fname}")
+                break
+            if supported is None:
+                missing = _finding(STATUS_UNKNOWN, f"required_features:{fname}", path,
+                                   f"probe report is missing {path} for {fname}")
+        else:
+            if missing is None:
+                return None
+            unknown = missing
+    return unknown or failure
+
+
 def _check_vulkan_feature(
     fname: str,
     req_version: Optional[int],
@@ -522,11 +570,12 @@ def _check_vulkan_feature(
             f"no Vulkan physical devices found for {fname}",
         )
 
+    req_tuple = None
     if fname == "android.hardware.vulkan.version" and req_version is not None:
         req_tuple = unpack_vulkan_version(req_version)
         dev_versions = [parse_vulkan_tuple(d.get("apiVersion")) for d in devices]
         valid_versions = [v for v in dev_versions if v is not None]
-        if valid_versions and not any(v >= req_tuple for v in valid_versions):
+        if len(valid_versions) == len(devices) and max(valid_versions) < req_tuple:
             best = max(valid_versions)
             return _finding(
                 STATUS_FAIL,
@@ -551,7 +600,14 @@ def _check_vulkan_feature(
                     f"Vulkan device lacks level {level} features ({', '.join(missing)})",
                 )
 
-    if fname == "android.hardware.vulkan.compute":
+    if report.get("schema") == 2 and (
+        fname == "android.hardware.vulkan.compute"
+        or (req_tuple is not None and req_tuple >= (1, 1, 0))
+    ):
+        finding = _check_vulkan_details(devices, fname, req_tuple)
+        if finding:
+            return finding
+    elif fname == "android.hardware.vulkan.compute":
         devices_with_exts = [d for d in devices if isinstance(d.get("extensions"), list)]
         if devices_with_exts and not any(
             "VK_KHR_variable_pointers" in d["extensions"] for d in devices_with_exts

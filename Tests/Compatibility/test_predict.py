@@ -436,6 +436,49 @@ class TestPredictRules(unittest.TestCase):
         self.assertEqual(res_c["status"], predict.STATUS_FAIL)
         self.assertIn("VK_KHR_variable_pointers", res_c["reason"])
 
+    def test_schema_two_vulkan_compute_needs_one_capable_device(self):
+        app = self._base_app(required_features=["android.hardware.vulkan.compute"])
+        report = make_full_report(2)
+        devices = report["graphics"]["vulkan"]["devices"]
+        gpu = devices[0]
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
+        for field, value, reason in (
+            ("features", {"variablePointers": False}, "variablePointers"),
+            ("limits", {"maxPerStageDescriptorStorageBuffers": 15}, "maxPerStageDescriptorStorageBuffers"),
+            ("queueFamilies", [{"flags": 5, "count": 1}], "compute queue"),
+            ("extensions", [], "VK_KHR_variable_pointers"),
+        ):
+            with self.subTest(field=field):
+                devices[:] = [dict(gpu, **{field: value})]
+                result = predict.predict_app(app, report)
+                self.assertEqual(result["status"], predict.STATUS_FAIL)
+                self.assertIn(reason, result["reason"])
+
+        devices[:] = [dict(gpu, queueFamilies=[]), dict(gpu, extensions=[])]
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_FAIL)
+        del devices[0]["queueFamilies"]
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_UNKNOWN)
+        devices.append(gpu)
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
+
+    def test_schema_two_vulkan_11_needs_conversion_on_the_matching_device(self):
+        feature = "android.hardware.vulkan.version"
+        app = self._base_app(required_features=[feature], required_feature_versions={feature: 0x00401000})
+        report = make_full_report(2)
+        devices = report["graphics"]["vulkan"]["devices"]
+        gpu = devices[0]
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
+        devices[:] = [dict(gpu, apiVersion="1.0.3"), dict(gpu, features={"samplerYcbcrConversion": False})]
+        result = predict.predict_app(app, report)
+        self.assertEqual(result["status"], predict.STATUS_FAIL)
+        self.assertIn("samplerYcbcrConversion", result["reason"])
+        devices[1]["features"].clear()
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_UNKNOWN)
+        devices[:] = [dict(gpu, extensions=[])]
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_FAIL)
+        app["required_feature_versions"][feature] = 0x00400003
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
+
     def test_camera_microphone_sensor_and_screen_checks(self):
         report = make_full_report()
         report["cameras"] = []
