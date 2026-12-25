@@ -77,6 +77,26 @@ struct MotionSessionTests {
     #expect(sink.resets == 1)
   }
 
+  /// The window stops its event monitor for an empty profile, which closes the
+  /// session, and starts it again later. The sink has to be set again then.
+  @Test func aClosedSessionDrivesMotionAgainOnceItHasASink() throws {
+    let controls = try session(ControlProfile(name: "Empty"))
+    controls.close()
+    controls.shake(at: 1)
+    controls.tick(at: 1.1)
+    #expect(sink.readings.isEmpty && sink.resets == 0)
+    controls.focusLost()
+
+    controls.motionSink = sink
+    controls.shake(at: 2)
+    controls.tick(at: 2.1)
+    let moving = try #require(sink.readings.last)
+    #expect(abs(moving.acceleration.x) > 1)
+    controls.tick(at: 3)
+    #expect(sink.resets == 1)
+    #expect(!controls.needsTicks)
+  }
+
   @Test func mouseOnlySteersWhileHeldAndCanLeaveThePhoneTilted() throws {
     let body = TiltControl(mouse: [.key(Keys.space)], returnsToRest: false)
     let control = Control(id: "t", label: "Tilt", kind: .tilt(body))

@@ -220,6 +220,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     controller?.reopen(app, guest: record.guest)
   }
   @objc func toggleGameControls(_ sender: Any?) { controller?.toggleGameControls() }
+  @objc func shake(_ sender: Any?) { controller?.shake() }
   @objc func toggleMetrics(_ sender: Any?) { controller?.toggleMetrics() }
   @objc func saveScreenshot(_ sender: Any?) { controller?.screenshot(to: .file) }
   @objc func copyScreenshot(_ sender: Any?) { controller?.screenshot(to: .pasteboard) }
@@ -232,6 +233,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     case #selector(toggleGameControls(_:)):
       item.state = controller?.usesGameControls == true ? .on : .off
       return controller?.canToggleGameControls == true
+    case #selector(shake(_:)): return controller?.canShake == true
     case #selector(toggleMetrics(_:)):
       item.state = controller?.showsMetrics == true ? .on : .off
       return controller != nil

@@ -1,6 +1,6 @@
 # Game controls
 
-This library turns keyboard, mouse, trackpad and controller input into touch contacts and motion readings. Each app window uses the touch part through `WindowControls` in `macOS/Player`. Motion is not wired yet. Its section below lists the lines it needs.
+This library turns keyboard, mouse, trackpad and controller input into touch contacts and motion readings. Each app window uses it through `WindowControls` in `macOS/Player`.
 
 ## What is here
 
@@ -74,49 +74,23 @@ A controller reaches the session through `InputView.onGamepadReport`. While the 
 
 ## Motion and the Shake menu item
 
-This part is not wired yet. The lines below were written before `WindowControls`
-existed. The session and its events now live there, so that is where
-`session.motionSink` gets set and where `controls?` below points.
+Android has one set of sensors across all windows. The window that has the keyboard drives them.
 
-Android has one set of sensors across all windows. The focused window drives them.
-After `session.motionSink = self`, the sink uses this extension in `DisplayWindow.swift`.
+A Mac has no motion sensor that Android could read, so motion comes from the controls a profile holds.
 
-```swift
-extension DisplayWindow: MotionSink {
-  func setMotion(_ reading: MotionReading?) {
-    guard let reading else { return control.post(.motionOff) }
-    control.post(.motion(
-      acceleration: reading.acceleration, gyroscope: reading.gyroscope, magnetic: reading.magnetic))
-  }
+| What moves the phone | How |
+| --- | --- |
+| Keys, mouse buttons and controller buttons | A tilt control binds them to lean left, lean right, push the top away and pull it closer. The preset uses A, D and the arrow keys |
+| The pointer | A tilt control's mouse binding, held, steers with the pointer. 200 points are full tilt |
+| A shake | A shake control's binding, or Game > Shake, which needs no control |
 
-  var canShake: Bool { canEditGameControls && controls?.isEnabled == true }
-  func shake() {
-    if canShake { controls?.shake(at: ProcessInfo.processInfo.systemUptime) }
-  }
-}
-```
+A controller's own motion sensor is not read. The library has no input for it.
 
-Add this item in `installMenus` beside Enable Game Controls.
+`WindowControls` is the session's `MotionSink`. It posts each reading as the engine's `motion` command and a nil reading as `motion off`. It sends nothing unless the engine lists `motion` among its features. Disabling the controls, losing focus, loading a profile and closing the window all cancel active motion and send `motion off`.
 
-```swift
-game.addItem(
-  withTitle: "Shake", action: #selector(LauncherDelegate.shake(_:)), keyEquivalent: ""
-).target = NSApp.delegate
-```
+Motion moves on the event monitor's ticks. The monitor stops when a profile becomes empty, which closes the session and lets go of the sink, so `WindowControls` sets the sink again each time the monitor starts. Game > Shake starts the monitor for an empty profile, and it then stays on for that window.
 
-Add the action to `LauncherDelegate` and the case to its menu validation switch.
-
-```swift
-@objc func shake(_ sender: Any?) { controller?.shake() }
-
-// In validateMenuItem(_:)
-case #selector(shake(_:)): return controller?.canShake == true
-```
-
-The menu plays one default shake even with an empty profile. Keep the existing
-`focusLost()` and `controlEvents?.stop()` calls. Stop before closing the control
-socket. Stop calls `session.close()`. Disabling controls, losing focus, loading a
-profile and closing the window all cancel active motion and send `motion off`.
+Game > Shake is enabled while the app shows a frame, the mapping is on and the engine takes motion. Tilt keys follow the key order above: while the window types text, they type.
 
 ### Steering and shake
 
@@ -148,12 +122,13 @@ each axis to ±39.3 m/s², ±16.46 rad/s and ±2000 µT respectively.
 
 ## Menu items
 
-Each app's Game menu has both items.
+Each app's Game menu has these items.
 
 | Item | Action | State |
 | --- | --- | --- |
 | Edit Game Controls… | Opens the editor, or brings it forward | Enabled while the app shows a frame and Android runs |
 | Enable Game Controls | Switches the mapping off and on | Check mark while the mapping is on. Disabled while the profile is empty |
+| Shake | Plays one default shake | Enabled while the app shows a frame, the mapping is on and the engine takes motion |
 
 The second item has a tooltip that names the key above Tab. It has no key equivalent, because the session takes that key before the menu sees it.
 

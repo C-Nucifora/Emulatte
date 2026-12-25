@@ -318,6 +318,10 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     mapping.target = NSApp.delegate
     // No key equivalent: the controls take the key before the menu sees it.
     mapping.toolTip = "The key above Tab also switches the game controls off and on."
+    let shake = game.addItem(
+      withTitle: "Shake", action: #selector(LauncherDelegate.shake(_:)), keyEquivalent: "")
+    shake.target = NSApp.delegate
+    shake.toolTip = "Shakes the phone once, as far as Android's motion sensors can tell."
     game.addItem(.separator())
     game.addItem(
       withTitle: "Show Frame Rate", action: #selector(LauncherDelegate.toggleMetrics(_:)),

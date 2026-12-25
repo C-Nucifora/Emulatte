@@ -52,6 +52,9 @@ public enum EngineCommand: Equatable, Sendable {
 }
 
 extension EngineCommand {
+  /// The word in the engine's answer to `features` that says it takes `motion`.
+  public static let motionFeature = "motion"
+
   // Use a separate control socket. After "ok\n" it only accepts binary
   // packets, so this command must never go through EngineControl.post.
   public static let cameraFeed = Data("camera feed\n".utf8)

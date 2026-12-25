@@ -50,6 +50,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     launched && !closing && !paused && input.sourceSize != .zero
   }
   var canToggleGameControls: Bool { canEditGameControls && controls.hasControls }
+  var canShake: Bool { canEditGameControls && controls.canShake }
   var showsMetrics: Bool { status.showsRates }
   /// A frame is showing, so there is a picture to capture.
   var canCapture: Bool { !closing && hasFrame && input.sourceSize != .zero }
@@ -87,7 +88,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
     frames = FrameDisplayView(frame: box)
-    controls = WindowControls(input: input, frames: frames)
+    controls = WindowControls(input: input, frames: frames, control: control)
     surfaces = WindowSurfaces(window: index, frames: frames, control: control)
     captures = WindowCaptures(frames: frames)
     window = WindowHost(
@@ -217,13 +218,16 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func sessionPublished(_ id: UUID) { if !closing { surfaces.found(session: id) } }
   /// From `WindowEvents`, once the stream that carries surface offers is open.
   func engineAnswered(_ features: Set<String>) {
-    if !closing { surfaces.found(features: features) }
+    guard !closing else { return }
+    surfaces.found(features: features)
+    controls.engineHasMotion = features.contains(EngineCommand.motionFeature)
   }
 
   private func focusContent() { window.makeFirstResponder(input) }
 
   func editGameControls() { if canEditGameControls { controls.edit() } }
   func toggleGameControls() { if canToggleGameControls { controls.toggle() } }
+  func shake() { if canShake { controls.shake() } }
   /// False when the user cancels, to keep unsaved game controls.
   func confirmQuit() -> Bool { controls.confirmClose() }
 

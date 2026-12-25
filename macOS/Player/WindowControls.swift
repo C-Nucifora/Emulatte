@@ -24,6 +24,7 @@ final class WindowControls {
 
   private let input: InputView
   private let frames: FrameDisplayView
+  private let control: EngineControl
   private let defaults = UserDefaults.standard
   /// One file per Android package, in Application Support.
   private let store = ProfileStore(
@@ -37,9 +38,15 @@ final class WindowControls {
   /// Gets a problem with the saved profile. The app still opens.
   var onError: ((any Error) -> Void)?
 
-  init(input: InputView, frames: FrameDisplayView) {
+  /// The engine lists `motion`. Without it tilt and shake send nothing.
+  var engineHasMotion = false
+  /// The Game menu's Shake was used, so the monitor runs for an empty profile too.
+  private var hasShaken = false
+
+  init(input: InputView, frames: FrameDisplayView, control: EngineControl) {
     self.input = input
     self.frames = frames
+    self.control = control
   }
 
   var hasControls: Bool { session?.profile.controls.isEmpty == false }
@@ -91,9 +98,25 @@ final class WindowControls {
   }
 
   /// The monitor sees every event of the window, so it runs only while there
-  /// is something to map.
+  /// is something to map, or a shake to play.
   private func watchEvents() {
-    if hasControls { events?.start() } else { events?.stop() }
+    guard let session, let events else { return }
+    guard hasControls || hasShaken else { return events.stop() }
+    events.start()
+    // Stopping the monitor closes the session, which lets go of this sink.
+    session.motionSink = self
+  }
+
+  /// Whether the Game menu's Shake can play.
+  var canShake: Bool { engineHasMotion && session?.isEnabled == true }
+
+  /// One default shake, whether or not the profile has a shake control.
+  func shake() {
+    guard canShake, let session else { return }
+    // Motion moves on the monitor's ticks, so an empty profile needs it from here on.
+    hasShaken = true
+    watchEvents()
+    session.shake(at: ProcessInfo.processInfo.systemUptime)
   }
 
   private func remember() {
@@ -177,6 +200,19 @@ extension WindowControls: ControlsSink {
 
   func touchesDidChange() {
     input.setGameContacts(contacts.keys.sorted().compactMap { contacts[$0] })
+  }
+}
+
+extension WindowControls: MotionSink {
+  /// Android has one set of sensors for all its windows. The window that has
+  /// the keyboard drives them, and a nil reading stands the phone upright again.
+  func setMotion(_ reading: MotionReading?) {
+    guard engineHasMotion else { return }
+    guard let reading else { return control.post(.motionOff) }
+    control.post(
+      .motion(
+        acceleration: reading.acceleration, gyroscope: reading.gyroscope,
+        magnetic: reading.magnetic))
   }
 }
 

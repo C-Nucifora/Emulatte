@@ -37,7 +37,8 @@ boots and the simulator checks no image signatures.
   in backing pixels. The height allows 20 to 40 points for the title bar.
 * Each launcher's File menu has Save Screenshot, Copy Screenshot and Start
   Recording. The test chooses none of them.
-* Each launcher's Game menu has Edit Game Controls… and Enable Game Controls.
+* Each launcher's Game menu has Edit Game Controls…, Enable Game Controls and
+  Shake. The simulator does not list `motion`, and no `motion` command reaches it.
   Neither app has a controls profile, and the run ends without a `Controls`
   folder in Application Support.
 * Making Plum 96 points wider and 80 points shorter sends exactly one new

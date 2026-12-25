@@ -271,7 +271,7 @@ def exercise(driver, output, home, stack):
         capture(row["window"], output / f"{label}.png")
 
     # Each app has the game controls items. No profile exists, so nothing is saved for them.
-    controls = {"Edit Game Controls\u2026", "Enable Game Controls"}
+    controls = {"Edit Game Controls\u2026", "Enable Game Controls", "Shake"}
     captures = {"Save Screenshot", "Copy Screenshot", "Start Recording"}
     for label in bundles:
         wait(f"{label} game menu",
@@ -445,6 +445,8 @@ def exercise(driver, output, home, stack):
           "Managed shutdown did not finish")
     check(not (session.parent / "Controls").exists(), "An app without game controls saved a profile")
     # VoiceOver and Switch Control are off here, so nothing may ask Android for its screen contents.
+    # This engine does not list motion, and nobody tilted or shook anything.
+    check(not [line for line in commands() if line.startswith("motion")], "A window sent motion")
     mirrored = [e["request"] for e in history if str(e.get("request", "")).startswith("a11y.")]
     check(not mirrored, f"Accessibility requests with VoiceOver off: {mirrored}")
 
