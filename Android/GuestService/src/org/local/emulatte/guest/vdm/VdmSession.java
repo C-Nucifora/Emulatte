@@ -63,6 +63,7 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
     public static void serve(Context context, JSONObject request, VdmChannel channel) {
         try {
             if (!channel.unlocked()) {
+                channel.refuse("locked");
                 return;
             }
             if ("vdm.frames".equals(string(request, "op"))) {

@@ -21,7 +21,7 @@ Use native integer JSON decoding. Keep session, window and generation together e
 
 ## Mac control stream
 
-Send `{"v":1,"op":"vdm.session"}`. A second controller gets `ok:false`. The guest may send `{"v":1,"ok":true,"event":"pending"}` while Android shows the companion confirmation on display 0. Wait for the device.
+Send `{"v":1,"op":"vdm.session"}`. A second controller gets `ok:false`. While Android is locked, a new control or frame stream gets `{"v":1,"ok":false,"error":"locked"}` and then EOF. The guest may send `{"v":1,"ok":true,"event":"pending"}` while Android shows the companion confirmation on display 0. Wait for the device.
 
 ```json
 {"v":1,"ok":true,"event":"ready","session":"e65c1ce5-40eb-4562-8717-9967dff190b8","association":12,"device":3}

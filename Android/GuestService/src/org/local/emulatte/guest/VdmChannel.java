@@ -63,6 +63,15 @@ public final class VdmChannel {
                 .put("ok", !message.has("error")).toString());
     }
 
+    /**
+     * Tells the host why a stream cannot start. The reply carries no Android content, so it
+     * is sent even while locked. A silent close would look like a crash.
+     */
+    public synchronized void refuse(String error) throws IOException, JSONException {
+        Wire.writeReply(mOut, new JSONObject().put("v", RequestHandler.VERSION)
+                .put("ok", false).put("error", error).toString());
+    }
+
     public void writePixels(byte[] bytes, int length) throws IOException {
         if (!unlocked()) {
             throw new IOException("Android locked");
