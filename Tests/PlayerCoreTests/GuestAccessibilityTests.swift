@@ -4,19 +4,74 @@
 
   @testable import PlayerCore
 
+  private let grant = UUID()
+  private let revision = UUID()
+
   @Suite("Guest accessibility", .timeLimit(.minutes(1)))
   struct GuestAccessibilityTests {
+    @Test func statusDoesNotOpenAService() async throws {
+      let instance = UUID()
+      try await withGuest(
+        script: { peer in
+          try peer.expectRequest(["v": 1, "op": "a11y.status"])
+          try peer.reply(
+            """
+            {"v":1,"ok":true,"instance":"\(instance)","revision":"\(revision)","revoked":true}
+            """)
+          try peer.waitForClose()
+        },
+        test: { client in
+          let status = try await client.accessibilityStatus()
+          #expect(status.instance == instance && status.revision == revision && status.revoked)
+        })
+    }
+
+    @Test func oldGuestCannotFallBackToAnUnconditionalSession() async throws {
+      try await withGuest(
+        script: { peer in
+          try peer.expectRequest(["v": 1, "op": "a11y.status"])
+          try peer.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
+        },
+        test: { client in
+          await expectError(GuestAccessibilityError.unsupported) {
+            _ = try await client.accessibilityStatus()
+          }
+        })
+    }
+
+    @Test func reportsAndroidSwitchOffAfterReady() async throws {
+      try await withGuest(
+        script: { peer in
+          try peer.expectRequest([
+            "v": 1, "op": "a11y.connect", "revision": revision.uuidString,
+            "grant": grant.uuidString,
+          ])
+          try peer.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try peer.reply(#"{"v":1,"ok":true,"event":"revoked"}"#)
+        },
+        test: { client in
+          await expectError(GuestAccessibilityError.revoked) {
+            try await client.accessibilitySession(revision: revision, grant: grant) {}
+          }
+        })
+    }
+
     @Test func endsTheSessionWhenAndroidDisconnectsTheService() async throws {
       try await withGuest(
         script: { guest in
-          try guest.expectRequest(["v": 1, "op": "a11y.session"])
+          try guest.expectRequest([
+            "v": 1, "op": "a11y.connect", "revision": revision.uuidString,
+            "grant": grant.uuidString,
+          ])
           try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
           try guest.reply(#"{"v":1,"ok":true,"event":"disconnected"}"#)
           try guest.waitForClose()
         },
         test: { client in
           let (events, ready) = AsyncStream.makeStream(of: Bool.self)
-          try await client.accessibilitySession { ready.yield(true) }
+          try await client.accessibilitySession(revision: revision, grant: grant) {
+            ready.yield(true)
+          }
           ready.finish()
           var iterator = events.makeAsyncIterator()
           let first = await iterator.next()
@@ -29,7 +84,10 @@
     @Test func cancellationReleasesTheService() async throws {
       try await withGuest(
         script: { guest in
-          try guest.expectRequest(["v": 1, "op": "a11y.session"])
+          try guest.expectRequest([
+            "v": 1, "op": "a11y.connect", "revision": revision.uuidString,
+            "grant": grant.uuidString,
+          ])
           try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
           try guest.waitForClose()
         },
@@ -37,7 +95,9 @@
           let (events, ready) = AsyncStream.makeStream(of: Bool.self)
           let session = Task {
             defer { ready.finish() }
-            try await client.accessibilitySession { ready.yield(true) }
+            try await client.accessibilitySession(revision: revision, grant: grant) {
+              ready.yield(true)
+            }
           }
           var iterator = events.makeAsyncIterator()
           let connected = await iterator.next()
@@ -50,9 +110,12 @@
     @Test func readsSnapshotsAnnouncementsAndLockEvents() async throws {
       try await withGuest(
         script: { guest in
-          try guest.expectRequest(["v": 1, "op": "a11y.watch", "display": 37])
+          try guest.expectRequest([
+            "v": 1, "op": "a11y.watch", "grant": grant.uuidString, "display": 37,
+          ])
           try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
-          try guest.reply("""
+          try guest.reply(
+            """
             {"v":1,"ok":true,"event":"snapshot","seq":7,"roots":[1],"focus":null,
              "truncated":true,"nodes":[
                {"id":1,"role":"future","bounds":[0,0,700,900],"children":[2],"extra":true},
@@ -67,7 +130,7 @@
         },
         test: { client in
           let (events, sink) = AsyncStream.makeStream(of: GuestAccessibilityEvent.self)
-          try await client.watchAccessibility(display: 37) { sink.yield($0) }
+          try await client.watchAccessibility(grant: grant, display: 37) { sink.yield($0) }
           sink.finish()
           var iterator = events.makeAsyncIterator()
           guard case .ready? = await iterator.next(),
@@ -93,7 +156,8 @@
           #expect(field.bounds.bottom == 7)
           #expect(field.selection == [0, 2])
           #expect(field.password == true)
-          guard field.actions == [.named("click"), .named("future"), .custom(id: 42, label: "Edit")]
+          guard
+            field.actions == [.named("click"), .named("future"), .custom(id: 42, label: "Edit")]
           else {
             Issue.record("Lost an action while decoding.")
             return
@@ -101,11 +165,16 @@
         })
     }
 
-    @Test(arguments: [GuestAccessibilityError.busy, .unavailable, .unsupported, .rejected])
+    @Test(arguments: [
+      GuestAccessibilityError.busy, .revoked, .unavailable, .unsupported, .rejected,
+    ])
     func sanitizesSessionFailures(error: GuestAccessibilityError) async throws {
       try await withGuest(
         script: { guest in
-          try guest.expectRequest(["v": 1, "op": "a11y.session"])
+          try guest.expectRequest([
+            "v": 1, "op": "a11y.connect", "revision": revision.uuidString,
+            "grant": grant.uuidString,
+          ])
           switch error {
           case .unsupported: try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
           case .rejected: try guest.reply(#"{"v":1,"ok":false,"error":"private detail"}"#)
@@ -113,7 +182,9 @@
           }
         },
         test: { client in
-          await expectError(error) { try await client.accessibilitySession() }
+          await expectError(error) {
+            try await client.accessibilitySession(revision: revision, grant: grant) {}
+          }
         })
     }
 
@@ -122,14 +193,15 @@
       try await withGuest(
         script: { guest in
           try guest.expectRequest([
-            "v": 1, "op": "a11y.action", "display": 9, "node": 10, "action": ["id": 832],
+            "v": 1, "op": "a11y.action", "grant": grant.uuidString, "display": 9, "node": 10,
+            "action": ["id": 832],
           ])
           try guest.reply(#"{"v":1,"ok":false,"code":"\#(error.rawValue)"}"#)
         },
         test: { client in
           await expectError(error) {
             try await client.accessibilityAction(
-              display: 9, node: 10, action: .custom(id: 832, label: "Edit"))
+              grant: grant, display: 9, node: 10, action: .custom(id: 832, label: "Edit"))
           }
         })
     }
@@ -139,7 +211,8 @@
       try await withGuest(
         script: { guest in
           var expected: [String: Any] = [
-            "v": 1, "op": "a11y.action", "display": 5, "node": 2, "action": action,
+            "v": 1, "op": "a11y.action", "grant": grant.uuidString, "display": 5, "node": 2,
+            "action": action,
           ]
           if action == "setText" { expected["text"] = "📖" }
           if action == "setSelection" { expected["selection"] = [0, 2] }
@@ -152,20 +225,42 @@
         },
         test: { client in
           try await client.accessibilityAction(
-            display: 5, node: 2, action: .named(action), text: action == "setText" ? "📖" : nil,
+            grant: grant, display: 5, node: 2, action: .named(action),
+            text: action == "setText" ? "📖" : nil,
             selection: action == "setSelection" ? [0, 2] : nil)
+        })
+    }
+
+    @Test func ignoresContentBeforeWatchReady() async throws {
+      try await withGuest(
+        script: { peer in
+          try peer.expectRequest([
+            "v": 1, "op": "a11y.watch", "grant": grant.uuidString, "display": 7,
+          ])
+          try peer.reply(#"{"v":1,"ok":true,"event":"announce","text":"early"}"#)
+        },
+        test: { client in
+          await expectError(GuestError.invalidReply) {
+            try await client.watchAccessibility(grant: grant, display: 7) { _ in
+              Issue.record("Published content before the watch was ready.")
+            }
+          }
         })
     }
 
     @Test func rejectsMalformedSnapshots() async throws {
       try await withGuest(
         script: { guest in
-          try guest.expectRequest(["v": 1, "op": "a11y.watch", "display": 0])
+          try guest.expectRequest([
+            "v": 1, "op": "a11y.watch", "grant": grant.uuidString, "display": 0,
+          ])
+          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
           try guest.reply(#"{"v":1,"ok":true,"event":"snapshot","nodes":[]}"#)
         },
         test: { client in
           await expectError(GuestError.invalidReply) {
-            try await client.watchAccessibility(display: 0) { _ in
+            try await client.watchAccessibility(grant: grant, display: 0) { event in
+              if case .ready = event { return }
               Issue.record("Unexpected event.")
             }
           }

@@ -18,6 +18,31 @@
       }
     }
 
+    @Test func grantsBelongOnlyToTheCurrentManagerConnection() throws {
+      try withSession { session in
+        let first = UUID()
+        let second = UUID()
+        func grant() -> UUID? { SessionRecord.trusted(at: session.file)?.accessibilityGrant }
+        #expect(grant() == nil)
+        try session.record.publishAccessibilityGrant(first, at: session.file)
+        #expect(grant() == first)
+        #expect(try mode(session.file) == 0o600)
+        try session.record.publishAccessibilityGrant(nil, at: session.file)
+        #expect(grant() == nil)
+        session.record.withdraw(at: session.file)
+        #expect(throws: PlayerError.self) {
+          try session.record.publishAccessibilityGrant(first, at: session.file)
+        }
+        let replacement = SessionRecord(runtime: session.runtime)
+        try replacement.publish(at: session.file)
+        try replacement.publishAccessibilityGrant(second, at: session.file)
+        #expect(throws: PlayerError.self) {
+          try session.record.publishAccessibilityGrant(nil, at: session.file)
+        }
+        #expect(grant() == second)
+      }
+    }
+
     enum Problem: CaseIterable {
       case openSupport, openFile, linkedFile, openRuntime, linkedRuntime
       case missingControl, missingGuest, fileInsteadOfSocket

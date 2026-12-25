@@ -9,6 +9,8 @@ public struct SessionRecord: Codable, Sendable {
   public let id: UUID
   public let manager: pid_t
   public let runtime: URL
+  /// Present only between the guest's ready reply and the end of that connection.
+  package private(set) var accessibilityGrant: UUID?
   /// Local engines use one rate for all displays. External engines do not
   /// report their primary refresh rate in the control protocol.
   public let refreshRate: Int?
@@ -52,6 +54,16 @@ public struct SessionRecord: Codable, Sendable {
       unlink(partial)
       throw error
     }
+  }
+
+  /// Replace just the grant. Never renew the display lease or republish a withdrawn session.
+  package func publishAccessibilityGrant(_ grant: UUID?, at url: URL = PlayerPaths.session) throws {
+    guard manager == getpid(), Self.current(at: url)?.id == id else {
+      throw PlayerError("The Android session has ended.")
+    }
+    var record = self
+    record.accessibilityGrant = grant
+    try record.publish(at: url)
   }
 
   public static func current() -> SessionRecord? { trusted(at: PlayerPaths.session) }
