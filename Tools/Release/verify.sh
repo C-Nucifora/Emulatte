@@ -9,8 +9,8 @@ here="$root/Tools/Release"
 # shellcheck source=Tools/Release/common.sh
 source "$here/common.sh"
 
-usage="Usage: $0 [--notarized] [--avb-digest SHA256] [--min-image-sequence N --min-rollback-index N] Emulatte.app"
-notarized='' avb_digest='' want_sequence='' want_index=''
+usage="Usage: $0 [--notarized] [--avb-digest SHA256] [--min-image-sequence N --min-rollback-index N] [--newest-release MANIFEST] Emulatte.app"
+notarized='' avb_digest='' want_sequence='' want_index='' newest=''
 while [[ ${1-} == -* ]]; do
     case $1 in
         --notarized) notarized=yes; shift ;;
@@ -21,6 +21,7 @@ while [[ ${1-} == -* ]]; do
             ;;
         --min-image-sequence) want_sequence=${2-}; shift; shift || die "$usage" ;;
         --min-rollback-index) want_index=${2-}; shift; shift || die "$usage" ;;
+        --newest-release) newest=${2-}; shift; shift || die "$usage"; [[ -n $newest ]] || die "$usage" ;;
         *) die "$usage" ;;
     esac
 done
@@ -200,6 +201,8 @@ elif [[ $kind == developerid ]]; then
 else
     warn "nobody said which Android public key to expect. This bundle has $found"
 fi
+key_digest=
+if [[ $found =~ ^[0-9a-f]{64}$ ]]; then key_digest=$found; fi
 # Everything outside the bundle can be edited by any program of this user, so the
 # oldest Android that may start has to be in here. Info.plist is signed.
 min_sequence=$(plist_integer "$contents/Info.plist" EmulatteMinimumImageSequence) || min_sequence=wrong
@@ -216,6 +219,16 @@ elif [[ -z $want_sequence && $kind == developerid ]]; then
     fail "a release needs --min-image-sequence and --min-rollback-index from its record. This bundle has $min_sequence and $min_index"
 else
     ok "oldest Android: image sequence $min_sequence, rollback index $min_index"
+fi
+if [[ -n $newest && -n $key_digest && $min_sequence$min_index != *wrong* ]]; then
+    if [[ $min_sequence == missing ]]; then min_sequence=1; fi
+    if [[ $min_index == missing ]]; then min_index=0; fi
+    version=$(plist_value "$contents/Info.plist" CFBundleShortVersionString) || version=unknown
+    if answer=$(check_newest_release "$newest" "$version" "$key_digest" "$min_sequence" "$min_index"); then
+        ok "$answer"
+    else
+        fail "$answer"
+    fi
 fi
 # A developer engine starts any image. The usage text finds one under another
 # name, also inside Sparkle.

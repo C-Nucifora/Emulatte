@@ -460,6 +460,24 @@ def load(package, public_key, openssl="openssl"):
     return validate(parse(data))
 
 
+def check_app(manifest, app_version=None, avb_digest=None, minimum_sequence=1, minimum_rollback_index=0):
+    """Fail if an app with these settings would refuse the release that a manifest describes."""
+    if app_version and version_tuple(app_version) < version_tuple(manifest["minimumAppVersion"]):
+        raise PackageError("These images need app version %s or later. Update Emulatte first." % manifest["minimumAppVersion"])
+    if manifest["sequence"] < minimum_sequence:
+        raise PackageError("This package has sequence %d, and this app takes %d or later. Download the newest package." % (
+            manifest["sequence"], minimum_sequence))
+    index = manifest["android"]["rollbackIndex"]
+    if index < minimum_rollback_index:
+        raise PackageError("This package has rollback index %d, and the engine would start only %d or later. Download the newest package." % (
+            index, minimum_rollback_index))
+    found = manifest["android"]["avbKeySha256"]
+    if avb_digest and found != avb_digest:
+        raise PackageError(
+            "The images are signed with the Android key %s, but this app has %s. The engine would refuse them. "
+            "Get the package and the app from the same release." % (found, avb_digest))
+
+
 def verify(package, public_key, extract=None, app_version=None, openssl="openssl", installed_sequence=None,
            avb_key=None, minimum_sequence=1, minimum_rollback_index=0):
     package = Path(package)
@@ -468,21 +486,8 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
     if installed_sequence is not None and manifest["sequence"] < installed_sequence:
         raise PackageError("This package has sequence %d, older than the installed %d. Download the newest package." % (
             manifest["sequence"], installed_sequence))
-    if app_version and version_tuple(app_version) < version_tuple(manifest["minimumAppVersion"]):
-        raise PackageError("These images need app version %s or later. Update Emulatte first." % manifest["minimumAppVersion"])
-    if manifest["sequence"] < minimum_sequence:
-        raise PackageError("This package has sequence %d, and this app takes %d or later. Download the newest package." % (
-            manifest["sequence"], minimum_sequence))
-    if manifest["android"]["rollbackIndex"] < minimum_rollback_index:
-        raise PackageError("This package has rollback index %d, and the engine would start only %d or later. Download the newest package." % (
-            manifest["android"]["rollbackIndex"], minimum_rollback_index))
-    if avb_key:
-        # Before any chunk, so that nobody fetches gigabytes the engine would refuse.
-        wanted, found = avb_digest(avb_key), manifest["android"]["avbKeySha256"]
-        if found != wanted:
-            raise PackageError(
-                "The images are signed with the Android key %s, but this app has %s. The engine would refuse them. "
-                "Get the package and the app from the same release." % (found, wanted))
+    # Before any chunk, so that nobody fetches gigabytes the engine would refuse.
+    check_app(manifest, app_version, avb_digest(avb_key) if avb_key else None, minimum_sequence, minimum_rollback_index)
     staging = None
     if extract:
         extract = Path(extract)
@@ -563,6 +568,12 @@ def main(arguments=None):
     check.add_argument("--minimum-sequence", type=int, default=1, help="lowest sequence the app takes")
     check.add_argument("--minimum-rollback-index", type=int, default=0, help="lowest rollback index the app's engine starts")
     check.add_argument("--installed-sequence", type=int, help="fail if the package is older than this sequence")
+    fits = commands.add_parser("fits", help="check that an app would take the release in a manifest you made")
+    fits.add_argument("manifest", help="manifest.json. Its signature is not checked")
+    fits.add_argument("--app-version", required=True)
+    fits.add_argument("--avb-digest", required=True, help="SHA-256 of the Android public key in the app")
+    fits.add_argument("--minimum-sequence", type=int, required=True)
+    fits.add_argument("--minimum-rollback-index", type=int, required=True)
     args = parser.parse_args(arguments)
     try:
         if args.command == "keygen":
@@ -583,6 +594,11 @@ def main(arguments=None):
                 manifest["android"]["avbKeySha256"],
                 "Replaces sequence %d and later in place" % lowest if lowest < manifest["sequence"]
                 else "Replaces nothing in place"))
+        elif args.command == "fits":
+            manifest = validate(parse(read_bounded(Path(args.manifest), MAX_MANIFEST)))
+            check_app(manifest, args.app_version, args.avb_digest, args.minimum_sequence, args.minimum_rollback_index)
+            print("the app takes image sequence %d with rollback index %d" % (
+                manifest["sequence"], manifest["android"]["rollbackIndex"]))
         else:
             manifest = verify(
                 args.package, args.public_key, args.extract, args.app_version, args.openssl, args.installed_sequence,

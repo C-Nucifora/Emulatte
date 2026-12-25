@@ -47,22 +47,37 @@ plist_value() {
 # Asks an engine what it is and fails unless it is a release one, such as
 # "avo-vmm 0.1.0 release". The file name proves nothing. A developer engine keeps
 # the serial console, obeys the debug ramdisk and starts unsigned images. A
-# release engine from before verified boot doesn't check images either, so ask
-# for that feature too. This runs the engine.
+# release engine from before verified boot doesn't check images either, and one
+# without min-rollback takes older ones, so ask for both. This runs the engine.
 check_release_engine() {
-    local answer features
+    local answer features word
     answer=$("$1" --version </dev/null 2>/dev/null) || answer=
     if [[ $answer =~ ^avo-vmm\ [^[:space:]]+\ release$ ]]; then
         features=$("$1" --features </dev/null 2>/dev/null) || features=
-        if [[ " $features " != *' verified-boot '* ]]; then
-            echo "$1 does not verify images before it starts them. Build the engine from the current patches with Tools/Engine/build-avo-vmm.sh."
-            return 1
-        fi
+        for word in verified-boot min-rollback; do
+            if [[ " $features " != *" $word "* ]]; then
+                echo "$1 does not list $word, so it can start images it should refuse. Build the engine from the current patches with Tools/Engine/build-avo-vmm.sh."
+                return 1
+            fi
+        done
         echo "$answer, verifies images"
     else
         echo "$1 is not a release engine. It answers \"${answer:-nothing}\" to --version. Run Tools/Engine/build-avo-vmm.sh without --dev."
         return 1
     fi
+}
+
+# Fails if an app would refuse the newest image release. Then nothing could start
+# and nothing could be installed. Takes the manifest, the app's version, the
+# SHA-256 of its Android key, its oldest image sequence and its rollback index.
+check_newest_release() {
+    local answer
+    if ! answer=$(python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/image-package.py" fits "$1" --app-version "$2" --avb-digest "$3" \
+        --minimum-sequence "$4" --minimum-rollback-index "$5" 2>&1); then
+        echo "The app would refuse its own newest image release. $answer"
+        return 1
+    fi
+    echo "$answer"
 }
 
 # Prints a whole number from a plist, "missing", or "wrong" for any other type.

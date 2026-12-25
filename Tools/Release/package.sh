@@ -18,6 +18,7 @@ Usage: $0 --avb-key FILE [options]
   --identity NAME          "Developer ID Application: ..." (default: ad hoc, for testing)
   --min-image-sequence N   oldest image package the app takes, needed with --identity
   --min-rollback-index N   oldest rollback index the engine starts, needed with --identity
+  --newest-release FILE    manifest.json of the newest image package, needed with --identity
   --app PATH               development app (default: build/Emulatte.app)
   --engine DIR             holds avo-vmm and licenses (default: build/Engine)
   --renderer DIR           holds lib64 and licenses (default: build/Renderer)
@@ -35,7 +36,7 @@ app="$root/build/Emulatte.app"
 engine="$root/build/Engine"
 renderer="$root/build/Renderer"
 out="$root/build/release/Emulatte.app"
-sparkle='' sparkle_license='' feed='' public_key='' avb_key='' min_sequence='' min_index=''
+sparkle='' sparkle_license='' feed='' public_key='' avb_key='' min_sequence='' min_index='' newest=''
 while (( $# )); do
     (( $# >= 2 )) || usage
     case $1 in
@@ -43,6 +44,7 @@ while (( $# )); do
         --identity) identity=$2 ;;
         --min-image-sequence) min_sequence=$2 ;;
         --min-rollback-index) min_index=$2 ;;
+        --newest-release) newest=$2 ;;
         --app) app=$2 ;;
         --engine) engine=$2 ;;
         --renderer) renderer=$2 ;;
@@ -69,6 +71,14 @@ if [[ $identity != - || -n $min_sequence$min_index ]]; then
     problem=$(check_floors "$min_sequence" "$min_index") || die "$problem"
     checks+=(--min-image-sequence "$min_sequence" --min-rollback-index "$min_index")
 fi
+[[ $identity == - || -n $newest ]] ||
+    die '--newest-release is missing. Pass the manifest.json of the newest image package, so that the app can take it.'
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $BUILD =~ ^[1-9][0-9]*$ ]] ||
+    die "Bad VERSION or BUILD in $here/version."
+if [[ -n $newest ]]; then
+    problem=$(check_newest_release "$newest" "$VERSION" "$avb_digest" "${min_sequence:-1}" "${min_index:-0}") || die "$problem"
+    checks+=(--newest-release "$newest")
+fi
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || die 'Run this on an Apple silicon Mac.'
 [[ -f $app/Contents/Info.plist && -x $app/Contents/MacOS/Emulatte ]] ||
@@ -92,8 +102,6 @@ elif [[ -n $feed$public_key$sparkle_license ]]; then
     die '--feed-url, --update-public-key and --sparkle-license need --sparkle.'
 fi
 [[ -z $feed || $feed == https://* ]] || die 'The update feed must use https.'
-[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $BUILD =~ ^[1-9][0-9]*$ ]] ||
-    die "Bad VERSION or BUILD in $here/version."
 check_replaceable_app "$out"
 
 mkdir -p "$(dirname "$out")"

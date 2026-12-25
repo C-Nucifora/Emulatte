@@ -6,6 +6,7 @@ spctl and the rest give that answer. Only a Mac can.
 
 import hashlib
 import importlib.util
+import json
 import os
 import plistlib
 import re
@@ -115,11 +116,28 @@ def write(path, data="text"):
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
 
 
-def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-boot", data=b""):
+def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-boot min-rollback", data=b""):
     """Starts like a Mach-O file. The system can't load it, so the shell runs the rest."""
     script = '\necho $0 >> "$STUBS/ran"\ncase $1 in --version) echo %s ;; --features) echo %s ;; esac\nexit\n' % (answer, features)
     write(path, bytes.fromhex("cffaedfe") + script.encode() + data)
     path.chmod(0o755)
+
+
+def write_manifest(path, sequence=SEQUENCE, index=INDEX, key=DIGEST, app="0.1.0"):
+    """The manifest of an image release, with nine images of one zero byte."""
+    names = ["boot.img", "init_boot.img", "super.img", "userdata.img", "vbmeta.img", "vbmeta_system.img",
+             "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img", "vendor_boot.img"]
+    digest = hashlib.sha256(b"\0").hexdigest()
+    write(path, json.dumps({
+        "format": 1, "kind": "emulatte-android-image", "version": "test", "sequence": sequence,
+        "minimumReplaceableSequence": 1, "architecture": "arm64", "minimumAppVersion": app, "compression": "xz",
+        "identity": hashlib.sha256("".join("%s\0%s\n" % (n, digest) for n in names).encode()).hexdigest(),
+        "chunkSize": 1024,
+        "files": [{"name": n, "size": 1, "sha256": digest, "chunks": [{"size": 1, "zero": True}]} for n in names],
+        "android": {
+            "avbKeySha256": key, "fingerprint": "a/b/c:17/T/1:user/release-keys", "rollbackIndex": index,
+            "securityPatch": dict.fromkeys(("system", "vendor", "boot"), "2026-12-05")},
+    }))
 
 
 def make_licences(folder):
@@ -309,8 +327,9 @@ class VerifyTests(ScriptCase):
         write(self.folder / "key.avbpubkey", KEY)
         for answer, features, pattern in (
             ("avo-vmm 0.1.0 developer", "stats", "is not a release engine"),
-            ("avo-vmm 0.1.0 release", "stats unverified-boot", "does not verify images"),
-            ("avo-vmm 0.1.0 release", "verified-boot", "The renderer is missing"),
+            ("avo-vmm 0.1.0 release", "stats unverified-boot min-rollback", "does not list verified-boot"),
+            ("avo-vmm 0.1.0 release", "verified-boot", "does not list min-rollback"),
+            ("avo-vmm 0.1.0 release", "min-rollback verified-boot", "The renderer is missing"),
         ):
             with self.subTest(answer):
                 write_engine(engine / "avo-vmm", answer, features)
@@ -352,6 +371,27 @@ class VerifyTests(ScriptCase):
         self.fails("a release needs --min-image-sequence", "--avb-digest", DIGEST)
         self.info(**dict.fromkeys(keys))
         self.fails("needs EmulatteMinimumImageSequence", "--avb-digest", DIGEST)
+
+    def test_the_newest_release_must_fit_the_bundle(self):
+        newest = self.folder / "manifest.json"
+        self.info(CFBundleShortVersionString="0.1.0")
+        # A build without limits still has a key.
+        write_manifest(newest, sequence=1, index=1)
+        result = self.run_script("verify.sh", "--newest-release", newest, self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        write_manifest(newest, key="0" * 64)
+        self.fails("refuse its own newest image release", "--newest-release", newest)
+        self.info(EmulatteMinimumImageSequence=SEQUENCE, EmulatteMinimumRollbackIndex=INDEX)
+        write_manifest(newest, sequence=SEQUENCE + 1, index=INDEX + 1)
+        result = self.run_script("verify.sh", "--newest-release", newest, self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for change in ({"sequence": SEQUENCE - 1}, {"index": INDEX - 1}):
+            with self.subTest(change):
+                write_manifest(newest, **change)
+                self.fails("refuse its own newest image release", "--newest-release", newest)
+        newest.unlink()
+        self.fails("Cannot read manifest.json", "--newest-release", newest)
+        self.assertIn("Usage", self.run_script("verify.sh", "--newest-release", self.app).stdout)
 
     def test_the_android_key_must_be_there_and_signed(self):
         key = self.app / "Contents" / avb_key.BUNDLED
@@ -503,8 +543,24 @@ class PackageTests(ScriptCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(pattern, result.stdout)
                 self.assertFalse(self.output.exists())
-        result = self.package(*release, *FLOORS)
+        self.assertIn("--newest-release is missing", self.package(*release, *FLOORS).stdout)
+        newest = self.folder / "manifest.json"
+        for change, pattern in (
+            ({"sequence": SEQUENCE - 1}, "takes 12 or later"), ({"index": INDEX - 1}, "would start only 1796428801"),
+            ({"key": "0" * 64}, "signed with the Android key"), ({"app": "0.1.1"}, "need app version 0.1.1"),
+            ({"index": "x"}, "Bad manifest"),
+        ):
+            with self.subTest(change):
+                write_manifest(newest, **change)
+                result = self.package(*release, *FLOORS, "--newest-release", newest)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("The app would refuse its own newest image release", result.stdout)
+                self.assertIn(pattern, result.stdout)
+                self.assertFalse(self.output.exists())
+        write_manifest(newest)
+        result = self.package(*release, *FLOORS, "--newest-release", newest)
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ok    the app takes image sequence 12", result.stdout)
         info = plistlib.loads((self.output / "Contents/Info.plist").read_bytes())
         self.assertEqual((info["EmulatteMinimumImageSequence"], info["EmulatteMinimumRollbackIndex"]), (SEQUENCE, INDEX))
 

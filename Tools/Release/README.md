@@ -27,7 +27,7 @@ mkdir -p build/release
 dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
 identity='Developer ID Application: Your Name (TEAMID)'
 avb_digest='the SHA-256 on record'
-oldest=(--min-image-sequence 12 --min-rollback-index 1796428801)
+oldest=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release package/manifest.json)
 Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${oldest[@]}"
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte.app
 Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" "${oldest[@]}" build/release/Emulatte.app
@@ -35,7 +35,7 @@ Tools/Release/dmg.sh --identity "$identity" build/release/Emulatte.app
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte-0.1.0.dmg
 ```
 
-Take the two numbers in `oldest` from [the rule below](#the-oldest-android-a-release-takes).
+Take the two numbers in `oldest` from [the rule below](#the-oldest-android-a-release-takes). The manifest is the one of the newest image package.
 
 `package.sh` strips the debug symbol entries, which name folders on your Mac. Keep the `dSYM` so you can read crash reports.
 
@@ -81,7 +81,7 @@ Any program that runs under the person's account can edit or delete everything i
 | `Info.plist` key | Option of `package.sh` | Holds for |
 | --- | --- | --- |
 | `EmulatteMinimumImageSequence` | `--min-image-sequence` | Downloads, and new instances made from them |
-| `EmulatteMinimumRollbackIndex` | `--min-rollback-index` | Every start of every instance. The engine gets it as `--avb-min-rollback` |
+| `EmulatteMinimumRollbackIndex` | `--min-rollback-index` | Every start of every instance. The engine gets it as `--avb-min-rollback`. The app starts no engine that doesn't list `min-rollback` |
 
 A Developer ID build needs both and has no default. Without them the signed app refuses to download or start Android. An ad hoc build can leave both out. The app then takes any image, and `verify.sh` warns. It can't have only one.
 
@@ -93,27 +93,26 @@ A Developer ID build needs both and has no default. Without them the signed app 
 
 **Rollback index: keep it, unless an old image has become dangerous.** Use the `rollbackIndex` from the facts file of the oldest release that may still start. In the first release, that is the release itself. Raise it when a newer image fixes a hole that you must not let people go back to. Until you raise it, a program can bring that hole back by swapping in the older signed images.
 
-The number must not be above the `rollbackIndex` of the newest published package, or the app refuses its own images. Never lower either number.
+**Never set a number above the newest release that the app can install.** Nothing could start then, and nothing could be installed. `package.sh` and `verify.sh` take the manifest of the newest image package as `--newest-release` and refuse numbers above it. They also refuse if it is for another Android key or needs a newer app. `package.sh` demands it for a Developer ID build. It isn't the facts file, because that has no `sequence`. The scripts don't check the manifest's signature, so step 6 of the [checklist](#release-checklist) checks the published copy.
+
+Never lower either number.
 
 ### What raising the rollback index does
 
-An instance below the new index must be **updated first**. It can't start as it is, and its data is untouched.
+The engine takes the index as the lowest that may run, for all images and whatever the instance says. It holds for a first install, a start, an update and going back. An update checks only the new images. So an instance below the index can't start, but it can still update, and its data is untouched. It must be **updated first**.
 
 - Leaving it alone would undo the limit. The app can't tell an honest old instance from one that a program made look old.
 - Refusing it without a way on would lock people out of their data.
+- The images an instance could go back to may fall below the index too. Then it can't go back.
 
-So raise the index only if all of these hold.
+Raise the index only if all of these hold.
 
 1. A published image package has the new index or a higher one.
 2. Its `minimumReplaceableSequence` reaches back to the oldest release that anyone may still run. An instance from before that can never start again.
-3. People have had an app release that offers this update, and time to take it. Someone who is offline can't use Android until they have downloaded it.
-4. The app can take an instance from below the limit to the new images without starting it first.
+3. The app updates images in place. When the engine ends with exit code 78 and the word `rollback` for an instance it could otherwise start, the app offers the update and not a fresh start.
+4. People have had time to update. Someone who is offline can't use Android until they have downloaded the new images.
 
-**The app can't do the fourth yet, so keep the first release's index until it can.** It needs these.
-
-- Before a start, compare the instance's rollback index with the limit, and offer the update in place of the start. The eight bytes at offset 112 of the instance's `vbmeta.img` hold the index. Nobody vouches for that copy, but it only decides which message to show. The engine still checks.
-- Update an instance whose old images may no longer start. The engine must check only the new images against the limit.
-- Pass the limit when it updates, confirms and reverts, not only when it starts. A revert to images below it must fail, and the app must not offer one.
+**The app has no update in place yet, so keep the first release's index until it does.**
 
 ## If the Android key changes
 
@@ -230,9 +229,10 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - The exact entitlements in the table above, the hardened runtime, and with Developer ID a timestamp and one team.
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
 - The engine calls itself a release one when run with `--version`. `package.sh` checks this first and refuses a developer engine, whatever its file name.
-- The engine lists `verified-boot` when run with `--features`. A release engine from before that starts any image.
+- The engine lists `verified-boot` and `min-rollback` when run with `--features`. A release engine without the first starts any image, and one without the second starts older ones.
 - The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
 - `Info.plist` has the oldest image sequence and rollback index, as whole numbers that aren't swapped, and equal to `--min-image-sequence` and `--min-rollback-index`. A Developer ID build fails without those options. An ad hoc build without the two keys only warns.
+- With `--newest-release`, the app takes the newest image package. Its sequence, rollback index, Android key and app version all fit.
 - No `avo-vmm-dev` and no second engine under another name, also inside Sparkle.
 - `Info.plist` has the usage texts for the microphone, camera, location and local network.
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.
