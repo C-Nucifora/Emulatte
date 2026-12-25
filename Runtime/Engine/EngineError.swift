@@ -14,6 +14,8 @@ public enum EngineError: Error, Equatable, Sendable {
   /// Nobody answers at `path`. While the engine starts, `code` is `ENOENT`
   /// (no socket yet) or `ECONNREFUSED` (a socket left by an earlier run).
   case cannotConnect(path: String, code: Int32)
+  /// Something other than the engine Emulatte started answers there.
+  case untrustedPeer
   /// The engine understood the connection but refused this command.
   case rejected(command: String, reason: String)
   /// The engine broke the protocol, so the connection was closed.
@@ -37,6 +39,8 @@ extension EngineError: LocalizedError {
       "The engine socket path is longer than 103 bytes: \(path)"
     case .cannotConnect(let path, let code):
       "Cannot connect to the engine at \(path): \(String(cString: strerror(code)))"
+    case .untrustedPeer:
+      "Another program is answering in place of Android's engine, so Emulatte sent it nothing. Stop Android and start it again."
     case .rejected(let command, let reason):
       "The engine refused \"\(command)\": \(reason)"
     case .protocolViolation(let line):

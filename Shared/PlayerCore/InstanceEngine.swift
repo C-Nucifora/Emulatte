@@ -139,20 +139,22 @@ public struct InstanceEngine: Sendable {
     let deadline = timeout.map { ContinuousClock.now + $0 }
     var cancelled = false
     var killAt: ContinuousClock.Instant?
+    // Capture the child at the first signal and keep its identity through the grace period.
+    lazy var send = EngineExit.signals(for: process)
     while exited.wait(timeout: .now() + .milliseconds(100)) == .timedOut {
       if let deadline, ContinuousClock.now > deadline {
-        kill(process.processIdentifier, SIGKILL)
-        exited.wait()
+        // Only the read-only state query has a deadline. It holds no disks.
+        send?(SIGKILL)
         throw PlayerError(
           "The engine didn't answer within \(timeout?.components.seconds ?? 0) seconds. Try again, or restart the Mac if it stays this way.")
       }
       if Task.isCancelled, !cancelled {
         cancelled = true
-        process.terminate()
+        send?(SIGTERM)
         killAt = ContinuousClock.now + grace
       } else if let time = killAt, ContinuousClock.now > time {
         // A crash leaves the instance in one state or the other, so this is safe too.
-        kill(process.processIdentifier, SIGKILL)
+        send?(SIGKILL)
         killAt = nil
       }
     }

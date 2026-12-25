@@ -165,6 +165,29 @@
         }
       }
 
+      @Test func aLauncherKnowsTheManagerThatMadeIt() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          let sealed = try #require(
+            propertyList(app)[AppLauncher.managerKey] as? String)
+          // Ad hoc, so only this very build will do.
+          #expect(sealed.hasPrefix("cdhash "))
+          for (program, isManager) in [
+            (TestProgram.genuine, true), (TestProgram.impostor, false),
+          ] {
+            let process = Process()
+            process.executableURL = try program.get()
+            try process.run()
+            defer {
+              process.terminate()
+              process.waitUntilExit()
+            }
+            #expect(
+              AppLauncher.isRunning(process.processIdentifier, requirement: sealed) == isManager)
+          }
+        }
+      }
+
       private func accepts(_ process: pid_t, _ app: URL, _ root: URL) throws -> Bool {
         AppLauncher.isRunning(
           process, launcher: app, in: root, executable: try TestProgram.genuine.get())

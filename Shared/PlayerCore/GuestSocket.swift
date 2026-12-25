@@ -1,4 +1,5 @@
 import Darwin
+import EngineClient
 import Foundation
 import Synchronization
 
@@ -70,6 +71,7 @@ final class GuestSocket: Sendable {
       try checkCancellation()
       throw GuestError.transport(code)
     }
+    guard EnginePeer.accepts(descriptor) else { throw EngineError.untrustedPeer }
 
     try write(Data("CONNECT 5701\n".utf8))
     var line = Data()

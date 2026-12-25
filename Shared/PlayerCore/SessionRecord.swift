@@ -57,7 +57,8 @@ public struct SessionRecord: Codable, Sendable {
   public static func current() -> SessionRecord? { trusted(at: PlayerPaths.session) }
 
   /// Launchers send input and file requests to the sockets this record names, so nobody else may
-  /// be able to write the record or put a socket in that folder.
+  /// be able to write the record or put a socket in that folder. Every program of
+  /// this Mac user still can, so `EnginePeer` checks who answers on each connection.
   static func trusted(at url: URL) -> SessionRecord? {
     guard isPrivate(url.deletingLastPathComponent(), type: S_IFDIR) else { return nil }
     let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

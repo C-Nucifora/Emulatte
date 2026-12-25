@@ -29,4 +29,68 @@ struct SurfacePeerTests {
     #expect(pid_t(bitPattern: token.val.5) == getpid())
     #expect(token.val.1 == geteuid())
   }
+
+  /// Starts a real listener, as our child or as the child of a shell.
+  private func answer(viaShell: Bool, _ test: (Int32) throws -> Void) async throws {
+    let path = FileManager.default.temporaryDirectory
+      .appending(path: "peer-\(UUID().uuidString.prefix(8)).sock").path
+    defer { unlink(path) }
+    let process = Process()
+    // With -d, closing the control socket ends nc. Never signal a PID from
+    // the shell or wait on a pipe it might leave open.
+    if viaShell {
+      process.executableURL = URL(filePath: "/bin/sh")
+      process.arguments = ["-c", "/usr/bin/nc -d -lU \"$0\"; exit $?", path]
+    } else {
+      process.executableURL = URL(filePath: "/usr/bin/nc")
+      process.arguments = ["-d", "-lU", path]
+    }
+    process.standardOutput = FileHandle.nullDevice
+    process.standardInput = FileHandle.nullDevice
+    try process.run()
+    var connected = false
+    defer { if !connected, process.isRunning { process.terminate() } }
+    for attempt in 0... {
+      do {
+        let control = try EngineControl(socketPath: path)
+        connected = true
+        defer { control.close() }
+        let token = try #require(control.peer)
+        if viaShell {
+          #expect(EnginePeer.parent(of: token.process) == process.processIdentifier)
+        } else {
+          #expect(token.process == process.processIdentifier)
+        }
+        return try test(token.process)
+      } catch EngineError.cannotConnect where attempt < 1000 && process.isRunning {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+    }
+  }
+
+  private var rule: EnginePeerRule {
+    EnginePeerRule(ownID: getpid(), parent: EnginePeer.parent, isManager: { _ in false })
+  }
+
+  @Test func acceptsAListenerThisProcessStarted() async throws {
+    try await answer(viaShell: false) { #expect(rule.accepts($0)) }
+  }
+
+  @Test func refusesTheSameProgramWhenAnotherProcessStartedIt() async throws {
+    try await answer(viaShell: true) { #expect(!rule.accepts($0)) }
+  }
+
+  @Test func aConnectionWithoutAKnownPeerIsRefused() throws {
+    var ends: [Int32] = [0, 0]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+    defer { ends.forEach { close($0) } }
+    let isThisProcess = EnginePeer.accepts(ends[0]) { $0.process == getpid() }
+    #expect(isThisProcess)
+    let refused = EnginePeer.accepts(ends[0]) { _ in false }
+    #expect(!refused)
+    let file = open("/dev/null", O_RDONLY)
+    defer { close(file) }
+    let unknown = EnginePeer.accepts(file) { _ in true }
+    #expect(!unknown)
+  }
 }

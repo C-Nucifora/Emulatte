@@ -45,7 +45,7 @@ final class CameraSocket: Sendable {
         Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
       }
     }
-    guard result == 0, write(EngineCommand.cameraFeed) else { return false }
+    guard result == 0, EnginePeer.accepts(descriptor), write(EngineCommand.cameraFeed) else { return false }
     for expected in "ok\n".utf8 {
       var byte: UInt8 = 0
       var count: Int

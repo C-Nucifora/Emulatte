@@ -156,6 +156,20 @@ public enum AppLauncher {
     return CodeSignature.isRunning(process, hash: hash)
   }
 
+  /// The key in a launcher's `Info.plist` for the requirement that its manager
+  /// meets. The launcher's signature covers it, and a manager opens only launchers
+  /// that have the right one.
+  public static let managerKey = "PlayerManager"
+
+  /// The requirement that copies of the program at `executable` meet.
+  public static func managerRequirement(of executable: URL) -> String? {
+    CodeSignature.requirement(for: executable)
+  }
+
+  public static func isRunning(_ process: pid_t, requirement: String) -> Bool {
+    CodeSignature.isRunning(process, requirement: requirement)
+  }
+
   /// Tells macOS about a launcher that `make` created or changed.
   ///
   /// Launch Services keeps the old name until it is forced to look again.

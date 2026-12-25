@@ -9,6 +9,8 @@ enum Emulatte {
   @MainActor static func main() {
     let args = Array(CommandLine.arguments.dropFirst())
     if let first = args.first, ["--inspect", "--probe", "--diagnostics"].contains(first) {
+      // `--probe` is told which engine to ask.
+      if first == "--diagnostics" { EngineTrust.install(launcher: nil) }
       Task {
         do {
           try await Diagnostics.run(args)
@@ -29,8 +31,10 @@ enum Emulatte {
       // The name macOS shows, which may say that this is the Android app.
       let label = metadata["CFBundleName"] as? String
     {
+      EngineTrust.install(launcher: metadata)
       delegate = LauncherDelegate(app: GuestApp(package: name, activity: activity, label: label))
     } else {
+      EngineTrust.install(launcher: nil)
       // Before the library exists, because that reads settings and listens for launchers.
       switch LauncherLock.claim() {
       case .mine(let lock): delegate = LibraryDelegate(lock: lock)

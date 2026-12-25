@@ -529,6 +529,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       let plan = try result.get()
       self.plan = plan
       if let selection = plan.selection { settings.selection = selection }
+      EngineTrust.isAttached.withLock { $0 = plan.process == nil }
       if let process = plan.process {
         process.terminationHandler = { [weak self] finished in
           let status = finished.terminationStatus
@@ -1036,7 +1037,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if process === confirmedBoot {
         EngineExit.request(process)
       } else {
-        process.terminate()
+        EngineExit.terminate(process)
       }
       return
     }
@@ -1187,6 +1188,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     frameNames.removeAll()
     systemRequestedBy = nil
     attachedPrimaryGeneration = nil
+    EngineTrust.isAttached.withLock { $0 = false }
     plan?.cleanUp()
     plan = nil
     selectHostState()

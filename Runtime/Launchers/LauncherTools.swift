@@ -53,11 +53,38 @@ enum CodeSignature {
     return info[kSecCodeInfoUnique] as? Data
   }
 
+  /// The requirement that a running copy of the program at `url` meets and other
+  /// code doesn't. A Developer ID signature names its team, and an update still
+  /// meets it. An ad hoc one names nobody, so then only this exact build will do.
+  static func requirement(for url: URL) -> String? {
+    var created: SecStaticCode?
+    var copied: CFDictionary?
+    guard SecStaticCodeCreateWithPath(url as CFURL, [], &created) == errSecSuccess,
+      let code = created,
+      SecCodeCopySigningInformation(
+        code, SecCSFlags(rawValue: kSecCSSigningInformation), &copied) == errSecSuccess,
+      let info = copied as? [CFString: Any]
+    else { return nil }
+    if let team = info[kSecCodeInfoTeamIdentifier] as? String,
+      let identifier = info[kSecCodeInfoIdentifier] as? String,
+      // Both go into the requirement's text.
+      (team + identifier).allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-".contains($0)) })
+    {
+      return "identifier \"\(identifier)\" and anchor apple generic"
+        + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        + " and certificate leaf[subject.OU] = \"\(team)\""
+    }
+    return (info[kSecCodeInfoUnique] as? Data).map { "cdhash H\"\($0.hex)\"" }
+  }
+
   /// Whether the kernel started `process` from the code with this hash. Putting
   /// a genuine file back after the launch does not change the answer.
   static func isRunning(_ process: pid_t, hash: Data) -> Bool {
+    isRunning(process, requirement: "cdhash H\"\(hash.hex)\"")
+  }
+
+  static func isRunning(_ process: pid_t, requirement text: String) -> Bool {
     let attributes = [kSecGuestAttributePid: process] as CFDictionary
-    let text = "cdhash H\"\(hash.hex)\""
     var running: SecCode?
     var requirement: SecRequirement?
     guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &running) == errSecSuccess,
@@ -76,6 +103,9 @@ enum CodeSignature {
 struct LauncherProgram {
   let data: Data
   let code: Data
+  /// What the manager has to be, for the launchers it makes. Nil if the program
+  /// didn't come from a file.
+  var manager: String?
 
   /// Returns nil if the file is anything other than a signed arm64 program.
   init?(_ data: Data) {

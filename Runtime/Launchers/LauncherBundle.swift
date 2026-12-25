@@ -99,6 +99,7 @@ struct LauncherBundle {
     ]
     var files: [String: Data] = [:]
     if app.sharesMacName { info[Self.suffixKey] = true }
+    if let manager = program.manager { info[AppLauncher.managerKey] = manager }
     if let icns {
       info["CFBundleIconFile"] = "AppIcon"
       files[Self.icon] = icns
@@ -190,6 +191,7 @@ extension LauncherProgram {
     guard try FileStatus(url)?.kind == S_IFREG, let program = Self(try Data(contentsOf: url))
     else { throw AppLauncherError.invalidExecutable(url) }
     self = program
+    manager = CodeSignature.requirement(for: url)
   }
 }
 

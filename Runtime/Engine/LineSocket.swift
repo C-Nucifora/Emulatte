@@ -35,7 +35,11 @@ final class LineSocket: Sendable {
   {
     descriptor = try Self.connect(to: path)
     #if canImport(Darwin)
-      peer = Self.peer(of: descriptor)
+      guard EnginePeer.accepts(descriptor) else {
+        Self.closeSocket(descriptor)
+        throw .untrustedPeer
+      }
+      peer = EnginePeer.token(of: descriptor)
     #endif
     let reads = DispatchQueue(label: "EngineClient.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: reads)
@@ -134,17 +138,6 @@ final class LineSocket: Sendable {
       Glibc.close(descriptor)
     #endif
   }
-
-  #if canImport(Darwin)
-  private static func peer(of descriptor: Int32) -> audit_token_t? {
-    var token = audit_token_t()
-    var length = socklen_t(MemoryLayout<audit_token_t>.size)
-    guard getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
-      length == MemoryLayout<audit_token_t>.size
-    else { return nil }
-    return token
-  }
-  #endif
 
   private static func connect(to path: String) throws(EngineError) -> Int32 {
     var address = sockaddr_un()

@@ -60,7 +60,7 @@ enum EngineBinary {
       }
     } catch {
       // The probe has no guest disks open. Never wait for a stuck probe to exit.
-      EngineExit.endChild(process)
+      EngineExit.signals(for: process)?(SIGKILL)
       throw error
     }
     guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
@@ -88,25 +88,30 @@ public enum EngineExit {
   /// One that is still there after this is stuck.
   public static let grace = Duration.seconds(15)
 
+  /// Ask a managed engine to stop without forcing it to exit.
+  public static func terminate(_ process: Process) {
+    signals(for: process)?(SIGTERM)
+  }
+
   /// Only after the user has confirmed that this managed engine may be forced to stop.
   public static func request(_ process: Process, grace: Duration = grace) {
-    guard process.isRunning else { return }
-    process.terminate()
+    guard let send = signals(for: process) else { return }
+    send(SIGTERM)
     _ = Task.detached {
       try await Task.sleep(for: grace, clock: .suspending)
-      endChild(process)
+      send(SIGKILL)
     }
   }
 
-  /// Keep the Process, not a saved PID. On macOS the kernel also checks the
-  /// PID version at signal delivery, even if the child exits under this call.
-  fileprivate static func endChild(_ process: Process) {
-    guard process.isRunning else { return }
+  /// Capture the child's identity before asking it to stop. macOS checks the
+  /// same PID version at each delivery, even if the child exits meanwhile.
+  static func signals(for process: Process) -> (@Sendable (Int32) -> Void)? {
+    guard process.isRunning else { return nil }
     let pid = process.processIdentifier
-    guard pid > 1 else { return }
+    guard pid > 1 else { return nil }
     #if canImport(Darwin)
       var task = mach_port_t()
-      guard task_name_for_pid(mach_task_self_, pid, &task) == KERN_SUCCESS else { return }
+      guard task_name_for_pid(mach_task_self_, pid, &task) == KERN_SUCCESS else { return nil }
       defer { mach_port_deallocate(mach_task_self_, task) }
       var token = audit_token_t()
       let words = MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size
@@ -116,15 +121,21 @@ public enum EngineExit {
           task_info(task, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
         }
       }
-      guard result == KERN_SUCCESS, count == words, pid_t(bitPattern: token.val.5) == pid,
-        process.isRunning else { return }
-      _ = proc_signal_with_audittoken(&token, SIGKILL)
+      guard result == KERN_SUCCESS, count == words, token.process == pid,
+        EnginePeer.parent(of: pid) == getpid(), process.isRunning else { return nil }
+      return { [token] signal in
+        guard process.isRunning else { return }
+        var target = token
+        _ = proc_signal_with_audittoken(&target, signal)
+      }
     #else
       // Linux runs the portable tests only. Check that this is still our live child.
-      var status = siginfo_t()
-      guard waitid(P_PID, id_t(pid), &status, WEXITED | WNOHANG | WNOWAIT) == 0,
-        status.si_signo == 0, process.isRunning else { return }
-      kill(pid, SIGKILL)
+      return { signal in
+        var status = siginfo_t()
+        guard waitid(P_PID, id_t(pid), &status, WEXITED | WNOHANG | WNOWAIT) == 0,
+          status.si_signo == 0, process.isRunning else { return }
+        kill(pid, signal)
+      }
     #endif
   }
 }
