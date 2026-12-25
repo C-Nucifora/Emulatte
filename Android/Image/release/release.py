@@ -27,6 +27,7 @@ import packages
 import payload
 import remix
 import services
+import system_other
 import target
 
 PAYLOAD = HERE.parent / "remix/payload.json"
@@ -40,9 +41,11 @@ def arguments(argv):
     parser.add_argument("--keys", type=Path, required=True, help="private key folder, see keys.py")
     parser.add_argument("--version", type=int, required=True, help="release number, raised for every release")
     parser.add_argument("--rollback", type=int, metavar="RELEASE",
-                        help="oldest release an instance may go back to, by default this one")
-    parser.add_argument("--keep-log-stream", dest="keep", action="store_const", const=("seriallogging",), default=(),
-                        help="keep sending Android's whole log to the engine. For tests, never for a release")
+                        help="release whose rollback index this one carries, by default its own. Leave the default")
+    parser.add_argument("--drop-log-stream", dest="keep", action="store_const", const=(), default=services.WAITING,
+                        help="stop sending Android's log to the engine, which still needs it. See services.py")
+    parser.add_argument("--without-system-other", dest="other", action="store_false",
+                        help="leave out the compiled app code that Android copies on its first boot")
     parser.add_argument("--composer", type=Path, help="replacement Ranchu composer APEX")
     parser.add_argument("--stock-composer", action="store_true",
                         help="keep Google's composer, which cannot resize a display")
@@ -66,7 +69,7 @@ def arguments(argv):
     return args
 
 
-def sign_command(source, output, directory, plan, certificates, payloads):
+def sign_command(source, output, directory, plan, certificates, payloads, other=True):
     """Name every key. The signer's -d option skips APEX, NFC and Bluetooth keys."""
     command = ["sign_target_files_apks", "-p", ".", "-o"]
     for old, new in certificates.items():
@@ -74,7 +77,7 @@ def sign_command(source, output, directory, plan, certificates, payloads):
     for apex, (certificate, key) in plan.items():
         command += ["-e", f"{apex}={directory / certificates[certificate]}",
                     "--extra_apex_payload_key", f"{apex}={directory / payloads[key]}.pem"]
-    for name in AVB_OPTIONS:
+    for name in AVB_OPTIONS if other else AVB_OPTIONS[:-1]:
         command += [f"--avb_{name}_key", str(directory / keys.AVB),
                     f"--avb_{name}_algorithm", "SHA256_RSA4096"]
     return command + [str(source), str(output)]
@@ -143,9 +146,12 @@ def prepare_tree(archive, args, manifest, directory):
     removed = target.removed()
     target.remove(tree, removed)
     services.remove(tree, args.keep)
+    system_other.require_check(tree)
     target.set_properties(tree, args.build, args.version, manifest)
     index = target.set_misc_info(tree / "META/misc_info.txt", directory / keys.AVB,
                                  args.build, args.version, args.rollback)
+    if not args.other:
+        system_other.leave_out(tree, target.property_files(tree))
     target.register(tree / "META/apkcerts.txt", manifest)
     certificates, payloads = keys.table()
     plan = target.signing_plan(tree, certificates, payloads)
@@ -156,10 +162,10 @@ def prepare_tree(archive, args, manifest, directory):
     return plan, patterns, removed, index
 
 
-def sign(directory, plan, log):
+def sign(directory, plan, log, other):
     certificates, payloads = keys.table()
     command = sign_command(Path("unsigned.zip").absolute(), Path("signed.zip").absolute(),
-                           directory, plan, certificates, payloads)
+                           directory, plan, certificates, payloads, other)
     # mac_permissions.xml keeps a test certificate if the signer cannot find
     # the published one. otatools holds them, so run from there.
     with log.open("w") as out:
@@ -208,11 +214,11 @@ def main(argv):
             plan, patterns, removed, index = prepare_tree(cache / stock, args, manifest, directory)
         with remix.step("Sign everything"):
             log = args.work / "sign.log"
-            sign(directory, plan, log)
+            sign(directory, plan, log, args.other)
         with remix.step("Assemble images"):
             assemble(cache / stock)
         with remix.step("Read the images back"):
-            signed = audit.verify("signed.zip", directory, manifest, patterns, removed, index)
+            signed = audit.verify("signed.zip", directory, manifest, patterns, removed, index, args.other)
             sums = [f"{remix.sha256(p)}  {p.name}" for p in sorted(Path("result").glob("*.img"))]
             print("\n".join(sums))
             verify_composer(manifest["composer"])

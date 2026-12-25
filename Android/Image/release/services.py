@@ -8,13 +8,18 @@ import re
 
 # Service: (init script, program that only this service uses). Paths follow the target-files archive.
 REMOVED = {
-    # Sends logcat -b all to /dev/hvc2, which the engine writes to the instance folder.
+    # Sends logcat -b all to /dev/hvc2, which the engine writes to the instance folder. It stays until
+    # both sides change, see WAITING.
     "seriallogging": ("VENDOR/etc/init/seriallogging.rc", None),
     # Listens on vsock port 6520 for all callers and forwards to TCP port 5555, adb's.
     "socket_vsock_proxy": ("VENDOR/etc/init/init.cutf_cvm.rc", "VENDOR/bin/socket_vsock_proxy"),
     # Sends each crash dump, with memory of the app, to a vsock port of the host. It sleeps without one.
     "tombstone_transmit": ("PRODUCT/etc/init/init.rc", "PRODUCT/bin/tombstone_transmit"),
 }
+# The engine takes the first byte of that log as the sign that Android is up. Without it the engine never
+# raises the rollback indexes, and SIGTERM ends it at once. Empty this when init writes marker lines to
+# the console instead and the engine reads those. release.py --drop-log-stream does it for one build.
+WAITING = ("seriallogging",)
 # A user build of a phone runs these too. All but the last are in AOSP's
 # base_system.mk for every variant. They stay, and the facts file names them.
 KEPT = {

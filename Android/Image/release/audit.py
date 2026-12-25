@@ -12,6 +12,7 @@ from zipfile import ZipFile
 import engine
 import images
 import packages
+import system_other
 import target
 
 # Published key material that signing cannot reach. None of it can sign for this image.
@@ -153,7 +154,7 @@ def payload_files(directory):
             for p in sorted(directory.rglob("*")) if p.is_symlink() or p.is_file()}
 
 
-def verify_avb(key):
+def verify_avb(key, other):
     """Check hashes, signatures and chains of the images as they will ship."""
     images.call("avbtool", "extract_public_key", "--key", key, "--output", "release.avbpubkey")
     folder = Path("audit/avb")
@@ -167,6 +168,8 @@ def verify_avb(key):
         chains += ["--expected_chain_partition", f"{name}:{slot}:release.avbpubkey"]
     images.call("avbtool", "verify_image", "--image", folder / "vbmeta.img", "--key", key,
                 "--follow_chain_partitions", *chains)
+    if not other:
+        return hashlib.sha256(Path("release.avbpubkey").read_bytes()).hexdigest()
     # Slot B holds compiled app code and is outside the chain.
     (folder / "system_other.img").symlink_to(Path("audit/lp/system_b.img").absolute())
     images.call("avbtool", "verify_image", "--image", folder / "system_other.img", "--key", key)
@@ -174,16 +177,17 @@ def verify_avb(key):
     return hashlib.sha256(Path("release.avbpubkey").read_bytes()).hexdigest()
 
 
-def verify(archive, keys, manifest, patterns, removed, index):
+def verify(archive, keys, manifest, patterns, removed, index, other=True):
     images.call(images.VERIFY, "result", archive)
     images.extract("result/super.img", Path("audit"))
-    fingerprint = verify_avb(keys / "avb.pem")
+    fingerprint = verify_avb(keys / "avb.pem", other)
     # The engine reads the unpacked super image.
     images.call("simg2img", "result/super.img", "super.raw")
-    size, digest = engine.verify(Path("release.avbpubkey").read_bytes(), Path("result"), Path("super.raw"), index)
-    Path("super.raw").unlink()
+    key = Path("release.avbpubkey").read_bytes()
+    size, digest = engine.verify(key, Path("result"), Path("super.raw"), index, other)
     print(f"The engine's checks pass. vbmeta {size} bytes, digest {digest}, rollback index {index}")
     fs = Path("audit/fs")
+    system_other.verify(fs, key, other)
     # The signer changed the composer APEX. release.verify_composer compares what is inside.
     images.verify_settings(fs, {**manifest, "composer": None})
     for name in removed:
@@ -210,6 +214,7 @@ def verify(archive, keys, manifest, patterns, removed, index):
     for path in Path("audit/target").rglob("otacerts.zip"):
         with ZipFile(path) as z:
             z.extractall(path.parent / "otacerts")
+    Path("audit/other").mkdir(exist_ok=True)
     hits = set()
     for tree in (fs, Path("audit/apex"), Path("audit/other"), Path("audit/target"), Path("result")):
         hits |= search(patterns, tree)
@@ -220,6 +225,8 @@ def verify(archive, keys, manifest, patterns, removed, index):
         raise ValueError("published test keys remain:\n" + "\n".join(f"  {p}: {n}" for p, n in left))
     for path, name in sorted(hits):
         print(f"Known leftover: {path} mentions the published {name}")
+    # Ship the raw image that was checked, so the engine can clone it without a sparse parser.
+    Path("super.raw").replace("result/super.img")
     print(f"{len(signed)} signatures, all from the given keys")
     print(f"Root AVB public key SHA-256 {fingerprint}")
     return signed
