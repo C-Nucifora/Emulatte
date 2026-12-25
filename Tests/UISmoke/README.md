@@ -144,12 +144,16 @@ from one trace, including input on the wrong display.
   asks whether input has settled after each press and release, naming the
   key in each question. It asks again after the drag.
 
+One driver posts the keys, mouse events and scrolls through the same HID
+source across focus changes. It acknowledges each pointer command after
+posting it. The trace must show the middle of the drag before the driver
+releases the button. If the trace times out, the log shows the frontmost
+app, pointer position and session's left button state before cleanup.
+
 Each check waits up to 30 seconds, polling every 0.1 seconds for the pointer,
 focus, prompt, secure input state or trace entries. Each driver call and simulator
-socket operation has a 30-second timeout. One driver keeps the keyboard
-source open across focus changes. It has 30 seconds to exit after the last
-event. No input check sleeps
-for an assumed delivery time.
+socket operation has a 30-second timeout. The driver has 30 seconds to exit
+after the last event. No input check sleeps for an assumed delivery time.
 
 This checks delivery to the simulated engine and guest. A booted Android
 device must confirm focus, gestures and edits in an app. A real input method

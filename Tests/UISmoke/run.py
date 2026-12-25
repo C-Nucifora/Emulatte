@@ -105,11 +105,11 @@ def exercise(driver, output, home, stack, send_input):
     if send_input:
         print("Core Graphics allows posting. Initial pointer", tool("hid", "pointer"))
 
-    def start(name, *args, bundle=None, stdin=None):
+    def start(name, *args, bundle=None, stdin=None, stdout=log):
         if bundle:
             process = Opened(int(tool("open", bundle, *args)))
         else:
-            process = subprocess.Popen(args, env=env, stdin=stdin, stdout=log, stderr=log)
+            process = subprocess.Popen(args, env=env, stdin=stdin, stdout=stdout, stderr=log)
 
         def cleanup():
             if process.poll() is None:
@@ -161,7 +161,8 @@ def exercise(driver, output, home, stack, send_input):
             time.sleep(0.1)
         try:
             if send_input and "Plum" in running:
-                print("Focus at timeout", tool("hid", "frontmost"), texts("Plum"))
+                print(tool("hid", "input-state"))
+                print("Plum at timeout", texts("Plum"))
                 sample("Plum", running["Plum"].pid)
             print("Menu at timeout", tool("items", running["manager"].pid))
         except (KeyError, subprocess.SubprocessError) as error:
@@ -342,11 +343,11 @@ def exercise(driver, output, home, stack, send_input):
     old_width, old_height = rows[1]["frame"]
     check(resized["frame"] == [old_width + dx, old_height + dy], resized)
     if send_input:
-        start("keyboard", driver, "hid", "keyboard", stdin=subprocess.PIPE)
-        with running["keyboard"].stdin:
+        start("input", driver, "hid", "events", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        with running["input"].stdin, running["input"].stdout:
             exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
                            resized, width, height)
-        gone("keyboard", 30)
+        gone("input", 30)
         simulator.call("test.resize")
 
     # Restoring starts a new frame stream. The old picture stays visible but

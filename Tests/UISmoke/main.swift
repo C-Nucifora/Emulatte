@@ -239,37 +239,52 @@ case "hid":
     if NSRunningApplication(processIdentifier: pid)?.isActive == true,
       attribute(appWindow(pid), kAXMainAttribute) as? Bool == true
     { print("yes") }
-  case "frontmost":
-    print(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")
+  case "input-state":
+    print("Focus at timeout", NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")
+    if let point = CGEvent(source: nil)?.location {
+      print("Pointer at timeout", Int(point.x), Int(point.y))
+    }
+    let down = CGEventSource.buttonState(.combinedSessionState, button: .left)
+    print("Left button down in session", down)
   case "secure":
     print(IsSecureEventInputEnabled() ? "yes" : "no")
-  case "move", "down", "drag", "up", "scroll":
-    let point = CGPoint(x: Int(args[3])!, y: Int(args[4])!)
-    let types: [String: CGEventType] = [
+  case "events":
+    // Keep the posting process and source alive from mouse down through mouse up,
+    // and across key presses, releases and switches between windows.
+    guard let source = CGEventSource(stateID: .hidSystemState) else { fail("No HID source") }
+    let types: [Substring: CGEventType] = [
       "move": .mouseMoved, "down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp,
     ]
-    let event: CGEvent?
-    if let type = types[args[2]] {
-      event = CGEvent(
-        mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-      event?.setIntegerValueField(.mouseEventClickState, value: 1)
-    } else {
-      event = CGEvent(
-        scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)
-      event?.location = point
-    }
-    guard let event else { fail("Cannot create a pointer event") }
-    event.post(tap: .cghidEventTap)
-  case "keyboard":
-    // Use one source across presses, releases and switches between windows.
-    guard let source = CGEventSource(stateID: .hidSystemState) else { fail("No HID source") }
     var shift = false
     while let line = readLine() {
       let fields = line.split(separator: " ")
-      guard fields.count >= 2, fields[0] == "press" || fields[0] == "release",
-        let code = CGKeyCode(fields[1])
+      guard let action = fields.first else { fail("Empty HID action") }
+      if action != "press" && action != "release" {
+        guard fields.count == 3, let x = Int(fields[1]), let y = Int(fields[2])
+        else { fail("Invalid pointer action") }
+        let point = CGPoint(x: x, y: y)
+        let event: CGEvent?
+        if let type = types[action] {
+          event = CGEvent(
+            mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+          event?.setIntegerValueField(.mouseEventClickState, value: 1)
+        } else if action == "scroll" {
+          event = CGEvent(
+            scrollWheelEvent2Source: source, units: .line, wheelCount: 1,
+            wheel1: 1, wheel2: 0, wheel3: 0)
+          event?.location = point
+        } else {
+          fail("Unknown pointer action")
+        }
+        guard let event else { fail("Cannot create a pointer event") }
+        event.post(tap: .cghidEventTap)
+        // Acknowledge posting. Only the socket trace can confirm delivery.
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        continue
+      }
+      guard fields.count >= 2, let code = CGKeyCode(fields[1])
       else { fail("Invalid keyboard action") }
-      let down = fields[0] == "press"
+      let down = action == "press"
       guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
       else { fail("Cannot create a key event") }
       if Int(code) == kVK_Shift {

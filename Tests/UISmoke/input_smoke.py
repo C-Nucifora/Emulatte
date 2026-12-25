@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import select
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
@@ -19,6 +20,7 @@ def install_profile(folder, package):
 def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height):
     port = launch["port"]
     lift = f"touch {port}"
+    driver = running["input"]
 
     def hid(*args):
         return tool("hid", *args)
@@ -28,17 +30,28 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         hid("focus", pid)
         wait(f"{label} is key", lambda: hid("focused", pid) == "yes")
 
-    def key(action, code, *flags):
-        keyboard = running["keyboard"].stdin
-        keyboard.write((" ".join((action, str(code), *flags)) + "\n").encode())
-        keyboard.flush()
+    def post(*fields):
+        line = (" ".join(map(str, fields)) + "\n").encode()
+        driver.stdin.write(line)
+        driver.stdin.flush()
+        return line
+
+    def pointer(action, point):
+        line = post(action, *point)
+        if not select.select([driver.stdout], [], [], 30)[0]:
+            raise TimeoutError(f"Posting {action} at {point}")
+        # The driver writes one acknowledgement per pointer command in a single write.
+        reply = driver.stdout.read1()
+        if reply != line:
+            raise RuntimeError(f"Expected pointer acknowledgement {line!r}, got {reply!r}")
+        print(f"Posted HID {action} at {point}")
 
     def tap(code, *flags):
-        key("press", code, *flags)
-        key("release", code, *flags)
+        post("press", code, *flags)
+        post("release", code, *flags)
 
     def move(point):
-        hid("move", *point)
+        pointer("move", point)
         x, y = point
         wait(f"HID pointer at {x} {y}", lambda: hid("pointer") == f"{x} {y}")
 
@@ -91,11 +104,11 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     def click(at):
         move(at)
-        hid("down", *at)
+        pointer("down", at)
         try:
             expect("Click began", contact(at))
         finally:
-            hid("up", *at)
+            pointer("up", at)
         expect("Click ended", contact(at), lift)
 
     focus("Lime")
@@ -103,7 +116,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     cursor = len(inputs())
     center = point(0.5, 0.5)
     move(center)
-    hid("scroll", *center)
+    pointer("scroll", center)
     tap(0)  # Bound A
     tap(1)  # Unbound S
     wait("Plum asks for a click", lambda: "Click inside this window to type" in texts("Plum"))
@@ -115,25 +128,25 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tap(0)
     expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
     tap(1)
-    key("press", 56)  # Left Shift
+    post("press", 56)  # Left Shift
     try:
         tap(2)
         expect("S then Shift D", "key 31 1", "key 31 0", "key 42 1", "key 32 1", "key 32 0")
     finally:
-        key("release", 56)
+        post("release", 56)
     tap(3)
     expect("Shift released before F", "key 42 0", "key 33 1", "key 33 0")
-    key("press", 1)
+    post("press", 1)
     try:
-        key("press", 2)
+        post("press", 2)
         expect("Two keys held", "key 31 1", "key 32 1")
         focus("Lime")
         released = take("Plum released both before physical key up", 2)
         if sorted(released) != ["key 31 0", "key 32 0"]:
             raise RuntimeError(f"Wrong releases on focus loss {released}")
     finally:
-        key("release", 2)
-        key("release", 1)
+        post("release", 2)
+        post("release", 1)
 
     focus("Plum")
     tap(0)
@@ -182,17 +195,18 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     start, middle, end = point(0.71, 0.25), point(0.42, 0.58), point(0.33, 0.79)
     move(start)
-    hid("down", *start)
+    pointer("down", start)
     try:
         expect("Drag began", contact(start))
-        hid("drag", *middle)
+        pointer("drag", middle)
+        print(f"Waiting for {contact(middle)} before mouse up at {end}")
         expect("Drag moved before mouse up", contact(middle))
     finally:
-        hid("up", *end)
+        pointer("up", end)
     expect_settled("Drag ended", [], [contact(end), lift], [settle(9)])
 
     move(center)
-    hid("scroll", *center)
+    pointer("scroll", center)
     first, second, last = take("Scroll stroke", 3)
     if (first != contact(center) or last != lift or first == second
             or first.rpartition(":")[0] != second.rpartition(":")[0]):
