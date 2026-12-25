@@ -85,6 +85,10 @@ final class LibraryModel: ObservableObject {
         && self.opening.isEmpty && !self.transfers.busy && !self.sharedFolder.active
         && self.syncTask == nil && self.appManagement.tasks.isEmpty
     }
+    session.installing = { [weak self] in
+      guard let self, self.installing != nil else { return nil }
+      return self.gameDataBytes == nil ? .app : .gameData
+    }
     session.mirrorsNotifications = { [weak self] in self?.notifications.enabled == true }
     notificationWatch = notifications.$enabled.removeDuplicates().sink { [weak self] _ in
       // Published sends the new value before the property changes.

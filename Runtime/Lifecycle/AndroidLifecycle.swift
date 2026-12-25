@@ -7,6 +7,14 @@ public struct AndroidLifecycle {
     case stopped, starting, waitingForAndroid, running, paused, stopping
   }
 
+  /// How far the install that Emulatte is running has got.
+  public enum Install { case app, gameData }
+
+  public struct QuitWarning: Equatable {
+    public let title: String
+    public let detail: String
+  }
+
   public struct State {
     public var phase: Phase
     public var local: Bool
@@ -18,13 +26,14 @@ public struct AndroidLifecycle {
     public var hasLibraryWindow: Bool
     /// An install, a transfer or other work that a pause or a stop would cut off.
     public var busy: Bool
+    public var installing: Install?
     /// Notifications appear on the Mac, which only a running Android can send.
     public var mirrorsNotifications: Bool
 
     public init(
       phase: Phase, local: Bool, configured: Bool, keepReady: Bool, pauseAfterLastApp: Bool,
       hasApps: Bool, hasSystemWindow: Bool, hasLibraryWindow: Bool, busy: Bool,
-      mirrorsNotifications: Bool
+      mirrorsNotifications: Bool, installing: Install? = nil
     ) {
       self.phase = phase
       self.local = local
@@ -36,10 +45,31 @@ public struct AndroidLifecycle {
       self.hasLibraryWindow = hasLibraryWindow
       self.busy = busy
       self.mirrorsNotifications = mirrorsNotifications
+      self.installing = installing
     }
 
-    public var confirmQuit: Bool {
-      local && hasApps && (phase == .running || phase == .paused)
+    /// What to ask before quitting, or nil if quitting costs nothing. An attached Android keeps
+    /// running, but it loses an install all the same.
+    public var quitWarning: QuitWarning? {
+      guard phase == .running || phase == .paused else { return nil }
+      var losses: [String] = []
+      switch installing {
+      case .app:
+        losses.append(
+          "An app is still being installed. If you quit now, you will need to install it again.")
+      case .gameData:
+        losses.append(
+          "Game data is still being copied. If you quit now, the app stays installed without all of its data. You will need to install it again, and the copy starts from the beginning."
+        )
+      case nil: break
+      }
+      if local && hasApps {
+        losses.append("Your Android apps will close. You may lose unsaved changes.")
+      }
+      guard !losses.isEmpty else { return nil }
+      return QuitWarning(
+        title: local ? "Quit Emulatte and stop Android?" : "Quit Emulatte?",
+        detail: losses.joined(separator: "\n\n"))
     }
 
     /// A running Android counts too. Mirrored notifications can keep an idle

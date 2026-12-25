@@ -147,14 +147,39 @@ struct AndroidLifecycleTests {
     #expect(policy.handle(.freeMemory(underPressure: true), in: state) == .none)
   }
 
-  @Test mutating func quitOnlyConfirmsForOpenAppsOnLocalGuest() {
+  @Test mutating func quitAsksAboutOpenAppsOnlyOnALocalGuest() {
     state.phase = .running
-    #expect(!state.confirmQuit)
+    #expect(state.quitWarning == nil)
+    state.busy = true
+    #expect(state.quitWarning == nil)
     state.hasApps = true
-    #expect(state.confirmQuit)
+    #expect(state.quitWarning?.title == "Quit Emulatte and stop Android?")
+    #expect(state.quitWarning?.detail.contains("unsaved changes") == true)
     state.phase = .paused
-    #expect(state.confirmQuit)
+    #expect(state.quitWarning != nil)
     state.local = false
-    #expect(!state.confirmQuit)
+    #expect(state.quitWarning == nil)
+  }
+
+  @Test mutating func quitSaysWhatAnInstallLoses() throws {
+    state.phase = .running
+    state.installing = .app
+    #expect(try #require(state.quitWarning).detail.contains("still being installed"))
+    state.installing = .gameData
+    let copying = try #require(state.quitWarning)
+    #expect(copying.title == "Quit Emulatte and stop Android?")
+    #expect(copying.detail.contains("without all of its data"))
+    #expect(!copying.detail.contains("unsaved changes"))
+    state.hasApps = true
+    #expect(try #require(state.quitWarning).detail.contains("without all of its data"))
+    #expect(try #require(state.quitWarning).detail.contains("unsaved changes"))
+    // The Mac sends the files, so an attached Android loses the install too.
+    state.local = false
+    let attached = try #require(state.quitWarning)
+    #expect(attached.title == "Quit Emulatte?")
+    #expect(!attached.detail.contains("unsaved changes"))
+    // Stopping has already cancelled it.
+    state.phase = .stopping
+    #expect(state.quitWarning == nil)
   }
 }

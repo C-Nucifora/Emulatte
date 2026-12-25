@@ -188,10 +188,10 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
     guard session.phase != .stopped else { return .terminateNow }
-    if session.backgroundState().confirmQuit {
+    if let warning = session.backgroundState().quitWarning {
       let alert = NSAlert()
-      alert.messageText = "Quit Emulatte and stop Android?"
-      alert.informativeText = "Your Android apps will close. You may lose unsaved changes."
+      alert.messageText = warning.title
+      alert.informativeText = warning.detail
       alert.addButton(withTitle: "Cancel")
       alert.addButton(withTitle: "Quit Emulatte").hasDestructiveAction = true
       NSApp.activate()
