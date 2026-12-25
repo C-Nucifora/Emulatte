@@ -3,6 +3,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from uuid import UUID
 
 from protocol import Guest, Rejected, read_exact, receive, send_json
 from sim import Simulator, vdm
@@ -56,6 +57,7 @@ class VirtualWindows(unittest.TestCase):
         with guest.request("vdm.session") as (sock, control):
             self.assertEqual(receive(control)["event"], "pending")
             session = receive(control)["session"]
+            self.assertEqual(str(UUID(session)), session)
             send_json(sock, "vdm.open", window=17, request=1, package="com.android.settings",
                       width=3, height=5, density=240, mode="cpu", ime="hide")
             identity = dict(window=17, generation=receive(control)["generation"])

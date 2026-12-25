@@ -4,6 +4,7 @@ import json
 import socket
 import struct
 import threading
+import uuid
 
 SETTINGS = "com.android.settings"
 PACKAGES = ("net.gsantner.markor", "org.cromite.cromite", SETTINGS)
@@ -79,7 +80,7 @@ class VirtualWindows:
             if self.session and self.session.alive:
                 return peer.write(error="VDM session already active")
             self.sessions += 1
-            peer.id = f"session-{self.sessions}"
+            peer.id = str(uuid.uuid4())
             self.session = session = peer
         try:
             if not self.associated:
