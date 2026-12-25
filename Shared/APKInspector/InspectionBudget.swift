@@ -17,6 +17,7 @@ final class InspectionBudget: Sendable {
     var nested = 0
     var strings = 0
     var nodes = 0
+    var typeChunks = 0
     /// The nested archives own the file, so it goes away with the last of them.
     weak var spool: SpoolFile?
   }
@@ -47,6 +48,11 @@ final class InspectionBudget: Sendable {
 
   func useNodes(_ count: Int) throws(PackageError) {
     try add(count, to: \.nodes, limit: PackageLimits.xmlNodes, "Its manifests are too complex.")
+  }
+
+  func useTypeChunk() throws(PackageError) {
+    try add(
+      1, to: \.typeChunks, limit: PackageLimits.typeChunks, "Its resources are too complex.")
   }
 
   func openNested() throws(PackageError) {

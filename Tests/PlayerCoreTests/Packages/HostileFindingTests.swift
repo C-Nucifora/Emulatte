@@ -159,7 +159,8 @@
     @Test func aLongReferenceChainOverManyChunksIsQuick() throws {
       let entries = (1..<20_000).map { (0x01, labelID + $0) } + [(0x03, 0)]
       let chunks = [typeChunk(entries)] + Array(repeating: typeChunk([]), count: 8000)
-      let resources = table([package(chunks.reduce(Data(), +))], label: "Deep")
+      let joined = chunks.reduce(into: Data()) { $0.append($1) }
+      let resources = table([package(joined)], label: "Deep")
       let apk = try labelled(resources)
       #expect(apk.count < 1 << 20)
       try expectQuick {
@@ -174,6 +175,23 @@
       #expect(resources.count < 1 << 20)
       let apk = try labelled(resources)
       try expectQuick { _ = try summary(of: apk) }
+    }
+
+    @Test(arguments: [(PackageLimits.typeChunks, true), (PackageLimits.typeChunks + 1, false)])
+    func aTableCannotHoldEndlessTypeChunks(count: Int, opens: Bool) throws {
+      let chunks = Array(repeating: typeChunk([]), count: count)
+      let resources = table(
+        [package(chunks.reduce(into: Data()) { $0.append($1) })], label: "")
+      let apk = try makeAPK(
+        children: [Node("application", [("label", .reference(labelID))])],
+        files: [ZipFile("resources.arsc", resources, deflated: true)])
+      if opens {
+        #expect(try summary(of: apk).label == playerPackage)
+      } else {
+        #expect(throws: PackageError.tooLargeToInspect("Its resources are too complex.")) {
+          try summary(of: apk)
+        }
+      }
     }
 
     // MARK: Archive manifests

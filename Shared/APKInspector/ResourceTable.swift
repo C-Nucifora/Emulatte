@@ -134,6 +134,7 @@ final class ResourceTable {
         throw PackageError.malformed("Invalid resource package chunk.")
       }
       if ChunkType(rawValue: type) == .tableType {
+        try budget.useTypeChunk()
         guard chunkHeader >= 48, let typeID = UInt8(exactly: Int(bytes[position + 8]) + typeOffset),
           try cursor.u32(at: position + 20) <= chunkHeader - 20
         else {
