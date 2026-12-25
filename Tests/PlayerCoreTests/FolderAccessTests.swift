@@ -153,6 +153,20 @@
       }
     }
 
+    @Test func closingAReplacementInASubfolderSavesTheEdits() throws {
+      try withFolder { root, access in
+        let folder = root.appending(path: "Notes", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let url = folder.appending(path: "note.txt")
+        try original.write(to: url)
+        let parent = try #require(try access.list(access.root.id).first)
+        let note = try #require(try access.list(parent.id).first)
+        let edits = Data("new text".utf8)
+        try replace(note.id, in: access, with: edits)
+        #expect(try Data(contentsOf: url) == edits)
+      }
+    }
+
     @Test func aReplacementKeepsTheFilesAttributesAndItsID() throws {
       try withDocument { url, access, _ in
         let files = FileManager.default
@@ -246,6 +260,23 @@
         #expect(try Data(contentsOf: url) == original)
         try replace(id, in: access, with: Data("again".utf8))
         #expect(try Data(contentsOf: url) == Data("again".utf8))
+      }
+    }
+
+    @Test func anotherWriterCannotConfirmAnUnfinishedReplacement() throws {
+      try withDocument { url, access, id in
+        let owner = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(owner) { false }
+        _ = try access.write(owner, offset: 0, data: Data("one".utf8))
+        let editor = try access.open(id, mode: "rw", prepareTruncate: false)
+        _ = try access.write(editor, offset: 3, data: Data(" two".utf8))
+
+        #expect(throws: POSIXError(.EBUSY)) { try access.sync(editor) }
+        #expect(try Data(contentsOf: url) == original)
+        try access.close(owner)
+        try access.sync(editor)
+        try access.close(editor)
+        #expect(try Data(contentsOf: url) == Data("one two".utf8))
       }
     }
 

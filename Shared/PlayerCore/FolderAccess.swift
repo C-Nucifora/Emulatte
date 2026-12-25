@@ -319,8 +319,8 @@ final class FolderAccess {
     // A draft holds a descriptor of its own.
     guard handles.count + drafts.count < maximumHandles else { throw POSIXError(.EMFILE) }
     // Find out now, and not once the new contents are complete.
-    guard faccessat(try resolve(parent).file.fileDescriptor, ".", W_OK, 0) == 0 else {
-      throw Self.error()
+    try withExtendedLifetime(resolve(parent).file) { folder in
+      guard faccessat(folder.fileDescriptor, ".", W_OK, 0) == 0 else { throw Self.error() }
     }
     let original = try resolve(id, flags: O_RDONLY).file
     let before = try Self.status(original)
@@ -495,7 +495,11 @@ final class FolderAccess {
   /// take the original's place now. Later writes go straight to it.
   func sync(_ handle: String) throws {
     let (opened, _) = try checked(handle)
-    if drafts[opened.id]?.owner == handle { return try publish(opened.id) }
+    if let draft = drafts[opened.id] {
+      // Syncing the temporary file alone would lose acknowledged edits on disconnect.
+      guard draft.owner == handle else { throw POSIXError(.EBUSY) }
+      return try publish(opened.id)
+    }
     _ = try Self.io { Int(fsync(opened.file.fileDescriptor)) }
   }
 
