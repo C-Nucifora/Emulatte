@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 19:40:21 +1000
+Subject: [PATCH] harden by turning the serial console off
+
+The console gives a shell to any process that can open console.sock. Release
+images don't need it. The shell power off command goes with it, which leaves
+the guest service as the only shutdown path.
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 130 +++----------------------------
+ 1 file changed, 11 insertions(+), 119 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 21d85a92b95f625a89f9f31650c01f084178882c..eed5f6b990442da652f018c2085302dfd1ae8b19 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -17,7 +17,7 @@ use crate::sensors::Sensors;
+ use crate::sparse;
+ use crate::virtio::balloon::Balloon;
+ use crate::virtio::block::Block;
+-use crate::virtio::console::{Console, ConsoleInput, Sink};
++use crate::virtio::console::{Console, Sink};
+ use crate::virtio::gpu::render::{self, RenderHost};
+ use crate::virtio::gpu::{Gpu, GpuMode, MAX_SCANOUTS};
+ use crate::virtio::gpu::hostmem::Hvf;
+@@ -31,7 +31,7 @@ use crate::virtio::VirtioDevice;
+ use std::fs::{self, File};
+ use std::io::{self, Read, Write};
+ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+-use std::os::unix::net::{UnixListener, UnixStream};
++use std::os::unix::net::UnixStream;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+@@ -383,8 +383,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+     set("androidboot.vbmeta.digest", &vbmeta_digest);
+     set("androidboot.vbmeta.invalidate_on_error", "yes");
+     set("androidboot.selinux", "enforcing");
+-    set("androidboot.console", "hvc1");
+-    set("androidboot.serialconsole", "1");
++    set("androidboot.serialconsole", "0");
+     set("androidboot.fstab_suffix", "cf.f2fs.hctr2");
+     set("androidboot.ddr_size", &format!("{}MB", options.memory_mib));
+     set("androidboot.lcd_density", &options.density.to_string());
+@@ -570,8 +569,6 @@ impl Write for Tee {
+     }
+ }
+ 
+-/// The shell console of the machine that runs now (a reboot builds a new one).
+-static SHELL: Mutex<Option<ConsoleInput>> = Mutex::new(None);
+ /// EmulatteGuestService accepts shutdown only from the host CID.
+ static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+ static WATCH: std::sync::Once = std::sync::Once::new();
+@@ -661,9 +658,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
+         std::thread::spawn(move || {
+             // A paused Android would never read it.
+             gate.resume_for_shutdown();
+-            if let Some(shell) = SHELL.lock().unwrap().as_ref() {
+-                shell.send(b"\nsu 0 reboot -p\n");
+-            }
+             if let Some(path) = path
+                 && let Err(error) = request_shutdown(&path, wait)
+             {
+@@ -683,14 +677,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
+     exit(1);
+ }
+ 
+-/// When the process that started avo-vmm (the Runtime Daemon) goes away,
+-/// Android powers off cleanly through its shell console or the guest service
+-/// instead of running on as an orphan that holds the disks and the instance lock.
+-fn watch_parent(shell: ConsoleInput, runtime: &Path) {
++/// A user build does not expose a root shell. Ask the signed service
++/// to turn the guest off if the parent disappears.
++fn watch_parent(runtime: &Path) {
+     unsafe extern "C" {
+         fn getppid() -> i32;
+     }
+-    *SHELL.lock().unwrap() = Some(shell);
+     GUEST_SOCKET.get_or_init(|| runtime.join("vsock.sock"));
+     WATCH.call_once(|| {
+         let parent = unsafe { getppid() };
+@@ -707,20 +699,6 @@ fn watch_parent(shell: ConsoleInput, runtime: &Path) {
+     });
+ }
+ 
+-/// The shell console of the machine that runs now, and the clients that
+-/// hear its output. The socket is the process's: a guest reboot hands it the
+-/// new machine's console and attached clients go on with that one, instead
+-/// of a listener per boot left waiting on a socket nobody reaches.
+-static CONSOLE: Mutex<Option<(ConsoleInput, Arc<Mutex<Vec<UnixStream>>>)>> = Mutex::new(None);
+-
+-/// Waits (up to a second) for a non-blocking console stream to be readable
+-/// again, so the input reader polls instead of spinning on WouldBlock.
+-fn wait_readable(stream: &UnixStream) {
+-    use std::os::fd::AsRawFd;
+-    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+-    unsafe { libc::poll(&mut fd, 1, 1000) };
+-}
+-
+ /// Writes guest output to one console client without blocking the vCPU:
+ /// the socket is non-blocking, so what it cannot take now is dropped (the
+ /// console is lossy under backpressure) and only a broken connection (false)
+@@ -735,57 +713,6 @@ fn feed_console_client(client: &mut UnixStream, data: &[u8]) -> bool {
+     }
+ }
+ 
+-fn serve_console(path: &Path, input: ConsoleInput, clients: Arc<Mutex<Vec<UnixStream>>>) -> Result<(), String> {
+-    let previous = CONSOLE.lock().unwrap().replace((input, clients.clone()));
+-    if let Some((_, attached)) = previous {
+-        let attached = std::mem::take(&mut *attached.lock().unwrap());
+-        clients.lock().unwrap().extend(attached);
+-        return Ok(());
+-    }
+-    let _ = std::fs::remove_file(path);
+-    let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
+-    std::thread::spawn(move || {
+-        for stream in listener.incoming() {
+-            let stream = match stream {
+-                Ok(stream) => stream,
+-                // Back off instead of spinning when the fd table is full.
+-                Err(_) => {
+-                    std::thread::sleep(Duration::from_millis(100));
+-                    continue;
+-                }
+-            };
+-            let Ok(writer) = stream.try_clone() else { continue };
+-            // Non-blocking so guest output written on the vCPU (which holds
+-            // the device's PCI slot lock) can never block on a client that
+-            // stopped reading; such a client loses output instead of freezing
+-            // the vCPU and a pause (Tee::write). Both fds share the flag, so
+-            // the input reader below polls rather than blocking.
+-            let _ = writer.set_nonblocking(true);
+-            let Some((_, clients)) = CONSOLE.lock().unwrap().clone() else { continue };
+-            clients.lock().unwrap().push(writer);
+-            std::thread::spawn(move || {
+-                let mut stream = stream;
+-                let mut buffer = [0u8; 4096];
+-                loop {
+-                    match stream.read(&mut buffer) {
+-                        Ok(0) => break,
+-                        Ok(n) => {
+-                            let input = CONSOLE.lock().unwrap().as_ref().map(|(input, _)| input.clone());
+-                            if let Some(input) = input {
+-                                input.send(&buffer[..n]);
+-                            }
+-                        }
+-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => wait_readable(&stream),
+-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+-                        Err(_) => break,
+-                    }
+-                }
+-            });
+-        }
+-    });
+-    Ok(())
+-}
+-
+ /// Exit code when GPU mode cannot start (no guest code has run yet): the
+ /// daemon starts Android again in software. A panic on the renderer's
+ /// threads ends the process with it too (`exit_on_panic`): the daemon then
+@@ -1057,7 +984,6 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     machine.add_virtio(Box::new(block));
+ 
+     // hvc0..hvc19 in Cuttlefish order (crosvm_manager.cpp), eight per PCI device.
+-    let console_clients = Arc::new(Mutex::new(Vec::new()));
+     let sensors = Sensors::new();
+     let mut sensor_ports = Vec::new();
+     // /dev/gnss1 (hvc7): the GNSS HAL asks for the Mac's location here.
+@@ -1068,7 +994,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     for index in 0..20 {
+         let sink: Option<Sink> = match index {
+             0 => Some(kernel_log()),
+-            1 => Some(Box::new(Tee { log: Arc::new(Mutex::new(log("console.log")?)), clients: console_clients.clone(), echo: false })),
++            1 => Some(Box::new(Tee { log: Arc::new(Mutex::new(log("console.log")?)), clients: Arc::default(), echo: false })),
+             2 => Some(Box::new(LogcatWatch::new(log("logcat.log")?, &options.images, &options.instance))),
+             // /dev/hvc5: the Bluetooth HAL's H4 (bluetooth.rs).
+             5 => bluetooth.map(|bluetooth| bluetooth.sink()),
+@@ -1079,10 +1005,8 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+         };
+         let console = Console::new(sink);
+         match index {
+-            1 => {
+-                serve_console(&options.runtime.join("console.sock"), console.input(), console_clients.clone())?;
+-                watch_parent(console.input(), &options.runtime);
+-            }
++            // No console.sock: Android has no shell on hvc1.
++            1 => watch_parent(&options.runtime),
+             5 => {
+                 if let Some(bluetooth) = bluetooth { bluetooth.connect(console.input()) }
+             }
+@@ -1208,6 +1132,7 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+ #[cfg(test)]
+ mod shutdown_tests {
+     use super::*;
++    use std::os::unix::net::UnixListener;
+     use std::io::{BufRead, BufReader};
+     use std::sync::mpsc;
+ 
+@@ -1546,39 +1471,6 @@ mod recovery_request_tests {
+     }
+ }
+ 
+-#[cfg(test)]
+-mod console_tests {
+-    use super::*;
+-
+-    #[test]
+-    fn attached_clients_go_on_with_the_next_machines_console() {
+-        let path = std::env::temp_dir().join(format!("avo-console-{}.sock", std::process::id()));
+-        let boot = || (Console::new(None), Arc::new(Mutex::new(Vec::<UnixStream>::new())));
+-        let (first, first_clients) = boot();
+-        serve_console(&path, first.input(), first_clients.clone()).unwrap();
+-        let mut client = UnixStream::connect(&path).unwrap();
+-        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+-        while first_clients.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+-            std::thread::sleep(Duration::from_millis(10));
+-        }
+-        // A guest reboot.
+-        let (second, second_clients) = boot();
+-        serve_console(&path, second.input(), second_clients.clone()).unwrap();
+-        assert!(first_clients.lock().unwrap().is_empty());
+-        for writer in second_clients.lock().unwrap().iter_mut() {
+-            writer.write_all(b"login: ").unwrap();
+-        }
+-        let mut heard = [0u8; 7];
+-        client.read_exact(&mut heard).unwrap();
+-        assert_eq!(&heard, b"login: ", "the attached client hears the new machine");
+-        assert!(UnixStream::connect(&path).is_ok(), "the same socket takes new clients");
+-        let _ = std::fs::remove_file(&path);
+-    }
+-}
+-
+-/// How the process ends, run in a child process (this test binary again):
+-/// the test process itself must go on.
+ #[cfg(test)]
+ mod exit_tests {
+     use super::*;
+@@ -1621,7 +1513,7 @@ mod exit_tests {
+             keep_new_files_private();
+             let folder = Path::new(folder);
+             drop(CappedLog::create(folder.join("kernel.log"), LOG_LIMIT).unwrap());
+-            drop(UnixListener::bind(folder.join("control.sock")).unwrap());
++            drop(std::os::unix::net::UnixListener::bind(folder.join("control.sock")).unwrap());
+             fs::create_dir(folder.join("frames")).unwrap();
+             fs::write(folder.join("bootconfig.txt"), b"").unwrap();
+         }

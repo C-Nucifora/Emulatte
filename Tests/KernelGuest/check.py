@@ -97,6 +97,23 @@ def check(condition, message):
     print(f"ok: {message}")
 
 
+def held_input(engine, images):
+    """A key and a finger go up when the connection that set them closes."""
+    with Guest(engine, images) as guest:
+        with guest.connect("control.sock") as stream, stream.makefile("r") as answers:
+            for line in ("key 30 1", "touch 0 7:100:200"):
+                stream.sendall(f"{line}\n".encode())
+                check(answers.readline() == "ok\n", line)
+            time.sleep(0.5)
+            down = guest.ask("status")["events"]
+            check(any(e.endswith(" 1:30=1") for e in down) and not any(e.endswith(" 1:30=0") for e in down), "the key is down")
+        time.sleep(0.5)
+        up = guest.ask("status")["events"]
+        check(any(e.endswith(" 1:30=0") for e in up), "and up without its connection")
+        check(any(e.endswith(" 1:330=0") for e in up), "and so is the finger")
+        guest.shut_down()
+
+
 def cameras(engine, images):
     """Back is 1 and front is 0, also for a camera that --cameras leaves out."""
     with Guest(engine, images, "--cameras", "back") as guest:
@@ -145,6 +162,7 @@ def main():
     parser.add_argument("--churn", type=float, default=20, help="seconds of taking and freeing memory")
     args = parser.parse_args()
     try:
+        held_input(args.engine, args.images)
         cameras(args.engine, args.images)
         returned_memory(args.engine, args.images, args.churn)
     except (OSError, EOFError) as error:

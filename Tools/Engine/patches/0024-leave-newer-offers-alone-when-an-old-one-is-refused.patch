@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 11:08:28 +1000
+Subject: [PATCH] leave newer offers alone when an old one is refused
+
+---
+ engine/hvf/vmm/src/virtio/gpu/surfaces.rs     | 23 ++++++-------
+ .../hvf/vmm/src/virtio/gpu/surfaces/tests.rs  | 32 +++++++++++++++++++
+ 2 files changed, 44 insertions(+), 11 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+index 48ba8175604ac1bb46dce08dd2e4420a6c3d718d..100188d39de95c514814d5c9f43b60b05f24597a 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+@@ -399,18 +399,19 @@ impl Surfaces {
+         // Rule 17.
+         let pool = window.pools.remove(at);
+         dead.extend(pool.copies);
+-        // Rule 19, for the current pool or the newest offer. The window is on
+-        // the ring until it asks again.
+-        let current = pool.copies.is_some();
+-        if current {
++        // Rules 18 and 23: one that ended, or that a new layout or size
++        // withdrew, says nothing about what came after it.
++        if pool.copies.is_some() {
++            // Rule 19, for the current pool or the newest offer. The window is
++            // on the ring until it asks again.
+             window.asks.retain(|ask| ask.serial != pool.ask);
+-        }
+-        // An offer nobody proved the lease for says nothing about the window
+-        // of whoever did, and one of an old size nothing about a newer pool.
+-        let live = window.pools.iter().find(|other| other.live()).map(|other| other.connection);
+-        if live.is_none() && !pool.accepted || current && (pool.handed_over == Some(true) || live.is_none_or(|live| live == connection)) {
+-            window.stop(dead, |_| true);
+-            window.fresh_ring = true;
++            // An offer nobody proved the lease for says nothing about the
++            // window of whoever did.
++            let live = window.pools.iter().find(|other| other.live()).map(|other| other.connection);
++            if pool.handed_over == Some(true) || live.is_none_or(|live| live == connection) {
++                window.stop(dead, |_| true);
++                window.fresh_ring = true;
++            }
+         }
+         self.bury(state);
+         (self.look)(index);
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
+index 4b1bc97f0ee8193b4fb0d558bd75e7f4c4e25ed5..bbb9f3342717a332d4037110a4b764b6fd65bd12 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
+@@ -602,6 +602,38 @@ fn an_offer_follows_the_rings_layout() {
+     assert_eq!(desk.copies(), 1);
+ }
+ 
++#[test]
++fn turning_down_a_withdrawn_offer_leaves_the_next_one() {
++    let (desk, mut client) = (Desk::new("overtaken"), Client::new());
++    let _lease = desk.own_lease();
++    desk.enable(&mut client);
++    let flush = |shown, layout| {
++        *desk.shown.lock().unwrap() = shown;
++        desk.surfaces.show(INDEX, shown, true);
++        desk.surfaces.offer(INDEX, layout);
++        desk.offer()
++    };
++    // Rule 23, by another layout of the ring and by another size.
++    let first = flush(picture(7, 64, 48), Some(1));
++    let second = flush(picture(7, 64, 48), Some(2));
++    let third = flush(picture(8, 80, 48), Some(3));
++    desk.paths.lock().unwrap().clear();
++    for old in [&first, &second, &first] {
++        assert_eq!(desk.run(&mut client, &format!("surface-fallback {}", old.name)), Ok(()));
++    }
++    assert!(!desk.paths.lock().unwrap().contains(&Path::FreshRing), "the ring goes on as it was");
++    {
++        let log = desk.log.lock().unwrap();
++        assert_eq!((log.next, log.destroyed.len()), (3, 2));
++    }
++    desk.take(&mut client, &third);
++    assert_eq!(desk.copies(), 1);
++    // Turning down the one that stands still counts.
++    desk.run(&mut client, &format!("surface-fallback {}", third.name)).unwrap();
++    assert_eq!(desk.paths.lock().unwrap().last(), Some(&Path::FreshRing));
++    assert_eq!(desk.log.lock().unwrap().next, 3, "no offer until it asks again");
++}
++
+ #[test]
+ fn a_window_that_goes_gives_every_slot_back() {
+     // Rule 17: a crash closes the connection too, whatever the window held.

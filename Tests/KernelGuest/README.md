@@ -68,6 +68,8 @@ folder that holds this guest's images. It takes about a minute.
 python3 -B check.py build/Engine/avo-vmm-dev "$images"
 ```
 
+- **Input.** A key and a finger that are down must go up when the control
+  connection that set them closes.
 - **Cameras.** The guest makes the calls of Android's virtio-media camera HAL
   on both camera devices. The back camera must answer 1 and the front one 0,
   also when `--cameras` leaves it out. Linux 6.15 and later pass the HAL's

@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 11:11:43 +1000
+Subject: [PATCH] ask android before every stop once it runs
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 25 +++++++++----------------
+ engine/hvf/vmm/src/machine.rs    | 20 ++++++++++++++++++++
+ 2 files changed, 29 insertions(+), 16 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 9fb4bb45532da913996c3b56d8833ffa350113c7..903c502efe7cd4bec4fa6f5a74a410b1b9a4e2e3 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -515,8 +515,7 @@ struct Tee {
+ /// promised (`VMMEngine.es32Refuted`). A line may straddle two writes, so
+ /// the tail of each is carried into the next look.
+ ///
+-/// Its output also says Android's userspace runs (`ANDROID_UP`). Its log
+-/// is capped (`CappedLog`) like the others: an app that logs without end
++/// Its log is capped (`CappedLog`) like the others: an app that logs without end
+ /// does not fill the Mac's disk.
+ struct LogcatWatch {
+     log: CappedLog,
+@@ -533,7 +532,6 @@ impl LogcatWatch {
+ 
+ impl Write for LogcatWatch {
+     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+-        ANDROID_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+         self.log.write_all(data)?;
+         const NEEDLE: &[u8] = b"contexts stay at their own cap";
+         self.tail.extend_from_slice(data);
+@@ -577,18 +575,15 @@ static SHELL: Mutex<Option<ConsoleInput>> = Mutex::new(None);
+ /// EmulatteGuestService accepts shutdown only from the host CID.
+ static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+ static WATCH: std::sync::Once = std::sync::Once::new();
+-/// Android's userspace runs on the machine that runs now (its logcat has
+-/// spoken): its shell console takes `reboot -p`, and its data has writes to
+-/// flush. Cleared as each machine boots.
+-static ANDROID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
+ /// SIGTERM (the Mac shutting down, a `kill`) powers Android off cleanly, as
+-/// the daemon going away does, once its userspace runs. Before that there is
+-/// nothing to flush, and the daemon ends a start it gave up on this way and
+-/// starts the next at once, which needs the instance lock: the signal then
+-/// ends the process as it always did. Called before any thread starts, so
+-/// each one inherits the blocked signal and only the waiting thread takes it
+-/// (std clears the mask again for child processes).
++/// the daemon going away does, from the moment a vCPU has run: /data may be
++/// mounted long before Android says anything. Before that there is nothing to
++/// flush, and the daemon ends a start it gave up on this way and starts the
++/// next at once, which needs the instance lock: the signal then ends the
++/// process as it always did. Called before any thread starts, so each one
++/// inherits the blocked signal and only the waiting thread takes it (std
++/// clears the mask again for child processes).
+ fn handle_termination() {
+     let mut set: libc::sigset_t = 0;
+     unsafe {
+@@ -601,7 +596,7 @@ fn handle_termination() {
+         if unsafe { libc::sigwait(&set, &mut signal) } != 0 {
+             return;
+         }
+-        if !ANDROID_UP.load(std::sync::atomic::Ordering::Relaxed) {
++        if !crate::machine::VCPUS_RAN.load(std::sync::atomic::Ordering::Relaxed) {
+             unsafe {
+                 libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                 libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+@@ -998,7 +993,6 @@ pub fn run(options: Options) -> Result<(), String> {
+ }
+ 
+ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
+-    ANDROID_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+     let image_init_boot = options.images.join("init_boot.img");
+     let init_boot = options.init_boot.as_deref().or(Some(image_init_boot.as_path()).filter(|p| p.exists()));
+     let images = android::load(&options.images.join("boot.img"), init_boot, &options.images.join("vendor_boot.img"))?;
+@@ -1667,7 +1661,6 @@ mod log_tests {
+         watch.flush().unwrap();
+         assert_eq!(std::fs::metadata(instance.join("logcat.1.log")).unwrap().len(), LOG_LIMIT);
+         assert_eq!(std::fs::read(&path).unwrap(), b"next\n");
+-        assert!(ANDROID_UP.load(std::sync::atomic::Ordering::Relaxed), "logcat output says Android's userspace runs");
+         std::fs::remove_dir_all(&instance).unwrap();
+     }
+ 
+diff --git a/engine/hvf/vmm/src/machine.rs b/engine/hvf/vmm/src/machine.rs
+index e06b009cb86e75700cd8c0241861f3b9bf437cf5..45865e2b0e5e59aa4f2561fb16022bdde4d6ed77 100644
+--- a/engine/hvf/vmm/src/machine.rs
++++ b/engine/hvf/vmm/src/machine.rs
+@@ -30,6 +30,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
+ use std::time::{Duration, Instant};
+ 
++/// Some vCPU has run, in this boot or an earlier one of the process. A stop
++/// then has to ask Android (cuttlefish.rs).
++pub static VCPUS_RAN: AtomicBool = AtomicBool::new(false);
++
+ const RAM_BASE: u64 = 0x8000_0000;
+ const GIC_DIST: u64 = 0x0800_0000;
+ const GIC_REDIST: u64 = 0x0A00_0000;
+@@ -568,6 +572,7 @@ impl Running {
+     /// Runs until CPU_OFF (None) or a machine-wide stop.
+     fn run_vcpu(&self, vcpu: &mut Vcpu, index: usize, seat: &mut Seat, offset: u64) -> Result<Option<Stop>, String> {
+         let e = |r: hvf::Result<()>| r.map_err(|e| e.to_string());
++        VCPUS_RAN.store(true, Ordering::Relaxed);
+         loop {
+             match seat.before_run(&self.stopped) {
+                 Pass::Run => {}
+@@ -890,6 +895,21 @@ pub mod hypervisor_tests {
+         assert_eq!(runner.join().unwrap(), Ok(Stop::Timeout));
+     }
+ 
++    #[test]
++    fn a_stop_asks_android_from_the_first_vcpu_on() {
++        let _vm = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
++        // An earlier machine of this process may have set it.
++        VCPUS_RAN.store(false, Ordering::Relaxed);
++        let machine = Machine::new(1, 256, false, Box::new(std::io::sink())).unwrap();
++        assert!(!VCPUS_RAN.load(Ordering::Relaxed), "no guest code has run yet");
++        let (_probe, runner) = start(machine, &GUEST, Duration::from_millis(800));
++        while !VCPUS_RAN.load(Ordering::Relaxed) {
++            assert!(!runner.is_finished(), "the guest stopped before it ran");
++            std::thread::yield_now();
++        }
++        assert_eq!(runner.join().unwrap(), Ok(Stop::Timeout));
++    }
++
+     fn ms(ticks: u64) -> f64 {
+         ticks as f64 / 24_000.0
+     }

@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 11:12:10 +1000
+Subject: [PATCH] make logs and sockets private
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 36 ++++++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 903c502efe7cd4bec4fa6f5a74a410b1b9a4e2e3..8c631ced78512855484d91f7366f1003d1a49c87 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -928,7 +928,19 @@ pub fn exit(code: i32) -> ! {
+     std::process::exit(code)
+ }
+ 
++/// Whatever the starter's umask, the logs, sockets, lock and frame folder that
++/// the engine makes are for this account only, like the disks. Their folders
++/// are private already (`private_directory`).
++fn keep_new_files_private() {
++    // SAFETY: umask only sets the process's mask and cannot fail.
++    unsafe { libc::umask(0o077) };
++}
++
+ pub fn run(options: Options) -> Result<(), String> {
++    // What Android makes in a shared folder is for whom the starter says.
++    if options.shared_dir.is_none() {
++        keep_new_files_private();
++    }
+     handle_termination();
+     let _lock = prepare_instance(&options).map_err(|e| format!("{}: {e}", options.disks.display()))?;
+     private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
+@@ -1603,6 +1615,16 @@ mod exit_tests {
+         if ending == "exit" {
+             exit(0);
+         }
++        if let Some(folder) = ending.strip_prefix("files:") {
++            // SAFETY: as in keep_new_files_private. A starter's open mask.
++            unsafe { libc::umask(0) };
++            keep_new_files_private();
++            let folder = Path::new(folder);
++            drop(CappedLog::create(folder.join("kernel.log"), LOG_LIMIT).unwrap());
++            drop(UnixListener::bind(folder.join("control.sock")).unwrap());
++            fs::create_dir(folder.join("frames")).unwrap();
++            fs::write(folder.join("bootconfig.txt"), b"").unwrap();
++        }
+         if let Some(thread) = ending.strip_prefix("panic:") {
+             exit_on_panic();
+             let panicking = std::thread::Builder::new().name(thread.into()).spawn(|| panic!("a bug")).unwrap();
+@@ -1617,6 +1639,20 @@ mod exit_tests {
+         assert!(!left, "the name outlived the process");
+     }
+ 
++    /// The mask is the whole process's, so a child has it for itself.
++    #[test]
++    fn logs_and_sockets_are_private_whatever_the_umask_was() {
++        let folder = std::env::temp_dir().join(format!("avo-umask-{}", std::process::id()));
++        fs::create_dir_all(&folder).unwrap();
++        let (status, _) = child(&format!("files:{}", folder.display()), &format!("/avo.{}.umask", std::process::id()));
++        assert_eq!(status.code(), Some(0));
++        for name in ["kernel.log", "control.sock", "frames", "bootconfig.txt"] {
++            let mode = fs::symlink_metadata(folder.join(name)).unwrap().mode();
++            assert_eq!(mode & 0o077, 0, "{name} is {:o}", mode & 0o777);
++        }
++        fs::remove_dir_all(folder).unwrap();
++    }
++
+     #[test]
+     fn a_panic_ends_the_process_with_its_own_status() {
+         use std::os::unix::process::ExitStatusExt;

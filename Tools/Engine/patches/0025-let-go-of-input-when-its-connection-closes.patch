@@ -1,0 +1,420 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 11:10:18 +1000
+Subject: [PATCH] let go of input when its connection closes
+
+---
+ engine/hvf/vmm/src/control.rs             | 205 +++++++++++++++++++---
+ engine/hvf/vmm/src/sensors.rs             |   5 +
+ engine/hvf/vmm/src/virtio/gpu/surfaces.rs |   5 +
+ engine/hvf/vmm/src/virtio/input.rs        |   6 +
+ 4 files changed, 196 insertions(+), 25 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 59518f664ae0036333ce26d98489ca89ac52e380..44f8bdda76d3847076cce7d2e5fb77703cd9fb01 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -29,6 +29,11 @@
+ //!                                     (rad/s) and magnetometer (µT) read, in
+ //!                                     Android's axes (sensors.rs)
+ //! motion off                         the phone upright and still again
++//!                                    Keys and pointers that are down, the
++//!                                     gamepad and the motion last as long as
++//!                                     the connection that set them last. When
++//!                                     it closes, or turns into another kind
++//!                                     of stream, the engine lets go of them
+ //! network <down kbps> <up kbps> <latency ms>   limit Android's network link (0: no limit; link.rs)
+ //! network off                        no limits
+ //! cellular <gprs|edge|umts|hspa|lte|nr> <bars 0-4>   a SIM registered on that
+@@ -175,6 +180,16 @@ impl PadState {
+     }
+ }
+ 
++/// Which connection set each input that lasts, if any did: the last one. A
++/// launcher that was killed cannot let go of a key itself.
++#[derive(Default)]
++struct Held {
++    keys: HashMap<u16, u64>,
++    screens: HashMap<usize, u64>,
++    gamepad: Option<u64>,
++    motion: Option<u64>,
++}
++
+ /// `gamepad <buttons> <lx> <ly> <rx> <ry> <lt> <rt> <hatx> <haty>` after the word itself.
+ fn parse_gamepad(words: &[&str]) -> Result<GamepadReport, String> {
+     if words.len() != 9 {
+@@ -389,6 +404,9 @@ pub struct Controls {
+     snapshot_dir: PathBuf,
+     touch: Mutex<Vec<TouchState>>,
+     pad: Mutex<PadState>,
++    /// Locked for as long as an input takes to go out, so that letting go
++    /// never overtakes another connection's.
++    held: Mutex<Held>,
+     subscribers: Arc<Mutex<Vec<Subscriber>>>,
+ }
+ 
+@@ -425,7 +443,7 @@ impl Controls {
+         let watchers = subscribers.clone();
+         frames.set_watched(Arc::new(move |index| watchers.lock().unwrap().iter().any(|s| s.watches(index))));
+         let pad = Mutex::new(PadState::default());
+-        Arc::new(Controls { touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, touch, pad, subscribers })
++        Arc::new(Controls { touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, touch, pad, held: Mutex::default(), subscribers })
+     }
+ 
+     /// Turns a connection into an event stream with the frames of `displays`.
+@@ -465,7 +483,12 @@ impl Controls {
+         Ok(full)
+     }
+ 
+-    fn gamepad(&self, report: GamepadReport) {
++    fn gamepad(&self, by: u64, report: GamepadReport) {
++        self.held.lock().unwrap().gamepad = Some(by);
++        self.move_gamepad(report);
++    }
++
++    fn move_gamepad(&self, report: GamepadReport) {
+         // Held while sending: reports from two connections stay in order.
+         let mut pad = self.pad.lock().unwrap();
+         let events = pad.update(self.gamepad.starts(), report);
+@@ -474,20 +497,56 @@ impl Controls {
+         }
+     }
+ 
+-    fn touch(&self, index: usize, pointers: &[(u32, i32, i32)]) -> Result<(), String> {
++    /// Moves the screen to `pointers`, all of them. `by` has what stays down.
++    fn touch(&self, by: u64, index: usize, pointers: &[(u32, i32, i32)]) -> Result<(), String> {
+         let screen = self.touchscreens.get(index).ok_or("no such touchscreen")?;
++        let mut held = self.held.lock().unwrap();
++        if pointers.is_empty() {
++            held.screens.remove(&index);
++        } else {
++            held.screens.insert(index, by);
++        }
+         let events = self.touch.lock().unwrap()[index].update(pointers);
+         screen.send(&events);
+         Ok(())
+     }
+ 
+     /// Pixels of scanout 0 to touchscreen units.
++    fn key(&self, code: u16, down: bool) {
++        self.keyboard.send(&[
++            Event { kind: input::EV_KEY, code, value: down as i32 },
++            Event { kind: input::EV_SYN, code: input::SYN_REPORT, value: 0 },
++        ]);
++    }
++
++    /// The connection `by` is gone, and with it whatever it was the last to
++    /// set.
++    fn let_go(&self, by: u64) {
++        let mut held = self.held.lock().unwrap();
++        let mut keys: Vec<u16> = held.keys.extract_if(|_, holder| *holder == by).map(|(code, _)| code).collect();
++        keys.sort_unstable();
++        for code in keys {
++            self.key(code, false);
++        }
++        for (index, _) in held.screens.extract_if(|_, holder| *holder == by) {
++            let events = self.touch.lock().unwrap()[index].update(&[]);
++            self.touchscreens[index].send(&events);
++        }
++        if held.gamepad.take_if(|holder| *holder == by).is_some() {
++            self.move_gamepad(GamepadReport::new(0, [0; 8]));
++        }
++        if held.motion.take_if(|holder| *holder == by).is_some() {
++            self.sensors.set_motion(None);
++        }
++    }
++
+     fn scale(&self, x: i32, y: i32) -> (i32, i32) {
+         let (w, h) = (self.primary.0.max(1) as i64, self.primary.1.max(1) as i64);
+         ((x as i64 * TOUCH_RANGE as i64 / (w - 1).max(1)) as i32, (y as i64 * TOUCH_RANGE as i64 / (h - 1).max(1)) as i32)
+     }
+ 
+-    pub fn run(&self, line: &str) -> Result<(), String> {
++    /// Runs a command of the connection `by`.
++    pub fn run(&self, by: u64, line: &str) -> Result<(), String> {
+         let words: Vec<&str> = line.split_whitespace().collect();
+         let int = |i: usize| -> Result<i64, String> {
+             words.get(i).and_then(|w| w.parse().ok()).ok_or(format!("bad argument {i}"))
+@@ -520,17 +579,20 @@ impl Controls {
+                     }
+                     pointers.push((parse(parts[0])? as u32, parse(parts[1])? as i32, parse(parts[2])? as i32));
+                 }
+-                self.touch(index, &pointers)?;
++                self.touch(by, index, &pointers)?;
+             }
+             Some("key") => {
+                 let code = int(1)? as u16;
+                 let down = int(2)? != 0;
+-                self.keyboard.send(&[
+-                    Event { kind: input::EV_KEY, code, value: down as i32 },
+-                    Event { kind: input::EV_SYN, code: input::SYN_REPORT, value: 0 },
+-                ]);
++                let mut held = self.held.lock().unwrap();
++                if down {
++                    held.keys.insert(code, by);
++                } else {
++                    held.keys.remove(&code);
++                }
++                self.key(code, down);
+             }
+-            Some("gamepad") => self.gamepad(parse_gamepad(&words[1..])?),
++            Some("gamepad") => self.gamepad(by, parse_gamepad(&words[1..])?),
+             Some("network") => crate::link::LINK.set(crate::link::Conditions::parse(&words[1..])?),
+             Some("cellular") => crate::modem::CELLULAR.set(crate::modem::Service::parse(&words[1..])?),
+             Some("microphone") => crate::virtio::sound::MICROPHONE.set(match words.get(1).copied() {
+@@ -547,10 +609,15 @@ impl Controls {
+             }
+             // `serve` adds what they ask for to its answer.
+             Some("stats" | "features") if words.len() == 1 => {}
+-            Some("motion") => self.sensors.set_motion(match &words[1..] {
+-                ["off"] => None,
+-                values => Some(Motion::parse(values)?),
+-            }),
++            Some("motion") => {
++                let motion = match &words[1..] {
++                    ["off"] => None,
++                    values => Some(Motion::parse(values)?),
++                };
++                let mut held = self.held.lock().unwrap();
++                held.motion = motion.as_ref().map(|_| by);
++                self.sensors.set_motion(motion);
++            }
+             // The phone shaken for a second (sensors.rs).
+             Some("shake") => self.sensors.shake()?,
+             Some("snapshot") => {
+@@ -560,9 +627,9 @@ impl Controls {
+             }
+             Some("tap") => {
+                 let (x, y) = self.scale(int(1)? as i32, int(2)? as i32);
+-                self.touch(0, &[(1, x, y)])?;
++                self.touch(by, 0, &[(1, x, y)])?;
+                 std::thread::sleep(Duration::from_millis(60));
+-                self.touch(0, &[])?;
++                self.touch(by, 0, &[])?;
+             }
+             Some("pause") => {
+                 if crate::pause::GATE.pause(Duration::from_secs(5))? {
+@@ -582,10 +649,10 @@ impl Controls {
+                 let ms = int(5).unwrap_or(300).max(16) as i32;
+                 let steps = (ms / 16).max(2);
+                 for step in 0..=steps {
+-                    self.touch(0, &[(1, x1 + (x2 - x1) * step / steps, y1 + (y2 - y1) * step / steps)])?;
++                    self.touch(by, 0, &[(1, x1 + (x2 - x1) * step / steps, y1 + (y2 - y1) * step / steps)])?;
+                     std::thread::sleep(Duration::from_millis(16));
+                 }
+-                self.touch(0, &[])?;
++                self.touch(by, 0, &[])?;
+             }
+             _ => return Err(format!("unknown command: {line}")),
+         }
+@@ -602,6 +669,19 @@ static SUBSCRIBERS: LazyLock<Arc<Mutex<Vec<Subscriber>>>> = LazyLock::new(Arc::d
+ /// keeping the old machine's devices and frames alive and reaching only them.
+ static CURRENT: Mutex<Option<Arc<Controls>>> = Mutex::new(None);
+ 
++/// A connection's number. Dropped when it closes.
++struct Hand(u64);
++
++impl Drop for Hand {
++    fn drop(&mut self) {
++        // The machine that runs now: the last one's input went with it.
++        let controls = CURRENT.lock().unwrap().clone();
++        if let Some(controls) = controls {
++            controls.let_go(self.0);
++        }
++    }
++}
++
+ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+     // The old machine's controls (and with them its frames) go after the
+     // lock is released.
+@@ -627,8 +707,10 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                 std::thread::spawn(move || {
+                     let Ok(mut writer) = stream.try_clone() else { return };
+                     let mut reader = BufReader::new(stream);
+-                    // Its surfaces go with it, however this thread ends.
++                    // Its surfaces and its input go with it, however this
++                    // thread ends.
+                     let mut connection = Connection::new();
++                    let hand = Hand(connection.id());
+                     let mut line = String::new();
+                     loop {
+                         line.clear();
+@@ -660,7 +742,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                                 Some(surfaces) => surfaces.command(&mut connection, &writer, &words),
+                                 None => Err("there is no renderer that makes surfaces".into()),
+                             },
+-                            _ => controls.run(line),
++                            _ => controls.run(hand.0, line),
+                         };
+                         let reply = match result {
+                             Ok(()) if words == ["stats"] => format!("ok {}\n", crate::stats::STATS.line()),
+@@ -858,9 +940,9 @@ mod tests {
+     #[test]
+     fn snapshot_stays_in_the_instance_directory() {
+         let (controls, dir) = machine("snap");
+-        assert!(controls.run("snapshot 0 shot.bmp").is_ok(), "a plain name goes in the instance dir");
+-        assert!(controls.run("snapshot 0 /tmp/evil.bmp").is_err(), "an absolute path outside is refused");
+-        assert!(controls.run("snapshot 0 ../escape.bmp").is_err(), "a parent-dir escape is refused");
++        assert!(controls.run(0, "snapshot 0 shot.bmp").is_ok(), "a plain name goes in the instance dir");
++        assert!(controls.run(0, "snapshot 0 /tmp/evil.bmp").is_err(), "an absolute path outside is refused");
++        assert!(controls.run(0, "snapshot 0 ../escape.bmp").is_err(), "a parent-dir escape is refused");
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+ 
+@@ -882,9 +964,22 @@ mod tests {
+         let (mut events, mut subscription) = connect();
+         subscription.write_all(b"subscribe\n").unwrap();
+         assert_eq!(line(&mut events), "ok\n");
++        // A connection that closes takes its key along.
++        let (mut other_answers, mut other) = connect();
++        other.write_all(b"key 31 1\n").unwrap();
++        assert_eq!(line(&mut other_answers), "ok\n");
++        drop((other_answers, other));
+         let (mut answers, mut commands) = connect();
+         commands.write_all(b"key 30 1\n").unwrap();
+         assert_eq!(line(&mut answers), "ok\n");
++        let controls = CURRENT.lock().unwrap().clone().unwrap();
++        let deadline = std::time::Instant::now() + Duration::from_secs(5);
++        while controls.held.lock().unwrap().keys.contains_key(&31) {
++            assert!(std::time::Instant::now() < deadline, "the key is still down");
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        assert!(controls.held.lock().unwrap().keys.contains_key(&30));
++        drop(controls);
+ 
+         commands.write_all(b"features\nfeatures all\n").unwrap();
+         let features = line(&mut answers);
+@@ -915,6 +1010,66 @@ mod tests {
+         let _ = std::fs::remove_file(&path);
+     }
+ 
++    #[test]
++    fn whoever_set_an_input_last_lets_go_of_it_by_leaving() {
++        let (controls, dir) = machine_with("held", Arc::default());
++        let run = |by, line: &str| controls.run(by, line).unwrap();
++        let keys = |controls: &Controls| {
++            let events = controls.keyboard.take_queued();
++            events.iter().filter(|e| e.kind == input::EV_KEY).map(|e| (e.code, e.value)).collect::<Vec<_>>()
++        };
++        run(1, "key 30 1");
++        run(1, "key 31 1");
++        run(1, "key 32 1");
++        run(1, "key 32 0");
++        run(2, "key 31 1");
++        keys(&controls);
++        controls.let_go(1);
++        assert_eq!(keys(&controls), [(30, 0)], "31 is another's now, and 32 is up");
++        controls.let_go(1);
++        assert_eq!(keys(&controls), []);
++        controls.let_go(2);
++        assert_eq!(keys(&controls), [(31, 0)]);
++
++        // A finger that stays down, one that was lifted, and a tap.
++        let touches = || summary(&controls.touchscreens[0].take_queued());
++        run(1, "touch 0 5:100:100 6:200:200");
++        touches();
++        controls.let_go(2);
++        assert_eq!(touches(), []);
++        controls.let_go(1);
++        let lifted = touches();
++        assert_eq!(lifted.iter().filter(|e| **e == (input::ABS_MT_TRACKING_ID, -1)).count(), 2);
++        assert!(lifted.contains(&(input::BTN_TOUCH, 0)));
++        run(1, "touch 0 5:100:100");
++        run(1, "touch 0");
++        run(1, "tap 5 5");
++        touches();
++        controls.let_go(1);
++        assert_eq!(touches(), []);
++
++        let pad = || summary(&controls.gamepad.take_queued());
++        run(1, "gamepad 1 500 0 0 0 0 0 0 0");
++        run(2, "gamepad 1 600 0 0 0 0 0 0 0");
++        pad();
++        controls.let_go(1);
++        assert_eq!(pad(), []);
++        controls.let_go(2);
++        assert_eq!(pad(), [(input::BTN_A, 0), (input::ABS_X, 0), (input::SYN_REPORT, 0)]);
++
++        run(1, "motion 1 2 3 0 0 0 0 0 0");
++        controls.let_go(2);
++        assert!(!controls.sensors.is_at_rest());
++        controls.let_go(1);
++        assert!(controls.sensors.is_at_rest());
++        run(1, "motion 1 2 3 0 0 0 0 0 0");
++        run(1, "motion off");
++        run(2, "motion 1 2 3 0 0 0 0 0 0");
++        controls.let_go(1);
++        assert!(!controls.sensors.is_at_rest(), "another's");
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[test]
+     fn subscribe_names_displays() {
+         assert_eq!(parse_displays(&[]), Ok(u32::MAX), "every display unless told otherwise");
+@@ -989,7 +1144,7 @@ mod tests {
+         }
+         assert_eq!([pixel(&layouts[0]), pixel(&layouts[1])], [vec![3; 4], vec![6; 4]]);
+         controls.subscribers.lock().unwrap().clear();
+-        controls.run("snapshot 1 shot.bmp").unwrap();
++        controls.run(0, "snapshot 1 shot.bmp").unwrap();
+         controls.displays.flush_solid(1, [7; 4]);
+         assert!(dir.join("shot.bmp").exists());
+         std::fs::remove_dir_all(dir).unwrap();
+@@ -1029,7 +1184,7 @@ mod tests {
+         controls.displays.flush_solid(2, [1; 4]);
+         assert_eq!(events.next().unwrap(), "frame 2 2");
+         // A snapshot takes a picture that did not change.
+-        controls.run("snapshot 0 still.bmp").unwrap();
++        controls.run(0, "snapshot 0 still.bmp").unwrap();
+         controls.displays.flush_solid(0, [7; 4]);
+         assert!(dir.join("still.bmp").exists());
+         std::fs::remove_dir_all(dir).unwrap();
+diff --git a/engine/hvf/vmm/src/sensors.rs b/engine/hvf/vmm/src/sensors.rs
+index 38672dae55f0870a38d6458eb89bfaae71322ecb..af652d137bb88a62db0659f074fea467bab39d13 100644
+--- a/engine/hvf/vmm/src/sensors.rs
++++ b/engine/hvf/vmm/src/sensors.rs
+@@ -210,6 +210,11 @@ impl Sensors {
+         self.signal.raise();
+     }
+ 
++    #[cfg(test)]
++    pub fn is_at_rest(&self) -> bool {
++        self.motion.lock().unwrap().is_none()
++    }
++
+     /// Reports the newest motion, unless Android has not taken the readings
+     /// before it yet: they would only queue up and arrive late.
+     fn report_motion(&self) -> bool {
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+index 100188d39de95c514814d5c9f43b60b05f24597a..b3d2f3260365100ba3d48321ccde06676cd64cc2 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+@@ -113,6 +113,11 @@ impl Connection {
+         static NEXT: AtomicU64 = AtomicU64::new(1);
+         Connection { id: NEXT.fetch_add(1, Ordering::Relaxed), asked: None }
+     }
++
++    /// Tells it from every other one of this process.
++    pub fn id(&self) -> u64 {
++        self.id
++    }
+ }
+ 
+ impl Drop for Connection {
+diff --git a/engine/hvf/vmm/src/virtio/input.rs b/engine/hvf/vmm/src/virtio/input.rs
+index a62b93124c65212a9c95e06c69bb1abea94ef5d7..9a5ee6f96edb9407a7f5449b7952649d3aab0432 100644
+--- a/engine/hvf/vmm/src/virtio/input.rs
++++ b/engine/hvf/vmm/src/virtio/input.rs
+@@ -255,6 +255,12 @@ impl InputSender {
+         self.0.lock().unwrap().starts
+     }
+ 
++    /// What no guest has read.
++    #[cfg(test)]
++    pub fn take_queued(&self) -> Vec<Event> {
++        self.0.lock().unwrap().pending.drain(..).collect()
++    }
++
+     /// Queues events; the caller ends each report with SYN_REPORT.
+     pub fn send(&self, events: &[Event]) {
+         let mut state = self.0.lock().unwrap();

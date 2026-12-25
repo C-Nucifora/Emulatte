@@ -34,7 +34,8 @@ somebody watches, open the microphone during a recording,
 keep the instance and runtime folders private, keep an instance in the boot
 state it was made in and report which variant runs.
 New control commands return counters, list the engine's features and set the
-motion sensors. Cameras tell Android which way they look. With a flag, memory
+motion sensors. Input ends with the connection that set it, and every stop asks
+Android once it runs. Cameras tell Android which way they look. With a flag, memory
 the guest has free goes back to the Mac. A window can get its frames in
 IOSurfaces that the renderer fills.
 

@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 11:11:12 +1000
+Subject: [PATCH] report refused and lost udp
+
+---
+ engine/hvf/vmm/src/net.rs   | 82 +++++++++++++++++++++++++++++++------
+ engine/hvf/vmm/src/stats.rs |  6 ++-
+ 2 files changed, 74 insertions(+), 14 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/net.rs b/engine/hvf/vmm/src/net.rs
+index d861c4ae3f1aad85dd5271b3b6c9a6c1cf8956cf..0ed0be69bdbca5df5c2d4a4bab834a3e425fbcd0 100644
+--- a/engine/hvf/vmm/src/net.rs
++++ b/engine/hvf/vmm/src/net.rs
+@@ -63,7 +63,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
+ const UDP_TIMEOUT: Duration = Duration::from_secs(120);
+ const DNS_TIMEOUT: Duration = Duration::from_secs(15);
+ const PING_TIMEOUT: Duration = Duration::from_secs(30);
+-/// A refused gateway port is logged again only after this long.
++/// A refused gateway port, or an error that UDP runs into, is logged again
++/// only after this long.
+ const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
+ 
+ /// The network behind one port; frames reach it through [`Network::uplink`].
+@@ -203,8 +204,11 @@ struct Stack {
+     udp_keys: HashMap<UdpKey, Token>,
+     /// The gateway's ports are the Mac's loopback ports.
+     host_loopback: bool,
+-    /// When each refused gateway port was last logged.
+-    refusals: HashMap<u16, Instant>,
++    /// When each refused gateway port was last logged, for UDP (true) and TCP apart.
++    refusals: HashMap<(bool, u16), Instant>,
++    /// When each error of a datagram on its way out was last logged, for the
++    /// Mac's DNS server (true) and others apart.
++    send_errors: HashMap<(bool, Option<i32>), Instant>,
+     icmp: Option<UdpSocket>,
+     /// Echo identifier to the guest address that is pinging with it.
+     pings: HashMap<u16, (Ipv4Addr, Instant)>,
+@@ -259,6 +263,7 @@ impl Stack {
+             udp_keys: HashMap::new(),
+             host_loopback,
+             refusals: HashMap::new(),
++            send_errors: HashMap::new(),
+             icmp,
+             pings: HashMap::new(),
+             next_token: FIRST_FLOW,
+@@ -511,17 +516,19 @@ impl Stack {
+         if self.host_loopback || *remote.ip() != GATEWAY {
+             return false;
+         }
+-        if self.should_log_refusal(remote.port(), Instant::now()) {
++        if self.should_log_refusal(protocol == "UDP", remote.port(), Instant::now()) {
+             eprintln!("[vmm] network: refused {protocol} to the Mac's loopback port {} (--allow-host-loopback allows it)", remote.port());
+         }
+         true
+     }
+ 
+-    fn should_log_refusal(&mut self, port: u16, now: Instant) -> bool {
+-        if self.refusals.get(&port).is_some_and(|&last| now.duration_since(last) < REFUSAL_LOG_INTERVAL) {
++    /// A refused TCP port says nothing about UDP to the same number: a log
++    /// that named only the first would hide the second for a minute.
++    fn should_log_refusal(&mut self, udp: bool, port: u16, now: Instant) -> bool {
++        if self.refusals.get(&(udp, port)).is_some_and(|&last| now.duration_since(last) < REFUSAL_LOG_INTERVAL) {
+             return false;
+         }
+-        self.refusals.insert(port, now);
++        self.refusals.insert((udp, port), now);
+         true
+     }
+ 
+@@ -743,7 +750,26 @@ impl Stack {
+         // Mac's resolver can change (another network, a VPN) while Android
+         // keeps one socket for its queries.
+         flow.server = target;
+-        let _ = flow.socket.send_to(payload, target); // a full buffer drops it, as a network would
++        if let Err(e) = flow.socket.send_to(payload, target) {
++            self.udp_not_sent(key.dns, &e, Instant::now());
++        }
++    }
++
++    /// A datagram is lost here, as a network would lose it. The log says why
++    /// and not where to: that is the person's business.
++    fn udp_not_sent(&mut self, dns: bool, error: &std::io::Error, now: Instant) -> bool {
++        stats::count(&self.stats.udp_unsent);
++        let last = self.send_errors.entry((dns, error.raw_os_error()));
++        let logs = match &last {
++            std::collections::hash_map::Entry::Occupied(last) => now.duration_since(*last.get()) >= REFUSAL_LOG_INTERVAL,
++            std::collections::hash_map::Entry::Vacant(_) => true,
++        };
++        if logs {
++            last.insert_entry(now);
++            let to = if dns { " to the Mac's DNS server" } else { "" };
++            eprintln!("[vmm] network: UDP{to} was not sent: {error}");
++        }
++        logs
+     }
+ 
+     fn open_udp(&mut self, key: UdpKey, target: &SocketAddr) -> Option<Token> {
+@@ -1307,15 +1333,45 @@ mod tests {
+         assert_eq!(open.load(Ordering::Relaxed), 0, "the flows end with the network");
+     }
+ 
++    #[test]
++    fn a_datagram_that_cannot_go_out_is_counted_and_seldom_logged() {
++        let mut stack = stack(true);
++        stack.stats = Box::leak(Box::new(Stats::new()));
++        let unsent = &stack.stats.udp_unsent;
++        // More than macOS takes in one datagram (net.inet.udp.maxdgram).
++        let guest = SocketAddrV4::new(Ipv4Addr::new(10, 0, 2, 15), 40000);
++        let send = |stack: &mut Stack, len: usize| {
++            let datagram = udp_datagram(guest, SocketAddrV4::new(GATEWAY, 9), &vec![0; len]);
++            let packet = Ipv4 { source: *guest.ip(), destination: GATEWAY, protocol: PROTOCOL_UDP, fragment: false, header: 20, total: 20 + datagram.len(), data: datagram };
++            stack.guest_udp(&packet);
++        };
++        send(&mut stack, 100);
++        assert_eq!(unsent.load(Ordering::Relaxed), 0);
++        send(&mut stack, 60000);
++        send(&mut stack, 60000);
++        assert_eq!(unsent.load(Ordering::Relaxed), 2);
++        assert_eq!(stack.send_errors.keys().collect::<Vec<_>>(), [&(false, Some(libc::EMSGSIZE))]);
++        let start = Instant::now();
++        let later = |seconds| start + Duration::from_secs(seconds);
++        let error = std::io::Error::from_raw_os_error;
++        assert!(stack.udp_not_sent(false, &error(libc::EHOSTUNREACH), start), "another reason");
++        assert!(stack.udp_not_sent(true, &error(libc::EHOSTUNREACH), start), "and DNS apart from the rest");
++        assert!(!stack.udp_not_sent(true, &error(libc::EHOSTUNREACH), later(59)));
++        assert!(stack.udp_not_sent(true, &error(libc::EHOSTUNREACH), later(60)));
++        assert_eq!(unsent.load(Ordering::Relaxed), 6);
++    }
++
+     #[test]
+     fn a_refused_port_is_logged_once_a_minute() {
+         let mut stack = stack(false);
+         let start = Instant::now();
+         let later = |seconds| start + Duration::from_secs(seconds);
+-        assert!(stack.should_log_refusal(5432, start));
+-        assert!(!stack.should_log_refusal(5432, later(59)));
+-        assert!(stack.should_log_refusal(6379, later(59)), "each port on its own");
+-        assert!(stack.should_log_refusal(5432, later(60)));
+-        assert!(!stack.should_log_refusal(5432, later(61)));
++        assert!(stack.should_log_refusal(false, 5432, start));
++        assert!(!stack.should_log_refusal(false, 5432, later(59)));
++        assert!(stack.should_log_refusal(false, 6379, later(59)), "each port on its own");
++        assert!(stack.should_log_refusal(true, 5432, later(59)), "and UDP apart from TCP");
++        assert!(!stack.should_log_refusal(true, 5432, later(60)));
++        assert!(stack.should_log_refusal(false, 5432, later(60)));
++        assert!(!stack.should_log_refusal(false, 5432, later(61)));
+     }
+ }
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 8c2b856e62c08a2884615781ed6f82876b47ffbd..6c9b3c34e5bc12d83ccac1b179d310f18542d951 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -28,6 +28,7 @@
+ //! disk.flush_us         microseconds all of them took together
+ //! disk.syncs            partitions they synced
+ //! net.tcp, net.udp      flows open now
++//! net.udp_unsent        datagrams of the guest that the Mac did not take
+ //! memory.reports        times the guest named memory it has free, with
+ //!                       `--return-free-memory`; 0: its balloon driver is
+ //!                       not loaded, or little is free
+@@ -107,6 +108,7 @@ pub struct Stats {
+     pub syncs: AtomicU64,
+     pub tcp_flows: AtomicU64,
+     pub udp_flows: AtomicU64,
++    pub udp_unsent: AtomicU64,
+     pub reports: AtomicU64,
+     /// In bytes.
+     pub returned: AtomicU64,
+@@ -129,6 +131,7 @@ impl Stats {
+             syncs: ZERO,
+             tcp_flows: ZERO,
+             udp_flows: ZERO,
++            udp_unsent: ZERO,
+             reports: ZERO,
+             returned: ZERO,
+         }
+@@ -188,6 +191,7 @@ impl Stats {
+             ("disk.syncs", &self.syncs),
+             ("net.tcp", &self.tcp_flows),
+             ("net.udp", &self.udp_flows),
++            ("net.udp_unsent", &self.udp_unsent),
+             ("memory.reports", &self.reports),
+         ] {
+             put(format_args!("{key}"), count.load(Relaxed));
+@@ -221,7 +225,7 @@ mod tests {
+              cpu1.mmio=0 cpu1.hvc=0 cpu1.wfi=2 cpu1.vtimer=0 cpu1.sysreg=0 cpu1.canceled=0 cpu1.smc=0 cpu1.skipped=0 \
+              mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 display3.unchanged=0 \
+              display3.surfaces=0 display3.held=0 \
+-             disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1 \
++             disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
+              memory.reports=0 memory.returned_mib=6"
+         );
+     }

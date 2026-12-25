@@ -68,7 +68,7 @@ import Foundation
 //     accepted, the window gets its frames from the shared memory ring. The
 //     producer announces it with a fresh `frames` layout.
 //
-// Hidden windows
+// Hidden windows and withdrawn offers
 // 20. A window is hidden while its process has no event stream that names its
 //     display. The producer then copies nothing, publishes nothing and offers
 //     nothing, and `surface-refresh` waits. An accepted pool stays, with every
@@ -87,6 +87,9 @@ import Foundation
 //     that comes means the pool ended, unless it was on its way before the
 //     accept. So a consumer that leaves a pool for a ring always sends
 //     `surface-fallback` for that pool. If it had ended, that changes nothing.
+// 23. A `frames` line withdraws every offer that came before it and was not
+//     accepted. The producer then makes a new one. Commands for a withdrawn
+//     offer never affect a newer one.
 
 // Bootstrap names and lease records compare bytes, so the parser rejects every
 // spelling but the one that `UUID.uuidString` prints. That makes the text on

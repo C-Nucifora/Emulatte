@@ -85,17 +85,17 @@ AVO_VMM_MUTE=1 TMPDIR=/tmp/avo cargo test --locked
 
 #### Tests that need the hypervisor
 
-Five tests run a small guest. They need Hypervisor.framework, which virtual Macs such as hosted CI runners may not give them. All five are in modules named `hypervisor_tests`, and no other test needs it. Leave them out like this.
+Six tests run a small guest. They need Hypervisor.framework, which virtual Macs such as hosted CI runners may not give them. All six are in modules named `hypervisor_tests`, and no other test needs it. Leave them out like this.
 
 ```sh
 AVO_VMM_MUTE=1 TMPDIR=/tmp/avo cargo test --locked -- --skip hypervisor_tests
 ```
 
-Don't add `--exact`. The filter would then match nothing, and all five would run. Put a new test that makes a VM in a `hypervisor_tests` module too.
+Don't add `--exact`. The filter would then match nothing, and all six would run. Put a new test that makes a VM in a `hypervisor_tests` module too.
 
 | Module | Tests | What they check |
 | --- | --- | --- |
-| `machine::hypervisor_tests` in `avo-vmm` | 4 | Pausing virtual CPUs, their clusters, and memory that goes back to the Mac |
+| `machine::hypervisor_tests` in `avo-vmm` | 5 | Pausing virtual CPUs, their clusters, memory that goes back to the Mac, and when a stop has to ask Android |
 | `hypervisor_tests` in `probe/tests/tiny_guest.rs` | 1 | MMIO and PSCI exits |
 
 The ignored tests are a separate matter. See [Test status](#test-status).
@@ -382,7 +382,8 @@ Run [the image verifier](../../Android/Image/verify-images.md) before choosing t
 
 Both engines have these changes.
 
-- When the parent process exits or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. The engine allows 30 seconds after parent exit or 10 seconds after `SIGTERM` and exits with status 1 if Android stays up. It tries to reach the service every 500 ms and sends one request, even if both happen. From then on it refuses `pause`. A normal Stop waits for the guest unless the user confirms a forced stop.
+- When the parent process exits or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. The engine allows 30 seconds after parent exit or 10 seconds after `SIGTERM` and exits with status 1 if Android stays up. It tries to reach the service every 500 ms and sends one request, even if both happen. From then on it refuses `pause`. A normal Stop waits for the guest unless the user confirms a forced stop. A `SIGTERM` before any virtual CPU has run ends the engine at once. After that every stop asks, also while Android still boots. Until the first unlock nobody answers, so such a stop takes the whole 10 seconds and ends with status 1.
+- Keys, touches, the gamepad and motion last only as long as the connection that set them. See [Input that lasts](#input-that-lasts).
 - `--data-size-gib` creates a sparse data disk. The engine checks the writable disks as one set and rejects malformed sparse images.
 - A display change that arrives while the guest acknowledges an earlier one is signalled again.
 - Android apps can't reach servers on the Mac's `127.0.0.1`. See [Access to the Mac's own servers](#access-to-the-macs-own-servers).
@@ -393,7 +394,7 @@ Both engines have these changes.
 - Turning the microphone on opens it for a recording that is already running.
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
 - An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one and exits with status 79. Both variants report the same state, so this only concerns disks that ran under another engine.
-- `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New disk files get mode 0600.
+- `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New files get mode 0600 whatever the umask is, and new folders and sockets 0700. With `--shared-dir` the umask applies to all but the disks, because Android's files in that folder follow it too.
 - The first log line and `--version` name the variant.
 
 The `harden` patches make these changes. The developer engine doesn't have them.
@@ -403,7 +404,7 @@ The `harden` patches make these changes. The developer engine doesn't have them.
 | `--version` | `avo-vmm 0.1.0 release` | `avo-vmm 0.1.0 developer` |
 | First log line | `[vmm] avo-vmm 0.1.0 release` | `[vmm] avo-vmm 0.1.0 developer` |
 | SELinux in the boot configuration | Enforcing | Permissive |
-| Serial console | Off | On, through `console.sock` and `console.log` |
+| Serial console | Off, and there is no `console.sock` | On, through `console.sock` and `console.log` |
 | Shutdown after parent exit or `SIGTERM` | Guest service | Guest service and `su 0 reboot -p` on the console |
 | `--properties` | Rejected | Added to the ramdisk as `adb_debug.prop` with `force_debuggable` |
 | EGL and shader cache settings with a GPU renderer | From the image | Added to the ramdisk the same way |
@@ -414,11 +415,11 @@ The vsock shutdown request depends on the guest service running, which starts af
 
 ### Access to the Mac's own servers
 
-Android sees the Mac at `10.0.2.2`. Upstream connects that address to the Mac's `127.0.0.1`, so any app with internet permission can reach a local database or development server. This engine refuses those connections by default. TCP gets a reset, UDP is dropped, and the log names each refused port at most once a minute.
+Android sees the Mac at `10.0.2.2`. Upstream connects that address to the Mac's `127.0.0.1`, so any app with internet permission can reach a local database or development server. This engine refuses those connections by default. TCP gets a reset, UDP is dropped, and the log names each refused port at most once a minute, for TCP and UDP apart.
 
 Pass `--allow-host-loopback` to get the upstream behaviour back. The app has no setting for it. DNS through `10.0.2.3` and ping work either way.
 
-This covers only servers that listen on `127.0.0.1`. An app can still reach a server that listens on all of the Mac's network addresses, as another device on your network could.
+This covers only servers that listen on `127.0.0.1`. An app can still reach a server that listens on all of the Mac's network addresses, as another device on your network could. It can also reach the other devices on your network.
 
 ### Flags and control commands we added
 
@@ -444,6 +445,12 @@ This covers only servers that listen on `127.0.0.1`. An app can still reach a se
 | `motion <ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>` | Sets the accelerometer in m/s², the gyroscope in rad/s and the magnetometer in µT |
 | `motion off` | Returns to a phone standing upright and still, the default |
 
+#### Input that lasts
+
+When a control connection closes, the engine lets go of what that connection was the last to set. It lifts its keys and touches, centres the gamepad and puts the phone at rest. So a launcher that is killed leaves no key down and no tilt behind. What another connection has set since stays. A connection that turns into an event stream or the camera feed counts as closed.
+
+**A script has to keep its connection open to hold something.** If it opens one for each command, `key 30 1` is a short press, `touch 0 1:100:100` is a tap, and a drag in several commands is several taps. `motion` ends as soon as the connection does. `tap` and `swipe` are whole gestures and work either way.
+
 The engine reads back every display while a plain `subscribe` is open. The app uses that form today, so it needs to name its displays before skipped frames save it anything.
 
 `motion` uses Android's device axes and clamps each value to its sensor's range. New values reach Android at once, at most every 10 ms, and the guest repeats the latest to each app at the rate that app asked for.
@@ -463,6 +470,7 @@ The engine reads back every display while a plain `subscribe` is open. The app u
 | `disk.flushes`, `disk.flush_us` | Flushes the guest asked for and their total time in microseconds |
 | `disk.syncs` | Partitions those flushes synced |
 | `net.tcp`, `net.udp` | Network flows open now |
+| `net.udp_unsent` | UDP datagrams from Android that the Mac did not take, such as one that is too large or for an address without a route. The log gives each reason at most once a minute, and never the address |
 | `memory.reports` | Times the guest named free memory, up to 32 blocks each. Stays 0 without `--return-free-memory`, or if the guest has not loaded its balloon driver |
 | `memory.returned_mib` | How much went back to the Mac, all times together |
 
@@ -494,7 +502,7 @@ Both variants list the same words. A word stays for as long as the feature works
 
 The engine is the producer of the protocol in [SurfaceProtocol.swift](../../Runtime/Engine/SurfaceProtocol.swift). Its code is `virtio/gpu/surfaces.rs`, which cites the numbered rules, and `virtio/gpu/surfaces/ffi.rs`, which holds every foreign call. It uses the renderer's [surface copies](#surface-copies) and accepts versions 1 and 2 of them.
 
-A window sends `surface-enable`. The engine makes three surfaces of the size its display shows and offers them. Only the process at the other end of that control connection can fetch them, and only while it holds the lock on `Displays/<window>.lock` in the support folder. The engine reads that folder's path from `--support-dir` and never from a client. An offer nobody fetches within 4 seconds is withdrawn, and the window has to ask again unless it was hidden in that time.
+A window sends `surface-enable`. The engine makes three surfaces of the size its display shows and offers them. Only the process at the other end of that control connection can fetch them, and only while it holds the lock on `Displays/<window>.lock` in the support folder. The engine reads that folder's path from `--support-dir` and never from a client. An offer nobody fetches within 4 seconds is withdrawn, and the window has to ask again unless it was hidden in that time. A new ring layout withdraws every open offer, and the engine makes a new one after it. Commands for a withdrawn offer never affect a newer one. This is rule 23 of the protocol.
 
 After `surface-accept`, each flush that used to cause a read back starts a GPU copy instead. The engine neither reads the display back nor writes its ring, and frees the ring's memory. Any other subscriber gets no `frame` events for that display meanwhile. `snapshot` still works.
 
@@ -594,7 +602,7 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 257 passed and 3 ignored each. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0023 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
+The engine's own tests pass for both engines, with 261 passed for `avo-vmm`, 262 for `avo-vmm-dev`, and 3 ignored each. The developer engine has a test of its console more. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
