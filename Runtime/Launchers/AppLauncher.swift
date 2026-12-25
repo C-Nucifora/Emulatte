@@ -91,11 +91,15 @@ public enum AppLauncher {
     _ launcher: URL, in directory: URL, executable: URL, mac: MacAppNames = .none
   ) throws -> Launcher? {
     let program = try LauncherProgram(contentsOf: executable)
-    guard var bundle = try LauncherBundle(reading: launcher, program: program),
-      isPlaced(launcher, in: directory, as: bundle.identity),
-      let folder = try LockedFolder(for: bundle.identity, in: directory, create: false)
+    guard let found = try LauncherBundle(reading: launcher, program: program),
+      isPlaced(launcher, in: directory, as: found.identity),
+      let folder = try LockedFolder(for: found.identity, in: directory, create: false)
     else { return nil }
     defer { folder.unlock() }
+    // Another call can have written a newer launcher while this one waited.
+    guard var bundle = try LauncherBundle(reading: launcher, program: program),
+      bundle.identity.key == found.identity.key
+    else { return nil }
     bundle.compare(with: mac)
     return try folder.publish(bundle)
   }
@@ -257,20 +261,20 @@ private struct LockedFolder {
         }
         throw AppLauncherError.unsafeDirectory(url)
       }
+      // A descriptor left open here would hold the lock until Emulatte quits.
+      var isKept = false
+      defer { if !isKept { close(descriptor) } }
       var status = stat()
       guard fstat(descriptor, &status) == 0, status.st_uid == getuid(),
         flock(descriptor, LOCK_EX) == 0
-      else {
-        close(descriptor)
-        throw AppLauncherError.unsafeDirectory(url)
-      }
+      else { throw AppLauncherError.unsafeDirectory(url) }
       // The previous holder may have removed the folder while this one waited.
       if try FileStatus(url)?.inode == status.st_ino {
         self.url = url
         self.descriptor = descriptor
+        isKept = true
         return
       }
-      close(descriptor)
     }
   }
 
