@@ -33,7 +33,7 @@ public enum BootFailure {
     case "flags":
       return "This Android image disables verification. Choose a release image with verification enabled."
     case "rollback":
-      return "This instance needs the same or a newer image than it ran before. If you already have it, restore the complete instance from a backup."
+      return "This Android image is too old for this instance or for this version of Emulatte. Use a newer image. If the instance already has it, restore the complete instance from a backup."
     default: return fallback
     }
   }

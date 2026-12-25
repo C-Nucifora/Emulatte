@@ -77,9 +77,38 @@
         #expect(error?.message.contains("Use Built-in") == true)
         try settings.validate(bundled: bundled, signing: FakeSignatures())
 
-        // Without a key of its own, the app has to be told one.
+        // Any program can write a key to the settings, so a missing one is no way in.
         try files.removeItem(at: fake.key)
-        try settings.validate(bundled: bundled, signing: signing)
+        error = #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: bundled, signing: signing)
+        }
+        #expect(error?.message.contains("Reinstall") == true)
+        try settings.validate(bundled: bundled, signing: FakeSignatures())
+      }
+    }
+
+    @Test func aStartNamesTheOldestAndroidInTheBundle() throws {
+      try withFakeApp { fake in
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        let signing = FakeSignatures(team: "TEAM123456")
+        func minimum(_ settings: RuntimeConfiguration, _ signing: FakeSignatures) throws -> Int? {
+          let mode = try settings.bootMode(engine: fake.engine, bundled: bundled, signing: signing)
+          guard case .release(_, let minimum) = mode else { return nil }
+          return minimum
+        }
+        var settings = RuntimeConfiguration()
+        #expect(try minimum(settings, signing) == 1_796_428_801)
+        #expect(try minimum(settings, FakeSignatures()) == 1_796_428_801)
+        // Another key has releases of its own.
+        settings.avbKey = fake.root.appending(path: "own.avbpubkey")
+        try makeFile(settings.avbKey!, "own")
+        #expect(try minimum(settings, FakeSignatures()) == nil)
+
+        settings.avbKey = nil
+        try fake.writeInfo(floors: false)
+        #expect(try minimum(settings, FakeSignatures()) == nil)
+        let error = #expect(throws: PlayerError.self) { try minimum(settings, signing) }
+        #expect(error?.message.contains("too old") == true)
       }
     }
 
@@ -431,6 +460,16 @@
     }
     var images: URL { root.appending(path: "Images", directoryHint: .isDirectory) }
 
+    func writeInfo(floors: Bool = true) throws {
+      var info: [String: Any] = ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "45"]
+      if floors {
+        info[ReleaseFloors.sequenceKey] = 12
+        info[ReleaseFloors.rollbackKey] = 1_796_428_801
+      }
+      try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        .write(to: app.appending(path: "Contents/Info.plist"))
+    }
+
     @discardableResult
     func validate(_ signing: FakeSignatures = FakeSignatures()) throws
       -> RuntimeConfiguration.Files?
@@ -465,12 +504,9 @@
     defer { try? files.removeItem(at: root) }
     let fake = FakeApp(root: root)
 
-    let plist = try PropertyListSerialization.data(
-      fromPropertyList: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "45"],
-      format: .xml, options: 0)
     try files.createDirectory(
       at: fake.app.appending(path: "Contents"), withIntermediateDirectories: true)
-    try plist.write(to: fake.app.appending(path: "Contents/Info.plist"))
+    try fake.writeInfo()
     try makeFile(fake.engine, mode: 0o755)
     try makeFile(fake.key, "bundled")
     try files.createDirectory(at: fake.images, withIntermediateDirectories: false)

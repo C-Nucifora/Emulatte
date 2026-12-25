@@ -48,6 +48,11 @@ struct VerifiedBootTests {
       let file = folder.appending(path: "Emulatte.avbpubkey")
       #expect(try release.arguments(in: folder) == ["--avb-key", file.path])
       #expect(try Data(contentsOf: file) == key)
+      let limited = BootMode.release(key, minimumRollback: 1_796_428_801)
+      #expect(
+        try limited.arguments(in: folder) == ["--avb-key", file.path, "--avb-min-rollback", "1796428801"])
+      // Raising the limit must not make an instance look foreign.
+      #expect(limited.state == release.state)
     }
   }
 

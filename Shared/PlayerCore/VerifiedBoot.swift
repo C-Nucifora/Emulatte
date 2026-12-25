@@ -21,7 +21,11 @@ extension RuntimeConfiguration {
       }
       return .developer
     }
-    if release, avbKey != nil, bundled?.avbKey != nil {
+    if release, bundled?.avbKey == nil {
+      throw PlayerError(
+        "This copy of Emulatte has no Android public key of its own, so it can't check images. Reinstall Emulatte.")
+    }
+    if release, avbKey != nil {
       throw PlayerError(
         "This copy of Emulatte only accepts images signed for its built-in key. Click Use Built-in beside Android public key in Runtime. To use your own key, run a development build of Emulatte.")
     }
@@ -29,7 +33,10 @@ extension RuntimeConfiguration {
       throw PlayerError(
         "The release engine needs an Android public key. Choose one in Runtime, or choose avo-vmm-dev for a development image.")
     }
-    return .release(try RuntimeChecks.publicKey(key, bundled: bundled))
+    // The limit belongs to the built-in key. Another key has its own releases.
+    let floors = avbKey == nil ? try bundled?.floors(isRelease: release) : nil
+    return .release(
+      try RuntimeChecks.publicKey(key, bundled: bundled), minimumRollback: floors?.rollbackIndex)
   }
 }
 
@@ -45,12 +52,12 @@ extension BundledRuntime {
 
 enum BootMode: Sendable {
   case developer
-  case release(Data)
+  case release(Data, minimumRollback: Int? = nil)
 
   var state: InstanceBootState {
     switch self {
     case .developer: .developer
-    case .release(let key):
+    case .release(let key, _):
       .release(keyDigest: Self.digest(of: key))
     }
   }
@@ -73,11 +80,11 @@ enum BootMode: Sendable {
   }
 
   func arguments(in runtime: URL) throws -> [String] {
-    guard case .release(let key) = self else { return [] }
+    guard case .release(let key, let minimum) = self else { return [] }
     // Give the engine the exact bytes we identified, even if the override changes.
     let file = runtime.appending(path: "Emulatte.avbpubkey")
     try key.write(to: file, options: .atomic)
-    return ["--avb-key", file.path]
+    return ["--avb-key", file.path] + (minimum.map { ["--avb-min-rollback", String($0)] } ?? [])
   }
 }
 
