@@ -135,6 +135,42 @@ struct InstanceStoreTests {
     }
   }
 
+  #if os(Linux)
+    @Test(arguments: [false, true])
+    func aChildCannotReleaseItsParentsManagerLock(shared: Bool) throws {
+      try withStore { store in
+        let parent = try SessionLock(support: store.support, shared: shared)
+        defer { withExtendedLifetime(parent) {} }
+        do {
+          let child = try #require(SessionLock(inheriting: parent, ownerPID: getppid()))
+          withExtendedLifetime(child) {}
+        }
+        #expect(throws: PlayerError.self) {
+          try SessionLock(support: store.support, shared: !shared)
+        }
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func aStartingProcessDoesNotProlongTheManagerLock(shared: Bool) throws {
+      try withStore { store in
+        let inherited: SessionLock
+        do {
+          let owner = try SessionLock(support: store.support, shared: shared)
+          defer { withExtendedLifetime(owner) {} }
+          #expect(throws: PlayerError.self) {
+            try SessionLock(support: store.support, shared: !shared)
+          }
+          inherited = try #require(SessionLock(inheriting: owner, ownerPID: getppid()))
+        }
+        defer { withExtendedLifetime(inherited) {} }
+        let next = try SessionLock(support: store.support, shared: !shared)
+        defer { withExtendedLifetime(next) {} }
+        #expect(throws: PlayerError.self) { try SessionLock(support: store.support) }
+      }
+    }
+  #endif
+
   @Test func anInstanceInUseIsNeitherMovedNorRemoved() throws {
     try withStore { store in
       let first = store.directory(try store.create(release: nil).id)

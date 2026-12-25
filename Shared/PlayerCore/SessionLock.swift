@@ -10,6 +10,17 @@ import Foundation
 /// the application launch at the same time.
 public final class SessionLock: Sendable {
   private let descriptor: Int32
+  #if os(Linux)
+    private let ownerPID: pid_t
+
+    // Tests model a child's copy without forking the multithreaded test runner.
+    init?(inheriting lock: SessionLock, ownerPID: pid_t) {
+      let copy = fcntl(lock.descriptor, F_DUPFD_CLOEXEC, 0)
+      guard copy >= 0 else { return nil }
+      descriptor = copy
+      self.ownerPID = ownerPID
+    }
+  #endif
 
   public convenience init() throws {
     try self.init(support: PlayerPaths.support)
@@ -31,7 +42,19 @@ public final class SessionLock: Sendable {
       throw PlayerError("Another copy of Emulatte is managing this session.")
     }
     descriptor = fd
+    #if os(Linux)
+      ownerPID = getpid()
+    #endif
   }
 
-  deinit { close(descriptor) }
+  deinit {
+    #if os(Linux)
+      // A child shares the lock until exec. Only the owner may unlock it,
+      // and it must do so even if the child still has its descriptor.
+      if getpid() == ownerPID {
+        while flock(descriptor, LOCK_UN) != 0 && errno == EINTR {}
+      }
+    #endif
+    close(descriptor)
+  }
 }
