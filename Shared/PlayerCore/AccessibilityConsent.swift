@@ -159,10 +159,18 @@ package final class AccessibilityConsent {
   /// even when Settings only wants to know whether it can offer Stop Sharing.
   private func reconcile(_ status: GuestAccessibilityStatus) -> [Choice] {
     let choices = Choice.related(to: managedInstance, guest: status.instance, in: defaults)
+    // Two managed disks can share a guest UUID. If this attached revision matches
+    // one of them, it says nothing about the revision stored on the other disk.
+    let matchesManagedDisk =
+      managedInstance == nil
+      && choices.contains {
+        $0.managed != nil && $0.value == status.revision.uuidString
+      }
     for choice in choices {
       let stale =
         choice.allowed && choice.guest == status.instance
         && choice.value != status.revision.uuidString
+        && !(matchesManagedDisk && choice.managed != nil)
       if status.revoked || stale {
         choice.withdraw(in: defaults, as: "revoked")
       }
@@ -206,7 +214,8 @@ package final class AccessibilityConsent {
         return decision
       }
       if !choices.isEmpty || defaults.object(forKey: key) != nil {
-        if saved == nil { defaults.set("denied", forKey: key) }
+        // An attached lookup of a managed guest is not a decision for its clones.
+        if saved == nil && managedInstance != nil { defaults.set("denied", forKey: key) }
         decision = .denied
         return decision
       }

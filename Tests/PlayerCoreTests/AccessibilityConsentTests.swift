@@ -61,6 +61,55 @@ struct AccessibilityConsentTests {
     }
   }
 
+  @Test func anAttachedCheckDoesNotAnswerForANewManagedClone() throws {
+    try withDefaults { defaults in
+      let managed = AccessibilityConsent(managedInstance: UUID(), defaults: defaults)
+      let attempt = managed.begin()
+      try #require(managed.check(first, attempt: attempt) == .ask)
+      managed.answer(true, attempt: attempt)
+      try #require(managed.ready(attempt: attempt))
+      managed.invalidate()
+
+      let attached = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      #expect(attached.check(first, attempt: attached.begin()) == .denied)
+      #expect(attached.check(first, attempt: attached.begin()) == .denied)
+      let clone = AccessibilityConsent(managedInstance: UUID(), defaults: defaults)
+      #expect(clone.check(first, attempt: clone.begin()) == .ask)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func attachingToOneManagedClonePreservesTheOther(idle: Bool) async throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let a = UUID()
+    let b = UUID()
+    let second = GuestAccessibilityStatus(
+      instance: first.instance, revision: UUID(), revoked: false)
+    for (id, guest) in [(a, first), (b, second)] {
+      let managed = AccessibilityConsent(managedInstance: id, defaults: defaults)
+      let attempt = managed.begin()
+      try #require(managed.check(guest, attempt: attempt) == .ask)
+      managed.answer(true, attempt: attempt)
+      try #require(managed.ready(attempt: attempt))
+      managed.invalidate()
+    }
+
+    let attached = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+    if idle {
+      let inspected = try await attached.inspectAttachedPermission { first }
+      #expect(inspected)
+    } else {
+      #expect(attached.check(first, attempt: attached.begin()) == .denied)
+    }
+    #expect(attached.grant == nil)
+    for (id, guest) in [(a, first), (b, second)] {
+      let managed = AccessibilityConsent(managedInstance: id, defaults: defaults)
+      #expect(managed.check(guest, attempt: managed.begin()) == .allowed)
+    }
+  }
+
   @Test func recoveredRevocationRequiresAnExplicitChoice() throws {
     try withDefaults { defaults in
       let access = AccessibilityConsent(managedInstance: nil, defaults: defaults)
