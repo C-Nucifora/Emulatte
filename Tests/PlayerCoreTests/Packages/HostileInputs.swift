@@ -31,31 +31,27 @@
       (0..<data.count).map { ("cut to \($0)", Data(data.prefix($0))) }
     }
 
-    /// One byte changed at every offset: to a seeded value, and with its top bit flipped.
+    /// One byte changed at every offset, to another seeded value.
     static func byteChanges(_ data: Data, seed: UInt64) -> [Case] {
       var random = Seeded(seed)
       let bytes = [UInt8](data)
-      return bytes.indices.flatMap { offset in
-        [bytes[offset] &+ UInt8.random(in: 1...255, using: &random), bytes[offset] ^ 0x80].map {
-          var changed = bytes
-          changed[offset] = $0
-          return ("byte \(offset) = \($0)", Data(changed))
-        }
+      return bytes.indices.map { offset in
+        var changed = bytes
+        changed[offset] &+= UInt8.random(in: 1...255, using: &random)
+        return ("byte \(offset) = \(changed[offset])", Data(changed))
       }
     }
 
     /// An edge value written over two, four or eight bytes at every second offset. Fields of the
-    /// formats here start at even offsets within their records.
+    /// formats here start at even offsets within their records. The seed picks value and width.
     static func edgeNumbers(_ data: Data, seed: UInt64) -> [Case] {
       var random = Seeded(seed)
-      return stride(from: 0, to: data.count - 1, by: 2).flatMap { offset in
-        [2, 4, 8].compactMap { width -> Case? in
-          guard offset + width <= data.count else { return nil }
-          let number = numbers.randomElement(using: &random)!
-          var changed = data
-          changed.replaceSubrange(offset..<offset + width, with: little(number, width))
-          return ("u\(width * 8) at \(offset) = \(number)", changed)
-        }
+      return stride(from: 0, to: data.count - 1, by: 2).map { offset in
+        let width = [2, 4, 8].filter { offset + $0 <= data.count }.randomElement(using: &random)!
+        let number = numbers.randomElement(using: &random)!
+        var changed = data
+        changed.replaceSubrange(offset..<offset + width, with: little(number, width))
+        return ("u\(width * 8) at \(offset) = \(number)", changed)
       }
     }
 

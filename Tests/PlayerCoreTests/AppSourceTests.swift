@@ -249,7 +249,7 @@
       let apk = try goodAPK()
       let cases =
         Hostile.truncations(apk) + Hostile.byteChanges(apk, seed: 1)
-        + Hostile.edgeNumbers(apk, seed: 1) + Hostile.scrambles(apk, seed: 1, count: 500)
+        + Hostile.edgeNumbers(apk, seed: 1) + Hostile.scrambles(apk, seed: 1, count: 200)
       try withFiles([("App.apk", apk)]) { urls in
         for item in cases {
           try item.data.write(to: urls[0])

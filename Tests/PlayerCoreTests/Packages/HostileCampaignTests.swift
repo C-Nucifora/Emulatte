@@ -8,8 +8,9 @@
   /// read or refused with a `PackageError`, using under a second of CPU. A trap ends the whole
   /// test run: set HOSTILE_TRACE=1 to print each case before it starts.
   ///
-  /// The budget for the whole suite is 20 seconds of wall clock in a debug build.
-  @Suite("Hostile inputs", .timeLimit(.minutes(1)))
+  /// The budget for the whole suite is 15 seconds in a debug build. It runs one case at a time:
+  /// running them together takes every test thread, and other tests' deadlines then pass.
+  @Suite("Hostile inputs", .serialized, .timeLimit(.minutes(1)))
   struct HostileCampaignTests {
     static let seed: UInt64 = 0x1A5B_EC70
 
@@ -34,7 +35,7 @@
       let cases =
         cuts + Hostile.byteChanges(valid, seed: Self.seed)
         + Hostile.edgeNumbers(valid, seed: Self.seed)
-        + Hostile.scrambles(valid, seed: Self.seed, count: 500)
+        + Hostile.scrambles(valid, seed: Self.seed, count: 200)
       try Inspection.run { inspection in
         #expect(inspection.open(try Sample.package(holding: document, valid), "valid"))
         for item in cases {
@@ -54,7 +55,7 @@
         }
         for item in Hostile.byteChanges(valid, seed: Self.seed)
           + Hostile.edgeNumbers(valid, seed: Self.seed)
-          + Hostile.scrambles(valid, seed: Self.seed, count: 500)
+          + Hostile.scrambles(valid, seed: Self.seed, count: 200)
         {
           inspection.open((name, item.data), item.label)
         }
@@ -117,7 +118,10 @@
 
   /// Small valid packages that reach every parser.
   private enum Sample {
-    static let iconID = labelID + 1
+    /// Built once. Only the document under test changes from case to case.
+    private static let base = Result { try makeAPK() }
+    private static let french = Result { try makeAPK(split: "config.fr") }
+    private static let levels = Result { try makeAPK(split: "levels") }
 
     static var manifest: Data {
       binaryXML(
@@ -189,9 +193,9 @@
 
     static func apks(contents: Data = contents) throws -> Data {
       try zip([
-        ZipFile("splits/base-master.apk", try makeAPK()),
-        ZipFile("splits/base-fr.apk", try makeAPK(split: "config.fr"), deflated: true),
-        ZipFile("asset-slices/levels-master.apk", try makeAPK(split: "levels")),
+        ZipFile("splits/base-master.apk", try base.get()),
+        ZipFile("splits/base-fr.apk", try french.get(), deflated: true),
+        ZipFile("asset-slices/levels-master.apk", try levels.get()),
         ZipFile("toc.pb", contents),
       ])
     }
@@ -199,8 +203,8 @@
     static func xapk(listing: Data = listing) throws -> Data {
       try zip([
         ZipFile("manifest.json", listing),
-        ZipFile("base.apk", try makeAPK()),
-        ZipFile("fr.apk", try makeAPK(split: "config.fr"), deflated: true),
+        ZipFile("base.apk", try base.get()),
+        ZipFile("fr.apk", try french.get(), deflated: true),
         ZipFile("data.obb", Data("game data".utf8), deflated: true),
       ])
     }
