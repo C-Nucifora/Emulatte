@@ -80,6 +80,16 @@
       #expect(try summary(of: archive).packageName == installed)
     }
 
+    @Test(arguments: ["a/../\u{301}b", "a/./\u{301}b", "a//\u{301}b", "../\u{301}b"])
+    func aCombiningMarkDoesNotHideAPathSegment(path: String) {
+      #expect(!ZipEntry.isSafePath(path))
+    }
+
+    @Test func aLibraryNameStartingWithACombiningMarkIsStillNativeCode() throws {
+      let apk = try makeAPK(files: [ZipFile("lib/x86/\u{301}player.so", Data("code".utf8))])
+      #expect(try summary(of: apk).compatibility == [.noArm64Code(abis: ["x86"])])
+    }
+
     // MARK: Binary XML
 
     /// `XmlBlock.getAttributeValue` returns the raw text, and Android reads these that way.

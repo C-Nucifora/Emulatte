@@ -354,8 +354,8 @@ public final class PackageArchive: Sendable {
       var native = Set<String>()
       for entry in archive.entries where entry.path.hasPrefix("lib/") && entry.path.hasSuffix(".so")
       {
-        let components = entry.path.split(separator: "/")
-        if components.count == 3 { native.insert(String(components[1])) }
+        let components = entry.path.utf8.split(separator: UInt8(ascii: "/"))
+        if components.count == 3 { native.insert(String(decoding: components[1], as: UTF8.self)) }
       }
       abis = native
     }

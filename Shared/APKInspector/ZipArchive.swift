@@ -142,10 +142,11 @@ struct ZipEntry: Sendable {
     else {
       return false
     }
-    let name = path.hasSuffix("/") ? path.dropLast() : path[...]
+    // Split the bytes. A String joins a slash to a combining mark after it.
+    let name = path.utf8.last == UInt8(ascii: "/") ? path.utf8.dropLast() : path.utf8[...]
     return !name.isEmpty
-      && name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
-        !$0.isEmpty && $0 != "." && $0 != ".."
+      && name.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
+        !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8)
       }
   }
 }
