@@ -11,6 +11,7 @@ package struct PackageItem: Identifiable, Sendable {
   package var result = InstallResult.ready
   // A cancelled or rejected retry can end before the next game data transfer.
   package var lastCopy: GameDataFailure?
+  fileprivate var hasReceipt: Bool { result.complete || lastCopy != nil }
 
   package init(url: URL) {
     self.url = url
@@ -58,6 +59,22 @@ package struct PackageItem: Identifiable, Sendable {
 }
 
 extension Array where Element == PackageItem {
+  package func receiptsMissing(from listed: Set<String>) -> [String: UUID] {
+    var receipts = [String: UUID]()
+    for item in self where item.hasReceipt {
+      if let package = item.archive?.summary.packageName, !listed.contains(package) {
+        receipts[package] = item.id
+      }
+    }
+    return receipts
+  }
+
+  package mutating func clearReceipt(for id: UUID) {
+    guard let index = firstIndex(where: { $0.id == id && $0.hasReceipt }) else { return }
+    self[index].result = .ready
+    self[index].lastCopy = nil
+  }
+
   /// Returns the package whose APKs Android confirmed, if any.
   @discardableResult
   package mutating func recordInstall(_ result: InstallResult, for id: UUID) -> String? {

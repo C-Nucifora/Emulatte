@@ -107,6 +107,29 @@ struct InstallResultTests {
     }
   }
 
+  @Test func onlyUnlistedReceiptsNeedAnAndroidLookup() throws {
+    let other = "com.example.other"
+    try withFiles([
+      ("player.apk", try makeAPK()), ("retry.apk", try makeAPK()),
+      ("other.apk", try makeAPK(other)),
+    ]) { urls in
+      var items = try inspectedItems(urls)
+      let original = items[0].id
+      let retry = items[1].id
+      items.recordInstall(.installed, for: original)
+      items.recordInstall(.rejected, for: retry)
+      items.recordInstall(.installed, for: items[2].id)
+      #expect(items.receiptsMissing(from: [other]) == [playerPackage: original])
+      #expect(items.receiptsMissing(from: [playerPackage, other]).isEmpty)
+
+      items.clearReceipt(for: original)
+      #expect(items.receiptsMissing(from: [other]).isEmpty)
+      #expect(!items[0].result.complete)
+      #expect(items[1].result.message == InstallResult.rejected.message)
+      #expect(items[2].result.complete)
+    }
+  }
+
   @Test func replacingGameDataInvalidatesTheEarlierCopyEvenAtTheSameVersion() throws {
     func game(_ byte: UInt8) throws -> Data {
       try zip([
@@ -125,13 +148,19 @@ struct InstallResultTests {
       items.recordInstall(.incomplete(interrupted), for: first)
       items.recordInstall(.rejected, for: first)
       #expect(items[0].lastCopy?.copied == ["main.obb"])
+      #expect(items.receiptsMissing(from: []) == [playerPackage: first])
 
       let installed = items.recordInstall(.incomplete(interrupted), for: second)
       #expect(installed == playerPackage)
       #expect(items[0].lastCopy == nil)
       #expect(items[0].result.message == nil)
+      items.clearReceipt(for: first)
       #expect(items[1].lastCopy?.copied == ["main.obb"])
       #expect(!items[1].result.complete)
+
+      items.clearReceipt(for: second)
+      #expect(items[1].lastCopy == nil)
+      #expect(items[1].result.message == nil)
     }
   }
 
