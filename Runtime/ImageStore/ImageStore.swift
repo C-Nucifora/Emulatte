@@ -18,6 +18,7 @@ public struct ImageStore: Sendable {
   private let appVersion: String
   private let androidKey: String?
   private let minimumSequence: Int
+  private let minimumRollbackIndex: Int
   private let transport: any ImageTransport
 
   public var images: URL { storage.current }
@@ -37,15 +38,17 @@ public struct ImageStore: Sendable {
   /// `androidKey` is the SHA-256 of the Android public key in the app, or nil
   /// in a development build, whose engine checks no images. `minimumSequence`
   /// is the oldest release this app takes, also from a user who asks for less.
+  /// The engine wouldn't start images below `minimumRollbackIndex`.
   public init(
     root: URL, keys: [P256.Signing.PublicKey], appVersion: String, androidKey: String? = nil,
-    minimumSequence: Int = 1, transport: any ImageTransport = ImageSession()
+    minimumSequence: Int = 1, minimumRollbackIndex: Int = 0, transport: any ImageTransport = ImageSession()
   ) {
     storage = Storage(root: root)
     self.keys = keys
     self.appVersion = appVersion
     self.androidKey = androidKey
     self.minimumSequence = minimumSequence
+    self.minimumRollbackIndex = minimumRollbackIndex
     self.transport = transport
   }
 
@@ -67,6 +70,9 @@ public struct ImageStore: Sendable {
     }
     guard manifest.release.sequence >= minimumSequence else {
       throw ImageStoreError.belowMinimum(minimumSequence)
+    }
+    guard manifest.release.android.rollbackIndex >= minimumRollbackIndex else {
+      throw ImageStoreError.belowRollbackMinimum(minimumRollbackIndex)
     }
     let installed: ImageRelease?
     do {

@@ -12,8 +12,10 @@ Any other caller passes a dedicated private folder on the destination volume, th
 app version and the public keys shipped with the app. Never download the keys
 with the package. `androidKey` is the SHA-256 of the Android public key in the
 app. A release signed for another one throws `otherAndroidKey` before any chunk.
-Pass nil only in a development build without a key. `minimumSequence` is the
-oldest release the app takes. It also holds with `allowDowngrade`.
+Pass nil only in a development build without a key. `minimumSequence` and
+`minimumRollbackIndex` are the oldest release the app takes. They also hold with
+`allowDowngrade`. Both have to come from the signed app, because any program can
+edit or delete the record here.
 
 ```swift
 import CryptoKit
@@ -21,7 +23,8 @@ import ImageStore
 
 let key = try P256.Signing.PublicKey(pemRepresentation: bundledPEM)
 let store = ImageStore(
-  root: folder, keys: [key], appVersion: appVersion, androidKey: digest, minimumSequence: 1)
+  root: folder, keys: [key], appVersion: appVersion, androidKey: digest,
+  minimumSequence: sequence, minimumRollbackIndex: index)
 let (events, sink) = AsyncStream.makeStream(
   of: ImageProgress.self, bufferingPolicy: .bufferingNewest(1))
 let install = Task { try await store.install(from: packageURL, progress: sink) }

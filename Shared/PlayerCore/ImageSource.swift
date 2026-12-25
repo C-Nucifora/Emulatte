@@ -3,15 +3,13 @@ import Foundation
 import ImageStore
 
 public struct ImageSource: Sendable {
-  // Raise this to the oldest release a new installation may accept.
-  static let minimumSequence = 1
-
   let base: URL
   let keys: [P256.Signing.PublicKey]
   let appVersion: String
   let support: URL
   let transport: any ImageTransport
-  let minimum: Int
+  /// A signed app that lacks them takes no images.
+  let floors: Result<ReleaseFloors?, any Error>
   /// The SHA-256 of the Android public key that images must be signed for. Nil
   /// checks nothing. Empty accepts no images.
   let androidKey: String?
@@ -26,8 +24,7 @@ public struct ImageSource: Sendable {
   /// Mac user opens later. A Developer ID build therefore ignores the override.
   init?(
     info: [String: Any], environment: [String: String], support: URL = PlayerPaths.support,
-    transport: any ImageTransport = ImageSession(), minimum: Int = minimumSequence,
-    androidKey: String? = nil, signing: any SignatureChecking = SystemSignatures()
+    transport: any ImageTransport = ImageSession(), androidKey: String? = nil, signing: any SignatureChecking = SystemSignatures()
   ) {
     let url: String
     let pins: [String]
@@ -58,15 +55,25 @@ public struct ImageSource: Sendable {
     appVersion = version
     self.support = support
     self.transport = transport
-    self.minimum = minimum
+    floors = Result { try ReleaseFloors.read(info, isRelease: !signing.isDevelopmentBuild) }
     // A signed app always carries a key. If it doesn't, no package can be right.
     self.androidKey = androidKey ?? (signing.isDevelopmentBuild ? nil : "")
   }
 
-  private func store(using transport: any ImageTransport) -> ImageStore {
-    ImageStore(
-      root: root, keys: keys, appVersion: appVersion, androidKey: androidKey, minimumSequence: minimum,
+  private func store(using transport: any ImageTransport) throws -> ImageStore {
+    let floors = try floors.get()
+    return ImageStore(
+      root: root, keys: keys, appVersion: appVersion, androidKey: androidKey,
+      minimumSequence: floors?.imageSequence ?? 1, minimumRollbackIndex: floors?.rollbackIndex ?? 0,
       transport: transport)
+  }
+
+  /// The store applies the same rules to what it downloads.
+  private func accepts(_ release: ImageRelease) throws -> Bool {
+    let floors = try floors.get()
+    return release.sequence >= floors?.imageSequence ?? 1
+      && release.android.rollbackIndex >= floors?.rollbackIndex ?? 0
+      && (androidKey == nil || androidKey == release.android.avbKeySha256)
   }
 
   var images: URL { root.appending(path: "Images") }
@@ -92,8 +99,7 @@ public struct ImageSource: Sendable {
       support.appending(path: "\($0)/Images").standardizedFileURL.path == path
     }) else { return nil }
     guard let source, source.images.standardizedFileURL.path == path,
-      let release = try source.installed(), release.sequence >= source.minimum,
-      source.androidKey == nil || source.androidKey == release.android.avbKeySha256
+      let release = try source.installed(), try source.accepts(release)
     else {
       throw PlayerError(
         "Emulatte can't confirm the downloaded images. Download Android again, or choose another image folder in Runtime.")
@@ -103,7 +109,7 @@ public struct ImageSource: Sendable {
 
   func check(selection: InstanceSelection?) async throws -> ImageOffer? {
     let preview = ImageSourcePreview(transport)
-    let store = store(using: preview)
+    let store = try store(using: preview)
     let installed = try installed()
     let release = try await store.release(at: base)
     if let selection, let installed, release.sequence == installed.sequence,
@@ -129,7 +135,7 @@ public struct ImageSource: Sendable {
     if offer.selection == nil { try InstanceStore.validateDataSize(dataSizeGiB) }
     let lock = try SessionLock(support: support)
     defer { withExtendedLifetime(lock) {} }
-    let store = store(using: transport)
+    let store = try store(using: transport)
     let release = try await store.install(from: base, expecting: offer.release, progress: progress)
     if let selection = offer.selection { return selection }
     try Task.checkCancellation()

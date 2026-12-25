@@ -9,6 +9,7 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
   case updateRequired(String)
   case otherAndroidKey
   case belowMinimum(Int)
+  case belowRollbackMinimum(Int)
   case downgrade
   case releaseChanged
   case sequenceConflict(Int)
@@ -35,6 +36,8 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
       "These Android images are for another version of the app. Update the app and try again."
     case .belowMinimum(let sequence):
       "This release is too old for the app, which needs sequence \(sequence) or later."
+    case .belowRollbackMinimum(let index):
+      "This release is too old for the app, which needs rollback index \(index) or later."
     case .downgrade: "The installed Android images are newer than this release."
     case .releaseChanged: "The server now offers different Android images. Check the release and try again."
     case .sequenceConflict(let sequence):

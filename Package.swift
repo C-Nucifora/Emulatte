@@ -85,7 +85,7 @@ let package = Package(
         "ImageSource.swift", "ImageSourceModel.swift", "ImageSourcePreview.swift",
         "InstanceStore.swift", "LauncherLock.swift", "LocationGuest.swift",
         "RuntimeConfiguration.swift", "SessionRecord.swift", "TextInputSession.swift",
-        "TextInputWire.swift", "VerifiedBoot.swift",
+        "ReleaseFloors.swift", "TextInputWire.swift", "VerifiedBoot.swift",
       ]
     case "PlayerCoreTests":
       target.dependencies = ["APKInspector", "EngineClient", "PlayerCore", "zlib"]

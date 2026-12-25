@@ -20,7 +20,7 @@ private struct Signing: SignatureChecking {
 @MainActor
 struct ImageSourceTests {
   private func source(
-    _ fixture: Fixture, _ server: Server, minimum: Int = 1, androidKey: String? = nil
+    _ fixture: Fixture, _ server: Server, minimum: Int = 1, index: Int = 1, androidKey: String? = nil
   ) throws -> ImageSource {
     let info: [String: Any] = [
       "CFBundleShortVersionString": "1.2.0",
@@ -28,10 +28,11 @@ struct ImageSourceTests {
       "EmulatteImagePublicKeys": [
         P256.Signing.PrivateKey().publicKey.pemRepresentation, fixture.key.publicKey.pemRepresentation,
       ],
+      ReleaseFloors.sequenceKey: minimum, ReleaseFloors.rollbackKey: index,
     ]
     return try #require(ImageSource(
       info: info, environment: [:], support: fixture.root.appending(path: "Support"),
-      transport: server, minimum: minimum, androidKey: androidKey))
+      transport: server, androidKey: androidKey))
   }
 
   @Test func noSourceWithoutBothSettings() {
@@ -63,8 +64,9 @@ struct ImageSourceTests {
       #expect(source.base.host() == "publisher.invalid")
       #expect(source.keys.map(\.rawRepresentation) == [own.rawRepresentation])
       #expect(ImageSourceModel(source: source).testHost == nil)
-      // Without its Android key, a signed app takes no images.
+      // Without its Android key or its limits, a signed app takes no images.
       #expect(source.androidKey == "")
+      #expect(throws: PlayerError.self) { try source.floors.get() }
       #expect(
         ImageSource(
           info: ["CFBundleShortVersionString": "1.2"], environment: environment, signing: signing)
@@ -75,6 +77,7 @@ struct ImageSourceTests {
     #expect(ImageSourceModel(source: test).testHost == base.host())
     #expect(test.root.lastPathComponent == "TestImageStore")
     #expect(test.androidKey == nil)
+    #expect(try test.floors.get() == nil)
   }
 
   @Test func aTestSourceLeavesTheUsualSettingsAlone() throws {
@@ -220,6 +223,10 @@ struct ImageSourceTests {
     await model.check(selection: nil)
     #expect(model.message == ImageSourceModel.explain(ImageStoreError.belowMinimum(2)))
     #expect(model.offer == nil)
+    let low = ImageSourceModel(source: try source(fixture, server, index: 1002))
+    await low.check(selection: nil)
+    #expect(low.message == ImageSourceModel.explain(ImageStoreError.belowRollbackMinimum(1002)))
+    #expect(low.offer == nil)
     let other = ImageSourceModel(source: try source(fixture, server, androidKey: "another key"))
     await other.check(selection: nil)
     #expect(other.message == ImageSourceModel.explain(ImageStoreError.otherAndroidKey))
@@ -327,6 +334,16 @@ struct ImageSourceTests {
     #expect(expected == settings.selection?.digest)
     // The engine checks a folder that the user chose.
     #expect(try ImageSource.identity(of: fixture.root, source: source, support: support) == nil)
+    // The app takes only newer images than when it downloaded these. Any program can
+    // put an older signed release and its valid record in the folder.
+    for newer in [
+      try self.source(fixture, try fixture.make(3), minimum: 2),
+      try self.source(fixture, try fixture.make(4), index: 1002),
+    ] {
+      #expect(throws: PlayerError.self) {
+        try ImageSource.identity(of: source.images, source: newer, support: support)
+      }
+    }
     // The app has another Android key than when it downloaded them.
     let rekeyed = try self.source(fixture, try fixture.make(2), androidKey: "another key")
     #expect(throws: PlayerError.self) {
@@ -399,7 +416,8 @@ struct ImageSourceTests {
       (.tooLarge, "Check for a newer release"), (.badSignature, "Update Emulatte"),
       (.badManifest, "Check for a newer release"), (.updateRequired("2.1"), "version 2.1"),
       (.downgrade, "Check for a newer release"), (.otherAndroidKey, "Update Emulatte"),
-      (.belowMinimum(7), "Check for a newer release"), (.releaseChanged, "Check the new download size"),
+      (.belowMinimum(7), "Check for a newer release"),
+      (.belowRollbackMinimum(7), "Check for a newer release"), (.releaseChanged, "Check the new download size"),
       (.sequenceConflict(41), "Release 41"), (.damagedChunk, "Try the download again"),
       (.invalidXZ, "Check for a newer release"), (.decoderMemory, "Check for a newer release"),
       (.imageMismatch("boot.img"), "boot.img"), (.insufficientSpace(required: 50, available: 25),
