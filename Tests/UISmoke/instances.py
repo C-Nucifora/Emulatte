@@ -114,6 +114,27 @@ def read(instance, *, guarded=False):
 
 
 def state_line(instance):
+    """A reader takes no lock. Discard its answer if the disks changed underneath it."""
+    def snapshot():
+        try:
+            return (instance / MANIFEST).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    before = snapshot()
+    while True:
+        try:
+            line = describe(instance)
+        except FileNotFoundError:
+            # A disk can disappear between checking its name and reading it.
+            line = "state=damaged reason=disks"
+        after = snapshot()
+        if before == after:
+            return line
+        before = after
+
+
+def describe(instance):
     kind, manifest, reason = read(instance, guarded=True)
     clone = os.environ.get("SMOKE_CLONE", "yes")
     if kind == "none":
@@ -291,10 +312,8 @@ def confirm(instance, number):
     manifest.update(previous=None, attempts=0, rollback=max(manifest["rollback"], release["rollback"]))
     del manifest["labels"][str(old)]
     # The old folder goes only once the manifest no longer names it.
-    aside = instance / ("gone-%d" % old)
-    os.replace(disks(instance, old), aside)
     save(instance, manifest)
-    shutil.rmtree(aside)
+    shutil.rmtree(disks(instance, old))
 
 
 def update(instance, images, key, label, minimum=0):
@@ -381,7 +400,5 @@ def go_back(instance, key, minimum, if_unstarted):
         raise Refusal(78, "verified boot: vbmeta", "hash")
     manifest.update(current=old, previous=None, attempts=0)
     del manifest["labels"][str(new)]
-    aside = instance / ("gone-%d" % new)
-    os.replace(disks(instance, new), aside)
     save(instance, manifest)
-    shutil.rmtree(aside)
+    shutil.rmtree(disks(instance, new))

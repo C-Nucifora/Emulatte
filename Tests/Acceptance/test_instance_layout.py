@@ -153,6 +153,39 @@ class InstanceLayoutTests(unittest.TestCase):
         instances.confirm(self.instance, int(state["current"]))
         self.assertEqual(self.state(), after)
 
+    def test_state_rechecks_the_manifest_if_confirmation_removes_a_disk(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        old = instances.disks(self.instance, int(pending["previous"]))
+        is_file = Path.is_file
+        confirmed = False
+
+        def confirm_after_last_name(path):
+            nonlocal confirmed
+            found = is_file(path)
+            if path == old / instances.DATA[-1] and not confirmed:
+                confirmed = True
+                instances.confirm(self.instance, int(pending["current"]))
+            return found
+
+        with patch.object(Path, "is_file", confirm_after_last_name):
+            line = instances.state_line(self.instance)
+        self.assertFalse(old.exists())
+        self.assertTrue(line.startswith("state=confirmed "), line)
+        self.assertEqual(line, instances.state_line(self.instance))
+
+    def test_a_failed_manifest_save_keeps_both_folders(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        with patch.object(instances, "save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                instances.confirm(self.instance, int(pending["current"]))
+            with self.assertRaises(OSError):
+                instances.revert(self.instance, self.key)
+        self.assertEqual(self.state(), pending)
+
     def test_a_stop_that_somebody_asked_for_is_not_an_attempt(self):
         self.start(self.images(1001))
         self.update(self.images(1002))

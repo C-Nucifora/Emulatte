@@ -213,9 +213,11 @@ def walk(driver, program, output, home, stack):
 
     def runs(sequence, folder=None):
         """The engine and the app's record both name this release, and nothing waits."""
-        found, note = state(folder), record(folder)
-        return (found["state"] == "confirmed" and found["label"] == releases.identities[sequence]
-                and note["release"]["sequence"] == sequence and "waiting" not in note)
+        note = record(folder)
+        if "waiting" in note or note["release"]["sequence"] != sequence:
+            return False
+        found = state(folder)
+        return found["state"] == "confirmed" and found["label"] == releases.identities[sequence]
 
     sessions = set()
 
