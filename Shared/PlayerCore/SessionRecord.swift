@@ -198,13 +198,13 @@ public final class DisplayLease: Sendable {
     port: Int, session: UUID, pid: pid_t, support: URL = PlayerPaths.support
   ) -> Bool {
     let path = support.appending(path: "Displays/\(port).lock").path
-    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    let fd = LockFile.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { return false }
     defer { close(fd) }
     var info = stat()
     guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
       info.st_uid == getuid(), info.st_mode & 0o077 == 0,
-      flock(fd, LOCK_SH | LOCK_NB) != 0, errno == EWOULDBLOCK
+      LockFile.isLocked(fd)
     else { return false }
     let expected = owner(session, pid)
     var bytes = [UInt8](repeating: 0, count: expected.utf8.count + 1)
