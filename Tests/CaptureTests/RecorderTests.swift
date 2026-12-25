@@ -382,17 +382,18 @@ struct RecorderTests {
     defer { gate.value = true }
     let notifications = NotificationCenter()
     let recorder = try makeRecorder(
-      url, now: { 6 }, notifications: notifications, inputGate: { gate.value }, quitLimit: 1)
-    for (second, color) in [Color.red, .green, .blue, .white].enumerated() {
-      try await recorder.appendAndSettle(solid(color), at: Double(second))
+      url, now: { 1_000 }, notifications: notifications, inputGate: { gate.value }, quitLimit: 1)
+    // An encoder can hold its first pictures back, and the writer puts fragments
+    // on disk in the background. Record until one is there.
+    try await recorder.appendAndSettle(solid(.red), at: 0)
+    var seconds = 0
+    let limit = ContinuousClock.now + .seconds(30)
+    while try await !hasFragment(), seconds < 900, ContinuousClock.now < limit {
+      seconds += 1
+      try await recorder.appendAndSettle(solid(.green), at: Double(seconds))
     }
     gate.value = false
-    try solid(.black).withFrame { try recorder.append($0, at: 5) }
-    // The writer puts fragments on disk in the background.
-    let limit = ContinuousClock.now + .seconds(30)
-    while try await !hasFragment(), ContinuousClock.now < limit {
-      try await Task.sleep(for: .milliseconds(20))
-    }
+    try solid(.black).withFrame { try recorder.append($0, at: Double(seconds + 1)) }
     let start = ContinuousClock.now
     notifications.post(name: NSApplication.willTerminateNotification, object: nil)
     let waited = start.duration(to: .now)
@@ -402,7 +403,7 @@ struct RecorderTests {
     let left = folder.file("left.mp4")
     try FileManager.default.copyItem(at: url, to: left)
     let movie = try await Movie.read(left)
-    #expect((1...4).contains(movie.frames.count))
+    #expect((1...(seconds + 1)).contains(movie.frames.count))
     let first = try #require(movie.frames.first)
     #expect(first.color(160, 120).isClose(to: .red))
   }
