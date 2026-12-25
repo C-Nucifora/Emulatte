@@ -39,7 +39,7 @@ final class A11yTree {
         /** Null unless this is a text field with a known selection. */
         int[] selection;
         List<String> actions;
-        List<A11yNode.CustomAction> customActions;
+        final List<A11yNode.CustomAction> customActions = new ArrayList<>();
 
         Item(int id, A11yNode node) {
             this.id = id;
@@ -72,10 +72,11 @@ final class A11yTree {
     }
 
     private void add(A11yNode node, List<Item> siblings, int depth) {
-        if (node.hidesChildren()) {
+        node.password = mIds.isSecret(node);
+        // Even a zero-area password field must not pass its children up to a live region.
+        if (node.hidesChildren() || (!node.visible && node.isSecret())) {
             return;
         }
-        node.password = mIds.isSecret(node);
         String role = A11yRole.of(node);
         if (!node.visible || isWrapper(node, role)) {
             for (A11yNode child : node.children) {
@@ -125,23 +126,16 @@ final class A11yTree {
     private void describe(Item item) {
         A11yNode node = item.node;
         // Android puts the hint in the text of an empty field.
-        String raw = node.showingHint ? null : node.text;
-        String text = node.isSecret() && raw != null ? "\u2022".repeat(raw.length()) : raw;
-        text = text == null || text.isEmpty() ? null : cut(text);
-
-        item.label = other(node, node.description);
-        if (A11yRole.isText(item.role)) {
-            item.value = text;
-        } else if (item.label == null && !isBlank(text)) {
-            item.label = text;
+        String text = node.showingHint ? null : node.text;
+        if (node.isSecret()) {
+            // Any app-supplied string can contain part of the password, even an action label.
+            if (text != null && !text.isEmpty()) {
+                item.value = cut("\u2022".repeat(text.length()));
+            }
+        } else {
+            describeNonSecret(item, text);
         }
-        if (item.label == null) {
-            item.label = other(node, node.title);
-        }
-        item.hint = other(node, isBlank(node.hint) && node.showingHint ? node.text : node.hint);
-        item.state = other(node, node.state);
-        item.help = other(node, node.tooltip);
-
+        item.actions = A11yActions.names(node, item.role);
         item.left = node.left;
         item.top = node.top;
         item.right = node.right;
@@ -154,9 +148,24 @@ final class A11yTree {
             int end = Math.min(length, Math.max(node.selectionStart, node.selectionEnd));
             item.selection = new int[] {start, end};
         }
+    }
 
-        item.actions = A11yActions.names(node, item.role);
-        item.customActions = new ArrayList<>();
+    private void describeNonSecret(Item item, String text) {
+        A11yNode node = item.node;
+        text = text == null || text.isEmpty() ? null : cut(text);
+        item.label = nonBlank(node.description);
+        if (A11yRole.isText(item.role)) {
+            item.value = text;
+        } else if (item.label == null && !isBlank(text)) {
+            item.label = text;
+        }
+        if (item.label == null) {
+            item.label = nonBlank(node.title);
+        }
+        item.hint = nonBlank(isBlank(node.hint) && node.showingHint ? node.text : node.hint);
+        item.state = nonBlank(node.state);
+        item.help = nonBlank(node.tooltip);
+
         for (A11yNode.CustomAction action : node.customActions) {
             if (mTextBytes >= MAX_TEXT_BYTES) {
                 mTruncated = true;
@@ -167,12 +176,8 @@ final class A11yTree {
         }
     }
 
-    /** Any string besides the text. An app can copy a password into one of these. */
-    private String other(A11yNode node, String value) {
-        if (isBlank(value) || (node.isSecret() && !node.showingHint && value.equals(node.text))) {
-            return null;
-        }
-        return cut(value);
+    private String nonBlank(String value) {
+        return isBlank(value) ? null : cut(value);
     }
 
     private String cut(String value) {

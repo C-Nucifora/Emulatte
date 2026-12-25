@@ -823,7 +823,9 @@ Compose and web pages leave neither sign when they reveal a password. [Compose](
 
 The guest leaves out the windows of an on-screen keyboard and their popups, because key previews and suggestions show what is typed. Emulatte Keyboard has no window. If someone picks another keyboard in Android, VoiceOver cannot reach its keys, and the Mac's keyboard still types.
 
-Children of a password field are not sent, and a description, hint, state or tooltip that repeats the password is dropped. The guest cannot recognise a password that an app shows in an ordinary label.
+For a recognised password field, the Mac gets the secure field role, masked value, selection and standard actions such as focus and set text. The guest omits the field's children, description, pane title, hint, state description, tooltip and custom actions. Any of these can repeat part of the password. This includes hints that Android puts in an empty field's text. Live regions skip the field and its children.
+
+Other controls keep their labels and actions. The guest cannot recognise a password that an app copies into a separate, ordinary label.
 
 The code logs no text, description or value from any app. It logs the class name of a failure in the settings code and nothing else.
 

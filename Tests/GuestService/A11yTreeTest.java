@@ -254,12 +254,24 @@ final class A11yTreeTest {
                 field.multiLine = true;
                 mark.accept(field);
                 // Apps can repeat the text in other places, or in a virtual child.
-                field.description = field.state = field.tooltip = field.hint = "hunt";
+                field.description = "Entered hunt";
+                field.state = "Ends in nt";
+                field.tooltip = "hunt";
+                field.hint = "Starts with hu";
+                field.customActions.add(new A11yNode.CustomAction(0x7f000001, "Show hunt"));
+                field.actions.addAll(List.of("focus", "click", "setText", "setSelection"));
+                field.selectionStart = 1;
+                field.selectionEnd = 4;
                 field.live = 2;
                 field.children.add(text(2, "hunt"));
                 A11yTree.Snapshot tree = build(field);
                 String body = A11yJson.body(tree);
                 check(!body.contains("hunt"));
+                check(!body.contains("\"label\"") && !body.contains("\"hint\""));
+                check(!body.contains("\"state\"") && !body.contains("\"help\""));
+                check(body.contains("\"actions\":[\"focus\",\"click\","
+                        + "\"setText\",\"setSelection\"]"));
+                check(body.contains("\"selection\":[1,4]"));
                 check(body.contains("\"role\":\"textField\""));
                 check(body.contains("\"value\":\"" + BULLETS + "\""));
                 check(body.contains("\"password\":true"));
@@ -280,23 +292,45 @@ final class A11yTreeTest {
             // Compose clears the flag and has no input type. The text is then in the clear.
             A11yNode revealed = text(1, "hunter2");
             revealed.editable = true;
-            revealed.description = "hunter2";
+            revealed.title = "Ends in er2";
+            revealed.customActions.add(new A11yNode.CustomAction(0x7f000001, "Copy hunter2"));
             revealed.children.add(text(2, "hunter2"));
             String body = A11yJson.body(A11yTree.build(List.of(window(revealed)), ids, false));
             check(!body.contains("hunter2"));
+            check(!body.contains("\"label\""));
+            check(body.contains("\"value\":\"•••••••\""));
             check(body.contains("\"password\":true"));
             // Another field, and the same one in a new session, are read as they are.
             check(A11yJson.body(A11yTree.build(List.of(window(text(3, "plain"))), ids, false))
                     .contains("plain"));
             check(A11yJson.body(build(text(1, "plain"))).contains("plain"));
         });
-        test("password: an empty field still shows its hint", () -> {
-            A11yNode field = text(1, "Password");
-            field.editable = field.password = field.showingHint = true;
-            field.hint = "Password";
-            A11yTree.Item item = only(field);
-            equal("Password", item.hint);
-            equal(null, item.value);
+        test("password: neither source of an empty field's hint leaves Android", () -> {
+            A11yNode field = text(1, "Last entry hunt");
+            field.editable = field.showingHint = true;
+            equal(field.text, only(field).hint);
+            field.password = true;
+            for (String hint : new String[] {null, "Previous hunt"}) {
+                field.hint = hint;
+                A11yTree.Item item = only(field);
+                equal(null, item.hint);
+                equal(null, item.value);
+                check(!A11yJson.body(build(field)).contains("hunt"));
+            }
+        });
+        test("password: discarded metadata leaves room for the next control", () -> {
+            A11yNode field = text(1, "a😀b");
+            field.password = true;
+            field.description = "x".repeat(A11yTree.MAX_STRING_BYTES + 1);
+            field.customActions.add(new A11yNode.CustomAction(0x7f000001, field.description));
+            A11yNode button = text(2, "Continue");
+            button.className = "android.widget.Button";
+            button.customActions.add(new A11yNode.CustomAction(0x7f000002, "Save"));
+            A11yTree.Snapshot tree = build(field, button);
+            check(!tree.truncated());
+            equal(BULLETS, tree.nodes().get(1).value);
+            equal("Continue", tree.nodes().get(2).label);
+            equal(button.customActions, tree.nodes().get(2).customActions);
         });
         test("field: other input types are not passwords", () -> {
             for (int type : new int[] {0, 0x1, 0x21, 0x2, 0x3, 0x20001}) {

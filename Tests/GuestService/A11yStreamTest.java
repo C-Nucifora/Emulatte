@@ -115,6 +115,25 @@ final class A11yStreamTest {
             A11yNode secret = live(1, "hunt", 2);
             secret.password = true;
             equal(List.of(), announcements.update(tree(ids, secret)));
+            A11yNode revealed = live(1, "hunter2", 2);
+            revealed.state = "Ends in er2";
+            equal(List.of(), announcements.update(tree(ids, revealed)));
+        });
+        test("announce: a hidden password cannot promote a child into a live region", () -> {
+            A11yAnnouncements announcements = new A11yAnnouncements();
+            A11yIds ids = new A11yIds();
+            announcements.update(tree(ids));
+            A11yNode region = live(1, null, 1);
+            A11yNode secret = A11yTreeTest.view(2);
+            secret.visible = false;
+            secret.right = secret.bottom = 0;
+            secret.password = true;
+            secret.children.add(A11yTreeTest.text(3, "hunt"));
+            region.children.addAll(List.of(secret, A11yTreeTest.text(4, "Saved")));
+            A11yTree.Snapshot snapshot = tree(ids, region);
+            equal(List.of(new A11yAnnouncements.Announcement("Saved", false)),
+                    announcements.update(snapshot));
+            check(!A11yJson.body(snapshot).contains("hunt"));
         });
         test("announce: the event is escaped and complete", () -> {
             equal("{\"v\":1,\"ok\":true,\"event\":\"announce\",\"text\":\"a\\\"b\","
