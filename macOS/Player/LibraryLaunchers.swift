@@ -156,15 +156,18 @@ extension LibraryModel {
     guard installing == nil, let latest = try? await record.guest.list().apps,
       !Task.isCancelled, record.id == session.record?.id
     else { return }
-    let removed = ledger.forget(missing.subtracting(latest.map(\.id)), instance: instance)
-    try? await Self.offPool {
-      for id in removed {
-        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { continue }
-        try? AppLauncher.remove(
-          package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
-      }
-    }
+    let removed = missing.subtracting(latest.map(\.id))
+    ledger =
+      (try? await Self.offPool { [ledger] in
+        var updated = ledger
+        updated.forget(removed, instance: instance) { id in
+          let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+          guard parts.count == 2 else { return }
+          try AppLauncher.remove(
+            package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+        }
+        return updated
+      }) ?? ledger
     save()
   }
 

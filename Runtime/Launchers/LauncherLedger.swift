@@ -25,11 +25,21 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     apps[Self.attached] = listed
   }
 
-  /// Forgets confirmed uninstalls here and returns only launchers with no owner left.
-  public mutating func forget(_ removed: Set<String>, instance: String) -> Set<String> {
+  /// Forgets confirmed uninstalls and removes launchers with no owner left.
+  /// Keep the last owner if removal fails so the next sync checks again.
+  public mutating func forget(
+    _ removed: Set<String>, instance: String, removeLauncher: (String) throws -> Void
+  ) {
     let known = apps[instance, default: []].intersection(removed)
     apps[instance]?.subtract(known)
-    return apps.values.reduce(known) { $0.subtracting($1) }
+    let unowned = apps.values.reduce(known) { $0.subtracting($1) }
+    for id in unowned {
+      do {
+        try removeLauncher(id)
+      } catch {
+        apps[instance]?.insert(id)
+      }
+    }
   }
 
   /// Hands the apps of deleted instances to `heir`, whose next list settles
