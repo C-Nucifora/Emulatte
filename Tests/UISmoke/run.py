@@ -125,7 +125,6 @@ def exercise(driver, output, home, stack, send_input):
         """Where a process is stuck says more than the fact that it is."""
         subprocess.run(["sudo", "-n", "/usr/bin/sample", str(pid), "2", "-file",
                         output / f"{name}.log"], timeout=60)
-        subprocess.run(["/usr/sbin/screencapture", "-x", output / f"{name}-screen.png"], timeout=10)
 
     def gone(name, timeout):
         process = running.pop(name)

@@ -90,6 +90,7 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   as from the Dock. Quitting the manager with both windows open takes both along
   within 5 seconds, and a third launcher that is showing an error.
   A launcher that stays is sampled, and the sample is in the artifact.
+  The driver captures only the named simulator windows, even on timeout.
 * **A first install.** Download Android makes a folder with `Instance.json` and
   no disks. The first start makes one `disks-<n>` folder of 64 GiB. The engine's
   label and the app's record both name release 1. The app keeps no copy of the
