@@ -223,7 +223,7 @@ Waiting for the certificate.
 - A launcher created by the notarised app and opened by macOS.
 - An update from one notarised version to the next.
 
-Not tested for other reasons. Nobody has started the packaged app, and there is no Android image to boot with it.
+Not tested for other reasons. Nobody has started the packaged app. A repacked development image has booted since 24 December, but the release engine takes only signed ones. The [release flow](../../Android/Image/release/README.md) makes images that pass the engine's checks offline. None of those has booted yet.
 
 ## Decisions before the first release
 
