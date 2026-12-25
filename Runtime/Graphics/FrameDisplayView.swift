@@ -448,7 +448,7 @@ public final class FrameDisplayView: NSView {
       guard !displayed || !isShown else { return }
       Task { @MainActor in
         guard let self, let presenter else { return }
-        if !displayed, case .ring = presenter.source, !presenter.missedRingFrame { return }
+        if !displayed, !presenter.needsRetry { return }
         self.presentation(of: presenter, displayed: displayed)
       }
     }
@@ -466,7 +466,7 @@ public final class FrameDisplayView: NSView {
     renderQueue.async { [weak presenter, tap] in
       guard let presenter else { return }
       // A normal draw can overtake the display link on this queue.
-      if retrying, case .ring = presenter.source, !presenter.missedRingFrame { return }
+      if retrying, !presenter.needsRetry { return }
       presenter.render(force: force, onPresented: outcome, reportTime: report, tap: tap)
     }
   }
@@ -487,7 +487,7 @@ public final class FrameDisplayView: NSView {
       fallbackFirstFrame = nil
     }
     // The first success can arrive after a later frame has already missed.
-    if !source.missedRingFrame { cancelRetry() }
+    if !source.needsRetry { cancelRetry() }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     if let previous = visibleLayer { retire(previous) }

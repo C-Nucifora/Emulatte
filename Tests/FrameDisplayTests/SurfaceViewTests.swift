@@ -421,6 +421,23 @@ struct SurfaceViewTests {
     #expect(link.isPaused)
   }
 
+  @Test func anEarlierSurfaceSuccessDoesNotCancelANewerMiss() throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let frames = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: device, send: log.append)
+    view.install(frames)
+    let presenter = try #require(view.presenter)
+    view.visibility = { true }
+    // Frame 2 found no drawable. Its lease is still waiting when frame 1 reports success.
+    #expect(frames.publish(EngineSurfaceFrame(id: frames.id, sequence: 2, slot: 1)))
+    view.presentation(of: presenter, displayed: false)
+    let link = try #require(view.retryLink)
+    view.presentation(of: presenter, displayed: presenter.settle(1, sequence: 1))
+    #expect(!link.isPaused)
+    #expect(frames.hasFrame)
+    #expect(log.commands.isEmpty)
+  }
+
   @Test func anEarlierRingSuccessDoesNotCancelANewerMiss() throws {
     try mapRing()
     let presenter = try #require(view.presenter)
@@ -437,6 +454,25 @@ struct SurfaceViewTests {
     #expect(link.isPaused)
   }
 
+  @Test func aRingCommandErrorSettlesOnlyItsOwnAttempt() throws {
+    try mapRing()
+    let presenter = try #require(view.presenter)
+    let outcomes = Mutex<[Bool]>([])
+    let report: @Sendable (Bool) -> Void = { value in outcomes.withLock { $0.append(value) } }
+    let earlier = presenter.ringOutcome(report)
+    let failed = presenter.ringOutcome(report)
+    for _ in 1..<FramePresenter.unreportedLimit { _ = presenter.settle(0, sequence: nil) }
+    failed(false)
+    // The same drawable now reaches the threshold for displays that never report a time.
+    let assumedShown = presenter.settle(0, sequence: nil)
+    #expect(assumedShown)
+    failed(assumedShown)
+    #expect(outcomes.withLock { $0 } == [false])
+    earlier(true)
+    #expect(outcomes.withLock { $0 } == [false, true])
+    #expect(presenter.missedRingFrame)
+  }
+
   @Test func onlyTheLatestRingDrawCanRequestARetry() throws {
     try mapRing()
     let presenter = try #require(view.presenter)
@@ -451,6 +487,7 @@ struct SurfaceViewTests {
     #expect(presenter.missedRingFrame)
     let third = presenter.ringOutcome(report)
     third(true)
+    third(false)
     #expect(!presenter.missedRingFrame)
     #expect(outcomes.withLock { $0 } == [false, true])
   }

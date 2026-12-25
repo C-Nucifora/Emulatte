@@ -57,6 +57,7 @@ final class FramePresenter: @unchecked Sendable {
   }
 
   var missedRingFrame: Bool { ringDraw.withLock { $0.missed } }
+  var needsRetry: Bool { source.pool?.needsPresentation ?? missedRingFrame }
 
   /// A newer draw supersedes a miss, even if Metal reports it late. A forced
   /// draw can reuse the same sequence, so track each attempt separately.
@@ -66,11 +67,14 @@ final class FramePresenter: @unchecked Sendable {
       draw.missed = false
       return draw.attempt
     }
+    // Both the command buffer and its drawable can report the same attempt.
+    let settled = Atomic(false)
     return { [weak self] displayed in
+      guard !settled.exchange(true, ordering: .relaxed) else { return }
       if displayed { return report(true) }
       guard let self else { return }
       let retry = self.ringDraw.withLock { draw in
-        guard draw.attempt == attempt, !draw.missed else { return false }
+        guard draw.attempt == attempt else { return false }
         draw.missed = true
         return true
       }

@@ -221,10 +221,14 @@ package final class SurfaceFrames: @unchecked Sendable {
     state.withLock { $0.shown = max($0.shown, sequence) }
   }
 
+  /// A missed frame may still be pending or already returned to the producer.
+  var needsPresentation: Bool {
+    state.withLock { !$0.retired && !$0.blanked && $0.newest > $0.shown }
+  }
+
   /// Asks for a new publication, unless the newest frame is already on screen.
   func refresh() {
-    let isNeeded = state.withLock { !$0.retired && !$0.blanked && $0.newest > $0.shown }
-    if isNeeded { send(.refresh(id)) }
+    if needsPresentation { send(.refresh(id)) }
   }
 
   /// Asks for the current picture again, on screen or not. Only for something a
