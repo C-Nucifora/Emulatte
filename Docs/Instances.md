@@ -211,4 +211,4 @@ Outside updates the same milestones replace "Waiting for the guest service" whil
 
 ## Development builds
 
-A development build can test a package without a server. Set `EMULATTE_IMAGE_MANIFEST_URL` to a `file:` address of a `manifest.json` and `EMULATTE_IMAGE_PUBLIC_KEY` to the package key. The store checks the signature and every hash as for a download. A signed copy ignores both variables. The [UI smoke test](../Tests/UISmoke/README.md) walks a first install and three updates this way.
+A development build can test a package without a server. Set `EMULATTE_IMAGE_MANIFEST_URL` to a `file:` address of a `manifest.json` and `EMULATTE_IMAGE_PUBLIC_KEY` to the package key. The store checks the signature and every hash as for a download. A signed copy ignores both variables. The [UI smoke test](../Tests/UISmoke/README.md) covers two instances, updates and recovery of a missing release note this way.

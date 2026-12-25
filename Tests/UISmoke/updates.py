@@ -1,10 +1,11 @@
-"""Walk a first install and three updates through the built app.
+"""Walk setup, Android updates and instance selection through the built app.
 
 The app downloads signed packages of made-up images from a folder, which a
 development build accepts in place of a server. The simulated engine keeps the
 instance as the real one does. See README.md for what a pass means.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -128,14 +129,17 @@ def walk(driver, program, output, home, stack):
             print("Text beside the button", texts())
             raise
 
-    def record():
+    def record(folder=None):
+        if folder is not None:
+            return json.loads((folder / "Instance.json").read_text())
         files = list(support.glob("Instances/*/Instance.json"))
         return json.loads(files[0].read_text()) if len(files) == 1 else None
 
-    def state():
-        folder, = support.glob("Instances/*/Instance.json")
+    def state(folder=None):
+        if folder is None:
+            folder, = support.glob("Instances/*")
         line = subprocess.check_output([sys.executable, "-B", ENGINE, "state", "--instance",
-                                        folder.parent], text=True, timeout=30).strip()
+                                        folder], text=True, timeout=30).strip()
         return dict(pair.split("=", 1) for pair in line.split(" "))
 
     def runs(sequence):
@@ -146,11 +150,12 @@ def walk(driver, program, output, home, stack):
 
     sessions = set()
 
-    def stop():
-        # The same instance runs every release. Each boot publishes its own session.
-        check(UUID(record()["id"]) == UUID(instance.name), record())
+    def stop(active=None):
+        # Each boot publishes its own session, independent of the instance UUID.
+        active = active or instance
+        check(UUID(record(active)["id"]) == UUID(active.name), record(active))
         boot = UUID(json.loads(session.read_text())["id"])
-        check(boot != UUID(instance.name) and boot not in sessions, f"Reused UUID {boot}")
+        check(boot != UUID(active.name) and boot not in sessions, f"Reused UUID {boot}")
         sessions.add(boot)
         tool("menu", manager, "Stop Android")
         wait("Android stopped", lambda: not session.exists() and events()[-1].get("stopped"))
@@ -219,6 +224,64 @@ def walk(driver, program, output, home, stack):
     check(GO_BACK not in json.loads(tool("items", manager)), "A way back with nothing waiting")
     stop()
 
+    # Mark the simulated data disk beyond the bytes that Android writes at boot.
+    disk = next(instance.glob("disks-*/userdata.img"))
+    marker = b"a note from the first Android"
+    with disk.open("r+b") as stream:
+        stream.seek(1024)
+        stream.write(marker)
+
+    releases.publish(5)
+    tool("open-dialog", manager, "Set Up Another Android…")
+    tool("press", manager, "Set Up Android")
+    wait("The new download keeps existing instances",
+         lambda: any("open your existing apps" in text for text in texts()))
+    click("Download Android")
+    second = wait("Second Android instance", lambda: next(
+        (p.parent for p in support.glob("Instances/*/Instance.json") if p.parent != instance), None))
+    wait("Second instance selected", lambda: "Start Android" in json.loads(tool("items", manager)))
+    tool("menu", manager, "Start Android")
+    wait("Second Android running", session.exists)
+    check(state(second)["label"] == releases.identities[5], state(second))
+    check(state(instance)["label"] == releases.identities[2], state(instance))
+    wait("Picker disabled while running", lambda: tool("instance", manager) == "disabled")
+    stop(second)
+
+    wait("Picker enabled after stopping", lambda: tool("instance", manager) == "enabled")
+    tool("instance", manager, instance.name[:8])
+    wait("The first Android offers the update again", lambda: "Install Update" in buttons())
+    tool("menu", manager, "Start Android")
+    wait("First Android running again", session.exists)
+    started = [event for event in events() if "pid" in event][-1]
+    check(f"label={releases.identities[2]}" in started["state"].split(), started)
+    check(len(list(support.glob("Instances/*"))) == 2, "Picking an instance created a third one")
+    with disk.open("rb") as stream:
+        stream.seek(1024)
+        check(stream.read(len(marker)) == marker, "The original data disk was replaced")
+    stop()
+
+    # The other manager installs the update while this copy still shows release 2.
+    # Leave no local package or waiting note. Only the signed manifest can repair it.
+    (support / "TestImageStore/Images/installed.json").unlink()
+    with (support / "Manager.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        subprocess.run([sys.executable, "-B", ENGINE, "update", releases.folder / "images-5",
+                        "--instance", instance, "--avb-key", releases.android,
+                        "--label", releases.identities[5]], check=True, env=env)
+        check("waiting" not in record(instance), record(instance))
+        tool("menu", manager, "Start Android")
+        click("OK")
+        wait("The failed start refreshed the waiting release",
+             lambda: record(instance).get("waiting", {}).get("identity") == releases.identities[5])
+        check(not session.exists(), "Android started despite the other manager")
+        check(len(list(instance.glob("disks-*"))) == 2, "Recovery confirmed without a guest")
+    tool("menu", manager, "Start Android")
+    wait("The restored note allows guest confirmation",
+         lambda: session.exists() and state(instance)["state"] == "confirmed"
+         and record(instance)["release"]["sequence"] == 5)
+    check(record(second)["id"] == second.name and "waiting" not in record(second), record(second))
+    stop()
+
     tool("quit", manager)
     check(process.wait(timeout=20) == 0, f"The manager exited with {process.returncode}")
     starts = [event for event in events() if "pid" in event]
@@ -228,5 +291,7 @@ def walk(driver, program, output, home, stack):
     print("Engine starts", [(event["behaviour"], event["pending"]) for event in starts])
     # Release 1, release 2 as an update, release 2 again after the refused one,
     # release 4 as an update and release 2 after the way back. The refused
-    # release never got as far as running.
-    check([event["pending"] for event in starts] == [False, True, False, True, False], starts)
+    # release never got as far as running. Then come the second instance,
+    # the original one again, and the update recovered from the manifest.
+    check([event["pending"] for event in starts] ==
+          [False, True, False, True, False, False, False, True], starts)

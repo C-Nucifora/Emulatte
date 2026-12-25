@@ -73,19 +73,24 @@ func statusItem(_ pid: pid_t) -> AXUIElement {
 }
 
 func openStatusMenu(_ pid: pid_t) -> AXUIElement {
-  let item = statusItem(pid)
+  openMenu(statusItem(pid))
+}
+
+func openMenu(_ item: AXUIElement) -> AXUIElement {
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
   let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
   guard result == .success || result == .cannotComplete else {
-    fail("Opening the status menu failed with \(result.rawValue)")
+    fail("Opening the menu failed with \(result.rawValue)")
   }
   let deadline = Date(timeIntervalSinceNow: 5)
   repeat {
-    if let menu = children(item).first, !children(menu).isEmpty { return menu }
+    if let menu = children(item).first(where: {
+      attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
+    }) { return menu }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
-  fail("The status menu did not open")
+  fail("The menu did not open")
 }
 
 /// AppKit runs the chosen action once its menu has closed. Another press before
@@ -103,7 +108,7 @@ func waitForMenuToClose(_ pid: pid_t) {
     }
     Thread.sleep(forTimeInterval: 0.05)
   } while Date() < deadline
-  fail("The status menu did not close")
+  fail("The menu did not close")
 }
 
 func selectStatusItem(_ pid: pid_t, title: String) {
@@ -340,7 +345,41 @@ case "press":
   } while Date() < deadline
   let found = appWindows(pid).map { "\(title($0)): \(children($0).map(title))" }
   fail("No button \(args[3]) in \(found)")
-case "click":
+case "instance":
+  let pid = pid_t(args[2])!
+  func picker(_ element: AXUIElement, named: Bool = false) -> AXUIElement? {
+    let role = attribute(element, kAXRoleAttribute) as? String
+    let matched = named || attribute(element, kAXIdentifierAttribute) as? String == "android-instance"
+      || title(element) == "Android instance"
+      || attribute(element, kAXDescriptionAttribute) as? String == "Android instance"
+    if matched, role == kAXPopUpButtonRole || role == kAXMenuButtonRole { return element }
+    for child in children(element) {
+      if let found = picker(child, named: matched) { return found }
+    }
+    return nil
+  }
+  guard let control = appWindows(pid).compactMap({ picker($0) }).first else {
+    if args.count == 3 { print("missing"); exit(0) }
+    fail("No Android instance picker")
+  }
+  let enabled = attribute(control, kAXEnabledAttribute) as? Bool != false
+  if args.count == 3 {
+    print(enabled ? "enabled" : "disabled")
+    exit(0)
+  }
+  guard enabled else { fail("Android instance picker is disabled") }
+  let menu = openMenu(control)
+  guard let item = children(menu).first(where: {
+    title($0).hasSuffix(args[3])
+      || (attribute($0, kAXDescriptionAttribute) as? String)?.hasSuffix(args[3]) == true
+  }) else {
+    fail("No Android instance \(args[3]) in \(children(menu).map(title))")
+  }
+  guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
+    fail("Could not pick Android instance \(args[3])")
+  }
+  waitForMenuToClose(pid)
+case "click", "open-dialog":
   // A button anywhere in a window, such as one in a form. It has to be enabled.
   let pid = pid_t(args[2])!
   func find(_ element: AXUIElement) -> AXUIElement? {
@@ -357,10 +396,13 @@ case "click":
   let deadline = Date(timeIntervalSinceNow: 10)
   repeat {
     for window in appWindows(pid) {
-      if let button = find(window),
-        AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
-      {
-        exit(0)
+      if let button = find(window) {
+        if args[1] == "open-dialog" { AXUIElementSetMessagingTimeout(button, 0.5) }
+        let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
+        // AppKit can leave the press pending until the modal alert closes.
+        if result == .success || (args[1] == "open-dialog" && result == .cannotComplete) {
+          exit(0)
+        }
       }
     }
     Thread.sleep(forTimeInterval: 0.1)

@@ -105,6 +105,14 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   library asks for the unlock. The menu bar menu and the library both offer
   Go Back to the Previous Android Version…. Choosing it and confirming stops
   Android, goes back and starts release 2 again. The offer is then gone.
+* **Selecting an instance.** Setup makes a second Android with release 5.
+  The picker is disabled while Android runs. After stopping, the driver picks
+  the original UUID through Accessibility, starts release 2 and checks a note
+  on its data disk. No third instance appears.
+* **An interrupted update.** Another manager holds the session lock and installs
+  release 5 on the first instance. Its waiting note and local package record are
+  missing. A failed start refreshes the state, and the signed manifest restores
+  the note. Both disk sets stay until the guest confirms the update.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 
