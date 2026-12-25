@@ -164,9 +164,11 @@ struct InstanceStateTests {
     #expect(answer("not saved: No space left on device") == .notSaved(reason: "not saved: No space left on device"))
     #expect(answer("the current disks are 3") == .otherDisks)
     #expect(answer("unknown command") == .refused(reason: "unknown command"))
-    guard case .refused = ConfirmAnswer(.failure(.disconnected)) else {
-      Issue.record("A lost connection is not a confirm")
-      return
+    for error in [
+      EngineError.disconnected, .transport(code: 5), .closed, .protocolViolation(line: "?"),
+      .noReply(command: "update-confirm 2"),
+    ] {
+      #expect(ConfirmAnswer(.failure(error)) == .noReply)
     }
   }
 

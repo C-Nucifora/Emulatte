@@ -133,6 +133,9 @@ public struct UpdateFlow: Equatable, Sendable {
   public mutating func handle(_ event: Event) -> [Action] {
     switch event {
     case .read(let snapshot):
+      // A read started before Go Back can finish during the stop. Keep the
+      // pending disks until the exit checks which release to restart.
+      if running && isGoingBack { return [] }
       follow(snapshot.state, expected: snapshot.pendingFingerprint)
       waiting?.previousTooOld = snapshot.confirmedBelowMinimum
       waiting?.supportsGuardedRevert = snapshot.engine.contains(EngineWord.guardedRevert)
@@ -181,7 +184,7 @@ public struct UpdateFlow: Equatable, Sendable {
         waiting?.confirm = .notSaved(reason: reason, tries: tries)
         let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
-      case .otherDisks:
+      case .otherDisks, .noReply:
         waiting?.confirm = .notSent
         return [.readState]
       case .refused(let reason):

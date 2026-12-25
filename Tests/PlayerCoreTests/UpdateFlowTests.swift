@@ -314,6 +314,72 @@ struct UpdateFlowTests {
     #expect(app.engine.state.kind == .confirmed)
   }
 
+  private func beginConfirmation(in app: inout Harness) throws -> UpdateFlow.Attempt {
+    _ = app.update(to: second, .staysLocked)
+    app.start()
+    let attempt = try #require(app.flow.attempt)
+    let reply = UpdateFlow.Event.answered(fingerprint: second.android.fingerprint, attempt: attempt)
+    #expect(app.flow.handle(reply) == [.confirm(attempt)])
+    return attempt
+  }
+
+  @Test func aLostReplyAfterConfirmationLeavesNothingToGoBackTo() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    #expect(app.engine.confirm(2) == .confirmed)
+    app.send(.confirm(ConfirmAnswer(.failure(.disconnected)), attempt: attempt))
+
+    #expect(app.flow.waiting == nil && app.flow.attempt == nil)
+    #expect(app.record.release == second && app.record.waiting == nil)
+    #expect(app.flow.handle(.goBack).isEmpty)
+    #expect(app.engine.running && app.engine.deleted == [1] && app.confirms == 0)
+  }
+
+  @Test func aLostReplyAloneCannotConfirmOrRevertAnUpdate() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    let lost = UpdateFlow.Event.confirm(.noReply, attempt: attempt)
+    #expect(app.flow.handle(lost) == [.readState])
+    // If the read fails, the app has no new snapshot to deliver.
+    #expect(app.flow.waiting?.confirm == .notSent && app.flow.attempt == attempt)
+    #expect(app.flow.handle(lost).isEmpty)
+    app.read()
+    #expect(app.record.waiting == second && app.flow.waiting?.current == 2)
+    #expect(app.confirms == 0 && app.told.isEmpty && app.engine.deleted.isEmpty)
+
+    let exit = app.engine.stop()
+    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    #expect(app.flow.handle(lost).isEmpty)
+    app.engine.folders[2]?.behaviour = .failsCheck("hash")
+    app.start()
+    #expect(app.asked == [.verification] && app.reverts == 0 && app.engine.deleted.isEmpty)
+  }
+
+  @Test func aStaleReplyAndAnExplicitRefusalDoNotRequestARead() throws {
+    var first = Harness()
+    let old = try beginConfirmation(in: &first)
+    var other = Harness()
+    let attempt = try beginConfirmation(in: &other)
+    #expect(other.flow.handle(.confirm(.noReply, attempt: old)).isEmpty)
+    #expect(other.flow.waiting?.confirm == .sent)
+    let refusal = ConfirmAnswer(
+      .failure(.rejected(command: "update-confirm 2", reason: "unknown command")))
+    #expect(other.flow.handle(.confirm(refusal, attempt: attempt)).isEmpty)
+    #expect(other.flow.waiting?.confirm == .refused(reason: "unknown command"))
+  }
+
+  @Test func aStateReadDuringGoBackLeavesTheDecisionToTheExit() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    #expect(app.engine.confirm(2) == .confirmed)
+    #expect(app.flow.handle(.confirm(.noReply, attempt: attempt)) == [.readState])
+    #expect(app.flow.handle(.goBack) == [.stop])
+    app.read()
+    let exit = app.engine.stop()
+    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    #expect(app.told == [.tooLate] && app.engine.running && app.reverts == 0)
+  }
+
   @Test func onlyTheNewFingerprintConfirms() {
     var app = Harness()
     _ = app.update(to: second, .answersAs(TestRelease.make(1).android.fingerprint))
