@@ -53,10 +53,11 @@ Then publish the [update feed](updates.md) and, when the Android image changes, 
 1. The images came from one [release.py](../../Android/Image/release/README.md) run and passed its checks and [verify-images.sh](../../Android/Image/verify-images.md).
 2. `avb_digest` is the SHA-256 in your release records. Don't copy it from the output of `package.sh`, which only repeats what it was given.
 3. No private key for the images or the image package is on the packaging Mac. The `.avbpubkey` file is all it needs.
-4. The [image package](image-package.md) was built with `--avb-key` and the same file.
-5. `package.sh` ran with a Developer ID identity, and `verify.sh --notarized --avb-digest` passed after notarising.
-6. On a clean Mac, the app from the disk image boots the images from the published package. The engine logs `verified boot: key` with the same SHA-256.
-7. If the key is not the one in the last release, stop. Read [If the Android key changes](#if-the-android-key-changes) first.
+4. The [image package](image-package.md) was built with the facts file from the same run, and with `--avb-key` and the same key file.
+5. `--replaces-from` names the oldest release whose users keep their data. `compare.py` passed for every release from there on.
+6. `package.sh` ran with a Developer ID identity, and `verify.sh --notarized --avb-digest` passed after notarising.
+7. On a clean Mac, the app from the disk image boots the images from the published package. The engine logs `verified boot: key` with the same SHA-256.
+8. If the key is not the one in the last release, stop. Read [If the Android key changes](#if-the-android-key-changes) first.
 
 ## The Android public key
 
@@ -86,18 +87,19 @@ A change can be forced on you. If the private key is lost, you can't sign anothe
 | --- | --- | --- |
 | **A. Never change it** | Yes | None now. No answer to a lost or leaked key. |
 | **B. Start over.** Ship the new key and let users make new instances | No, unless they copied it out first | None in code. |
-| **C. Keep old public keys in the app.** It picks the one an instance was made with, from the record it already keeps. New images need the new key | Yes, but an old instance stays on its old images | A small change in the app, `package.sh` and `verify.sh`. |
-| **D. Carry the instance over.** The engine checks images with the new key and goes on telling Android the old digest, if the app vouches for the change | Yes, with new images | An engine change. The engine writes that digest itself, so it looks possible. Nobody has tried it. |
+| **C. Keep old public keys in the app.** It picks the one an instance was made with, from the record it already keeps. New images need the new key | Yes, but an old instance stays on its old images and gets no more updates | A small change in the app, `package.sh` and `verify.sh`. |
 
-**Recommendation: plan on A, be ready for C, and try D before the app can update an instance in place.**
+A package for another key is [never an update](image-package.md#updates-in-place). That is settled, so no option carries an instance over to new images.
+
+**Recommendation: plan on A, and be ready for C.**
 
 - Treat the key as permanent. Keep two offline backups in different places, and test one before the first release.
 - Agree now that a forced change ships as C, never as B. C can wait until it is needed, as long as it is in the same release as the new key. The app already records each instance's key digest.
 - Keep every public key you ever ship, and the last app release with each. Without them nobody can open that key's instances.
 - After a leak, C still accepts the old key, but only for instances that already ran with it. Downloads need the new one.
-- Today a new image always makes a new instance, so C loses nothing yet. That changes once instances can be updated. Then C leaves old ones without security fixes, and D is the way out.
+- C leaves an old instance without security fixes for good. Tell its owner, and help them move their files to a new instance.
 
-When you do change it, set `--min-app-version` of the first image package with the new key to the first app that carries it. Older apps then ask for an update.
+When you do change it, pass the package's own sequence as `--replaces-from`. Set `--min-app-version` of the first image package with the new key to the first app that carries it. Older apps then ask for an update.
 
 ## Test without a certificate
 

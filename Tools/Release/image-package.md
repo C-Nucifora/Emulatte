@@ -15,7 +15,8 @@ Python 3.9 or later does everything except the signature, which uses `openssl`. 
 ```sh
 Tools/Release/image-package.py keygen --private image-key.pem --public image-key.pub.pem
 Tools/Release/image-package.py build player-images package --key image-key.pem \
-    --avb-key player-images.avbpubkey --version 2026.12.1 --sequence 1
+    --facts player-images.facts.json --avb-key player-images.avbpubkey \
+    --version 2026.12.1 --sequence 1 --replaces-from 1
 Tools/Release/image-package.py verify package --public-key image-key.pub.pem --extract unpacked
 ```
 
@@ -33,10 +34,11 @@ UTF-8 JSON without a byte order mark, at most 16 MiB. An object must not repeat 
 | `kind` | `emulatte-android-image`. |
 | `version` | Name of this image build, for display. 1 to 64 printable characters. |
 | `sequence` | Whole number from 1 to 2^53 that goes up with each release. |
+| `minimumReplaceableSequence` | Lowest installed `sequence` that this release can [replace in place](#updates-in-place). |
+| `android` | What is in the images. See [Android facts](#android-facts). |
 | `architecture` | `arm64`. |
 | `minimumAppVersion` | Oldest app that may use these images, such as `0.1.0`. |
 | `identity` | Identity of the image set, below. |
-| `avbKeySha256` | Optional. SHA-256 of the Android public key that signed the images. See [below](#android-key). |
 | `compression` | `xz`. |
 | `chunkSize` | Raw bytes per chunk, at most 268435456. The default is 67108864. |
 | `files` | The nine images, each with `name`, `size`, `sha256` and `chunks`. |
@@ -68,31 +70,79 @@ guard key.isValidSignature(signature, for: manifestBytes) else { throw Failure.b
 
 Embed the public key in the app. Accept a list, so a new key can be shipped in an app update before the old one is retired.
 
-## Android key
+## Android facts
 
-Two keys are at work. The package key above says who published the download. The Android key signs the images themselves, and the release engine starts nothing else. Its public half is in the app as `Contents/Resources/Emulatte.avbpubkey`.
+`android` says what is in the images, so the app can decide before it downloads 2 GB and before it touches an instance. The engine and Android still check everything themselves.
 
-`avbKeySha256` is the SHA-256 of that file, as 64 lower-case hex digits. The engine logs the same digest at each start. An app compares it with its own key before it fetches a chunk.
+```json
+"android": {
+  "avbKeySha256": "<64 hex digits>",
+  "fingerprint": "emulatte/aosp_player_cf_arm64/player_arm64:17/<id>/<build>:user/release-keys",
+  "rollbackIndex": 1796428801,
+  "securityPatch": { "system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05" }
+}
+```
 
-| App | `avbKeySha256` | Do |
-| --- | --- | --- |
-| Has an Android key | equal | Go on. |
-| Has an Android key | different | Refuse. Say that the app and the images are from different releases, and to update Emulatte. |
-| Has an Android key | missing | Refuse. The engine might not start the images. |
-| Has none, a development build | any | Go on. The developer engine checks nothing. |
+| Field | Form | Where the value comes from | What the app does with it |
+| --- | --- | --- | --- |
+| `avbKeySha256` | 64 lower-case hex digits | SHA-256 of the Android public key file, as `avbtool extract_public_key` writes it | Refuses the package if its own key has another digest |
+| `fingerprint` | `brand/product/device:release/id/incremental:type/tags`, ASCII without spaces, at most 255 characters | `ro.build.fingerprint`, as Android reports it | Refuses to update in place if other images carry the same one, because Android then wouldn't notice the upgrade |
+| `rollbackIndex` | Whole number from 1 to 2^53 | The index that every vbmeta in the release carries | Refuses to update in place to a lower one, because the engine would stop with exit code 78 |
+| `securityPatch.system` | `YYYY-MM-DD` | `ro.build.version.security_patch` | Refuses to update in place if any of the three is lower, because KeyMint ties its keys to them |
+| `securityPatch.vendor` | `YYYY-MM-DD` | `ro.vendor.build.security_patch` | The same |
+| `securityPatch.boot` | `YYYY-MM-DD` | The `com.android.build.boot.security_patch` property in the vbmeta of `boot.img` | The same |
 
-The field states a fact about the images. It grants nothing. Never take a key from it or from an image. The engine still checks every signature.
+All are required. Dates compare as text.
 
-`build --avb-key FILE` writes the field, and stops if `vbmeta.img` names another key. It doesn't check the signatures. `release.py` did. `verify --avb-key FILE` makes the comparison above.
+The package key and the Android key are different things. The package key says who published the download. The Android key signs the images, and the release engine starts nothing else. Its public half is in the app as `Contents/Resources/Emulatte.avbpubkey`. Never take a key from a package or an image. A development build has no key and skips that comparison.
 
-The field needs no new `format`. A reader from before it ignores it, and a package without it stays valid for readers that don't ask. No package had been published when it was added, so a release app can insist on it. **The app doesn't check it yet.** `Runtime/ImageStore` needs the digest of the bundled key and an error of its own for this.
+### The facts file
+
+The release image flow writes one file beside the image folder, `player-<build>.facts.json`. `build --facts` reads it.
+
+```json
+{ "kind": "emulatte-image-facts", "format": 1, "identity": "<64 hex digits>", "android": { } }
+```
+
+`android` is the object above, and goes into the manifest unchanged. `identity` is the [identity](#manifest) of the nine images, so the file can't be used with others. The JSON rules are those of the manifest, and the file is at most 64 KiB. `compare.py` may add fields of its own beside `android`, which `build` ignores. It refuses an unknown field inside `android`, which would otherwise get lost.
+
+`build` checks what it can read without unpacking `super.img`. The identity must match, `vbmeta.img` must name the same Android key, and the four vbmeta images must carry the rollback index. It takes the fingerprint and the patch levels from the file.
+
+## Updates in place
+
+An update replaces the system images under an existing instance and keeps the person's apps and data. The app offers one only if all of these hold.
+
+1. `sequence` is not below the [minimum](#old-packages) in the app. This comes before everything else.
+2. `avbKeySha256` is the digest of the app's own key, and of the release that the instance runs.
+3. `sequence` is higher than that of the release the instance runs.
+4. That release's `sequence` is not below `minimumReplaceableSequence`.
+5. The [facts](#android-facts) don't contradict it. The rollback index and the patch levels are not lower, and the fingerprint is another one.
+6. The engine lists the feature word for updates in place.
+
+"The release the instance runs" is not always the newest one the app downloaded. So the app keeps the `sequence` and the facts of that release with each instance.
+
+If a condition fails, the package can only become a new instance, which starts with an empty Android. The old one stays. Say why.
+
+| Failed | Tell the user |
+| --- | --- |
+| 1 | The release is too old for this app. There is no new instance either. |
+| 2, the app's key | The images are for another version of the app. There is no new instance either. |
+| 2, the instance's key | Another key signed this release. **A package for another key is never an update.** It can only be a fresh install on new data. |
+| 3 | The instance is up to date. |
+| 4 | This release can't take over the data. Updating means starting with an empty Android. |
+| 5 | The release contradicts itself. Wait for a newer one. |
+| 6 | Update the app first. |
+
+`minimumReplaceableSequence` is a whole number from 1 to the package's own `sequence`. Its own `sequence` means that it replaces nothing in place. A release that breaks the chain on purpose, with a new key or a lower patch level, says so that way. Pass it as `--replaces-from`. There is no default, because a wrong value costs people their data. `compare.py OLD NEW` checks whether one release may replace another. Run it for every published release from that number on.
+
+`ImageRelease.replacement(of:engineUpdatesInPlace:)` in `Runtime/ImageStore` applies 2 to 6, and `ImageStore` applies 1 and the first half of 2. **Not built yet.** The app doesn't replace images, doesn't keep a release's facts with an instance, and the engine has no feature word for it.
 
 ## Downloader
 
 1. Fetch `manifest.json` and `manifest.json.sig` over HTTPS from the address built into the app. Stop reading at 16 MiB and 1 KiB.
 2. Check the signature before parsing. If it fails, fetch both once more, since a release may have replaced one of them, then give up.
 3. Check every rule on this page before using a field. Take file names only from your own list. A chunk's path is made from 64 hex digits and nothing else. `compressedSize` is at most `size + size / 64 + 4096`.
-4. Refuse if `minimumAppVersion` is newer than the app, and say that an app update is needed. Compare `avbKeySha256` with the app's [Android key](#android-key). Compare `sequence` with the installed one, as [below](#old-packages).
+4. Refuse if `minimumAppVersion` is newer than the app, and say that an app update is needed. Refuse if `android.avbKeySha256` is not the digest of the app's [Android key](#android-facts). Compare `sequence` with the installed one, as [below](#old-packages).
 5. If an instance already has this `identity`, there is nothing to download.
 6. Check free space for the chunks and the unpacked images.
 7. For each distinct chunk, skip it if a finished file has the right size and hash. Otherwise download to a `.part` file, continuing with a `Range` request if the server answers 206 and starting over if not. Check the size and hash of the whole file, not only the new part, then rename it. A dropped connection costs at most one chunk. If the `.part` file is already `compressedSize` bytes long, check it without another request. If it is longer or the hash is wrong, delete it and download the whole chunk once more. If the fresh copy fails too, stop with an error that names the chunk.
@@ -114,9 +164,11 @@ An old package keeps its valid signature. A server, or anyone who controls it, c
 
 `verify --installed-sequence` refuses a lower number. It doesn't compare identities.
 
-**What this doesn't stop.** A server can go on offering the installed version and hide a newer one. A Mac with no images yet has no record, so it accepts any validly signed package. The format has no expiry date, because a date nobody renews would stop downloads for everyone.
+**What this doesn't stop.** A server can go on offering the installed version and hide a newer one. A Mac with no images yet has no record, so only the app's own minimum stops an old package there. The format has no expiry date, because a date nobody renews would stop downloads for everyone.
 
-**Plan.** Two later changes close these gaps, and neither changes this format. First, the app ships with a minimum image `sequence`, raised in each app release. It refuses a package below it, so a server can't give a new install an image older than the app expects. The minimum always wins, also over a user who asks for an older image, because an app release raises it on purpose. Later, the signed [update feed](updates.md) also carries the newest image `sequence`. The app can then tell when an image server offers less than that. The feed has its own key and its own host, or a server that hides one could hide both.
+The app ships with a minimum image `sequence`, `ImageSource.minimumSequence`, which an app release raises on purpose. It refuses a package below it, so a server can't give a new install an image older than the app expects. The minimum always wins, also over a user who asks for an older image. `verify --minimum-sequence` makes the same check.
+
+**Plan.** Later, the signed [update feed](updates.md) also carries the newest image `sequence`. The app can then tell when an image server offers less than that. The feed has its own key and its own host, or a server that hides one could hide both.
 
 To add an expiry date later, put an optional `expires` field in the manifest, with a UTC time such as `2027-06-30T00:00:00Z`. It is covered by the signature. Readers written before then ignore it and keep working, so `format` stays `1`. Newer readers refuse a package whose time has passed. Re-sign the current manifest with a later time before it runs out. The chunks don't change. If old readers must obey the date too, raise `format` instead, which stops them from reading the package at all.
 
@@ -132,6 +184,9 @@ Chunk files never change under a given name, so they can be cached for good. Upl
 | Compressors at once | Every CPU, `--jobs` to change | Each holds one chunk and about 100 MiB of compressor state. |
 | Manifest | 16 MiB | Read into memory before the signature is checked. |
 | Signature | 1 KiB | The same. |
+| Facts file | 64 KiB | A real one is under 1 KiB. |
+| Fingerprint | 255 characters | Rejects nonsense. |
+| Rollback index | 1 to 2^53 | Exact in every JSON reader. |
 | Image | 1 TiB each | Rejects nonsense sizes. |
 | Fresh downloads of a bad chunk | 1 | A second failure means the server's copy is bad, so trying again won't help. Resuming after a dropped connection doesn't count. |
 | Decoder memory | 128 MiB, in this tool only | Enough for the xz preset used here. Apple's decoder has no such setting. |
