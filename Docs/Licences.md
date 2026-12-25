@@ -52,7 +52,7 @@ The rules behind those words are as follows.
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
-| `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | 27 [patches](../Tools/Engine/patches), our changes under Apache-2.0 | Notice, BSD text, Apache text |
+| `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | 43 [patches](../Tools/Engine/patches), our changes under Apache-2.0 | Notice, BSD text, Apache text |
 | Vulkan layer inside the engine, C layer | Avo, `engine/hvf/vmm/layer` | Same | BSD-3-Clause, with the engine crates | None | Notice, Text |
 | Vulkan layer inside the engine, `frag_outputs.c` and `.h` | Avo, `guest/gfxsync/src` | Same | Apache-2.0. We apply Avo's root licence, since the files have no header. | None | Text, Notice |
 | smoltcp | [smoltcp-rs/smoltcp](https://github.com/smoltcp-rs/smoltcp) | 0.14.0 | 0BSD | None. The offline build edits its manifest. | Nothing |
@@ -68,7 +68,7 @@ The rules behind those words are as follows.
 | log | [rust-lang/log](https://github.com/rust-lang/log) | 0.4.34 | MIT or Apache-2.0 | None | Notice, Text |
 | Rust standard library and its dependencies | [rust-lang/rust](https://github.com/rust-lang/rust/blob/main/COPYRIGHT) | **Not pinned.** Whatever stable toolchain builds. | Mostly Apache-2.0 or MIT. Some files differ. | None | Notice, Text for what the build collects |
 
-The crate versions come from the `Cargo.lock` in the pinned Avo archive. We worked out which crates the macOS build compiles from their manifests and did not run `cargo tree`. The `INDEX.txt` from a build is the check. The `--offline` build takes six of these crates from GitHub commits in [avo-vmm-crates.txt](../Tools/Engine/avo-vmm-crates.txt).
+The pinned Avo archive supplies `Cargo.lock`. Both engine builds use the 11 third-party crates listed here. We checked the versions against `cargo tree --frozen -p avo-vmm -e normal,build --target aarch64-apple-darwin` and each build's `INDEX.txt`. The `--offline` build takes six of these crates from GitHub commits in [avo-vmm-crates.txt](../Tools/Engine/avo-vmm-crates.txt).
 
 ## GPU renderer
 
@@ -283,7 +283,6 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 ## Not established
 
 - Exact Rust standard library version and notices, because the toolchain is not pinned.
-- The crate list from `cargo tree`.
 - Permission behind the Wine-derived code in MoltenVK, and the status of the ANGLE credit.
 - Whether patched gfxstream and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
 - Whether the stock notice of the composer module covers every tree in the composer table.

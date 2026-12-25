@@ -6,7 +6,7 @@ Neither script downloads an Avo release binary or starts a VM.
 
 ## Build the engine
 
-Use Xcode Command Line Tools, Python 3.9 or later and a current stable Rust toolchain. The toolchain needs its copyright report and the licence texts for its standard library dependencies. Some distributions supply those texts with `rust-src`.
+Use Xcode Command Line Tools, Python 3.9 or later and a current stable Rust toolchain. The toolchain needs its copyright report and the licence texts for its standard library dependencies. If you use rustup, run `rustup component add rust-src` to install the sources for the selected toolchain.
 
 ```sh
 Tools/Engine/build-avo-vmm.sh
@@ -202,9 +202,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURE
 cmake --build build --target gfxstream_backend
 xcrun clang++ -std=c++17 -O2 -I host/include host/tests/surface_copy_test.cpp \
     -framework IOSurface -framework IOKit -framework CoreFoundation -o build/surface_copy_test
-build/surface_copy_test /path/to/android-player/build/Renderer build/libgfxstream_backend.dylib
+build/surface_copy_test /path/to/Emulatte/build/Renderer build/libgfxstream_backend.dylib
 cmake --build build --target draw_count_test
-build/draw_count_test /path/to/android-player/build/Renderer
+build/draw_count_test /path/to/Emulatte/build/Renderer
 ```
 
 `draw_count_test` contains the tree's renderer code and takes only `lib64/vulkan` from that folder.
@@ -358,17 +358,18 @@ Build the app with `Tools/build-macos.sh`. Open **Android Runtime**, keep the co
 
 | App setting | Choose |
 | --- | --- |
-| Engine | `build/Engine/avo-vmm` for images signed with the app's key, or `avo-vmm-dev` for development images |
-| GPU renderer | The `build/Renderer` folder, or nothing for software rendering |
+| Engine | `build/Engine/avo-vmm` for signed images, or `build/Engine/avo-vmm-dev` for development images |
+| Android public key | For `avo-vmm`, the `.avbpubkey` file that [release.py](../../Android/Image/release/README.md#the-key-file) wrote beside the image folder. Leave it empty for `avo-vmm-dev` |
 | Android images | Your own image folder |
+| GPU renderer | The `build/Renderer` folder, or nothing for software rendering |
 
 The renderer folder holds `lib64/`, `licenses/` and `source.properties`. The renderer script replaces an existing `build/Renderer` only if it recognises it as its own.
 
 ## Bring your own image
 
-The scripts don't supply Android. Follow [the image guide](../../Android/Image/README.md) to build an ARM64 Cuttlefish `user` image with `EmulatteGuestService`. That image has not been built or booted yet.
+The scripts don't supply Android. Follow [the image guide](../../Android/Image/README.md) to build an ARM64 Cuttlefish `user` image with `EmulatteGuestService`. That image has not been built or booted yet. Without an AOSP build you can [repack a Google CI build](../../Android/Image/remix/README.md) for the developer engine, or [sign one with your own keys](../../Android/Image/release/README.md) for `avo-vmm`.
 
-The app requires these files to be present and non-empty in the image folder.
+An image set has these nine files.
 
 ```text
 boot.img          init_boot.img            vendor_boot.img
@@ -376,7 +377,7 @@ super.img         userdata.img             vbmeta.img
 vbmeta_system.img vbmeta_system_dlkm.img   vbmeta_vendor_dlkm.img
 ```
 
-Run [the image verifier](../../Android/Image/verify-images.md) before choosing the folder. The app checks that the files exist and have content. It can't authenticate an image. Google apps and Google service packages are not supplied.
+Run [the image verifier](../../Android/Image/verify-images.md) before choosing the folder. It expects all nine. At the first start the app checks that the eight system images are regular files with content. It always passes `--data-size-gib`, so the engine makes a blank data disk and leaves `userdata.img` unused. The app can't authenticate a folder you choose. `avo-vmm` [checks the images](#verified-boot) against the public key, and `avo-vmm-dev` checks nothing. Google apps and Google service packages are not supplied.
 
 ## Changes to engine behaviour
 
@@ -444,7 +445,7 @@ The one block of each partition is the top of its hash tree. It tells a folder t
 
 `instance.manifest` keeps the highest rollback index of each image that a confirmed release had. The engine refuses an image with a lower one. `--avb-min-rollback INDEX` sets a floor for all images on top, whatever the manifest says. It covers a first install, a start, `update` and `--revert`. `update` checks only the new images, so an instance whose release fell below the floor can't start but can still update. **An app must never carry a floor above the newest release it can install.**
 
-Android gets `verifiedbootstate=green`, `vbmeta.device_state=locked`, `vbmeta.public_key_digest`, the vbmeta size and digest, and `veritymode=enforcing`. When dm-verity finds a block that it can't repair, Android restarts. The engine then exits with 78 instead of starting it again, because the block would still be damaged.
+Android gets `verifiedbootstate=green`, `vbmeta.device_state=locked`, `vbmeta.public_key_digest`, the vbmeta size and digest, and `veritymode=enforcing`. When dm-verity finds a block that it can't repair, Android restarts. The engine then exits with 78 instead of starting it again, because the block would still be damaged. We have not seen that exit with a guest. Under an earlier version of the check, such damage left Android in a restart loop.
 
 Three things hold against a program that runs as the same user on this Mac, because the signed app passes them in or checks them itself. They are the key, the lowest rollback index and the lowest image sequence. Everything in the instance folder protects against accidents and against the guest, and not against such a program. It can change the manifest and compute its sum again.
 
@@ -501,6 +502,8 @@ By default both engines refuse connections from Android to the Mac and to its lo
 TCP gets a reset. The engine drops UDP and echo requests. The log has a refusal at most once a minute for each protocol and port, with port 0 for echo, and leaves the address out. Discovery messages to multicast and broadcast addresses, such as mDNS, go nowhere and are not logged.
 
 macOS may still ask for [Local Network permission](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) when Android may reach local networks. That decision covers the Mac app and its helpers. The flag is for one instance.
+
+The app passes `--allow-local-network` for an instance once somebody turns on **Allow Android apps to reach your local network** in **Sharing**. The switch appears while the app's own engine runs, and a change takes effect at the next start. The app has no switch for `--allow-host-loopback` and never passes it.
 
 | Destination | Rule |
 | --- | --- |
@@ -696,7 +699,7 @@ CPU time of the engine per frame at 2560 × 1440 and 144 Hz, on an M3 Pro that w
 This test needs a renderer and this Mac's GPU, so `cargo test` skips it. It drives the engine through its virtio queue and control socket and checks every pixel. Add `EMULATTE_SURFACE_PROBE` with the path of a built `SurfaceProbe` to include that as a consumer, an intruder and a consumer that is killed. `EMULATTE_SURFACE_TIMES=1` measures the table instead.
 
 ```sh
-EMULATTE_RENDERER=/path/to/android-player/build/Renderer TMPDIR=/tmp/avo \
+EMULATTE_RENDERER=/path/to/Emulatte/build/Renderer TMPDIR=/tmp/avo \
     cargo test --locked -p avo-vmm -- --ignored --nocapture surfaces_with_a_renderer
 ```
 
@@ -766,11 +769,11 @@ The footprint of the engine, which Activity Monitor shows as its memory, can be 
 
 ### Free disk space
 
-`userdata.img` starts as a sparse file and grows as Android writes. Without `--return-free-space` it never shrinks, also after Android deletes something. Android can still tell the engine which parts are free. The engine counts them in `stats`, answers `ok` and leaves the file alone. So you can measure what the flag would give back.
+`userdata.img` starts as a sparse file and grows as Android writes. Without `--return-free-space` it never shrinks, also after Android deletes something. Android can still tell the engine which parts are free. The engine counts them in `stats` and leaves the file alone. So you can measure what the flag would give back. The app doesn't pass the flag.
 
 With the flag, the engine punches holes in `userdata.img` where Android says that nothing is left. Android reads zeros from a hole until it writes there again. These are the rules.
 
-- Only the data disk takes part. The engine checks every range of a request first, and changes nothing if one is wrong.
+- Only the data disk takes part. The engine checks every range of a request first, and changes nothing if one is wrong. Android then gets an error, also without the flag.
 - It gives back whole blocks of the Mac's file system, which are 4 KiB on APFS, and leaves smaller ends alone.
 - If the Mac can't punch a hole, Android gets an error for that request. The engine doesn't try again.
 - Space comes back only when nothing else shares it. While an [update](#update-an-instance) is pending, the disks from before it still use theirs and stay as they are. APFS snapshots and other clones of the file do the same.
@@ -846,8 +849,8 @@ Ignore keys you don't know.
 #### Update an instance
 
 ```sh
-avo-vmm update IMAGES --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
-avo-vmm update --revert [--if-unstarted N] --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
+build/Engine/avo-vmm update IMAGES --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
+build/Engine/avo-vmm update --revert [--if-unstarted N] --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
 ```
 
 The developer engine refuses updates because it does not verify image signatures.
@@ -928,9 +931,11 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-Patches 0033 to 0038 have not run with Android.
+Patches 0033 to 0038 have not run with Android. Neither has the current form of patch 0043, which verifies the images. Nobody has started a packaged app either, so no complete release has booted.
 
-The engine's own tests pass for both engines, with 322 passed and 5 ignored for `avo-vmm`, and 301 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed releases on an M3 Pro and refused changed ones. This version has not run with a guest.
+The engine's own tests pass for both engines, with 322 passed and 5 ignored for `avo-vmm`, and 301 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
+
+The release engine's runs with stock and remixed images are from before patch 0043. It refuses those images now. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed test releases on an M3 Pro and refused changed ones.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
