@@ -15,7 +15,7 @@ concurrency:
 jobs:
   macos:
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build
@@ -26,24 +26,27 @@ jobs:
         run: |
           export FLAKE_FOLDER="$RUNNER_TEMP/flake"
           mkdir -p "$FLAKE_FOLDER"
-          run() {
-            swift test --skip-build --ignore-lock -Xswiftc -warnings-as-errors --filter "$1" 2>&1 \
-              | grep --line-buffered -E "PROBE|✘|Test run with|uses the hard|no hardware" | cut -c1-900
+          one() {
+            log="$FLAKE_FOLDER/$1.log"
+            if swift test --skip-build --ignore-lock -Xswiftc -warnings-as-errors --filter "$2" > "$log" 2>&1
+            then
+              echo "pass $1 $(grep -c 'Test keepsAStillStretchOfManyHours() passed' "$log")"
+              grep "no free hardware" "$log" || true
+              rm "$log"
+            else echo "fail $1"; grep -E "✘|↳|error" "$log" | cut -c1-900 || tail -20 "$log"
+            fi
           }
-          limited() {
-            "$@" &
-            for second in $(seq 1 180); do jobs -r | grep -q . || return 0; sleep 1; done
-            echo "STUCK $*"
-            pkill -f swiftpm-testing-helper || true
-            wait || true
-          }
-          several() {
-            for copy in $(seq 1 "$1"); do FLAKE_LABEL="processes $1" run readsKnownMovie & done
-            wait
-          }
-          limited run writesKnownMovie
-          limited run readsWhileEncodersAreHeld
-          for copies in 1 2 4 8; do limited several "$copies"; done
+          for i in $(seq 1 50); do one "quiet-$i" CaptureTests; done
+          for copies in 2 4 8; do
+            for round in $(seq 1 8); do
+              for copy in $(seq 1 "$copies"); do one "load$copies-$round-$copy" CaptureTests & done
+              wait
+            done
+          done
+          sed -i '' 's/longestSampleTicks: Int64 = 3_600 /longestSampleTicks: Int64 = 3_600_000 /' Runtime/Capture/MovieFile.swift
+          git diff --stat
+          swift build --build-tests -Xswiftc -warnings-as-errors > /dev/null
+          for i in 1 2 3; do one "withoutfix-$i" "keepsAStillStretch|recordsOnTheHardware"; done
           true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
