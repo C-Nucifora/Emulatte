@@ -1,4 +1,4 @@
-#if os(macOS)
+#if canImport(APKInspector)
   import Foundation
   import Testing
 

@@ -62,6 +62,14 @@ let package = Package(
     case "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
       "GameControlsTests", "EngineClient", "PlayerInputTests":
       break
+    case "APKInspector":
+      target.dependencies = ["zlib"]
+    case "PlayerCoreTests":
+      target.dependencies = ["APKInspector", "zlib"]
+      target.exclude = [
+        "CameraSharingTests.swift", "DiagnosticsBundleTests.swift", "LocationFeedTests.swift",
+        "RuntimeGatesTests.swift",
+      ]
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]
     case "GameControls":
@@ -77,4 +85,5 @@ let package = Package(
     }
     return false
   }
+  package.targets.append(.systemLibrary(name: "zlib", path: "Shared/Linux/zlib"))
 #endif

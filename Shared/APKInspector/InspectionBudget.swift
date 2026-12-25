@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
 import Foundation
 import Synchronization
 
@@ -124,15 +128,21 @@ package enum FreeSpace {
   /// Space a new file can use, including what macOS would clear to make room. Some volumes
   /// report zero for the second figure.
   package static func bytes(at folder: URL) -> UInt64? {
-    var folder = folder
-    folder.removeAllCachedResourceValues()
-    let values = try? folder.resourceValues(forKeys: [
-      .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
-    ])
-    let sizes = [
-      values?.volumeAvailableCapacity.map(Int64.init),
-      values?.volumeAvailableCapacityForImportantUsage,
-    ]
-    return sizes.compactMap { $0 }.max().map { UInt64(max($0, 0)) }
+    #if canImport(Darwin)
+      var folder = folder
+      folder.removeAllCachedResourceValues()
+      let values = try? folder.resourceValues(forKeys: [
+        .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
+      ])
+      let sizes = [
+        values?.volumeAvailableCapacity.map(Int64.init),
+        values?.volumeAvailableCapacityForImportantUsage,
+      ]
+      return sizes.compactMap { $0 }.max().map { UInt64(max($0, 0)) }
+    #else
+      var info = statvfs()
+      guard statvfs(folder.path, &info) == 0 else { return nil }
+      return UInt64(info.f_bavail) * UInt64(info.f_frsize)
+    #endif
   }
 }

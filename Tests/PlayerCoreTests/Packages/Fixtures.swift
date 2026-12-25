@@ -1,4 +1,4 @@
-#if os(macOS)
+#if canImport(APKInspector)
   import Foundation
   import Testing
 
@@ -62,9 +62,13 @@
     var output = Data()
     var directory = Data()
     for file in files {
-      // Foundation's zlib algorithm emits the raw DEFLATE stream that ZIP expects.
-      let payload =
-        try file.deflated ? (file.data as NSData).compressed(using: .zlib) as Data : file.data
+      #if canImport(Darwin)
+        // Foundation's zlib algorithm emits the raw DEFLATE stream that ZIP expects.
+        let payload =
+          try file.deflated ? (file.data as NSData).compressed(using: .zlib) as Data : file.data
+      #else
+        let payload = try file.deflated ? deflateFixture(file.data) : file.data
+      #endif
       var fields = Data()
       for value in [20, 0, file.deflated ? 8 : 0, 0, 0x21] { fields.append16(value) }
       fields.append32(Int(CRC32.checksum(file.data)))

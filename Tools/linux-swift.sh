@@ -60,7 +60,7 @@ tar -xzf swift.tar.gz
 # each package against its signed indexes. Unpack them beside Swift.
 if [[ $ID$VERSION_ID == debian13 && ! -e /usr/include/stdio.h ]]; then
   apt-get download libc6-dev linux-libc-dev libgcc-14-dev libstdc++-14-dev \
-    libncurses6 libatomic1 zlib1g-dev >&2
+    libncurses6 libatomic1 zlib1g zlib1g-dev >&2
   for deb in *.deb; do dpkg-deb -x "$deb" "$name"; done
   triple=$(uname -m)-linux-gnu
   tools=$name/usr/bin

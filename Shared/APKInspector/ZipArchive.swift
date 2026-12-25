@@ -1,7 +1,15 @@
 // Adapted from Avo by the Avo contributors, Apache-2.0.
 // Modified for APKInspector. See ThirdParty/AvoPackages for source and changes.
 
-import Darwin
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+
+  private extension stat {
+    var st_mtimespec: timespec { st_mtim }
+  }
+#endif
 import Foundation
 import zlib
 

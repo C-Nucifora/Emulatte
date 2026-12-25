@@ -1,7 +1,9 @@
-#if os(macOS)
-  import CoreGraphics
+#if canImport(APKInspector)
   import Foundation
-  import ImageIO
+  #if canImport(ImageIO)
+    import CoreGraphics
+    import ImageIO
+  #endif
   import Testing
 
   @testable import APKInspector
@@ -144,6 +146,7 @@
 
     // MARK: Icons
 
+    #if canImport(ImageIO)
     @Test func onlyPNGJPEGAndWebPReachTheImageDecoder() throws {
       let png = try #require(Data(base64Encoded: onePixelPNG))
       #expect(IconImage.decode(png)?.width == 1)
@@ -171,6 +174,8 @@
       #expect(CGImageDestinationFinalize(destination))
       #expect((IconImage.decode(png as Data) != nil) == decodes)
     }
+
+    #endif
 
     @Test func anIconInAnotherFormatIsLeftOut() throws {
       func icon(_ data: Data) throws -> PackageIcon? {
