@@ -254,8 +254,11 @@ class Android:
                 self.settings[key] = self.last[key] = fields[key]
         return dict(following=sorted(DEFAULTS.keys() - self.held), held=sorted(self.held))
 
+    def installed_activity(self, package):
+        return self.vdm.launcher(package) if self.vdm else package + ".Main"
+
     def launcher_entries(self):
-        apps = [dict(package=p, activity=p + ".Main", label=p) for p in self.installed]
+        apps = [dict(package=p, activity=self.installed_activity(p), label=p) for p in self.installed]
         return [dict(a, versionName="1", versionCode=1, category=-1, system=a is self.app)
                 for a in [self.app, *apps]]
 

@@ -250,11 +250,13 @@ class VirtualWindows(unittest.TestCase):
 
     def test_launch_needs_the_listed_activity(self):
         sim, guest = self.guest(True)
+        sim.vdm.launchers[vdm.SETTINGS] = "com.android.settings.Settings"
         listed = {app["package"]: app["activity"] for app in guest.call("list")["apps"]}
+        self.assertEqual(listed[vdm.SETTINGS], "com.android.settings.Settings")
         with guest.request("vdm.session") as (sock, control):
             _, identity = self.open_window(sock, control)
             window = sim.vdm.session.windows[17]
-            wrong = (vdm.SETTINGS + ".Hidden", ".Main", "", 7, None, listed[vdm.PACKAGES[0]])
+            wrong = (vdm.SETTINGS + ".Main", ".Main", "", 7, None, listed[vdm.PACKAGES[0]])
             for request, activity in enumerate(wrong, 2):
                 with self.subTest(activity=activity):
                     self.refuse(sock, control, "vdm.launch", request, activity=activity, **identity)
@@ -264,8 +266,36 @@ class VirtualWindows(unittest.TestCase):
             # The next reply follows the refusals directly, so none of them sent an event.
             send_json(sock, "vdm.launch", request=9, activity=listed[vdm.SETTINGS], **identity)
             self.assertEqual(receive(control)["request"], 9)
-            self.assertEqual(receive(control)["event"], "top")
+            event = receive(control)
+            self.assertEqual((event["event"], event["activity"]), ("top", listed[vdm.SETTINGS]))
             self.assertEqual(window.version, 1)
+
+    def test_launch_can_draw_without_confirming_the_requested_package(self):
+        other = vdm.PACKAGES[0]
+        for faults in (dict(no_top=True), dict(top_package=other)):
+            with self.subTest(faults=faults):
+                sim, guest = self.guest(True)
+                sim.vdm.faults.update(faults)
+                with guest.request("vdm.session") as (sock, control):
+                    session, identity = self.open_window(sock, control)
+                    with self.attach(guest, session, identity) as (client, frames):
+                        self.picture(frames, identity, 1, 0)
+                        send_json(client, "vdm.release", sequence=1, **identity)
+                        send_json(sock, "vdm.launch", request=2, activity=vdm.SETTINGS + ".Main",
+                                  **identity)
+                        reply = receive(control)
+                        self.assertEqual(reply["request"], 2)
+                        self.picture(frames, identity, 2, 1)
+                        send_json(client, "vdm.release", sequence=2, **identity)
+                        # Close gives us a definite next reply even when no top event arrives.
+                        send_json(sock, "vdm.close", request=3, **identity)
+                        if "top_package" in faults:
+                            self.assertEqual(receive(control), dict(
+                                v=1, ok=True, event="top", package=other, activity=other + ".Main",
+                                display=reply["display"], **identity))
+                        self.assertEqual(receive(control), dict(reply, request=3))
+                        self.assertEqual(frames.read(1), b"")
+                        self.assertFalse(sim.vdm.session.windows)
 
     def open_another(self, sock, control, window, request, package=vdm.SETTINGS):
         send_json(sock, "vdm.open", window=window, request=request, package=package,

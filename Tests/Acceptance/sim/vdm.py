@@ -62,6 +62,7 @@ class Session:
 class VirtualWindows:
     def __init__(self, **faults):
         self.faults = faults
+        self.launchers = {}
         self.changed = threading.Condition()
         self.session, self.sessions, self.generation = None, 0, 0
         self.drags = []
@@ -69,6 +70,9 @@ class VirtualWindows:
         self.issued = 0
         self.associated = False
         self.locked = False
+
+    def launcher(self, package):
+        return self.launchers.get(package, package + ".Main")
 
     def lock(self, locked):
         with self.changed:
@@ -141,7 +145,8 @@ class VirtualWindows:
         idle = None
         if op in ("vdm.launch", "vdm.replay"):
             # Every simulated app exports one launcher, under the name the list operation gives.
-            if op == "vdm.launch" and command.get("activity") != window.package + ".Main":
+            activity = self.launcher(window.package)
+            if op == "vdm.launch" and command.get("activity") != activity:
                 return session.write(request=request, error="IllegalArgumentException")
             if op == "vdm.replay":
                 # Like LaunchTokens, a refused replay keeps the ticket for the right window.
@@ -149,20 +154,22 @@ class VirtualWindows:
                 if ticket in window.tickets or session.tickets.get(ticket) != window.package:
                     return session.write(request=request, error="IllegalArgumentException")
                 del session.tickets[ticket]
-            event = dict(event="top", package=window.package, activity=window.package + ".Main")
             blocked = self.faults.get("block_launch")
             if blocked:
                 # Android accepts the start, then its window policy refuses the activity.
                 # The display keeps its picture and no top activity follows.
-                event["event"] = "blocked"
+                event = dict(event="blocked", package=window.package, activity=activity)
                 if blocked == "ticket":
                     self.issued += 1
                     event["ticket"] = ticket = f"blocked-{self.issued}"
                     session.tickets[ticket] = window.package
                     window.tickets.add(ticket)
+                events.append(event)
             else:
                 window.version += 1
-            events.append(event)
+                if not self.faults.get("no_top"):
+                    package = self.faults.get("top_package", window.package)
+                    events.append(dict(event="top", package=package, activity=self.launcher(package)))
         elif op == "vdm.touch":
             if command["action"] == "move":
                 window.dragging = True

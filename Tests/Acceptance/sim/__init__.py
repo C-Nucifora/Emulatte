@@ -442,7 +442,7 @@ class Simulator(Android):
                 package = req["package"]
                 if screen.display != req["display"]:
                     continue
-                if package in self.installed and req["activity"] == package + ".Main":
+                if package in self.installed and req["activity"] == self.installed_activity(package):
                     behaviour = self.behaviours.get(package, "static")
                 elif package == self.app["package"] and req["activity"] == self.app["activity"]:
                     behaviour = "transition" if "frozen" in self.faults else "static"
