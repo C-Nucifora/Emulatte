@@ -4,8 +4,14 @@ import Testing
 
 @testable import WindowCapture
 
-@Suite("Flake probe", .serialized)
+@Suite(
+  "Flake probe", .serialized,
+  .enabled(if: ProcessInfo.processInfo.environment["FLAKE_FOLDER"] != nil))
 struct FlakeProbe {
+  private func say(_ text: String) {
+    FileHandle.standardError.write(Data("PROBE\(text)\n".utf8))
+  }
+
   private func write(_ url: URL) async throws -> Int {
     let recorder = try makeRecorder(url)
     try await recorder.appendAndSettle(Pixels(width: 320, height: 240, .red), at: 0)
@@ -32,7 +38,7 @@ struct FlakeProbe {
   @Test func writesTheSameSamplesEveryTime() async throws {
     let folder = try TestFolder()
     var tally: [String: Int] = [:]
-    for index in 0..<200 {
+    for index in 0..<100 {
       let url = folder.file("\(index).mp4")
       do {
         let written = try await write(url)
@@ -40,15 +46,15 @@ struct FlakeProbe {
         tally["written \(written) raw \(count)", default: 0] += 1
       } catch { tally["\(error)", default: 0] += 1 }
     }
-    for (key, value) in tally { print("PROBE serial \(value)x \(key)") }
+    for (key, value) in tally { say(" serial \(value)x \(key)") }
   }
 
   @Test func readsOneFileManyTimesAtOnce() async throws {
     let folder = try TestFolder()
     let url = folder.file()
     _ = try await write(url)
-    print("PROBE raw \(try await raw(url))")
-    for readers in [1, 4, 8, 16, 32, 64, 128] {
+    say(" raw \(try await raw(url))")
+    for readers in [1, 4, 8, 12, 16, 24, 32] {
       let results = await withTaskGroup(of: String.self) { group in
         for _ in 0..<readers {
           group.addTask {
@@ -57,7 +63,7 @@ struct FlakeProbe {
         }
         return await group.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
       }
-      for (key, value) in results { print("PROBE readers \(readers): \(value)x \(key)") }
+      for (key, value) in results { say(" readers \(readers): \(value)x \(key)") }
     }
   }
 
@@ -65,7 +71,7 @@ struct FlakeProbe {
     let folder = try TestFolder()
     let url = folder.file()
     _ = try await write(url)
-    for load in [4, 8, 16, 32] {
+    for load in [2, 4, 8, 16] {
       let results = await withTaskGroup(of: String.self) { group in
         for index in 0..<load {
           group.addTask {
@@ -83,7 +89,7 @@ struct FlakeProbe {
         }
         return await group.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
       }
-      for (key, value) in results { print("PROBE mixed \(load): \(value)x \(key)") }
+      for (key, value) in results { say(" mixed \(load): \(value)x \(key)") }
     }
   }
 }
