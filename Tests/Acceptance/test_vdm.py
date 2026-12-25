@@ -241,3 +241,28 @@ class VirtualWindows(unittest.TestCase):
             self.assertNotEqual(again["session"], ready["session"])
             with self.assertRaisesRegex(Rejected, "no matching session"):
                 guest.call("vdm.frames", **identity)
+
+    def refuse(self, sock, control, op, request, **fields):
+        send_json(sock, op, request=request, **fields)
+        with self.assertRaises(Rejected) as refused:
+            receive(control)
+        self.assertEqual(refused.exception.args, ("IllegalArgumentException",))
+
+    def test_launch_needs_the_listed_activity(self):
+        sim, guest = self.guest(True)
+        listed = {app["package"]: app["activity"] for app in guest.call("list")["apps"]}
+        with guest.request("vdm.session") as (sock, control):
+            _, identity = self.open_window(sock, control)
+            window = sim.vdm.session.windows[17]
+            wrong = (vdm.SETTINGS + ".Hidden", ".Main", "", 7, None, listed[vdm.PACKAGES[0]])
+            for request, activity in enumerate(wrong, 2):
+                with self.subTest(activity=activity):
+                    self.refuse(sock, control, "vdm.launch", request, activity=activity, **identity)
+            self.refuse(sock, control, "vdm.launch", 8, **identity)
+            self.assertEqual(window.version, 0)
+
+            # The next reply follows the refusals directly, so none of them sent an event.
+            send_json(sock, "vdm.launch", request=9, activity=listed[vdm.SETTINGS], **identity)
+            self.assertEqual(receive(control)["request"], 9)
+            self.assertEqual(receive(control)["event"], "top")
+            self.assertEqual(window.version, 1)

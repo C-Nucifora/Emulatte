@@ -136,6 +136,9 @@ class VirtualWindows:
         events = []
         idle = None
         if op in ("vdm.launch", "vdm.replay"):
+            # Every simulated app exports one launcher, under the name the list operation gives.
+            if op == "vdm.launch" and command.get("activity") != window.package + ".Main":
+                return session.write(request=request, error="IllegalArgumentException")
             if op == "vdm.replay" and session.tickets.pop(command["ticket"], None) != window.package:
                 return session.write(request=request, error="IllegalArgumentException")
             events.append(dict(event="top", package=window.package,
