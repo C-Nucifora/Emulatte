@@ -151,20 +151,25 @@ final class AppWindow implements AutoCloseable {
     }
 
     void touch(JSONObject request) {
-        int action = switch (string(request, "action")) {
-            case "down" -> VirtualTouchEvent.ACTION_DOWN;
-            case "move" -> VirtualTouchEvent.ACTION_MOVE;
-            case "up" -> VirtualTouchEvent.ACTION_UP;
-            case "cancel" -> VirtualTouchEvent.ACTION_CANCEL;
-            default -> throw new IllegalArgumentException("unknown touch action");
-        };
-        mTouch.sendTouchEvent(new VirtualTouchEvent.Builder()
-                .setAction(action).setPointerId(integer(request, "pointer"))
-                .setToolType(action == VirtualTouchEvent.ACTION_CANCEL
+        TouchPhase phase = TouchPhase.parse(string(request, "action"));
+        VirtualTouchEvent.Builder event = new VirtualTouchEvent.Builder()
+                .setAction(switch (phase) {
+                    case DOWN -> VirtualTouchEvent.ACTION_DOWN;
+                    case MOVE -> VirtualTouchEvent.ACTION_MOVE;
+                    case UP -> VirtualTouchEvent.ACTION_UP;
+                    case CANCEL -> VirtualTouchEvent.ACTION_CANCEL;
+                })
+                .setPointerId(integer(request, "pointer"))
+                .setToolType(phase == TouchPhase.CANCEL
                         ? VirtualTouchEvent.TOOL_TYPE_PALM : VirtualTouchEvent.TOOL_TYPE_FINGER)
                 .setX(Geometry.axis(integer(request, "x"), mSize.width(), mAxes.width()))
-                .setY(Geometry.axis(integer(request, "y"), mSize.height(), mAxes.height()))
-                .build());
+                .setY(Geometry.axis(integer(request, "y"), mSize.height(), mAxes.height()));
+        if (phase.touching) {
+            // Without pressure Android delivers hover events and no tap.
+            event.setPressure(TouchPhase.FULL_PRESSURE)
+                    .setMajorAxisSize(TouchPhase.CONTACT_SIZE);
+        }
+        mTouch.sendTouchEvent(event.build());
     }
 
     void key(JSONObject request) {

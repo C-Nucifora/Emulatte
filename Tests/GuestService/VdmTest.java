@@ -16,6 +16,16 @@ final class VdmTest {
         reject(() -> Geometry.axis(10, 10, 20));
         System.out.println("pass: geometry, stride-free byte counts and scaled touch axes");
 
+        check(TouchPhase.parse("down") == TouchPhase.DOWN && TouchPhase.DOWN.touching);
+        check(TouchPhase.parse("move") == TouchPhase.MOVE && TouchPhase.MOVE.touching);
+        check(TouchPhase.parse("up") == TouchPhase.UP && !TouchPhase.UP.touching);
+        check(TouchPhase.parse("cancel") == TouchPhase.CANCEL && !TouchPhase.CANCEL.touching);
+        check(TouchPhase.FULL_PRESSURE > 0 && TouchPhase.FULL_PRESSURE <= 255);
+        check(TouchPhase.CONTACT_SIZE > 0);
+        reject(() -> TouchPhase.parse("hover"));
+        reject(() -> TouchPhase.parse("DOWN"));
+        System.out.println("pass: touch contacts carry pressure, lifts and cancels do not");
+
         LaunchTokens<String> tokens = new LaunchTokens<>();
         String ticket = tokens.issue(42, "browser", "view");
         reject(() -> tokens.take(ticket, 42, "browser"));
