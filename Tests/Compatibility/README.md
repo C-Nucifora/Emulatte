@@ -29,7 +29,11 @@ python3 -B -m unittest discover -s Tests/Compatibility
 
 ## Predict compatibility from a probe report
 
-Collect a schema-1 capability report from a running guest with [Android capability probe](../Probe/README.md), then pass it to `predict.py` before downloading or installing the full set:
+Collect a report from a running guest with the [Android capability probe](../Probe/README.md).
+The predictor accepts schemas 1 and 2. Run it before downloading or installing the full set.
+Schema 1 leaves library requirements unknown. Schema 2 checks `sharedLibraries` and
+`nativeLibraries`. If the probe could not read a library list in full, an unlisted
+library stays unknown.
 
 ```sh
 python3 -B Tests/Compatibility/predict.py report.json

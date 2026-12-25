@@ -23,11 +23,11 @@ if str(COMPAT_DIR) not in sys.path:
 import predict  # noqa: E402
 
 
-def make_full_report() -> Dict[str, Any]:
-    """Synthetic schema-1 probe report offering every probed capability."""
+def make_full_report(schema: int = 1) -> Dict[str, Any]:
+    """Synthetic report offering every capability the schema can measure."""
     vk_features = {name: True for name in predict.VULKAN_LEVEL_1_FEATURES}
-    return {
-        "schema": 1,
+    report = {
+        "schema": schema,
         "errors": [],
         "build": {
             "fingerprint": "emulatte/aosp_player_cf_arm64:17/TEST:user/release-keys",
@@ -183,10 +183,22 @@ def make_full_report() -> Dict[str, Any]:
         },
     }
 
+    if schema == 2:
+        report["sharedLibraries"] = ["android.test.runner"]
+        report["nativeLibraries"] = ["libvulkan.so"]
+        gpu = report["graphics"]["vulkan"]["devices"][0]
+        gpu["limits"] = {"maxPerStageDescriptorStorageBuffers": 16}
+        gpu["queueFamilies"] = [{"index": 0, "count": 1, "flags": 7}]
+        gpu["features"].update(variablePointers=True, samplerYcbcrConversion=True)
+    return report
 
-def make_no_aep_no_vulkan_report() -> Dict[str, Any]:
-    """Synthetic schema-1 probe report lacking the Android Extension Pack and Vulkan."""
-    report = make_full_report()
+
+def make_no_aep_no_vulkan_report(schema: int = 1) -> Dict[str, Any]:
+    """Synthetic report lacking the Android Extension Pack, Vulkan and optional libraries."""
+    report = make_full_report(schema)
+    if schema == 2:
+        report["sharedLibraries"] = []
+        report["nativeLibraries"] = []
     report["graphics"]["extensionPack"] = False
     report["graphics"]["es3"]["extensions"] = [
         e for e in report["graphics"]["es3"]["extensions"] if e != "GL_ANDROID_extension_pack_es31a"
@@ -241,6 +253,45 @@ class TestPredictCorpus(unittest.TestCase):
         self.assertEqual(result["summary"]["unknown"], 1)
         self.assertEqual(result["summary"]["expected_to_run"], len(self.apps) - 5)
 
+    def test_schema_two_resolves_runner_in_both_reports(self):
+        for report, status, failures in (
+            (make_full_report(2), predict.STATUS_RUN, 0),
+            (make_no_aep_no_vulkan_report(2), predict.STATUS_FAIL, 5),
+        ):
+            with self.subTest(status=status):
+                result = predict.predict_all(self.apps, report)
+                self.assertEqual(result["report_schema"], 2)
+                self.assertEqual(result["summary"]["expected_to_fail"], failures)
+                self.assertEqual(result["summary"]["unknown"], 0)
+                aat = next(row for row in result["apps"] if row["id"] == "aat")
+                self.assertEqual(aat["status"], status)
+                if failures:
+                    self.assertIn("android.test.runner", aat["reason"])
+
+    def test_schema_one_guest_with_gles_31(self):
+        report = make_full_report()
+        graphics = report["graphics"]
+        graphics["reported"] = report["features"]["reqGlEsVersion"] = "3.1"
+        graphics["es3"]["version"] = "OpenGL ES 3.1"
+        graphics["extensionPack"] = False
+        graphics["es3"]["extensions"].remove("GL_ANDROID_extension_pack_es31a")
+        del report["features"]["android.hardware.opengles.aep"]
+        graphics["vulkan"]["instanceVersion"] = "1.4.323"
+        gpu = graphics["vulkan"]["devices"][0]
+        gpu["apiVersion"] = "1.4.323"
+        gpu["features"]["geometryShader"] = False
+        report["features"]["android.hardware.vulkan.version"] = 0x00404000
+        report["features"]["android.hardware.vulkan.level"] = 0
+        result = predict.predict_all(self.apps, report)
+        self.assertEqual(result["summary"]["expected_to_run"], len(self.apps) - 2)
+        self.assertEqual({r["id"]: r["status"] for r in result["apps"] if r["status"] != predict.STATUS_RUN},
+                         {"azahar": predict.STATUS_FAIL, "aat": predict.STATUS_UNKNOWN})
+
+    def test_rejects_unsupported_report_schema(self):
+        for schema in (None, True, 0, 3, "2"):
+            with self.subTest(schema=schema), self.assertRaises(ValueError):
+                predict.predict_all(self.apps, {"schema": schema})
+
     def test_cli_text_and_json_always_exit_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             report_path = Path(tmp) / "no_aep.json"
@@ -287,6 +338,30 @@ class TestPredictRules(unittest.TestCase):
         }
         app.update(overrides)
         return app
+
+    def test_library_requirements_distinguish_absent_and_unreadable_lists(self):
+        for requirement, field, name in (
+            ("required_libraries", "sharedLibraries", "android.test.runner"),
+            ("required_native_libraries", "nativeLibraries", "libvulkan.so"),
+        ):
+            with self.subTest(field=field):
+                app = self._base_app(**{requirement: [name]})
+                self.assertEqual(predict.predict_app(app, make_full_report())["status"], predict.STATUS_UNKNOWN)
+                report = make_full_report(2)
+                self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
+                report[field] = []
+                result = predict.predict_app(app, report)
+                self.assertEqual(result["status"], predict.STATUS_FAIL)
+                self.assertEqual(result["reasons"][0]["probe_field"], field)
+                del report[field]
+                self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_UNKNOWN)
+
+    def test_partial_native_library_list_only_confirms_present_names(self):
+        report = make_full_report(2)
+        report["errors"].append({"path": "nativeLibraries./vendor/etc/public.libraries.txt"})
+        for library, status in (("libvulkan.so", predict.STATUS_RUN), ("libother.so", predict.STATUS_UNKNOWN)):
+            app = self._base_app(required_native_libraries=[library])
+            self.assertEqual(predict.predict_app(app, report)["status"], status)
 
     def test_aep_requires_both_feature_and_driver_extension(self):
         report = make_full_report()

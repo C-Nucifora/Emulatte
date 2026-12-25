@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Predict which compatibility-corpus apps can run on a probed Android guest.
 
-Reads Tests/Compatibility/apps.json and a schema-1 JSON report from Tests/Probe,
+Reads Tests/Compatibility/apps.json and a schema 1 or 2 JSON report from Tests/Probe,
 compares each app's APK-declared requirements against the exact probe fields that
 answer them, and prints one line per app plus a summary by reason.
 
@@ -830,51 +830,28 @@ def _check_screens(
     ]
 
 
-def _check_libraries(app: Dict[str, Any], report: Dict[str, Any]) -> List[Dict[str, str]]:
+def _check_libraries(
+    app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, Dict[str, Any]]
+) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
-    shared_libs = report.get("sharedLibraries")
-    for lib in app.get("required_libraries") or []:
-        if isinstance(shared_libs, list):
-            if lib not in shared_libs:
-                out.append(
-                    _finding(
-                        STATUS_FAIL,
-                        f"required_libraries:{lib}",
-                        "sharedLibraries",
-                        f"missing shared library {lib}",
-                    )
-                )
-        else:
-            out.append(
-                _finding(
-                    STATUS_UNKNOWN,
-                    f"required_libraries:{lib}",
-                    "sharedLibraries",
-                    f"cannot check required shared library {lib} (probe schema 1 omits sharedLibraries)",
-                )
-            )
-
-    native_libs = report.get("nativeLibraries")
-    for lib in app.get("required_native_libraries") or []:
-        if isinstance(native_libs, list):
-            if lib not in native_libs:
-                out.append(
-                    _finding(
-                        STATUS_FAIL,
-                        f"required_native_libraries:{lib}",
-                        "nativeLibraries",
-                        f"missing native library {lib}",
-                    )
-                )
-        else:
-            out.append(
-                _finding(
-                    STATUS_UNKNOWN,
-                    f"required_native_libraries:{lib}",
-                    "nativeLibraries",
-                    f"cannot check required native library {lib} (probe schema 1 omits nativeLibraries)",
-                )
-            )
+    for requirement, field, kind in (
+        ("required_libraries", "sharedLibraries", "shared"),
+        ("required_native_libraries", "nativeLibraries", "native"),
+    ):
+        libraries = report.get(field) if report.get("schema") == 2 else None
+        # A failed read of one vendor file leaves other sonames in the report.
+        incomplete = any(path == field or path.startswith(field + ".") for path in errors)
+        for lib in app.get(requirement) or []:
+            if isinstance(libraries, list) and lib in libraries:
+                continue
+            if report.get("schema") == 1:
+                reason = f"cannot check required {kind} library {lib} (probe schema 1 omits {field})"
+            elif incomplete or not isinstance(libraries, list):
+                reason = f"cannot check required {kind} library {lib} (missing or incomplete {field})"
+            else:
+                out.append(_finding(STATUS_FAIL, f"{requirement}:{lib}", field, f"missing {kind} library {lib}"))
+                continue
+            out.append(_finding(STATUS_UNKNOWN, f"{requirement}:{lib}", field, reason))
     return out
 
 
@@ -888,7 +865,7 @@ def predict_app(app: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     findings.extend(_check_gl_textures(app, report, errors))
     findings.extend(_check_features(app, report, errors))
     findings.extend(_check_screens(app, report, errors))
-    findings.extend(_check_libraries(app, report))
+    findings.extend(_check_libraries(app, report, errors))
 
     fails = [f for f in findings if f["status"] == STATUS_FAIL]
     unknowns = [f for f in findings if f["status"] == STATUS_UNKNOWN]
@@ -915,8 +892,8 @@ def predict_app(app: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
 
 def predict_all(apps: Sequence[Dict[str, Any]], report: Dict[str, Any]) -> Dict[str, Any]:
     """Evaluate all selected apps against a probe report and build the summary."""
-    if not isinstance(report, dict) or report.get("schema") != 1:
-        raise ValueError("expected probe report with schema 1")
+    if not isinstance(report, dict) or type(report.get("schema")) is not int or report["schema"] not in (1, 2):
+        raise ValueError("expected probe report with schema 1 or 2")
 
     results = [predict_app(app, report) for app in apps]
     counts = Counter(r["status"] for r in results)
