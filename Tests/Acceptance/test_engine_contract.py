@@ -1,0 +1,323 @@
+"""Offline checks for Tools/Engine/contract.json. See also check_engine.py."""
+
+from contextlib import ExitStack
+import inspect
+import itertools
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from engine_contract import CONTRACT, ROOT, quoted, without_comments
+from protocol import command, connect, Unsupported
+from sim import Control, Simulator
+
+
+def examples(name, entry):
+    """An example of every alternative and optional suffix, including a bare touch."""
+    for form in entry["args"]:
+        fields = []
+        for token in form.split():
+            if token.endswith(("?", "*")):
+                for values in itertools.product(*fields):
+                    yield " ".join((name, *values))
+            field = token.rstrip("?*+")
+            fields.append([CONTRACT["samples"][field]] if "<" in field else field.split("|"))
+        for values in itertools.product(*fields):
+            yield " ".join((name, *values))
+
+
+class SchemaTests(unittest.TestCase):
+    def test_schema(self):
+        fields = {
+            "features": {"variants", "sim", "smoke", "releaseRequired"},
+            "commands": {"args", "sim", "reply", "errors"},
+            "events": {"args", "sim"},
+            "verbs": {"args"},
+            "flags": {"arg", "feature"},
+            "exits": {"constant", "subject", "words", "partition", "appOnlyWords"},
+            "state": {"type", "values", "appOnlyValues"},
+        }
+        self.assertEqual(set(CONTRACT), fields.keys() | {"version", "variants", "samples"})
+        self.assertEqual(CONTRACT["version"], 1)
+        self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
+        for group, allowed in fields.items():
+            for name, item in CONTRACT[group].items():
+                with self.subTest(group=group, name=name):
+                    self.assertLessEqual(item.keys(), allowed | {"status", "app"})
+                    self.assertIn(item["status"], ("main", "held", "held-avb", "app-only", "app-held"))
+                    self.assertIn(item.get("app"), (None, "main", "held"))
+                    if item["status"] == "app-only":
+                        self.assertEqual(item["app"], "main")
+                    if item["status"] == "app-held" and group != "state":
+                        self.assertEqual(item["app"], "held")
+                    self.assertIn(item.get("smoke"), (None, "main", "held", "optional"))
+                    if "sim" in item:
+                        self.assertIs(item["sim"], True)
+                    if group == "features":
+                        self.assertLessEqual(set(item["variants"]), CONTRACT["variants"].keys())
+                        self.assertEqual(bool(item["variants"]), not item["status"].startswith("app-"))
+                        if "releaseRequired" in item:
+                            self.assertIs(item["releaseRequired"], True)
+                    if group == "flags" and "feature" in item:
+                        feature = CONTRACT["features"][item["feature"]]
+                        self.assertEqual(item["status"], feature["status"])
+                    if group in ("commands", "events", "verbs"):
+                        self.assertTrue(list(examples(name, item)))
+                    if group == "state":
+                        self.assertNotEqual("values" in item, "type" in item)
+                        if "type" in item:
+                            self.assertIn(item["type"], ("positive", "unsigned", "date", "sha256",
+                                                         "label-or-dash", "version"))
+                    if group == "exits":
+                        self.assertTrue(name.isdigit())
+                        if "words" in item:
+                            self.assertTrue(item["subject"])
+                    for key, value in item.items():
+                        if isinstance(value, list):
+                            self.assertEqual(len(value), len(set(value)), key)
+
+
+class SwiftSourceTests(unittest.TestCase):
+    """The Linux package omits the Mac launch code. Check its literals here."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = {p.stem: without_comments(p.read_text(encoding="utf-8"))
+                     for folder in ("Runtime/Engine", "Shared/PlayerCore", "macOS/Player")
+                     for p in (ROOT / folder).glob("*.swift")}
+        cls.held = "InstanceState" in cls.files
+
+    def expected(self, group):
+        stages = {"main", "held"} if self.held else {"main"}
+        return {name for name, item in CONTRACT[group].items() if item.get("app") in stages}
+
+    def test_engine_feature_checks(self):
+        source = "\n".join(self.files.values())
+        words = set(re.findall(r'\b(?:engine|features)\.contains\("([\w-]+)"\)', source))
+        for match in re.finditer(r'static let (?:features?|\w+Feature)(?:: Set<String>)? = (.+)', source):
+            words.update(quoted(match[1]))
+        if self.held:
+            words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
+        self.assertEqual(words, self.expected("features"))
+
+    def test_release_requirements(self):
+        script = (ROOT / "Tools/Release/common.sh").read_text()
+        release = script.split("check_release_engine() {")[1].split("\n}")[0]
+        words = re.search(r'for word in ([\w -]+); do', release)[1].split()
+        required = {word for word, item in CONTRACT["features"].items() if item.get("releaseRequired")}
+        self.assertCountEqual(words, required)
+        boot = self.files["VerifiedBoot"]
+        self.assertEqual(set(re.findall(r'features\.contains\("([\w-]+)"\)', boot)), required)
+        self.assertEqual({item["feature"] for item in CONTRACT["flags"].values()
+                          if "feature" in item}, required)
+        flag = "--avb-min-rollback"
+        feature = CONTRACT["flags"][flag]["feature"]
+        self.assertIn(f'minimum == nil || features.contains("{feature}")', boot)
+        self.assertIn("minimumRollback: floors?.rollbackIndex", boot)
+        self.assertIn(f'minimum.map {{ ["{flag}", String($0)] }}', boot)
+        smoke = (ROOT / "Tests/UISmoke/avo-vmm").read_text()
+        self.assertIn(f'parser.add_argument("{flag}", type=int', smoke)
+
+    def test_arguments(self):
+        files = ["EngineVersion", "RuntimeConfiguration", "RuntimeGates", "VerifiedBoot"]
+        if self.held:
+            files.append("InstanceEngine")
+        text = "\n".join(self.files[file] for file in files)
+        flags = set(re.findall(r'"(--[\w-]+)"', text))
+        verbs = set(re.findall(r'argument: "(--[\w-]+)"', text))
+        verbs.update(re.findall(r'\[\s*"([a-z]+)",\s*(?:\w+\.path|"--)', text))
+        self.assertEqual(verbs, self.expected("verbs"))
+        self.assertEqual(flags - verbs, self.expected("flags"))
+        for flag in flags - verbs:
+            values = re.findall(rf'"{flag}"\s*,\s*([^\s,\]]+)', text)
+            takes_value = any(not value.startswith('"--') for value in values)
+            self.assertEqual(takes_value, "arg" in CONTRACT["flags"][flag], flag)
+        self.assertIn(f'"--gpu", "{CONTRACT["flags"]["--gpu"]["arg"]}"', text)
+        if self.held:
+            engine = self.files["InstanceEngine"]
+            paths = {"instance.path": "<dir>", "images.path": "<images>", "key.path": "<file>"}
+            for verb in ("state", "update"):
+                forms = re.findall(rf'\["{verb}",\s*([^\]]+)\]', engine)
+                args = [" ".join(paths.get(v, v.strip('"')) for v in form.split(", ")) for form in forms]
+                if verb == "update":
+                    self.assertIn('arguments += ["--label", label]', engine)
+                    args.append(args[0] + " --label <label>")
+                self.assertCountEqual(args, CONTRACT["verbs"][verb]["args"])
+
+    def test_command_names(self):
+        encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport", "SurfaceProtocol")
+        text = "\n".join(self.files[name] for name in encoders)
+        names = set(re.findall(r'(?:return (?:enabled \? )?|into: |Data\()"([a-z-]+)(?= |")', text))
+        queries = self.files["EngineQuery"].split("package static func")[0]
+        for cases in re.findall(r'\bcase ([\w, ]+)', queries):
+            names.update(cases.split(", "))
+        self.assertEqual(names, self.expected("commands"))
+
+    def test_event_dispatch(self):
+        dispatch = self.files["EngineEvent"].split("switch fields.first")[1].split("default:")[0]
+        names = set(quoted(dispatch))
+        manager = self.files["RuntimeManager"]
+        names.update(re.findall(r'case \.other\((?:let line\) where line.hasPrefix\()?"([a-z-]+) ', manager))
+        if self.held:
+            self.assertIn("BootMilestones(event:", manager)
+            names.add("milestone")
+        self.assertEqual(names, self.expected("events"))
+
+    def test_exit_codes_and_words(self):
+        boot = self.files["BootFailure"]
+        manager = self.files["RuntimeManager"]
+        codes = set(re.findall(r'case (\d+):', manager))
+        codes.update(re.findall(r'status == (\d+)', boot))
+        verified = CONTRACT["exits"]["78"]
+        self.assertIn(f'"error: {verified["subject"]}: "', boot)
+        self.assertEqual("switch fields[1]" in boot, verified["partition"])
+        cases = re.findall(r'case ("[^:]+"):', boot)
+        self.assertCountEqual(quoted(" ".join(cases)), verified["words"])
+        if self.held:
+            update = self.files["UpdateFlow"]
+            instance = self.files["InstanceText"]
+            codes.update(re.findall(r'(?:case |status == |case \()(8\d)', update + instance))
+            known = re.search(r'let known = \[(.*?)\]', self.files["InstanceState"])[1]
+            self.assertCountEqual(quoted(known), [e["subject"] for e in CONTRACT["exits"].values()
+                                                  if "words" in e])
+            for number, words in [("80", re.findall(r'case \(80, "([\w-]+)"\)', update)),
+                                  ("81", re.findall(r'case "([\w-]+)":', instance))]:
+                entry = CONTRACT["exits"][number]
+                self.assertEqual(set(words), set(entry["words"] + entry.get("appOnlyWords", [])))
+            fixture = (ROOT / "Tests/UISmoke/instances.py").read_text()
+            wipe = CONTRACT["exits"]["82"]
+            self.assertIn(f'Refusal(82, "{wipe["subject"]}", "{wipe["words"][0]}"', fixture)
+        self.assertEqual(codes, self.expected("exits"))
+
+    def test_instance_protocol_when_present(self):
+        if not self.held:
+            self.assertNotIn("update-confirm ", self.files["EngineCommand"])
+            return
+        state = self.files["InstanceState"]
+        parser = state.split("public init(line:")[1].split("public struct EngineRefusal")[0]
+        keys = set(re.findall(r'(?:fields\[|(?:number|date|digest)\()"([\w-]+)"', parser))
+        for args in re.findall(r'try disks\((.*?)\)', parser):
+            keys.update(quoted(args))
+        self.assertEqual(keys, set(CONTRACT["state"]))
+        words = [word for name in ("state", "boot") for word in
+                 CONTRACT["state"][name]["values"] + CONTRACT["state"][name].get("appOnlyValues", [])]
+        self.assertCountEqual(re.findall(r'case "([\w-]+)":', parser), words)
+        self.assertCountEqual(re.findall(r'\.damaged\(reason: "([\w-]+)"\)', self.files["InstanceText"]),
+                              CONTRACT["state"]["reason"]["values"])
+        self.assertIn('fields["clone"] != "no"', parser)
+        for name, item in CONTRACT["state"].items():
+            if item.get("type") in ("positive", "unsigned") and name not in ("current", "previous"):
+                minimum = int(item["type"] == "positive")
+                self.assertIn(f'number("{name}", from: {minimum})', parser)
+            if item.get("type") == "date":
+                self.assertIn(f'date("{name}")', parser)
+        self.assertCountEqual(re.findall(r'case "milestone (\w+)"', state),
+                              CONTRACT["events"]["milestone"]["args"][0].split("|"))
+        self.assertIn('return "update-confirm \\(current)"', self.files["EngineCommand"])
+        self.assertEqual(re.findall(r'reason.hasPrefix\("([^"]+)"\)', state),
+                         CONTRACT["commands"]["update-confirm"]["errors"])
+
+
+class SimulatorTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.runtime = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.sim = stack.enter_context(Simulator(self.runtime))
+        self.stack = stack
+
+    def connection(self):
+        sock = connect(self.stack, self.runtime / "control.sock", 2)
+        return sock, self.stack.enter_context(sock.makefile("rb"))
+
+    def test_dispatch_and_replies(self):
+        # Check both directions, including an accidental new simulator command.
+        dispatch = inspect.getsource(Simulator.command)
+        names = set(re.findall(r'op == "([\w-]+)"', dispatch))
+        for choices in re.findall(r'op in \((.*?)\)', dispatch):
+            names.update(quoted(choices))
+        names.update(re.findall(r'== \["([\w-]+)"\]', inspect.getsource(Control.handle)))
+        self.assertEqual(names, {k for k, v in CONTRACT["commands"].items() if v.get("sim")})
+        sock, stream = self.connection()
+        for name, item in CONTRACT["commands"].items():
+            for line in examples(name, item):
+                with self.subTest(command=line):
+                    if not item.get("sim"):
+                        with self.assertRaises(Unsupported):
+                            command(sock, stream, line)
+                        continue
+                    if item.get("reply") == "events":
+                        command(*self.connection(), line)
+                        continue
+                    result = command(sock, stream, line)
+                    if item.get("reply") == "words":
+                        expected = [word for word, feature in CONTRACT["features"].items()
+                                    if feature.get("sim")]
+                        self.assertCountEqual(result.split(), expected)
+                    elif item.get("reply") == "counters":
+                        self.assertRegex(result, r'^(?:[\w.]+=\d+)(?: [\w.]+=\d+)*$')
+                    else:
+                        self.assertIsNone(result)
+
+    def test_bad_arguments_and_unknown_command(self):
+        sock, stream = self.connection()
+        for line in ("typo", "stats extra", "features extra", "pause now", "resume now",
+                     "display 2", "display 16 64 64", "display 2 64 64 0", "location 91 0",
+                     "location off extra", "motion 1 2", "microphone yes", "key 3 2",
+                     "gamepad 1", "touch 2 a:b:c", "subscribe 16", "subscribe none 2"):
+            with self.subTest(command=line):
+                sock.sendall((line + "\n").encode())
+                self.assertTrue(stream.readline().startswith(b"error "))
+
+    def test_subscription_does_not_accept_commands(self):
+        sock, stream = self.connection()
+        command(sock, stream, "subscribe none")
+        sock.sendall(b"pause\n")
+        self.assertEqual(stream.readline(), b"")
+        self.assertIsNone(self.sim.paused)
+
+    def test_disabled_commands_are_not_advertised(self):
+        self.sim.unsupported.update(("motion", "stats", "subscribe"))
+        self.assertEqual(command(*self.connection(), "features"), "")
+
+    def test_event_stream(self):
+        control = self.connection()
+        sock, stream = self.connection()
+        command(sock, stream, "subscribe 2")
+        for line in ("pause", "pause", "resume", "resume", "display 2 96 80", "display 2 off"):
+            command(*control, line)
+        expected = {k: v for k, v in CONTRACT["events"].items() if v.get("sim")}
+        seen = []
+        while "frames-off" not in seen:
+            name, *args = stream.readline().decode().split()
+            seen.append(name)
+            fields = expected[name]["args"][0].split()
+            self.assertEqual(len(fields), len(args), name)
+            for field, value in zip(fields, args):
+                if field == "shm:<name>":
+                    self.assertRegex(value, r"^shm:/[^/]+$")
+                elif field == "<display>":
+                    self.assertEqual(value, "2")
+                elif "|" in field:
+                    self.assertIn(value, field.split("|"))
+                else:
+                    self.assertTrue(value.isdigit(), (name, field, value))
+        self.assertEqual(set(seen), set(expected))
+        self.assertEqual(seen[:3], ["paused", "resumed", "frames"])
+
+    def test_smoke_fixture_features(self):
+        script = ROOT / "Tests/UISmoke/avo-vmm"
+        words = subprocess.check_output([sys.executable, "-B", script, "--features"], text=True)
+        stages = {"main", "held"} if (script.parent / "instances.py").exists() else {"main"}
+        self.assertCountEqual(words.split(), [k for k, v in CONTRACT["features"].items()
+                                              if v.get("smoke") in stages])
+        optional = re.search(r'words = "([^"]+)" if offers', script.read_text())[1].split()
+        self.assertCountEqual(optional, [k for k, v in CONTRACT["features"].items()
+                                         if v.get("smoke") == "optional"])
+
+
+if __name__ == "__main__":
+    unittest.main()

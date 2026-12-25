@@ -559,7 +559,7 @@ When a control connection closes, the engine lets go of what that connection was
 
 **A script has to keep its connection open to hold something.** If it opens one for each command, `key 30 1` is a short press, `touch 0 1:100:100` is a tap, and a drag in several commands is several taps. `motion` ends as soon as the connection does. `tap` and `swipe` are whole gestures and work either way.
 
-The engine reads back every display while a plain `subscribe` is open. The app uses that form today, so it needs to name its displays before skipped frames save it anything.
+The engine reads back every display while a plain `subscribe` is open. When the engine advertises `subscribe-displays`, the app names the displays it needs or sends `subscribe none`.
 
 `motion` uses Android's device axes and clamps each value to its sensor's range. New values reach Android at once, at most every 10 ms, and the guest repeats the latest to each app at the rate that app asked for.
 
@@ -615,7 +615,40 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `updates-in-place` | `update`, `--revert`, `update-confirm`, exit 80 and 82. Only in `avo-vmm` |
 | `verified-boot` | It needs `--avb-key` and starts only images signed with that key. Only in `avo-vmm` |
 
-Apart from `guarded-revert` and those three, both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
+Only the release engine lists `guarded-revert`, `min-rollback`, `updates-in-place` and `verified-boot`. Both variants list the remaining words. A word stays for as long as the feature works the same way.
+
+### Check the engine contract
+
+[contract.json](contract.json) records the words each variant advertises, the lines on `control.sock`, the arguments the app passes, exit codes and the fields of a `state` reply. The tests read it directly. There is no code generation.
+
+The `status` field tells you where to find the engine code.
+
+| Status | Implementation |
+| --- | --- |
+| `main` | In the main patch series |
+| `held` | In the instance or milestone patches on `work/mac-engine-7` |
+| `held-avb` | In the older release-only verified boot patches on `work/avb-review` |
+| `app-only` | Used by the current app with no implementation in the engine series |
+| `app-held` | Expected by `work/app-updates` with no engine implementation yet |
+
+`app` marks the words Swift uses on main or on the held app branch. `appOnlyWords` and `appOnlyValues` record additions to an existing exit or state field. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test. A fixture can advertise a feature before the engine has it.
+
+`releaseRequired` marks the words the packaging scripts require. The current engine series lacks both `verified-boot` and `min-rollback`. The app passes the built-in key's minimum rollback index as `--avb-min-rollback` only when it has a floor and the engine advertises `min-rollback`. The minimum image sequence applies to downloads and new instances. It never goes to the engine.
+
+Each string in `args` is one form after the command, event or verb. An empty string means no arguments. Angle brackets name fields with examples in `samples`. A vertical bar separates alternatives. The suffixes `?`, `*` and `+` mean optional, zero or more and one or more. For example, `display` takes `<display> <width> <height> <hz>?` or `<display> off`. An exit can lack a stable word. Exit 78 adds a partition before the word.
+
+To add a feature, put the word in `features.rs`, export the patches and update the table above. Add it under `features` with its status and the binaries that print it. Mark each consumer that uses it. Add any new lines, flags or replies and exercise them in the corresponding client or simulator tests. Change held entries to `main` as their code lands.
+
+Run these checks from the repository root on Linux. Set `engine_dir` to a new directory outside the repository for the patched engine.
+
+```sh
+Tools/Engine/engine-source.sh checkout "$engine_dir"
+python3 -B Tests/Acceptance/check_engine.py "$engine_dir"
+python3 -B -m unittest discover -s Tests/Acceptance
+PATH="$(Tools/linux-swift.sh):$PATH" swift test --filter EngineContractTests
+```
+
+The first check reads the patched Rust source at the `series` tag and just before the first hardening patch. It checks held code when the corresponding Rust module exists. The offline tests inspect Swift launch code, run the portable Swift encoders and parsers, and talk to the simulator over a socket. Source checks depend on the spelling of the dispatch and format expressions. They can't establish how a running guest behaves.
 
 ### Frames in IOSurfaces
 
