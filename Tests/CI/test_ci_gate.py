@@ -152,7 +152,7 @@ class DependencyTests(unittest.TestCase):
             self.assertTrue(ci_gate.depends_on("ci", path), path)
 
     def test_renderer_is_separate_from_engine(self):
-        for pattern in ci_gate.RENDERER:
+        for pattern in (*ci_gate.RENDERER, "ThirdParty/ANGLE/LICENSE", "ThirdParty/ANGLE/NOTICE"):
             path = pattern.replace("**", "a.patch")
             self.assertTrue(ci_gate.depends_on("renderer", path), path)
             self.assertFalse(ci_gate.depends_on("engine", path), path)

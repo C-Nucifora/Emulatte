@@ -10,6 +10,7 @@ on:
       - 'Tools/Engine/renderer-source.sh'
       - 'Tools/Engine/build-renderer.sh'
       - 'Tools/Engine/renderer.sources'
+      - 'ThirdParty/ANGLE/**'
       - '.github/workflows/renderer.yml'
   pull_request:
     paths: *renderer-paths

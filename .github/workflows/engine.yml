@@ -12,6 +12,7 @@ on:
       - '!Tools/Engine/build-renderer.sh'
       - '!Tools/Engine/renderer.sources'
       - 'ThirdParty/**'
+      - '!ThirdParty/ANGLE/**'
       - '.github/workflows/engine.yml'
   pull_request:
     paths: *engine-paths

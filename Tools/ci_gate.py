@@ -37,9 +37,9 @@ PATHS = {
     ),
     "engine": (
         "Tools/Engine/**", *("!" + path for path in RENDERER),
-        "ThirdParty/**", ".github/workflows/engine.yml",
+        "ThirdParty/**", "!ThirdParty/ANGLE/**", ".github/workflows/engine.yml",
     ),
-    "renderer": (*RENDERER, ".github/workflows/renderer.yml"),
+    "renderer": (*RENDERER, "ThirdParty/ANGLE/**", ".github/workflows/renderer.yml"),
 }
 
 
