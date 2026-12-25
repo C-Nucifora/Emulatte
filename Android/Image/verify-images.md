@@ -45,7 +45,9 @@ If available, `avbtool info_image` cross-checks the chain. The script looks in `
 
 ## Optional target_files archive
 
-The script rejects duplicate entry names in the target-files ZIP and in the guest service APK. It compares images other than `super.img` with `IMAGES/` byte for byte. Missing archive entries produce warnings. It checks the partition trees for the player `user` build, `ro.debuggable=0`, insecure adb settings, debug ramdisk files, the guest service, arm64 JNI library, privileged permissions, SELinux policy sources and touchscreen map.
+The script rejects duplicate entry names in the target-files ZIP and in the guest service APK. It compares regular images other than `super.img` with `IMAGES/` byte for byte. Missing archive entries produce warnings. If a required file is missing or a symlink, the script checks the remaining images and withholds the match result.
+
+It checks the partition trees for the player `user` build, `ro.debuggable=0`, insecure adb settings, debug ramdisk files, the guest service, arm64 JNI library, privileged permissions, SELinux policy sources and touchscreen map.
 
 It doesn't inspect the partitions inside `super.img`, the compiled SELinux policy, the framework display overlay or the APK signer.
 

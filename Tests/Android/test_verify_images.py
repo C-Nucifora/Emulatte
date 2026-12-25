@@ -18,6 +18,7 @@ APK = "SYSTEM_EXT/priv-app/EmulatteGuestService/EmulatteGuestService.apk"
 LIB = "libplayerguest_jni.so"
 PORTS = "VENDOR/etc/input-port-associations.xml"
 ALLOWLIST = "SYSTEM_EXT/etc/permissions/privapp-permissions-org.local.emulatte.guest.xml"
+SEPOLICY = "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"
 CONTEXTS = "SYSTEM_EXT/etc/selinux/system_ext_seapp_contexts"
 
 
@@ -92,7 +93,7 @@ def target_files(files, embedded=True):
     entries[APK] = zipped(apk)
     entries["SYSTEM/build.prop"] = "ro.build.type=user\nro.debuggable=0\nro.adb.secure=1\n"
     entries[ALLOWLIST] = (ANDROID / "GuestService" / Path(ALLOWLIST).name).read_bytes()
-    entries["SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"] = (
+    entries[SEPOLICY] = (
         "(type player_guest_app)\n(allow player_guest_app self (vsock_socket (listen)))")
     entries[CONTEXTS] = "user=_app name=org.local.emulatte.guest domain=player_guest_app"
     entries[PORTS] = (ANDROID / "Image/input/input-port-associations.xml").read_bytes()
@@ -113,8 +114,11 @@ class VerifyImagesTests(unittest.TestCase):
         for name, data in self.files.items():
             (self.folder / name).write_bytes(data)
 
-    def verify(self, status, *args):
-        result = subprocess.run(["/bin/bash", VERIFY, *args], env={"PATH": "."},
+    def verify(self, status, *args, env=None):
+        run_env = {"PATH": str(self.root)}
+        if env:
+            run_env.update(env)
+        result = subprocess.run(["/bin/bash", VERIFY, *args], env=run_env,
                                 cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         if status == 2:
@@ -124,14 +128,24 @@ class VerifyImagesTests(unittest.TestCase):
         self.assertEqual("FAIL " in result.stdout, status == 1, result.stdout)
         return result.stdout
 
-    def check(self, status, *messages, entries=None):
+    def check(self, status, *messages, entries=None, env=None):
         args = [self.folder]
         if entries is not None:
             self.archive.write_bytes(zipped(entries))
             args.append(self.archive)
-        report = self.verify(status, *args)
+        report = self.verify(status, *args, env=env)
         for message in messages:
             self.assertIn(message, report)
+        return report
+
+    def write_folder(self, overrides=None, remove=()):
+        for path in self.folder.iterdir():
+            path.unlink()
+        for name, data in self.files.items():
+            if name not in remove:
+                (self.folder / name).write_bytes(data)
+        for name, data in (overrides or {}).items():
+            (self.folder / name).write_bytes(data)
 
     def test_usage(self):
         for args in ((), (self.folder, self.folder / "boot.img", "extra")):
@@ -261,6 +275,130 @@ class VerifyImagesTests(unittest.TestCase):
         self.check(1, "has no manifest naming", "is not an arm64 ELF", "does not allow",
                    "does not put org.local.emulatte.guest", "would replace the vendor file",
                    "does not map the engine", entries=entries)
+
+    def test_short_copies(self):
+        for name, size, message in (
+            ("boot.img", -1, "chained boot.img has no AVB footer"),
+            ("init_boot.img", 5000, "init_boot.img: boot sections need"),
+            ("vendor_boot.img", -1, "vendor_boot.img: vendor boot sections need"),
+            ("vbmeta.img", -1, "vbmeta.img: truncated vbmeta"),
+            ("vbmeta_system.img", -1, "vbmeta_system.img: no AVB0 vbmeta header"),
+            ("super.img", 4099, "super.img: no liblp geometry"),
+        ):
+            with self.subTest(image=name):
+                self.write_folder({name: self.files[name][:size]})
+                self.check(1, message)
+
+        self.write_folder({"userdata.img": self.files["userdata.img"][:512]})
+        self.check(0, "userdata.img has no f2fs or ext4 superblock")
+        report = self.check(1, "userdata.img differs from IMAGES/userdata.img",
+                            entries=target_files(self.files))
+        self.assertNotIn("images are byte-identical", report)
+
+    def test_avbtool_cross_check(self):
+        tool = self.root / "fake_avbtool.py"
+        tool.write_text(
+            "import os, sys\n"
+            "image = os.path.basename(sys.argv[sys.argv.index('--image') + 1])\n"
+            "mode = os.environ.get('FAKE_AVB_MODE', 'match')\n"
+            "if mode == 'fail-child' and image == 'boot.img':\n"
+            "    sys.stderr.write('corrupt boot footer\\n')\n"
+            "    sys.exit(1)\n"
+            "if image == 'vbmeta.img':\n"
+            "    names = ('boot', 'init_boot') if mode == 'mismatch' else (\n"
+            "        'boot', 'init_boot', 'vbmeta_system', 'vbmeta_system_dlkm', 'vbmeta_vendor_dlkm')\n"
+            "    for name in names:\n"
+            "        print('    Chain Partition descriptor:\\n      Partition Name: ' + name)\n"
+        )
+        env = {"AVBTOOL": str(tool)}
+        report = self.check(0, "avbtool info_image agrees on the chain",
+                            "0 failed, 0 warnings, 1 not checked", env=env)
+        self.assertNotIn("avbtool not found", report)
+        self.check(1, "avbtool reads a different chain: boot, init_boot",
+                   env={**env, "FAKE_AVB_MODE": "mismatch"})
+        self.check(1, "avbtool info_image failed: corrupt boot footer",
+                   env={**env, "FAKE_AVB_MODE": "fail-child"})
+
+    def test_missing_required_readback_files(self):
+        for name in sorted(self.files):
+            with self.subTest(missing_image=name):
+                self.write_folder(remove=(name,))
+                report = self.check(1, name + " is missing", "1 failed, 0 warnings")
+                if name == "vbmeta.img":
+                    self.assertIn("vbmeta chain not checked, there is no readable vbmeta.img", report)
+                if name[:-4] in CHAINS:
+                    self.assertNotIn("every chained partition", report)
+
+        self.write_folder()
+        required = (
+            ("SYSTEM/build.prop", "target_files has no SYSTEM/build.prop",
+             "user build with ro.debuggable=0"),
+            ("PRODUCT/etc/build.prop", "no product or vendor product name in target_files",
+             "user build with ro.debuggable=0"),
+            (ALLOWLIST, ALLOWLIST + " is missing", "privapp allowlist is present"),
+            (SEPOLICY, SEPOLICY + " is missing", "SELinux sources map the service"),
+            (CONTEXTS, CONTEXTS + " is missing", "SELinux sources map the service"),
+            (PORTS, PORTS + " is missing", "input ports map all 16"),
+        )
+        for missing, expected, suppressed in required:
+            with self.subTest(missing_archive_file=missing):
+                entries = target_files(self.files, embedded=True)
+                del entries[missing]
+                report = self.check(1, expected, "1 failed, 0 warnings", entries=entries)
+                self.assertNotIn(suppressed, report)
+
+        with self.subTest(missing_archive_file=APK):
+            entries = target_files(self.files, embedded=False)
+            del entries[APK]
+            self.check(1, APK + " is missing", LIB + " is arm64",
+                       "1 failed, 0 warnings", entries=entries)
+
+        with self.subTest("missing JNI library with a valid APK"):
+            entries = target_files(self.files, embedded=False)
+            del entries["SYSTEM_EXT/lib64/" + LIB]
+            self.check(1, LIB + " is in neither SYSTEM_EXT/lib64 nor the APK",
+                       "EmulatteGuestService.apk is a priv-app",
+                       "1 failed, 0 warnings", entries=entries)
+
+        with self.subTest("missing AndroidManifest.xml inside APK"):
+            entries = target_files(self.files, embedded=False)
+            entries[APK] = zipped({"classes.dex": b"dex"})
+            self.check(1, "EmulatteGuestService.apk has no manifest naming org.local.emulatte.guest",
+                       "1 failed, 0 warnings", entries=entries)
+
+        with self.subTest("missing classes.dex inside APK produces a warning"):
+            entries = target_files(self.files, embedded=False)
+            entries[APK] = zipped({"AndroidManifest.xml": "org.local.emulatte.guest"})
+            self.check(0, "EmulatteGuestService.apk has no classes.dex",
+                       "0 failed, 1 warning", entries=entries)
+
+        with self.subTest("missing IMAGES entry produces a warning and withholds byte-identical pass"):
+            entries = target_files(self.files, embedded=True)
+            del entries["IMAGES/boot.img"]
+            report = self.check(0, "IMAGES/boot.img is not in target_files, so boot.img is unmatched",
+                                "0 failed, 1 warning", entries=entries)
+            self.assertNotIn("images are byte-identical", report)
+
+    def test_only_compare_regular_files_with_target_files(self):
+        outside = self.root / "outside.img"
+        outside.write_bytes(self.files["userdata.img"])
+        entries = target_files(self.files)
+        for target in (outside, "vbmeta.img", "missing.img", None):
+            with self.subTest(target=target):
+                self.write_folder(remove=("userdata.img",))
+                if target is not None:
+                    (self.folder / "userdata.img").symlink_to(target)
+                reason = "userdata.img: symlink" if target is not None else "userdata.img is missing"
+                report = self.check(1, reason, "1 failed, 0 warnings", entries=entries)
+                self.assertNotIn("userdata.img differs from IMAGES/userdata.img", report)
+                self.assertNotIn("images are byte-identical", report)
+
+        # A bad entry must not prevent independent checks of the rest of the folder.
+        self.write_folder(remove=("userdata.img",))
+        (self.folder / "userdata.img").symlink_to(outside)
+        entries["IMAGES/vendor_boot.img"] = b"short"
+        self.check(1, "userdata.img: symlink", "vendor_boot.img differs from IMAGES/vendor_boot.img",
+                   "2 failed, 0 warnings", entries=entries)
 
 
 if __name__ == "__main__":

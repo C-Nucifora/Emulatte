@@ -486,14 +486,22 @@ def check_match(folder, archive, names):
     matched, complete = 0, True
     for name in wanted:
         path = os.path.join(folder, name + ".img")
-        if not os.path.isfile(path):
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            if name != "pvmfw":  # The only optional image in this comparison.
+                complete = False
+            continue
+        # check_files already reported invalid required paths. Do not read a link's target.
+        if not stat.S_ISREG(info.st_mode):
+            complete = False
             continue
         entry = "IMAGES/%s.img" % name
         if entry not in names:
             complete = False
             say("WARN", "%s is not in target_files, so %s.img is unmatched" % (entry, name))
             continue
-        same = archive.getinfo(entry).file_size == os.path.getsize(path)
+        same = archive.getinfo(entry).file_size == info.st_size
         if same:
             with archive.open(entry) as theirs, open(path, "rb") as ours:
                 same = digest(theirs) == digest(ours)
