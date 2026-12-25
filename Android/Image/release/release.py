@@ -26,6 +26,7 @@ import keys
 import packages
 import payload
 import remix
+import services
 import target
 
 PAYLOAD = HERE.parent / "remix/payload.json"
@@ -40,6 +41,8 @@ def arguments(argv):
     parser.add_argument("--version", type=int, required=True, help="release number, raised for every release")
     parser.add_argument("--rollback", type=int, metavar="RELEASE",
                         help="oldest release an instance may go back to, by default this one")
+    parser.add_argument("--keep-log-stream", dest="keep", action="store_const", const=("seriallogging",), default=(),
+                        help="keep sending Android's whole log to the engine. For tests, never for a release")
     parser.add_argument("--composer", type=Path, help="replacement Ranchu composer APEX")
     parser.add_argument("--stock-composer", action="store_true",
                         help="keep Google's composer, which cannot resize a display")
@@ -139,6 +142,7 @@ def prepare_tree(archive, args, manifest, directory):
         target.precompile(fs, "policy")
     removed = target.removed()
     target.remove(tree, removed)
+    services.remove(tree, args.keep)
     target.set_properties(tree, args.build, args.version, manifest)
     index = target.set_misc_info(tree / "META/misc_info.txt", directory / keys.AVB,
                                  args.build, args.version, args.rollback)
@@ -218,7 +222,7 @@ def main(argv):
         # Beside the folder. An image must not bring the key that vouches for it.
         shutil.copyfile("release.avbpubkey", args.work / f"{name}.avbpubkey")
         with remix.step("Read the facts for the packaging step"):
-            compare.write_facts(output, args.work / f"{name}.facts.json", args.version, index)
+            compare.write_facts(output, args.work / f"{name}.facts.json", args.version, index, args.keep)
         (args.work / f"{name}.signers.json").write_text(json.dumps(signed, indent=1, sort_keys=True) + "\n")
         print(f"Images in {output}")
         print(f"Key for the engine's --avb-key in {output}.avbpubkey")
