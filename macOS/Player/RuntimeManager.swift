@@ -126,9 +126,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
   private var stopping: Task<Void, Never>?
-  @Published private var pauseTarget: Bool?
+  @Published private var pauseTarget: AndroidLifecycle.PauseTransition?
   private var pauseRequested: Bool { pauseTarget != nil }
-  private var resumeAfterPause = false
   let background = BackgroundActivity()
   /// Launchers that passed the check.
   private var launchers: [pid_t: NSRunningApplication] = [:]
@@ -169,7 +168,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard let process = plan?.process, process.isRunning else { return nil }
     return process.processIdentifier
   }
-  var ready: Bool { phase == .running && pauseTarget != true }
+  var ready: Bool { phase == .running && (pauseTarget == nil || pauseTarget == .resuming) }
 
   override init() {
     settings =
@@ -318,7 +317,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   func wakeForWindow() {
-    if pauseRequested { resumeAfterPause = true }
+    pauseTarget?.focusWindow()
     background.handle(.openApp, session: self)
   }
 
@@ -388,7 +387,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       failWaitingLaunchers()
       return
     }
-    wakeForWindow()
+    // Only a launcher still waiting when the pause finishes needs a resume.
+    background.handle(.openApp, session: self)
     if phase == .waitingForAndroid && !ownsEngine && first {
       togglePause()
     } else if ready {
@@ -900,7 +900,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     else { return }
     let resuming = phase != .running
     background.reset()
-    pauseTarget = !resuming
+    pauseTarget = resuming ? .resuming : .pausing
     if !resuming {
       camera.setRunning(false)
       clipboard.setPaused(true)
@@ -916,12 +916,14 @@ final class RuntimeManager: NSObject, ObservableObject {
     control.post(resuming ? .resume : .pause) { [weak self] result in
       Task { @MainActor in
         guard let self, self.identifier == token, self.phase != .stopping else { return }
-        self.pauseCompleted(result, resuming: resuming)
+        self.pauseCompleted(result)
       }
     }
   }
 
-  private func pauseCompleted(_ result: Result<Void, EngineError>, resuming: Bool) {
+  private func pauseCompleted(_ result: Result<Void, EngineError>) {
+    guard let transition = pauseTarget else { return }
+    let resuming = transition == .resuming
     switch result {
     case .success:
       applyPause(!resuming)
@@ -951,9 +953,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if phase == .running { syncClock() }
     }
     pauseTarget = nil
-    let shouldWake = resumeAfterPause && !resuming && phase == .paused
-    resumeAfterPause = false
-    if shouldWake {
+    if transition.shouldResume(phase: phase, launcherWaiting: !waiting.isEmpty) {
       togglePause()
     } else {
       answerWaitingLaunchers()
@@ -1104,7 +1104,6 @@ final class RuntimeManager: NSObject, ObservableObject {
     control = nil
     hasControl = false
     pauseTarget = nil
-    resumeAfterPause = false
     background.reset()
   }
 

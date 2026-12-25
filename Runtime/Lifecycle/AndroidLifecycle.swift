@@ -7,6 +7,21 @@ public struct AndroidLifecycle {
     case stopped, starting, waitingForAndroid, running, paused, stopping
   }
 
+  /// The engine can report its new phase before it answers the command.
+  public enum PauseTransition {
+    case pausing, resuming, pauseThenResume
+
+    /// A window focused from the menu has no launcher request in the queue.
+    public mutating func focusWindow() {
+      if self == .pausing { self = .pauseThenResume }
+    }
+
+    /// A Dock launcher can quit while the pause is in flight.
+    public func shouldResume(phase: Phase, launcherWaiting: Bool) -> Bool {
+      phase == .paused && (self == .pauseThenResume || (self == .pausing && launcherWaiting))
+    }
+  }
+
   /// How far the install that Emulatte is running has got.
   public enum Install { case app, gameData }
 

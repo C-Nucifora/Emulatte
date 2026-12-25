@@ -53,6 +53,37 @@ struct AndroidLifecycleTests {
     #expect(policy.handle(.openApp, in: state) == .resume)
   }
 
+  @Test(arguments: [false, true])
+  mutating func dockLaunchDuringPauseResumesOnlyIfStillWaiting(cancel: Bool) {
+    state.phase = .running
+    state.pauseAfterLastApp = true
+    #expect(policy.handle(.appClosed, in: state) == .schedulePause)
+    #expect(policy.handle(.graceElapsed, in: state) == .pause)
+    let transition = AndroidLifecycle.PauseTransition.pausing
+    state.busy = true
+    var waiting = Set(["Notes"])
+    state.hasApps = true
+    #expect(policy.handle(.openApp, in: state) == .none)
+    if cancel {
+      waiting.remove("Notes")
+      state.hasApps = false
+      #expect(policy.handle(.appClosed, in: state) == .none)
+    }
+    state.phase = .paused
+    #expect(
+      transition.shouldResume(phase: state.phase, launcherWaiting: !waiting.isEmpty) == !cancel)
+  }
+
+  @Test func windowFocusSurvivesLauncherExitWithoutRepeatingAResume() {
+    var transition = AndroidLifecycle.PauseTransition.pausing
+    transition.focusWindow()
+    #expect(transition.shouldResume(phase: .paused, launcherWaiting: false))
+    #expect(!transition.shouldResume(phase: .running, launcherWaiting: true))
+    transition = .resuming
+    transition.focusWindow()
+    #expect(!transition.shouldResume(phase: .paused, launcherWaiting: true))
+  }
+
   @Test mutating func oldPreferenceOnlyPausesAfterLastApp() {
     state.phase = .running
     #expect(policy.handle(.appClosed, in: state) == .none)
