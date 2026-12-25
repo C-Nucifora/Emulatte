@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import struct
 
 SYSTEM = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img", "vbmeta.img",
@@ -81,7 +82,7 @@ def read(instance, *, guarded=False):
     """The state word, the manifest if it is readable, and the reason for damage."""
     if (instance / "disks.manifest").exists() or (instance / "userdata.img").exists():
         return "old-layout", None, None
-    folders = sorted(path.name for path in instance.glob("disks-*"))
+    folders = {path.name for path in instance.glob("disks-*")}
     path = instance / MANIFEST
     if not path.exists():
         return ("damaged", None, "no-manifest") if folders else ("none", None, None)
@@ -106,7 +107,19 @@ def read(instance, *, guarded=False):
                 return "damaged", None, "disks"
             if any((folder / name).stat().st_size != 1 << 20 for name in DATA if name != "userdata.img"):
                 return "damaged", None, "disks"
-    if set(folders) != {"disks-%d" % number for number in named}:
+    # During cleanup the retired folder can still exist. The manifest names
+    # exactly which one may go away while a reader is inspecting the others.
+    if (dropping := manifest.get("dropping")) is not None:
+        if type(dropping) is not int or dropping <= 0 or dropping in named:
+            return "damaged", None, "manifest"
+        retired = disks(instance, dropping)
+        try:
+            if not stat.S_ISDIR(retired.lstat().st_mode):
+                return "damaged", None, "unknown-disks"
+        except FileNotFoundError:
+            pass
+        folders.discard(retired.name)
+    if folders != {"disks-%d" % number for number in named}:
         return "damaged", None, "unknown-disks"
     if current is None:
         return "none", manifest, None
@@ -300,6 +313,14 @@ def asked_to_stop(instance):
         save(instance, manifest)
 
 
+def retire(instance, manifest, number):
+    """Publish the change before removing any files from the old release."""
+    del manifest["labels"][str(number)]
+    save(instance, dict(manifest, dropping=number))
+    shutil.rmtree(disks(instance, number))
+    save(instance, manifest)
+
+
 def confirm(instance, number):
     """The answer to `update-confirm <number>`, without "ok" or "error"."""
     kind, manifest, _ = read(instance)
@@ -310,10 +331,7 @@ def confirm(instance, number):
     old = manifest["previous"]
     release = facts(disks(instance, number))
     manifest.update(previous=None, attempts=0, rollback=max(manifest["rollback"], release["rollback"]))
-    del manifest["labels"][str(old)]
-    # The old folder goes only once the manifest no longer names it.
-    save(instance, manifest)
-    shutil.rmtree(disks(instance, old))
+    retire(instance, manifest, old)
 
 
 def update(instance, images, key, label, minimum=0):
@@ -399,6 +417,4 @@ def go_back(instance, key, minimum, if_unstarted):
     if previous["behaviour"] in ("refuse", "unsigned"):
         raise Refusal(78, "verified boot: vbmeta", "hash")
     manifest.update(current=old, previous=None, attempts=0)
-    del manifest["labels"][str(new)]
-    save(instance, manifest)
-    shutil.rmtree(disks(instance, new))
+    retire(instance, manifest, new)

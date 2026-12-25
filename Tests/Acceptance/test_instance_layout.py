@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -174,6 +175,34 @@ class InstanceLayoutTests(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue(line.startswith("state=confirmed "), line)
         self.assertEqual(line, instances.state_line(self.instance))
+
+    def test_state_tolerates_only_the_folder_being_retired(self):
+        self.start(self.images(1001))
+        remove = shutil.rmtree
+
+        def inspect(folder):
+            seen.append(instances.state_line(self.instance))
+            extra = self.instance / "disks-99"
+            extra.mkdir()
+            self.assertEqual(instances.state_line(self.instance),
+                             "state=damaged reason=unknown-disks")
+            extra.rmdir()
+            remove(folder)
+            seen.append(instances.state_line(self.instance))
+
+        for revert in (True, False):
+            with self.subTest(revert=revert):
+                self.assertEqual(self.update(self.images(1002))[0], 0)
+                current = int(self.state()["current"])
+                seen = []
+                with patch.object(shutil, "rmtree", inspect):
+                    if revert:
+                        instances.revert(self.instance, self.key)
+                    else:
+                        instances.confirm(self.instance, current)
+                final = instances.state_line(self.instance)
+                self.assertTrue(final.startswith("state=confirmed "), final)
+                self.assertEqual(seen, [final, final])
 
     def test_a_failed_manifest_save_keeps_both_folders(self):
         self.start(self.images(1001))
