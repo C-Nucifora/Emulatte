@@ -36,6 +36,11 @@ public final class VirtualWindowFrames {
     binding?.stop(draining: true)
   }
 
+  /// Drain and release the previous activity's frames without disconnecting this display.
+  func discardPendingFrames() {
+    binding?.discardPendingFrames()
+  }
+
   func run(
     socket: any VirtualFrameSocket, path: String,
     onReady: @escaping @MainActor @Sendable () -> Void,
@@ -83,6 +88,7 @@ protocol VirtualFrameSocket: Sendable {
 private final class VirtualFrameBinding: Sendable {
   private struct State {
     var lastSequence: Int64
+    var discardedThrough: Int64 = 0
     var accepted = false
     var stopped = false
     var pending: VirtualWindowFrame?
@@ -100,6 +106,14 @@ private final class VirtualFrameBinding: Sendable {
 
   var lastSequence: Int64 { state.withLock { $0.lastSequence } }
   private var stopped: Bool { state.withLock { $0.stopped } }
+
+  func discardPendingFrames() {
+    state.withLock { state in
+      // lastSequence advances when the header is accepted. Its pixels may still be in transit.
+      state.discardedThrough = state.lastSequence
+      state.pending = nil
+    }
+  }
 
   func stop(draining: Bool) {
     let interrupt = state.withLock { state in
@@ -171,7 +185,7 @@ private final class VirtualFrameBinding: Sendable {
 
     // A single queued callback picks up the newest complete picture when the main actor is free.
     let schedule = state.withLock { state in
-      guard !state.stopped else { return false }
+      guard !state.stopped, sequence > state.discardedThrough else { return false }
       let empty = state.pending == nil
       state.pending = frame
       return empty

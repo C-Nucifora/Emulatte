@@ -39,6 +39,7 @@ public final class VirtualWindowCoordinator {
     // Before the first top event, pixels may arrive on the other socket. A known
     // mismatch discards them until Android reports the target package again.
     var top = Top.unknown
+    var hasPresentedApp = false
     var focused = true
     var resizing = false
     var closing = false
@@ -65,10 +66,8 @@ public final class VirtualWindowCoordinator {
 
     func classify(package: String, activity: String) -> Top {
       if package == self.package { return .app }
-      // A helper can continue an already presented app, never establish placement.
-      if displayed == nil {
-        guard case .helper = top else { return .unexpected }
-      }
+      // Android can open another dialog before the app redraws between them.
+      guard hasPresentedApp else { return .unexpected }
       // Android 17 lab components only. Their packages also contain unrelated activities.
       switch (package, activity) {
       case ("android", "com.android.internal.app.ResolverActivity"),
@@ -234,7 +233,7 @@ public final class VirtualWindowCoordinator {
       guard let window = current(id), window.launch != .waiting else { return }
       let previous = window.top
       window.top = window.classify(package: package, activity: activity)
-      if !window.top.allowed || (previous.allowed && previous != window.top) {
+      if !window.top.allowed || (previous != .unknown && previous != window.top) {
         // Release held input and discard both queued and visible pixels before switching.
         losePlacement(window, id)
       }
@@ -431,10 +430,13 @@ public final class VirtualWindowCoordinator {
     else { return }
     window.candidate = nil
     window.displayed = frame.id
+    if window.top == .app { window.hasPresentedApp = true }
     notify?(.present(frame))
   }
 
   private func losePlacement(_ window: Window, _ id: VirtualWindowID) {
+    if !window.top.allowed { window.hasPresentedApp = false }
+    window.owner?.discardPendingFrames()
     do {
       try release(window, id)
     } catch {

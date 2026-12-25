@@ -289,6 +289,28 @@ struct VirtualWindowFramesTests {
     #expect(next.releases == [5, 6])
   }
 
+  @Test func anActivityChangeDiscardsAQueuedPictureWithoutRetiringTheDisplay() async throws {
+    let guest = FrameGuest(id)
+    guest.ready()
+    guest.picture(1)
+    let owner = try VirtualWindowFrames(id: id, width: 2, height: 2)
+    var delivered = [Int64]()
+    try await owner.run(
+      socket: guest, path: "vsock.sock",
+      onReady: {
+        // Wait until picture 1 is queued, then let its callback run before sending picture 2.
+        guest.idle.wait()
+        owner.discardPendingFrames()
+        DispatchQueue.main.async { guest.picture(2) }
+      },
+      onFrame: { frame in
+        delivered.append(frame.sequence)
+        if frame.sequence == 2 { owner.retire() }
+      })
+    #expect(delivered == [2])
+    #expect(guest.releases == [1, 2])
+  }
+
   @Test func disconnectClearsPicturesQueuedForDelivery() async throws {
     let guest = FrameGuest(id)
     guest.ready()

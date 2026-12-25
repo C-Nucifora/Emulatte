@@ -85,6 +85,11 @@ private final class WindowPeer: VirtualDeviceSocket, VirtualFrameSocket {
   ) async throws {
     header(sequence, window: window, generation: generation, size: size)
     try await waitForRead(16)
+    try await finishDraw(sequence, generation: generation, blank: blank)
+  }
+
+  @MainActor
+  func finishDraw(_ sequence: Int, generation: Int = 1, blank: Bool = false) async throws {
     var bytes = Data(count: 16)
     if !blank { bytes[14] = 42 }
     send(bytes)
@@ -333,6 +338,58 @@ struct VirtualWindowCoordinatorTests {
     }
   }
 
+  @Test(arguments: [false, true])
+  func anAcceptedFrameCannotCrossAnActivityChange(returningFromOtherApp: Bool) async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    if returningFromOtherApp {
+      lab.top("other")
+      try await lab.expectBlank(lab.first)
+      try await lab.expect(.top(lab.first, package: "other", activity: "A"))
+    }
+    lab.original.header(2)
+    try await lab.original.waitForRead(16)
+    if returningFromOtherApp {
+      lab.top()
+      try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    } else {
+      let resolver = "com.android.internal.app.ResolverActivity"
+      lab.top("android", activity: resolver)
+      try await lab.expectBlank(lab.first)
+      try await lab.expect(.top(lab.first, package: "android", activity: resolver))
+    }
+    // The old frame still needs its release, but cannot restore input.
+    try await lab.original.finishDraw(2)
+    try #require(!lab.coordinator.acceptsInput(for: lab.first))
+    try await lab.original.draw(3)
+    try await lab.expectPicture(lab.first, sequence: 3)
+  }
+
+  @Test func anotherDialogCanOpenBeforeTheAppRedraws() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let resolver = "com.android.internal.app.ResolverActivity"
+    lab.top("android", activity: resolver)
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.top(lab.first, package: "android", activity: resolver))
+    try await lab.original.draw(2)
+    try await lab.expectPicture(lab.first, sequence: 2)
+    lab.top()
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    let picker = "com.android.documentsui.picker.PickActivity"
+    lab.top("com.android.documentsui", activity: picker)
+    try await lab.expect(.top(lab.first, package: "com.android.documentsui", activity: picker))
+    #expect(!lab.coordinator.acceptsInput(for: lab.first))
+    try await lab.original.draw(3)
+    try #require(lab.coordinator.acceptsInput(for: lab.first))
+    try await lab.expectPicture(lab.first, sequence: 3)
+  }
+
   @Test func unexpectedTopRevokesHelperAccess() async throws {
     let lab = Lab()
     let task = lab.start()
@@ -347,7 +404,7 @@ struct VirtualWindowCoordinatorTests {
       ("com.android.permissioncontroller", "com.android.permissioncontroller.Other"),
     ]
     for (index, (package, activity)) in unexpected.enumerated() {
-      let sequence = index * 3 + 2
+      let sequence = index * 4 + 2
       lab.top(package, activity: activity)
       try await lab.expectBlank(lab.first)
       try await lab.expect(.top(lab.first, package: package, activity: activity))
@@ -359,8 +416,15 @@ struct VirtualWindowCoordinatorTests {
       #expect(!lab.coordinator.acceptsInput(for: lab.first))
       lab.top()
       try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+      // A top event alone cannot restore permission after an unexpected activity.
+      lab.top("android", activity: resolver)
+      try await lab.expect(.top(lab.first, package: "android", activity: resolver))
       try await lab.original.draw(sequence + 2)
-      try await lab.expectPicture(lab.first, sequence: Int64(sequence + 2))
+      #expect(!lab.coordinator.acceptsInput(for: lab.first))
+      lab.top()
+      try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+      try await lab.original.draw(sequence + 3)
+      try await lab.expectPicture(lab.first, sequence: Int64(sequence + 3))
     }
   }
 
