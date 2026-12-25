@@ -262,7 +262,7 @@ public struct EngineRefusal: Equatable, Sendable {
 
   /// Only a recognised response from update --revert can restore a suspended allowance.
   var confirmsRevertRefusal: Bool {
-    guard let word, !word.isEmpty else { return false }
+    guard let word, let reason, reason.contains(where: { !$0.isWhitespace }) else { return false }
     switch (status, subject) {
     case (78, "verified boot"):
       return word == "no-key" || Self.imageErrors.contains(word)
