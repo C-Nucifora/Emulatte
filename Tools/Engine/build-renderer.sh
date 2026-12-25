@@ -134,6 +134,14 @@ if [[ -z ${RENDERER_SKIP_TESTS:-} && -f $tests/surface_copy_test.cpp ]]; then
     "$work/surface_copy_test" "$out" 2> "$work/surface_copy_test.log" ||
         { tail -n 30 "$work/surface_copy_test.log" >&2; exit 1; }
 fi
+if [[ -z ${RENDERER_SKIP_TESTS:-} && -f $tests/draw_count_test.cpp ]]; then
+    # This one stands in for a guest's Vulkan driver, which the library's own
+    # entry points can't do. CMake links it with the code the library was made
+    # from, and it takes the Vulkan loader and MoltenVK from $out.
+    cmake --build gfxstream-build --target draw_count_test
+    gfxstream-build/draw_count_test "$out" 2> "$work/draw_count_test.log" ||
+        { tail -n 30 "$work/draw_count_test.log" >&2; exit 1; }
+fi
 
 # Keep the full set of top-level third-party licences from this gfxstream pin.
 for item in gfxstream/LICENSE \

@@ -134,16 +134,20 @@ It applies the patches in [renderer-patches](renderer-patches) to gfxstream in o
 | 0003 | `surface_copy_test`, which checks 0002 with no guest and no window. |
 | 0004 | The vsync thread sleeps while it has no tasks. It woke 60 times a second for nothing. |
 | 0005 | A decoder thread that waits for another thread's command sleeps. On arm64 it spun and held a core. |
+| 0006 | Draw counts. The renderer numbers every write to a color buffer, so the engine can tell a buffer that was drawn to from one that was only shown again. See [Draw counts](#draw-counts). |
+| 0007 | `draw_count_test`, which stands in for a guest's Vulkan driver to check 0006, and the count checks in `surface_copy_test`. |
 
 With patch 0001 alone the script builds the same three libraries, byte for byte, as it did when it applied Avo's file directly.
 
 ### Tests in the build
 
-After signing the libraries, the script compiles `surface_copy_test` and `sequence_number_test` from the patched source and runs them against the new renderer. They use this Mac's GPU. They open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs are not installed.
+After signing the libraries, the script builds `sequence_number_test`, `surface_copy_test` and `draw_count_test` from the patched source and runs them against the new renderer. They use this Mac's GPU. They open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs are not installed.
+
+`surface_copy_test` loads the library the way the engine does. `draw_count_test` can't. It stands in for a guest's Vulkan driver, and the library exports nothing that reaches the decoder those commands go to. CMake links it with the code the library was made from, and it takes the Vulkan loader and MoltenVK from the new renderer.
 
 Set `RENDERER_SKIP_TESTS=1` on a Mac whose GPU the tests can't use.
 
-`surface_copy_test` also times a 2560 × 1440 frame against `transfer_read_iov`, the read back the engine uses today. These are the medians of two builds on an M3 Pro that was busy with other work.
+`surface_copy_test` also times a 2560 × 1440 frame against `transfer_read_iov`, the read back behind the engine's frame ring. These are the medians of two builds on an M3 Pro that was busy with other work.
 
 | Per frame | Surface copy | `transfer_read_iov` |
 | --- | --- | --- |
@@ -182,7 +186,11 @@ cmake --build build --target gfxstream_backend
 xcrun clang++ -std=c++17 -O2 -I host/include host/tests/surface_copy_test.cpp \
     -framework IOSurface -framework IOKit -framework CoreFoundation -o build/surface_copy_test
 build/surface_copy_test /path/to/android-player/build/Renderer build/libgfxstream_backend.dylib
+cmake --build build --target draw_count_test
+build/draw_count_test /path/to/android-player/build/Renderer
 ```
+
+`draw_count_test` contains the tree's renderer code and takes only `lib64/vulkan` from that folder.
 
 Edit the source and commit it. To change an existing patch, make a fixup commit and fold it in.
 
@@ -209,14 +217,15 @@ To move to a newer gfxstream commit, update the pin in [renderer.sources](render
 
 ## Surface copies
 
-Patch 0002 adds four entry points to `libgfxstream_backend.dylib`. With them the engine can keep three IOSurfaces for a window and have the GPU write each frame into one, so no pixel passes through the CPU. The engine does not call them yet. This section is for whoever wires them in. The full contract is in `host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h` of the patched source.
+Patch 0002 adds four entry points to `libgfxstream_backend.dylib`, and patch 0006 a fifth. With the first four the engine keeps three IOSurfaces for a window and has the GPU write each frame into one, so no pixel passes through the CPU. [Frames in IOSurfaces](#frames-in-iosurfaces) describes the engine's side. The fifth is the [draw count](#draw-counts), which the engine does not read yet. The full contract is in `host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h` of the patched source.
 
 ```c
-uint32_t stream_renderer_surface_version(void);  /* 1 */
+uint32_t stream_renderer_surface_version(void);  /* 2 */
 int stream_renderer_surface_pool_create(uint32_t width, uint32_t height, IOSurfaceRef *surfaces,
                                         uint32_t *bytes_per_row, uint64_t *pool);
 int stream_renderer_surface_copy(const struct stream_renderer_surface_copy *copy);
 int stream_renderer_surface_pool_destroy(uint64_t pool);
+int stream_renderer_surface_draw_count(uint32_t resource, uint64_t *count);
 
 typedef void (*stream_renderer_surface_done)(void *user_data, uint64_t pool, uint32_t slot,
                                              uint64_t tag, int status);
@@ -234,7 +243,7 @@ struct stream_renderer_surface_copy {  /* 56 bytes, no padding */
 };
 ```
 
-Each function returns 0 or a negative errno. Look the symbols up the way `Readback::find` looks up Avo's pair. Stay on the frame ring when one is missing or the version is not 1.
+Each function returns 0 or a negative errno. Version 1 has the first four. Version 2 adds the draw count and changes nothing else, so an engine that only copies can use either. An engine stays on the frame ring when a function it needs is missing or the version is one it does not know.
 
 ### Call order
 
@@ -247,7 +256,7 @@ Each function returns 0 or a negative errno. Look the symbols up the way `Readba
 
 ### Rules
 
-- Any thread may call the four functions at any time after `stream_renderer_init`, also while the render thread is inside another renderer call. They take the Vulkan emulation's lock and never touch the frontend, which has no lock. Every other entry point stays on the render thread.
+- Any thread may call the five functions at any time after `stream_renderer_init`, also while the render thread is inside another renderer call. The copies take the Vulkan emulation's lock and the count takes a small lock of its own. None of them touches the frontend, which has no lock. Every other entry point stays on the render thread.
 - `done` runs on one thread the renderer owns, once for each accepted copy, in the order the copies were accepted, and never inside `surface_copy`. It may start a copy. It must not call `pool_destroy`, which returns `-EDEADLK` there. Later reports wait behind it, so keep it short.
 - The guest may unref a resource, or reuse its id at another size, as soon as `surface_copy` has returned. The renderer finishes the copy before it frees the image, and the engine holds nothing for it.
 - `pool_destroy` waits until every copy into the pool has reported and its `done` has returned. That takes about half a millisecond when a copy is in flight. Afterwards no `done` names the pool, and its `user_data` may go. The window's process keeps the surfaces it received alive by itself.
@@ -269,7 +278,62 @@ Each function returns 0 or a negative errno. Look the symbols up the way `Readba
 
 On a guest reset the engine's purge unrefs every resource. A copy in flight finishes first, so the purge needs no wait of its own. Destroy the pools after it, and make new ones under new UUIDs when the next boot's windows ask.
 
-No guest has used these entry points yet. The tests fill color buffers through `transfer_write_iov`. They show the copy itself and its lifetime rules, not that a frame Android drew is complete when the engine starts the copy. The engine starts it on the same flush that triggers a read back today.
+### Draw counts
+
+With surfaces the engine reads no pixels, so it can't see whether a flush brought a new picture. `stream_renderer_surface_draw_count` tells it what the renderer knows. The engine does not call it yet.
+
+The renderer numbers every write to a color buffer, in one sequence for all of them. The call gives the number of the resource's newest write. The same number from two calls means that nothing the renderer saw wrote to the resource in between. Compare for equality only. Numbers start at 1 and none is given twice, so a resource id that the guest frees and uses again never repeats one.
+
+These move the number.
+
+- The renderer makes the buffer.
+- `transfer_write_iov` writes it.
+- The host composes into it.
+- The guest presents it as a swapchain image.
+- The guest submits command buffers that name its image as an attachment of a render pass or of a dynamic rendering, as the target of a copy, blit, clear or resolve, or in a barrier whose old or new layout allows writing.
+
+A surface copy, a read back and a flush leave it alone.
+
+The renderer does not see a write through memory that the guest has mapped, or what a shader stores in an image that its submission names in none of those ways. Drawing through host GLES is not counted. The engine runs the renderer on Vulkan alone.
+
+A submission moves the number twice, before the GPU gets the commands and after. So the guest can't see its drawing finish while the old number still stands, and a frame it flushes after waiting for the drawing has a number that no earlier call gave. Read the number first and start the copy second. A draw that lands in between then shows as a new number at the next flush, and the engine publishes once too often instead of once too few.
+
+The call takes a small lock of its own and waits for no GPU work. In four builds `surface_copy_test` measured a mean of 23 to 41 ns for it while another thread read 2560 × 1440 frames back. The slowest of 80,000 calls took 79 µs, on an M3 Pro that was busy with other work.
+
+| Result | Meaning |
+| --- | --- |
+| `-ENOENT` | No color buffer has this id. The guest freed the resource, or the resource has none, as a blob has none. Take the flush as a new picture |
+| `-ENOTSUP` | No Vulkan renderer |
+| `-EINVAL` | `count` is null |
+
+#### What a count can't tell
+
+A count belongs to one buffer, and Android shows a display from a queue of buffers. SurfaceFlinger presents every display whenever any of them draws, and each time it takes the display's next buffer. The composer service flushes that buffer whether it was drawn to or not. This is how the Android 17 sources of SurfaceFlinger, the goldfish composer service and the kernel's virtio-gpu driver read.
+
+- After a change, the next presents draw the same picture again, once into each of the display's other buffers. Those flushes bring new numbers and old pixels.
+- After that, SurfaceFlinger finds the picture already in the buffer and presents it without drawing. Those flushes bring old numbers. But the buffer is not the one the window shows, so its number alone does not say that the two hold the same picture.
+- A buffer that was not drawn to can bring a different picture. When the screen returns to a state that the next buffer still holds, SurfaceFlinger presents that buffer as it is. Three states that repeat in a loop on a display with three buffers do this on every frame.
+
+So a number that did not move must not be read as a picture that did not change. It says that this buffer holds what it held when the engine last looked at it. That is enough to trade the ring's comparison of every frame for one comparison per buffer.
+
+For each display, keep the resource and number of the frame the window shows, and a list of the pairs known to hold that picture. On a flush:
+
+1. Read the number of the flushed resource.
+2. If the pair is on the list, drop the flush.
+3. If this resource was flushed with this number before and is not on the list, compare its pixels with the shown frame's. Reading both resources back does that, as long as the shown one still has the number it was published with. If they match, put the pair on the list and drop the flush.
+4. In every other case copy and publish, and start the list again with this pair.
+
+An idle display then costs one frame published for nothing and one comparison for each of its other buffers. After that a flush costs one count. A display that draws is never compared. The ring can use the same list to skip its read back.
+
+A comparison on the GPU, inside the renderer, would save the read backs. The series has none.
+
+### What a guest still has to show
+
+Neither the renderer's tests nor the engine's start a guest. `surface_copy_test` fills color buffers through `transfer_write_iov`. `draw_count_test` draws as a guest's driver does, but it is not Android.
+
+- That a frame Android drew is complete when the engine starts the copy. The engine starts it on the flush that triggers a read back on the ring.
+- That the numbers of an idle display stand still. The test shows that a submission which does not name a buffer leaves its number alone. It can't show that SurfaceFlinger sends none that does.
+- That nothing SurfaceFlinger writes to a display's buffer goes uncounted. Until a guest has shown it, the engine can check every flush it drops against a read back and report a difference.
 
 ## Outputs and app settings
 

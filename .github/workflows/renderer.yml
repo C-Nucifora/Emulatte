@@ -79,11 +79,12 @@ jobs:
           Tools/Engine/renderer-source.sh export "$RUNNER_TEMP/renderer"
           diff -ru "$RUNNER_TEMP/original" Tools/Engine/renderer-patches
 
-      - name: Build renderer and run sequence_number_test and surface_copy_test
+      - name: Build renderer and run its three tests
         run: |
           # The build script skips a test if its source is missing.
           test -f "$RUNNER_TEMP/renderer/host/tests/sequence_number_test.cpp"
           test -f "$RUNNER_TEMP/renderer/host/tests/surface_copy_test.cpp"
+          test -f "$RUNNER_TEMP/renderer/host/tests/draw_count_test.cpp"
           unset RENDERER_SKIP_TESTS
           Tools/Engine/build-renderer.sh
 

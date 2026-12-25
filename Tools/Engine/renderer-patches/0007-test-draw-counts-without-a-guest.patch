@@ -1,0 +1,1662 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 08:56:03 +1000
+Subject: [PATCH] test draw counts without a guest
+
+surface_copy_test now checks what a VMM does itself. A
+transfer_write_iov moves the count. Copies and read backs, which are all
+a flush leads to, leave it. A resource id that the guest uses again
+starts above every count the id had. The test also times the call while
+another thread reads frames back.
+
+A guest's drawing reaches the renderer through the decoder, and nothing
+that libgfxstream_backend exports leads there. So draw_count_test is
+linked with the renderer's own code and stands in for the guest's Vulkan
+driver. It binds images to color buffer resources, submits render
+passes, dynamic renderings, copies, blits, clears and resolves through
+both of the decoder's command readers, presents a swapchain image and
+has the host compose. After each of these it compares the counts and
+reads the color buffer's pixels from a surface copy.
+---
+ host/CMakeLists.txt              |   21 +
+ host/tests/draw_count_test.cpp   | 1373 ++++++++++++++++++++++++++++++
+ host/tests/surface_copy_test.cpp |  147 +++-
+ 3 files changed, 1534 insertions(+), 7 deletions(-)
+ create mode 100644 host/tests/draw_count_test.cpp
+
+diff --git a/host/CMakeLists.txt b/host/CMakeLists.txt
+index 10ccd28d85bd4180a40e116e574ab8504e5b3712..8d5424b3507ab1a77e076cfcd12f329dc3e28305 100644
+--- a/host/CMakeLists.txt
++++ b/host/CMakeLists.txt
+@@ -228,6 +228,27 @@ else()
+       TARGETS gfxstream_backend RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX} LIBRARY DESTINATION ${CMAKE_INSTALL_PREFIX})
+ endif()
+ 
++if (APPLE)
++    # A test that hands the decoder what a guest's Vulkan driver sends, so it
++    # needs the code that libgfxstream_backend keeps to itself. Built only
++    # when asked for by name.
++    add_executable(
++        draw_count_test
++        EXCLUDE_FROM_ALL
++        tests/draw_count_test.cpp
++        render_api.cpp
++        virtio_gpu_gfxstream_renderer.cpp)
++    target_link_libraries(
++        draw_count_test
++        PRIVATE
++        gfxstream_common_utils
++        gfxstream_features
++        gfxstream_host_common
++        gfxstream_host_tracing
++        gfxstream_backend_static
++        "-framework OpenGL")
++endif()
++
+ # Testing libraries
+ add_subdirectory(testlibs)
+ 
+diff --git a/host/tests/draw_count_test.cpp b/host/tests/draw_count_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c573933058f
+--- /dev/null
++++ b/host/tests/draw_count_test.cpp
+@@ -0,0 +1,1373 @@
++// Copyright 2026 Emulatte contributors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// Checks the draw counts of guest rendering with no guest and no window.
++//
++// surface_copy_test covers the writes a VMM makes. A guest draws through its
++// Vulkan driver, whose commands arrive at the renderer's decoder, and nothing
++// that libgfxstream_backend exports reaches the decoder. So this program is
++// linked with the renderer's own code. It starts the renderer as a VMM does
++// and then stands in for the guest's driver. It hands the decoder what a
++// command stream decodes into, binds images to color buffer resources as a
++// guest binds them to its hardware buffers, and submits command buffers.
++// After a submission it compares the draw counts, copies the color buffer to
++// a surface and reads every pixel, to see that the drawing it counted is the
++// drawing a VMM would show.
++//
++//   draw_count_test <renderer dir>
++//
++// The renderer dir holds lib64/vulkan as the VMM expects it. The
++// draw_count_test target of host/CMakeLists.txt builds this program.
++
++#include <CoreFoundation/CoreFoundation.h>
++#include <IOSurface/IOSurfaceRef.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <condition_variable>
++#include <cstdarg>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <functional>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "frame_buffer.h"
++#include "gfxstream/BumpPool.h"
++#include "gfxstream/host/GfxApiLogger.h"
++#include "gfxstream/host/process_resources.h"
++#include "gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h"
++#include "gfxstream/virtio-gpu-gfxstream-renderer-unstable.h"
++#include "gfxstream/virtio-gpu-gfxstream-renderer.h"
++#include "goldfish_vk_marshaling.h"
++#include "goldfish_vk_transform.h"
++#include "hwc2.h"
++#include "vulkan/render_thread_info_vk.h"
++#include "vulkan/vk_decoder_context.h"
++#include "vulkan/vk_decoder_global_state.h"
++#include "vulkan/vulkan_boxed_handles.h"
++
++namespace {
++
++using namespace gfxstream::host::vk;
++
++// From host/virtio_gpu_format_utils.h and the gallium texture targets.
++constexpr uint32_t kBgra = 1;
++constexpr uint32_t kTexture2d = 2;
++constexpr uint32_t kBindRenderTargetAndSampler = (1u << 1) | (1u << 3);
++// Every color buffer and every image here has this size and VkFormat.
++constexpr uint32_t kWidth = 64;
++constexpr uint32_t kHeight = 48;
++constexpr VkFormat kFormat = VK_FORMAT_B8G8R8A8_UNORM;
++constexpr VkImageSubresourceRange kWholeImage = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++constexpr VkImageSubresourceLayers kFirstLayer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++constexpr VkExtent3D kExtent = {kWidth, kHeight, 1};
++
++std::mutex gLogMutex;
++std::deque<std::string> gLog;
++
++void rendererLog(void*, struct stream_renderer_debug* debug) {
++    std::lock_guard<std::mutex> lock(gLogMutex);
++    if (debug->debug_type > STREAM_RENDERER_DEBUG_WARN) return;
++    gLog.emplace_back(debug->message);
++    if (gLog.size() > 40) gLog.pop_front();
++}
++
++void rendererFence(void*, struct stream_renderer_fence*) {}
++
++[[noreturn]] void fail(const char* file, int line, const char* format, ...) {
++    fprintf(stderr, "FAILED %s:%d: ", file, line);
++    va_list arguments;
++    va_start(arguments, format);
++    vfprintf(stderr, format, arguments);
++    va_end(arguments);
++    fprintf(stderr, "\n");
++    std::lock_guard<std::mutex> lock(gLogMutex);
++    for (const std::string& message : gLog) fprintf(stderr, "  renderer: %s\n", message.c_str());
++    _exit(1);
++}
++
++#define CHECK(condition, ...)                                    \
++    do {                                                         \
++        if (!(condition)) fail(__FILE__, __LINE__, __VA_ARGS__); \
++    } while (0)
++#define CHECK_RESULT(call, expected)                                                            \
++    do {                                                                                        \
++        const int checkedResult = (call);                                                       \
++        CHECK(checkedResult == (expected), "%s returned %d, expected %d", #call, checkedResult, \
++              static_cast<int>(expected));                                                      \
++    } while (0)
++#define CHECK_VK(call) CHECK_RESULT(call, VK_SUCCESS)
++
++void startRenderer(const std::string& directory) {
++    setenv("ANDROID_EMULATOR_LAUNCHER_DIR", directory.c_str(), 1);
++    setenv("ANDROID_EMU_VK_LOADER_PATH", (directory + "/lib64/vulkan/libvulkan.dylib").c_str(), 1);
++    setenv("ANDROID_EMU_VK_ICD", "moltenvk", 0);
++    setenv("ANDROID_EMU_HEADLESS", "1", 0);
++
++    // Vulkan with no window and no host GLES, and the features avo-vmm sets.
++    static int user;
++    static const char features[] = "AsyncComposeSupport:disabled";
++    struct stream_renderer_param parameters[] = {
++        {STREAM_RENDERER_PARAM_USER_DATA, reinterpret_cast<uint64_t>(&user)},
++        {STREAM_RENDERER_PARAM_RENDERER_FLAGS,
++         STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT | STREAM_RENDERER_FLAGS_USE_VK_BIT},
++        {STREAM_RENDERER_PARAM_FENCE_CALLBACK, reinterpret_cast<uint64_t>(&rendererFence)},
++        {STREAM_RENDERER_PARAM_DEBUG_CALLBACK, reinterpret_cast<uint64_t>(&rendererLog)},
++        {STREAM_RENDERER_PARAM_WIN0_WIDTH, 720},
++        {STREAM_RENDERER_PARAM_WIN0_HEIGHT, 1280},
++        {STREAM_RENDERER_PARAM_RENDERER_FEATURES, reinterpret_cast<uint64_t>(features)},
++    };
++    CHECK_RESULT(stream_renderer_init(parameters, sizeof(parameters) / sizeof(parameters[0])), 0);
++}
++
++// A color buffer resource, as the VMM makes one for a guest's hardware buffer.
++struct Resource {
++    uint32_t id;
++    std::vector<uint8_t> memory;
++
++    explicit Resource(uint32_t id) : id(id), memory(size_t{kWidth} * kHeight * 4) {
++        struct stream_renderer_resource_create_args arguments = {};
++        arguments.handle = id;
++        arguments.target = kTexture2d;
++        arguments.format = kBgra;
++        arguments.bind = kBindRenderTargetAndSampler;
++        arguments.width = kWidth;
++        arguments.height = kHeight;
++        arguments.depth = 1;
++        arguments.array_size = 1;
++        struct iovec backing = {memory.data(), memory.size()};
++        CHECK_RESULT(stream_renderer_resource_create(&arguments, &backing, 1), 0);
++    }
++};
++
++struct Color {
++    uint8_t red, green, blue;
++};
++constexpr Color kRed = {255, 0, 0};
++constexpr Color kGreen = {0, 255, 0};
++constexpr Color kBlue = {0, 0, 255};
++constexpr Color kYellow = {255, 255, 0};
++constexpr Color kMagenta = {255, 0, 255};
++constexpr Color kCyan = {0, 255, 255};
++constexpr Color kOrange = {255, 102, 0};
++constexpr Color kGrey = {51, 51, 51};
++constexpr Color kWhite = {255, 255, 255};
++
++VkClearColorValue clearValue(Color color) {
++    return {{color.red / 255.0f, color.green / 255.0f, color.blue / 255.0f, 1.0f}};
++}
++
++// The count of a resource, and what it was at the last look.
++struct Count {
++    uint32_t resource;
++    uint64_t last;
++
++    static uint64_t read(uint32_t resource) {
++        uint64_t count = 0;
++        CHECK_RESULT(stream_renderer_surface_draw_count(resource, &count), 0);
++        return count;
++    }
++
++    explicit Count(const Resource& resource) : resource(resource.id), last(read(resource.id)) {}
++
++    void moved(const char* what) {
++        const uint64_t now = read(resource);
++        CHECK(now > last, "%s left the count of resource %u at %llu", what, resource,
++              static_cast<unsigned long long>(now));
++        last = now;
++    }
++
++    void same(const char* what) const {
++        const uint64_t now = read(resource);
++        CHECK(now == last, "%s moved the count of resource %u from %llu to %llu", what, resource,
++              static_cast<unsigned long long>(last), static_cast<unsigned long long>(now));
++    }
++};
++
++// Copies color buffers to surfaces as a VMM does, and reads them on the CPU.
++struct Surfaces {
++    uint64_t pool = 0;
++    IOSurfaceRef surfaces[STREAM_RENDERER_SURFACE_SLOTS] = {};
++    uint32_t next = 0;
++    std::mutex mutex;
++    std::condition_variable arrived;
++    uint64_t reported = 0;
++    int status = 0;
++
++    Surfaces() {
++        CHECK_RESULT(stream_renderer_surface_pool_create(kWidth, kHeight, surfaces, nullptr, &pool),
++                     0);
++    }
++
++    static void done(void* user, uint64_t, uint32_t, uint64_t tag, int status) {
++        Surfaces* self = static_cast<Surfaces*>(user);
++        std::lock_guard<std::mutex> lock(self->mutex);
++        self->reported = tag;
++        self->status = status;
++        self->arrived.notify_all();
++    }
++
++    // Every pixel of the resource must have this color.
++    void expect(const Resource& resource, Color color, const char* what) {
++        // The slots take turns, so that none is asked for while its report runs.
++        const uint32_t slot = next++ % STREAM_RENDERER_SURFACE_SLOTS;
++        struct stream_renderer_surface_copy copy = {};
++        copy.pool = pool;
++        copy.tag = next;
++        copy.done = &done;
++        copy.user_data = this;
++        copy.slot = slot;
++        copy.resource = resource.id;
++        CHECK_RESULT(stream_renderer_surface_copy(&copy), 0);
++        {
++            std::unique_lock<std::mutex> lock(mutex);
++            const bool inTime = arrived.wait_for(lock, std::chrono::seconds(30),
++                                                 [&] { return reported == copy.tag; });
++            CHECK(inTime && status == 0, "the copy after %s reported %d", what, status);
++        }
++
++        const IOSurfaceRef surface = surfaces[slot];
++        CHECK(IOSurfaceLock(surface, kIOSurfaceLockReadOnly, nullptr) == KERN_SUCCESS, "no lock");
++        const uint8_t* base = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(surface));
++        const size_t stride = IOSurfaceGetBytesPerRow(surface);
++        const uint8_t expected[4] = {color.blue, color.green, color.red, 255};
++        for (uint32_t y = 0; y < kHeight; y++) {
++            for (uint32_t x = 0; x < kWidth; x++) {
++                const uint8_t* pixel = base + y * stride + x * 4;
++                CHECK(memcmp(pixel, expected, 4) == 0,
++                      "after %s pixel (%u, %u) of resource %u is %02x %02x %02x %02x, expected "
++                      "%02x %02x %02x %02x",
++                      what, x, y, resource.id, pixel[0], pixel[1], pixel[2], pixel[3], expected[0],
++                      expected[1], expected[2], expected[3]);
++            }
++        }
++        IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
++    }
++};
++
++// Commands as bytes, the way a guest sends them: an opcode and a length, then
++// the arguments, with handles as the guest knows them. The decoder reads a
++// structure without pointers as it lies in memory.
++struct Commands {
++    std::vector<uint8_t> bytes;
++    size_t start = 0;
++
++    void raw(const void* data, size_t size) {
++        const uint8_t* from = static_cast<const uint8_t*>(data);
++        bytes.insert(bytes.end(), from, from + size);
++    }
++    template <typename T>
++    void put(const T& value) {
++        raw(&value, sizeof(value));
++    }
++    void word(uint32_t value) { put(value); }
++    template <typename Handle>
++    void handle(Handle boxed) {
++        put(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(boxed)));
++    }
++    // What the decoder reads as big endian: the size of a structure chain and
++    // the mark of an optional pointer. Zero says that nothing follows.
++    void nothing32() { word(0); }
++    void nothing64() { put(uint64_t{0}); }
++
++    void begin(uint32_t opcode) {
++        start = bytes.size();
++        word(opcode);
++        word(0);
++    }
++    void end() {
++        const uint32_t length = static_cast<uint32_t>(bytes.size() - start);
++        memcpy(&bytes[start + 4], &length, sizeof(length));
++    }
++};
++
++// An image the guest holds, with boxed handles as a guest has them. `resource`
++// is the color buffer the image is bound to, if it is bound to one.
++struct Target {
++    const Resource* resource = nullptr;
++    VkImage image = VK_NULL_HANDLE;
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++    VkImageView view = VK_NULL_HANDLE;
++    // What the image was made with, once the decoder has matched it to the
++    // color buffer's own image.
++    VkImageCreateFlags flags = 0;
++    VkImageUsageFlags usage = 0;
++};
++
++// The forms of a command: the first one, the one that takes a structure, and
++// that one under the name it had as an extension.
++enum class Form { kOne, kTwo, kTwoKhr };
++
++const char* suffix(Form form) {
++    return form == Form::kOne ? "" : form == Form::kTwo ? "2" : "2KHR";
++}
++
++// The decoder takes dispatchable handles boxed and all others unboxed, as its
++// own stream reader leaves them. Handles inside structures are unboxed too.
++class Guest {
++   public:
++    Guest() {
++        const VkApplicationInfo application = {
++            .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
++            .pApplicationName = "draw_count_test",
++            .pEngineName = "draw_count_test",
++            .apiVersion = VK_API_VERSION_1_3,
++        };
++        const VkInstanceCreateInfo instanceInfo = {
++            .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
++            .pApplicationInfo = &application,
++        };
++        CHECK_VK(
++            mState->on_vkCreateInstance(&mPool, kNoSnapshot, &instanceInfo, nullptr, &mInstance));
++        uint32_t count = 1;
++        const VkResult found = mState->on_vkEnumeratePhysicalDevices(&mPool, kNoSnapshot, mInstance,
++                                                                     &count, &mPhysicalDevice);
++        CHECK((found == VK_SUCCESS || found == VK_INCOMPLETE) && count == 1,
++              "no physical device (%d)", found);
++
++        uint32_t families = 0;
++        mState->on_vkGetPhysicalDeviceQueueFamilyProperties(&mPool, kNoSnapshot, mPhysicalDevice,
++                                                            &families, nullptr);
++        std::vector<VkQueueFamilyProperties> properties(families);
++        mState->on_vkGetPhysicalDeviceQueueFamilyProperties(&mPool, kNoSnapshot, mPhysicalDevice,
++                                                            &families, properties.data());
++        mFamily = families;
++        for (uint32_t i = 0; i < families; i++) {
++            if (properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
++                mFamily = i;
++                break;
++            }
++        }
++        CHECK(mFamily < families, "no graphics queue family");
++
++        VkPhysicalDeviceVulkan13Features has13 = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
++        };
++        VkPhysicalDeviceVulkan12Features has12 = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++            .pNext = &has13,
++        };
++        VkPhysicalDeviceFeatures2 has = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
++            .pNext = &has12,
++        };
++        mState->on_vkGetPhysicalDeviceFeatures2(&mPool, kNoSnapshot, mPhysicalDevice, &has);
++        imageless = has12.imagelessFramebuffer;
++        dynamic = has13.dynamicRendering;
++        barriers2 = has13.synchronization2;
++
++        // A guest that asks for an older Vulkan finds the newer commands
++        // under the names of these extensions, and the decoder reads those
++        // names separately.
++        uint32_t extensionCount = 0;
++        CHECK_VK(mState->on_vkEnumerateDeviceExtensionProperties(
++            &mPool, kNoSnapshot, mPhysicalDevice, nullptr, &extensionCount, nullptr));
++        std::vector<VkExtensionProperties> extensions(extensionCount);
++        CHECK_VK(mState->on_vkEnumerateDeviceExtensionProperties(
++            &mPool, kNoSnapshot, mPhysicalDevice, nullptr, &extensionCount, extensions.data()));
++        const auto offered = [&](const char* name) {
++            for (const VkExtensionProperties& extension : extensions) {
++                if (strcmp(extension.extensionName, name) == 0) return true;
++            }
++            return false;
++        };
++        std::vector<const char*> wanted;
++        if (dynamic && offered(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
++            wanted.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
++            dynamicKhr = true;
++        }
++        if (offered(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME)) {
++            wanted.push_back(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME);
++            forms.push_back(Form::kTwoKhr);
++        }
++
++        VkPhysicalDeviceVulkan13Features wants13 = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
++            .synchronization2 = barriers2,
++            .dynamicRendering = dynamic,
++        };
++        VkPhysicalDeviceVulkan12Features wants12 = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++            .pNext = &wants13,
++            .imagelessFramebuffer = imageless,
++        };
++        const float priority = 1;
++        const VkDeviceQueueCreateInfo queueInfo = {
++            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++            .queueFamilyIndex = mFamily,
++            .queueCount = 1,
++            .pQueuePriorities = &priority,
++        };
++        const VkDeviceCreateInfo deviceInfo = {
++            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
++            .pNext = &wants12,
++            .queueCreateInfoCount = 1,
++            .pQueueCreateInfos = &queueInfo,
++            .enabledExtensionCount = static_cast<uint32_t>(wanted.size()),
++            .ppEnabledExtensionNames = wanted.data(),
++        };
++        CHECK_VK(mState->on_vkCreateDevice(&mPool, kNoSnapshot, mPhysicalDevice, &deviceInfo,
++                                           nullptr, &mDevice));
++        mState->on_vkGetDeviceQueue(&mPool, kNoSnapshot, mDevice, mFamily, 0, &mQueue);
++        CHECK(mQueue, "no queue");
++
++        const VkCommandPoolCreateInfo poolInfo = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++            .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++            .queueFamilyIndex = mFamily,
++        };
++        CHECK_VK(mState->on_vkCreateCommandPool(&mPool, kNoSnapshot, mDevice, &poolInfo, nullptr,
++                                                &mCommandPool));
++
++        // One color attachment that every pass clears and keeps. The image is
++        // in the attachment layout before and after.
++        const VkAttachmentDescription attachment = {
++            .format = kFormat,
++            .samples = VK_SAMPLE_COUNT_1_BIT,
++            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
++            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
++            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
++            .initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++            .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++        };
++        const VkAttachmentReference reference = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
++        const VkSubpassDescription subpass = {
++            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
++            .colorAttachmentCount = 1,
++            .pColorAttachments = &reference,
++        };
++        const VkRenderPassCreateInfo passInfo = {
++            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
++            .attachmentCount = 1,
++            .pAttachments = &attachment,
++            .subpassCount = 1,
++            .pSubpasses = &subpass,
++        };
++        CHECK_VK(mState->on_vkCreateRenderPass(&mPool, kNoSnapshot, mDevice, &passInfo, nullptr,
++                                               &mRenderPass));
++
++        VkPhysicalDeviceMemoryProperties memory = {};
++        mState->on_vkGetPhysicalDeviceMemoryProperties(&mPool, kNoSnapshot, mPhysicalDevice,
++                                                       &memory);
++        for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
++            if (!(memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
++                mPrivateMemoryTypes |= 1u << i;
++            }
++        }
++    }
++
++    // What a guest does with a hardware buffer it wants to draw to: an image
++    // for external memory, the buffer's color buffer as that memory, a view.
++    Target bind(const Resource& resource) {
++        Target target;
++        target.resource = &resource;
++        VkExternalMemoryImageCreateInfo external = {
++            .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
++        };
++        VkImageCreateInfo imageInfo = imageCreateInfo(VK_SAMPLE_COUNT_1_BIT);
++        imageInfo.pNext = &external;
++        // The stream reader runs these on every image a guest creates. They
++        // turn the guest's kind of external memory into the host's.
++        mState->transformImpl_VkImageCreateInfo_tohost(&imageInfo, 1);
++        transform_tohost_VkImageCreateInfo(mState, &imageInfo);
++        target.flags = imageInfo.flags;
++        target.usage = imageInfo.usage;
++        CHECK_VK(mState->on_vkCreateImage(&mPool, kNoSnapshot, mDevice, &imageInfo, nullptr,
++                                          &target.image));
++
++        VkImportColorBufferGOOGLE import = {
++            .sType = VK_STRUCTURE_TYPE_IMPORT_COLOR_BUFFER_GOOGLE,
++            .colorBuffer = resource.id,
++        };
++        VkMemoryDedicatedAllocateInfo dedicated = {
++            .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++            .pNext = &import,
++            .image = unbox_VkImage(target.image),
++        };
++        target.memory = allocate(VkDeviceSize{kWidth} * kHeight * 4, 0, &dedicated);
++        CHECK_VK(mState->on_vkBindImageMemory(&mPool, kNoSnapshot, mDevice,
++                                              unbox_VkImage(target.image),
++                                              unbox_VkDeviceMemory(target.memory), 0));
++        target.view = view(target.image);
++        return target;
++    }
++
++    // What a guest's swapchain does with a window's buffer. It makes an image
++    // straight from the buffer, with no memory of the guest's own.
++    Target window(const Resource& resource) {
++        Target target;
++        target.resource = &resource;
++        const uint32_t buffer = resource.id;
++        VkNativeBufferANDROID native = {
++            .sType = VK_STRUCTURE_TYPE_NATIVE_BUFFER_ANDROID,
++            .handle = &buffer,
++            .stride = static_cast<int>(kWidth),
++            .format = 5,  // HAL_PIXEL_FORMAT_BGRA_8888
++        };
++        VkImageCreateInfo imageInfo = imageCreateInfo(VK_SAMPLE_COUNT_1_BIT);
++        imageInfo.pNext = &native;
++        mState->transformImpl_VkImageCreateInfo_tohost(&imageInfo, 1);
++        transform_tohost_VkImageCreateInfo(mState, &imageInfo);
++        target.flags = imageInfo.flags;
++        target.usage = imageInfo.usage;
++        CHECK_VK(mState->on_vkCreateImage(&mPool, kNoSnapshot, mDevice, &imageInfo, nullptr,
++                                          &target.image));
++        target.view = view(target.image);
++        return target;
++    }
++
++    void acquire(const Target& target) {
++        CHECK_VK(mState->on_vkAcquireImageANDROID(&mPool, kNoSnapshot, mDevice,
++                                                  unbox_VkImage(target.image), -1, VK_NULL_HANDLE,
++                                                  VK_NULL_HANDLE));
++    }
++
++    // vkQueuePresentKHR in the guest ends in this call.
++    void present(const Target& target) {
++        int fence = -1;
++        CHECK_VK(mState->on_vkQueueSignalReleaseImageANDROID(
++            &mPool, kNoSnapshot, mQueue, 0, nullptr, unbox_VkImage(target.image), &fence));
++    }
++
++    // An image of the guest's own with four samples a pixel, which no color
++    // buffer stands behind.
++    Target multisampled() {
++        Target target;
++        const VkImageCreateInfo imageInfo = imageCreateInfo(VK_SAMPLE_COUNT_4_BIT);
++        CHECK_VK(mState->on_vkCreateImage(&mPool, kNoSnapshot, mDevice, &imageInfo, nullptr,
++                                          &target.image));
++        VkMemoryRequirements needs = {};
++        mState->on_vkGetImageMemoryRequirements(&mPool, kNoSnapshot, mDevice,
++                                                unbox_VkImage(target.image), &needs);
++        target.memory = allocate(needs.size, needs.memoryTypeBits, nullptr);
++        CHECK_VK(mState->on_vkBindImageMemory(&mPool, kNoSnapshot, mDevice,
++                                              unbox_VkImage(target.image),
++                                              unbox_VkDeviceMemory(target.memory), 0));
++        return target;
++    }
++
++    // A buffer of the guest's own that holds one color for every pixel.
++    VkBuffer filled(Color color) {
++        const VkBufferCreateInfo info = {
++            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++            .size = VkDeviceSize{kWidth} * kHeight * 4,
++            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++        };
++        VkBuffer buffer = VK_NULL_HANDLE;
++        CHECK_VK(mState->on_vkCreateBuffer(&mPool, kNoSnapshot, mDevice, &info, nullptr, &buffer));
++        VkMemoryRequirements needs = {};
++        mState->on_vkGetBufferMemoryRequirements(&mPool, kNoSnapshot, mDevice,
++                                                 unbox_VkBuffer(buffer), &needs);
++        const VkDeviceMemory memory = allocate(needs.size, needs.memoryTypeBits, nullptr);
++        CHECK_VK(mState->on_vkBindBufferMemory(&mPool, kNoSnapshot, mDevice, unbox_VkBuffer(buffer),
++                                               unbox_VkDeviceMemory(memory), 0));
++        // The guest cannot map this memory, so the GPU fills it. The bytes
++        // of a pixel are blue, green, red and alpha.
++        const uint32_t pixel = color.blue | color.green << 8 | color.red << 16 | 0xffu << 24;
++        const VkCommandBuffer commands = record();
++        dispatch_VkCommandBuffer(commands)->vkCmdFillBuffer(
++            unbox_VkCommandBuffer(commands), unbox_VkBuffer(buffer), 0, VK_WHOLE_SIZE, pixel);
++        endAndSubmit(commands);
++        return buffer;
++    }
++
++    // A framebuffer that names its attachment, or one that leaves it open
++    // until a pass begins.
++    VkFramebuffer framebuffer(const Target& target, bool open) {
++        const VkImageView view = unbox_VkImageView(target.view);
++        const VkFramebufferAttachmentImageInfo attachment = {
++            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO,
++            .flags = target.flags,
++            .usage = target.usage,
++            .width = kWidth,
++            .height = kHeight,
++            .layerCount = 1,
++            .viewFormatCount = 1,
++            .pViewFormats = &kFormat,
++        };
++        const VkFramebufferAttachmentsCreateInfo attachments = {
++            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO,
++            .attachmentImageInfoCount = 1,
++            .pAttachmentImageInfos = &attachment,
++        };
++        const VkFramebufferCreateInfo info = {
++            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
++            .pNext = open ? &attachments : nullptr,
++            .flags = open ? VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT : VkFramebufferCreateFlags{0},
++            .renderPass = unbox_VkRenderPass(mRenderPass),
++            .attachmentCount = 1,
++            .pAttachments = open ? nullptr : &view,
++            .width = kWidth,
++            .height = kHeight,
++            .layers = 1,
++        };
++        VkFramebuffer framebuffer = VK_NULL_HANDLE;
++        CHECK_VK(mState->on_vkCreateFramebuffer(&mPool, kNoSnapshot, mDevice, &info, nullptr,
++                                                &framebuffer));
++        return framebuffer;
++    }
++
++    VkCommandBuffer record(
++        VkCommandBufferLevel level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++        VkCommandBufferUsageFlags usage = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) {
++        const VkCommandBufferAllocateInfo allocation = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++            .commandPool = unbox_VkCommandPool(mCommandPool),
++            .level = level,
++            .commandBufferCount = 1,
++        };
++        VkCommandBuffer commands = VK_NULL_HANDLE;
++        CHECK_VK(mState->on_vkAllocateCommandBuffers(&mPool, kNoSnapshot, mDevice, &allocation,
++                                                     &commands));
++        const VkCommandBufferInheritanceInfo inheritance = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
++        };
++        const VkCommandBufferBeginInfo begin = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++            .flags = usage,
++            .pInheritanceInfo = level == VK_COMMAND_BUFFER_LEVEL_SECONDARY ? &inheritance : nullptr,
++        };
++        CHECK_VK(mState->on_vkBeginCommandBuffer(&mPool, kNoSnapshot, commands, &begin, mContext));
++        return commands;
++    }
++
++    void end(VkCommandBuffer commands) {
++        CHECK_VK(mState->on_vkEndCommandBuffer(&mPool, kNoSnapshot, commands, mContext));
++    }
++
++    // Returns when the decoder has taken the submission, as the guest's call
++    // does. The GPU may still be drawing.
++    void submit(VkCommandBuffer commands) {
++        const VkCommandBuffer unboxed = unbox_VkCommandBuffer(commands);
++        const VkSubmitInfo info = {
++            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++            .commandBufferCount = 1,
++            .pCommandBuffers = &unboxed,
++        };
++        CHECK_VK(mState->on_vkQueueSubmit(&mPool, kNoSnapshot, mQueue, 1, &info, VK_NULL_HANDLE));
++    }
++
++    void endAndSubmit(VkCommandBuffer commands) {
++        end(commands);
++        submit(commands);
++    }
++
++    // What a guest does before it shows a buffer.
++    void finish() { CHECK_VK(mState->on_vkQueueWaitIdle(&mPool, kNoSnapshot, mQueue)); }
++
++    // `mine` and `theirs` move the image between the guest's queue family and
++    // whoever else holds the buffer, as a guest does with a hardware buffer.
++    void barrier(VkCommandBuffer commands, const Target& target, VkImageLayout from,
++                 VkImageLayout to, bool mine = false, bool theirs = false) {
++        VkImageMemoryBarrier barrier = {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++            .oldLayout = from,
++            .newLayout = to,
++            .srcQueueFamilyIndex = mine     ? VK_QUEUE_FAMILY_FOREIGN_EXT
++                                   : theirs ? mFamily
++                                            : VK_QUEUE_FAMILY_IGNORED,
++            .dstQueueFamilyIndex = mine     ? mFamily
++                                   : theirs ? VK_QUEUE_FAMILY_FOREIGN_EXT
++                                            : VK_QUEUE_FAMILY_IGNORED,
++            .image = unbox_VkImage(target.image),
++            .subresourceRange = kWholeImage,
++        };
++        mState->on_vkCmdPipelineBarrier(
++            &mPool, kNoSnapshot, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
++    }
++
++    // The same through vkCmdPipelineBarrier2, whose barriers lie in a structure.
++    void barrier2(VkCommandBuffer commands, const Target& target, VkImageLayout from,
++                  VkImageLayout to) {
++        VkImageMemoryBarrier2 barrier = {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
++            .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
++            .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
++            .oldLayout = from,
++            .newLayout = to,
++            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++            .image = unbox_VkImage(target.image),
++            .subresourceRange = kWholeImage,
++        };
++        const VkDependencyInfo info = {
++            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
++            .imageMemoryBarrierCount = 1,
++            .pImageMemoryBarriers = &barrier,
++        };
++        mState->on_vkCmdPipelineBarrier2(&mPool, kNoSnapshot, commands, &info);
++    }
++
++    // A render pass that clears its attachment and draws nothing else. `open`
++    // names the attachment of a framebuffer that left it open.
++    void pass(VkCommandBuffer commands, VkFramebuffer framebuffer, Color color,
++              const Target* open = nullptr, Form form = Form::kOne) {
++        const VkClearValue clear = {.color = clearValue(color)};
++        const VkImageView view = open ? unbox_VkImageView(open->view) : VK_NULL_HANDLE;
++        const VkRenderPassAttachmentBeginInfo attachments = {
++            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
++            .attachmentCount = 1,
++            .pAttachments = &view,
++        };
++        const VkRenderPassBeginInfo begin = {
++            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
++            .pNext = open ? &attachments : nullptr,
++            .renderPass = unbox_VkRenderPass(mRenderPass),
++            .framebuffer = unbox_VkFramebuffer(framebuffer),
++            .renderArea = {{0, 0}, {kWidth, kHeight}},
++            .clearValueCount = 1,
++            .pClearValues = &clear,
++        };
++        // The decoder passes the end of a pass straight to the driver.
++        VulkanDispatch* driver = dispatch_VkCommandBuffer(commands);
++        if (form == Form::kOne) {
++            mState->on_vkCmdBeginRenderPass(&mPool, kNoSnapshot, commands, &begin,
++                                            VK_SUBPASS_CONTENTS_INLINE);
++            driver->vkCmdEndRenderPass(unbox_VkCommandBuffer(commands));
++            return;
++        }
++        const VkSubpassBeginInfo subpass = {
++            .sType = VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO,
++            .contents = VK_SUBPASS_CONTENTS_INLINE,
++        };
++        const VkSubpassEndInfo end = {.sType = VK_STRUCTURE_TYPE_SUBPASS_END_INFO};
++        mState->on_vkCmdBeginRenderPass2(&mPool, kNoSnapshot, commands, &begin, &subpass);
++        driver->vkCmdEndRenderPass2(unbox_VkCommandBuffer(commands), &end);
++    }
++
++    // The whole of one image into another.
++    void copy(VkCommandBuffer commands, const Target& from, const Target& to, Form form) {
++        const VkImage source = unbox_VkImage(from.image);
++        const VkImage target = unbox_VkImage(to.image);
++        if (form == Form::kOne) {
++            const VkImageCopy region = {
++                .srcSubresource = kFirstLayer,
++                .dstSubresource = kFirstLayer,
++                .extent = kExtent,
++            };
++            mState->on_vkCmdCopyImage(&mPool, kNoSnapshot, commands, source,
++                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
++                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
++            return;
++        }
++        const VkImageCopy2 region = {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,
++            .srcSubresource = kFirstLayer,
++            .dstSubresource = kFirstLayer,
++            .extent = kExtent,
++        };
++        const VkCopyImageInfo2 info = {
++            .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2,
++            .srcImage = source,
++            .srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++            .dstImage = target,
++            .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++            .regionCount = 1,
++            .pRegions = &region,
++        };
++        if (form == Form::kTwo) {
++            mState->on_vkCmdCopyImage2(&mPool, kNoSnapshot, commands, &info);
++        } else {
++            mState->on_vkCmdCopyImage2KHR(&mPool, kNoSnapshot, commands, &info);
++        }
++    }
++
++    // A buffer of pixels into an image, as a guest uploads a picture.
++    void upload(VkCommandBuffer commands, VkBuffer from, const Target& to, Form form) {
++        const VkBuffer source = unbox_VkBuffer(from);
++        const VkImage target = unbox_VkImage(to.image);
++        if (form == Form::kOne) {
++            const VkBufferImageCopy region = {
++                .imageSubresource = kFirstLayer,
++                .imageExtent = kExtent,
++            };
++            mState->on_vkCmdCopyBufferToImage(&mPool, kNoSnapshot, commands, source, target,
++                                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
++                                              mContext);
++            return;
++        }
++        const VkBufferImageCopy2 region = {
++            .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
++            .imageSubresource = kFirstLayer,
++            .imageExtent = kExtent,
++        };
++        const VkCopyBufferToImageInfo2 info = {
++            .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2,
++            .srcBuffer = source,
++            .dstImage = target,
++            .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++            .regionCount = 1,
++            .pRegions = &region,
++        };
++        if (form == Form::kTwo) {
++            mState->on_vkCmdCopyBufferToImage2(&mPool, kNoSnapshot, commands, &info, mContext);
++        } else {
++            mState->on_vkCmdCopyBufferToImage2KHR(&mPool, kNoSnapshot, commands, &info, mContext);
++        }
++    }
++
++    void execute(VkCommandBuffer commands, VkCommandBuffer secondary) {
++        const VkCommandBuffer unboxed = unbox_VkCommandBuffer(secondary);
++        mState->on_vkCmdExecuteCommands(&mPool, kNoSnapshot, commands, 1, &unboxed);
++    }
++
++    // The commands below have no handler of their own in the decoder. The
++    // reader of the guest's bytes passes them to the driver. There are two
++    // such readers. A guest with the feature Emulatte's has sends the
++    // commands of a command buffer together, with vkQueueFlushCommandsGOOGLE.
++    // One without it sends each command apart, with its number in the guest
++    // process's sequence and its command buffer in front.
++    bool apart = false;
++
++    // The name of one of those commands for a message, with how it was sent.
++    std::string sent(const std::string& command) const {
++        return apart ? command + ", sent apart" : command;
++    }
++
++    // vkCmdBeginRendering with one attachment to clear, and vkCmdEndRendering.
++    void rendering(VkCommandBuffer commands, const Target& target, Color color, Form form) {
++        const bool khr = form == Form::kTwoKhr;
++        Commands stream;
++        open(stream, khr ? OP_vkCmdBeginRenderingKHR : OP_vkCmdBeginRendering, commands);
++        stream.word(VK_STRUCTURE_TYPE_RENDERING_INFO);
++        stream.nothing32();
++        stream.word(0);  // flags
++        stream.put(VkRect2D{{0, 0}, {kWidth, kHeight}});
++        stream.word(1);  // layerCount
++        stream.word(0);  // viewMask
++        stream.word(1);  // colorAttachmentCount
++        stream.word(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
++        stream.nothing32();
++        stream.handle(target.view);
++        stream.word(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++        stream.word(VK_RESOLVE_MODE_NONE);
++        stream.handle(VkImageView{VK_NULL_HANDLE});
++        stream.word(VK_IMAGE_LAYOUT_UNDEFINED);
++        stream.word(VK_ATTACHMENT_LOAD_OP_CLEAR);
++        stream.word(VK_ATTACHMENT_STORE_OP_STORE);
++        stream.put(clearValue(color));
++        stream.nothing64();  // pDepthAttachment
++        stream.nothing64();  // pStencilAttachment
++        stream.end();
++        open(stream, khr ? OP_vkCmdEndRenderingKHR : OP_vkCmdEndRendering, commands);
++        stream.end();
++        send(commands, stream);
++    }
++
++    void clear(VkCommandBuffer commands, const Target& target, Color color) {
++        Commands stream;
++        open(stream, OP_vkCmdClearColorImage, commands);
++        stream.handle(target.image);
++        stream.word(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++        stream.put(clearValue(color));
++        stream.word(1);
++        stream.put(kWholeImage);
++        stream.end();
++        send(commands, stream);
++    }
++
++    void blit(VkCommandBuffer commands, const Target& from, const Target& to, Form form) {
++        const VkOffset3D corner = {static_cast<int32_t>(kWidth), static_cast<int32_t>(kHeight), 1};
++        const VkImageBlit region = {
++            .srcSubresource = kFirstLayer,
++            .srcOffsets = {{0, 0, 0}, corner},
++            .dstSubresource = kFirstLayer,
++            .dstOffsets = {{0, 0, 0}, corner},
++        };
++        Commands stream;
++        if (form == Form::kOne) {
++            open(stream, OP_vkCmdBlitImage, commands);
++        } else {
++            open(stream, form == Form::kTwo ? OP_vkCmdBlitImage2 : OP_vkCmdBlitImage2KHR, commands);
++            stream.word(VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2);
++            stream.nothing32();
++        }
++        stream.handle(from.image);
++        stream.word(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++        stream.handle(to.image);
++        stream.word(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++        stream.word(1);
++        if (form != Form::kOne) {
++            stream.word(VK_STRUCTURE_TYPE_IMAGE_BLIT_2);
++            stream.nothing32();
++        }
++        stream.put(region);
++        stream.word(VK_FILTER_NEAREST);
++        stream.end();
++        send(commands, stream);
++    }
++
++    // From an image with several samples a pixel into one with one.
++    void resolve(VkCommandBuffer commands, const Target& from, const Target& to, Form form) {
++        const VkImageResolve region = {
++            .srcSubresource = kFirstLayer,
++            .dstSubresource = kFirstLayer,
++            .extent = kExtent,
++        };
++        Commands stream;
++        if (form == Form::kOne) {
++            open(stream, OP_vkCmdResolveImage, commands);
++        } else {
++            open(stream, form == Form::kTwo ? OP_vkCmdResolveImage2 : OP_vkCmdResolveImage2KHR,
++                 commands);
++            stream.word(VK_STRUCTURE_TYPE_RESOLVE_IMAGE_INFO_2);
++            stream.nothing32();
++        }
++        stream.handle(from.image);
++        stream.word(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++        stream.handle(to.image);
++        stream.word(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++        stream.word(1);
++        if (form != Form::kOne) {
++            stream.word(VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2);
++            stream.nothing32();
++        }
++        stream.put(region);
++        stream.end();
++        send(commands, stream);
++    }
++
++    // The host's own composition of one layer of a single color, which a
++    // guest's composer service asks for with its target buffer.
++    static void compose(const Resource& target, Color color) {
++        struct {
++            gfxstream::host::ComposeDevice device;
++            gfxstream::host::ComposeLayer layer;
++        } request = {};
++        request.device.version = 1;
++        request.device.targetHandle = target.id;
++        request.device.numLayers = 1;
++        request.layer.composeMode = gfxstream::host::HWC2_COMPOSITION_SOLID_COLOR;
++        request.layer.displayFrame = {0, 0, static_cast<int>(kWidth), static_cast<int>(kHeight)};
++        request.layer.crop = {0, 0, static_cast<float>(kWidth), static_cast<float>(kHeight)};
++        request.layer.blendMode = gfxstream::host::HWC2_BLEND_MODE_NONE;
++        request.layer.alpha = 1;
++        request.layer.color = {color.red, color.green, color.blue, 255};
++        CHECK(gfxstream::host::FrameBuffer::getFB()->compose(sizeof(request), &request, false),
++              "the host refused to compose");
++    }
++
++    bool imageless = false;
++    bool dynamic = false;
++    bool dynamicKhr = false;
++    bool barriers2 = false;
++    // The forms this device has of the commands that take a structure.
++    std::vector<Form> forms = {Form::kOne, Form::kTwo};
++
++   private:
++    static constexpr VkSnapshotApiCallHandle kNoSnapshot = kInvalidSnapshotApiCallHandle;
++
++    static VkImageCreateInfo imageCreateInfo(VkSampleCountFlagBits samples) {
++        return {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++            .imageType = VK_IMAGE_TYPE_2D,
++            .format = kFormat,
++            .extent = kExtent,
++            .mipLevels = 1,
++            .arrayLayers = 1,
++            .samples = samples,
++            .tiling = VK_IMAGE_TILING_OPTIMAL,
++            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
++                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++        };
++    }
++
++    VkImageView view(VkImage image) {
++        const VkImageViewCreateInfo viewInfo = {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++            .image = unbox_VkImage(image),
++            .viewType = VK_IMAGE_VIEW_TYPE_2D,
++            .format = kFormat,
++            .subresourceRange = kWholeImage,
++        };
++        VkImageView view = VK_NULL_HANDLE;
++        CHECK_VK(
++            mState->on_vkCreateImageView(&mPool, kNoSnapshot, mDevice, &viewInfo, nullptr, &view));
++        return view;
++    }
++
++    // Memory for a color buffer's image, whose `chain` says which, or memory
++    // of the guest's own of a type it cannot map. The decoder maps the other
++    // types into the guest, which is no part of this.
++    VkDeviceMemory allocate(VkDeviceSize size, uint32_t types, void* chain) {
++        VkMemoryAllocateInfo allocation = {
++            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++            .pNext = chain,
++            .allocationSize = size,
++        };
++        if (!chain) {
++            CHECK(types & mPrivateMemoryTypes, "no memory type that fits (%x of %x)", types,
++                  mPrivateMemoryTypes);
++            allocation.memoryTypeIndex =
++                static_cast<uint32_t>(__builtin_ctz(types & mPrivateMemoryTypes));
++        }
++        transform_tohost_VkMemoryAllocateInfo(mState, &allocation);
++        VkDeviceMemory memory = VK_NULL_HANDLE;
++        CHECK_VK(mState->on_vkAllocateMemory(&mPool, kNoSnapshot, mDevice, &allocation, nullptr,
++                                             &memory));
++        return memory;
++    }
++
++    void open(Commands& stream, uint32_t opcode, VkCommandBuffer commands) {
++        stream.begin(opcode);
++        if (apart) {
++            stream.word(++mSequence);
++            stream.handle(commands);
++        }
++    }
++
++    void send(VkCommandBuffer commands, Commands& stream) {
++        if (!apart) {
++            mState->on_vkQueueFlushCommandsGOOGLE(&mPool, kNoSnapshot, mQueue, commands,
++                                                  stream.bytes.size(), stream.bytes.data(),
++                                                  mContext);
++            return;
++        }
++        const size_t read = mThread.m_vkDec.decode(stream.bytes.data(), stream.bytes.size(),
++                                                   nullptr, mProcess.get(), mContext);
++        CHECK(read == stream.bytes.size(), "the decoder read %zu of %zu bytes", read,
++              stream.bytes.size());
++    }
++
++    // The decoder's own thread has one of these.
++    RenderThreadInfoVk mThread;
++    gfxstream::base::BumpPool mPool;
++    gfxstream::host::GfxApiLogger mLogger;
++    std::atomic_bool mExit{false};
++    VkDecoderContext mContext = {
++        .processName = "draw_count_test",
++        .gfxApiLogger = &mLogger,
++        .shouldExit = &mExit,
++    };
++    // Counts the commands of the guest process that were sent apart.
++    std::unique_ptr<gfxstream::host::ProcessResources> mProcess =
++        gfxstream::host::ProcessResources::create();
++    uint32_t mSequence = 0;
++    VkDecoderGlobalState* mState = VkDecoderGlobalState::get();
++    VkInstance mInstance = VK_NULL_HANDLE;
++    VkPhysicalDevice mPhysicalDevice = VK_NULL_HANDLE;
++    VkDevice mDevice = VK_NULL_HANDLE;
++    VkQueue mQueue = VK_NULL_HANDLE;
++    uint32_t mFamily = 0;
++    // Memory types the guest cannot map.
++    uint32_t mPrivateMemoryTypes = 0;
++    VkCommandPool mCommandPool = VK_NULL_HANDLE;
++    VkRenderPass mRenderPass = VK_NULL_HANDLE;
++};
++
++}  // namespace
++
++int main(int argc, char** argv) {
++    // A renderer that hangs must not hang whoever runs this.
++    alarm(120);
++    setvbuf(stdout, nullptr, _IOLBF, 0);
++    if (argc != 2) {
++        fprintf(stderr, "usage: %s <renderer dir>\n", argv[0]);
++        return 2;
++    }
++    startRenderer(argv[1]);
++    CHECK(stream_renderer_surface_version() == STREAM_RENDERER_SURFACE_VERSION, "version %u",
++          stream_renderer_surface_version());
++
++    const Resource first(301);
++    const Resource second(302);
++    Count a(first);
++    Count b(second);
++    Surfaces surfaces;
++    Guest guest;
++    const Target one = guest.bind(first);
++    const Target two = guest.bind(second);
++    a.same("binding an image to the color buffer");
++    b.same("binding an image to the color buffer");
++
++    // The guest takes the buffer and makes it an attachment. A start from the
++    // undefined layout lets the driver throw the pixels away.
++    VkCommandBuffer commands = guest.record();
++    guest.barrier(commands, one, VK_IMAGE_LAYOUT_UNDEFINED,
++                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, /*mine=*/true);
++    guest.end(commands);
++    a.same("recording a barrier");
++    guest.submit(commands);
++    a.moved("a barrier from the undefined layout");
++    b.same("a barrier for another image");
++
++    // A pass with nothing else in the submission, so no barrier names the image.
++    const VkFramebuffer framebuffer = guest.framebuffer(one, /*open=*/false);
++    commands = guest.record();
++    guest.pass(commands, framebuffer, kRed);
++    guest.end(commands);
++    a.same("recording a render pass");
++    guest.submit(commands);
++    // Counted when the guest's call returns, so before the guest can wait for
++    // the drawing and show the buffer.
++    a.moved("vkCmdBeginRenderPass");
++    b.same("a render pass on another image");
++    guest.finish();
++    surfaces.expect(first, kRed, "vkCmdBeginRenderPass");
++    a.same("showing the buffer");
++    printf("ok   a render pass counts when it is submitted, and only for its attachment\n");
++
++    // The guest shows the buffer again and again without drawing to it, as on
++    // an idle display, while it goes on drawing elsewhere.
++    commands = guest.record();
++    guest.barrier(commands, two, VK_IMAGE_LAYOUT_UNDEFINED,
++                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, /*mine=*/true);
++    guest.endAndSubmit(commands);
++    const VkFramebuffer other = guest.framebuffer(two, /*open=*/false);
++    for (const Color color : {kGreen, kBlue, kGrey}) {
++        commands = guest.record();
++        guest.pass(commands, other, color);
++        guest.endAndSubmit(commands);
++        commands = guest.record();
++        guest.endAndSubmit(commands);
++        guest.finish();
++        b.moved("vkCmdBeginRenderPass");
++        surfaces.expect(second, color, "vkCmdBeginRenderPass");
++        surfaces.expect(first, kRed, "a frame without drawing");
++    }
++    a.same("three frames in which only another buffer was drawn to");
++    printf("ok   a buffer that is shown but not drawn to keeps its count\n");
++
++    // The same commands submitted twice draw twice.
++    commands = guest.record(VK_COMMAND_BUFFER_LEVEL_PRIMARY, 0);
++    guest.pass(commands, framebuffer, kOrange, nullptr, Form::kTwo);
++    guest.endAndSubmit(commands);
++    a.moved("vkCmdBeginRenderPass2");
++    guest.submit(commands);
++    a.moved("a second submission of the same command buffer");
++    guest.finish();
++    surfaces.expect(first, kOrange, "two submissions");
++
++    Color drawn = kOrange;
++    if (guest.imageless) {
++        const VkFramebuffer open = guest.framebuffer(one, /*open=*/true);
++        for (const Form form : {Form::kOne, Form::kTwo}) {
++            drawn = form == Form::kOne ? kYellow : kGreen;
++            commands = guest.record();
++            guest.pass(commands, open, drawn, &one, form);
++            guest.end(commands);
++            a.same("recording a render pass");
++            guest.submit(commands);
++            a.moved("a render pass whose framebuffer names no attachment");
++            b.same("a render pass on another image");
++            guest.finish();
++            surfaces.expect(first, drawn, "a render pass whose framebuffer names no attachment");
++        }
++    }
++    // Dynamic rendering, read by each of the decoder's two readers.
++    int renderings = 0;
++    for (const bool apart : {false, true}) {
++        guest.apart = apart;
++        for (const Form form : {Form::kTwo, Form::kTwoKhr}) {
++            if (form == Form::kTwo ? !guest.dynamic : !guest.dynamicKhr) continue;
++            drawn = renderings++ % 2 ? kCyan : kMagenta;
++            const std::string what =
++                guest.sent(form == Form::kTwo ? "vkCmdBeginRendering" : "vkCmdBeginRenderingKHR");
++            commands = guest.record();
++            guest.rendering(commands, one, drawn, form);
++            guest.end(commands);
++            a.same("recording a dynamic rendering");
++            guest.submit(commands);
++            a.moved(what.c_str());
++            b.same("a dynamic rendering on another image");
++            guest.finish();
++            surfaces.expect(first, drawn, what.c_str());
++        }
++    }
++    guest.apart = false;
++    printf("ok   vkCmdBeginRenderPass2%s%s%s count\n",
++           guest.imageless ? ", framebuffers without attachments" : "",
++           guest.dynamic ? ", vkCmdBeginRendering" : "",
++           guest.dynamicKhr ? ", vkCmdBeginRenderingKHR" : "");
++
++    // Barriers. Leaving a layout that allows writing counts, because a write
++    // may stand before the barrier with nothing else that names the image.
++    commands = guest.record();
++    guest.barrier(commands, one, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    guest.endAndSubmit(commands);
++    a.moved("a barrier out of the attachment layout");
++    commands = guest.record();
++    guest.barrier(commands, one, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    // The guest hands the buffer to its composer and takes it back.
++    guest.barrier(commands, one, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, /*mine=*/false, /*theirs=*/true);
++    guest.barrier(commands, one, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, /*mine=*/true);
++    guest.endAndSubmit(commands);
++    a.same("barriers between layouts that only allow reading");
++    commands = guest.record();
++    guest.barrier(commands, two, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    guest.endAndSubmit(commands);
++    b.moved("a barrier into the transfer destination layout");
++    a.same("a barrier for another image");
++    if (guest.barriers2) {
++        commands = guest.record();
++        guest.barrier2(commands, one, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++        guest.barrier2(commands, one, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++        guest.endAndSubmit(commands);
++        a.same("vkCmdPipelineBarrier2 between layouts that only allow reading");
++        commands = guest.record();
++        guest.barrier2(commands, two, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++        guest.barrier2(commands, two, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++        guest.endAndSubmit(commands);
++        b.moved("vkCmdPipelineBarrier2 out of the transfer destination layout");
++        a.same("a barrier for another image");
++    }
++    guest.finish();
++    surfaces.expect(first, drawn, "the barriers");
++    printf("ok   a barrier counts unless both of its layouts only allow reading%s\n",
++           guest.barriers2 ? ", with vkCmdPipelineBarrier2 too" : "");
++
++    // Writes that need no barrier in their own submission, because an earlier
++    // one left the image ready for them. Each one follows a clear to another
++    // color, so that a write which does nothing cannot pass.
++    const auto into = [&](const std::string& what, Color expected,
++                          const std::function<void(VkCommandBuffer)>& write) {
++        const std::string clear = guest.sent("vkCmdClearColorImage");
++        commands = guest.record();
++        guest.clear(commands, two, kWhite);
++        guest.endAndSubmit(commands);
++        b.moved(clear.c_str());
++        guest.finish();
++        surfaces.expect(second, kWhite, clear.c_str());
++        commands = guest.record();
++        write(commands);
++        guest.end(commands);
++        b.same("recording a write");
++        guest.submit(commands);
++        b.moved(what.c_str());
++        a.same(what.c_str());
++        guest.finish();
++        surfaces.expect(second, expected, what.c_str());
++    };
++    // Sources of the guest's own: an image with four samples a pixel, and a
++    // buffer.
++    const Target samples = guest.multisampled();
++    commands = guest.record();
++    guest.barrier(commands, samples, VK_IMAGE_LAYOUT_UNDEFINED,
++                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    guest.clear(commands, samples, kRed);
++    guest.barrier(commands, samples, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    guest.endAndSubmit(commands);
++    const VkBuffer pixels = guest.filled(kYellow);
++    a.same("drawing to an image and a buffer that are no color buffer");
++    b.same("drawing to an image and a buffer that are no color buffer");
++
++    for (const Form form : guest.forms) {
++        into(std::string("vkCmdCopyImage") + suffix(form), drawn,
++             [&](VkCommandBuffer commands) { guest.copy(commands, one, two, form); });
++        into(std::string("vkCmdCopyBufferToImage") + suffix(form), kYellow,
++             [&](VkCommandBuffer commands) { guest.upload(commands, pixels, two, form); });
++    }
++    for (const bool apart : {false, true}) {
++        guest.apart = apart;
++        for (const Form form : guest.forms) {
++            into(guest.sent(std::string("vkCmdBlitImage") + suffix(form)), drawn,
++                 [&](VkCommandBuffer commands) { guest.blit(commands, one, two, form); });
++            into(guest.sent(std::string("vkCmdResolveImage") + suffix(form)), kRed,
++                 [&](VkCommandBuffer commands) { guest.resolve(commands, samples, two, form); });
++        }
++    }
++    guest.apart = false;
++    surfaces.expect(first, drawn, "the copies");
++    printf("ok   copies, clears, blits and resolves count for their target only, in %zu forms\n",
++           guest.forms.size());
++
++    // A secondary command buffer draws when the primary that runs it is
++    // submitted.
++    const VkCommandBuffer secondary = guest.record(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
++    guest.clear(secondary, two, kCyan);
++    guest.end(secondary);
++    commands = guest.record();
++    guest.execute(commands, secondary);
++    guest.end(commands);
++    b.same("recording a secondary command buffer");
++    guest.submit(commands);
++    b.moved("a clear in a secondary command buffer");
++    a.same("a clear of another image");
++    guest.finish();
++    surfaces.expect(second, kCyan, "a clear in a secondary command buffer");
++    printf("ok   a secondary command buffer counts with the primary that runs it\n");
++
++    // A swapchain image belongs to its color buffer from the call that
++    // presents it.
++    const Resource third(303);
++    Count c(third);
++    const Target window = guest.window(third);
++    guest.acquire(window);
++    c.same("acquiring a swapchain image");
++    commands = guest.record();
++    guest.barrier(commands, window, VK_IMAGE_LAYOUT_UNDEFINED,
++                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++    guest.pass(commands, guest.framebuffer(window, /*open=*/false), kMagenta);
++    guest.barrier(commands, window, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
++    guest.endAndSubmit(commands);
++    guest.present(window);
++    c.moved("presenting a swapchain image");
++    a.same("presenting another image");
++    guest.finish();
++    surfaces.expect(third, kMagenta, "presenting a swapchain image");
++    c.same("showing the buffer");
++    printf("ok   a swapchain image counts when the guest presents it\n");
++
++    // The host composes into a buffer for a guest whose composer asks it to.
++    Guest::compose(third, kGreen);
++    c.moved("a composition by the host");
++    a.same("a composition into another buffer");
++    surfaces.expect(third, kGreen, "a composition by the host");
++    printf("ok   a composition by the host counts for its target\n");
++
++    // The VMM lets go of a resource while the guest still draws to its image.
++    // The draw lands nowhere, and the id has no count until it is used again.
++    stream_renderer_resource_unref(second.id);
++    uint64_t gone = 0;
++    CHECK_RESULT(stream_renderer_surface_draw_count(second.id, &gone), -ENOENT);
++    commands = guest.record();
++    guest.clear(commands, two, kWhite);
++    guest.endAndSubmit(commands);
++    guest.finish();
++    CHECK_RESULT(stream_renderer_surface_draw_count(second.id, &gone), -ENOENT);
++    a.same("a draw to a color buffer that is gone");
++    const Resource again(second.id);
++    const Count d(again);
++    CHECK(d.last > a.last && d.last > b.last && d.last > c.last,
++          "a new buffer under an old id repeats a count");
++    surfaces.expect(first, drawn, "the end");
++    printf("ok   a draw to a freed color buffer is harmless\n");
++
++    printf("all passed\n");
++    // Leave as the VMM does. stream_renderer_teardown is not part of its life.
++    fflush(stdout);
++    _exit(0);
++}
+diff --git a/host/tests/surface_copy_test.cpp b/host/tests/surface_copy_test.cpp
+index 20ad72bde042b4eca37f01e2537b3c3ad166c981..801685c49f65d8c34343d0f91703646dd9bf3408 100644
+--- a/host/tests/surface_copy_test.cpp
++++ b/host/tests/surface_copy_test.cpp
+@@ -15,7 +15,8 @@
+ // Checks the surface copies of a built renderer with no guest and no window.
+ // It starts the renderer as a VMM does, makes color buffer resources, fills
+ // them through transfer_write_iov, copies them into surface pools and reads
+-// every pixel of the IOSurfaces back on the CPU.
++// every pixel of the IOSurfaces back on the CPU. It also checks that a draw
++// count moves with each of those writes and with nothing else.
+ //
+ //   surface_copy_test [--verbose] <renderer dir> [backend dylib]
+ //   surface_copy_test --idle <seconds> <renderer dir> [backend dylib]
+@@ -114,6 +115,7 @@ struct Renderer {
+     decltype(&stream_renderer_surface_pool_create) surface_pool_create = nullptr;
+     decltype(&stream_renderer_surface_copy) surface_copy = nullptr;
+     decltype(&stream_renderer_surface_pool_destroy) surface_pool_destroy = nullptr;
++    decltype(&stream_renderer_surface_draw_count) surface_draw_count = nullptr;
+     bool hasSurfaces = false;
+ } gRenderer;
+ 
+@@ -137,12 +139,14 @@ void startRenderer(const std::string& directory, const std::string& backend) {
+     LOOK_UP(surface_pool_create);
+     LOOK_UP(surface_copy);
+     LOOK_UP(surface_pool_destroy);
++    LOOK_UP(surface_draw_count);
+ #undef LOOK_UP
+     CHECK(gRenderer.init && gRenderer.resource_create && gRenderer.resource_unref &&
+               gRenderer.transfer_write_iov && gRenderer.transfer_read_iov,
+           "%s lacks a stream_renderer function", backend.c_str());
+     gRenderer.hasSurfaces = gRenderer.surface_version && gRenderer.surface_pool_create &&
+-                            gRenderer.surface_copy && gRenderer.surface_pool_destroy;
++                            gRenderer.surface_copy && gRenderer.surface_pool_destroy &&
++                            gRenderer.surface_draw_count;
+ 
+     // Vulkan with no window and no host GLES, and the features avo-vmm sets.
+     static int user;
+@@ -702,12 +706,91 @@ void checkSourceLifetime() {
+     printf("ok   60 copies whose source was freed or resized before they finished\n");
+ }
+ 
++uint64_t drawCount(uint32_t resource) {
++    uint64_t count = 0;
++    CHECK_RESULT(gRenderer.surface_draw_count(resource, &count), 0);
++    return count;
++}
++
++void readBack(const Resource& resource) {
++    std::vector<uint8_t> pixels(size_t{resource.width} * resource.height * 4);
++    struct stream_renderer_box box = {0, 0, 0, resource.width, resource.height, 1};
++    struct iovec target = {pixels.data(), pixels.size()};
++    CHECK_RESULT(
++        gRenderer.transfer_read_iov(resource.id, 0, 0, resource.width * 4, 0, &box, 0, &target, 1),
++        0);
++}
++
++// A count moves when the buffer is written, and not when it is only shown.
++void checkDrawCounts() {
++    uint64_t untouched = 77;
++    CHECK_RESULT(gRenderer.surface_draw_count(9999, &untouched), -ENOENT);
++    CHECK(untouched == 77, "a refused call stored a count");
++
++    Resource drawn(gNextResource++, 64, 48, kBgra);
++    Resource shown(gNextResource++, 64, 48, kBgra);
++    CHECK_RESULT(gRenderer.surface_draw_count(drawn.id, nullptr), -EINVAL);
++    const uint64_t drawnAtFirst = drawCount(drawn.id);
++    CHECK(drawCount(shown.id) > drawnAtFirst, "the later buffer has the lower count");
++    shown.fill(62);
++    const uint64_t shownCount = drawCount(shown.id);
++    CHECK(drawCount(drawn.id) == drawnAtFirst, "a write to another buffer counted");
++
++    // What a VMM does with a buffer the guest flushes. It copies it, here in
++    // every way a copy can be asked for, and reads it back.
++    Pool pool(64, 48);
++    Pool part(40, 30);
++    for (int round = 0; round < 5; round++) {
++        for (uint32_t slot = 0; slot < STREAM_RENDERER_SURFACE_SLOTS; slot++) {
++            copyAndWait(pool.id, slot, shown.id);
++        }
++        copyAndWait(pool.id, 0, shown.id, 0, 0, STREAM_RENDERER_SURFACE_FLIP_ROWS);
++        copyAndWait(part.id, 1, shown.id, 24, 18);
++        readBack(shown);
++        // A copy that is refused, too.
++        struct stream_renderer_surface_copy refused = request(pool.id, 3, shown.id);
++        CHECK_RESULT(gRenderer.surface_copy(&refused), -EINVAL);
++        CHECK(drawCount(shown.id) == shownCount, "showing a buffer counted as a draw");
++    }
++    pool.verify(1, 62, false);
++
++    // Every write counts, also one that brings the pixels the buffer has.
++    uint64_t last = drawnAtFirst;
++    for (int round = 0; round < 5; round++) {
++        drawn.fill(61);
++        const uint64_t count = drawCount(drawn.id);
++        CHECK(count > last, "write %d left the count at %llu", round,
++              static_cast<unsigned long long>(count));
++        CHECK(count > shownCount, "a count repeats one of another buffer");
++        last = count;
++    }
++    CHECK(drawCount(shown.id) == shownCount, "a write to another buffer counted");
++
++    // The guest frees the buffer and uses its id for a new one, which may have
++    // the same size. The new one starts above every count the old one had.
++    const uint32_t id = drawn.id;
++    drawn.unref();
++    CHECK_RESULT(gRenderer.surface_draw_count(id, &untouched), -ENOENT);
++    for (int round = 0; round < 3; round++) {
++        Resource next(id, 64, 48, kBgra);
++        const uint64_t count = drawCount(id);
++        CHECK(count > last, "a new buffer under an old id repeats count %llu",
++              static_cast<unsigned long long>(count));
++        last = count;
++    }
++    CHECK(drawCount(shown.id) == shownCount, "another buffer's life counted");
++    printf(
++        "ok   draw counts: a write counts, copies and read backs do not, a reused id starts "
++        "higher\n");
++}
++
+ // One thread plays the VMM's render thread, which makes every frontend call.
+-// Two more copy and make pools at the same time, as other VMM threads may.
++// Three more copy, make pools and read draw counts at the same time, as other
++// VMM threads may.
+ void checkThreads() {
+     const uint32_t id = gNextResource++;
+     std::atomic<bool> stop{false};
+-    std::atomic<uint64_t> accepted{0}, refused{0}, pools{0};
++    std::atomic<uint64_t> accepted{0}, refused{0}, pools{0}, counts{0};
+     Pool pool(200, 100);
+     Reports reports;
+ 
+@@ -733,6 +816,22 @@ void checkThreads() {
+             pools++;
+         }
+     });
++    std::thread counter([&] {
++        uint64_t last = 0;
++        while (!stop) {
++            uint64_t count = 0;
++            const int result = gRenderer.surface_draw_count(id, &count);
++            CHECK(result == 0 || result == -ENOENT, "draw count returned %d", result);
++            if (result == 0) {
++                // The buffers that take this id in turn never share a count.
++                CHECK(count >= last, "the count went from %llu back to %llu",
++                      static_cast<unsigned long long>(last),
++                      static_cast<unsigned long long>(count));
++                last = count;
++                counts++;
++            }
++        }
++    });
+ 
+     const double end = seconds() + 1.5;
+     uint32_t rounds = 0;
+@@ -746,6 +845,7 @@ void checkThreads() {
+     stop = true;
+     copier.join();
+     poolMaker.join();
++    counter.join();
+     pool.destroy();
+ 
+     std::lock_guard<std::mutex> lock(reports.mutex);
+@@ -755,11 +855,12 @@ void checkThreads() {
+         CHECK(report.status == 0, "a copy reported %d", report.status);
+     }
+     printf(
+-        "ok   three threads: %u buffers made and freed, %llu copies done, %llu refused, "
+-        "%llu pools\n",
++        "ok   four threads: %u buffers made and freed, %llu copies done, %llu refused, "
++        "%llu pools, %llu counts read\n",
+         rounds, static_cast<unsigned long long>(accepted.load()),
+         static_cast<unsigned long long>(refused.load()),
+-        static_cast<unsigned long long>(pools.load()));
++        static_cast<unsigned long long>(pools.load()),
++        static_cast<unsigned long long>(counts.load()));
+ }
+ 
+ struct Samples {
+@@ -871,6 +972,37 @@ void measure(uint32_t width, uint32_t height) {
+     more[2].verify(1, 51, false);
+     printf("time %ux%u four pools copied together, until the last report: %s ms median/p95\n",
+            width, height, set.summary().c_str());
++
++    // A VMM asks for a count on each flush, while other threads read back and
++    // copy. The answer must not wait behind them.
++    std::atomic<bool> stop{false};
++    std::thread reader([&] {
++        while (!stop) {
++            struct stream_renderer_box box = {0, 0, 0, width, height, 1};
++            struct iovec target = {frame.data(), frame.size()};
++            gRenderer.transfer_read_iov(resource.id, 0, 0, width * 4, 0, &box, 0, &target, 1);
++        }
++    });
++    constexpr int kReads = 20000;
++    const uint64_t before = drawCount(resource.id);
++    double total = 0;
++    double slowest = 0;
++    for (int i = 0; i < kReads; i++) {
++        uint64_t count = 0;
++        const double start = seconds();
++        CHECK_RESULT(gRenderer.surface_draw_count(resource.id, &count), 0);
++        const double taken = seconds() - start;
++        CHECK(count == before, "a read back counted as a draw");
++        total += taken;
++        slowest = std::max(slowest, taken);
++        if (i % 20 == 0) usleep(50);
++    }
++    stop = true;
++    reader.join();
++    printf(
++        "time draw count read while another thread reads %ux%u back, %d calls: mean %.0f ns, "
++        "slowest %.1f microseconds\n",
++        width, height, kReads, total / kReads * 1e9, slowest * 1e6);
+ }
+ 
+ int measureIdle(double duration) {
+@@ -931,6 +1063,7 @@ int main(int argc, char** argv) {
+         checkSize(width, height);
+     }
+     checkSourceLifetime();
++    checkDrawCounts();
+     checkThreads();
+     measure(2560, 1440);
+     printf("all passed\n");

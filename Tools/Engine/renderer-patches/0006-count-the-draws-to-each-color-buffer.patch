@@ -1,0 +1,754 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 08:56:03 +1000
+Subject: [PATCH] count the draws to each color buffer
+
+A VMM that shows scanouts through surface copies reads no frame back, so
+it cannot see whether a flush brought a new picture. Android flushes
+every display whenever one of them draws, and such a VMM copies and
+publishes all of them each time.
+
+Only the renderer knows which buffers were written. Give every write
+the next number of one sequence, keep the newest number of each color
+buffer, and return it from stream_renderer_surface_draw_count(). The
+same number from two calls means that nothing drew to the buffer in
+between.
+
+A write is the buffer's creation, a transfer_write_iov, a composition
+by the host, a swapchain image that the guest presents, and a guest
+submission whose command buffers name the bound image as an attachment
+of a render pass or of a dynamic rendering, as the target of a copy, a
+blit, a clear or a resolve, or in a barrier whose old or new layout
+allows writing. The tracking of released color buffers that is there
+already is no use for this. It runs only while the guest also has host
+GLES, knows neither framebuffers without attachments nor dynamic
+rendering, and reports after its wait for the GPU.
+
+A submission moves the number before the GPU gets the commands and once
+more after, so the guest cannot see its drawing finish while the old
+number stands. Writes through mapped memory are not seen, nor what a
+shader stores in an image that its submission does not name.
+
+The surface interface is now version 2. Nothing of version 1 changed.
+---
+ .../virtio-gpu-gfxstream-renderer-surfaces.h  |  58 ++++++-
+ host/post_worker.cpp                          |   7 +-
+ host/virtio_gpu_gfxstream_renderer.cpp        |   7 +
+ host/vulkan/cereal/common/vk_struct_id.h      |   4 +
+ host/vulkan/vk_common_operations.cpp          |  30 ++++
+ host/vulkan/vk_common_operations.h            |  17 ++
+ host/vulkan/vk_decoder.cpp                    |  10 ++
+ host/vulkan/vk_decoder_global_state.cpp       | 154 ++++++++++++++++++
+ host/vulkan/vk_decoder_global_state.h         |   6 +
+ host/vulkan/vk_decoder_internal_structs.h     |   3 +
+ host/vulkan/vk_sub_decoder.cpp                |  10 ++
+ 11 files changed, 303 insertions(+), 3 deletions(-)
+
+diff --git a/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h b/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
+index e5c7393cb60ad3313ae7dcb8ffbcecbb316d84dc..d6681e1a7f773f0423365861837439bfd106b679 100644
+--- a/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
++++ b/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
+@@ -23,6 +23,9 @@
+ // slot only inside a copy the VMM asked for, and tells the VMM when the GPU
+ // has finished that copy.
+ //
++// Such a VMM reads no frame back, so it cannot see whether a flush brought a
++// new picture. The last function here tells it whether a buffer was drawn to.
++//
+ // Threads. Any thread may call any function here at any time after
+ // stream_renderer_init(), also while another thread is inside one of them or
+ // inside any other stream_renderer function. The done callback runs on a
+@@ -39,8 +42,9 @@ extern "C" {
+ typedef struct __IOSurface* IOSurfaceRef;
+ 
+ // What stream_renderer_surface_version() returns for the interface below. A
+-// library without these symbols has no surface copies.
+-#define STREAM_RENDERER_SURFACE_VERSION 1
++// library without these symbols has no surface copies. Version 2 added
++// stream_renderer_surface_draw_count() and changed nothing that version 1 had.
++#define STREAM_RENDERER_SURFACE_VERSION 2
+ #define STREAM_RENDERER_SURFACE_SLOTS 3
+ 
+ VG_EXPORT uint32_t stream_renderer_surface_version(void);
+@@ -137,6 +141,56 @@ VG_EXPORT int stream_renderer_surface_copy(const struct stream_renderer_surface_
+ // -EDEADLK: called from `done`. The pool is untouched.
+ VG_EXPORT int stream_renderer_surface_pool_destroy(uint64_t pool);
+ 
++// Tells whether anything drew to a resource's color buffer since an earlier
++// call. It takes one small lock and never waits for the GPU or for a copy.
++//
++// The renderer numbers every event that may change the pixels of a color
++// buffer, in one sequence for all of them, and `*count` gets the number of the
++// resource's newest event. The same number from two calls means that the
++// renderer saw no write to the resource in between. Compare for equality
++// only. The numbers start at 1 and none is given twice, so a resource id that
++// the guest frees and uses again for another buffer never repeats one.
++//
++// The events are the color buffer's creation, a
++// stream_renderer_transfer_write_iov into it, a host composition into it, a
++// swapchain image the guest hands back with vkQueueSignalReleaseImageANDROID,
++// and a guest vkQueueSubmit whose command buffers begin a render pass or a
++// dynamic rendering with the image attached, name it as the target of a copy,
++// a blit, a clear or a resolve, or hold a barrier for it whose old or new
++// layout allows writing. A copy to a surface, a transfer_read_iov, a resource
++// flush and a change of scanout are no events.
++//
++// The renderer does not see a write through memory that the guest or another
++// process has mapped. It also misses what a shader stores in the image when
++// the submission names the image in none of the ways above, as a compute
++// shader can with an image that an earlier submission left in the general
++// layout. Drawing through host GLES is not counted either. Surface copies are
++// for a renderer that runs on Vulkan alone.
++//
++// The number moves before the guest can learn that a write of its own has
++// finished. A submission moves it when the renderer takes the commands,
++// before the GPU has them, and once more when the GPU has them. A write the
++// VMM asks for moves it before that call returns. So a frame that the guest
++// flushes after waiting for its drawing has a number that no earlier call
++// returned. Read the number first and start the frame's copy second. A draw
++// that lands in between then shows up as a new number at the next call.
++//
++// The number tells that something was written, not that the GPU has finished
++// writing it. As with the copy itself, look at a buffer when the guest has
++// finished drawing to it, which is what a flush says.
++//
++// One buffer's number says nothing about another buffer. A guest that shows
++// an unchanged picture from the next buffer of its queue flushes a resource
++// whose number did not move, and so does a guest that goes back to an older
++// picture which that buffer still holds. So a number that did not move says
++// that this buffer holds what it held before, not that the picture on screen
++// is still the right one. That takes one comparison of pixels per buffer.
++//
++// -EINVAL: `count` is null.
++// -ENOENT: no such color buffer.
++// -ENOTSUP: no Vulkan renderer.
++VG_EXPORT int stream_renderer_surface_draw_count(uint32_t resource, uint64_t* count);
++
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif
+diff --git a/host/post_worker.cpp b/host/post_worker.cpp
+index 53041dcd33ebb14b04b036cd3626222a065ffe04..9c699b5c50e71fad7a39ae2d33347b208e5e23f6 100644
+--- a/host/post_worker.cpp
++++ b/host/post_worker.cpp
+@@ -70,7 +70,12 @@ std::shared_future<void> PostWorker::composeImpl(const FlatComposeRequest& compo
+         }
+     }
+ 
+-    return m_compositor->compose(compositorRequest);
++    auto composed = m_compositor->compose(compositorRequest);
++    // The composition is on its queue, and nobody has heard of it yet.
++    if (vk::VkEmulation* emulation = mFb->emulationVk()) {
++        emulation->countColorBufferDraw(composeRequest.targetHandle);
++    }
++    return composed;
+ }
+ 
+ void PostWorker::block(std::promise<void> scheduledSignal, std::future<void> continueSignal) {
+diff --git a/host/virtio_gpu_gfxstream_renderer.cpp b/host/virtio_gpu_gfxstream_renderer.cpp
+index ec2c302e63e7a1ce88079ac063b4e49b8d481d19..050a2dd5e67ad3bde87770d531fd02e546599b41 100644
+--- a/host/virtio_gpu_gfxstream_renderer.cpp
++++ b/host/virtio_gpu_gfxstream_renderer.cpp
+@@ -440,6 +440,13 @@ VG_EXPORT int stream_renderer_surface_pool_destroy(uint64_t pool) {
+     return emulation ? emulation->destroySurfacePool(pool) : -ENOENT;
+ }
+ 
++VG_EXPORT int stream_renderer_surface_draw_count(uint32_t resource, uint64_t* count) {
++    if (!count) return -EINVAL;
++    auto* emulation = sSurfaceEmulation();
++    if (!emulation) return -ENOTSUP;
++    return emulation->getColorBufferDrawCount(resource, count) ? 0 : -ENOENT;
++}
++
+ static_assert(STREAM_RENDERER_SURFACE_SLOTS == gfxstream::host::vk::SurfaceCopyVk::kSlots,
+               "the interface and the copier must agree on the slot count");
+ static_assert(sizeof(struct stream_renderer_surface_copy) == 56,
+diff --git a/host/vulkan/cereal/common/vk_struct_id.h b/host/vulkan/cereal/common/vk_struct_id.h
+index c8e9841e80879a010aa6c3bb42c3cdec3523a71a..b35908650bbc37b7a593342bcc2bbcd323fc7723 100644
+--- a/host/vulkan/cereal/common/vk_struct_id.h
++++ b/host/vulkan/cereal/common/vk_struct_id.h
+@@ -193,4 +193,8 @@ REGISTER_VK_STRUCT_ID(VkPhysicalDeviceMemoryProperties2,
+ REGISTER_VK_STRUCT_ID(VkPhysicalDeviceMemoryBudgetPropertiesEXT,
+                       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
+ 
++REGISTER_VK_STRUCT_ID(VkRenderPassBeginInfo, VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
++REGISTER_VK_STRUCT_ID(VkRenderPassAttachmentBeginInfo,
++                      VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO);
++
+ #undef REGISTER_VK_STRUCT_ID
+diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
+index f1d8b88f3d41c0da5f94f031305650080d43486f..321859a66f4b83592ddd7d624afc2becb81bbcd3 100644
+--- a/host/vulkan/vk_common_operations.cpp
++++ b/host/vulkan/vk_common_operations.cpp
+@@ -3225,6 +3225,12 @@ bool VkEmulation::createVkColorBufferLocked(uint32_t width, uint32_t height,
+ 
+     infoPtr->initialized = true;
+ 
++    {
++        // A new image is a new picture, also under a handle that was used before.
++        std::lock_guard<std::mutex> countsLock(mDrawCountsMutex);
++        mDrawCounts[colorBufferHandle] = ++mDrawCount;
++    }
++
+     return true;
+ }
+ 
+@@ -3314,6 +3320,10 @@ bool VkEmulation::teardownVkColorBufferLocked(uint32_t colorBufferHandle) {
+     }
+ 
+     mColorBuffers.erase(colorBufferHandle);
++    {
++        std::lock_guard<std::mutex> countsLock(mDrawCountsMutex);
++        mDrawCounts.erase(colorBufferHandle);
++    }
+ 
+     return true;
+ }
+@@ -3664,6 +3674,24 @@ int VkEmulation::destroySurfacePool(uint64_t pool) {
+ }
+ #endif  // defined(__APPLE__)
+ 
++void VkEmulation::countColorBufferDraw(uint32_t colorBufferHandle) {
++    std::lock_guard<std::mutex> lock(mDrawCountsMutex);
++    // A draw may name a color buffer that is gone by now.
++    if (auto it = mDrawCounts.find(colorBufferHandle); it != mDrawCounts.end()) {
++        it->second = ++mDrawCount;
++    }
++}
++
++bool VkEmulation::getColorBufferDrawCount(uint32_t colorBufferHandle, uint64_t* count) {
++    std::lock_guard<std::mutex> lock(mDrawCountsMutex);
++    auto it = mDrawCounts.find(colorBufferHandle);
++    if (it == mDrawCounts.end()) {
++        return false;
++    }
++    *count = it->second;
++    return true;
++}
++
+ bool VkEmulation::readColorBufferPixelsScaled(
+     uint32_t colorBufferHandle, int pixelsWidth, int pixelsHeight, GFXSTREAM_ROTATION pixelsRotation,
+     const Rect& rect, GfxstreamFormat pixelsFormat, void* outPixels,
+@@ -4327,6 +4355,8 @@ bool VkEmulation::updateColorBufferFromBytesLocked(uint32_t colorBufferHandle, u
+ 
+     VK_CHECK(vk->vkResetFences(mDevice, 1, &mCommandBufferFence));
+ 
++    countColorBufferDraw(colorBufferHandle);
++
+     return true;
+ }
+ 
+diff --git a/host/vulkan/vk_common_operations.h b/host/vulkan/vk_common_operations.h
+index 36b2283725a1f576d072a259507747010f108b14..de4314c67b1676f085a803316887d7d8e278fa7e 100644
+--- a/host/vulkan/vk_common_operations.h
++++ b/host/vulkan/vk_common_operations.h
+@@ -422,6 +422,17 @@ class VkEmulation {
+     int destroySurfacePool(uint64_t pool);
+ #endif
+ 
++    // Draw counts (gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h). Every
++    // write that may change the pixels of a color buffer gets the next number
++    // of one sequence, and the color buffer keeps the number of its newest.
++    //
++    // Call countColorBufferDraw() before the one who asked for the write can
++    // hear that it finished. Any thread may call either function, and neither
++    // waits for the GPU.
++    void countColorBufferDraw(uint32_t colorBufferHandle);
++    // False without such a color buffer.
++    bool getColorBufferDrawCount(uint32_t colorBufferHandle, uint64_t* count);
++
+     // Data buffer operations
+     bool getBufferAllocationInfo(uint32_t bufferHandle, VkDeviceSize* outSize,
+                                  uint32_t* outMemoryTypeIndex, bool* outMemoryIsDedicatedAlloc);
+@@ -748,6 +759,12 @@ class VkEmulation {
+     std::unique_ptr<SurfaceCopyVk> mSurfaceCopy;
+ #endif
+ 
++    // Not under mMutex, which read backs and writes hold while they wait for
++    // the GPU. The VMM reads a count for every frame it is about to show.
++    std::mutex mDrawCountsMutex;
++    uint64_t mDrawCount GUARDED_BY(mDrawCountsMutex) = 0;
++    std::unordered_map<uint32_t, uint64_t> mDrawCounts GUARDED_BY(mDrawCountsMutex);
++
+     std::unique_ptr<CompositorVk> mCompositorVk;
+ 
+     // The implementation for Vulkan native swapchain. Only initialized in initVkEmulationFeatures
+diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
+index 7d155c339382c78d237546c0c5d36abcc94bf27f..57c2d8398b17f5fb49f33f9541fd8a0f4ee3d97d 100644
+--- a/host/vulkan/vk_decoder.cpp
++++ b/host/vulkan/vk_decoder.cpp
+@@ -6752,6 +6752,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         (unsigned long long)rangeCount, (unsigned long long)pRanges);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, image);
+                     vk->vkCmdClearColorImage(unboxed_commandBuffer, image, imageLayout, pColor,
+                                              rangeCount, pRanges);
+                 }
+@@ -8264,6 +8265,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         (unsigned long long)pRegions, (unsigned long long)filter);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, dstImage);
+                     vk->vkCmdBlitImage(unboxed_commandBuffer, srcImage, srcImageLayout, dstImage,
+                                        dstImageLayout, regionCount, pRegions, filter);
+                 }
+@@ -8334,6 +8336,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         (unsigned long long)rangeCount, (unsigned long long)pRanges);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, image);
+                     vk->vkCmdClearDepthStencilImage(unboxed_commandBuffer, image, imageLayout,
+                                                     pDepthStencil, rangeCount, pRanges);
+                 }
+@@ -8468,6 +8471,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         (unsigned long long)pRegions);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, dstImage);
+                     vk->vkCmdResolveImage(unboxed_commandBuffer, srcImage, srcImageLayout, dstImage,
+                                           dstImageLayout, regionCount, pRegions);
+                 }
+@@ -12146,6 +12150,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                                    (unsigned long long)pBlitImageInfo);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, pBlitImageInfo->dstImage);
+                     vk->vkCmdBlitImage2(unboxed_commandBuffer, pBlitImageInfo);
+                 }
+                 vkStream->unsetHandleMapping();
+@@ -12186,6 +12191,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                                    (unsigned long long)pResolveImageInfo);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, pResolveImageInfo->dstImage);
+                     vk->vkCmdResolveImage2(unboxed_commandBuffer, pResolveImageInfo);
+                 }
+                 vkStream->unsetHandleMapping();
+@@ -12226,6 +12232,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                                    (unsigned long long)pRenderingInfo);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onBeginRendering(unboxed_commandBuffer, pRenderingInfo);
+                     vk->vkCmdBeginRendering(unboxed_commandBuffer, pRenderingInfo);
+                 }
+                 vkStream->unsetHandleMapping();
+@@ -14538,6 +14545,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                                    (unsigned long long)pRenderingInfo);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onBeginRendering(unboxed_commandBuffer, pRenderingInfo);
+                     vk->vkCmdBeginRenderingKHR(unboxed_commandBuffer, pRenderingInfo);
+                 }
+                 vkStream->unsetHandleMapping();
+@@ -17567,6 +17575,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                                    (unsigned long long)pBlitImageInfo);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, pBlitImageInfo->dstImage);
+                     vk->vkCmdBlitImage2KHR(unboxed_commandBuffer, pBlitImageInfo);
+                 }
+                 vkStream->unsetHandleMapping();
+@@ -17608,6 +17617,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                                    (unsigned long long)pResolveImageInfo);
+                 }
+                 if (CC_LIKELY(vk)) {
++                    m_state->onImageWrite(unboxed_commandBuffer, pResolveImageInfo->dstImage);
+                     vk->vkCmdResolveImage2KHR(unboxed_commandBuffer, pResolveImageInfo);
+                 }
+                 vkStream->unsetHandleMapping();
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+index 991903fe178871d88d59c5fc829d4dae5ad13937..aa39e8ac91b92c4fedd3610b9c7b26622389a326 100644
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -5257,6 +5257,7 @@ class VkDecoderGlobalState::Impl {
+         auto* srcImg = gfxstream::base::find(mImageInfo, srcImage);
+         auto* dstImg = gfxstream::base::find(mImageInfo, dstImage);
+         if (!srcImg || !dstImg) return;
++        countImageDrawLocked(commandBuffer, dstImg);
+ 
+         VkDevice device = srcImg->device;
+         auto* deviceInfo = gfxstream::base::find(mDeviceInfo, device);
+@@ -5321,6 +5322,7 @@ class VkDecoderGlobalState::Impl {
+         auto* srcImg = gfxstream::base::find(mImageInfo, pCopyImageInfo->srcImage);
+         auto* dstImg = gfxstream::base::find(mImageInfo, pCopyImageInfo->dstImage);
+         if (!srcImg || !dstImg) return;
++        countImageDrawLocked(commandBuffer, dstImg);
+ 
+         VkDevice device = srcImg->device;
+         auto* deviceInfo = gfxstream::base::find(mDeviceInfo, device);
+@@ -5393,6 +5395,7 @@ class VkDecoderGlobalState::Impl {
+         auto* srcImg = gfxstream::base::find(mImageInfo, pCopyImageInfo->srcImage);
+         auto* dstImg = gfxstream::base::find(mImageInfo, pCopyImageInfo->dstImage);
+         if (!srcImg || !dstImg) return;
++        countImageDrawLocked(commandBuffer, dstImg);
+ 
+         VkDevice device = srcImg->device;
+         auto* deviceInfo = gfxstream::base::find(mDeviceInfo, device);
+@@ -5602,6 +5605,7 @@ class VkDecoderGlobalState::Impl {
+         std::lock_guard<std::mutex> lock(mMutex);
+         auto* imageInfo = gfxstream::base::find(mImageInfo, dstImage);
+         if (!imageInfo) return;
++        countImageDrawLocked(commandBuffer, imageInfo);
+         auto* bufferInfo = gfxstream::base::find(mBufferInfo, srcBuffer);
+         if (!bufferInfo) {
+             return;
+@@ -5651,6 +5655,7 @@ class VkDecoderGlobalState::Impl {
+         std::lock_guard<std::mutex> lock(mMutex);
+         auto* imageInfo = gfxstream::base::find(mImageInfo, pCopyBufferToImageInfo->dstImage);
+         if (!imageInfo) return;
++        countImageDrawLocked(commandBuffer, imageInfo);
+         auto* bufferInfo = gfxstream::base::find(mBufferInfo, pCopyBufferToImageInfo->srcBuffer);
+         if (!bufferInfo) {
+             return;
+@@ -5708,6 +5713,7 @@ class VkDecoderGlobalState::Impl {
+         std::lock_guard<std::mutex> lock(mMutex);
+         auto* imageInfo = gfxstream::base::find(mImageInfo, pCopyBufferToImageInfo->dstImage);
+         if (!imageInfo) return;
++        countImageDrawLocked(commandBuffer, imageInfo);
+         auto* bufferInfo = gfxstream::base::find(mBufferInfo, pCopyBufferToImageInfo->srcBuffer);
+         if (!bufferInfo) {
+             return;
+@@ -5785,9 +5791,91 @@ class VkDecoderGlobalState::Impl {
+     inline VkImage getIMBImage(const VkImageMemoryBarrier& imb) { return imb.image; }
+     inline VkImage getIMBImage(const VkImageMemoryBarrier2& imb) { return imb.image; }
+ 
++    inline VkImageLayout getIMBOldLayout(const VkImageMemoryBarrier& imb) { return imb.oldLayout; }
++    inline VkImageLayout getIMBOldLayout(const VkImageMemoryBarrier2& imb) { return imb.oldLayout; }
++
+     inline VkImageLayout getIMBNewLayout(const VkImageMemoryBarrier& imb) { return imb.newLayout; }
+     inline VkImageLayout getIMBNewLayout(const VkImageMemoryBarrier2& imb) { return imb.newLayout; }
+ 
++    // Nothing can write an image while it is in one of these layouts. Every
++    // other layout lets its pixels change, and so does a start from UNDEFINED,
++    // which allows the driver to discard them.
++    static bool isReadOnlyImageLayout(VkImageLayout layout) {
++        switch (layout) {
++            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
++            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
++            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
++            case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL:
++            case VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL:
++            case VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL:
++            case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    // For the draw counts. The command buffer may write this view's color buffer.
++    void countImageViewDrawLocked(CommandBufferInfo* cmdBufferInfo, VkImageView imageView)
++        REQUIRES(mMutex) {
++        const auto* imageViewInfo = gfxstream::base::find(mImageViewInfo, imageView);
++        if (imageViewInfo && imageViewInfo->boundColorBuffer.has_value()) {
++            cmdBufferInfo->drawnColorBuffers.insert(imageViewInfo->boundColorBuffer.value());
++        }
++    }
++
++    // For the draw counts. The command buffer writes this image.
++    void countImageDrawLocked(VkCommandBuffer commandBuffer, const ImageInfo* imageInfo)
++        REQUIRES(mMutex) {
++        if (!imageInfo->boundColorBuffer.has_value()) {
++            return;
++        }
++        CommandBufferInfo* cmdBufferInfo = gfxstream::base::find(mCommandBufferInfo, commandBuffer);
++        if (cmdBufferInfo) {
++            cmdBufferInfo->drawnColorBuffers.insert(imageInfo->boundColorBuffer.value());
++        }
++    }
++
++    // The decoders call this before they pass on a blit, a clear or a resolve
++    // into `image`, with unboxed handles. The copies have handlers of their
++    // own.
++    void onImageWrite(VkCommandBuffer commandBuffer, VkImage image) {
++        std::lock_guard<std::mutex> lock(mMutex);
++        const ImageInfo* imageInfo = gfxstream::base::find(mImageInfo, image);
++        if (imageInfo) {
++            countImageDrawLocked(commandBuffer, imageInfo);
++        }
++    }
++
++    void countRenderingAttachmentDrawLocked(CommandBufferInfo* cmdBufferInfo,
++                                            const VkRenderingAttachmentInfo* attachment)
++        REQUIRES(mMutex) {
++        if (attachment) {
++            countImageViewDrawLocked(cmdBufferInfo, attachment->imageView);
++            countImageViewDrawLocked(cmdBufferInfo, attachment->resolveImageView);
++        }
++    }
++
++    // The decoders call this before they pass vkCmdBeginRendering on, with
++    // unboxed handles. The render pass commands have handlers of their own,
++    // which use registerRenderPassBeginInfo().
++    void onBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo) {
++        if (!pRenderingInfo) {
++            return;
++        }
++        std::lock_guard<std::mutex> lock(mMutex);
++        CommandBufferInfo* cmdBufferInfo = gfxstream::base::find(mCommandBufferInfo, commandBuffer);
++        if (!cmdBufferInfo) {
++            return;
++        }
++        for (uint32_t i = 0; i < pRenderingInfo->colorAttachmentCount; i++) {
++            countRenderingAttachmentDrawLocked(cmdBufferInfo,
++                                               &pRenderingInfo->pColorAttachments[i]);
++        }
++        countRenderingAttachmentDrawLocked(cmdBufferInfo, pRenderingInfo->pDepthAttachment);
++        countRenderingAttachmentDrawLocked(cmdBufferInfo, pRenderingInfo->pStencilAttachment);
++    }
++
+     inline uint32_t getIMBSrcQueueFamilyIndex(const VkImageMemoryBarrier& imb) {
+         return imb.srcQueueFamilyIndex;
+     }
+@@ -5851,6 +5939,12 @@ class VkDecoderGlobalState::Impl {
+                 cmdBufferInfo->releasedColorBuffers.insert(cb);
+             }
+             cmdBufferInfo->cbLayouts[cb] = getIMBNewLayout(pImageMemoryBarriers[i]);
++            // A write needs a layout that allows it, so a barrier into or out
++            // of such a layout may stand next to one.
++            if (!isReadOnlyImageLayout(getIMBOldLayout(pImageMemoryBarriers[i])) ||
++                !isReadOnlyImageLayout(getIMBNewLayout(pImageMemoryBarriers[i]))) {
++                cmdBufferInfo->drawnColorBuffers.insert(cb);
++            }
+         }
+     }
+ 
+@@ -7125,6 +7219,10 @@ class VkDecoderGlobalState::Impl {
+                 semaphoreInfo.onQueueSubmissionWait();
+             }
+         }
++        // The guest drew to an image that has no bound color buffer to track
++        // its commands by. With this call the frame is the color buffer's, and
++        // the count moves before the guest can hear that the frame is ready.
++        m_vkEmulation->countColorBufferDraw(anbInfo->getColorBufferHandle());
+         return anbInfo->on_vkQueueSignalReleaseImageANDROID(
+             m_vkEmulation, vk, queueInfo->queueFamilyIndex, queue, queueInfo->queueMutex.get(),
+             waitSemaphoreCount, pWaitSemaphores, pNativeFenceFd);
+@@ -7468,6 +7566,15 @@ class VkDecoderGlobalState::Impl {
+         CommandBufferInfo& cmdBuffer = mCommandBufferInfo[commandBuffer];
+         cmdBuffer.subCmds.insert(cmdBuffer.subCmds.end(), pCommandBuffers,
+                                  pCommandBuffers + commandBufferCount);
++        // What they draw, this one draws when it is submitted.
++        for (uint32_t i = 0; i < commandBufferCount; i++) {
++            const CommandBufferInfo* executed =
++                gfxstream::base::find(mCommandBufferInfo, pCommandBuffers[i]);
++            if (executed && executed != &cmdBuffer) {
++                cmdBuffer.drawnColorBuffers.insert(executed->drawnColorBuffers.begin(),
++                                                   executed->drawnColorBuffers.end());
++            }
++        }
+     }
+ 
+     // Check if all wait semaphores can be signalled
+@@ -7687,6 +7794,7 @@ class VkDecoderGlobalState::Impl {
+ 
+         std::unordered_set<HandleType> acquiredColorBuffers;
+         std::unordered_set<HandleType> releasedColorBuffers;
++        std::unordered_set<HandleType> drawnColorBuffers;
+         VkDevice device = VK_NULL_HANDLE;
+         std::mutex* queueMutex = nullptr;
+         PhysicalQueuePendingOps* pendingOps = nullptr;
+@@ -7696,6 +7804,18 @@ class VkDecoderGlobalState::Impl {
+         {
+             std::lock_guard<std::mutex> lock(mMutex);
+ 
++            // Wanted in every mode, unlike the sets below.
++            for (uint32_t i = 0; i < submitCount; i++) {
++                for (int j = 0; j < getCommandBufferCount(pSubmits[i]); j++) {
++                    const CommandBufferInfo* cmdBufferInfo = gfxstream::base::find(
++                        mCommandBufferInfo, getCommandBuffer(pSubmits[i], j));
++                    if (cmdBufferInfo) {
++                        drawnColorBuffers.insert(cmdBufferInfo->drawnColorBuffers.begin(),
++                                                 cmdBufferInfo->drawnColorBuffers.end());
++                    }
++                }
++            }
++
+             if (!m_vkEmulation->getFeatures().GuestVulkanOnly.enabled()) {
+                 for (uint32_t i = 0; i < submitCount; i++) {
+                     for (int j = 0; j < getCommandBufferCount(pSubmits[i]); j++) {
+@@ -7817,6 +7937,13 @@ class VkDecoderGlobalState::Impl {
+         // Dispatch only if it's safe
+         const bool canDispatch = safeToSubmit(sharedQueue, submitCount, pSubmits);
+ 
++        // The draw counts move before the GPU gets the commands. However the
++        // guest comes to know that its drawing has finished, by this fence,
++        // a semaphore or a wait for the queue, no old count stands by then.
++        for (HandleType cb : drawnColorBuffers) {
++            m_vkEmulation->countColorBufferDraw(cb);
++        }
++
+         {
+             std::lock_guard<std::mutex> queueLock(*queueMutex);
+             if (canDispatch) {
+@@ -7866,6 +7993,14 @@ class VkDecoderGlobalState::Impl {
+             }
+         }
+ 
++        // And they move again now that the GPU has the commands, so that a
++        // count read from here on was not also read while they were on their
++        // way. A deferred submission is counted ahead of its real dispatch.
++        // Only the experimental virtual queue defers, and it is off by default.
++        for (HandleType cb : drawnColorBuffers) {
++            m_vkEmulation->countColorBufferDraw(cb);
++        }
++
+         DeviceOpWaitable queueCompletedWaitable = builder.OnQueueSubmittedWithFence(usedFence);
+ 
+         {
+@@ -8767,6 +8902,16 @@ class VkDecoderGlobalState::Impl {
+ 
+         cmdBufferInfo->releasedColorBuffers.insert(fbInfo->attachedColorBuffers.begin(),
+                                                    fbInfo->attachedColorBuffers.end());
++        cmdBufferInfo->drawnColorBuffers.insert(fbInfo->attachedColorBuffers.begin(),
++                                                fbInfo->attachedColorBuffers.end());
++        // An imageless framebuffer gets its attachments here.
++        const auto* attachmentBeginInfo =
++            vk_find_struct<VkRenderPassAttachmentBeginInfo>(pRenderPassBegin);
++        if (attachmentBeginInfo) {
++            for (uint32_t i = 0; i < attachmentBeginInfo->attachmentCount; i++) {
++                countImageViewDrawLocked(cmdBufferInfo, attachmentBeginInfo->pAttachments[i]);
++            }
++        }
+         return true;
+     }
+ 
+@@ -12429,6 +12574,15 @@ void VkDecoderGlobalState::on_vkCmdBeginRenderPass2KHR(
+                                            pSubpassBeginInfo);
+ }
+ 
++void VkDecoderGlobalState::onBeginRendering(VkCommandBuffer commandBuffer,
++                                            const VkRenderingInfo* pRenderingInfo) {
++    mImpl->onBeginRendering(commandBuffer, pRenderingInfo);
++}
++
++void VkDecoderGlobalState::onImageWrite(VkCommandBuffer commandBuffer, VkImage image) {
++    mImpl->onImageWrite(commandBuffer, image);
++}
++
+ VkResult VkDecoderGlobalState::on_vkCreateFramebuffer(gfxstream::base::BumpPool* pool,
+                                                       VkSnapshotApiCallHandle apiCallHandle,
+                                                       VkDevice boxed_device,
+diff --git a/host/vulkan/vk_decoder_global_state.h b/host/vulkan/vk_decoder_global_state.h
+index 204e2e51b4b9a748d1b7d8edd791176adcd9ac13..ebd6fe707ca8f08961c7a9c3618b43ef30ab6081 100644
+--- a/host/vulkan/vk_decoder_global_state.h
++++ b/host/vulkan/vk_decoder_global_state.h
+@@ -814,6 +814,12 @@ class VkDecoderGlobalState {
+                                      VkCommandBuffer commandBuffer,
+                                      const VkRenderPassBeginInfo* pRenderPassBegin,
+                                      const VkSubpassBeginInfo* pSubpassBeginInfo);
++    // For the draw counts. The decoder calls these with unboxed handles before
++    // it passes a command to the driver that has no handler here. The first is
++    // for vkCmdBeginRendering, the second for a blit, a clear or a resolve into
++    // `image`.
++    void onBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo);
++    void onImageWrite(VkCommandBuffer commandBuffer, VkImage image);
+ 
+     VkResult on_vkCreateEvent(gfxstream::base::BumpPool* pool,
+                               VkSnapshotApiCallHandle apiCallHandle, VkDevice device,
+diff --git a/host/vulkan/vk_decoder_internal_structs.h b/host/vulkan/vk_decoder_internal_structs.h
+index db1dce285664f392891524e494cc8eda428a4efc..ef0a8867cf36b0f4694cfbc996f47835814a3006 100644
+--- a/host/vulkan/vk_decoder_internal_structs.h
++++ b/host/vulkan/vk_decoder_internal_structs.h
+@@ -595,6 +595,8 @@ struct CommandBufferInfo {
+     std::unordered_set<HandleType> acquiredColorBuffers;
+     std::unordered_set<HandleType> releasedColorBuffers;
+     std::unordered_map<HandleType, VkImageLayout> cbLayouts;
++    // What the recorded commands may write, for the draw counts.
++    std::unordered_set<HandleType> drawnColorBuffers;
+     std::unordered_map<VkImage, VkImageLayout> imageLayouts;
+ 
+     std::unordered_set<VkEvent> eventsSet;
+@@ -611,6 +613,7 @@ struct CommandBufferInfo {
+         acquiredColorBuffers.clear();
+         releasedColorBuffers.clear();
+         cbLayouts.clear();
++        drawnColorBuffers.clear();
+         imageLayouts.clear();
+     }
+ };
+diff --git a/host/vulkan/vk_sub_decoder.cpp b/host/vulkan/vk_sub_decoder.cpp
+index cbd92ba360fdbf1ef2834438c4dbc5abbadc1bea..a993351863416b3753f0bf8de4f355f87d8f3781 100644
+--- a/host/vulkan/vk_sub_decoder.cpp
++++ b/host/vulkan/vk_sub_decoder.cpp
+@@ -803,6 +803,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                     }
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, image);
+                     vk->vkCmdClearColorImage((VkCommandBuffer)dispatchHandle, image, imageLayout,
+                                              pColor, rangeCount, pRanges);
+                 }
+@@ -1503,6 +1504,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                     }
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, dstImage);
+                     vk->vkCmdBlitImage((VkCommandBuffer)dispatchHandle, srcImage, srcImageLayout,
+                                        dstImage, dstImageLayout, regionCount, pRegions, filter);
+                 }
+@@ -1558,6 +1560,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                     }
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, image);
+                     vk->vkCmdClearDepthStencilImage((VkCommandBuffer)dispatchHandle, image,
+                                                     imageLayout, pDepthStencil, rangeCount,
+                                                     pRanges);
+@@ -1668,6 +1671,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                     }
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, dstImage);
+                     vk->vkCmdResolveImage((VkCommandBuffer)dispatchHandle, srcImage, srcImageLayout,
+                                           dstImage, dstImageLayout, regionCount, pRegions);
+                 }
+@@ -2231,6 +2235,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                                                       (VkBlitImageInfo2*)(pBlitImageInfo));
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, pBlitImageInfo->dstImage);
+                     vk->vkCmdBlitImage2((VkCommandBuffer)dispatchHandle, pBlitImageInfo);
+                 }
+                 if (snapshotsEnabled()) {
+@@ -2254,6 +2259,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                                                          (VkResolveImageInfo2*)(pResolveImageInfo));
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, pResolveImageInfo->dstImage);
+                     vk->vkCmdResolveImage2((VkCommandBuffer)dispatchHandle, pResolveImageInfo);
+                 }
+                 if (snapshotsEnabled()) {
+@@ -2277,6 +2283,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                                                      (VkRenderingInfo*)(pRenderingInfo));
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onBeginRendering((VkCommandBuffer)dispatchHandle, pRenderingInfo);
+                     vk->vkCmdBeginRendering((VkCommandBuffer)dispatchHandle, pRenderingInfo);
+                 }
+                 if (snapshotsEnabled()) {
+@@ -2985,6 +2992,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                                                      (VkRenderingInfo*)(pRenderingInfo));
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onBeginRendering((VkCommandBuffer)dispatchHandle, pRenderingInfo);
+                     vk->vkCmdBeginRenderingKHR((VkCommandBuffer)dispatchHandle, pRenderingInfo);
+                 }
+                 if (snapshotsEnabled()) {
+@@ -3415,6 +3423,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                                                       (VkBlitImageInfo2*)(pBlitImageInfo));
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, pBlitImageInfo->dstImage);
+                     vk->vkCmdBlitImage2KHR((VkCommandBuffer)dispatchHandle, pBlitImageInfo);
+                 }
+                 if (snapshotsEnabled()) {
+@@ -3438,6 +3447,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                                                          (VkResolveImageInfo2*)(pResolveImageInfo));
+                 }
+                 if (CC_LIKELY(vk)) {
++                    this->onImageWrite((VkCommandBuffer)dispatchHandle, pResolveImageInfo->dstImage);
+                     vk->vkCmdResolveImage2KHR((VkCommandBuffer)dispatchHandle, pResolveImageInfo);
+                 }
+                 if (snapshotsEnabled()) {
