@@ -137,13 +137,17 @@ public enum AppLauncher {
   }
 
   /// Deletes the launcher of an uninstalled app. Leaves anything Emulatte did
-  /// not make where it is.
-  public static func remove(package: String, activity: String, in directory: URL) throws {
+  /// not make where it is. A new instance can claim the launcher while we
+  /// wait for the lock, so check ownership again before deleting anything.
+  public static func remove(
+    package: String, activity: String, in directory: URL,
+    isCurrent: @Sendable () -> Bool = { true }
+  ) throws {
     let identity = try LauncherIdentity(package: package, activity: activity)
     guard let folder = try LockedFolder(for: identity, in: directory, create: false)
     else { return }
     defer { folder.unlock() }
-    try folder.removeLauncher(of: identity)
+    try folder.removeLauncher(of: identity, isCurrent: isCurrent)
   }
 
   /// Whether `process` is running the launcher at `url`, and that launcher is
@@ -363,13 +367,14 @@ private struct LockedFolder {
     return AppLauncher.Launcher(url: destination, changed: true)
   }
 
-  func removeLauncher(of identity: LauncherIdentity) throws {
+  func removeLauncher(of identity: LauncherIdentity, isCurrent: () -> Bool) throws {
     let files = FileManager.default
     for name in try files.contentsOfDirectory(atPath: url.path) {
       let item = url.appending(path: name)
       if try Self.isStaging(name) || name == ".DS_Store"
         || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity))
       {
+        guard isCurrent() else { throw CancellationError() }
         try files.removeItem(at: item)
       }
     }

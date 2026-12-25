@@ -74,6 +74,23 @@
         }
       }
 
+      @Test func aCancelledRemovalLeavesTheNewOwnersLauncherInPlace() throws {
+        try withFolder { root in
+          let launchers = root.appending(path: "Launchers")
+          let app = try make(in: launchers).url
+          let current = Mutex(true)
+          let failure = try whileWaiting(for: app) {
+            try AppLauncher.remove(
+              package: "com.example.notes", activity: ".MainActivity", in: launchers,
+              isCurrent: { current.withLock { $0 } })
+          } change: {
+            current.withLock { $0 = false }
+          }
+          #expect(failure is CancellationError)
+          try #expect(!make(in: launchers).changed)
+        }
+      }
+
       @Test func aRepairKeepsWhatWasWrittenWhileItWaited() throws {
         try withFolder { root in
           let launchers = root.appending(path: "Launchers")

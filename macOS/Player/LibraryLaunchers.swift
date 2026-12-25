@@ -166,15 +166,16 @@ extension LibraryModel {
   private func removeUninstalled(
     _ removed: Set<String>, instance: String, ledger: LauncherLedger, record: SessionRecord
   ) async {
-    let task = syncTask
+    guard let task = syncTask else { return }
     let updated = try? await Self.offPool {
       var updated = ledger
       updated.forget(removed, instance: instance) { id in
-        guard task?.isCancelled == false else { throw CancellationError() }
+        guard !task.isCancelled else { throw CancellationError() }
         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return }
         try AppLauncher.remove(
-          package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+          package: parts[0], activity: parts[1], in: PlayerPaths.launchers,
+          isCurrent: { !task.isCancelled })
       }
       return updated
     }
