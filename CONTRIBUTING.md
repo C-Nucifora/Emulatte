@@ -156,14 +156,14 @@ The build runs `sequence_number_test`, `surface_copy_test` and `draw_count_test`
 
 ### UI smoke, on macOS
 
-This opens real windows in your session. The [test guide](Tests/UISmoke/README.md) asks for a disposable machine.
+Use a disposable Mac with a logged-in desktop. The [smoke test](Tests/UISmoke/README.md) opens real windows. The `--input` option sends keyboard and mouse events to the session, as it does in CI.
 
 ```sh
 Tools/build-macos.sh
 out=$(mktemp -d)
 swiftc -target arm64-apple-macos15.0 -D DEBUG -D SWIFT_PACKAGE \
-  "$PWD"/Runtime/Launchers/*.swift Tests/UISmoke/main.swift -o "$out/windows"
-python3 -Bu Tests/UISmoke/run.py "$out/windows" "$out/ui-smoke"
+  "$PWD"/Runtime/{FileLocks,Launchers}/*.swift Tests/UISmoke/main.swift -o "$out/windows"
+python3 -Bu Tests/UISmoke/run.py "$out/windows" "$out/ui-smoke" --input
 ```
 
 ### What no workflow covers
