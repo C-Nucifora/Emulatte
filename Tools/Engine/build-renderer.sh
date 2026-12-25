@@ -7,7 +7,7 @@ if [[ $(uname -sm) != 'Darwin arm64' ]]; then
     echo 'Use an Apple silicon Mac with full Xcode.' >&2
     exit 1
 fi
-tools=(cmake ninja xcodebuild xcrun shasum tar patch unzip lipo codesign)
+tools=(cmake ninja xcodebuild xcrun shasum tar patch unzip lipo codesign strings nm)
 if [[ -z ${RENDERER_ARCHIVES:-} ]]; then tools+=(curl); fi
 for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
@@ -68,6 +68,13 @@ rm -rf expected
 for file in "${series[@]:1}"; do
     patch -d gfxstream -p1 -F 0 < "$file"
 done
+
+mvk_series=("$root"/Tools/Engine/moltenvk-patches/*.patch)
+[[ -f ${mvk_series[0]} ]] || { echo 'No patches in Tools/Engine/moltenvk-patches' >&2; exit 1; }
+for file in "${mvk_series[@]}"; do
+    patch -d mvk -p1 -F 0 < "$file"
+done
+
 common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
         -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 "-DCMAKE_OSX_SYSROOT=$sdk")
 cmake -S headers -B headers-build "${common[@]}"
@@ -116,12 +123,33 @@ for file in "$out"/lib64/*.dylib "$out"/lib64/vulkan/*.dylib; do
     codesign --verify --strict "$file"
 done
 
+# The command shaders ship as source. Check them and the CPU symbols even
+# when the GPU tests are skipped. Save both outputs so tool failures are fatal.
+mvk_lib="$out/lib64/vulkan/libMoltenVK.dylib"
+strings -a "$mvk_lib" > "$work/mvk.strings"
+nm -arch arm64 "$mvk_lib" > "$work/mvk.symbols"
+LC_ALL=C grep -qF 'vertex VaryingsPosTex vtxCmdBlitImage(' "$work/mvk.strings" ||
+    { echo 'Missing MoltenVK command shader source' >&2; exit 1; }
+LC_ALL=C grep -qF 'vk_icdGetInstanceProcAddr' "$work/mvk.symbols" ||
+    { echo 'Missing MoltenVK ICD entry point' >&2; exit 1; }
+LC_ALL=C awk '
+    /MVKDXTnCodec|decompressDXTnBlock|buildDXTnColourTable|buildDXT5AlphaTable|[cC]mdCopyBufferToImage3DDecompress/ {
+        print "MoltenVK still contains the DXTn fallback in " FILENAME
+        exit 1
+    }
+' "$work/mvk.strings" "$work/mvk.symbols" >&2
+
 # Run the tests the series brings against the libraries just built. A renderer
 # that fails them does not replace the last one. They need this Mac's GPU but
 # no window and no guest, and are not installed. A series without a test's
 # patch builds without that test.
 tests=gfxstream/host/tests
 compile=(xcrun clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=15.0 -isysroot "$sdk")
+if [[ -z ${RENDERER_SKIP_TESTS:-} ]]; then
+    "${compile[@]}" -isystem headers/include "$root/Tests/Renderer/bc_3d_test.cpp" -o "$work/bc_3d_test"
+    "$work/bc_3d_test" "$out" 2> "$work/bc_3d_test.log" ||
+        { tail -n 30 "$work/bc_3d_test.log" >&2; exit 1; }
+fi
 if [[ -z ${RENDERER_SKIP_TESTS:-} && -f $tests/sequence_number_test.cpp ]]; then
     "${compile[@]}" -I gfxstream/host/common/include -I gfxstream/common/base/include \
         "$tests/sequence_number_test.cpp" -o "$work/sequence_number_test"
@@ -219,6 +247,7 @@ shader=gfxstream/host/vulkan/emulated_textures/shaders/astc_to_bc3.comp
 {
     source_comment "$cereal/details/static_object.hpp" 'Boost Software'
     source_comment "$cereal/details/polymorphic_impl_fwd.hpp" 'Boost Software'
+    printf '%s\n' 'The following credit covers the DXTn fallback excluded from this arm64 macOS build.'
     source_comment mvk/MoltenVK/MoltenVK/Utility/MVKCodec.mm 'derived from Wine'
     grep -q 'libANGLE.*EtcToBc.comp' "$shader" || { echo "Missing ANGLE credit in $shader" >&2; exit 1; }
     printf '%s\n' "$shader"
@@ -255,6 +284,11 @@ own notice, and copyright-holders.txt repeats its copyright line.
 gfxstream/host/vulkan/surface_copy_shaders.h holds the two shaders beside it
 as glslang compiled them. It contains no glslang code.
 
+Emulatte patches MoltenVK to exclude the Wine-derived DXTn CPU decoder
+and both Metal kernels on arm64 macOS 15 and later. Native BC support
+still follows the Metal device. The Wine credit describes the pinned
+source. Permission to relicense that code remains unconfirmed.
+
 loader/cJSON-LICENSE and source-notices.txt retain notices from the pinned files.
 source-notices.txt also quotes comments crediting Boost, Wine and ANGLE for code in
 cereal, MoltenVK and a gfxstream shader. The Wine and ANGLE comments name no licence.
@@ -271,9 +305,11 @@ These notices do not establish clearance for redistribution.
 Licence directory and source revision
 INDEX
 cat "$work/pins.txt" >> "$out/licenses/INDEX.txt"
-{
-    printf '\ngfxstream patches in the order applied, each with the files it changes\n'
-    for file in "${series[@]}"; do
+patch_index() {
+    local file number
+    printf '\n%s patches in the order applied, each with the files it changes\n' "$1"
+    shift
+    for file in "$@"; do
         number=${file##*/}
         awk -v number="${number%%-*}" '
             /^Subject: \[PATCH\] / && !subject { subject = substr($0, 18); print number " " subject }
@@ -281,13 +317,17 @@ cat "$work/pins.txt" >> "$out/licenses/INDEX.txt"
             END { if (!subject) exit 1 }
         ' "$file" || { echo "No subject in $file" >&2; exit 1; }
     done
-} >> "$out/licenses/INDEX.txt"
+}
+patch_index gfxstream "${series[@]}" >> "$out/licenses/INDEX.txt"
+patch_index MoltenVK "${mvk_series[@]}" >> "$out/licenses/INDEX.txt"
 
-# The last part names the series, so renderers with other patches never look alike.
+# Keep the gfxstream suffix and identify the MoltenVK series separately.
+mvk_id=$(cat "${mvk_series[@]}" | shasum -a 256 | cut -c 1-12)
+gfxstream_id=$(cat "${series[@]}" | shasum -a 256 | cut -c 1-12)
 cat > "$out/source.properties" <<METADATA
 Pkg.Desc=Emulatte local Metal renderer
 Pkg.Revision=emulatte.1
-Pkg.BuildId=gfxstream-ec3143b4ac34.loader-1.4.365.moltenvk-1.4.0.avo-8758854-astc.patches-$(cat "${series[@]}" | shasum -a 256 | cut -c 1-12)
+Pkg.BuildId=gfxstream-ec3143b4ac34.loader-1.4.365.moltenvk-1.4.0.avo-8758854-astc.moltenvk-patches-$mvk_id.patches-$gfxstream_id
 METADATA
 
 mkdir -p "$root/build"

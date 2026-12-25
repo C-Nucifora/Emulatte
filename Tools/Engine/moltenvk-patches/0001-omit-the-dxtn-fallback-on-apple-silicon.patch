@@ -1,0 +1,107 @@
+Subject: [PATCH] omit the dxtn fallback on apple silicon
+
+MoltenVK 458870543b9bcf6b0edd6f90aaa776707b310d96 uses native 3D
+compressed textures throughout the arm64 macOS 15+ deployment range.
+Keep the Metal BC capability checks and the ordinary blit path. Exclude
+the CPU decoder and both kernels from the shared command shader source.
+The Wine credit stays in the source for the renderer notice check.
+
+diff --git a/MoltenVK/MoltenVK/Utility/MVKEnvironment.h b/MoltenVK/MoltenVK/Utility/MVKEnvironment.h
+--- a/MoltenVK/MoltenVK/Utility/MVKEnvironment.h
++++ b/MoltenVK/MoltenVK/Utility/MVKEnvironment.h
+@@ -65,4 +65,11 @@
+ #define MVK_VULKAN_API_VERSION					MVK_VULKAN_API_VERSION_HEADER(VK_API_VERSION_1_4)
+ 
++// MVKPhysicalDevice enables native 3D compressed textures from macOS 10.15.
++#if MVK_MACOS_APPLE_SILICON && !MVK_MACCAT && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 150000
++#	define MVK_USE_DXTN_FALLBACK 0
++#else
++#	define MVK_USE_DXTN_FALLBACK 1
++#endif
++
+ /**
+  * IOSurfaces are supported on macOS, and on iOS starting with iOS 11.
+diff --git a/MoltenVK/MoltenVK/Utility/MVKCodec.mm b/MoltenVK/MoltenVK/Utility/MVKCodec.mm
+--- a/MoltenVK/MoltenVK/Utility/MVKCodec.mm
++++ b/MoltenVK/MoltenVK/Utility/MVKCodec.mm
+@@ -29,4 +29,5 @@
+ using namespace std;
+ 
++#if MVK_USE_DXTN_FALLBACK
+ using simd::float3;
+ using simd::float4;
+@@ -134,3 +135,7 @@
+ }
++#else
++unique_ptr<MVKCodec> mvkCreateCodec(VkFormat) { return nullptr; }
++bool mvkCanDecodeFormat(VkFormat) { return false; }
++#endif
+ 
+ static NSDataCompressionAlgorithm getSystemCompressionAlgo(MVKConfigCompressionAlgorithm compAlgo) {
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
+@@ -44,4 +44,7 @@
+ } VaryingsPosTexLayer;                                                                                          \n\
+                                                                                                                 \n\
++"
++#if MVK_USE_DXTN_FALLBACK
++"\
+ typedef size_t VkDeviceSize;                                                                                    \n\
+                                                                                                                 \n\
+@@ -77,4 +80,5 @@
+ #include "MVKDXTnCodec.def"
+ #undef MVK_DECOMPRESS_CODE
++#endif
+ "\n\
+                                                                                                                 \n\
+@@ -206,4 +210,7 @@
+ #endif                                                                                                          \n\
+                                                                                                                 \n\
++"
++#if MVK_USE_DXTN_FALLBACK
++"\
+ typedef struct {                                                                                                \n\
+     uint32_t srcRowStride;                                                                                      \n\
+@@ -269,4 +276,7 @@
+ }                                                                                                               \n\
+                                                                                                                 \n\
++"
++#endif
++"\
+ #if __METAL_VERSION__ >= 210                                                                                    \n\
+ // This structure is missing from the MSL headers. :/                                                           \n\
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm b/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
+@@ -1211,2 +1211,3 @@
+ 
++#if MVK_USE_DXTN_FALLBACK
+ #if MVK_MACOS
+@@ -1282,2 +1283,3 @@
+ #endif
++#endif
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+@@ -139,2 +139,3 @@
+ 
++#if MVK_USE_DXTN_FALLBACK
+ id<MTLComputePipelineState> MVKCommandEncodingPool::getCmdCopyBufferToImage3DDecompressMTLComputePipelineState(bool needsTempBuff) {
+@@ -142,2 +143,3 @@
+ }
++#endif
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
+@@ -576,2 +576,3 @@
+ 
++#if MVK_USE_DXTN_FALLBACK
+ id<MTLComputePipelineState> MVKCommandResourceFactory::newCmdCopyBufferToImage3DDecompressMTLComputePipelineState(bool needTempBuf,
+@@ -582,3 +583,4 @@
+ }
++#endif
+ 
+ id<MTLComputePipelineState> MVKCommandResourceFactory::newCmdDrawIndirectConvertBuffersMTLComputePipelineState(bool indexed,
