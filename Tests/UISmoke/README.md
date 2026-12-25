@@ -65,8 +65,8 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   `surface-enable` with its own display and the session ID. The simulator
   never offers a pool, so its frames still come through the ring. The
   Android System window later asks the same way for display 0.
-* VoiceOver and Switch Control are off on the runner, and the guest gets no
-  `a11y.` request from the manager or from any window.
+* VoiceOver and Switch Control are off on the runner. During the window walk,
+  the guest gets no `a11y.` request from the manager or from any window.
 * The frame rate readout is off, and no window sends `stats` to the engine.
 * Closing Plum leaves Lime running. The manager pauses Android after both
   display ports disconnect and keeps the session. Reopening Lime resumes
@@ -118,13 +118,20 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * **Withdrawing permission while Android is stopped.** After the update checks,
   the driver gives a temporary copy of the development app a unique bundle
   ID and signs the copy ad hoc. It uses macOS `defaults` to save the runtime
-  configuration and two choices for the same synthetic guest in that copy's
-  domain. Only the first instance offers Stop Sharing Android Text and
-  Controls. The driver switches to the second and back, presses the button,
-  then repeats the switch. The button stays hidden. The driver checks for
-  `denied` on the first instance and `revoked` on the second, then removes
-  the temporary domain. No guest starts and the driver leaves VoiceOver and
-  System Settings alone.
+  configuration and sharing choices in that copy's domain. Only the first
+  instance offers Stop Sharing Android Text and Controls. The driver switches
+  to the second and back, presses the button, then repeats the switch. The
+  button stays hidden. The driver checks for
+  `denied` on the first instance and `revoked` on the second. They have the
+  same guest UUID. No guest starts during withdrawal.
+* **Sharing disabled in Android.** The driver reopens the same copy and
+  connects to a separate simulated guest through Android Runtime. The guest
+  reports that sharing was revoked, even though its revision matches a saved
+  allowance. Settings records `revoked` and shows no sharing buttons or
+  permission sheet. The manager publishes no grant. The only accessibility
+  operation the guest sees is `a11y.status`. The driver checks that both
+  local decisions survived and removes the temporary domain. This walk
+  leaves VoiceOver and Switch Control off, so it cannot test the first prompt.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 

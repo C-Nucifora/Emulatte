@@ -1,4 +1,4 @@
-"""Walk setup, Android updates, instance selection and offline sharing through the built app.
+"""Walk setup, Android updates, instance selection and accessibility sharing through the built app.
 
 The app downloads signed packages of made-up images from a folder, which a
 development build accepts in place of a server. The simulated engine keeps the
@@ -23,6 +23,8 @@ PACKER = HERE.parents[1] / "Tools/Release/image-package.py"
 ENGINE = HERE / "avo-vmm"
 sys.path.insert(0, str(HERE.parent / "Fixtures"))
 import image_fixture
+sys.path.insert(0, str(HERE.parent / "Acceptance"))
+from sim import Simulator
 
 GO_BACK = "Go Back to the Previous Android Version…"
 STOP_SHARING = "Stop Sharing Android Text and Controls"
@@ -140,7 +142,10 @@ def walk(driver, program, output, home, stack):
     settings = dict(mode="managed", executable=ENGINE.as_uri(), avbKey=releases.android.as_uri(),
                     cpus=4, memoryMiB=4096, displayWidth=720, displayHeight=1280, refreshRate=60)
 
-    def launch(executable, *arguments):
+    def launch(executable, configuration=None):
+        arguments = []
+        if configuration is not None:
+            arguments = ["-testRuntimeConfiguration", "<" + json.dumps(configuration).encode().hex() + ">"]
         child = subprocess.Popen(
             [executable, "--wake", *arguments, "-pauseAfterLastApp", "NO"],
             env=env, stdout=log, stderr=log)
@@ -153,7 +158,11 @@ def walk(driver, program, output, home, stack):
         stack.callback(cleanup)
         return child
 
-    process = launch(program, "-testRuntimeConfiguration", "<" + json.dumps(settings).encode().hex() + ">")
+    def quit_manager():
+        tool("quit", manager)
+        check(process.wait(timeout=20) == 0, f"The manager exited with {process.returncode}")
+
+    process = launch(program, settings)
     manager = process.pid
     print(f"Started the manager for updates, pid {manager}")
 
@@ -349,8 +358,7 @@ def walk(driver, program, output, home, stack):
     check(record(second)["id"] == second.name and "waiting" not in record(second), record(second))
     stop()
 
-    tool("quit", manager)
-    check(process.wait(timeout=20) == 0, f"The manager exited with {process.returncode}")
+    quit_manager()
     starts = [event for event in events() if "pid" in event]
     # Only the automatic revert names a disk. The simulator checked its number under vm.lock.
     guards = [event["ifUnstarted"] for event in events() if "ifUnstarted" in event]
@@ -371,11 +379,16 @@ def walk(driver, program, output, home, stack):
     permission = f"accessibilitySharing.{first}.{guest}"
     revoked = f"accessibilitySharing.{other}.{guest}"
     revision = str(uuid4()).upper()
+    # A separate attached guest has turned sharing off even though its revision still matches.
+    peer = Simulator(home.parent / "peer", faults={"revoked"})
+    attached = f"accessibilitySharing.attached.{peer.accessibility_instance.upper()}"
+    attached_revision = peer.accessibility_revision.upper()
     offline_trace = offline / "engine.jsonl"
     env = dict(env, HOME=str(offline), CFFIXED_USER_HOME=str(offline), SMOKE_TRACE=str(offline_trace))
     configuration = json.dumps(dict(settings, selection=dict(id=first))).encode()
     executable, saved = sharing_manager(program, offline, env, stack, {
         "testRuntimeConfiguration": configuration, permission: revision, revoked: "revoked",
+        attached: attached_revision,
     })
     process = launch(executable)
     manager = process.pid
@@ -414,11 +427,36 @@ def walk(driver, program, output, home, stack):
     wait("The other instance still has sharing off", sharing_off)
     select(first)
     wait("Sharing stayed off after reselection", sharing_off)
-    tool("quit", manager)
-    check(process.wait(timeout=20) == 0, f"The manager exited with {process.returncode}")
+    quit_manager()
     choices = saved()
     check(choices.get(permission) == "denied" and choices.get(revoked) == "revoked",
           "Withdrawal did not preserve the two instances' separate decisions")
-    offline_session = offline / "Library/Application Support/Emulatte/Session.json"
-    check(not offline_trace.exists() and not offline_session.exists(),
+    sharing_session = offline / "Library/Application Support/Emulatte/Session.json"
+    check(not offline_trace.exists() and not sharing_session.exists(),
           "The manager started Android during offline withdrawal")
+
+    # With VoiceOver and Switch Control off, Settings may only inspect the attached guest.
+    check(choices.get(attached) == attached_revision, "Offline withdrawal changed an unrelated permission")
+    peer.runtime.mkdir(mode=0o700)
+    stack.enter_context(peer)
+    process = launch(executable, dict(settings, mode="attach", activeRuntime=peer.runtime.as_uri()))
+    manager = process.pid
+    wait("Status item", lambda: tool("status", manager))
+    tool("menu", manager, "Open Library")
+    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    click("Connect")
+    wait("Settings recognised Android's revocation",
+         lambda: saved().get(attached) == "revoked"
+         and "To allow sharing, run Android and turn on VoiceOver or Switch Control." in texts())
+    names = buttons()
+    sharing_buttons = {STOP_SHARING, "Share Android Text and Controls…", "Withdraw Saved Permission",
+                       "Don’t Allow", "Allow"}
+    check("Disconnect" in names and sharing_buttons.isdisjoint(names), names)
+    check("accessibilityGrant" not in json.loads(sharing_session.read_text()),
+          "The manager published a grant for a revoked guest")
+    quit_manager()
+    requests = [op for op in peer.operations if op.startswith("a11y.")]
+    check(set(requests) == {"a11y.status"}, f"Unexpected accessibility requests: {requests}")
+    choices = saved()
+    check(choices.get(attached) == "revoked" and choices.get(permission) == "denied"
+          and choices.get(revoked) == "revoked", "The manager lost the separate sharing decisions")
