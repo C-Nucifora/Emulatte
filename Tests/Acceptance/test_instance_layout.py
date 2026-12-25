@@ -134,12 +134,14 @@ class InstanceLayoutTests(unittest.TestCase):
         old = instances.disks(self.instance, int(state["previous"]))
         new = instances.disks(self.instance, int(state["current"]))
         # The new Android runs on copies of the data disks.
-        self.assertEqual((new / "userdata.img").read_bytes()[:20], b"opened by first\n    ")
+        with (new / "userdata.img").open("rb") as disk:
+            self.assertEqual(disk.read(20), b"opened by first\n    ")
 
         _, pending = self.start(self.images(1003))
         self.assertTrue(pending)
         self.assertEqual(self.state()["attempts"], "1")
-        self.assertEqual((old / "userdata.img").read_bytes()[:16], b"opened by first\n")
+        with (old / "userdata.img").open("rb") as disk:
+            self.assertEqual(disk.read(16), b"opened by first\n")
         with self.assertRaisesRegex(ValueError, "the current disks are %s" % state["current"]):
             instances.confirm(self.instance, int(state["previous"]))
         instances.confirm(self.instance, int(state["current"]))
@@ -261,14 +263,29 @@ class InstanceLayoutTests(unittest.TestCase):
     def test_going_back_restores_the_old_release_and_its_data(self):
         self.start(self.images(1001))
         before = self.state()
+        original = instances.disks(self.instance, int(before["current"])) / "userdata.img"
+        # The simulator rewrites the boot stamp but copies the rest of the first page.
+        with original.open("r+b") as disk:
+            disk.seek(1024)
+            disk.write(b"first note")
         self.update(self.images(1002))
+        pending = instances.disks(self.instance, int(self.state()["current"])) / "userdata.img"
+        with pending.open("rb") as disk:
+            disk.seek(1024)
+            self.assertEqual(disk.read(10), b"first note")
         self.start(self.images(1002))
+        with pending.open("r+b") as disk:
+            disk.seek(1024)
+            disk.write(b"newer note")
         code, lines, _ = self.revert()
         self.assertEqual(code, 0)
         self.assertEqual(self.state(), before)
         self.assertTrue(lines[-1].startswith("state=confirmed "))
-        folder = instances.disks(self.instance, int(before["current"]))
-        self.assertEqual((folder / "userdata.img").read_bytes()[:16], b"opened by first\n")
+        self.assertFalse(pending.exists())
+        with original.open("rb") as disk:
+            self.assertEqual(disk.read(16), b"opened by first\n")
+            disk.seek(1024)
+            self.assertEqual(disk.read(10), b"first note")
         self.assertEqual(len(list(self.instance.glob("disks-*"))), 1)
         code, _, error = self.revert()
         self.assertEqual((code, error), (80, "error: update: not-pending: nothing to go back from"))
