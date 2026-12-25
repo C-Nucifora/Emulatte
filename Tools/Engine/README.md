@@ -154,15 +154,19 @@ It applies the patches in [renderer-patches](renderer-patches) to gfxstream in o
 | 0006 | Draw counts. The renderer numbers every write to a color buffer, so the engine can tell a buffer that was drawn to from one that was only shown again. See [Draw counts](#draw-counts). |
 | 0007 | `draw_count_test`, which stands in for a guest's Vulkan driver to check 0006, and the count checks in `surface_copy_test`. |
 
-With patch 0001 alone the script builds the same three libraries, byte for byte, as it did when it applied Avo's file directly.
+The separate [MoltenVK patch](moltenvk-patches) excludes a DXTn CPU decoder and two Metal decompression kernels on Apple silicon running macOS 15 or later. MoltenVK already uses native 3D compressed textures on this target. Metal still determines which BC formats the GPU supports. See the [Wine credit](../../Docs/Licences.md) for the source history.
 
 ### Tests in the build
 
-After signing the libraries, the script builds `sequence_number_test`, `surface_copy_test` and `draw_count_test` from the patched source and runs them against the new renderer. They use this Mac's GPU. They open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs are not installed.
+After signing the libraries, the script checks the MoltenVK symbols and embedded shader source for the excluded decoder. It runs four tests against the new renderer. The tests use this Mac's GPU, open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs stay out of the app.
+
+[`bc_3d_test`](../../Tests/Renderer/bc_3d_test.cpp) reports BC, ETC2 and EAC format support. On devices that support BC it copies supported 3D BC1, BC2 and BC3 textures to the GPU and back. It checks two mip levels and the padding between rows and slices. Compare its output on the same Mac before and after changing MoltenVK.
+
+The gfxstream patches supply `sequence_number_test`, `surface_copy_test` and `draw_count_test`.
 
 `surface_copy_test` loads the library the way the engine does. `draw_count_test` can't. It stands in for a guest's Vulkan driver, and the library exports nothing that reaches the decoder those commands go to. CMake links it with the code the library was made from, and it takes the Vulkan loader and MoltenVK from the new renderer.
 
-Set `RENDERER_SKIP_TESTS=1` on a Mac whose GPU the tests can't use.
+Set `RENDERER_SKIP_TESTS=1` on a Mac whose GPU the tests can't use. The library checks still run.
 
 `surface_copy_test` also times a 2560 × 1440 frame against `transfer_read_iov`, the read back behind the engine's frame ring. These are the medians of two builds on an M3 Pro that was busy with other work.
 
@@ -179,7 +183,7 @@ Run with `--idle 10`, the same program counts the wakeups of a renderer that has
 
 ### Licence files
 
-The script copies licences, notices, source headers and an index into `build/Renderer/licenses/`. The index records the source pins and the scope of the Avo change, and lists every patch with the files it changes. `copyright-holders.txt` lists the copyright lines found in the gfxstream, loader, MoltenVK, SPIRV-Cross and SPIRV-Tools source trees, including some files the macOS build skips. It picks up the lines of the files our patches add. `source-notices.txt` includes comments that credit Wine and ANGLE without naming a licence. Some upstream SGI notices lack first-publication dates. When changing a pin, check the actual library inputs again and update the hash, `Pkg.BuildId` and the notice list in [build-renderer.sh](build-renderer.sh). The script ends `Pkg.BuildId` with a checksum of the patches.
+The script copies licences, notices, source headers and an index into `build/Renderer/licenses/`. The index records the source pins and the scope of the Avo change, and lists every patch with the files it changes. `copyright-holders.txt` lists the copyright lines found in the gfxstream, loader, MoltenVK, SPIRV-Cross and SPIRV-Tools source trees, including some files the macOS build skips. It picks up the lines of the files our patches add. `source-notices.txt` includes comments that credit Wine and ANGLE without naming a licence. Some upstream SGI notices lack first-publication dates. When changing a pin, check the actual library inputs again and update the hash, `Pkg.BuildId` and the notice list in [build-renderer.sh](build-renderer.sh). The last two fields of `Pkg.BuildId` are checksums of the MoltenVK and gfxstream patch series, in that order. Packaging checks both fields and the two patch lists in the index.
 
 ## Change the renderer source
 

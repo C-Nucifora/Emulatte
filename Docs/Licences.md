@@ -89,14 +89,16 @@ The pinned Avo archive supplies `Cargo.lock`. Both engine builds use the 11 thir
 | Vulkan-Headers, for the loader | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | `c46850864f46` | Apache-2.0 or MIT | None | Notice, Text |
 | Vulkan-Loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | `f866657ff687`, 1.4.365 | Apache-2.0 | None | Text, Notice |
 | cJSON, inside the loader | `loader/cJSON.c` | Same as loader | MIT | None | Notice, Text |
-| MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) | `458870543b9b`, 1.4.0 | Apache-2.0. See the Wine note below. | The build writes the revision into a header script. | Text, Notice |
+| MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) | `458870543b9b`, 1.4.0 | Apache-2.0. See the Wine note below. | The build records the revision and [excludes the DXTn fallback](../Tools/Engine/moltenvk-patches) on Apple silicon. | Text, Notice, Mark |
 | cereal | [USCiLab/cereal](https://github.com/USCiLab/cereal) | `51cbda5f30e5` | BSD-3-Clause | None | Notice, Text |
 | SPIRV-Cross | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | `0a88b2d5c087` | Apache-2.0, some files Apache-2.0 or MIT | None | Text, Notice |
 | SPIRV-Tools | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | `783d7033613c` | Apache-2.0 | None | Text, Notice |
 | SPIRV-Headers | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | `bab63ff679c4` | Khronos MIT-style | None | Notice, Text |
 | Vulkan-Headers, for MoltenVK | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | `088a00d81d1f` | Apache-2.0 or MIT | None | Notice, Text |
 
-**Wine note, possible LGPL.** MoltenVK's `MoltenVK/MoltenVK/Utility/MVKCodec.mm` carries an Apache-2.0 header with a CodeWeavers copyright. A comment says its DXTn decoder is largely derived from Wine code by Connor McAdams. [Wine's licence](https://github.com/wine-mirror/wine/blob/master/LICENSE) is LGPL-2.1 or later. Whether the author gave permission to relicense it is **not established**.
+**Wine note.** MoltenVK's `MoltenVK/MoltenVK/Utility/MVKCodec.mm` carries an Apache-2.0 header with a CodeWeavers copyright. A comment credits Connor McAdams' DXTn decoder in [Wine](https://github.com/wine-mirror/wine/blob/master/LICENSE), which uses LGPL-2.1 or later. Permission to relicense the decoder remains unconfirmed.
+
+Our arm64 macOS 15 and later build excludes the CPU decoder and both Metal decompression kernels. The build checks the library's symbols and embedded shaders for traces of the fallback. The source notices retain the Wine credit. Recheck the exclusion when changing the MoltenVK revision or deployment target.
 
 gfxstream [imported ANGLE's shader](https://github.com/google/gfxstream/commit/6ce6ee88e3646338bca01821e60e66366e0b333d) and adapted it into [astc_to_bc3.comp](https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/host/vulkan/emulated_textures/shaders/astc_to_bc3.comp#L15-L19). The renderer builds with [three compiled variants](https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/host/vulkan/emulated_textures/shaders/decompression_shaders.h#L27-L35). The renderer's `angle/` folder holds the shader's 2019 copyright and ANGLE's [2018 licence](https://github.com/google/angle/blob/836cc5e2ce6926325f87bf609654f78ebfb8dcf4/LICENSE). The 2015 notice in `gfxstream/third_party/qnx/` stays separate.
 
@@ -284,8 +286,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 ## Not established
 
 - Exact Rust standard library version and notices, because the toolchain is not pinned.
-- Permission behind the Wine-derived code in MoltenVK.
-- Whether patched gfxstream and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
+- Whether patched gfxstream, MoltenVK and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
 - Whether the stock notice of the composer module covers every tree in the composer table.
 - Which files in APEX modules hold LGPL code. MediaProvider's use of libfuse, whose library is LGPL, is one place to look. We did not check it.
 - Licences of the eBPF programs in two APEX modules and of `/vendor/etc/bpf/filterPowerSupplyEvents.o`.
@@ -302,8 +303,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 3. **WebView.** Ship Google's prebuilt APK or build it from Chromium source, which would also give a third-party list.
 4. **Google's build or our own.** Redistributing the CI build depends on its terms and on the SDK agreement question.
 5. **Avo's BSD text.** Ask Avo to add the licence file and an engine copyright line.
-6. **MoltenVK's codec.** Ask upstream about the Wine code, or build without it.
-7. **Image notices.** Decide how to add the missing kernel, WebView and Emulatte entries, and where people read them.
-8. **Rust toolchain.** Pin it for releases, so the notices match the binary.
-9. **microG.** Decide whether that variant is ever distributed.
-10. **Legal review** before the first release.
+6. **Image notices.** Decide how to add the missing kernel, WebView and Emulatte entries, and where people read them.
+7. **Rust toolchain.** Pin it for releases, so the notices match the binary.
+8. **microG.** Decide whether that variant is ever distributed.
+9. **Legal review** before the first release.
