@@ -63,7 +63,8 @@ struct StringPool {
     guard i < count, let offset = try? ByteCursor(bytes).u32(at: offsetsStart + i * 4) else {
       return nil
     }
-    let position = stringsStart + Int(offset)
+    // Android counts a UTF-16 offset in code units, which drops an odd bit.
+    let position = stringsStart + Int(utf8 ? offset : offset & ~1)
     if let cached = decoded[position] { return cached }
     guard position < stringsEnd, let bytes = try? encodedBytes(at: position) else { return nil }
     try budget.useString(bytes)
@@ -315,15 +316,20 @@ enum BinaryXML {
       var value = try ResourceValue.decode(
         type: type, data: data, strings: &strings, budget: budget)
       if type == 3, value == .null { throw PackageError.malformed("Invalid XML string reference.") }
-      if value == .null, rawIndex != UInt32.max, let raw = try strings.string(rawIndex, budget) {
-        value = .string(raw)
-      }
       let namespace =
         namespaceIndex == UInt32.max ? nil : try strings.string(namespaceIndex, budget)
       guard namespaceIndex == UInt32.max || namespace != nil else {
         throw PackageError.malformed("Invalid XML namespace.")
       }
       let id = Int(nameIndex) < resourceMap.count ? resourceMap[Int(nameIndex)] : nil
+      // Android reads names without a namespace, such as package and split, from the raw text
+      // even when there is a typed value.
+      let named = namespace == nil && (id ?? 0) == 0
+      if value == .null || named, rawIndex != UInt32.max,
+        let raw = try strings.string(rawIndex, budget)
+      {
+        value = .string(raw)
+      }
       // Android could read a different one of the two from the one we show. Zero means no ID.
       if let id, id != 0, !seen.insert(id).inserted {
         throw PackageError.malformed("An XML element has the attribute \(name) twice.")

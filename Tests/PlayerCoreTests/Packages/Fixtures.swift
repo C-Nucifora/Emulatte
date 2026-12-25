@@ -107,6 +107,9 @@
       case int(Int)
       case bool(Bool)
       case reference(Int)
+      /// A string whose raw text differs from its typed value. Android reads one or the other,
+      /// depending on the attribute.
+      case divergent(raw: String, typed: String)
     }
 
     let name: String
@@ -178,6 +181,10 @@
         case .reference(let id):
           type = 0x01
           data = id
+        case .divergent(let text, let typed):
+          type = 0x03
+          data = index(typed)
+          raw = index(text)
         }
         let isFramework = androidIDs[name] != nil
         start.append32(isFramework ? index("http://schemas.android.com/apk/res/android") : -1)
@@ -220,7 +227,7 @@
     return chunk(.table, header: Data([1, 0, 0, 0]), stringPool([label], utf8: true) + package)
   }
 
-  private func chunk(_ type: ChunkType, header: Data = Data(), _ body: Data) -> Data {
+  func chunk(_ type: ChunkType, header: Data = Data(), _ body: Data) -> Data {
     var output = Data()
     output.append16(Int(type.rawValue))
     output.append16(8 + header.count)
@@ -231,7 +238,7 @@
   }
 
   /// Strings must be shorter than 128 bytes.
-  private func stringPool(_ strings: [String], utf8: Bool) -> Data {
+  func stringPool(_ strings: [String], utf8: Bool) -> Data {
     var offsets = Data()
     var contents = Data()
     for string in strings {

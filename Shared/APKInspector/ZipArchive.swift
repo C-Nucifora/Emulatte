@@ -142,10 +142,11 @@ struct ZipEntry: Sendable {
     else {
       return false
     }
-    let name = path.hasSuffix("/") ? path.dropLast() : path[...]
+    // Split the bytes. A String joins a slash to a combining mark after it.
+    let name = path.utf8.last == UInt8(ascii: "/") ? path.utf8.dropLast() : path.utf8[...]
     return !name.isEmpty
-      && name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
-        !$0.isEmpty && $0 != "." && $0 != ".."
+      && name.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
+        !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8)
       }
   }
 }
@@ -381,9 +382,20 @@ final class ZipArchive: Sendable {
     var size = UInt64(try cursor.u32(at: eocd + 12))
     var offset = UInt64(try cursor.u32(at: eocd + 16))
     var end = tailStart + UInt64(eocd)
+    // libziparchive reads the ZIP64 record when a field here is full, and only then. A record
+    // that Android skips must therefore name the same directory as this one.
+    let full =
+      diskCount == .max || size == UInt32.max || offset == UInt32.max
+      || tail.count - eocd - 22 == Int(UInt16.max)
+    var located = false
+    if full, end >= 20 {
+      var signature = ByteCursor(try source.read(at: end - 20, count: 4))
+      located = try signature.u32() == 0x0706_4B50
+    }
     // A 65,535-entry ZIP may use the ordinary end record. ZIP64 writers
     // can also include the extended record when all values fit in 32 bits.
-    if size + offset != end {
+    if size + offset != end || located {
+      let ordinary = (count, size, offset)
       guard end >= 20 else { throw PackageError.malformed("Missing ZIP64 locator.") }
       var locator = ByteCursor(try source.read(at: end - 20, count: 20))
       guard try locator.u32() == 0x0706_4B50, try locator.u32() == 0 else {
@@ -406,6 +418,9 @@ final class ZipArchive: Sendable {
       size = try record.u64()
       offset = try record.u64()
       end = zip64Offset
+      guard full || (count, size, offset) == ordinary else {
+        throw PackageError.malformed("The ZIP64 record names another central directory.")
+      }
     }
     guard offset <= end, size == end - offset, count <= size / 46 else {
       throw PackageError.malformed("Invalid ZIP central directory.")
@@ -453,9 +468,12 @@ final class ZipArchive: Sendable {
         || localOffset == zip64Sentinel
       {
         var extended = try zip64Field(extra)
-        if uncompressed == zip64Sentinel { uncompressed = try extended.u64() }
-        if compressed == zip64Sentinel { compressed = try extended.u64() }
-        if localOffset == zip64Sentinel { localOffset = try extended.u64() }
+        // libziparchive takes all three values from a complete field, whether or not the ones
+        // above are full. Some writers add a disk number to it.
+        let complete = extended.remaining == 24 || extended.remaining == 28
+        if complete || uncompressed == zip64Sentinel { uncompressed = try extended.u64() }
+        if complete || compressed == zip64Sentinel { compressed = try extended.u64() }
+        if complete || localOffset == zip64Sentinel { localOffset = try extended.u64() }
       }
       guard localOffset <= directory.offset, directory.offset - localOffset >= 30,
         compressed <= directory.offset - localOffset - 30,

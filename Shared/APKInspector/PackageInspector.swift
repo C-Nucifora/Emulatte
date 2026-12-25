@@ -364,15 +364,16 @@ public final class PackageArchive: Sendable {
       let high = try Self.number(
         root.attribute("versionCodeMajor", id: AndroidAttribute.versionCodeMajor))
       versionCode = low == nil && high == nil ? nil : (Int64(high ?? 0) << 32) | Int64(low ?? 0)
-      let sdk = root.first("uses-sdk")
+      // Android applies every uses-sdk element in turn, so the last one stands.
+      let sdk = root.children.last { $0.name == "uses-sdk" }
       minSdk = try Self.number(sdk?.attribute("minSdkVersion", id: AndroidAttribute.minSdkVersion))
       targetSdk = try Self.number(
         sdk?.attribute("targetSdkVersion", id: AndroidAttribute.targetSdkVersion))
       var native = Set<String>()
       for entry in archive.entries where entry.path.hasPrefix("lib/") && entry.path.hasSuffix(".so")
       {
-        let components = entry.path.split(separator: "/")
-        if components.count == 3 { native.insert(String(components[1])) }
+        let components = entry.path.utf8.split(separator: UInt8(ascii: "/"))
+        if components.count == 3 { native.insert(String(decoding: components[1], as: UTF8.self)) }
       }
       abis = native
     }
@@ -486,6 +487,10 @@ public final class PackageArchive: Sendable {
           throw PackageError.missingEntry(item.file)
         }
         return entry
+      }
+      // Each listing unpacks the APK again, up to the limit on nested archives.
+      guard Set(candidates.map(\.path)).count == candidates.count else {
+        throw PackageError.malformed("The XAPK manifest lists an APK twice.")
       }
     } else {
       let table = try outer.entry("toc.pb").map {

@@ -122,7 +122,8 @@ final class ResourceTable {
       throw PackageError.malformed("Invalid resource package header.")
     }
     let typeOffset = headerSize >= 288 ? Int(try cursor.u32(at: start + 284)) : 0
-    var package = packages[id] ?? Package()
+    // Taken out, not copied: a table can repeat one ID thousands of times.
+    var package = packages.removeValue(forKey: id) ?? Package()
     var position = start + headerSize
     let end = start + size
     while position < end {
@@ -133,6 +134,7 @@ final class ResourceTable {
         throw PackageError.malformed("Invalid resource package chunk.")
       }
       if ChunkType(rawValue: type) == .tableType {
+        try budget.useTypeChunk()
         guard chunkHeader >= 48, let typeID = UInt8(exactly: Int(bytes[position + 8]) + typeOffset),
           try cursor.u32(at: position + 20) <= chunkHeader - 20
         else {
@@ -247,8 +249,9 @@ struct Resources {
     -> ResourceValue?
   {
     var current = id
-    var visited = Set<UInt32>()
-    while visited.insert(current).inserted {
+    // AssetManager2::ResolveReference follows this many references after the first lookup. Each
+    // one scans every chunk of the type, so a long chain would take quadratic time.
+    for _ in 0...PackageLimits.referenceHops {
       let values = tables.flatMap { $0.values(for: current) }.filter {
         $0.config.sdkVersion <= guestSDK
       }

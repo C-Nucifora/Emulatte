@@ -15,6 +15,9 @@ enum PackageLimits {
   /// Width and height of an icon in pixels. Its bitmap then needs at most 64 MiB.
   static let iconSide = 4096
 
+  /// References followed from one resource to the next. Android stops at the same number.
+  static let referenceHops = 20
+
   // The rest add up over the package, including every APK inside a bundle.
 
   /// Entries expanded into memory. Leaves room for two of the largest resource tables.
@@ -31,6 +34,9 @@ enum PackageLimits {
   static let stringBytes = 32 << 20
   /// XML elements plus attributes.
   static let xmlNodes = 1_000_000
+  /// Type chunks in resource tables. The most seen in one real table is 444. A table within its
+  /// size limit can hold millions, and each lookup of a label or icon scans them.
+  static let typeChunks = 1 << 14
 
   /// Compressed APKs in a bundle are unpacked to a temporary file. Installing them needs the same
   /// space again in Android's disk, so a package that needs over half would not fit anyway.
