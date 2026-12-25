@@ -1,4 +1,8 @@
-import AppKit
+import Foundation
+
+#if canImport(AppKit)
+  import AppKit
+#endif
 
 /// What `InputView` knows about typing text into Android: the editor that has input on its
 /// display, what the Mac has typed there, and the keys that wait behind that text.
@@ -15,7 +19,9 @@ final class TextTyping {
   private(set) var composer = TextComposer()
   private(set) var caret: TextCaret?
   private var gate = KeyGate()
-  private var deadline: Task<Void, Never>?
+  /// Cancels the wait for Android to deal with the text before a key.
+  private var deadline: Delay.Action?
+  var delay = Delay.realTime
   /// Set while the Mac's input method is told to drop its open text. Some input methods
   /// answer that by committing the text, which by then may land in another editor.
   private var isDiscarding = false
@@ -25,7 +31,9 @@ final class TextTyping {
 
   /// The key press that the text system is looking at right now.
   struct Press {
-    let modifiers: NSEvent.ModifierFlags
+    #if canImport(AppKit)
+      let modifiers: NSEvent.ModifierFlags
+    #endif
     /// The text system handed the key back. Android should get it as a key.
     var wantsKey = false
   }
@@ -96,8 +104,7 @@ final class TextTyping {
   func applied(through sequence: UInt64) {
     gate.applied(through: sequence)
     // The wait starts over for whatever is held next.
-    deadline?.cancel()
-    deadline = nil
+    stopWaiting()
     drain()
   }
 
@@ -147,6 +154,7 @@ final class TextTyping {
     send(composer.unmark())
   }
 
+  #if canImport(AppKit)
   func command(_ selector: Selector) {
     guard !isDiscarding else { return }
     guard let editor, channel != nil else {
@@ -168,6 +176,7 @@ final class TextTyping {
       break
     }
   }
+  #endif
 
   /// Types text that came straight from the keyboard layout, for a password field. None of
   /// it is kept here, so nothing can ask for it back.
@@ -208,8 +217,7 @@ final class TextTyping {
       gate.giveUp()
       release()
     }
-    deadline?.cancel()
-    deadline = nil
+    stopWaiting()
   }
 
   // MARK: - Sending
@@ -245,19 +253,19 @@ final class TextTyping {
 
   private func drain() {
     release()
-    guard gate.isHolding else {
-      deadline?.cancel()
-      deadline = nil
-      return
-    }
+    guard gate.isHolding else { return stopWaiting() }
     guard deadline == nil else { return }
-    deadline = Task { [weak self] in
-      try? await Task.sleep(for: KeyGate.patience)
-      guard !Task.isCancelled, let self else { return }
+    deadline = delay.start(KeyGate.patience) { [weak self] in
+      guard let self else { return }
       self.deadline = nil
       self.gate.giveUp()
       self.drain()
     }
+  }
+
+  private func stopWaiting() {
+    deadline?()
+    deadline = nil
   }
 
   /// Sends what the gate lets go: keys to the engine, operations to the guest.

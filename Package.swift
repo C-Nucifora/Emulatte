@@ -99,8 +99,7 @@ let package = Package(
     case "PlayerInput":
       target.exclude = [
         "GamepadInput.swift", "InputView.swift", "KeyMap.swift", "LayoutKeys.swift",
-        "SecureInput.swift", "TextInput.swift", "TextKeys.swift", "TextTyping.swift",
-        "TouchMapping.swift",
+        "SecureInput.swift", "TextKeys.swift", "TouchMapping.swift",
       ]
     default:
       return true

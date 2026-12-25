@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 
 /// The way to Android's input method for one display. `InputView` types through it while an
 /// Android editor has input there.
