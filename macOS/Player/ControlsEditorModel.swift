@@ -15,59 +15,30 @@ struct ControlsEditorSlot: Hashable {
 final class ControlsEditorModel {
   let canvas: ControlCanvas
   let toggleKey: UInt16
-  private let package: String
-  private let store: ProfileStore
-  private let onSaved: (ControlProfile) -> Void
+  let document: ProfileDocument
+  private let onSaved: @MainActor (ControlProfile) -> Void
   @ObservationIgnored weak var window: NSWindow?
 
-  private(set) var history: ProfileHistory
   var selection: String? {
     didSet { if selection != oldValue { stopCapture() } }
   }
   private(set) var slot: ControlsEditorSlot?
-  private(set) var message: String?
-  /// Whether the package has a profile of its own on disk.
-  private(set) var isStored = false
   @ObservationIgnored private var dragOrigin: Control?
   @ObservationIgnored private var monitor: Any?
 
   init(
-    package: String, title: String, store: ProfileStore, draft: ControlProfile? = nil,
-    displaySize: CGSize, toggleKey: UInt16,
-    onSaved: @escaping (ControlProfile) -> Void
+    document: ProfileDocument, displaySize: CGSize, toggleKey: UInt16,
+    onSaved: @escaping @MainActor (ControlProfile) -> Void
   ) {
-    self.package = package
-    self.store = store
+    self.document = document
     canvas = ControlCanvas(displaySize: displaySize)
     self.toggleKey = toggleKey
     self.onSaved = onSaved
-    var profile = ControlProfile(name: title)
-    var found = false
-    var problem: String?
-    do {
-      if let resolved = try store.profile(for: package) {
-        profile = resolved.profile
-        found = resolved.origin == .user
-      }
-    } catch {
-      problem = "\(error.localizedDescription) Saving replaces a damaged file."
-    }
-    var history = ProfileHistory(profile)
-    // Changes that Android's stop left unsaved come back as changes, to save or revert.
-    if let draft { history.change(to: draft) }
-    self.history = history
-    isStored = found
-    message =
-      problem
-      ?? (history.hasUnsavedChanges
-        ? "Your unsaved changes from last time are back. Save or revert them." : nil)
   }
 
-  var draft: ControlProfile { history.current }
+  var draft: ControlProfile { document.history.current }
   var selected: Control? { draft.controls.first { $0.id == selection } }
   var warnings: [ProfileWarning] { draft.warnings(toggleKey: toggleKey) }
-  var hasUnsavedChanges: Bool { history.hasUnsavedChanges }
-  var canSave: Bool { hasUnsavedChanges || !isStored }
 
   /// The display's width divided by its height.
   var aspect: Double { canvas.aspect }
@@ -78,10 +49,10 @@ final class ControlsEditorModel {
     var next = draft
     guard let index = next.controls.firstIndex(where: { $0.id == control.id }) else { return }
     next.controls[index] = control
-    history.change(to: next, merging: key)
+    document.history.change(to: next, merging: key)
   }
 
-  func endMerge() { history.endMerge() }
+  func endMerge() { document.history.endMerge() }
 
   func canAdd(_ type: ControlType) -> Bool {
     if type == .tilt { return !draft.controls.contains { $0.type == .tilt } }
@@ -96,7 +67,7 @@ final class ControlsEditorModel {
     var next = draft
     next.controls.append(
       Control.make(type, id: id, at: ControlPoint(x: 0.3 + offset, y: 0.35 + offset)))
-    history.change(to: next)
+    document.history.change(to: next)
     selection = id
   }
 
@@ -104,7 +75,7 @@ final class ControlsEditorModel {
     guard let selection else { return }
     var next = draft
     next.controls.removeAll { $0.id == selection }
-    history.change(to: next)
+    document.history.change(to: next)
     self.selection = nil
   }
 
@@ -112,7 +83,7 @@ final class ControlsEditorModel {
     if dragOrigin?.id != id {
       selection = id
       dragOrigin = draft.controls.first { $0.id == id }
-      history.endMerge()
+      document.history.endMerge()
     }
     // A click that wobbles must not move a control.
     guard let origin = dragOrigin, picture.width > 0, picture.height > 0,
@@ -133,29 +104,29 @@ final class ControlsEditorModel {
 
   func endDrag() {
     dragOrigin = nil
-    history.endMerge()
+    document.history.endMerge()
   }
 
   func undo() {
     stopCapture()
-    history.undo()
+    document.history.undo()
     dropStaleSelection()
   }
 
   func redo() {
     stopCapture()
-    history.redo()
+    document.history.redo()
     dropStaleSelection()
   }
 
   func revert() {
     stopCapture()
-    history.revert()
-    dropStaleSelection()
+    selection = nil
+    document.revert()
   }
 
   func apply(_ preset: ControlPresets.Preset) {
-    history.change(to: preset.profile)
+    document.history.change(to: preset.profile)
     selection = nil
   }
 
@@ -165,19 +136,9 @@ final class ControlsEditorModel {
 
   // MARK: - Files
 
-  @discardableResult
-  func save() -> Bool {
-    do {
-      try store.save(draft, for: package)
-    } catch {
-      message = error.localizedDescription
-      return false
-    }
-    history.markSaved()
-    isStored = true
-    message = nil
-    onSaved(draft)
-    return true
+  func save() {
+    stopCapture()
+    document.save(onSaved: onSaved)
   }
 
   func importFile() {
@@ -187,27 +148,17 @@ final class ControlsEditorModel {
     panel.allowsMultipleSelection = false
     panel.message = "Choose a game controls profile."
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    do {
-      history.change(to: try ProfileStore.read(from: url))
-      selection = nil
-      message = "Imported. Save to keep it."
-    } catch {
-      message = error.localizedDescription
-    }
+    selection = nil
+    document.importProfile(from: url)
   }
 
   func exportFile() {
     stopCapture()
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.json]
-    panel.nameFieldStringValue = "\(package).json"
+    panel.nameFieldStringValue = "\(document.files.package).json"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    do {
-      try ProfileStore.write(draft, to: url)
-      message = nil
-    } catch {
-      message = error.localizedDescription
-    }
+    document.exportProfile(to: url)
   }
 
   // MARK: - Bindings
@@ -231,7 +182,7 @@ final class ControlsEditorModel {
   func capture(_ slot: ControlsEditorSlot) {
     stopCapture()
     self.slot = slot
-    message = "Press a key. Esc cancels."
+    document.message = "Press a key. Esc cancels."
     monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) {
       [weak self] event in
       guard let self else { return event }
@@ -244,7 +195,7 @@ final class ControlsEditorModel {
     monitor = nil
     if slot != nil {
       slot = nil
-      message = nil
+      document.message = nil
     }
   }
 
@@ -273,7 +224,7 @@ final class ControlsEditorModel {
       }
     }
     if code == toggleKey {
-      message = "That key switches game controls off and on. Press another."
+      document.message = "That key switches game controls off and on. Press another."
       return nil
     }
     stopCapture()

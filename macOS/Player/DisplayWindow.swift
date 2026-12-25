@@ -235,7 +235,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func toggleGameControls() { if canToggleGameControls { controls.toggle() } }
   func shake() { if canShake { controls.shake() } }
   /// False when the user cancels, to keep unsaved game controls.
-  func confirmQuit() -> Bool { controls.confirmClose() }
+  func confirmQuit() -> Bool {
+    controls.confirmClose { NSApp.terminate(nil) }
+  }
 
   func toggleMetrics() { status.toggleRates() }
 
@@ -646,7 +648,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func windowDidFailToExitFullScreen(_ window: NSWindow) { finishTransition(.fullScreen) }
   func windowDidBecomeKey(_ notification: Notification) { focusContent() }
   /// The close button asks about unsaved game controls. `close()` does not.
-  func windowShouldClose(_ sender: NSWindow) -> Bool { controls.confirmClose() }
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    controls.confirmClose { [weak self] in self?.window.performClose(nil) }
+  }
 
   func close() {
     guard !closing else { return }
@@ -697,7 +701,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     drops.cancel()
     captures.close()
     status.stop()
-    controls.close()
+    let saveDraft = controls.close()
     launchTask?.cancel()
     displayTask?.cancel()
     densityTask?.cancel()
@@ -714,7 +718,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         do { try await Task.sleep(for: .seconds(10)) } catch { return }
         control.close()
       }
-      defer { deadline.cancel() }
       // Keep the lock until the engine has processed the final input and off.
       try? await control.perform(.touch(display: index, contacts: []))
       do {
@@ -725,6 +728,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       }
       control.close()
       lease = nil
+      deadline.cancel()
+      await saveDraft?.value
       onClose?()
     }
   }

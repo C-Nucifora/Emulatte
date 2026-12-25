@@ -142,11 +142,13 @@ The mapping's on or off state is saved under `usesGameControls` in the launcher'
 
 The editor opens in its own window with a blank canvas the same shape as the display. The panel can include protected content, so the editor receives only its dimensions. Use the game window beside it to line up the controls. Quitting the app or pressing the window's close button asks about unsaved changes.
 
-A window that closes because Android stopped does not ask, because that close must not wait for an answer. It keeps the unsaved changes as a draft in `Controls/Drafts/<package>.json` instead. The next time the editor opens for that package, it opens with those changes as unsaved changes and says so. Save keeps them and Revert drops them. The draft file is removed as soon as the editor has read it. A draft that is not a valid profile cannot be kept and is lost.
+When Android stops, the window keeps unsaved changes in `Controls/Drafts/<package>.json` without asking. Reopening the editor restores the changes and leaves the draft on disk. Save removes it after writing the profile. Revert and Discard remove it without changing the saved profile.
+
+Activities of one package share one draft. The editor checks the open file and its contents under the folder lock before removing or replacing it. If another launcher has written a newer draft, that file stays. An unreadable draft stays too, and the editor reports the problem. File operations run off the main thread. A close or quit during a save waits for the result.
 
 ## Layouts from the earlier editor
 
-The earlier editor saved a JSON array under `touchBindings` in each launcher's defaults. On the first `start` for a package without a profile file, `WindowControls` converts that array with `ControlProfile(name:legacyData:)` and saves it as the package's profile. Each entry becomes a tap button on the same key and spot. The defaults entry is left in place and is not read again once the file exists. `TouchBinding.swift` stays because `LegacyLayoutTests` checks the old format with it.
+The earlier editor saved a JSON array under `touchBindings` in each launcher's defaults. On the first launch for a package without a profile file, `ProfileFiles` converts each entry into a tap button on the same key and spot. If another launcher saves first, both load that profile. The defaults entry stays in place. `LegacyLayoutTests` checks the old format against `TouchBinding.swift`.
 
 The editor has no Clear All button.
 

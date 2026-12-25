@@ -20,21 +20,13 @@ final class WindowControls {
   private let input: InputView
   private let control: EngineControl
   private let defaults = UserDefaults.standard
-  /// One file per Android package, in Application Support.
-  private let store = ProfileStore(folder: WindowStateKeys.controls(in: PlayerPaths.support))
-  /// Changes that a forced close left unsaved, one file per package. Android
-  /// stopping must not wait for an answer, so the editor's changes are kept
-  /// here and come back when the editor next opens.
-  private let drafts = ProfileStore(
-    folder: WindowStateKeys.drafts(in: PlayerPaths.support), bundled: [:])
-  /// The person was asked about unsaved changes and chose to save or discard them.
-  private var isSettled = false
+  private var files: ProfileFiles?
+  private var loading: Task<Void, Never>?
+  private var opening: Task<Void, Never>?
   private var session: ControlsSession?
   private var events: ControlsEvents?
   private var editor: ControlsEditorWindow?
   private var contacts: [Int: TouchContact] = [:]
-  private var package = ""
-  private var title = ""
   /// Gets a problem with the saved profile. The app still opens.
   var onError: ((any Error) -> Void)?
 
@@ -54,17 +46,28 @@ final class WindowControls {
 
   /// Loads the package's profile. Call once the window knows which app it shows.
   func start(package: String, title: String) {
-    guard session == nil else { return }
-    self.package = package
-    self.title = title
-    var profile = ControlProfile(name: title)
-    do {
-      try adoptEarlierLayout()
-      if let saved = try store.profile(for: package) { profile = saved.profile }
-    } catch {
-      // Saving in the editor replaces a damaged file.
-      onError?(error)
+    guard files == nil else { return }
+    let root = PlayerPaths.support
+    let files = ProfileFiles(
+      package: package, title: title,
+      profiles: ProfileStore(folder: WindowStateKeys.controls(in: root)),
+      drafts: ProfileStore(folder: WindowStateKeys.drafts(in: root), bundled: [:]))
+    self.files = files
+    let legacyData = defaults.data(forKey: WindowStateKeys.legacyBindings)
+    loading = Task { [weak self] in
+      defer { self?.loading = nil }
+      do {
+        let profile = try await files.load(legacyData: legacyData)
+        if !Task.isCancelled { self?.startSession(profile) }
+      } catch {
+        guard !Task.isCancelled else { return }
+        self?.startSession(ControlProfile(name: title))
+        self?.onError?(error)
+      }
     }
+  }
+
+  private func startSession(_ profile: ControlProfile) {
     guard
       let session = try? ControlsSession(
         profile: profile, width: input.sourceSize.width, height: input.sourceSize.height,
@@ -86,16 +89,6 @@ final class WindowControls {
     self.session = session
     self.events = events
     watchEvents()
-  }
-
-  /// Turns the earlier editor's layout into a profile, unless the package has
-  /// one. The old defaults entry stays where it is.
-  private func adoptEarlierLayout() throws {
-    guard try store.userProfile(for: package) == nil,
-      let data = defaults.data(forKey: WindowStateKeys.legacyBindings)
-    else { return }
-    let earlier = try ControlProfile(name: title, legacyData: data)
-    if !earlier.controls.isEmpty { try store.save(earlier, for: package) }
   }
 
   /// The monitor sees every event of the window, so it runs only while there
@@ -150,19 +143,24 @@ final class WindowControls {
   /// The editor needs the size of the display, never its pixels.
   func edit() {
     if let editor { return editor.show() }
-    guard let session else { return }
-    session.focusLost()
-    // A draft is used once. A file that cannot be read is dropped with it.
-    let draft = try? drafts.userProfile(for: package)
-    _ = try? drafts.delete(for: package)
-    isSettled = false
-    let editor = ControlsEditorWindow(
-      package: package, title: title, store: store, draft: draft,
-      displaySize: input.sourceSize
-    ) { [weak self] profile in self?.saved(profile) }
-    editor.onClose = { [weak self] in self?.editor = nil }
-    self.editor = editor
-    editor.show()
+    guard let files, opening == nil else { return }
+    session?.focusLost()
+    let size = input.sourceSize
+    opening = Task { [weak self, loading] in
+      defer { self?.opening = nil }
+      await loading?.value
+      guard !Task.isCancelled else { return }
+      let contents = await files.openEditor()
+      guard let self, !Task.isCancelled, self.session != nil else { return }
+      let document = ProfileDocument(files: files, contents: contents)
+      let editor = ControlsEditorWindow(
+        document: document,
+        displaySize: self.input.sourceSize == .zero ? size : self.input.sourceSize
+      ) { [weak self] profile in self?.saved(profile) }
+      editor.onClose = { [weak self] in self?.editor = nil }
+      self.editor = editor
+      editor.show()
+    }
   }
 
   private func saved(_ profile: ControlProfile) {
@@ -175,22 +173,24 @@ final class WindowControls {
     remember()
   }
 
-  /// False when the user cancels, to keep unsaved controls.
-  func confirmClose() -> Bool {
-    isSettled = editor?.confirmClose() ?? true
-    return isSettled
+  func confirmClose(retry: @escaping @MainActor @Sendable () -> Void) -> Bool {
+    editor?.confirmClose(retry: retry) ?? true
   }
 
   /// The window is closing. Releases everything and closes the editor unasked.
-  /// If nobody was asked, because Android stopped under the editor, its unsaved
-  /// changes are kept as a draft.
-  func close() {
-    if !isSettled, let draft = editor?.unsavedDraft { try? drafts.save(draft, for: package) }
+  /// A forced close must keep unsaved changes before the launcher exits.
+  func close() -> Task<Void, Never>? {
+    loading?.cancel()
+    opening?.cancel()
     remember()
     events?.stop()
     events = nil
-    editor?.close()
+    session = nil
     input.onGamepadReport = nil
+    guard let editor else { return nil }
+    let document = editor.document
+    editor.close()
+    return Task { _ = try? await document.keepUnsavedChanges() }
   }
 
   private func controller(_ report: GamepadReport) -> Bool {

@@ -7,24 +7,23 @@ import SwiftUI
 final class ControlsEditorWindow: NSObject, NSWindowDelegate {
   private let model: ControlsEditorModel
   private let window: NSWindow
+  private var awaitingClose = false
   var onClose: (() -> Void)?
 
   /// - Parameters:
-  ///   - draft: changes a forced close left unsaved, to open with.
+  ///   - document: the saved controls and any changes a forced close left unsaved.
   ///   - displaySize: the display's size in pixels.
   ///   - onSaved: gets each saved profile.
   init(
-    package: String, title: String, store: ProfileStore, draft: ControlProfile? = nil,
-    displaySize: CGSize, toggleKey: UInt16 = ControlsEvents.toggleKey,
-    onSaved: @escaping (ControlProfile) -> Void
+    document: ProfileDocument, displaySize: CGSize, toggleKey: UInt16 = ControlsEvents.toggleKey,
+    onSaved: @escaping @MainActor (ControlProfile) -> Void
   ) {
     model = ControlsEditorModel(
-      package: package, title: title, store: store, draft: draft,
-      displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
+      document: document, displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
     window = NSWindow(
       contentViewController: NSHostingController(rootView: ControlsEditorView(model: model)))
     super.init()
-    window.title = "Game Controls for \(title)"
+    window.title = "Game Controls for \(document.files.title)"
     window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
     window.collectionBehavior = [.fullScreenPrimary]
     window.tabbingMode = .disallowed
@@ -39,27 +38,46 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
     window.makeKeyAndOrderFront(nil)
   }
 
-  /// The profile as edited, if it differs from the saved one.
-  var unsavedDraft: ControlProfile? { model.hasUnsavedChanges ? model.draft : nil }
+  var document: ProfileDocument { model.document }
 
-  /// Offers to keep unsaved changes. False when the user cancels. Ask this
-  /// before quitting.
-  func confirmClose() -> Bool {
-    guard model.hasUnsavedChanges else { return true }
-    let alert = NSAlert()
-    alert.messageText = "Save changes to the game controls?"
-    alert.informativeText = "Changes you do not save are lost."
-    alert.addButton(withTitle: "Save")
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Discard")
-    switch alert.runModal() {
-    case .alertFirstButtonReturn: return model.save()
-    case .alertThirdButtonReturn: return true
-    default: return false
+  /// AppKit needs an immediate answer. Cancel the close while a write is
+  /// pending and retry it from the run loop once the write succeeds.
+  func confirmClose(retry: @escaping @MainActor @Sendable () -> Void) -> Bool {
+    guard !awaitingClose else { return false }
+    if document.pending == nil {
+      guard document.hasUnsavedChanges else { return true }
+      let alert = NSAlert()
+      alert.messageText = "Save changes to the game controls?"
+      alert.informativeText = "Discard removes the unsaved changes."
+      alert.addButton(withTitle: "Save")
+      alert.addButton(withTitle: "Cancel")
+      alert.addButton(withTitle: "Discard")
+      switch alert.runModal() {
+      case .alertFirstButtonReturn: model.save()
+      case .alertThirdButtonReturn: model.revert()
+      default: return false
+      }
     }
+    guard let operation = document.pending else { return false }
+    awaitingClose = true
+    Task { [weak self] in
+      let success = await operation.value
+      // Calling terminate from the main queue would hold up the same queue
+      // that finishes closing the display.
+      RunLoop.main.perform(inModes: [.default]) { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self, self.awaitingClose else { return }
+          self.awaitingClose = false
+          if success { retry() } else { self.show() }
+        }
+      }
+    }
+    return false
   }
 
-  func windowShouldClose(_ sender: NSWindow) -> Bool { confirmClose() }
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    confirmClose { [weak self] in self?.window.performClose(nil) }
+  }
 
   func windowDidResignKey(_ notification: Notification) {
     model.stopCapture()
@@ -69,6 +87,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
   func close() { window.close() }
 
   func windowWillClose(_ notification: Notification) {
+    awaitingClose = false
     model.stopCapture()
     onClose?()
   }

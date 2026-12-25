@@ -23,6 +23,7 @@ struct ControlsEditorView: View {
       notices
     }
     .frame(minWidth: 760, minHeight: 480)
+    .disabled(model.document.pending != nil)
     .onDisappear { model.stopCapture() }
   }
 
@@ -41,11 +42,11 @@ struct ControlsEditorView: View {
         .help("Delete the selected control (⌘⌫)")
       Button(action: model.undo) { Label("Undo", systemImage: "arrow.uturn.backward") }
         .keyboardShortcut("z", modifiers: .command)
-        .disabled(!model.history.canUndo)
+        .disabled(!model.document.history.canUndo)
         .help("Undo (⌘Z)")
       Button(action: model.redo) { Label("Redo", systemImage: "arrow.uturn.forward") }
         .keyboardShortcut("z", modifiers: [.command, .shift])
-        .disabled(!model.history.canRedo)
+        .disabled(!model.document.history.canRedo)
         .help("Redo (⇧⌘Z)")
       Spacer()
       Menu("Presets") {
@@ -58,11 +59,11 @@ struct ControlsEditorView: View {
       Button("Import…", action: model.importFile)
       Button("Export…", action: model.exportFile)
       Button("Revert", action: model.revert)
-        .disabled(!model.hasUnsavedChanges)
+        .disabled(!model.document.hasUnsavedChanges)
       Button("Save") { model.save() }
         .keyboardShortcut("s", modifiers: .command)
         .buttonStyle(.borderedProminent)
-        .disabled(!model.canSave)
+        .disabled(!model.document.canSave)
     }
     .labelStyle(.iconOnly)
     .padding(10)
@@ -71,11 +72,11 @@ struct ControlsEditorView: View {
   @ViewBuilder
   private var notices: some View {
     let warnings = model.warnings
-    if model.message != nil || !warnings.isEmpty {
+    if model.document.message != nil || !warnings.isEmpty {
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
-          if let message = model.message { Text(message) }
+          if let message = model.document.message { Text(message) }
           ForEach(warnings, id: \.self) { warning in
             Button {
               model.selection = warning.controls.first
