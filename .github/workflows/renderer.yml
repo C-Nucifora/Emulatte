@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
 
 jobs:
   gate:
@@ -65,7 +65,7 @@ jobs:
       - name: Fetch missing archives
         run: |
           mkdir -p "$RENDERER_ARCHIVES"
-          while read -r directory repo revision sha256; do
+          while read -r _ repo revision _; do
             archive="$RENDERER_ARCHIVES/$revision.tgz"
             if [[ ! -f "$archive" ]]; then
               curl -fsSL --proto '=https' "https://codeload.github.com/$repo/tar.gz/$revision" -o "$archive"
