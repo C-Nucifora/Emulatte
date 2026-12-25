@@ -12,7 +12,8 @@ import struct
 import sys
 import threading
 
-PACKAGES = ("net.gsantner.markor", "org.cromite.cromite")
+SETTINGS = "com.android.settings"
+PACKAGES = ("net.gsantner.markor", "org.cromite.cromite", SETTINGS)
 SERVICE = "org.local.emulatte.guest"
 ROLE = "android.app.role.COMPANION_DEVICE_NEARBY_DEVICE_STREAMING"
 GRANTS = ("REQUEST_COMPANION_SELF_MANAGED", "REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING",
@@ -44,6 +45,7 @@ class Window:
         self.generation, self.display = generation, 100 + generation
         # Version 0 is the empty display. Each later version is a new picture.
         self.version, self.backs, self.closed = 0, 0, False
+        self.dragging = False
 
 
 class Session:
@@ -67,7 +69,7 @@ class Guest:
         self.folder, self.faults = Path(folder), faults
         self.changed = threading.Condition()
         self.session, self.sessions, self.generation, self.asleep = None, 0, 0, False
-        self.commands = []
+        self.commands, self.drags = [], []
         # What the setup script changes: the installed APK digest and the association.
         self.installed, self.update, self.associated = "stock", "update", True
         self.adb = self.folder / "adb"
@@ -111,7 +113,8 @@ class Guest:
         request = receive(stream)
         peer = Session(None, connection, stream)
         if request["op"] == "list":
-            peer.write(apps=[dict(package=p, activity=p + ".Main") for p in PACKAGES])
+            peer.write(apps=[dict(package=p, activity=p + ".Main") for p in PACKAGES
+                             if p != SETTINGS or not self.faults.get("no_settings")])
         elif self.faults.get("old"):
             peer.write(error="unknown operation")
         elif self.asleep and not self.faults.get("no_lock"):
@@ -166,7 +169,16 @@ class Guest:
                                activity=window.package + ".Main"))
             window.version += 1
         elif op == "vdm.touch":
-            window.version += command["action"] == "up"
+            if command["action"] == "move":
+                window.dragging = True
+            elif command["action"] == "up":
+                if window.dragging:
+                    self.drags.append((window.id, window.package))
+                    if window.package == SETTINGS and not self.faults.get("no_scroll"):
+                        window.version += 1
+                else:
+                    window.version += 1
+                window.dragging = False
         elif op == "vdm.key" and command["action"] == "up":
             window.backs += command["keyCode"] == 4
             # The first Back only clears the address bar. The second one leaves the app.

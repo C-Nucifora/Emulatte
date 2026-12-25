@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zlib
 
-from vdm_guest import Guest
+from vdm_guest import Guest, SETTINGS
 
 DRIVER = Path(__file__).resolve().parents[2] / "Android/GuestService/vdm/gate2.py"
 NEEDS_ADB = {"routing.displays", "routing.devices", "blocked.event", "replay.open.43",
@@ -75,6 +75,11 @@ class ScriptTest(unittest.TestCase):
             "resize.17.touch", "disconnect.streams", "session.again", "session.association",
             "gpu.open.17", "gpu.open.17.stream", "gpu.launch.17", "gpu.frame.17",
             "unlock.association"})
+        self.assertEqual(self.guest.drags, [(17, SETTINGS), (42, SETTINGS)])
+        for window in (17, 42):
+            self.assertEqual(rows[f"scroll.close.{window}.stream"][0], "PASS")
+            before = self.folder / f"{window}-settings.png"
+            self.assertNotEqual(before.read_bytes(), (self.folder / f"{window}-touched.png").read_bytes())
         self.assertIn("display 101", rows["open.displays"][1])
         self.assertIn("display 102", rows["open.displays"][1])
         self.assertIn("association 12 then 12", rows["session.association"][1])
@@ -112,6 +117,19 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(rows["disconnect.streams"][0], "PASS")
         self.assertEqual(rows["gpu.frame.17"][0], "PASS")
+
+    def test_motionless_settings_fails_both_drags(self):
+        done, rows = self.gate(no_scroll=True)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.named(rows, "FAIL"), {"touch.17", "touch.42"})
+        self.assertIn("0 of 486000 pixels changed", rows["touch.17"][1])
+        self.assertEqual(rows["gpu.frame.17"][0], "PASS")
+
+    def test_missing_settings_skips_only_drags(self):
+        done, rows = self.gate(no_settings=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.named(rows, "SKIP"), {"touch.17", "touch.42"})
+        self.assertEqual(self.guest.drags, [])
 
     def test_faults_fail_their_own_rows_only(self):
         done, rows = self.gate(blank=True, stuck=True, no_lock=True, denial=True, gpu_fail=True)

@@ -18,6 +18,7 @@ import zlib
 
 MARKOR = "net.gsantner.markor"
 CROMITE = "org.cromite.cromite"
+SETTINGS = "com.android.settings"
 
 
 def read_exact(sock, count):
@@ -706,7 +707,7 @@ class Script:
             self.check("apps", False, f"no app list from {self.args.runtime}/vsock.sock: {error}")
             return
         self.launchers = {a["package"]: a["activity"] for a in apps
-                          if a.get("package") in (MARKOR, CROMITE)}
+                          if a.get("package") in (MARKOR, CROMITE, SETTINGS)}
         missing = [p for p in (MARKOR, CROMITE) if p not in self.launchers]
         if not self.check("apps", not missing, f"launchers {json.dumps(self.launchers)}"
                           if not missing else f"no launcher on user 0 for {missing}"):
@@ -755,11 +756,6 @@ class Script:
         else:
             self.skip("routing.displays", "needs adb and a launched window")
             self.skip("routing.devices", "needs adb and a launched window")
-        for window, ok in ((17, editor), (42, browser)):
-            if ok:
-                self.step(self.touch, control, window)
-            else:
-                self.skip(f"touch.{window}", "the window did not launch")
         if browser:
             self.step(self.typing, control, bool(editor))
             self.step(self.ime, control)
@@ -776,13 +772,48 @@ class Script:
                 self.skip(name, "window 17 did not launch")
         return control, ready
 
-    def touch(self, control, window):
-        """Drag a finger up the middle of the window. Lists and pages scroll or stretch."""
-        self.streams[window].watch(self.streams[window].settle())
-        x = WIDTH // 2
-        failed = self.taps(control, window, [(x, y) for y in range(650, 240, -40)])
-        self.acted(f"touch.{window}", window, failed, f"{window}-touched.png")
-        self.streams[window].settle()
+    def touch(self, control, ready, window):
+        """Use a fresh Settings list. Neither app's initial page has to scroll."""
+        name = f"touch.{window}"
+        if SETTINGS not in self.launchers:
+            self.skip(name, "no Settings launcher on user 0")
+            return
+        stream = self.open(control, ready, window, SETTINGS, prefix="scroll.open")
+        try:
+            if not stream:
+                self.skip(name, "no Settings frame stream")
+                return
+            mark = control.mark()
+            reply = self.send(control, "launch", window, activity=self.launchers[SETTINGS])
+            if not reply or not reply.get("ok"):
+                self.check(name, False, f"Settings launch failed: {brief(reply)}")
+                return
+            top = control.wait(lambda m: m.get("event") == "top" and m.get("window") == window
+                               and m.get("generation") == self.generations[window]
+                               and m.get("package") == SETTINGS, self.args.timeout, mark)
+            if not top:
+                self.check(name, False, "Settings did not reach the foreground")
+                return
+            before = stream.wait_frame(0, self.args.timeout)
+            if before:
+                before = stream.picture(self.args.timeout)
+            if not before or not before.pixels or colours(before.pixels) <= 1:
+                self.check(name, False, "No Settings picture. " + stream.state())
+                return
+            self.save(f"{window}-settings.png", before)
+            stream.watch(before)
+            x = WIDTH // 2
+            failed = self.taps(control, window, [(x, y) for y in range(650, 240, -40)])
+            self.acted(name, window, failed, f"{window}-touched.png")
+        finally:
+            # Release this package binding before another app reuses the ID.
+            if window in self.generations:
+                reply = self.send(control, "close", window)
+                self.check(f"scroll.close.{window}", bool(reply and reply.get("ok")), brief(reply))
+                if window in self.streams:
+                    self.ended(f"scroll.close.{window}.stream", {window: self.streams.pop(window)})
+                self.generations.pop(window)
+                self.displays.pop(window)
 
     def typing(self, control, editor):
         """Tap the address bar at the top of the browser, then type a word."""
@@ -893,10 +924,10 @@ class Script:
                    f"touch at the new corner {width - 1},{height - 1}: {brief(reply)}")
 
     def reconnect(self, first):
-        """End the first session, then start a second one with a GPU window."""
+        """Use the second session for Settings drags and the GPU window."""
         names = ("disconnect.streams", "disconnect.displays", "disconnect.devices")
         if not first:
-            for name in names + ("session.again", "session.association", "gpu.open.17"):
+            for name in names + ("session.again", "session.association", "touch.17", "touch.42", "gpu.open.17"):
                 self.skip(name, "the first session did not start")
             return None
         control, ready = first
@@ -912,13 +943,15 @@ class Script:
         self.streams, self.generations, self.displays = {}, {}, {}
         control, again = self.session("session.again")
         if not control:
-            for name in ("session.association", "gpu.open.17"):
+            for name in ("session.association", "touch.17", "touch.42", "gpu.open.17"):
                 self.skip(name, "the second session did not start")
             return None
         self.check("session.association", again["association"] == ready["association"]
                    and again["session"] != ready["session"],
                    f"association {ready['association']} then {again['association']}, "
                    f"session {ready['session']} then {again['session']}")
+        for window in (17, 42):
+            self.step(self.touch, control, again, window)
         mark = control.mark()
         if self.open(control, again, 17, MARKOR, mode="gpu", prefix="gpu.open"):
             reply = self.send(control, "launch", 17, activity=self.launchers[MARKOR])
