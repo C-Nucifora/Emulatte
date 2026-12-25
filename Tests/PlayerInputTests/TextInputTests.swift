@@ -1104,6 +1104,7 @@
         frame: NSRect(x: 0, y: 0, width: 100, height: 200), display: 3,
         control: try EngineControl(socketPath: engine.path))
       view.textInput = channel
+      view.clickedContent = true
     }
 
     private func focusEditor(_ editor: TextInputEditor = notes) {
@@ -1416,8 +1417,55 @@
       view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
       #expect(channel.calls.count == 2)
       view.isInputEnabled = true
+      view.clickedContent = true
       view.insertText("😀", replacementRange: noRange)
       #expect(channel.calls.last == .commit("😀", 0))
+    }
+
+    /// The emoji picker and dictation need no key press, so the rule has to hold here too.
+    @Test func textNeedsAClickAfterTheWindowBecomesKey() throws {
+      func window(for view: InputView) -> NSWindow {
+        let window = NSWindow(
+          contentRect: NSRect(x: 0, y: 0, width: 100, height: 200), styleMask: [.borderless],
+          backing: .buffered, defer: true)
+        window.contentView?.addSubview(view)
+        return window
+      }
+      func pick() -> Bool {
+        let count = channel.calls.count
+        view.insertText("😀", replacementRange: noRange)
+        return channel.calls.count > count
+      }
+      let own = window(for: view)
+      let center = NotificationCenter.default
+      focusEditor()
+      #expect(!pick())
+      view.clickedContent = true
+      #expect(pick())
+
+      // The emoji picker may take key status and give it back. What it picks still arrives.
+      center.post(name: NSWindow.didResignKeyNotification, object: own)
+      #expect(pick())
+      center.post(name: NSWindow.didBecomeKeyNotification, object: own)
+      #expect(pick())
+
+      // After another app it takes a click.
+      center.post(name: NSApplication.didResignActiveNotification, object: nil)
+      center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+      #expect(!pick())
+
+      // And after another Android window.
+      view.clickedContent = true
+      center.post(name: NSWindow.didResignKeyNotification, object: own)
+      let otherEngine = try StandInEngine()
+      let other = InputView(
+        frame: view.frame, display: 4, control: try EngineControl(socketPath: otherEngine.path))
+      let second = window(for: other)
+      center.post(name: NSWindow.didBecomeKeyNotification, object: second)
+      center.post(name: NSWindow.didBecomeKeyNotification, object: own)
+      #expect(!pick())
+      view.removeFromSuperview()
+      other.removeFromSuperview()
     }
 
     @Test func panelsOpenAtTheAndroidCaret() {

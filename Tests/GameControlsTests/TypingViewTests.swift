@@ -2,10 +2,10 @@
   import AppKit
   import Darwin
   import EngineClient
-  import PlayerInput
   import Testing
 
   @testable import GameControls
+  @testable import PlayerInput
 
   /// Stands where Android's input method would. These tests only need an editor with input.
   @MainActor
@@ -107,6 +107,7 @@
         frame: NSRect(x: 0, y: 0, width: 100, height: 200), display: 3,
         control: try EngineControl(socketPath: listener.path))
       view.textInput = channel
+      view.clickedContent = true
       var look = mouseLook(stick: nil)
       look.setBindings([.key(Self.tab)], for: .main)
       mapper = try Mapper(

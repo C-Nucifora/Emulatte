@@ -49,7 +49,14 @@ public final class InputView: NSView, NSMenuItemValidation {
   public var onFocusLost: (() -> Void)?
   public enum ClipboardDestination { case mac, android }
   public var onCopyText: ((ClipboardDestination) -> Void)?
-  private var clickedContent = false
+  var clickedContent = false
+  /// The view that a person was typing in when its window stopped being key, until the app or
+  /// another Android window takes over. Opening the emoji picker may take key status from the
+  /// window, and what is picked then still belongs here. Android's own focus has not moved.
+  private static weak var lender: InputView?
+  /// The emoji picker, dictation and input methods may put text into the Android editor. They
+  /// reach the view without a key press, so `canType` does not stop them.
+  private var acceptsText: Bool { isInputEnabled && (hasTypingFocus || Self.lender === self) }
   private var typingFromAccessibility = false
   private var hasTypingFocus: Bool { clickedContent || typingFromAccessibility }
 
@@ -240,6 +247,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   public func releaseInput() {
     clickedContent = false
     typingFromAccessibility = false
+    if Self.lender === self { Self.lender = nil }
     saidHowToType = false
     gamepad.setActive(false)
     typing.interrupt()
@@ -379,12 +387,19 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// The two notifications that take the keyboard away settle secure event input themselves,
   /// whatever the window and the app still say. Nothing else might come to correct it.
   @objc private func windowResignedKey(_ note: Notification) {
+    let wasTyping = hasTypingFocus
     releaseInput()
+    if wasTyping { Self.lender = self }
     secureInput.set(false)
   }
   @objc private func keyboardFocusChanged(_ note: Notification) {
     updateSecureInput()
-    if note.name == NSApplication.didResignActiveNotification { secureInput.set(false) }
+    if note.name == NSApplication.didResignActiveNotification {
+      secureInput.set(false)
+      Self.lender = nil
+    } else if note.name == NSWindow.didBecomeKeyNotification, Self.lender !== self {
+      Self.lender = nil
+    }
   }
 
   // MARK: - Keyboard
@@ -810,16 +825,16 @@ extension InputView {
 }
 
 extension InputView: @preconcurrency NSTextInputClient {
-  // The emoji picker and dictation can still call these while Android is paused. A paused
-  // guest would type it all on waking up.
+  // The emoji picker and dictation can call these at any time. A window that has just become key
+  // takes nothing before a click, and a paused guest would type it all on waking up.
 
   public func insertText(_ string: Any, replacementRange: NSRange) {
-    guard isInputEnabled else { return }
+    guard acceptsText else { return }
     typing.insert(Self.plain(string), replacing: replacementRange)
   }
 
   public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-    guard isInputEnabled else { return }
+    guard acceptsText else { return }
     typing.mark(Self.plain(string), selection: selectedRange, replacing: replacementRange)
   }
 
@@ -830,7 +845,7 @@ extension InputView: @preconcurrency NSTextInputClient {
   /// A command from the text system: a key that types no text, such as an arrow or Return, or
   /// something dictation asked for. AppKit sends `noop:` for keys that mean nothing to it.
   public override func doCommand(by selector: Selector) {
-    guard isInputEnabled else { return }
+    guard acceptsText else { return }
     typing.command(selector)
   }
 
