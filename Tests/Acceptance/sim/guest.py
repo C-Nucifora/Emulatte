@@ -55,9 +55,7 @@ class Android:
 
     def deny(self, op, req):
         if self.locked:
-            if op in PERSONAL:
-                return error("Unlock Android")
-            if op in {"content.offer", "settings.open"} | (MANAGE - {"app.info"}):
+            if op in PERSONAL | {"content.offer", "settings.open"} | (MANAGE - {"app.info"}):
                 return error("Unlock Android", "locked")
         if op in MANAGE or op.startswith("obb."):
             package = req["package"]

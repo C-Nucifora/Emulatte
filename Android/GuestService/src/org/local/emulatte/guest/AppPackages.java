@@ -1,13 +1,9 @@
 package org.local.emulatte.guest;
 
 import android.app.admin.DevicePolicyManager;
-import android.app.trust.ITrustManager;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.os.ServiceManager;
-import android.os.UserManager;
-import android.view.WindowManagerGlobal;
 
 /** Android lookups shared by the operations that manage apps. */
 final class AppPackages {
@@ -48,12 +44,7 @@ final class AppPackages {
     }
 
     static void requireUnlocked(Context context) throws RequestException {
-        // KeyguardManager returns false for both lock queries on Binder failure.
-        ManageRules.requireUnlocked(() -> {
-            UserManager users = context.getSystemService(UserManager.class);
-            return users.isSystemUser() && users.isUserForeground() && users.isUserUnlocked();
-        }, () -> ITrustManager.Stub.asInterface(ServiceManager.getServiceOrThrow(Context.TRUST_SERVICE))
-                .isDeviceLocked(context.getUserId(), context.getDeviceId()),
-                () -> WindowManagerGlobal.getWindowManagerService().isKeyguardLocked());
+        GuestApplication.sharingState(context)
+                .require("Unlock Android to manage apps and their files.");
     }
 }

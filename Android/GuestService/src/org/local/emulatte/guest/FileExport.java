@@ -119,9 +119,7 @@ final class FileExport {
     }
 
     private static void requireUnlocked(Context context) throws RequestException {
-        if (!GuestApplication.sharingAllowed(context)) {
-            throw new RequestException("Unlock Android to transfer files.");
-        }
+        GuestApplication.sharingState(context).require("Unlock Android to transfer files.");
     }
 
     private static Details details(ContentResolver resolver, Uri uri) throws RequestException {

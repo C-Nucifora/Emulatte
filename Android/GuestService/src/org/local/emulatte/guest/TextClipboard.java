@@ -21,9 +21,7 @@ final class TextClipboard {
     }
 
     private void requireUnlocked() throws RequestException {
-        if (!GuestApplication.sharingAllowed(mContext)) {
-            throw new RequestException("Unlock Android to transfer text.");
-        }
+        GuestApplication.sharingState(mContext).require("Unlock Android to transfer text.");
     }
 
     String read() throws RequestException {

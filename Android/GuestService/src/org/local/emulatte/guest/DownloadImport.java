@@ -117,9 +117,7 @@ final class DownloadImport {
     }
 
     private static void requireUnlocked(Context context) throws RequestException {
-        if (!GuestApplication.sharingAllowed(context)) {
-            throw new RequestException("Unlock Android to transfer files.");
-        }
+        GuestApplication.sharingState(context).require("Unlock Android to transfer files.");
     }
 
     private static void write(Context context, Uri uri, FileInputStream in, long size)

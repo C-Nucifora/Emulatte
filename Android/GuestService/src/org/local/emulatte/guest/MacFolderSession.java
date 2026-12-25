@@ -58,9 +58,7 @@ final class MacFolderSession {
             throw new RequestException("The shared folder must be a directory.");
         }
         MacFolderSession session = new MacFolderSession(context, root, in, out);
-        if (!session.unlocked()) {
-            throw new RequestException("Unlock Android to share a folder.");
-        }
+        GuestApplication.sharingState(context).require("Unlock Android to share a folder.");
         String ready = new JSONObject().put("v", RequestHandler.VERSION).put("ok", true).toString();
         synchronized (MacFolderSession.class) {
             if (sCurrent != null) {

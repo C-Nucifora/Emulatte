@@ -294,21 +294,18 @@ class StateChecks:
         }
         for op in ("notifications.open", "notifications.dismiss"):
             denied[op] = dict(id=str(uuid.uuid4()), **self.notification_args(op))
-        coded = {"notifications.open", "notifications.dismiss", "launch", "app.stop", "uninstall",
-                 "app.settings", "app.clear.request", "settings.open", "content.offer"}
 
-        def block(op, args, code):
+        def block(op, args):
             if op in ("app.stop", "uninstall"):
                 need(test, "needs a fresh test install")
             if op != "launch":
                 need(confirmed, "lock not confirmed by launch")
-            return self.reject(op, code, **args)
+            return self.reject(op, "locked", **args)
 
         confirmed = False
         for op, args in denied.items():
-            code = "locked" if op in coded else None
             result = self.check("locked." + op, HUMAN if op in ("app.stop", "uninstall") else group,
-                                code or "rejected without code", block, op, args, code)
+                                "locked", block, op, args)
             if op == "launch":
                 confirmed = bool(result)
 

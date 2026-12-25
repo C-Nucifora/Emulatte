@@ -100,7 +100,7 @@ The service itself still has no `INTERNET` permission and no IP sockets.
 
 There is no client authentication or encryption in the protocol. Any process that can open the engine's `<runtime>/vsock.sock` can use every operation below, subject to Android's prompts and lock checks. The Mac creates a managed runtime folder with mode `0700`. In attach mode it checks the folder mode and the ownership of the folder and sockets. Treat every process running as the same macOS user as trusted.
 
-While a `clipboard.watch` connection is open, the guest sends newly copied plain-text clips to the Mac without a per-transfer user action. That happens only while user 0 is in the foreground and unlocked with no keyguard showing, and only for a single non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked `EXTRA_IS_SENSITIVE`, and at most 1,048,576 UTF-8 bytes. Nothing copied before the watch started or while Android was locked is sent, and clips written by `clipboard.set` carry `EXTRA_IS_SENSITIVE` so they are never echoed back.
+While a `clipboard.watch` connection is open, the guest sends newly copied plain-text clips to the Mac without a per-transfer user action. That happens only while user 0 is in the foreground and unlocked, and only for a single non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked `EXTRA_IS_SENSITIVE`, and at most 1,048,576 UTF-8 bytes. Nothing copied before the watch started or while Android was locked is sent, and clips written by `clipboard.set` carry `EXTRA_IS_SENSITIVE` so they are never echoed back.
 
 `content.offer` grants read access only to the offered, published, non-trashed files in `Downloads` owned by `org.local.emulatte.guest`. The service uses `<queries>` intent filters to resolve share and view targets and holds no permission to inspect other apps' running tasks.
 
@@ -109,9 +109,18 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 | Requirement | Operations |
 | --- | --- |
 | Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.session`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked, with no keyguard showing | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
+| User 0 in the foreground and unlocked | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
-The guest checks `ITrustManager.isDeviceLocked()` and `IWindowManager.isKeyguardLocked()` directly. The public wrappers report an unlocked device on some Binder failures. A swipe-only lock screen blocks personal content too. A failed lock-state query denies access. Android's own prompts and pickers still need interaction in the guest.
+Android counts as locked if either of these is true:
+
+- `ITrustManager.isDeviceLocked()`. [TrustManager](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/trust/TrustManagerService.java#1136) reports this when user 0 has a PIN, pattern or password, the keyguard is showing and nothing else has unlocked the device. It [starts as true](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/trust/TrustManagerService.java#1054) until TrustManager has checked.
+- `IWindowManager.isKeyguardLocked()` and `isKeyguardSecure()` together. The second is true for [a credential or a SIM PIN](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java#418). This covers a SIM PIN, a keyguard still up on a device that a trust agent has unlocked, and the moment before TrustManager hears that the keyguard is up. If SystemUI dies, [Android assumes both](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java#300) until it is back.
+
+`isKeyguardLocked()` alone does not count. It [only says that a keyguard is showing](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/app/KeyguardManager.java#692), even one that a swipe dismisses. Android can also report one when the lock screen is off and nothing is on screen. That happened on 2 of 14 first boots and lasted until the display slept and woke. Without a credential there is nothing to protect, so a swipe-only lock screen blocks no operation. Android still [hides apps behind it](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/wm/KeyguardController.java#429). An app launched then appears after someone swipes it away in **Android System**.
+
+The service does not dismiss the keyguard or put the display to sleep. The first needs `CONTROL_KEYGUARD` and did not clear the false report. The second needs `DEVICE_POWER`. With this rule, neither is worth a new permission.
+
+The guest asks these services directly, because the public wrappers report an unlocked device on some Binder failures. A failed query denies access. An operation that the lock refuses replies with `"code":"locked"`. A failed query or another user in the foreground gives an error without that code, except in `a11y.action`. Android's own prompts and pickers still need interaction in the guest.
 
 **Guest apps.** Apps cannot call the vsock protocol through any Android component. They can affect the Mac in two ways. An app can post a public notification, whose label and text are untrusted. Both sides strip and cut them, and the Mac puts "Android:" in front of the label. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
 
@@ -184,7 +193,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 
 Older guests ignore `size`, return 192 pixels, mask adaptive icons and send no `adaptive` field. Android picks bitmap icons for its own display density, so a larger `size` can make those blurry rather than sharper. A 1024 pixel icon needs a 4 MiB bitmap in the guest while it is drawn, and its Base64 stays under 6 MiB even if PNG cannot compress it.
 
-`launch` checks the lock state on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` returns true, the error reply includes `"code":"locked"` at the top level. All other failures omit `code`, including failed user checks and lock-state queries.
+`launch` checks the lock state on arrival and again just before `startActivity()`. If Android is [locked](#lock-state), the error reply includes `"code":"locked"` at the top level. All other failures omit `code`, including failed user checks and lock-state queries.
 
 `displays` returns enabled displays that have a physical port. `width` and `height` are the current mode's panel size and do not change with rotation. `launch` accepts only these IDs and replies once Android accepts `startActivity()`, before the app draws. Android may leave a new external display disabled, or refuse a launch on a mirroring display.
 
@@ -430,7 +439,7 @@ Android checks the signatures of APKs. Nothing signs game data, so a changed arc
 
 A clip produces a `changed` event only if all of these hold:
 
-- User 0 is in the foreground and unlocked, with no keyguard showing, both before and after reading the clip. Locking discards pending work. Unlocking snapshots the current clip's timestamp so nothing copied before the watch started or while locked is sent.
+- User 0 is in the foreground and unlocked, both before and after reading the clip. Locking discards pending work. Unlocking snapshots the current clip's timestamp so nothing copied before the watch started or while locked is sent.
 - `ClipDescription` has exactly one MIME type (`text/plain`) and does not set `EXTRA_IS_SENSITIVE`. The watch checks `getPrimaryClipDescription()` first, so Mac writes, sensitive clips and non-text clips are skipped without calling `getPrimaryClip()`.
 - The clip has one item with non-empty text and no URI, intent, intent sender or HTML.
 - The text is at most 1,048,576 UTF-8 bytes (1 MiB). Longer clips are skipped silently without advancing `seq` and without ending the watch; explicit `clipboard.get` can still pull them up to the Mac's 16 MiB reply frame cap.
@@ -478,7 +487,7 @@ The app that supplies the file can stall any call into it. The guest makes those
 
 `display` must be an available physical display ID from `displays`. `package` must be a valid Android package name of at most 255 characters that is installed. Pass either a non-empty `files` array of single file names returned by `file.import`, or a non-empty `text` string, never both.
 
-The operation requires the same unlocked user-0 state as `file.import`, checked on arrival and again just before `startActivity()`. If `isDeviceLocked()` or `isKeyguardLocked()` is true, the error reply includes `"code":"locked"`.
+The operation requires the same unlocked user-0 state as `file.import`, checked on arrival and again just before `startActivity()`. If Android is [locked](#lock-state), the error reply includes `"code":"locked"`.
 
 The guest cannot check which app is active on the display. If the user switches apps during a drop, Android can bring the requested package back to the front and deliver the content to it. The guest never redirects the drop to the newly visible app.
 
@@ -530,7 +539,7 @@ The guest opts in for this send with `MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAY
 
 | `code` | Meaning |
 | --- | --- |
-| `locked` | The device or keyguard is locked. |
+| `locked` | Android is locked. |
 | `stale` | No live watch has that ID, or the public post is gone. |
 | `refused` | The ID is malformed, the package differs, the post is ongoing, its group holds a notification the Mac was not sent, or Android refuses the action. |
 

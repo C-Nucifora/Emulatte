@@ -9,27 +9,6 @@ final class ManageRules {
 
     private ManageRules() {}
 
-    @FunctionalInterface
-    interface Query {
-        boolean get() throws Exception;
-    }
-
-    static void requireUnlocked(Query ready, Query locked, Query keyguard) throws RequestException {
-        String message = "Unlock Android to manage apps and their files.";
-        boolean blocked;
-        try {
-            if (!ready.get()) {
-                throw new RequestException(message);
-            }
-            blocked = locked.get() || keyguard.get();
-        } catch (Exception unavailable) {
-            throw new RequestException(message);
-        }
-        if (blocked) {
-            throw new RequestException(message, "locked");
-        }
-    }
-
     /** A status broadcast can arrive after the activity has finished. */
     static final class UninstallWait {
         private static final int SECONDS_AFTER_PROMPT = 5;

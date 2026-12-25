@@ -13,15 +13,31 @@ final class ContentOfferPlanTest {
             SharingState.Query yes = () -> true;
             SharingState.Query no = () -> false;
             SharingState.Query failed = () -> { throw new java.io.IOException(); };
-            SharingState.check(yes, no, no).require("unlock");
+            SharingState.check(yes, no, no, no).require("unlock");
+            // A PIN is set but Android is not locked.
+            SharingState.check(yes, no, no, yes).require("unlock");
             for (SharingState blocked : List.of(
-                    SharingState.check(no, no, no), SharingState.check(failed, no, no),
-                    SharingState.check(yes, failed, no), SharingState.check(yes, no, failed))) {
+                    SharingState.check(no, no, no, no), SharingState.check(failed, no, no, no),
+                    SharingState.check(yes, failed, no, no),
+                    SharingState.check(yes, no, failed, no),
+                    SharingState.check(yes, no, yes, failed))) {
                 equal(SharingState.UNAVAILABLE, blocked);
                 check(denialCode(blocked) == null);
             }
-            equal("locked", denialCode(SharingState.check(yes, yes, no)));
-            equal("locked", denialCode(SharingState.check(yes, no, yes)));
+            equal("locked", denialCode(SharingState.check(yes, yes, no, no)));
+            equal("locked", denialCode(SharingState.check(yes, yes, no, failed)));
+            equal("locked", denialCode(SharingState.check(yes, no, yes, yes)));
+        });
+        test("lock: a keyguard that asks for nothing does not lock Android", () -> {
+            SharingState.Query yes = () -> true;
+            SharingState.Query no = () -> false;
+            equal(SharingState.ALLOWED, SharingState.check(yes, no, yes, no));
+            // A PIN set while the first two answers were on their way still counts.
+            boolean[] secure = {false};
+            equal(SharingState.LOCKED, SharingState.check(yes, no, () -> {
+                secure[0] = true;
+                return true;
+            }, () -> secure[0]));
         });
         test("package: valid Android package names pass and malformed ones fail", () -> {
             equal("com.example.notes", ContentOfferPlan.validatePackageName("com.example.notes"));

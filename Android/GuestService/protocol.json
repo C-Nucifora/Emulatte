@@ -97,10 +97,12 @@
     "clipboard.get": {
       "reply": {"text": "string"},
       "matched_text": ["Sensitive items cannot be exported"],
+      "codes": ["locked"],
       "lock": "unlocked"
     },
     "clipboard.set": {
       "request": {"text": "string"},
+      "codes": ["locked"],
       "lock": "unlocked"
     },
     "clipboard.watch": {
@@ -128,12 +130,14 @@
       "request": {"name": "string", "size": "integer"},
       "bytes": true,
       "reply": {"name": "string"},
+      "codes": ["locked"],
       "lock": "unlocked"
     },
     "file.export": {
       "reply": {"name?": "string", "size?": "integer", "cancelled?": "boolean"},
       "followups": {"file.accept": {"request": {"limit?": "integer"}}},
       "reply_bytes": true,
+      "codes": ["locked"],
       "lock": "unlocked"
     },
     "folder.attach": {
@@ -152,6 +156,7 @@
         "sync": {"request": {"handle": "string"}},
         "close": {"request": {"handle": "string"}}
       },
+      "codes": ["locked"],
       "lock": "unlocked"
     },
     "notifications.status": {
