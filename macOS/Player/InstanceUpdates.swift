@@ -34,6 +34,7 @@ final class InstanceUpdates: ObservableObject {
   }
 
   var isWaiting: Bool { flow.waiting != nil }
+  var previousTooOld: Bool { flow.waiting?.previousTooOld == true }
 
   private var target: UUID? {
     if let boot { return boot.plan.selection?.id }
@@ -195,7 +196,7 @@ final class InstanceUpdates: ObservableObject {
   /// The command that is on offer for as long as an update waits.
   func goBack() {
     guard let id = snapshot?.id, id == target, let current = flow.waiting?.current,
-      !flow.isGoingBack, !busy else { return }
+      !previousTooOld, !flow.isGoingBack, !busy else { return }
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Go back to the previous Android version?"
@@ -281,18 +282,21 @@ final class InstanceUpdates: ObservableObject {
 
   private func ask(_ question: UpdateFlow.Question) {
     guard let id = snapshot?.id, id == target, let current = flow.waiting?.current else { return }
-    let text = UpdateText.question(question)
+    let text = UpdateText.question(question, previousTooOld: previousTooOld)
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = text.title
     alert.informativeText = text.detail
-    var choices: [UpdateFlow.Choice] = [.goBack]
-    alert.addButton(withTitle: "Go Back")
+    var choices: [UpdateFlow.Choice] = []
+    if !previousTooOld {
+      alert.addButton(withTitle: "Go Back")
+      choices.append(.goBack)
+    }
     if case .failed = question {
       alert.addButton(withTitle: "Try Again")
       choices.append(.tryAgain)
     }
-    alert.addButton(withTitle: "Not Now")
+    alert.addButton(withTitle: choices.isEmpty ? "OK" : "Not Now")
     choices.append(.later)
     session.onShowLibrary?()
     NSApp.activate()

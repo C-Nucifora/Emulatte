@@ -34,8 +34,14 @@ struct UpdateSection: View {
           }
           if updates.isWaiting {
             Button(UpdateText.goBackCommand, action: updates.goBack)
-              .disabled(updates.busy || updates.flow.isGoingBack || session.phase == .stopping)
-            Text(UpdateText.goBackWarning).font(.callout).foregroundStyle(.secondary)
+              .disabled(
+                updates.previousTooOld || updates.busy || updates.flow.isGoingBack
+                  || session.phase == .stopping)
+            if updates.previousTooOld {
+              if updates.notice != UpdateText.previousTooOld { Text(UpdateText.previousTooOld) }
+            } else {
+              Text(UpdateText.goBackWarning).font(.callout).foregroundStyle(.secondary)
+            }
           }
         }
         .fixedSize(horizontal: false, vertical: true)

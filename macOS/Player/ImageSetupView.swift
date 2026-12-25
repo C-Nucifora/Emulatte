@@ -85,12 +85,10 @@ struct ImageSetupView: View {
       Text(refusal)
     } else if offer.isUpdate {
       Text("Android update available · \(offer.version) (\(String(offer.sequence)))").font(.headline)
+      Text(UpdateText.beforeUpdate(confirmedBelowMinimum: updates.snapshot?.confirmedBelowMinimum == true))
       if session.phase != .stopped {
         Text("Stop Android to install the update.")
       } else {
-        Text(
-          "The update keeps your apps and data. Emulatte keeps the Android you have now until the new one has started and been unlocked, so you can go back."
-        )
         Text(
           "Download \(size(offer.downloadBytes)) · About \(size(offer.spaceBytes)) of free space needed, and more while both versions are kept"
         )

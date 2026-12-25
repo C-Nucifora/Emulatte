@@ -59,8 +59,9 @@ boot state and signing key.
 At first start the engine copies the eight system images and creates the data
 disks. To test an in-place update, use a newer signed package and an engine
 that reports `updates-in-place`. Stop Android and choose **Install Update**.
-Unlock Android to finish. Until Emulatte confirms the new version, you can
-[go back to the previous release](Instances.md#the-way-back).
+Unlock Android to finish. Before confirmation you can
+[go back to the previous release](Instances.md#the-way-back) if it still
+meets the app's minimum rollback index and passes verification.
 
 ### Unlock Android
 

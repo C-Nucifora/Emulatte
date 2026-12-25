@@ -61,7 +61,7 @@ public struct InstanceTools: Sendable {
     }
     return InstanceSnapshot(
       folder: folder, record: record, state: state, engine: features,
-      developerEngine: developerEngine)
+      developerEngine: developerEngine, minimumRollback: boot.minimumRollback)
   }
 
   /// Notes the release that the first start of a new instance installs.
@@ -73,7 +73,7 @@ public struct InstanceTools: Sendable {
     }
     return InstanceSnapshot(
       folder: snapshot.folder, record: record, state: snapshot.state,
-      engine: features, developerEngine: developerEngine)
+      engine: features, developerEngine: developerEngine, minimumRollback: boot.minimumRollback)
   }
 
   /// A download for an unstarted instance may have finished after its first boot.

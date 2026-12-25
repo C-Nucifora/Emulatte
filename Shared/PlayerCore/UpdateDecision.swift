@@ -98,16 +98,24 @@ public struct InstanceSnapshot: Equatable, Sendable {
   /// What the engine lists for `--features`.
   public let engine: Set<String>
   public let developerEngine: Bool
+  /// While an update waits, the engine's confirmed index still describes the
+  /// previous release. Only the engine can decide when it reports no index.
+  public let confirmedBelowMinimum: Bool
 
   public init(
     folder: URL, record: InstanceRecord, state: InstanceState, engine: Set<String>,
-    developerEngine: Bool
+    developerEngine: Bool, minimumRollback: Int? = nil
   ) {
     self.folder = folder
     self.record = record
     self.state = state
     self.engine = engine
     self.developerEngine = developerEngine
+    if case .green = state.boot, let index = state.rollback, let minimumRollback {
+      confirmedBelowMinimum = index < minimumRollback
+    } else {
+      confirmedBelowMinimum = false
+    }
   }
 
   public var id: UUID { record.id }
@@ -138,7 +146,7 @@ extension UpdateDecision.Refusal {
   public var explanation: String {
     switch self {
     case .pending:
-      "An update is already waiting for Android to start. Finish it, or go back to the previous version first."
+      "An Android update is already waiting. Finish it before installing another update."
     case .unusable:
       "This Android instance can't start as it is, so Emulatte can't update it."
     case .developer:

@@ -93,10 +93,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     if session.updates.isWaiting {
-      // On offer for as long as an update waits, whatever Android is doing.
       menu.addItem(.separator())
       note("An Android update is waiting")
-      add(UpdateText.goBackCommand, #selector(goBack), target: self)
+      add(UpdateText.goBackCommand, #selector(goBack), target: self).isEnabled =
+        !session.updates.previousTooOld
+      if session.updates.previousTooOld { note("The previous Android version is too old.") }
     }
 
     menu.addItem(.separator())

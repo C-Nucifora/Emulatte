@@ -20,6 +20,7 @@ public struct UpdateFlow: Equatable, Sendable {
     public var attempts: Int
     /// Nil if the release cannot be identified from the engine's label.
     public fileprivate(set) var expected: String?
+    public fileprivate(set) var previousTooOld = false
     public var milestones: BootMilestones = []
     /// What Android answered, if that was not the new release.
     public var otherAnswer: String?
@@ -128,6 +129,7 @@ public struct UpdateFlow: Equatable, Sendable {
     switch event {
     case .read(let snapshot):
       follow(snapshot.state, expected: snapshot.pendingFingerprint)
+      waiting?.previousTooOld = snapshot.confirmedBelowMinimum
       return []
 
     case .started(let token):
@@ -224,7 +226,7 @@ public struct UpdateFlow: Equatable, Sendable {
       }
 
     case .goBack:
-      guard waiting != nil, goingBack == nil else { return [] }
+      guard waiting?.previousTooOld == false, goingBack == nil else { return [] }
       question = nil
       goingBack = .byHand(restart: running)
       return running ? [.stop] : [.revert(automatic: false)]
@@ -234,6 +236,7 @@ public struct UpdateFlow: Equatable, Sendable {
       question = nil
       switch choice {
       case .goBack:
+        guard waiting?.previousTooOld == false else { return [] }
         goingBack = .byHand(restart: true)
         return [.revert(automatic: false)]
       case .tryAgain: return [.start]
@@ -257,6 +260,9 @@ public struct UpdateFlow: Equatable, Sendable {
       if refusal.status == 80, refusal.word == "not-pending" {
         waiting = nil
         return [.tell(.tooLate)]
+      }
+      if refusal.status == 78, refusal.word == "rollback" {
+        waiting?.previousTooOld = true
       }
       if refusal.status == 78, refusal.word != "no-key", case .automatic = reason {
         return [.tell(.neitherRuns)]
@@ -337,25 +343,35 @@ extension UpdateFlow {
 public enum UpdateText {
   public static let goBackCommand = "Go Back to the Previous Android Version…"
 
+  public static let previousTooOld =
+    "The previous Android version is too old for this copy of Emulatte. Both versions are still on disk. Try starting the update again, or restore the whole instance from a backup with a supported Android version."
+
+  public static func beforeUpdate(confirmedBelowMinimum: Bool) -> String {
+    if confirmedBelowMinimum {
+      return "The update keeps your apps and data. Your current Android version is too old for this copy of Emulatte, so you can't go back to it. Back up the whole instance before updating."
+    }
+    return "The update keeps your apps and data. Emulatte keeps the previous version until it confirms the new one. You can go back if the previous version passes its checks."
+  }
+
   /// Shown before going back, and beside the command.
   public static let goBackWarning =
-    "Emulatte puts back the Android you had before the update. Everything you did in Android since the update is lost. That includes new apps, messages, photos and settings."
+    "If the previous version passes its checks, Emulatte restores it. You lose everything you did in Android since the update, including new apps, messages, photos and settings."
 
   public static func stage(_ stage: UpdateFlow.Stage) -> String {
     switch stage {
     case .unidentified:
       "Emulatte can't identify this update, so it has kept both versions. Stop Android, restore the matching Instance.json from a backup and start Android again."
     case .stopped:
-      "The update is installed. Start Android to finish it. Until then you can go back to the previous version."
+      "The update is installed. Start Android to finish it."
     case .starting:
       "The new version is starting. The update finishes once Android is unlocked and answers Emulatte."
     case .booting: "The new version is starting."
     case .slow:
-      "The new version has not finished starting after \(UpdateFlow.bootPatience.components.seconds / 60) minutes. You can keep waiting, or go back to the previous version."
+      "The new version has not finished starting after \(UpdateFlow.bootPatience.components.seconds / 60) minutes. You can keep waiting."
     case .locked: "Unlock Android in the Android System window to finish the update."
     case .unlocked: "Android is unlocked. The update finishes when its apps are ready."
     case .otherRelease:
-      "Android started, but it doesn't report the new version. Emulatte won't finish the update. Go back to the previous version, or wait for a newer release."
+      "Android reported a different version than the update expected. Emulatte has kept both versions. Check the release details and restart Android."
     case .confirming: "Finishing the update."
     case .notSaved:
       "The Mac couldn't save that the update worked. Emulatte keeps trying. Free up space on the volume that holds this Android."
@@ -363,17 +379,22 @@ public enum UpdateText {
     }
   }
 
-  public static func question(_ question: UpdateFlow.Question) -> (title: String, detail: String) {
+  public static func question(_ question: UpdateFlow.Question, previousTooOld: Bool = false)
+    -> (title: String, detail: String)
+  {
     switch question {
     case .erase:
       (
         "Android asked to erase its data after the update",
-        "Emulatte stopped it before anything was erased. The new version can't open your data. Go back to the previous version to keep your apps and data as they were before the update."
+        previousTooOld
+          ? "Emulatte stopped Android before anything was erased. The previous version is too old for this copy of Emulatte. Restore the whole instance from a backup with a supported Android version."
+          : "Emulatte stopped it before anything was erased. The new version can't open your data. Try going back to the previous version to keep your apps and data as they were before the update."
       )
     case .failed(let attempts):
       (
         "The new Android version stopped \(attempts) times",
-        "It may not work on this Mac. You can go back to the previous version, which loses what you did in Android since the update. Or try to start the new version again."
+        previousTooOld ? self.previousTooOld
+          : "It may not work on this Mac. Try starting the new version again, or try going back to the previous version. Going back loses what you did in Android since the update."
       )
     }
   }
@@ -388,6 +409,7 @@ public enum UpdateText {
     case .neitherRuns:
       return "The new Android version failed its check, and so did the previous one, so neither can start. Nothing was erased. Restore the instance's whole folder from a backup, or set it aside and start with an empty Android."
     case .cannotGoBack(let refusal):
+      if refusal.status == 78, refusal.word == "rollback" { return previousTooOld }
       return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
     case .tooLate:
       return "The update had already finished, so the previous version is gone. Android stays on the new version."
@@ -457,7 +479,6 @@ public enum UpdateText {
   static func explain(revert refusal: EngineRefusal) -> String {
     switch (refusal.status, refusal.word) {
     case (..<0, _): "The engine stopped before it could go back. Check the engine in Runtime."
-    case (78, "rollback"): "The previous Android version is too old for this copy of Emulatte."
     case (78, _): "The previous version failed its check."
     case (79, _): "This copy of Emulatte uses another key or engine than the one this Android was made with."
     case (81, "busy"): "Android is still running or stopping. Stop Android and try again."

@@ -170,7 +170,9 @@ The app counts its own restart as well as reading `attempts`. `attempts` stays 0
 
 ### The way back
 
-"Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu for as long as the state is `pending`. It doesn't depend on Android answering, booting or being unlocked. The text beside it says what is lost: everything done in Android since the update.
+"Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu while the state is `pending`. Android need not answer, boot or unlock. Going back loses everything done in Android since the update.
+
+The engine's `rollback` still describes the confirmed release until the update finishes. If that index is below the app's minimum, the app warns before installation and disables the command while the update waits. When the index is unknown, the engine checks the previous release on revert. If it refuses the revert, both versions stay on disk. Try the new version again or restore the whole instance from a backup with a supported version.
 
 The Runtime page also says what the update waits for, from the image's milestones.
 

@@ -173,6 +173,34 @@ struct UpdateFlowTests {
     #expect(app.flow.waiting != nil && !app.flow.isGoingBack)
   }
 
+  @Test func aRollbackRefusalLeavesTheNewReleaseAndItsRecoveryCopy() {
+    for automatic in [false, true] {
+      var app = Harness()
+      _ = app.update(to: second, automatic ? .failsCheck("hash") : .boots)
+      app.engine.folders[1]?.behaviour = .failsCheck("rollback")
+      if automatic { app.start() } else { app.send(.goBack) }
+      #expect(app.flow.waiting?.previousTooOld == true)
+      #expect(app.engine.state.kind == .pending && app.engine.deleted.isEmpty)
+      #expect(app.engine.folders.count == 2 && app.reverts == 1)
+      #expect(app.record.waiting == second && app.record.release == TestRelease.make(1))
+      #expect(!app.flow.isGoingBack)
+      app.send(.goBack)
+      #expect(app.reverts == 1)
+      if automatic {
+        #expect(app.told == [.neitherRuns])
+      } else {
+        #expect(app.told.map(UpdateText.notice) == [UpdateText.previousTooOld])
+        app.start()
+        #expect(app.confirms == 1 && app.engine.deleted == [1])
+      }
+    }
+    for question in [UpdateFlow.Question.erase, .failed(attempts: 2)] {
+      let text = UpdateText.question(question, previousTooOld: true)
+      #expect(text.detail.contains("too old") && text.detail.contains("backup"))
+      #expect(!text.detail.lowercased().contains("go back"))
+    }
+  }
+
   @Test func aConfirmThatCouldNotBeSavedIsSentAgain() {
     var app = Harness()
     app.engine.unsavedConfirms = 2
