@@ -68,6 +68,8 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   ends without a `Controls` folder in Application Support.
 * Making Plum 96 points wider and 80 points shorter sends exactly one new
   display mode. Its size change matches the window at the screen scale.
+  On the hosted Mac, reopening Plum restores both the native window size
+  and the Android display dimensions.
   The manager's Pause Android and Resume Android actions reach the simulator.
 * The simulator's `features` answer has no `surfaces` word for the first two
   windows, and neither sends a `surface-` command. Before Lime reopens, the
@@ -125,8 +127,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * **An interrupted update.** Another manager holds the session lock and installs
   release 5 on the first instance. Its waiting note and local package record are
   missing. A failed start refreshes the state, and the signed manifest restores
-  the note. Both disk sets stay until the guest confirms the update. The
-  simulator deletes the old disks and closes the connection before replying.
+  the note. The simulator initially refuses to save confirmation, leaving both
+  disk sets in place. On retry it deletes the old disks and closes the
+  connection before replying. The library replaces its retry message with
+  a confirmation after checking the saved state.
   Go Back disappears from the library and the menu while Android is running.
   The manager can still send the resume command that precedes shutdown.
 * **Withdrawing permission while Android is stopped.** After the update checks,

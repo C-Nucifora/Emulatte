@@ -354,10 +354,16 @@ def walk(driver, program, output, home, stack):
     wait("The recovered update offers Go Back", lambda: GO_BACK in buttons())
     check(GO_BACK in json.loads(tool("items", manager)), "No way back in the menu")
 
-    # Lose the reply after the engine deletes the old disks. Check before Stop,
-    # since the manager also reads the state when the engine exits.
+    # Refuse saves until the warning appears, then lose the retry's reply.
+    # Check before Stop, since the manager also reads state on engine exit.
+    unsaved = Path(f"{trace}.unsaved")
+    unsaved.touch()
     Path(f"{trace}.drop-confirm").touch()
     tool("menu", manager, "Start Android")
+    wait("The manager explains why it will retry",
+         lambda: any("Emulatte keeps trying" in text for text in texts()))
+    check(disk.parent.exists() and state(instance)["state"] == "pending", "Lost the rollback copy")
+    unsaved.unlink()
     wait("The restored note allows guest confirmation",
          lambda: any("droppedConfirm" in event for event in events()))
     check(not disk.parent.exists(), "The previous disks survived confirmation")
@@ -365,6 +371,9 @@ def walk(driver, program, output, home, stack):
          lambda: session.exists() and runs(5, instance))
     wait("The library no longer offers Go Back",
          lambda: "Stop" in (names := buttons()) and GO_BACK not in names)
+    wait("The success message replaced the retry notice",
+         lambda: "Android is up to date." in (shown := " ".join(texts()))
+         and "Emulatte keeps trying" not in shown)
     items = json.loads(tool("items", manager))
     check("Stop Android" in items and GO_BACK not in items, items)
     check(record(second)["id"] == second.name and "waiting" not in record(second), record(second))

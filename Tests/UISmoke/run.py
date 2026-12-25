@@ -246,8 +246,9 @@ def exercise(driver, output, home, stack, send_input):
     first_boot = events()[0]
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
-    if (os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
+    hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
+              and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+    if hosted:
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
         installer.review(manager, tool, wait, texts)
     wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
@@ -466,8 +467,14 @@ def exercise(driver, output, home, stack, send_input):
     for label in ("Lime", "Plum"):
         open_app(label, launch_services=label == "Plum")
     wait("Both apps opened again", lambda: sum("launched" in e for e in events()) == opened + 2)
-    corners = {label: inspect(label)[0]["corner"] for label in places}
+    windows = {label: inspect(label)[0] for label in places}
+    corners = {label: row["corner"] for label, row in windows.items()}
     check(corners == places, f"Windows forgot their places: {corners}")
+    if hosted:
+        check(windows["Plum"]["frame"] == resized["frame"], (windows["Plum"], resized))
+        reopened = [e for e in events() if "launched" in e][opened:]
+        plum, = (e for e in reopened if e["launched"] == "Plum")
+        check((plum["width"], plum["height"]) == (width, height), (plum, width, height))
 
     # Cover Lime with Android System, which is opaque and made larger than it.
     def look(name):
