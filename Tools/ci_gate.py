@@ -13,6 +13,8 @@ CI_EXCLUDED_DIRS = (
 
 CI_EXCEPTIONS = {
     ".github/workflows/ci.yml",
+    # EngineClientTests reads the contract from the checkout.
+    "Tools/Engine/contract.json",
     # Debug launchers read these notices from the checkout, including the README.
     "ThirdParty/AvoPackages/LICENSE",
     "ThirdParty/AvoPackages/NOTICE",

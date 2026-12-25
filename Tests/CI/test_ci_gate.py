@@ -68,6 +68,13 @@ class BranchTests(unittest.TestCase):
                     ".github/workflows/ui-smoke.yml")
         self.check_gate(False)
 
+    def test_engine_contract_is_a_swift_input(self):
+        self.commit("Tools/Engine/other.json", "Tools/Engine/patches/contract.json")
+        self.check_gate(False)
+        self.commit("Tools/Engine/contract.json")
+        self.check_gate(True)
+        self.check_gate(True, "engine")
+
     def test_swift_change(self):
         self.commit("Runtime/Player.swift")
         self.check_gate(True)
