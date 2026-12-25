@@ -231,7 +231,8 @@ public struct InstanceTools: Sendable {
       }
     }
     let after = try snapshot(of: id, holding: lock)
-    if refusal != nil, after.state.kind == .pending, after.state.current == before.state.current,
+    if refusal?.confirmsRevertRefusal == true, after.state.kind == .pending,
+      after.state.current == before.state.current,
       after.state.previous == before.state.previous
     {
       restoreSharing?()

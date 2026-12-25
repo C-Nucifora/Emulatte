@@ -259,6 +259,24 @@ public struct EngineRefusal: Equatable, Sendable {
     else { return nil }
     return word
   }
+
+  /// Only a recognised response from update --revert can restore a suspended allowance.
+  var confirmsRevertRefusal: Bool {
+    guard let word, !word.isEmpty else { return false }
+    switch (status, subject) {
+    case (78, "verified boot"):
+      return word == "no-key" || Self.imageErrors.contains(word)
+    case (80, "update"):
+      return [
+        "no-clone", "no-space", "pending", "older", "developer", "io", "not-pending", "not-unused",
+      ]
+      .contains(word)
+    case (81, "instance"):
+      return ["busy", "none", "old-layout", "new-layout", "damaged"].contains(word)
+    default:
+      return false
+    }
+  }
 }
 
 /// The engine's answer to `update-confirm <current>`.

@@ -137,6 +137,22 @@ struct InstanceStateTests {
     }
   }
 
+  @Test func aRevertNeedsARecognisedRefusalToRestoreSharing() {
+    for (status, line, confirmed) in [
+      (78, "error: verified boot: vbmeta: rollback: old key", true),
+      (80, "error: update: io: failed", true),
+      (81, "error: instance: busy: in use", true),
+      (80, "error: update: unknown: failed", false),
+      (80, "error: instance: busy: in use", false),
+      (80, "error: update: ", false),
+      (1, "error: update: io: failed", false),
+      (-1, "error: update: io: failed", false),
+    ] {
+      let reply = EngineRefusal(status: Int32(status), lastError: line)
+      #expect(reply.confirmsRevertRefusal == confirmed)
+    }
+  }
+
   @Test func readsTheAnswerToAConfirm() {
     func answer(_ reason: String) -> ConfirmAnswer {
       ConfirmAnswer(.failure(.rejected(command: "update-confirm 2", reason: reason)))

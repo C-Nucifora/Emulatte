@@ -429,6 +429,31 @@ struct InstanceEngineTests {
     }
   }
 
+  @MainActor
+  @Test(arguments: [true, false])
+  func onlyAConfirmedRefusalRestoresSharingOnUnchangedDisks(signalled: Bool) throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo 'instance-state verified-boot updates-in-place' ;;
+        state) echo '\(InstanceStateTests.pending(attempts: 1)) started=yes' ;;
+        update) \(signalled ? "kill -9 $$" : "echo 'error: update: io: failed' >&2; exit 80") ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let id = try store.create(release: nil).id
+    let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
+    let guest = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
+    let key = "accessibilitySharing.\(id).\(guest.instance)"
+    UserDefaults.standard.set(guest.revision.uuidString, forKey: key)
+    defer { UserDefaults.standard.removeObject(forKey: key) }
+    let result = try tools.revert(id, automatic: false, current: 2)
+    try #require(result.refusal?.status == (signalled ? -1 : 80))
+    let access = AccessibilityConsent(managedInstance: id)
+    #expect(access.check(guest, attempt: access.begin()) == (signalled ? .denied : .allowed))
+  }
+
   @Test func aVerifiedPackageRecoversThePendingReleaseAfterRecordLoss() throws {
     try withInstance { tools, first, images, release in
       let folder = tools.store.directory(first.id)
