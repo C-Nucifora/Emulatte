@@ -200,6 +200,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard watching, !closing else { return }
     let wasVisible = visible
     visible = visibleDisplay != nil
+    if visible != wasVisible { surfaces.visibilityChanged(visible) }
     if WindowEvents.shared.update(self), wasVisible && !visible {
       input.releaseInput()
       // Rules 20 to 22 of SurfaceProtocol: a hidden window keeps its accepted

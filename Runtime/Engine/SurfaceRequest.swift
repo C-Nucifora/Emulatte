@@ -19,6 +19,7 @@ public struct SurfaceRequest: Equatable, Sendable {
   private var session: UUID?
   private var features: Set<String>?
   private var isSent = false
+  private var retryOnShow = false
 
   public init(window: Int) {
     self.window = window
@@ -36,7 +37,19 @@ public struct SurfaceRequest: Equatable, Sendable {
     return next()
   }
 
-  /// The command is due once, when both are known and the engine has both words.
+  /// A fallback leaves the engine on the ring until it hears another enable.
+  /// Asking again during an import would withdraw the offer being fetched.
+  public mutating func visibilityChanged(visible: Bool, hasSurfaces: Bool) -> SurfaceCommand? {
+    guard visible else {
+      retryOnShow = isSent
+      return nil
+    }
+    defer { retryOnShow = false }
+    guard retryOnShow, !hasSurfaces, let session else { return nil }
+    return .enable(window: UInt64(window), session: session)
+  }
+
+  /// Ask once when both are known and the engine has both words.
   private mutating func next() -> SurfaceCommand? {
     // The gate. An engine that lists `surfaces` alone loses slots: a frame that
     // finishes just after a window hides keeps its slot for good, a frame lent on

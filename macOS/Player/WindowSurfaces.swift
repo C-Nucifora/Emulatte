@@ -4,8 +4,8 @@ import FrameDisplay
 
 /// The IOSurface path of one window, beside the shared memory ring.
 ///
-/// The window asks the engine for surfaces once, when `SurfaceRequest` says it
-/// may. An engine that does not list both of `SurfaceRequest.features` is never
+/// The window asks the engine for surfaces at startup and on return after a
+/// fallback. An engine that does not list both of `SurfaceRequest.features` is never
 /// asked. Then no offer is taken and the ring stays the window's only path.
 @MainActor
 final class WindowSurfaces {
@@ -26,6 +26,10 @@ final class WindowSurfaces {
 
   /// The engine answered `features` and the event stream is open.
   func found(features: Set<String>) { send(request.found(features: features)) }
+
+  func visibilityChanged(_ visible: Bool) {
+    send(request.visibilityChanged(visible: visible, hasSurfaces: frames.hasSurfaces))
+  }
 
   /// An answer of `error` changes nothing. The ring carries on.
   private func send(_ command: SurfaceCommand?) {

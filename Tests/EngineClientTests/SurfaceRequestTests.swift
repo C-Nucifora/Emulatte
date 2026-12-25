@@ -11,6 +11,9 @@ private final class Asking {
 
   func found(session: UUID) -> SurfaceCommand? { request.found(session: session) }
   func found(features: Set<String>) -> SurfaceCommand? { request.found(features: features) }
+  func visible(_ value: Bool, hasSurfaces: Bool = false) -> SurfaceCommand? {
+    request.visibilityChanged(visible: value, hasSurfaces: hasSurfaces)
+  }
   func session(for pool: SurfaceGeneration) -> UUID? { request.session(for: pool) }
 }
 
@@ -40,6 +43,30 @@ struct SurfaceRequestTests {
     #expect(window.found(features: features) == expected)
     // Without the request, an offer is not this window's to take.
     #expect(window.session(for: pool(window: 3)) == owner)
+    #expect(window.visible(true) == nil)
+    #expect(window.visible(false) == nil)
+    #expect(window.visible(true) == expected)
+    #expect(window.visible(true) == nil)
+  }
+
+  @Test func aPoolOrAnImportSurvivesHidingWithoutANewRequest() {
+    let window = Asking(window: 0)
+    #expect(window.found(session: session) == nil)
+    #expect(window.found(features: modern) == .enable(window: 0, session: session))
+    #expect(window.visible(false, hasSurfaces: true) == nil)
+    #expect(window.visible(true, hasSurfaces: true) == nil)
+    #expect(window.visible(true) == nil)
+    // This time the import failed while the window was hidden.
+    #expect(window.visible(false, hasSurfaces: true) == nil)
+    #expect(window.visible(true) == .enable(window: 0, session: session))
+  }
+
+  @Test func aFirstRequestWhileHiddenDoesNotNeedARetry() {
+    let window = Asking(window: 1)
+    #expect(window.found(features: modern) == nil)
+    #expect(window.visible(false) == nil)
+    #expect(window.found(session: session) == .enable(window: 1, session: session))
+    #expect(window.visible(true) == nil)
   }
 
   @Test(arguments: [
