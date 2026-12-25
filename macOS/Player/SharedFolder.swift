@@ -171,7 +171,7 @@ struct SharedFolderSection: View {
     } footer: {
       Text(availability)
       Text(
-        "While shared, Android can read, change and add files in the folder and its subfolders. Edits change the originals on your Mac, and stopping does not undo them. Let Android finish saving before you stop."
+        "While shared, Android can read, change and add files in the folder and its subfolders. Edits change the originals on your Mac, and stopping does not undo them. Let Android finish saving before you stop. A file it was replacing then keeps its old contents, but one it was editing in place can be left half edited."
       )
       Text(
         "Android cannot delete or rename anything. Hidden files, links, executables and packages are not shared. Sharing ends with the Android session, and the player does not remember the folder."

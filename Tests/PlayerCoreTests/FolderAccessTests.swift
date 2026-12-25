@@ -128,11 +128,151 @@
         let handle = try access.open(id, mode: mode, prepareTruncate: true)
         #expect(try Data(contentsOf: url) == original)
         try access.truncate(handle) { false }
-        #expect(try Data(contentsOf: url).isEmpty)
+        #expect(try access.size(handle) == 0)
         #expect(try access.write(handle, offset: 0, data: Data("x".utf8)) == 1)
         #expect(throws: POSIXError(.EBADF)) { try access.truncate(handle) { false } }
+        // Only the close says that the new contents are complete.
+        #expect(try Data(contentsOf: url) == original)
         try access.close(handle)
         #expect(try Data(contentsOf: url) == Data("x".utf8))
+      }
+    }
+
+    @Test func aShareThatEndsDuringAReplacementLeavesTheOriginal() throws {
+      try withFolder { root, _ in
+        let url = root.appending(path: "note.txt")
+        try original.write(to: url)
+        var access: FolderAccess? = try FolderAccess(folder: root)
+        let id = try #require(try access?.list(access!.root.id).first).id
+        let handle = try #require(try access?.open(id, mode: "wt", prepareTruncate: true))
+        try access?.truncate(handle) { false }
+        _ = try access?.write(handle, offset: 0, data: Data("half of the new".utf8))
+        access = nil
+        #expect(try Data(contentsOf: url) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["note.txt"])
+      }
+    }
+
+    @Test func aReplacementKeepsTheFilesAttributesAndItsID() throws {
+      try withDocument { url, access, _ in
+        let files = FileManager.default
+        let created = Date(timeIntervalSince1970: 1_600_000_000)
+        try files.setAttributes(
+          [.posixPermissions: 0o640, .creationDate: created], ofItemAtPath: url.path)
+        #expect(setxattr(url.path, "org.example.tag", "red", 3, 0, 0) == 0)
+        // The creation date is part of how the share recognizes a file.
+        let id = try #require(try access.list(access.root.id).first).id
+        try replace(id, in: access, with: Data("new contents".utf8))
+
+        let attributes = try files.attributesOfItem(atPath: url.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o640)
+        #expect(attributes[.creationDate] as? Date == created)
+        #expect(getxattr(url.path, "org.example.tag", nil, 0, 0, 0) == 3)
+        let values = try url.resourceValues(forKeys: [.quarantinePropertiesKey])
+        #expect(values.quarantineProperties != nil)
+        #expect(try access.stat(id).size == 12)
+        #expect(try access.list(access.root.id).map(\.id) == [id])
+        try replace(id, in: access, with: original)
+        #expect(try Data(contentsOf: url) == original)
+      }
+    }
+
+    @Test func anAppReadsBackWhatItJustWrote() throws {
+      try withDocument { url, access, id in
+        let early = try access.open(id, mode: "r", prepareTruncate: false)
+        let writer = try access.open(id, mode: "w", prepareTruncate: true)
+        try access.truncate(writer) { false }
+        let text = Data("new text".utf8)
+        _ = try access.write(writer, offset: 0, data: text)
+        // Android can deliver the close after the app opens the file again.
+        let late = try access.open(id, mode: "r", prepareTruncate: false)
+        for reader in [early, late] {
+          #expect(try access.read(reader, offset: 0, size: 100) == text)
+        }
+        #expect(try access.stat(id).size == 8)
+        #expect(try access.list(access.root.id).map(\.size) == [8])
+        #expect(try Data(contentsOf: url) == original)
+        try access.close(writer)
+        for reader in [early, late] {
+          #expect(try access.read(reader, offset: 0, size: 100) == text)
+          try access.close(reader)
+        }
+        #expect(try Data(contentsOf: url) == text)
+      }
+    }
+
+    @Test func aFileThatChangedHandsOnTheMacIsNotReplaced() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("x".utf8))
+        let mine = Data("saved on the Mac".utf8)
+        try mine.write(to: url, options: .atomic)
+        #expect(throws: POSIXError(.ESTALE)) {
+          try access.write(handle, offset: 1, data: Data("y".utf8))
+        }
+        #expect(throws: POSIXError.self) { try access.close(handle) }
+        #expect(try Data(contentsOf: url) == mine)
+      }
+    }
+
+    @Test func anEditOnTheMacDuringAReplacementIsKept() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("new".utf8))
+        let mine = Data("saved on the Mac".utf8)
+        let editor = try FileHandle(forWritingTo: url)
+        try editor.write(contentsOf: mine)
+        try editor.close()
+        #expect(throws: POSIXError(.ESTALE)) { try access.close(handle) }
+        #expect(try Data(contentsOf: url) == mine)
+      }
+    }
+
+    @Test func aFailedWriteKeepsTheOriginal() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("x".utf8))
+        // More than the disk can hold.
+        #expect(throws: POSIXError(.EFBIG)) {
+          try access.write(handle, offset: 1 << 50, data: Data("y".utf8))
+        }
+        #expect(throws: POSIXError(.EIO)) {
+          try access.write(handle, offset: 1, data: Data("z".utf8))
+        }
+        #expect(throws: POSIXError(.EIO)) { try access.close(handle) }
+        #expect(try Data(contentsOf: url) == original)
+        try replace(id, in: access, with: Data("again".utf8))
+        #expect(try Data(contentsOf: url) == Data("again".utf8))
+      }
+    }
+
+    @Test func askingForTheDiskPublishesWhatIsThere() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "rwt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("one".utf8))
+        try access.sync(handle)
+        #expect(try Data(contentsOf: url) == Data("one".utf8))
+        _ = try access.write(handle, offset: 3, data: Data(" two".utf8))
+        #expect(try access.read(handle, offset: 0, size: 100) == Data("one two".utf8))
+        try access.close(handle)
+        #expect(try Data(contentsOf: url) == Data("one two".utf8))
+      }
+    }
+
+    @Test func aFolderThatTakesNoNewFilesRefusesBeforeAnythingIsLost() throws {
+      try withDocument { url, access, id in
+        let files = FileManager.default
+        let folder = url.deletingLastPathComponent().path
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        let handle = try access.open(id, mode: "w", prepareTruncate: true)
+        #expect(throws: POSIXError(.EACCES)) { try access.truncate(handle) { false } }
+        try access.close(handle)
+        #expect(try Data(contentsOf: url) == original)
       }
     }
 
@@ -239,6 +379,13 @@
       let note = try #require(entries.first { $0.name == url.lastPathComponent })
       try test(url, access, note.id)
     }
+  }
+
+  private func replace(_ id: String, in access: FolderAccess, with data: Data) throws {
+    let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+    try access.truncate(handle) { false }
+    #expect(try access.write(handle, offset: 0, data: data) == data.count)
+    try access.close(handle)
   }
 
   private func withFolder(_ test: (URL, FolderAccess) throws -> Void) throws {

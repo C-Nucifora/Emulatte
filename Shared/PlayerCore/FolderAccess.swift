@@ -70,9 +70,50 @@ final class FolderAccess {
     enum State { case pendingTruncate, ready, quarantined }
 
     let id: String
-    let file: FileHandle
+    var file: FileHandle
     let flags: Int32
     var state: State
+  }
+
+  /// The new contents of a file that Android is replacing. Until they are complete,
+  /// only Android sees them, through every handle and entry of that file.
+  private final class Draft {
+    /// The handle that emptied the file last. Its close says the contents are complete.
+    var owner: String
+    /// A write that failed leaves the contents incomplete for good.
+    var failed = false
+    private let original: Darwin.stat
+    let file: FileHandle
+    let folder: URL
+    let url: URL
+    var canDiscard = true
+
+    init(owner: String, original: Darwin.stat, file: FileHandle, folder: URL, url: URL) {
+      self.owner = owner
+      self.original = original
+      self.file = file
+      self.folder = folder
+      self.url = url
+    }
+
+    /// An editor can change the contents without replacing the file.
+    func matches(_ info: Darwin.stat) -> Bool {
+      Identity(info) == Identity(original) && info.st_size == original.st_size
+        && info.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec
+        && info.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec
+    }
+
+    /// Also takes away the old contents, which are here after a publication.
+    deinit {
+      guard canDiscard else { return }
+      var info = Darwin.stat()
+      if lstat(url.path, &info) == 0,
+        matches(info) || (try? FolderAccess.status(file)).map(Identity.init) == Identity(info)
+      {
+        unlink(url.path)
+      }
+      rmdir(folder.path)
+    }
   }
 
   private static let flags = O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW | O_NOCTTY
@@ -81,6 +122,7 @@ final class FolderAccess {
   private var nodes: [String: Node] = [:]
   private var ids: [Node: String] = [:]
   private var handles: [String: Handle] = [:]
+  private var drafts: [String: Draft] = [:]
   private let maximumHandles: Int
   private let maximumNodes: Int
   let root: Entry
@@ -101,7 +143,17 @@ final class FolderAccess {
   }
 
   func stat(_ id: String) throws -> Entry {
-    try resolve(id).entry
+    try drafted(resolve(id).entry)
+  }
+
+  /// Android sees the size and date of what it wrote so far.
+  private func drafted(_ entry: Entry) throws -> Entry {
+    guard let draft = drafts[entry.id] else { return entry }
+    let info = try Self.status(draft.file)
+    return Entry(
+      id: entry.id, name: entry.name, directory: false, size: info.st_size,
+      modified: Int64(info.st_mtimespec.tv_sec) * 1000 + Int64(info.st_mtimespec.tv_nsec / 1_000_000),
+      writable: entry.writable)
   }
 
   func list(_ id: String) throws -> [Entry] {
@@ -133,7 +185,8 @@ final class FolderAccess {
       do {
         entries.append(
           try autoreleasepool {
-            try register(name, parent: parent, id: id, fd: fd, inode: record.pointee.d_ino)
+            try drafted(
+              register(name, parent: parent, id: id, fd: fd, inode: record.pointee.d_ino))
           })
       } catch let error as POSIXError where error.code == .ENOMEM {
         throw error
@@ -211,24 +264,154 @@ final class FolderAccess {
     default: throw POSIXError(.EINVAL)
     }
     guard nodes[id]?.directory == false else { throw POSIXError(.EINVAL) }
-    guard handles.count < maximumHandles else { throw POSIXError(.EMFILE) }
-    let (file, entry) = try resolve(id, flags: flags)
+    guard handles.count + drafts.count < maximumHandles else { throw POSIXError(.EMFILE) }
+    let (pinned, entry) = try resolve(id, flags: flags)
     guard flags & O_ACCMODE == O_RDONLY || entry.writable else { throw POSIXError(.EACCES) }
+    // An app can read a file back before Android has told the Mac of its close.
+    let file = try drafts[id].map { try Self.reopen($0, flags) } ?? pinned
     let handle = UUID().uuidString
     handles[handle] = Handle(
       id: id, file: file, flags: flags, state: prepareTruncate ? .pendingTruncate : .ready)
     return handle
   }
 
+  /// Empties the file for this handle. The original stays as it is until the new
+  /// contents are complete, so a share that ends before then changes nothing.
   func truncate(_ handle: String, isCancelled: () -> Bool) throws {
     guard let opened = handles[handle], opened.state == .pendingTruncate else {
       throw POSIXError(.EBADF)
     }
-    // Quarantine checks the pinned file's identity and writability again after proxy setup.
-    try quarantine(opened.file, id: opened.id)
+    if let draft = drafts[opened.id] {
+      guard !isCancelled() else { throw CancellationError() }
+      guard ftruncate(draft.file.fileDescriptor, 0) == 0 else { throw Self.error() }
+      draft.owner = handle
+      draft.failed = false
+      handles[handle]?.state = .quarantined
+      return
+    }
+    // Checks the pinned file's identity and writability again after proxy setup.
+    let entry = try resolve(opened.id, existing: opened.file).entry
+    guard entry.writable else { throw POSIXError(.EACCES) }
+    if entry.size == 0 {
+      // Nothing to lose, as in a file that Android just created.
+      try quarantine(opened.file, id: opened.id)
+      guard !isCancelled() else { throw CancellationError() }
+      handles[handle]?.state = .quarantined
+      return
+    }
+    let draft = try makeDraft(of: opened.id, owner: handle)
     guard !isCancelled() else { throw CancellationError() }
-    guard ftruncate(opened.file.fileDescriptor, 0) == 0 else { throw Self.error() }
+    // Everyone who has the file open goes on with the new contents, as if the
+    // original had been emptied.
+    var files: [String: FileHandle] = [:]
+    for (key, other) in handles where other.id == opened.id {
+      files[key] = try Self.reopen(draft, other.flags)
+    }
+    for (key, file) in files { handles[key]?.file = file }
     handles[handle]?.state = .quarantined
+    drafts[opened.id] = draft
+  }
+
+  /// An empty copy with the original's permissions, tags and other attributes, in a
+  /// folder that macOS keeps on the same volume for this purpose.
+  private func makeDraft(of id: String, owner: String) throws -> Draft {
+    guard let node = nodes[id], let parent = node.parent else { throw POSIXError(.ENOENT) }
+    // A draft holds a descriptor of its own.
+    guard handles.count + drafts.count < maximumHandles else { throw POSIXError(.EMFILE) }
+    // Find out now, and not once the new contents are complete.
+    guard faccessat(try resolve(parent).file.fileDescriptor, ".", W_OK, 0) == 0 else {
+      throw Self.error()
+    }
+    let original = try resolve(id, flags: O_RDONLY).file
+    let before = try Self.status(original)
+    let created = try FileManager.default.url(
+      for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: node.url, create: true)
+    // Without links in its path, such as the one at /var.
+    let folder = try URL(
+      fileURLWithPath: Self.path(
+        Self.file(Darwin.open(created.path, O_DIRECTORY | O_CLOEXEC))), isDirectory: true)
+    let url = folder.appending(path: node.url.lastPathComponent, directoryHint: .notDirectory)
+    do {
+      // A clone takes no space. Other file systems get an empty file with the same attributes.
+      if fclonefileat(original.fileDescriptor, AT_FDCWD, url.path, UInt32(CLONE_ACL)) != 0 {
+        let empty = try Self.file(
+          Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | Self.flags, 0o600))
+        guard
+          fcopyfile(
+            original.fileDescriptor, empty.fileDescriptor, nil, copyfile_flags_t(COPYFILE_METADATA))
+            == 0
+        else { throw Self.error() }
+      }
+      let file = try Self.file(Darwin.open(url.path, O_RDWR | Self.flags))
+      guard ftruncate(file.fileDescriptor, 0) == 0 else { throw Self.error() }
+      try FileManager.default.setAttributes(
+        [
+          .creationDate: Date(
+            timeIntervalSince1970: Double(node.identity.created)
+              + Double(node.identity.nanos) / 1_000_000_000)
+        ], ofItemAtPath: url.path)
+      try Self.quarantine(url, file: file)
+      return Draft(owner: owner, original: before, file: file, folder: folder, url: url)
+    } catch {
+      try? FileManager.default.removeItem(at: folder)
+      throw error
+    }
+  }
+
+  private static func reopen(_ draft: Draft, _ flags: Int32) throws -> FileHandle {
+    let file = try file(Darwin.open(draft.url.path, flags | Self.flags))
+    guard try Identity(status(file)) == Identity(status(draft.file)) else {
+      throw POSIXError(.ESTALE)
+    }
+    return file
+  }
+
+  /// Puts the complete contents in the place of the original, in one step.
+  private func publish(_ id: String) throws {
+    guard let draft = drafts[id], let node = nodes[id], let parent = node.parent else { return }
+    defer { drafts[id] = nil }
+    guard !draft.failed else { throw POSIXError(.EIO) }
+    // A crash must not leave the new name with contents that never reached the disk.
+    _ = try Self.io { Int(fsync(draft.file.fileDescriptor)) }
+    let (folder, _) = try resolve(parent)
+    guard try resolve(id).entry.writable else { throw POSIXError(.EACCES) }
+    let name = node.url.lastPathComponent
+    guard try draft.matches(Self.status(at: folder.fileDescriptor, name: name)) else {
+      throw POSIXError(.ESTALE)
+    }
+    let info = try Self.status(draft.file)
+    var ready = Darwin.stat()
+    guard lstat(draft.url.path, &ready) == 0, Identity(ready) == Identity(info) else {
+      draft.canDiscard = false
+      throw POSIXError(.ESTALE)
+    }
+    func rename(_ flags: Int32) -> Bool {
+      renameatx_np(
+        AT_FDCWD, draft.url.path, folder.fileDescriptor, name, UInt32(flags)) == 0
+    }
+    if rename(RENAME_SWAP) {
+      // Whatever was there is in the draft's folder now. A program on the Mac may
+      // have put something else there a moment ago, which is not Android's to replace.
+      var replaced = Darwin.stat()
+      guard lstat(draft.url.path, &replaced) == 0, draft.matches(replaced) else {
+        // A failed rollback leaves somebody else's file in the replacement
+        // folder. Never remove it, or swap away another intervening edit.
+        draft.canDiscard = false
+        if let current = try? Self.status(at: folder.fileDescriptor, name: name),
+          Identity(current) == Identity(info), rename(RENAME_SWAP)
+        {
+          draft.canDiscard = lstat(draft.url.path, &ready) == 0 && Identity(ready) == Identity(info)
+        }
+        throw POSIXError(.ESTALE)
+      }
+    } else {
+      // This file system can only replace.
+      guard errno == ENOTSUP || errno == EINVAL, rename(0) else { throw Self.error() }
+    }
+    let published = Node(parent: parent, url: node.url, identity: Identity(info), directory: false)
+    ids[node] = nil
+    ids[published] = id
+    nodes[id] = published
   }
 
   func size(_ handle: String) throws -> Int64 {
@@ -256,11 +439,28 @@ final class FolderAccess {
     guard opened.flags & O_ACCMODE != O_RDONLY else { throw POSIXError(.EBADF) }
     guard entry.writable else { throw POSIXError(.EACCES) }
     guard !data.isEmpty else { return 0 }
+    guard let draft = drafts[opened.id] else {
+      return try write(opened, handle: handle, entry: entry, offset: offset, data: data)
+    }
+    guard !draft.failed else { throw POSIXError(.EIO) }
+    do {
+      let written = try write(opened, handle: handle, entry: entry, offset: offset, data: data)
+      guard written > 0 else { throw POSIXError(.EIO) }
+      return written
+    } catch {
+      draft.failed = true
+      throw error
+    }
+  }
+
+  private func write(
+    _ opened: Handle, handle: String, entry: Entry, offset: Int64, data: Data
+  ) throws -> Int {
     let fd = opened.file.fileDescriptor
     if opened.flags & O_APPEND == 0 {
       try checkRoom(fd, id: opened.id, size: entry.size, end: offset + Int64(data.count))
     }
-    if opened.state != .quarantined || !Self.hasQuarantine(fd) {
+    if drafts[opened.id] == nil, opened.state != .quarantined || !Self.hasQuarantine(fd) {
       try quarantine(opened.file, id: opened.id)
       handles[handle]?.state = .quarantined
     }
@@ -291,14 +491,18 @@ final class FolderAccess {
     throw POSIXError(.EFBIG)
   }
 
+  /// An app that asks for its contents to be on the disk means the file, so they
+  /// take the original's place now. Later writes go straight to it.
   func sync(_ handle: String) throws {
     let (opened, _) = try checked(handle)
+    if drafts[opened.id]?.owner == handle { return try publish(opened.id) }
     _ = try Self.io { Int(fsync(opened.file.fileDescriptor)) }
   }
 
   func close(_ handle: String) throws {
     guard let opened = handles.removeValue(forKey: handle) else { throw POSIXError(.EBADF) }
-    try opened.file.close()
+    defer { try? opened.file.close() }
+    if drafts[opened.id]?.owner == handle { try publish(opened.id) }
   }
 
   private func checked(
@@ -307,6 +511,7 @@ final class FolderAccess {
     guard let opened = handles[handle], allowPending || opened.state != .pendingTruncate else {
       throw POSIXError(.EBADF)
     }
+    guard drafts[opened.id] == nil else { return (opened, try stat(opened.id)) }
     return (opened, try resolve(opened.id, existing: opened.file).entry)
   }
 
@@ -369,21 +574,32 @@ final class FolderAccess {
   }
 
   private func quarantine(_ file: FileHandle, id: String) throws {
-    guard let node = nodes[id],
-      let reference = CFURLCreateFileReferenceURL(nil, node.url as CFURL, nil)?.takeRetainedValue(),
-      CFURLIsFileReferenceURL(reference), (reference as URL).path == node.url.path,
+    guard let node = nodes[id] else { throw POSIXError(.ESTALE) }
+    try Self.quarantine(node.url, file: file) {
+      guard try resolve(id, existing: file).entry.writable else { throw POSIXError(.EACCES) }
+    }
+  }
+
+  /// `check` runs right before the change and right after it.
+  private static func quarantine(
+    _ url: URL, file: FileHandle, check: () throws -> Void = {}
+  ) throws {
+    let inode = try status(file).st_ino
+    guard
+      let reference = CFURLCreateFileReferenceURL(nil, url as CFURL, nil)?.takeRetainedValue(),
+      CFURLIsFileReferenceURL(reference), (reference as URL).path == url.path,
       let values = try? (reference as NSURL).resourceValues(forKeys: [.fileIdentifierKey]),
-      values[.fileIdentifierKey] as? UInt64 == node.identity.inode
+      values[.fileIdentifierKey] as? UInt64 == inode
     else { throw POSIXError(.ESTALE) }
-    guard try resolve(id, existing: file).entry.writable else { throw POSIXError(.EACCES) }
+    try check()
     // Keep the file reference as a CFURL. Bridging to Swift URL for the setter
     // converts it back to a path that a replacement could occupy.
     let properties =
       [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String] as CFDictionary
     guard CFURLSetResourcePropertyForKey(reference, kCFURLQuarantinePropertiesKey, properties, nil),
-      Self.hasQuarantine(file.fileDescriptor)
+      hasQuarantine(file.fileDescriptor)
     else { throw POSIXError(.EACCES) }
-    guard try resolve(id, existing: file).entry.writable else { throw POSIXError(.EACCES) }
+    try check()
   }
 
   private static func hasQuarantine(_ fd: Int32) -> Bool {

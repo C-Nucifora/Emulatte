@@ -36,6 +36,26 @@
       }
     }
 
+    @Test func aConnectionLostDuringAReplacementLeavesTheOriginal() async throws {
+      try await withTemporaryFolder { folder in
+        let file = folder.appending(path: "notes.txt")
+        let contents = Data("years of notes".utf8)
+        try contents.write(to: file)
+        try await withFolder(folder) { guest, root in
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
+          let id = try guest.fileID(name: "notes.txt", size: contents.count)
+          try guest.expectRequest(["v": 1, "ok": true, "done": true])
+          let handle = try guest.openFile(id, mode: "wt", op: "prepare")
+          try guest.reply(#"{"v":1,"op":"truncate","handle":"\#(handle)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
+          try guest.writeFile(Data("new".utf8), to: handle)
+          try guest.expectRequest(["v": 1, "ok": true, "size": 3])
+        }
+        #expect(try Data(contentsOf: file) == contents)
+      }
+    }
+
     @Test func createsAndWritesAFileInTheSelectedFolder() async throws {
       try await withTemporaryFolder { folder in
         let contents = Data([0xff, 0, 0x41, 0x0a])
@@ -133,8 +153,8 @@
       return entry.id
     }
 
-    func openFile(_ id: String, mode: String) throws -> String {
-      try reply(#"{"v":1,"op":"open","id":"\#(id)","mode":"\#(mode)"}"#)
+    func openFile(_ id: String, mode: String, op: String = "open") throws -> String {
+      try reply(#"{"v":1,"op":"\#(op)","id":"\#(id)","mode":"\#(mode)"}"#)
       let opened = try folderFrame()
       guard opened.ok == true, let handle = opened.handle, !handle.isEmpty else {
         throw GuestPeerError("Expected a file handle for mode \(mode).")
