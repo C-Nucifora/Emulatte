@@ -211,5 +211,48 @@
     "shutdown": {
       "lock": "any"
     }
+  },
+  "features": {
+    "vdm": {
+      "operations": {
+        "vdm.session": {
+          "lock": "unlocked",
+          "codes": ["locked"],
+          "events": {
+            "pending": {},
+            "ready": {"session": "string", "association": "integer", "device": "integer"},
+            "top": {"window": "integer", "generation": "integer", "display": "integer", "package": "string", "activity": "string"},
+            "empty": {"window": "integer", "generation": "integer", "display": "integer"},
+            "stopped": {"window": "integer", "generation": "integer", "display": "integer"},
+            "blocked": {"window": "integer", "generation": "integer", "display": "integer", "package": "string", "activity": "string", "ticket?": "string"}
+          },
+          "followups": {
+            "vdm.open": {"request": {"request": "integer", "window": "integer", "package": "string", "width": "integer", "height": "integer", "density": "integer", "mode": "string", "ime": "string"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}},
+            "vdm.launch": {"request": {"request": "integer", "window": "integer", "generation": "integer", "activity": "string"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}},
+            "vdm.replay": {"request": {"request": "integer", "window": "integer", "generation": "integer", "ticket": "string"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}},
+            "vdm.dismiss": {"request": {"request": "integer", "ticket": "string"}, "reply": {"request": "integer"}},
+            "vdm.touch": {"request": {"request": "integer", "window": "integer", "generation": "integer", "action": "string", "pointer": "integer", "x": "integer", "y": "integer"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}},
+            "vdm.key": {"request": {"request": "integer", "window": "integer", "generation": "integer", "action": "string", "keyCode": "integer"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}},
+            "vdm.ime": {"request": {"request": "integer", "window": "integer", "generation": "integer", "ime": "string"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}},
+            "vdm.resize": {"request": {"request": "integer", "window": "integer", "generation": "integer", "width": "integer", "height": "integer", "density": "integer"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}},
+            "vdm.close": {"request": {"request": "integer", "window": "integer", "generation": "integer"}, "reply": {"request": "integer", "window": "integer", "generation": "integer", "display": "integer"}}
+          }
+        },
+        "vdm.frames": {
+          "request": {"session": "string", "window": "integer", "generation": "integer"},
+          "lock": "unlocked",
+          "codes": ["locked"],
+          "events": {
+            "ready": {"window": "integer", "generation": "integer"},
+            "FRAME": {"window": "integer", "generation": "integer", "sequence": "integer", "resource": "integer", "width": "integer", "height": "integer", "format": "string", "bytes": "integer"}
+          },
+          "reply_bytes": true,
+          "followups": {
+            "vdm.release": {"request": {"window": "integer", "generation": "integer", "sequence": "integer"}}
+          }
+        }
+      },
+      "frame_errors": {"-2": "acquisition", "-3": "layout", "-4": "GPU import", "-5": "CPU lock"}
+    }
   }
 }

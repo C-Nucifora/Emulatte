@@ -2,13 +2,17 @@
 # Prepare a userdebug guest for Gate 2, then run the driver.
 # Select the guest with ANDROID_SERIAL before running.
 set -eu
-usage='usage: gate2.sh platform-signed.apk runtime-folder [--script folder, --view or --gpu]'
+usage='usage: gate2.sh (--image | platform-signed.apk) runtime-folder [--script folder, --view or --gpu]'
 apk=${1:?$usage}
 runtime=${2:?$usage}
 shift 2
+driver=$(dirname "$0")/gate2.py
+if test "$apk" = --image; then
+    # The service handles association and the system prompt on display 0.
+    exec python3 -B "$driver" "$runtime" "$@"
+fi
 pkg=org.local.emulatte.guest
 role=android.app.role.COMPANION_DEVICE_NEARBY_DEVICE_STREAMING
-driver=$(dirname "$0")/gate2.py
 # Longest wait for Android to store an association, in seconds.
 patience=30
 
@@ -104,7 +108,7 @@ say 'Found the self-managed nearby streaming association'
 # The grants are evidence only. A failed session names the missing permission itself.
 state=$(guest dumpsys package "$pkg")
 for permission in REQUEST_COMPANION_SELF_MANAGED REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING \
-    CREATE_VIRTUAL_DEVICE ADD_TRUSTED_DISPLAY CAPTURE_SECURE_VIDEO_OUTPUT; do
+    CREATE_VIRTUAL_DEVICE ADD_TRUSTED_DISPLAY SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE; do
     if say "$state" | grep -Fq "android.permission.$permission: granted=true"; then
         say "granted $permission"
     else

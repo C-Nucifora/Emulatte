@@ -15,7 +15,7 @@ POSITIONS = f"cmd companiondevice associate 0 {SERVICE} 02:00:00:00:57:01 {ROLE}
 
 
 class SetupTest(unittest.TestCase):
-    def setup(self, installed=False, associated=False, **faults):
+    def setup(self, installed=False, associated=False, image=False, **faults):
         """Run the script with the probe as its driver mode. Returns the result and adb calls."""
         runtime = tempfile.TemporaryDirectory()
         self.addCleanup(runtime.cleanup)
@@ -28,9 +28,15 @@ class SetupTest(unittest.TestCase):
         self.guest = guest
         environment = dict(os.environ, FAKE_ADB=str(Path(runtime.name) / "adb.sock"),
                            PATH=runtime.name + os.pathsep + os.environ["PATH"])
-        done = subprocess.run(["sh", SCRIPT, apk, runtime.name, "--probe"], capture_output=True,
+        done = subprocess.run(["sh", SCRIPT, "--image" if image else apk, runtime.name, "--probe"], capture_output=True,
                               text=True, timeout=120, env=environment)
         return done, [" ".join(call[1:]) for call in guest.commands if call[0] == "shell"]
+
+    def test_integrated_guest_never_calls_adb_for_setup(self):
+        done, calls = self.setup(image=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(calls)
+        self.assertFalse(self.guest.commands)
 
     def test_fresh_guest_reboots_immediately_after_install(self):
         done, calls = self.setup(old=True)

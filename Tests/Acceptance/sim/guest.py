@@ -268,7 +268,8 @@ class Android:
                 return error("Action refused", "refused")
             return {}
         if op == "image.info":
-            return dict(image=dict(revision="test", features=[], payloadSHA256="", stockBuild="", fingerprint="",
+            return dict(image=dict(revision="test", features=["vdm"] if self.vdm else [],
+                                   payloadSHA256="", stockBuild="", fingerprint="",
                                    release="17", sdk="37", type="userdebug", securityPatch=""))
         if op == "icon":
             if not self.icons:

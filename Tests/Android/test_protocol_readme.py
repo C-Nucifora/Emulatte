@@ -109,6 +109,18 @@ class OperationTableTests(unittest.TestCase):
     rows = {code_spans(row[0])[0]: row[1:] for row in table(
         SECTIONS["Protocol v1"], "`op`", "Request fields", "Success reply fields")}
 
+    def test_optional_virtual_windows(self):
+        operations = CONTRACT["features"]["vdm"]["operations"]
+        rows = {code_spans(row[0])[0]: row[1:] for row in table(
+            SECTIONS["Virtual windows"], "`op`", "Request fields", "Success reply fields")}
+        self.assertEqual(set(rows), set(operations))
+        host = (pc.GUEST / "vdm/Host.md").read_text()
+        for name, op in operations.items():
+            self.assertEqual(cell_fields(rows[name][0]), contract_fields(op.get("request", {})))
+            self.assertEqual(set(code_spans(rows[name][1])), set(op["events"]))
+            for command in op["followups"]:
+                self.assertIn(f"`{command}`", host)
+
     def test_same_operations(self):
         self.assertEqual(sorted(set(OPERATIONS) - set(self.rows)), [], "not in the README table")
         self.assertEqual(sorted(set(self.rows) - set(OPERATIONS)), [], "in the README table only")

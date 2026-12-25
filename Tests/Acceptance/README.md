@@ -357,3 +357,7 @@ The [guest README](../../Android/GuestService/README.md) requires `error` on
 failure. [GuestClient.swift](../../Shared/PlayerCore/GuestClient.swift) accepts
 a missing message and supplies a fallback. The runner follows Swift and checks
 the lock code separately.
+
+## Virtual window fixture
+
+Run `python3 -B -m sim --vdm` here to advertise the optional streams. The default simulator answers both with `unknown operation`. The fixture models confirmation, association reuse, control, input, frame bytes and lock teardown. It uses test pictures. Run [Gate 2](../../Android/GuestService/vdm/Gate2.md) against its runtime folder with `--image` and `--no-adb`. The ordinary device suite covers the base operations.

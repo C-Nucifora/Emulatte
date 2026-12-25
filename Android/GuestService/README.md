@@ -179,6 +179,25 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `location.set` | `enabled` | none |
 | `shutdown` | none | none |
 
+### Virtual windows
+
+Only images built with the [virtual window option](vdm/README.md) advertise `vdm` in
+`image.info`. The operations below form the `features.vdm.operations` group in
+[protocol.json](protocol.json). Without the option both return `unknown operation`.
+Both require sharing access and an awake display 0. A confirmed lock returns
+`code: "locked"`. A check that cannot run returns `unavailable`. Sleep ends both streams.
+
+| `op` | Request fields | Success reply fields |
+| --- | --- | --- |
+| `vdm.session` | none | event stream with `pending`, `ready`, `top`, `empty`, `stopped` and `blocked` |
+| `vdm.frames` | `session`, `window`, `generation` | event stream with `ready` and `FRAME`, then raw bytes for CPU frames |
+
+Only `vdm.session` starts companion setup. On first use, approve streaming on display 0. Physical displays remain available. Use [Gate 2](vdm/Gate2.md) to test the guest before the engine and Mac clients are ready. The [host contract](vdm/Host.md)
+lists control commands, events, reply fields, replay tickets and frame ownership.
+Only a native frame acquisition error uses a negative integer for `code`.
+The `frame_errors` map lists those values. Read exactly `bytes` after each
+`FRAME` and send `vdm.release` when done.
+
 ### Apps and displays
 
 `list` returns exported launcher activities, so one package can appear more than once. Pass `activity` back to `launch` unchanged.
@@ -229,6 +248,7 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 | `external-camera` | The external camera configuration in `vendor/etc` |
 | `keyboard` | Both input method files for Emulatte Keyboard |
 | `virtio-balloon` | An init command to load `virtio_balloon.ko` |
+| `vdm` | Virtual windows and companion setup on first use |
 | `microg` | microG in place of Google Play Services, with its [signature change](../Image/microg/README.md). The default image never lists it |
 | `milestones` | Init writes four [boot milestones](../Image/README.md#boot-milestones) to the kernel console |
 
@@ -1035,9 +1055,3 @@ swift run Emulatte --probe "$RUNTIME"
 ```
 
 This checks `list` and `displays` only. It does not exercise the other operations or show the image's SELinux mode.
-
-## Virtual window experiment
-
-The [VDM proof of concept](vdm/README.md) adds two opt-in protocol v1 streams on port 5701. Only `vdm.session` starts companion setup and creates a device. Existing launch, display and input paths still use physical displays. No VDM operation runs on boot.
-
-Use the [Gate 2 checklist](vdm/Gate2.md) on a disposable userdebug guest. The [host contract](vdm/Host.md) covers input, launch replay, frame ownership and the proposed IOSurface handoff. The production Mac app and engine do not consume these streams yet.

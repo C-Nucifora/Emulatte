@@ -44,7 +44,7 @@ class ScriptTest(unittest.TestCase):
         guest = Guest(runtime.name, **faults)
         self.addCleanup(guest.close)
         self.guest, self.folder = guest, Path(runtime.name) / "evidence"
-        command = [sys.executable, "-B", DRIVER, runtime.name, *options]
+        command = ["sh", DRIVER.with_suffix(".sh"), "--image", runtime.name, *options]
         if "--probe" not in options:
             command += ["--script", self.folder, "--timeout", "3", "--settle", "0.2"]
             command += ["--adb", guest.adb] if adb else ["--no-adb"]
@@ -150,6 +150,14 @@ class ScriptTest(unittest.TestCase):
                      "blocked.event", "top.43", "resize.17", "session.association",
                      "lock.cleanup", "unlock.session"):
             self.assertEqual(rows[name][0], "PASS", name)
+
+    def test_image_route_asks_once_without_shell_setup(self):
+        done, rows = self.gate(adb=False, first_use=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("consent on display 0", rows["session"][1])
+        self.assertEqual(done.stdout.count("Confirm streaming to Emulatte Mac"), 1)
+        self.assertEqual(rows["session.association"][0], "PASS")
+        self.assertEqual(self.guest.commands, [])
 
     def test_old_service_and_refused_device_are_explained(self):
         done, rows = self.gate(old=True)

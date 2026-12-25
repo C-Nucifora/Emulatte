@@ -13,6 +13,7 @@ import threading
 import time
 
 from .guest import Android
+from .vdm import PACKAGES, Session, VirtualWindows
 from frames import Unavailable, open_shm, shm_library
 
 
@@ -172,6 +173,12 @@ class Service(socketserver.StreamRequestHandler):
             req = self.read()
             op = req["op"]
             sim.operations.append(op)
+            if op in ("vdm.session", "vdm.frames"):
+                if sim.vdm is None:
+                    self.reply(dict(ok=False, error="unknown operation"))
+                else:
+                    sim.vdm.serve(Session(None, self.connection, self.rfile), req)
+                return
             denial = sim.deny(op, req)
             if denial:
                 self.reply(denial)
@@ -238,7 +245,7 @@ class Simulator(Android):
     app = dict(package="local.emulatte.lime", activity="local.emulatte.lime.DisplayActivity",
                label="Lime")
 
-    def __init__(self, runtime, *, primary=False, icons=False, faults=(), unsupported=()):
+    def __init__(self, runtime, *, primary=False, icons=False, faults=(), unsupported=(), vdm=False):
         super().__init__()
         self.primary = primary
         # The UI smoke driver makes iconless launchers. Installing an icon
@@ -262,7 +269,8 @@ class Simulator(Android):
         self.clipboard = None
         self.launches = []
         self.behaviours = {}
-        self.installed = {}
+        self.vdm = VirtualWindows() if vdm else None
+        self.installed = dict.fromkeys(PACKAGES, b"") if vdm else {}
 
     def __enter__(self):
         with ExitStack() as stack:
@@ -275,6 +283,8 @@ class Simulator(Android):
                 thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
                 thread.start()
                 stack.callback(server.shutdown)
+            if self.vdm:
+                stack.callback(self.vdm.lock, True)
             painter = threading.Thread(target=self.publish, daemon=True)
             painter.start()
             stack.callback(painter.join)
@@ -404,6 +414,8 @@ class Simulator(Android):
             raise ValueError("Unknown activity or display")
         if op == "test.lock":
             self.locked = req["locked"]
+            if self.vdm:
+                self.vdm.lock(self.locked)
             return dict(locked=self.locked)
         if op == "status":
             return dict(locked=self.locked)

@@ -79,8 +79,11 @@ def probe(runtime):
     if error == "locked":
         print("probe: Android is locked. Unlock display 0 and run again.")
         return 4
+    if error in ("unavailable", "display asleep"):
+        print(f"probe: {error}. Wake display 0 and check user 0.")
+        return 4
     print(f"probe: the running guest service lacks the virtual window streams ({error}). "
-          "It is the process from before the update.")
+          "Check the image option or the running version of the service.")
     return 3
 
 
@@ -424,6 +427,8 @@ class Control:
         try:
             while True:
                 message = receive(self.sock)
+                if message.get("event") == "pending":
+                    print("Confirm streaming to Emulatte Mac on Android display 0.", flush=True)
                 self.log("control", message)
                 with self.changed:
                     self.messages.append(message)
@@ -551,7 +556,7 @@ class Script:
         elif ready is None and control.ended:
             evidence = "the guest closed the control stream without a reply"
         elif ready and ready.get("error") == "unknown operation":
-            evidence += ". The running service is the process from before the update."
+            evidence += ". Check for an image without vdm or a process from before the update."
         self.check(name, good, evidence)
         if not good:
             control.close()

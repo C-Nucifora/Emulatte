@@ -14,6 +14,7 @@ import protocol_contract as pc
 
 CONTRACT = pc.load()
 OPERATIONS = CONTRACT["operations"]
+VDM = CONTRACT["features"]["vdm"]["operations"]
 
 # Operations that the acceptance fixtures answer and the guest service does not.
 FIXTURE_OPERATIONS = {"status", "test.lock"}
@@ -52,7 +53,9 @@ class SchemaTests(unittest.TestCase):
                 self.assertIs(value[key], True, f"{where}.{key} is true or left out")
 
     def test_top_level(self):
-        self.assertEqual(set(CONTRACT), {"version", "envelope", "unknown_operation", "operations"})
+        self.assertEqual(set(CONTRACT), {"version", "envelope", "unknown_operation", "operations", "features"})
+        self.assertEqual(set(CONTRACT["features"]), {"vdm"})
+        self.assertFalse(set(VDM) & set(OPERATIONS))
         self.assertEqual(CONTRACT["version"], 1)
         self.assertEqual(set(CONTRACT["envelope"]), {"request", "reply"})
         for key, value in CONTRACT["envelope"].items():
@@ -78,12 +81,12 @@ class SchemaTests(unittest.TestCase):
                          {"reply_bytes": True, "codes": ["locked"], "lock": "unlocked"})
 
     def test_every_lock_refusal_has_a_code(self):
-        self.assertEqual([name for name, op in OPERATIONS.items() if op["lock"] == "unlocked"
+        self.assertEqual([name for name, op in (OPERATIONS | VDM).items() if op["lock"] == "unlocked"
                           and "locked" not in op.get("codes", [])], [])
 
     def test_operations(self):
         extra = ("lock", "codes", "events", "one_of", "followups", "guest_ops", "matched_text")
-        for name, op in OPERATIONS.items():
+        for name, op in (OPERATIONS | VDM).items():
             with self.subTest(op=name):
                 self.assertRegex(name, r"^[a-z0-9]+(\.[a-z]+)*$")
                 self.message(op, name, extra)
@@ -99,6 +102,32 @@ class SchemaTests(unittest.TestCase):
                     self.message(message, followup)
                 for guest_op, message in op.get("guest_ops", {}).items():
                     self.message(message, f"{name}.{guest_op}")
+
+
+class VirtualWindowTests(unittest.TestCase):
+    def test_optional_dispatch_and_streams(self):
+        folder = pc.GUEST / "vdm"
+        dispatch = (folder / "dispatch.sed").read_text()
+        self.assertEqual(set(VDM), set(re.findall(r'"(vdm[.]\w+)"', dispatch)))
+        sources = "\n".join(p.read_text() for p in (folder / "src").rglob("*.java"))
+        names = set(re.findall(r'"(vdm[.]\w+)"', sources))
+        self.assertEqual(names | set(VDM),
+                         set(VDM) | {name for op in VDM.values() for name in op["followups"]})
+        for op in VDM.values():
+            self.assertEqual(op["lock"], "unlocked")
+            self.assertEqual(op["codes"], ["locked"])
+        self.assertTrue(VDM["vdm.frames"]["reply_bytes"])
+        self.assertEqual(set(CONTRACT["features"]["vdm"]["frame_errors"]), {"-2", "-3", "-4", "-5"})
+        read = set(re.findall(r'(?:string|integer|number)\(\w+, "([a-zA-Z]+)"', sources))
+        written = set(re.findall(r'\.put\("([a-zA-Z]+)"', sources))
+        for op in VDM.values():
+            self.assertLessEqual(pc.top(op.get("request", {})), read)
+            for message in op["followups"].values():
+                self.assertLessEqual(pc.top(message["request"]), read)
+                self.assertLessEqual(pc.top(message.get("reply", {})), written)
+            for event, fields in op["events"].items():
+                self.assertIn(f'"{event}"', sources)
+                self.assertLessEqual(pc.top(fields), written)
 
 
 class GuestServiceTests(unittest.TestCase):
