@@ -12,8 +12,11 @@ struct InstanceEngineTests {
       .appending(path: "engine-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let binary = folder.appending(path: "avo-vmm")
-    try Data("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls\"\n\(script)\n".utf8).write(to: binary)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+    // On Linux, launching a newly written script can fail with ETXTBSY during parallel tests.
+    let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    try Data(script.utf8).write(to: folder.appending(path: "response"))
+    try FileManager.default.createSymbolicLink(
+      at: binary, withDestinationURL: tests.appending(path: "Fixtures/instance-engine.sh"))
     return (InstanceEngine(binary: binary), folder)
   }
 
