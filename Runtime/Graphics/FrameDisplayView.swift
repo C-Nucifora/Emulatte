@@ -53,7 +53,8 @@ public final class FrameDisplayView: NSView {
   // Keep only its layer. The ring and staging buffers can be released.
   private var visibleLayer: CAMetalLayer?
   private var visibleSize = CGSize.zero
-  private var retry: CADisplayLink?
+  private var retry: PresentationRetry?
+  var retryLink: CADisplayLink? { retry?.link }
   private var observation: PresentationObservation?
   public var onFirstFrame: (() -> Void)?
 
@@ -344,14 +345,12 @@ public final class FrameDisplayView: NSView {
   }
 
   private func cancelRetry() {
-    retry?.invalidate()
-    retry = nil
+    retryLink?.isPaused = true
   }
 
-  @objc private func retryPresentation(_ link: CADisplayLink) {
-    guard link === retry else { return }
+  func retryPresentation() {
     cancelRetry()
-    if window?.occlusionState.contains(.visible) == true { render(force: true) }
+    if isOnScreen { render(force: true) }
   }
 
   private func setUpLayer() {
@@ -437,10 +436,9 @@ public final class FrameDisplayView: NSView {
       // attaching it. A static app may never send a second frame. Surfaces can
       // miss a later one too, and the lease is held until it is drawn.
       guard isFirst || source.source.pool != nil else { return }
-      guard retry == nil, window?.occlusionState.contains(.visible) == true else { return }
-      let link = displayLink(target: self, selector: #selector(retryPresentation(_:)))
-      retry = link
-      link.add(to: .main, forMode: .common)
+      guard isOnScreen else { return }
+      if retry == nil { retry = PresentationRetry(view: self) }
+      retryLink?.isPaused = false
       return
     }
     guard isFirst else { return }
@@ -486,6 +484,26 @@ public final class FrameDisplayView: NSView {
       x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
       width: size.width, height: size.height)
   }
+}
+
+/// A display link retains its target. Keep the view out of that cycle so a
+/// paused link goes away with its view, even if it never ticks again.
+private final class PresentationRetry {
+  @MainActor private final class Target: NSObject {
+    weak var view: FrameDisplayView?
+    @objc func tick(_ sender: CADisplayLink) { view?.retryPresentation() }
+  }
+
+  let link: CADisplayLink
+
+  @MainActor init(view: FrameDisplayView) {
+    let target = Target()
+    target.view = view
+    link = view.displayLink(target: target, selector: #selector(Target.tick(_:)))
+    link.add(to: .main, forMode: .common)
+  }
+
+  deinit { link.invalidate() }
 }
 
 /// Only the view owns the token. Queued draws and late Metal callbacks

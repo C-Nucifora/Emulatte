@@ -298,6 +298,29 @@ struct SurfaceViewTests {
     try await eventually { answers.withLock { $0 } == [false, false] }
   }
 
+  @Test func retriesReuseOneLinkAndPauseItBetweenMisses() throws {
+    try mapRing()
+    view.visibility = { true }
+    let presenter = try #require(view.presenter)
+    #expect(view.retryLink == nil)
+    view.presentation(of: presenter, displayed: false)
+    let link = try #require(view.retryLink)
+    #expect(!link.isPaused)
+    view.retryPresentation()
+    #expect(link.isPaused)
+    view.presentation(of: presenter, displayed: false)
+    #expect(view.retryLink === link)
+    #expect(!link.isPaused)
+    view.presentation(of: presenter, displayed: true)
+    #expect(link.isPaused)
+    try mapRing()
+    view.presentation(of: try #require(view.presenter), displayed: false)
+    #expect(view.retryLink === link)
+    #expect(!link.isPaused)
+    view.releaseLayout()
+    #expect(link.isPaused)
+  }
+
   @Test func layoutNeverWritesTheDrawableSize() throws {
     let offer = surfaceOffer()
     let device = try #require(MTLCreateSystemDefaultDevice())
