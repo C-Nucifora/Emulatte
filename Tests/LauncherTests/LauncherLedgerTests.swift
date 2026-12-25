@@ -19,14 +19,42 @@ struct LauncherLedgerTests {
     #expect(ledger.update(["chess"], instance: "/instances/b") == ["maps"])
   }
 
-  @Test func anAppThatIsUpdatingIsNotForgottenOrRemoved() {
+  @Test func switchingBeforeIconWorkKeepsTheNewOwner() throws {
     var ledger = LauncherLedger()
+    let other = "/instances/b"
     _ = ledger.update(["notes"], instance: instance)
+    let step = ledger.record(["notes"], instance: other) { _ in false }
+    #expect(step == .done)
+    // B's launcher work never starts. A reloads the saved list and uninstalls notes.
+    let saved = try JSONEncoder().encode(ledger)
+    ledger = try JSONDecoder().decode(LauncherLedger.self, from: saved)
     let missing = ledger.update([], instance: instance)
-    #expect(missing == ["notes"])
-    // The second list decides, and by then the app is back.
-    #expect(missing.subtracting(["notes"]).isEmpty)
-    #expect(ledger.update(["notes"], instance: instance) == [])
+    ledger.forget(missing, instance: instance) { Issue.record("Unexpected removal of \($0)") }
+    #expect(ledger.update([], instance: other) == ["notes"])
+  }
+
+  @Test func onlyAppsMissingFromBothListsCanBeRemoved() {
+    var ledger = LauncherLedger()
+    _ = ledger.update(["notes", "maps", "chess"], instance: instance)
+    let first = ledger.record(["chess"], instance: instance) { _ in false }
+    #expect(first == .recheck(["notes", "maps"]))
+    let second = ledger.record(
+      ["notes", "new"], instance: instance, confirming: ["notes", "maps"]
+    ) { _ in false }
+    #expect(second == .remove(["maps"], instance: instance))
+    ledger.forget(["maps"], instance: instance) { _ in }
+    #expect(ledger.update([], instance: instance) == ["notes", "new", "chess"])
+  }
+
+  @Test func aReturningActivityEndsTheCheckEvenIfAnotherDisappears() {
+    var ledger = LauncherLedger()
+    _ = ledger.update(["notes/Main"], instance: instance)
+    let first = ledger.record(["notes/Other"], instance: instance) { _ in false }
+    #expect(first == .recheck(["notes/Main"]))
+    let second = ledger.record(
+      ["notes/Main"], instance: instance, confirming: ["notes/Main"]
+    ) { _ in false }
+    #expect(second == .done)
   }
 
   @Test func aMissingAppIsReportedUntilItsLauncherIsGone() {

@@ -9,6 +9,29 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
 
   public init() {}
 
+  public enum Step: Equatable, Sendable {
+    case done
+    case recheck(Set<String>)
+    case remove(Set<String>, instance: String)
+  }
+
+  /// Record every list, even if the work to make its launchers never starts.
+  /// The follow-up can confirm an absence but cannot request another list.
+  public mutating func record(
+    _ listed: Set<String>, instance: String?, confirming missing: Set<String>? = nil,
+    isDeleted: (String) -> Bool
+  ) -> Step {
+    guard let instance else {
+      replaceAttached(listed)
+      return .done
+    }
+    retire(into: instance, where: isDeleted)
+    let absent = update(listed, instance: instance)
+    guard let missing else { return absent.isEmpty ? .done : .recheck(absent) }
+    let confirmed = absent.intersection(missing)
+    return confirmed.isEmpty ? .done : .remove(confirmed, instance: instance)
+  }
+
   /// Returns the apps to check again in this instance. Even a shared app needs
   /// a second check, or two instances can keep claiming it after both uninstall it.
   public mutating func update(_ listed: Set<String>, instance: String) -> Set<String> {

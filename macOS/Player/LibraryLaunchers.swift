@@ -85,18 +85,29 @@ extension LibraryModel {
   /// Makes launchers for Spotlight within the automatic allowance and removes
   /// the launchers of uninstalled apps.
   /// The first list of a session checks them all, and later ones only changes.
-  func syncLaunchers() {
-    guard let record = session.record, session.ready else { return }
+  func syncLaunchers(confirming previous: Set<String>? = nil) {
+    guard let record = session.record else { return }
     let apps = session.library
-    let instance = session.instance?.path
-    syncTask = launcherWork.run { [self] in
+    // A switch can cancel even the first icon lookup. Save this owner's claim now.
+    var ledger = Self.launcherLedger
+    let step = ledger.record(
+      Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
+    ) { !FileManager.default.fileExists(atPath: $0) }
+    Self.launcherLedger = ledger
+    syncTask = launcherWork.run { [self, ledger] in
       defer {
         if !Task.isCancelled {
           syncTask = nil
           session.pauseIfIdle()
         }
       }
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+      if case .remove(let removed, let instance) = step, installing == nil,
+        refreshState != .refreshing
+      {
+        await removeUninstalled(removed, instance: instance, ledger: ledger, record: record)
+        guard !Task.isCancelled, record.id == session.record?.id else { return }
+      }
       // A Mac app may have arrived since the last list.
       await findMacNames()
       guard !Task.isCancelled, record.id == session.record?.id else { return }
@@ -125,50 +136,43 @@ extension LibraryModel {
       let packages = Set(apps.map(\.package))
       icons = icons.filter { packages.contains($0.key) }
       await iconCache.keep(packages)
-      guard !Task.isCancelled else { return }
-      await removeUninstalled(Set(apps.map(\.id)), instance: instance, record: record)
+      guard case .recheck(let absent) = step else { return }
+      // Give Android time to finish an update, then refresh the grid and Spotlight together.
+      do { try await Task.sleep(for: .seconds(15)) } catch { return }
+      guard !Task.isCancelled, record.id == session.record?.id, session.ready,
+        installing == nil, refreshState != .refreshing
+      else { return }
+      refresh(reportsFailure: false, confirming: absent)
     }
   }
 
-  private func removeUninstalled(
-    _ listed: Set<String>, instance: String?, record: SessionRecord
-  ) async {
-    let defaults = UserDefaults.standard
-    var ledger =
-      defaults.data(forKey: Self.ledgerKey).flatMap {
+  private static var launcherLedger: LauncherLedger {
+    get {
+      UserDefaults.standard.data(forKey: ledgerKey).flatMap {
         try? JSONDecoder().decode(LauncherLedger.self, from: $0)
       } ?? LauncherLedger()
-    func save() { defaults.set(try? JSONEncoder().encode(ledger), forKey: Self.ledgerKey) }
+    }
+    set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: ledgerKey) }
+  }
 
-    guard let instance else {
-      ledger.replaceAttached(listed)
-      save()
-      return
+  private func removeUninstalled(
+    _ removed: Set<String>, instance: String, ledger: LauncherLedger, record: SessionRecord
+  ) async {
+    let task = syncTask
+    let updated = try? await Self.offPool {
+      var updated = ledger
+      updated.forget(removed, instance: instance) { id in
+        guard task?.isCancelled == false else { throw CancellationError() }
+        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        try AppLauncher.remove(
+          package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+      }
+      return updated
     }
-    ledger.retire(into: instance) {
-      !FileManager.default.fileExists(atPath: $0)
-    }
-    let missing = ledger.update(listed, instance: instance)
-    save()
-    guard !missing.isEmpty else { return }
-    // An app that is being updated is back in the list well within this time.
-    do { try await Task.sleep(for: .seconds(15)) } catch { return }
-    guard installing == nil, let latest = try? await record.guest.list().apps,
-      !Task.isCancelled, record.id == session.record?.id
-    else { return }
-    let removed = missing.subtracting(latest.map(\.id))
-    ledger =
-      (try? await Self.offPool { [ledger] in
-        var updated = ledger
-        updated.forget(removed, instance: instance) { id in
-          let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
-          guard parts.count == 2 else { return }
-          try AppLauncher.remove(
-            package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
-        }
-        return updated
-      }) ?? ledger
-    save()
+    // A new list may have claimed these launchers while removal was in flight.
+    guard let updated, !Task.isCancelled, record.id == session.record?.id else { return }
+    Self.launcherLedger = updated
   }
 
   /// A launcher whose code is not this copy of Emulatte's never gets a session.

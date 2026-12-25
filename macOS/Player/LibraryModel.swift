@@ -327,7 +327,7 @@ final class LibraryModel: ObservableObject {
 
   func refresh() { refresh(reportsFailure: true) }
 
-  private func refresh(reportsFailure: Bool) {
+  func refresh(reportsFailure: Bool, confirming missing: Set<String>? = nil) {
     refreshTask?.cancel()
     refreshState = .refreshing
     refreshTask = Task {
@@ -350,7 +350,7 @@ final class LibraryModel: ObservableObject {
         for app in settled.changed(in: session.library.map({ launcherApp($0) })) {
           iconResults.forget(app.package)
         }
-        syncLaunchers()
+        syncLaunchers(confirming: missing)
       } catch is CancellationError {
         return
       } catch {
