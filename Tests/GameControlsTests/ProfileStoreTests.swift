@@ -3,7 +3,6 @@ import Testing
 
 @testable import GameControls
 
-#if canImport(Darwin)
 @Suite("Profile store")
 struct ProfileStoreTests {
   private let root: URL
@@ -52,11 +51,76 @@ struct ProfileStoreTests {
     #expect(try drafts.userProfile(for: package)?.name == "Draft")
     #expect(try store.userProfile(for: "Drafts") == nil)
 
-    // A draft is used once, and taking it leaves the profile alone.
-    #expect(try drafts.delete(for: package))
+    // Reopening after a crash still finds the draft. Only a decision in the
+    // editor should remove it, leaving the profile and the other app alone.
+    let opened = try #require(try drafts.openProfile(for: package))
+    #expect(try drafts.openProfile(for: package)?.profile == opened.profile)
+    #expect(try drafts.updateDraft(nil, for: package, replacing: opened))
     #expect(try drafts.userProfile(for: package) == nil)
+    #expect(try drafts.userProfile(for: "org.example.other") == profile("Other"))
     #expect(try store.userProfile(for: package)?.name == "Saved")
     #expect(try contents() == ["Drafts", "\(package).json"])
+  }
+
+  @Test(arguments: ["Changed", "Original"])
+  func anotherActivityCanReplaceTheDraftEvenWithIdenticalContents(name: String) throws {
+    defer { remove() }
+    let first = makeStore()
+    let second = makeStore()
+    try first.save(profile("Original"), for: package)
+    let opened = try #require(try first.openProfile(for: package))
+    let other = try #require(try second.openProfile(for: package))
+    #expect(try second.updateDraft(profile(name), for: package, replacing: other))
+    #expect(try !first.updateDraft(nil, for: package, replacing: opened))
+    #expect(try !first.updateDraft(profile("Older"), for: package, replacing: opened))
+    #expect(try first.userProfile(for: package) == profile(name))
+  }
+
+  @Test func onlyAnEmptySlotCanTakeADraftWithoutAPreviousRead() throws {
+    defer { remove() }
+    let drafts = makeStore()
+    #expect(try !drafts.updateDraft(nil, for: package, replacing: nil))
+    #expect(!FileManager.default.fileExists(atPath: folder.path))
+    #expect(try drafts.updateDraft(profile("First"), for: package, replacing: nil))
+    #expect(try !drafts.updateDraft(profile("Second"), for: package, replacing: nil))
+    #expect(try !drafts.updateDraft(nil, for: package, replacing: nil))
+    #expect(try drafts.userProfile(for: package) == profile("First"))
+  }
+
+  @Test func anUnreadableDraftSurvivesCleanupAndForcedClose() throws {
+    defer { remove() }
+    let drafts = makeStore()
+    try drafts.save(profile("Original"), for: package)
+    let opened = try #require(try drafts.openProfile(for: package))
+    let file = folder.appending(path: package + ".json")
+    try Data("damaged".utf8).write(to: file)
+    #expect(throws: ProfileError.self) { try drafts.openProfile(for: package) }
+    #expect(throws: ProfileError.self) {
+      try drafts.updateDraft(nil, for: package, replacing: opened)
+    }
+    #expect(try !drafts.updateDraft(profile("New"), for: package, replacing: nil))
+    #expect(try Data(contentsOf: file) == Data("damaged".utf8))
+  }
+
+  @Test func anInPlaceEditDoesNotCountAsTheDraftThatWasRead() throws {
+    defer { remove() }
+    let drafts = makeStore()
+    try drafts.save(profile("Original"), for: package)
+    let opened = try #require(try drafts.openProfile(for: package))
+    try profile("Revised").fileData().write(to: folder.appending(path: package + ".json"))
+    #expect(try !drafts.updateDraft(nil, for: package, replacing: opened))
+    #expect(try drafts.userProfile(for: package) == profile("Revised"))
+  }
+
+  @Test func aSavedProfileWinsARaceWithLegacyMigration() throws {
+    defer { remove() }
+    let migrating = makeStore()
+    #expect(try migrating.userProfile(for: package) == nil)
+    try makeStore().save(profile("Saved"), for: package)
+    #expect(throws: ProfileStoreError.alreadyExists(package)) {
+      try migrating.save(profile("Legacy"), for: package, replacing: false)
+    }
+    #expect(try migrating.userProfile(for: package) == profile("Saved"))
   }
 
   @Test func startsEmpty() throws {
@@ -228,7 +292,6 @@ struct ProfileStoreTests {
     #expect(throws: ProfileStoreError.badPackage(name)) { try store.delete(for: name) }
   }
 }
-#endif
 
 @Suite("Presets")
 struct PresetTests {

@@ -1,6 +1,11 @@
-import Darwin
-import FileLocks
 import Foundation
+
+#if canImport(Darwin)
+  import Darwin
+  import FileLocks
+#else
+  import Glibc
+#endif
 
 /// Why the store refused a request. Problems inside a file are `ProfileError`.
 public enum ProfileStoreError: Error, Equatable, LocalizedError {
@@ -69,8 +74,50 @@ public struct ProfileStore: Sendable {
   /// The saved profile, or nil when the package has none. A file that cannot
   /// be read throws, so that nothing treats it as absent.
   public func userProfile(for package: String) throws -> ControlProfile? {
+    try openProfile(for: package)?.profile
+  }
+
+  /// A draft can outlive the editor that opened it. Keep the file open so its
+  /// inode cannot be reused after another launcher replaces it, even with
+  /// identical contents. No folder lock is held while the user edits.
+  package struct OpenedProfile: Sendable {
+    package let profile: ControlProfile
+    fileprivate let file: FileHandle
+
+    fileprivate func matches(_ other: OpenedProfile) throws -> Bool {
+      var first = stat()
+      var second = stat()
+      guard fstat(file.fileDescriptor, &first) == 0, fstat(other.file.fileDescriptor, &second) == 0
+      else { throw ProfileStore.systemError() }
+      return first.st_dev == second.st_dev && first.st_ino == second.st_ino
+        && profile == other.profile
+    }
+  }
+
+  package func openProfile(for package: String) throws -> OpenedProfile? {
     try withFile(for: package, writing: false) { url, exists in
-      exists ? try Self.read(from: url) : nil
+      exists ? try Self.openProfile(at: url) : nil
+    }
+  }
+
+  /// Only replace or remove the draft this editor read. A missing file leaves
+  /// room for a new draft. An unreadable or newer draft must stay untouched.
+  @discardableResult
+  package func updateDraft(
+    _ profile: ControlProfile?, for package: String, replacing opened: OpenedProfile?
+  ) throws -> Bool {
+    let data = try profile?.fileData()
+    return try withFile(for: package, writing: true, create: data != nil) { url, exists in
+      if exists {
+        guard let opened, try opened.matches(Self.openProfile(at: url)) else { return false }
+      }
+      if let data {
+        try data.write(to: url, options: .atomic)
+      } else {
+        guard exists else { return false }
+        guard unlink(url.path) == 0 else { throw Self.systemError() }
+      }
+      return true
     }
   }
 
@@ -88,7 +135,7 @@ public struct ProfileStore: Sendable {
     try save(profile, for: package, replacing: true)
   }
 
-  private func save(_ profile: ControlProfile, for package: String, replacing: Bool) throws {
+  package func save(_ profile: ControlProfile, for package: String, replacing: Bool) throws {
     let data = try profile.fileData()
     try withFile(for: package, writing: true, create: true) { url, exists in
       if exists {
@@ -142,6 +189,10 @@ public struct ProfileStore: Sendable {
 
   /// Reads and validates one profile file.
   public static func read(from url: URL) throws -> ControlProfile {
+    try openProfile(at: url).profile
+  }
+
+  private static func openProfile(at url: URL) throws -> OpenedProfile {
     // A pipe would wait for a writer, and a device or a huge file would fill
     // memory. Ask about the open file, so that nothing can swap it meanwhile.
     let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
@@ -153,7 +204,7 @@ public struct ProfileStore: Sendable {
       throw ProfileError.tooLarge
     }
     let data = try file.read(upToCount: ControlLimits.fileBytes + 1) ?? Data()
-    return try ControlProfile.load(from: data)
+    return OpenedProfile(profile: try ControlProfile.load(from: data), file: file)
   }
 
   /// Writes one profile file in one step.
@@ -177,7 +228,11 @@ public struct ProfileStore: Sendable {
     guard Self.isPackageName(package) else { throw ProfileStoreError.badPackage(package) }
     let files = FileManager.default
     if create { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
-    let fd = LockFile.open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    #if canImport(Darwin)
+      let fd = LockFile.open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    #else
+      let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    #endif
     let original = package + ".json"
     if fd < 0 {
       guard !create, errno == ENOENT else { throw Self.systemError() }

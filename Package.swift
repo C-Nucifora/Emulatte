@@ -107,7 +107,6 @@ let package = Package(
       target.exclude = ["MovieSupport.swift", "RecorderTests.swift"]
     case "GameControls":
       target.dependencies = []
-      target.exclude += ["ProfileStore.swift"]
     case "PlayerInput":
       target.exclude = [
         "GamepadInput.swift", "InputView.swift", "KeyMap.swift", "LayoutKeys.swift",
