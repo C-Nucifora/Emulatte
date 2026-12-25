@@ -41,6 +41,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private let surfaces: WindowSurfaces
   /// Accessibility: mirrors this window's Android display for VoiceOver and
   /// Switch Control. It connects only while one of them is on.
+  private var session: UUID?
   private var accessibilityWatch: AccessibilityWatch?
   /// Screenshots and recordings. See WindowCaptures.swift.
   private let captures: WindowCaptures
@@ -168,9 +169,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing, accessibilityWatch?.display != display else { return }
     accessibilityWatch?.stop()
     typing.start()
-    accessibilityWatch = AccessibilityWatch(guest: guest, display: display, input: input) {
-      [weak self] in self?.currentDisplay
-    }
+    accessibilityWatch = AccessibilityWatch(
+      guest: guest, session: session, display: display, input: input
+    ) { [weak self] in self?.currentDisplay }
     accessibilityWatch?.setPaused(paused)
   }
 
@@ -224,8 +225,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 
-  /// The session record exists. Surface frames need its lock on this display.
-  func sessionPublished(_ id: UUID) { if !closing { surfaces.found(session: id) } }
+  /// The manager owns this display's lock and publishes its accessibility grants.
+  func sessionPublished(_ id: UUID) {
+    guard !closing, session == nil || session == id else { return }
+    session = id
+    surfaces.found(session: id)
+    accessibilityWatch?.sessionPublished(id)
+  }
   /// From `WindowEvents`, once the stream that carries surface offers is open.
   func engineAnswered(_ features: Set<String>) {
     guard !closing else { return }

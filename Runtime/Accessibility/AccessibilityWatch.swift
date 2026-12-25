@@ -11,11 +11,11 @@ public final class AccessibilityWatch {
   private var paused = false
 
   package init(
-    guest: GuestClient, display: Int, input: InputView,
+    guest: GuestClient, session: UUID?, display: Int, input: InputView,
     panel: @escaping @MainActor () -> GuestDisplayState?
   ) {
     self.display = display
-    let permission = AccessibilityGrant(guest: guest)
+    let permission = AccessibilityGrant(guest: guest, session: session)
     self.permission = permission
     let tree = AccessibilityTree(host: input) { [weak input] in
       guard let input, let window = input.window else {
@@ -93,6 +93,8 @@ public final class AccessibilityWatch {
     setPaused(false)
     stream.observeWorkspace()
   }
+
+  public func sessionPublished(_ id: UUID) { permission.sessionPublished(id) }
 
   public func setPaused(_ paused: Bool) {
     self.paused = paused

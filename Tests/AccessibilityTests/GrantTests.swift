@@ -16,7 +16,7 @@ struct GrantTests {
     let first = UUID()
     permission.refresh()
     record = (session, nil)
-    permission.refresh()
+    permission.sessionPublished(session)
     #expect(!permission.allows(first))
     #expect(changes == 0)
     record = (session, first)
@@ -38,6 +38,71 @@ struct GrantTests {
     permission.refresh()
     #expect(permission.current == nil)
     #expect(changes == 3)
+  }
+
+  @Test func ignoresAStaleRecordBeforeSessionPublication() {
+    let staleSession = UUID()
+    let staleGrant = UUID()
+    let liveSession = UUID()
+    let liveGrant = UUID()
+    let resumedGrant = UUID()
+    var record: (UUID, UUID?)? = (staleSession, staleGrant)
+    let permission = AccessibilityGrant { record }
+    var changes = 0
+    permission.changed = { changes += 1 }
+    permission.refresh()
+    #expect(!permission.allows(staleGrant))
+    #expect(permission.current == nil)
+    #expect(changes == 0)
+    record = (staleSession, nil)
+    permission.refresh()
+    #expect(permission.current == nil)
+    #expect(changes == 0)
+    record = (liveSession, nil)
+    permission.sessionPublished(liveSession)
+    #expect(permission.current == nil)
+    #expect(changes == 0)
+    record = (liveSession, liveGrant)
+    permission.refresh()
+    #expect(permission.allows(liveGrant))
+    #expect(permission.current == liveGrant)
+    #expect(changes == 1)
+    record = (liveSession, nil)
+    permission.refresh()
+    record = (liveSession, resumedGrant)
+    permission.refresh()
+    #expect(permission.allows(resumedGrant))
+    #expect(changes == 3)
+    let replacement = UUID()
+    permission.sessionPublished(replacement)
+    record = (replacement, UUID())
+    permission.refresh()
+    #expect(permission.current == nil)
+    #expect(changes == 4)
+  }
+
+  @Test func rejectsAReplacedManagerBeforeObservingTheOriginalSession() {
+    let original = UUID()
+    let replaced = UUID()
+    let replacedGrant = UUID()
+    var record: (UUID, UUID?)?
+    let permission = AccessibilityGrant(session: original) { record }
+    var changes = 0
+    permission.changed = { changes += 1 }
+    permission.refresh()
+    record = (replaced, replacedGrant)
+    permission.refresh()
+    #expect(!permission.allows(replacedGrant))
+    #expect(permission.current == nil)
+    #expect(changes == 0)
+    let recreated = AccessibilityGrant(session: original) { record }
+    recreated.refresh()
+    #expect(!recreated.allows(replacedGrant))
+    #expect(recreated.current == nil)
+    let unpublished = AccessibilityGrant { record }
+    unpublished.refresh()
+    #expect(!unpublished.allows(replacedGrant))
+    #expect(unpublished.current == nil)
   }
 
   @Test func inactiveSettingsNeverStartTheStream() async {

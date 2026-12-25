@@ -23,16 +23,18 @@ private final class SessionChanges {
 final class AccessibilityGrant {
   private var changes: SessionChanges?
   private let read: () -> (session: UUID, grant: UUID?)?
+  private var watching = true
   private var session: UUID?
   private(set) var current: UUID?
   var changed: () -> Void = {}
 
-  init(read: @escaping () -> (session: UUID, grant: UUID?)?) {
+  init(session: UUID? = nil, read: @escaping () -> (session: UUID, grant: UUID?)?) {
+    self.session = session
     self.read = read
   }
 
-  convenience init(guest: GuestClient) {
-    self.init {
+  convenience init(guest: GuestClient, session: UUID?) {
+    self.init(session: session) {
       guard let record = SessionRecord.current(), record.guest.socketPath == guest.socketPath else {
         return nil
       }
@@ -41,14 +43,20 @@ final class AccessibilityGrant {
     changes = SessionChanges { [weak self] in
       Task { @MainActor in self?.refresh() }
     }
-    if changes != nil { refresh() }
+    watching = changes != nil
+    refresh()
+  }
+
+  /// Bind once to the manager's published session ID. Before publication, never accept a grant.
+  func sessionPublished(_ id: UUID) {
+    guard session == nil else { return }
+    session = id
+    refresh()
   }
 
   private func validated() -> UUID? {
-    guard let record = read() else { return nil }
-    // The System window can exist before the manager publishes its first record.
-    if session == nil { session = record.session }
-    return record.session == session ? record.grant : nil
+    guard watching, let session, let record = read(), record.session == session else { return nil }
+    return record.grant
   }
 
   func refresh() {
