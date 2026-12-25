@@ -35,9 +35,11 @@ public enum Screenshot {
     }
   }
 
-  /// Replaces the pasteboard's contents with the screenshot.
+  /// Replaces the pasteboard's contents unless they changed during encoding.
   public static func copy(_ frame: CaptureFrame, to pasteboard: NSPasteboard = .general) throws {
+    let count = pasteboard.changeCount
     let data = try pngData(frame)
+    guard pasteboard.changeCount == count else { return }
     pasteboard.clearContents()
     guard pasteboard.setData(data, forType: .png) else { throw CaptureError.pasteboardRejected }
   }

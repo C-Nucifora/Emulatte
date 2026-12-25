@@ -6,7 +6,7 @@ import QuartzCore
 /// Only a stream whose pixels Android has already redacted may implement this.
 /// A display flag received on another connection cannot vouch for a frame.
 @MainActor
-package protocol AndroidRedactedFrames: AnyObject {
+package protocol AndroidRedactedFrames: AnyObject, Sendable {
   func lendStill(_ body: @escaping @Sendable (LentFrame?) -> Void)
   var onFrame: (@Sendable (LentFrame) -> Void)? { get set }
 }

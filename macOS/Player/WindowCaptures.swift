@@ -21,6 +21,8 @@ final class WindowCaptures {
   }
 
   private let frames: FrameDisplayView
+  private var isClosed = false
+  private var copies = PasteboardCopies()
   private var recordingSource: (any AndroidRedactedFrames)?
   private var recorder: WindowRecorder?
   /// The app's name, which leads the file names.
@@ -38,7 +40,7 @@ final class WindowCaptures {
   }
 
   /// The Desktop, where macOS puts its own captures by default.
-  private static var folder: URL {
+  private nonisolated static var folder: URL {
     FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
       ?? FileManager.default.homeDirectoryForCurrentUser
   }
@@ -46,36 +48,46 @@ final class WindowCaptures {
   // MARK: - Screenshots
 
   func screenshot(to destination: Destination) {
+    guard !isClosed else { return }
     guard let source = frames.captureSource else {
       onError?(PlayerError(Self.unavailable), "Cannot take a screenshot")
       return
     }
     let name = appName
-    let folder = Self.folder
-    source.lendStill { [weak self] frame in
+    let copy =
+      destination == .pasteboard
+      ? copies.begin(changeCount: NSPasteboard.general.changeCount) : nil
+    source.lendStill { [weak self, weak source] frame in
+      guard let source else { return }
       // On the render queue. Copy the frame and encode it elsewhere.
       let still = frame.map(FrameSnapshot.init)
-      DispatchQueue.global(qos: .userInitiated).async {
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
         let shot = Result<Shot, any Error> {
           guard let still else { throw PlayerError("There is no picture to capture yet.") }
           return try still.pixels.withUnsafeBytes { buffer -> Shot in
             guard let base = buffer.baseAddress else { throw CaptureError.unreadableFrame }
             let picture = try CaptureFrame(
-              pixels: base, width: still.width, height: still.height, bytesPerRow: still.bytesPerRow)
+              pixels: base, width: still.width, height: still.height, bytesPerRow: still.bytesPerRow
+            )
             switch destination {
             case .pasteboard: return .png(try Screenshot.pngData(picture))
-            case .file: return .file(try Screenshot.save(picture, to: folder, appName: name))
+            case .file: return .file(try Screenshot.save(picture, to: Self.folder, appName: name))
             }
           }
         }
-        Task { @MainActor in self?.finished(shot) }
+        Task { @MainActor [weak self] in self?.finished(shot, copy: copy, source: source) }
       }
     }
   }
 
-  private func finished(_ shot: Result<Shot, any Error>) {
+  private func finished(
+    _ shot: Result<Shot, any Error>, copy: PasteboardCopies.Request?,
+    source: any AndroidRedactedFrames
+  ) {
+    guard !isClosed, source === frames.captureSource else { return }
+    if let copy, !copies.finish(copy, changeCount: NSPasteboard.general.changeCount) { return }
     do {
-      guard case .png(let data) = try shot.get() else { return }
+      guard case .png(let data) = try shot.get(), copy != nil else { return }
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
       guard pasteboard.setData(data, forType: .png) else { throw CaptureError.pasteboardRejected }
@@ -147,6 +159,8 @@ final class WindowCaptures {
   /// quits next, the recorder itself holds the quit up until the file is
   /// written, for ten seconds at most.
   func close() {
+    isClosed = true
+    copies.cancel()
     stopRecording(reveal: false)
   }
 
