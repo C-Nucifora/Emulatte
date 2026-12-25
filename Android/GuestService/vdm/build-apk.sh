@@ -10,10 +10,11 @@ out=${1:?usage: build-apk.sh output.apk}
 work=$(mktemp -d "${TMPDIR:-/tmp}/vdm-apk.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes"
-find "$guest/src" -name '*.java' -print0 | xargs -0 javac --release 17 -encoding UTF-8 \
-    -Xlint:all -Werror -cp "$PLATFORM_CP:$ANDROID_JAR" -d "$work/classes"
-jar cf "$work/guest.jar" -C "$work/classes" .
-d8 --min-api 36 --lib "$ANDROID_JAR" --output "$work" "$work/guest.jar"
+# Sorted inputs and fixed archive times make two builds of one commit identical.
+find "$guest/src" -name '*.java' -print0 | LC_ALL=C sort -z | xargs -0 javac --release 17 \
+    -encoding UTF-8 -Xlint:all -Werror -cp "$PLATFORM_CP:$ANDROID_JAR" -d "$work/classes"
+mapfile -t classes < <(find "$work/classes" -name '*.class' | LC_ALL=C sort)
+d8 --min-api 36 --lib "$ANDROID_JAR" --output "$work" "${classes[@]}"
 
 flags=(-Wall -Wextra -Werror -O2 -fPIC -shared "-Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384")
 aarch64-linux-android35-clang "${flags[@]}" "$guest/jni/vsock_peer.c" \
@@ -45,8 +46,12 @@ import zipfile
 
 work = Path(sys.argv[1])
 with zipfile.ZipFile(work / "base.apk", "a") as apk:
-    apk.write(work / "classes.dex", "classes.dex")
-    for library in work.glob("*.so"):
-        apk.write(library, "lib/arm64-v8a/" + library.name)
+    entries = [("classes.dex", work / "classes.dex")]
+    entries += [("lib/arm64-v8a/" + so.name, so) for so in sorted(work.glob("*.so"))]
+    for name, path in entries:
+        # Stored, so Android can map the libraries from the APK.
+        info = zipfile.ZipInfo(name, date_time=(2009, 1, 1, 0, 0, 0))
+        info.external_attr = 0o644 << 16
+        apk.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_STORED)
 PY
-zipalign -P 16 4 "$work/base.apk" "$out"
+zipalign -f -P 16 4 "$work/base.apk" "$out"
