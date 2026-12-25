@@ -35,8 +35,16 @@ The manager first asks for `a11y.status`. This returns only a guest instance
 UUID, a permission revision and a revocation flag. The Mac stores the
 decision in its preferences under the guest UUID and the managed instance
 UUID. Attached guests use their own guest UUID in a separate namespace.
-A fresh Android data disk gets a new identity. A prompt interrupted by pause,
-quit or turning both features off counts as a refusal.
+A managed instance can get a new guest UUID after a disk change. It stays
+off if the manager already asked about that instance. Opening the same
+guest through the other connection mode also leaves sharing off until you
+approve it there. Neither change triggers another automatic prompt. A prompt
+interrupted by pause, quit or turning both features off counts as a refusal.
+
+Stop Sharing clears earlier allowances for the selected instance, including
+attached guests the manager has seen on its disks. For an attached guest,
+it clears allowances with that guest UUID. A second managed instance keeps
+its own choice when you stop sharing on the first one.
 
 An explicit request survives a temporary status failure. After you choose
 **Allow**, the manager remembers your answer in memory while it retries the
@@ -63,7 +71,8 @@ operation prompts advice to update the guest. There is no legacy fallback.
 
 When you choose **Go Back**, the manager suspends saved allowances for
 that instance before the engine can switch disks. It restores them only
-if the engine refuses and reports the same pending and previous disks.
+if the engine gives a recognised refusal and reports the same pending and
+previous disks. An interrupted command leaves sharing off.
 An automatic return from an unused disk keeps the existing choice.
 Before restoring a backup or changing disks outside Emulatte, stop sharing
 in Emulatte Settings. You can withdraw permission for the selected local

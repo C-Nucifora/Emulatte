@@ -32,7 +32,9 @@ Turning both Mac features off pauses sharing. To withdraw permission, choose **E
 
 You can also turn off Emulatte Guest Service in **Android Settings > Accessibility**. Sharing stays off until you choose **Share Android Text and Controls…** in Emulatte Settings and give permission again.
 
-[Going back to an earlier Android version](Instances.md) turns off sharing for that instance. Before restoring a backup outside Emulatte, stop sharing in Settings. An old disk can still contain a permission you withdrew later.
+[Going back to an earlier Android version](Instances.md) turns off sharing for that instance. If Android gets a new identity or you switch connection modes, Emulatte won’t repeat the prompt or carry over an approval. Use Settings to share again.
+
+Before restoring a backup outside Emulatte, stop sharing in Settings. An old disk can still contain a permission you withdrew later.
 
 Older builds without this section can share automatically when VoiceOver or Switch Control is on.
 

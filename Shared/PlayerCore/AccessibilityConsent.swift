@@ -32,30 +32,54 @@ package final class AccessibilityConsent {
     self.managedInstance = managedInstance
   }
 
-  private nonisolated static func prefix(_ instance: UUID?) -> String {
-    "accessibilitySharing.\(instance?.uuidString ?? "attached")."
-  }
-
   private func key(_ status: GuestAccessibilityStatus) -> String {
-    Self.prefix(managedInstance) + status.instance.uuidString
+    "accessibilitySharing.\(managedInstance?.uuidString ?? "attached").\(status.instance)"
   }
 
-  private nonisolated static func allowances(
-    _ instance: UUID?, in defaults: UserDefaults
-  ) -> [(key: String, revision: String)] {
-    let prefix = prefix(instance)
-    return defaults.dictionaryRepresentation().compactMap { key, value in
-      guard key.hasPrefix(prefix), UUID(uuidString: String(key.dropFirst(prefix.count))) != nil,
-        let saved = value as? String, UUID(uuidString: saved) != nil
-      else { return nil }
-      return (key, saved)
+  private struct Choice {
+    let key: String
+    let managed: UUID?
+    let guest: UUID
+    let value: String
+
+    var allowed: Bool { UUID(uuidString: value) != nil }
+    var suspended: Bool { value.hasPrefix("reverting-") }
+
+    static func saved(in defaults: UserDefaults) -> [Choice] {
+      defaults.dictionaryRepresentation().compactMap { key, value in
+        guard key.hasPrefix("accessibilitySharing."), let value = value as? String else {
+          return nil
+        }
+        let parts = key.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, let guest = UUID(uuidString: String(parts[2])) else { return nil }
+        let managed = UUID(uuidString: String(parts[1]))
+        guard managed != nil || parts[1] == "attached" else { return nil }
+        return Choice(key: key, managed: managed, guest: guest, value: value)
+      }
+    }
+
+    /// A disk can change guest identity or be opened with Running engine. Use these
+    /// links only to keep sharing off. An allowance still needs an exact match.
+    static func related(to managed: UUID?, guest: UUID? = nil, in defaults: UserDefaults)
+      -> [Choice]
+    {
+      let all = saved(in: defaults)
+      guard let managed else { return all.filter { $0.guest == guest } }
+      let local = all.filter { $0.managed == managed }
+      let known = Set(local.map(\.guest))
+      return local
+        + all.filter { $0.managed == nil && ($0.guest == guest || known.contains($0.guest)) }
+    }
+
+    func withdraw(in defaults: UserDefaults, as reason: String) {
+      if allowed || suspended { defaults.set(reason, forKey: key) }
     }
   }
 
   /// Withdraw stored allowances for one managed instance. Stop any live session separately.
   package static func withdraw(managedInstance: UUID, defaults: UserDefaults = .standard) {
-    for (key, _) in allowances(managedInstance, in: defaults) {
-      defaults.set("denied", forKey: key)
+    for choice in Choice.related(to: managedInstance, in: defaults) {
+      choice.withdraw(in: defaults, as: "denied")
     }
   }
 
@@ -65,11 +89,11 @@ package final class AccessibilityConsent {
     _ instance: UUID, defaults: UserDefaults = .standard
   ) -> () -> Void {
     let marker = "reverting-\(UUID().uuidString)"
-    let previous = allowances(instance, in: defaults)
-    for (key, _) in previous { defaults.set(marker, forKey: key) }
+    let previous = Choice.related(to: instance, in: defaults).filter(\.allowed)
+    for choice in previous { defaults.set(marker, forKey: choice.key) }
     return {
-      for (key, saved) in previous where defaults.string(forKey: key) == marker {
-        defaults.set(saved, forKey: key)
+      for choice in previous where defaults.string(forKey: choice.key) == marker {
+        defaults.set(choice.value, forKey: choice.key)
       }
     }
   }
@@ -77,11 +101,9 @@ package final class AccessibilityConsent {
   /// Settings can withdraw permission without ever authorizing a connection.
   package var canTurnOff: Bool {
     if case .approved = pending { return true }
-    if let status {
-      return defaults.string(forKey: key(status)).flatMap(UUID.init(uuidString:)) != nil
-    }
-    guard let managedInstance else { return false }
-    return !Self.allowances(managedInstance, in: defaults).isEmpty
+    guard managedInstance != nil || status != nil else { return false }
+    return Choice.related(to: managedInstance, guest: status?.instance, in: defaults)
+      .contains(where: \.allowed)
   }
 
   /// An attached runtime has no managed UUID. Only Settings needs this lookup while idle.
@@ -90,7 +112,7 @@ package final class AccessibilityConsent {
     read: @MainActor () async throws -> GuestAccessibilityStatus
   ) async throws -> Bool {
     guard managedInstance == nil, status == nil, attempt == nil, !Task.isCancelled,
-      !Self.allowances(nil, in: defaults).isEmpty
+      Choice.saved(in: defaults).contains(where: \.allowed)
     else { return false }
     let token = UUID()
     inspection = token
@@ -99,6 +121,7 @@ package final class AccessibilityConsent {
       let current = try await read()
       guard inspection == token, !Task.isCancelled else { return false }
       status = current
+      _ = reconcile(current)
       return true
     } catch {
       guard inspection == token, !Task.isCancelled else { return false }
@@ -132,11 +155,27 @@ package final class AccessibilityConsent {
     pending = .request(instance: status.instance, revision: needsRevision ? nil : status.revision)
   }
 
+  /// The socket can close before the revocation event arrives. Check the revision
+  /// even when Settings only wants to know whether it can offer Stop Sharing.
+  private func reconcile(_ status: GuestAccessibilityStatus) -> [Choice] {
+    let choices = Choice.related(to: managedInstance, guest: status.instance, in: defaults)
+    for choice in choices {
+      let stale =
+        choice.allowed && choice.guest == status.instance
+        && choice.value != status.revision.uuidString
+      if status.revoked || stale {
+        choice.withdraw(in: defaults, as: "revoked")
+      }
+    }
+    return choices
+  }
+
   package func check(_ status: GuestAccessibilityStatus, attempt: UUID) -> Decision? {
     guard attempt == self.attempt else { return nil }
     self.status = status
     needsRevision = false
     let key = key(status)
+    let choices = reconcile(status)
     let saved = defaults.string(forKey: key)
     switch pending {
     case .request(let instance, let revision):
@@ -161,13 +200,13 @@ package final class AccessibilityConsent {
         decision = .allowed
         return decision
       }
-      if status.revoked || saved == "revoked" || saved.flatMap(UUID.init(uuidString:)) != nil {
-        // A lost revocation event still invalidates every previously saved revision.
+      if status.revoked || saved == "revoked" {
         defaults.set("revoked", forKey: key)
         decision = .revoked
         return decision
       }
-      if defaults.object(forKey: key) != nil {
+      if !choices.isEmpty || defaults.object(forKey: key) != nil {
+        if saved == nil { defaults.set("denied", forKey: key) }
         decision = .denied
         return decision
       }
@@ -186,11 +225,10 @@ package final class AccessibilityConsent {
   }
 
   package func turnOff() {
-    if let status {
-      defaults.set("denied", forKey: key(status))
-    } else if let managedInstance {
-      Self.withdraw(managedInstance: managedInstance, defaults: defaults)
+    for choice in Choice.related(to: managedInstance, guest: status?.instance, in: defaults) {
+      choice.withdraw(in: defaults, as: "denied")
     }
+    if let status { defaults.set("denied", forKey: key(status)) }
     decision = .denied
     invalidate()
   }
@@ -198,6 +236,9 @@ package final class AccessibilityConsent {
   package func revoked(attempt: UUID) {
     guard self.attempt == attempt, let status else { return }
     invalidate()
+    for choice in Choice.related(to: managedInstance, guest: status.instance, in: defaults) {
+      choice.withdraw(in: defaults, as: "revoked")
+    }
     defaults.set("revoked", forKey: key(status))
     needsRevision = true
     decision = .revoked

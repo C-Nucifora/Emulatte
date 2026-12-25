@@ -481,10 +481,15 @@ private struct AndroidAccessibilitySettings: View {
   var body: some View {
     Section {
       Text(status)
-      if access.canTurnOff {
-        Button("Stop Sharing Android Text and Controls") { access.turnOff() }
-      } else if access.state == .off || access.state == .revoked {
+      if access.state == .off || access.state == .revoked {
         Button("Share Android Text and Controls…") { access.requestPermission() }
+      }
+      if access.canTurnOff {
+        if access.state == .off || access.state == .revoked {
+          Button("Withdraw Saved Permission") { access.turnOff() }
+        } else {
+          Button("Stop Sharing Android Text and Controls") { access.turnOff() }
+        }
       }
     } header: {
       Text("Android accessibility")

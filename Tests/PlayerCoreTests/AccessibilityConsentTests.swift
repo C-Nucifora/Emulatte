@@ -53,11 +53,11 @@ struct AccessibilityConsentTests {
       #expect(next.grant != attempt)
       let other = GuestAccessibilityStatus(
         instance: UUID(), revision: first.revision, revoked: false)
-      #expect(next.check(other, attempt: next.begin()) == .ask)
-      for scope in [UUID(), nil] {
-        let separate = AccessibilityConsent(managedInstance: scope, defaults: defaults)
-        #expect(separate.check(first, attempt: separate.begin()) == .ask)
-      }
+      #expect(next.check(other, attempt: next.begin()) == .denied)
+      let separate = AccessibilityConsent(managedInstance: UUID(), defaults: defaults)
+      #expect(separate.check(first, attempt: separate.begin()) == .ask)
+      let attached = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      #expect(attached.check(first, attempt: attached.begin()) == .denied)
     }
   }
 
@@ -233,6 +233,10 @@ struct AccessibilityConsentTests {
       let other = UUID()
       for instance in [selected, other, nil] {
         let access = AccessibilityConsent(managedInstance: instance, defaults: defaults)
+        if instance == nil {
+          #expect(access.check(first, attempt: access.begin()) == .denied)
+          access.requestPermission()
+        }
         let attempt = access.begin()
         #expect(access.check(first, attempt: attempt) == .ask)
         access.answer(true, attempt: attempt)
@@ -245,10 +249,10 @@ struct AccessibilityConsentTests {
       #expect(!settings.canTurnOff)
       let restarted = AccessibilityConsent(managedInstance: selected, defaults: defaults)
       #expect(restarted.check(first, attempt: restarted.begin()) == .denied)
-      for instance in [other, nil] {
-        let separate = AccessibilityConsent(managedInstance: instance, defaults: defaults)
-        #expect(separate.check(first, attempt: separate.begin()) == .allowed)
-      }
+      let separate = AccessibilityConsent(managedInstance: other, defaults: defaults)
+      #expect(separate.check(first, attempt: separate.begin()) == .allowed)
+      let attached = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      #expect(attached.check(first, attempt: attached.begin()) == .denied)
     }
   }
 
@@ -258,6 +262,10 @@ struct AccessibilityConsentTests {
       let other = UUID()
       for instance in [managed, other, nil] {
         let permission = AccessibilityConsent(managedInstance: instance, defaults: defaults)
+        if instance == nil {
+          try #require(permission.check(first, attempt: permission.begin()) == .denied)
+          permission.requestPermission()
+        }
         let attempt = permission.begin()
         try #require(permission.check(first, attempt: attempt) == .ask)
         permission.answer(true, attempt: attempt)
@@ -269,15 +277,128 @@ struct AccessibilityConsentTests {
       let restored = AccessibilityConsent(managedInstance: managed, defaults: defaults)
       #expect(restored.check(first, attempt: restored.begin()) == .denied)
       #expect(!restored.canTurnOff)
-      for instance in [other, nil] {
-        let separate = AccessibilityConsent(managedInstance: instance, defaults: defaults)
-        #expect(separate.check(first, attempt: separate.begin()) == .allowed)
-      }
+      let separate = AccessibilityConsent(managedInstance: other, defaults: defaults)
+      #expect(separate.check(first, attempt: separate.begin()) == .allowed)
+      let attached = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      #expect(attached.check(first, attempt: attached.begin()) == .denied)
       restored.requestPermission()
       let attempt = restored.begin()
       #expect(restored.check(first, attempt: attempt) == .ask)
       restored.answer(true, attempt: attempt)
       #expect(restored.ready(attempt: attempt))
+    }
+  }
+
+  @Test(arguments: ["refused", "allowed", "revoked"])
+  func goingBackToAReleaseWithoutGuestIdentityDoesNotAskAgain(_ choice: String) throws {
+    try withDefaults { defaults in
+      let id = UUID()
+      let pending = AccessibilityConsent(managedInstance: id, defaults: defaults)
+      let attempt = pending.begin()
+      try #require(pending.check(first, attempt: attempt) == .ask)
+      pending.answer(choice != "refused", attempt: attempt)
+      if choice != "refused" { try #require(pending.ready(attempt: attempt)) }
+      if choice == "revoked" { pending.revoked(attempt: attempt) }
+      pending.invalidate()
+
+      // The old disk predates a11y.status. Installing the update again creates another UUID.
+      _ = AccessibilityConsent.suspendForRevert(id, defaults: defaults)
+      let fresh = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
+      let next = AccessibilityConsent(managedInstance: id, defaults: defaults)
+      let check = next.begin()
+      let decision = next.check(fresh, attempt: check)
+      try #require(decision == .denied || decision == .revoked)
+      #expect(!next.ready(attempt: check))
+      next.invalidate()
+      next.requestPermission()
+      #expect(next.check(fresh, attempt: next.begin()) == .ask)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func stopSharingCoversEarlierGuestsOfTheSameManagedInstance(live: Bool) throws {
+    try withDefaults { defaults in
+      let id = UUID()
+      let replacement = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
+      // Both identities already have saved approvals under this folder.
+      for guest in [first, replacement] {
+        defaults.set(
+          guest.revision.uuidString, forKey: "accessibilitySharing.\(id).\(guest.instance)")
+      }
+      if live {
+        let access = AccessibilityConsent(managedInstance: id, defaults: defaults)
+        let attempt = access.begin()
+        try #require(access.check(replacement, attempt: attempt) == .allowed)
+        try #require(access.ready(attempt: attempt))
+        access.turnOff()
+      } else {
+        AccessibilityConsent.withdraw(managedInstance: id, defaults: defaults)
+      }
+      let restored = AccessibilityConsent(managedInstance: id, defaults: defaults)
+      #expect(!restored.canTurnOff)
+      #expect(restored.check(first, attempt: restored.begin()) == .denied)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func androidWithdrawalSurvivesGoingBackAndReattaching(live: Bool) throws {
+    try withDefaults { defaults in
+      let id = UUID()
+      // An earlier connection to this same guest through Running engine was approved.
+      defaults.set(
+        first.revision.uuidString, forKey: "accessibilitySharing.attached.\(first.instance)")
+      defaults.set(
+        first.revision.uuidString, forKey: "accessibilitySharing.\(id).\(first.instance)")
+      let managed = AccessibilityConsent(managedInstance: id, defaults: defaults)
+      let session = managed.begin()
+      try #require(managed.check(first, attempt: session) == .allowed)
+      try #require(managed.ready(attempt: session))
+      if live {
+        managed.revoked(attempt: session)
+      } else {
+        managed.invalidate()
+        let off = GuestAccessibilityStatus(
+          instance: first.instance, revision: UUID(), revoked: true)
+        try #require(managed.check(off, attempt: managed.begin()) == .revoked)
+      }
+      managed.invalidate()
+      _ = AccessibilityConsent.suspendForRevert(id, defaults: defaults)
+      let attached = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      let attempt = attached.begin()
+      let decision = attached.check(first, attempt: attempt)
+      #expect(decision == .denied || decision == .revoked)
+      #expect(!attached.ready(attempt: attempt))
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func switchingEnginesDoesNotRepeatThePromptOrUndoStopSharing(startManaged: Bool) throws {
+    try withDefaults { defaults in
+      let id = UUID()
+      let from: UUID? = startManaged ? id : nil
+      let to: UUID? = startManaged ? nil : id
+      let saved = AccessibilityConsent(managedInstance: from, defaults: defaults)
+      let attempt = saved.begin()
+      try #require(saved.check(first, attempt: attempt) == .ask)
+      saved.answer(true, attempt: attempt)
+      try #require(saved.ready(attempt: attempt))
+      saved.invalidate()
+
+      let current = AccessibilityConsent(managedInstance: to, defaults: defaults)
+      let next = current.begin()
+      #expect(current.check(first, attempt: next) == .denied)
+      #expect(current.canTurnOff)
+      #expect(!current.ready(attempt: next))
+      current.invalidate()
+      current.requestPermission()
+      let explicit = current.begin()
+      try #require(current.check(first, attempt: explicit) == .ask)
+      current.answer(true, attempt: explicit)
+      try #require(current.ready(attempt: explicit))
+      current.turnOff()
+
+      let back = AccessibilityConsent(managedInstance: from, defaults: defaults)
+      #expect(back.check(first, attempt: back.begin()) == .denied)
     }
   }
 
@@ -295,6 +416,46 @@ struct AccessibilityConsentTests {
       restore()
       let fresh = AccessibilityConsent(managedInstance: managed, defaults: defaults)
       #expect(fresh.check(first, attempt: fresh.begin()) == .denied)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func idleInspectionInvalidatesWithdrawnOrObsoleteGrants(revoked: Bool) async throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let id = UUID()
+    let saved = "accessibilitySharing.\(id).\(first.instance)"
+    defaults.set(first.revision.uuidString, forKey: saved)
+    let settings = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+    settings.turnOff()
+    #expect(defaults.string(forKey: saved) == first.revision.uuidString)
+    let current = GuestAccessibilityStatus(
+      instance: first.instance, revision: revoked ? first.revision : UUID(), revoked: revoked)
+    let inspected = try await settings.inspectAttachedPermission { current }
+    #expect(inspected)
+    #expect(!settings.canTurnOff && settings.grant == nil)
+    let managed = AccessibilityConsent(managedInstance: id, defaults: defaults)
+    #expect(managed.check(first, attempt: managed.begin()) == .revoked)
+  }
+
+  @Test func aStoppedWithdrawalCannotBeUndoneByALateRefusal() throws {
+    try withDefaults { defaults in
+      let id = UUID()
+      let local = "accessibilitySharing.\(id).\(first.instance)"
+      let attached = "accessibilitySharing.attached.\(first.instance)"
+      let unrelated = "accessibilitySharing.attached.\(UUID())"
+      let malformed = "accessibilitySharing.\(id).\(first.instance).extra"
+      for key in [local, attached, unrelated, malformed] {
+        defaults.set(first.revision.uuidString, forKey: key)
+      }
+      let restore = AccessibilityConsent.suspendForRevert(id, defaults: defaults)
+      AccessibilityConsent.withdraw(managedInstance: id, defaults: defaults)
+      restore()
+      #expect(defaults.string(forKey: local) == "denied")
+      #expect(defaults.string(forKey: attached) == "denied")
+      #expect(defaults.string(forKey: unrelated) == first.revision.uuidString)
+      #expect(defaults.string(forKey: malformed) == first.revision.uuidString)
     }
   }
 
