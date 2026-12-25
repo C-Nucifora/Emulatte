@@ -47,7 +47,7 @@ File export and folder access use Android's file picker.
 | `ExportPickerActivity` | not exported | Temporary, translucent activity that runs one export's file picker and holds its read grant. |
 | `UninstallPromptActivity` | not exported | Temporary, translucent activity that holds one uninstall confirmation, so closing the connection can remove it. |
 | `MacFolderProvider` | exported, requires `MANAGE_DOCUMENTS`, grants URI permissions | Shows the shared Mac folder through the Storage Access Framework. |
-| `A11yBridge` | not exported, requires `BIND_ACCESSIBILITY_SERVICE` | Accessibility service. Off except while `a11y.session` is open. |
+| `A11yBridge` | not exported, requires `BIND_ACCESSIBILITY_SERVICE` | Accessibility service. Off except while `a11y.connect` is open. |
 | `PublicNotifications` | not exported, requires `BIND_NOTIFICATION_LISTENER_SERVICE` | Notification listener, bound by Android after the user grants access. |
 | `TextInputService` | not exported, requires `BIND_INPUT_METHOD` | Emulatte Keyboard, the input method. It shows no keyboard and types what the Mac sends. Needs no permission of its own. |
 
@@ -108,7 +108,7 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.session`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
+| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.status`, `a11y.connect`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
 | User 0 in the foreground and unlocked | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
 Android counts as locked if either of these is true:
@@ -171,9 +171,10 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.dismiss` | `id` | none |
 | `folder.attach` | `root` | reverse RPC stream |
 | `text.attach` | `port` | event stream, with operations from the Mac |
-| `a11y.session` | none | event stream |
-| `a11y.watch` | `display` | event stream |
-| `a11y.action` | `display`, `node`, `action`, with `text` for `setText` and `selection` for `setSelection` | none |
+| `a11y.status` | none | `instance`, `revision`, `revoked` |
+| `a11y.connect` | `revision`, `grant` | event stream |
+| `a11y.watch` | `grant`, `display` | event stream |
+| `a11y.action` | `grant`, `display`, `node`, `action`, with `text` for `setText` and `selection` for `setSelection` | none |
 | `clock.set` | `millis`, optional `timezone` | none |
 | `host.state` | optional `appearance`, `languages`, `hour24`, `fontScale`, `reduceMotion`, `increaseContrast`, `resume` | `following`, `held` |
 | `location.set` | `enabled` | none |
@@ -748,13 +749,17 @@ None of this has run on Android. Use a development build, a Mac layout other tha
 
 ### Accessibility
 
-These three operations let the Mac present Android's accessibility tree to VoiceOver and Switch Control. The names, roles and codes below are the contract with the Mac app.
+VoiceOver and Switch Control use these operations to read Android windows and act on controls. Some banking apps and games refuse to run while an accessibility service is on.
 
-While any accessibility service is on, every app builds accessibility trees, and some banking and game apps refuse to run. So the service is on only while the Mac holds `a11y.session` open. The Mac opens it when VoiceOver or Switch Control starts and closes it when they stop.
+**`a11y.status`** reads no window data and leaves the service off. It returns an Android data disk's `instance` UUID, a permission `revision` UUID and a `revoked` flag. The manager asks once for this instance while VoiceOver or Switch Control is running. It remembers a refusal or the revision the user allowed. Only an explicit choice in Emulatte Settings can replace a refusal or an outdated revision.
 
-**`a11y.session`** adds `A11yBridge` to `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, sets `ACCESSIBILITY_ENABLED` to 1 if it was 0, waits for Android to connect the service and sends `ready`. When the connection closes, it takes its own entry out again. It sets `ACCESSIBILITY_ENABLED` back to 0 only if it had been 0 and no other service is listed. Other entries stay as they are. If Android still has the service connected 5 seconds later, the service turns itself off. If someone turns the service off in Android's settings, the stream sends `disconnected` and ends. If someone turns it on there without a session, it turns itself off.
+**`a11y.connect`** requires that revision and a fresh `grant` UUID for this connection. It sends `ready` and can end with `disconnected` or `revoked`. The old session operation is gone. An older guest does not know these operations, so the Mac leaves sharing off. A stale revision fails with code `revoked`. A second session gets `busy`. A request during cleanup waits for it to finish. A storage failure or failure to connect within 10 seconds gives `unavailable`.
 
-A second session gets `code` `busy`. One that arrives while the last is closing waits for it. If Android does not connect the service within 10 seconds, the reply has `code` `unavailable`.
+The guest records an active session in private device storage, adds `A11yBridge` to `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` and sets `ACCESSIBILITY_ENABLED` to 1 if needed. It sends `ready` once Android connects. Both `a11y.watch` and `a11y.action` require the live grant. A missing session or a grant from another connection gives `disabled`.
+
+If Android removes the component, the guest changes the revision and records the revocation before sending the `revoked` event. It checks even on socket loss. After a crash it checks the saved active flag against the list before cleanup. A temporary unbind with the component still listed sends `disconnected` and keeps the revision. The Mac can reconnect. Turning the service on in Android without a session does not keep it on.
+
+On a normal close the guest clears the active flag before removing its own entry. It sets `ACCESSIBILITY_ENABLED` back to 0 only if it was 0 and no other service is listed. After 5 seconds it asks any remaining connection to disable itself.
 
 **`a11y.watch`** streams one display. `display` takes the same IDs as `launch`. Without a session it fails with `code` `disabled`. If Android does not have that display now, `code` is `unavailable`, and the Mac tries again.
 
@@ -863,10 +868,10 @@ The SELinux policy needs no new rule. [service.te](https://android.googlesource.
 
 None of this has run on Android. A device run must confirm that:
 
-1. `a11y.session` sends `ready`, and both settings are back to their old values after it closes. Try it with no other service on, and with one on.
+1. `a11y.connect` sends `ready`, and both settings are back to their old values after it closes. Try it with no other service on, and with one on.
 2. Killing the service process during a session leaves the setting clean after the restart, and the next session connects.
 3. A second session gets `busy`, and closing and reopening at once gets `ready`.
-4. Turning the service on in Android's settings without a session does not last.
+4. Turn the service off in Android Settings. Check that the revision changes even if the Mac disconnects first. The old revision must fail after restart. Check that a manual start without a Mac session does not last.
 5. Each Mac window gets the tree of its own display, with the right `bounds` after a rotation and a density change.
 6. IDs stay the same while a list scrolls, a dialog opens and closes, and the app goes to the back and returns.
 7. View, Compose and WebView screens have sensible roles, order and names. Tabs, switches and sliders in Compose need a close look.
@@ -989,7 +994,8 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `busy` | Another `clipboard.watch` or accessibility session is already open. |
 | `unsupported` | No activity in the app accepts the offered content. |
 | `unavailable` | Android did not start the accessibility bridge, or must restart before the service can reach expansion files. |
-| `disabled` | No accessibility session is open. |
+| `disabled` | No accessibility session is open with that grant. |
+| `revoked` | Android removed the bridge or the permission revision changed. |
 | `stale` | The notification has expired, or the accessibility element or its view is gone. |
 
 Expected failures can include request values or Android detail, such as a part name, package name, launch exception or installer status message.

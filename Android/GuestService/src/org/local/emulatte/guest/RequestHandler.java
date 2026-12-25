@@ -124,8 +124,10 @@ final class RequestHandler {
                 TextInputSession.attach(mContext, request, in, out);
                 return true;
             }
-            case "a11y.session" -> {
-                A11ySession.open(mContext, in, out);
+            case "a11y.status" -> A11ySession.status(reply);
+            case "a11y.connect" -> {
+                A11ySession.open(mContext, requireString(request, "revision"),
+                        requireString(request, "grant"), in, out);
                 return true;
             }
             case "a11y.watch" -> {

@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.accessibilityservice.AccessibilityService;
+import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.util.Log;
@@ -45,9 +46,9 @@ public final class A11yBridge extends AccessibilityService {
         }
     }
 
-    static A11yBridge require() throws RequestException {
+    static A11yBridge require(Context context, String grant) throws RequestException {
         A11yBridge bridge = current();
-        if (bridge == null) {
+        if (bridge == null || !A11ySession.allows(context, grant)) {
             throw new RequestException("Android's accessibility bridge is off.", "disabled");
         }
         return bridge;

@@ -163,6 +163,31 @@ final class A11yStreamTest {
             check(!A11yServiceList.contains("com.example/.A11yBridge", APP, BRIDGE));
         });
 
+        test("consent survives a lost socket when the entry is still listed", () -> {
+            A11yConsent original = A11yConsent.fresh();
+            String revision = original.revision().toString();
+            A11yConsent active = original.begin(revision.toUpperCase(java.util.Locale.ROOT));
+            equal(original, active.finish(true));
+            equal(original, original.finish(false));
+            equal(active, active.finish(true).begin(revision));
+        });
+        test("Settings removal blocks stale opens even if the event was lost", () -> {
+            A11yConsent first = A11yConsent.fresh();
+            String previous = first.revision().toString();
+            A11yConsent revoked = first.begin(previous).finish(false);
+            check(revoked.revoked() && !revoked.active());
+            equal(first.instance(), revoked.instance());
+            equal(revoked, revoked.finish(false));
+            try {
+                revoked.begin(previous);
+                throw new AssertionError("reused a revoked grant");
+            } catch (RequestException e) {
+                equal("revoked", e.getCode());
+            }
+            A11yConsent allowed = revoked.begin(revoked.revision().toString());
+            check(allowed.active() && !allowed.revoked());
+        });
+
         System.out.println((sRun - sFailed) + "/" + sRun + " passed");
         if (sFailed > 0) {
             System.exit(1);

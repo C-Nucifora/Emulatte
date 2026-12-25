@@ -25,6 +25,7 @@ final class A11yWatch {
 
     private final Context mContext;
     private final A11yBridge mBridge;
+    private final String mGrant;
     private final OutputStream mOut;
     private final A11yAnnouncements mAnnouncements = new A11yAnnouncements();
     private String mSent;
@@ -32,16 +33,19 @@ final class A11yWatch {
     /** What this watch last put in {@link A11yBridge#nodes}. */
     private Map<Integer, A11yNode> mNodes;
 
-    private A11yWatch(Context context, A11yBridge bridge, int display, OutputStream out) {
+    private A11yWatch(Context context, A11yBridge bridge, String grant, int display,
+            OutputStream out) {
         mContext = context;
         mBridge = bridge;
+        mGrant = grant;
         this.display = display;
         mOut = out;
     }
 
     static void stream(Context context, Displays displays, JSONObject request,
             FileInputStream in, OutputStream out) throws RequestException {
-        A11yBridge bridge = A11yBridge.require();
+        String grant = RequestHandler.requireString(request, "grant");
+        A11yBridge bridge = A11yBridge.require(context, grant);
         long id = RequestHandler.requireInteger(request, "display");
         int display;
         try {
@@ -50,7 +54,7 @@ final class A11yWatch {
             // The Mac tries again after this code. Without one it would stop for good.
             throw new RequestException(e.getMessage(), "unavailable");
         }
-        A11yWatch watch = new A11yWatch(context, bridge, display, out);
+        A11yWatch watch = new A11yWatch(context, bridge, grant, display, out);
         bridge.watches.add(watch);
         try {
             watch.run(in);
@@ -112,7 +116,7 @@ final class A11yWatch {
     }
 
     private boolean isCurrent() {
-        return A11yBridge.current() == mBridge;
+        return A11yBridge.current() == mBridge && A11ySession.allows(mContext, mGrant);
     }
 
     private boolean canSend() {

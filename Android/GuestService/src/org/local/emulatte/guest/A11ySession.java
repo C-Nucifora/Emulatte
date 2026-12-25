@@ -2,7 +2,7 @@ package org.local.emulatte.guest;
 
 import android.content.ContentResolver;
 import android.content.Context;
-import android.os.SystemClock;
+import android.content.SharedPreferences;
 import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -10,9 +10,13 @@ import android.system.OsConstants;
 import android.system.StructPollfd;
 import android.util.Log;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.UUID;
 
 /**
  * Keeps {@link A11yBridge} on for the life of one connection. While any accessibility service is
@@ -30,17 +34,57 @@ final class A11ySession {
     private static final Object LOCK = new Object();
     private static volatile State sState = State.OFF;
 
+    private static A11yConsent sConsent;
+    private static volatile String sGrant;
+
     private A11ySession() {}
 
     /** Turns the service off if the last run ended before it could. Must not throw. */
     static void recover(Context context) {
         try {
-            if (A11yServiceList.contains(services(context), context.getPackageName(),
-                    A11yBridge.class.getName())) {
+            SharedPreferences prefs = preferences(context);
+            A11yConsent consent = prefs.contains("instance")
+                    ? new A11yConsent(UUID.fromString(prefs.getString("instance", null)),
+                            UUID.fromString(prefs.getString("revision", null)),
+                            prefs.getBoolean("active", false), prefs.getBoolean("revoked", false))
+                    : A11yConsent.fresh();
+            boolean listed = listed(context);
+            save(context, consent.finish(listed));
+            if (listed) {
                 disable(context, true);
             }
         } catch (RuntimeException e) {
+            sConsent = null;
             Log.e(TAG, "accessibility recovery failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        return context.createDeviceProtectedStorageContext()
+                .getSharedPreferences("accessibility", Context.MODE_PRIVATE);
+    }
+
+    /** Commit before changing Settings. A failed write blocks further sessions in this process. */
+    private static void save(Context context, A11yConsent consent) {
+        sConsent = null;
+        if (!preferences(context).edit()
+                .putString("instance", consent.instance().toString())
+                .putString("revision", consent.revision().toString())
+                .putBoolean("active", consent.active())
+                .putBoolean("revoked", consent.revoked()).commit()) {
+            throw new IllegalStateException();
+        }
+        sConsent = consent;
+    }
+
+    static void status(JSONObject reply) throws JSONException, RequestException {
+        synchronized (LOCK) {
+            if (sConsent == null) {
+                throw unavailable();
+            }
+            reply.put("instance", sConsent.instance().toString())
+                    .put("revision", sConsent.revision().toString())
+                    .put("revoked", sConsent.revoked());
         }
     }
 
@@ -48,43 +92,55 @@ final class A11ySession {
         return sState == State.ON;
     }
 
-    static void open(Context context, FileInputStream in, OutputStream out)
-            throws RequestException {
+    static boolean allows(Context context, String grant) {
+        return grant.equals(sGrant) && listed(context);
+    }
+
+    static void open(Context context, String revision, String grant, FileInputStream in,
+            OutputStream out) throws RequestException {
         try {
-            run(context, in, out);
+            run(context, revision, grant, in, out);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (IOException | ErrnoException ignored) {
+            // The Mac is gone. Never append an error reply to a stream.
+        } catch (RuntimeException e) {
+            throw unavailable();
         }
     }
 
-    private static void run(Context context, FileInputStream in, OutputStream out)
-            throws RequestException, InterruptedException {
-        begin();
+    private static void run(Context context, String revision, String grant, FileInputStream in,
+            OutputStream out) throws RequestException, InterruptedException, IOException,
+            ErrnoException {
+        begin(context, revision, in);
         boolean wasOff = false;
+        boolean enabled = false;
+        boolean ready = false;
+        boolean removed;
         try {
-            try {
-                wasOff = enable(context);
-            } catch (RuntimeException e) {
-                throw unavailable();
-            }
-            if (!A11yBridge.await(true, CONNECT_TIMEOUT_MS)) {
-                throw unavailable();
-            }
-            try {
+            wasOff = enable(context);
+            enabled = true;
+            if (A11yBridge.await(true, CONNECT_TIMEOUT_MS) && listed(context)) {
+                sGrant = grant;
                 Wire.writeReply(out, A11yJson.event("ready"));
-                while (A11yBridge.current() != null) {
+                ready = true;
+                while (A11yBridge.current() != null && listed(context)) {
                     if (closed(in, POLL_MS)) {
                         return;
                     }
                 }
-                // Someone turned the service off in Android's settings.
-                Wire.writeReply(out, A11yJson.event("disconnected"));
-            } catch (IOException | ErrnoException ignored) {
-                // The Mac is gone. Never append an error reply to a stream.
             }
         } finally {
-            end(context, wasOff);
+            removed = end(context, wasOff, enabled);
         }
+        if (!ready) {
+            if (removed) {
+                throw new RequestException("Accessibility sharing turned off.", "revoked");
+            }
+            throw unavailable();
+        }
+        // A transient unbind leaves our component in Settings.
+        Wire.writeReply(out, removed ? A11yJson.event("revoked") : A11yJson.event("disconnected"));
     }
 
     /** Returns true if the host has closed the connection or sent something it should not have. */
@@ -102,7 +158,8 @@ final class A11ySession {
         }
     }
 
-    private static void begin() throws RequestException, InterruptedException {
+    private static void begin(Context context, String revision, FileInputStream in)
+            throws RequestException, InterruptedException, IOException, ErrnoException {
         synchronized (LOCK) {
             // The Mac can reconnect while Android is still unbinding the service. If the setting
             // went off and on too fast for Android to notice, the service would never reconnect.
@@ -112,19 +169,35 @@ final class A11ySession {
             if (sState == State.ON) {
                 throw new RequestException("An accessibility session is already open.", "busy");
             }
+            if (sConsent == null || closed(in, 0)) {
+                throw unavailable();
+            }
+            save(context, sConsent.begin(revision));
             sState = State.ON;
         }
     }
 
-    private static void end(Context context, boolean wasOff) throws InterruptedException {
+    private static boolean end(Context context, boolean wasOff, boolean enabled)
+            throws InterruptedException {
         synchronized (LOCK) {
+            sGrant = null;
             sState = State.CLOSING;
         }
         boolean gone = false;
+        boolean removed = false;
         try {
-            disable(context, wasOff);
+            synchronized (LOCK) {
+                removed = enabled && !listed(context);
+                save(context, sConsent.finish(!removed));
+            }
+            if (!removed) {
+                disable(context, wasOff);
+            }
             gone = A11yBridge.await(false, DISCONNECT_TIMEOUT_MS);
         } catch (RuntimeException e) {
+            synchronized (LOCK) {
+                sConsent = null;
+            }
             // The next start of this process tries again.
             Log.e(TAG, "accessibility setting not restored: " + e.getClass().getSimpleName());
         } finally {
@@ -137,6 +210,12 @@ final class A11ySession {
                 LOCK.notifyAll();
             }
         }
+        return removed;
+    }
+
+    private static boolean listed(Context context) {
+        return A11yServiceList.contains(services(context), context.getPackageName(),
+                A11yBridge.class.getName());
     }
 
     /** Returns true if accessibility was off before. */
@@ -144,9 +223,11 @@ final class A11ySession {
         ContentResolver resolver = context.getContentResolver();
         boolean wasOff = Settings.Secure.getInt(
                 resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0;
-        Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        if (!Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                 A11yServiceList.add(services(context), context.getPackageName(),
-                        A11yBridge.class.getName()));
+                        A11yBridge.class.getName()))) {
+            throw new IllegalStateException();
+        }
         if (wasOff) {
             Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1);
         }

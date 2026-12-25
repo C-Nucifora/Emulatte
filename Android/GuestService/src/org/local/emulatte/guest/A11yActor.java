@@ -19,7 +19,8 @@ final class A11yActor {
         long display = RequestHandler.requireInteger(request, "display");
         long id = RequestHandler.requireInteger(request, "node");
         Object action = request.opt("action");
-        A11yBridge bridge = A11yBridge.require();
+        String grant = RequestHandler.requireString(request, "grant");
+        A11yBridge bridge = A11yBridge.require(context, grant);
         if (!GuestApplication.sharingAllowed(context)) {
             throw new RequestException("Unlock Android first.", "locked");
         }
@@ -30,6 +31,11 @@ final class A11yActor {
             AccessibilityNodeInfo node = shown.handle instanceof AccessibilityNodeInfo info
                     ? new AccessibilityNodeInfo(info) : null;
             if (node != null && (!node.refresh() || !isOn(node, display))) {
+                throw A11yBridge.stale();
+            }
+            // Refresh can wait for an app while the original session closes.
+            if (A11yBridge.require(context, grant) != bridge
+                    || !GuestApplication.sharingAllowed(context)) {
                 throw A11yBridge.stale();
             }
             done = node != null && perform(node, shown.isSecret(), action, request);

@@ -118,7 +118,7 @@
                 android:name="android.view.im"
                 android:resource="@xml/text_input_method" />
         </service>
-        <!-- Off except while a11y.session is open. The app turns it on itself. -->
+        <!-- Off except while a11y.connect is open. The app turns it on itself. -->
         <service
             android:name=".A11yBridge"
             android:exported="false"

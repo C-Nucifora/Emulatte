@@ -23,7 +23,7 @@ FIELD_TABLES = {
     "Accessibility": ("a11y.watch", "events.snapshot.nodes"),
 }
 # Streams whose events the README describes in sentences instead of a table.
-PROSE_EVENTS = {"a11y.session"}
+PROSE_EVENTS = {"a11y.connect"}
 # Lock table entries that are phrases rather than operation names.
 LOCK_PHRASES = {"Mac folder access": "folder.attach",
                 "content of notifications": "notifications.watch",

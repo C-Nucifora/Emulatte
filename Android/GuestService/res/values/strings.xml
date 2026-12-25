@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_bridge_description">Lets VoiceOver and Switch Control on your Mac read and control Android apps. Emulatte turns this on while one of them is running and off again afterwards.</string>
+    <string name="accessibility_bridge_description">With your permission, VoiceOver and Switch Control on your Mac can read text and use Android controls. This includes protected windows and private notifications in the open notification shade. Turn this service off to stop sharing. Use Emulatte Settings on your Mac to allow it again.</string>
 </resources>
