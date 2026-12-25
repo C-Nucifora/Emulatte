@@ -431,7 +431,8 @@ def check_shared_users(old, new, report):
     report.line("one signer per shared user", problems,
                 ", ".join(f"{user} {short(next(iter(after[user])))}" for user in sorted(after)),
                 "Sign every package of a shared user with the same key, and with OLD's",
-                "Android stops system_server at boot when they differ (ReconcilePackageUtils.java:285)")
+                "Two signers in one shared user stop system_server at boot (ReconcilePackageUtils.java:285). "
+                "After a change, members that were updated on the data disk no longer match")
 
 
 def check_versions(old, new, report):
