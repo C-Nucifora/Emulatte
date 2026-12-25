@@ -187,45 +187,128 @@ final class A11yStreamTest {
             A11yConsent allowed = revoked.begin(revoked.revision().toString());
             check(allowed.active() && !allowed.revoked());
         });
-        test("consent: a normal close saves, then removes the entry, and keeps the revision", () -> {
-            A11yConsent original = A11yConsent.fresh();
-            FakeDevice device = new FakeDevice(false);
-            A11yConsent closed = original.begin(original.revision().toString()).close(device);
-            equal(original, closed);
-            equal(List.of("save", "remove"), device.steps);
-            check(!device.listed);
+        test("consent: a normal close keeps the revision and other services", () -> {
+            for (String others : new String[] {null, OTHER}) {
+                A11yConsent original = A11yConsent.fresh();
+                FakeDevice device = new FakeDevice(original, others);
+                // The Mac reconnects with the same revision after a lost socket or an unbind.
+                for (int session = 0; session < 3; session++) {
+                    device.open(original);
+                    check(device.listed() && device.saved.active());
+                    equal(original, device.close());
+                    equal(original, device.saved);
+                    equal(others, device.services);
+                }
+                equal(List.of("remove", "save", "remove", "save", "remove", "save"), device.steps);
+            }
         });
-        test("consent: turning the service off while a close is saving revokes it", () -> {
+        test("consent: turning the service off sticks if the guest dies during a close", () -> {
+            List<String> lost = new java.util.ArrayList<>();
+            for (int off = 1; off <= 2; off++) {
+                // A death after the last step is a close that finished.
+                for (int death = off; death <= 3; death++) {
+                    A11yConsent original = A11yConsent.fresh();
+                    FakeDevice device = new FakeDevice(original, OTHER);
+                    device.open(original);
+                    device.offBefore = off;
+                    device.deathBefore = death;
+                    try {
+                        device.close();
+                    } catch (GuestDied expected) {
+                        // The next process only has what was saved and Android's list.
+                    }
+                    device.restart();
+                    A11yConsent recovered = device.close();
+                    equal(OTHER, device.services);
+                    if (device.turnedOff && !refuses(recovered, original)) {
+                        lost.add("off before step " + off + ", death before step " + death);
+                    }
+                }
+            }
+            equal(List.of(), lost);
+        });
+        test("consent: turning the service off after a death during a close sticks", () -> {
+            for (int death = 1; death <= 2; death++) {
+                A11yConsent original = A11yConsent.fresh();
+                FakeDevice device = new FakeDevice(original, OTHER);
+                device.open(original);
+                device.deathBefore = death;
+                try {
+                    device.close();
+                    throw new AssertionError("did not die");
+                } catch (GuestDied expected) {
+                    check(device.saved.active());
+                }
+                device.turnOff();
+                device.restart();
+                check(refuses(device.close(), original));
+            }
+        });
+        test("consent: a death while the entry and the record differ needs a new approval", () -> {
             A11yConsent original = A11yConsent.fresh();
-            String previous = original.revision().toString();
-            FakeDevice device = new FakeDevice(true);
-            A11yConsent closed = original.begin(previous).close(device);
-            check(closed.revoked() && !closed.active());
-            equal(closed, device.saved);
-            // The Mac still holds the old revision when it reconnects or Android restarts.
+            FakeDevice closing = new FakeDevice(original, null);
+            closing.open(original);
+            closing.deathBefore = 2;
             try {
-                device.saved.finish(false).begin(previous);
-                throw new AssertionError("turned the service on again");
-            } catch (RequestException e) {
-                equal("revoked", e.getCode());
+                closing.close();
+                throw new AssertionError("did not die");
+            } catch (GuestDied expected) {
+                check(!closing.listed() && closing.saved.active());
+            }
+            closing.restart();
+            check(refuses(closing.close(), original));
+
+            // An open saves the active flag before it adds the entry.
+            FakeDevice opening = new FakeDevice(original, null);
+            opening.saved = original.begin(original.revision().toString());
+            check(refuses(opening.close(), original));
+        });
+        test("consent: a list that Android does not store saves nothing", () -> {
+            for (boolean turnedOff : new boolean[] {false, true}) {
+                A11yConsent original = A11yConsent.fresh();
+                FakeDevice device = new FakeDevice(original, OTHER);
+                device.open(original);
+                device.storesList = false;
+                try {
+                    device.close();
+                    throw new AssertionError("took a failed write for a removal");
+                } catch (IllegalStateException expected) {
+                    equal(List.of("remove"), device.steps);
+                    check(device.listed() && device.saved.active());
+                }
+                device.storesList = true;
+                if (turnedOff) {
+                    device.turnOff();
+                }
+                A11yConsent recovered = device.close();
+                equal(turnedOff, refuses(recovered, original));
+                equal(OTHER, device.services);
             }
         });
         test("consent: an entry that is gone before the close is revoked once", () -> {
             A11yConsent original = A11yConsent.fresh();
-            FakeDevice device = new FakeDevice(false);
-            device.listed = false;
-            A11yConsent closed = original.begin(original.revision().toString()).close(device);
-            check(closed.revoked());
-            equal(List.of("save"), device.steps);
-            equal(closed, closed.close(device));
+            FakeDevice device = new FakeDevice(original, OTHER);
+            device.open(original);
+            device.turnOff();
+            A11yConsent closed = device.close();
+            check(closed.revoked() && refuses(closed, original));
+            equal(closed, device.close());
+            equal(OTHER, device.services);
         });
-        test("consent: cleanup without a session never changes the revision", () -> {
-            for (boolean turnedOff : new boolean[] {false, true}) {
-                A11yConsent idle = A11yConsent.fresh();
-                FakeDevice device = new FakeDevice(turnedOff);
-                equal(idle, idle.close(device));
-                equal(idle, device.saved);
-                check(!device.listed);
+        test("consent: recovery without a session never changes the record", () -> {
+            A11yConsent idle = A11yConsent.fresh();
+            A11yConsent revoked = idle.begin(idle.revision().toString()).finish(false);
+            for (A11yConsent consent : List.of(idle, revoked)) {
+                for (boolean listed : new boolean[] {false, true}) {
+                    FakeDevice device = new FakeDevice(consent, OTHER);
+                    if (listed) {
+                        // Someone turned the service on in Android.
+                        device.turnOn();
+                    }
+                    equal(consent, device.close());
+                    equal(consent, device.saved);
+                    equal(OTHER, device.services);
+                }
             }
         });
 
@@ -235,37 +318,95 @@ final class A11yStreamTest {
         }
     }
 
-    /** Android's list and the saved consent. The user can turn the service off during a save. */
+    /** Whether a Mac that still holds the old revision is turned away. */
+    private static boolean refuses(A11yConsent consent, A11yConsent old) {
+        try {
+            consent.begin(old.revision().toString());
+            return false;
+        } catch (RequestException e) {
+            equal("revoked", e.getCode());
+            return true;
+        }
+    }
+
+    private static final class GuestDied extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /**
+     * Android's list and the saved consent. The user can turn the service off, and the guest can
+     * die, before a step. A close takes two steps.
+     */
     private static final class FakeDevice implements A11yConsent.Device {
         final List<String> steps = new java.util.ArrayList<>();
-        boolean listed = true;
         A11yConsent saved;
-        private final boolean mOffDuringSave;
+        String services;
+        boolean storesList = true;
+        boolean turnedOff;
+        int offBefore;
+        int deathBefore;
 
-        FakeDevice(boolean offDuringSave) {
-            mOffDuringSave = offDuringSave;
-        }
-
-        @Override
-        public boolean listed() {
-            return listed;
-        }
-
-        @Override
-        public void save(A11yConsent consent) {
-            steps.add("save");
+        FakeDevice(A11yConsent consent, String others) {
             saved = consent;
-            if (mOffDuringSave) {
-                listed = false;
+            services = others;
+        }
+
+        void open(A11yConsent allowed) throws RequestException {
+            saved = saved.begin(allowed.revision().toString());
+            turnOn();
+        }
+
+        A11yConsent close() {
+            return saved.close(this);
+        }
+
+        void restart() {
+            offBefore = 0;
+            deathBefore = 0;
+        }
+
+        boolean listed() {
+            return A11yServiceList.contains(services, APP, BRIDGE);
+        }
+
+        void turnOn() {
+            services = A11yServiceList.add(services, APP, BRIDGE);
+        }
+
+        void turnOff() {
+            if (listed()) {
+                services = A11yServiceList.remove(services, APP, BRIDGE);
+                turnedOff = true;
+            }
+        }
+
+        private void step(String name) {
+            steps.add(name);
+            if (steps.size() == offBefore) {
+                turnOff();
+            }
+            if (steps.size() == deathBefore) {
+                throw new GuestDied();
             }
         }
 
         @Override
         public boolean remove() {
-            steps.add("remove");
-            boolean removed = listed;
-            listed = false;
-            return removed;
+            step("remove");
+            if (!listed()) {
+                return false;
+            }
+            if (!storesList) {
+                throw new IllegalStateException();
+            }
+            services = A11yServiceList.remove(services, APP, BRIDGE);
+            return true;
+        }
+
+        @Override
+        public void save(A11yConsent consent) {
+            step("save");
+            saved = consent;
         }
     }
 

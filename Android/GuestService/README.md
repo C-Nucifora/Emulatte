@@ -759,7 +759,11 @@ The guest records an active session in private device storage, adds `A11yBridge`
 
 If Android removes the component, the guest changes the revision and records the revocation before sending the `revoked` event. It checks even on socket loss. After a crash it checks the saved active flag against the list before cleanup. A temporary unbind with the component still listed sends `disconnected` and keeps the revision. The Mac can reconnect. Turning the service on in Android without a session does not keep it on.
 
-On a normal close the guest clears the active flag before removing its own entry. It sets `ACCESSIBILITY_ENABLED` back to 0 only if it was 0 and no other service is listed. After 5 seconds it asks any remaining connection to disable itself.
+On a normal close the guest removes its own entry, then clears the active flag. It sets `ACCESSIBILITY_ENABLED` back to 0 only if it was 0 and no other service is listed. After 5 seconds it asks any remaining connection to disable itself. If Android does not store the new list, the guest leaves the active flag set, asks the service to disable itself and refuses further sessions until its next start.
+
+Android cannot change the list and the guest's own record in one step. An active flag without an entry can mean that someone turned the service off, or that the guest stopped partway through opening or closing a session. The guest cannot tell these apart, so it treats both as a revocation. After such an interruption the Mac leaves sharing off until the user allows it again in Emulatte Settings, even if nobody changed anything in Android.
+
+Android also has no way to check and write the list in one step. If someone turns the service off after the guest reads the list to remove its own entry and before it writes the new one, the guest does not notice. The service is off, but the revision stays valid and the Mac can open another session. The same gap can undo a change to another service.
 
 **`a11y.watch`** streams one display. `display` takes the same IDs as `launch`. Without a session it fails with `code` `disabled`. If Android does not have that display now, `code` is `unavailable`, and the Mac tries again.
 

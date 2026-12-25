@@ -60,7 +60,7 @@ final class A11ySession {
                 .getSharedPreferences("accessibility", Context.MODE_PRIVATE);
     }
 
-    /** Commit before changing Settings. A failed write blocks further sessions in this process. */
+    /** A failed write blocks further sessions in this process. */
     private static void save(Context context, A11yConsent consent) {
         sConsent = null;
         if (!preferences(context).edit()
@@ -76,18 +76,13 @@ final class A11ySession {
     private static A11yConsent close(Context context, A11yConsent consent, boolean wasOff) {
         return consent.close(new A11yConsent.Device() {
             @Override
-            public boolean listed() {
-                return A11ySession.listed(context);
+            public boolean remove() {
+                return disable(context, wasOff);
             }
 
             @Override
             public void save(A11yConsent closed) {
                 A11ySession.save(context, closed);
-            }
-
-            @Override
-            public boolean remove() {
-                return disable(context, wasOff);
             }
         });
     }
@@ -219,8 +214,8 @@ final class A11ySession {
                     removed = close(context, sConsent, wasOff).revoked();
                 } else {
                     // Our entry may never have been listed, so its absence means nothing.
-                    save(context, sConsent.finish(true));
                     disable(context, wasOff);
+                    save(context, sConsent.finish(true));
                 }
             }
             gone = A11yBridge.await(false, DISCONNECT_TIMEOUT_MS);
@@ -264,7 +259,10 @@ final class A11ySession {
         return wasOff;
     }
 
-    /** Returns false, and changes nothing, if our entry has already gone. */
+    /**
+     * Returns false, and changes nothing, if our entry has already gone. Android has no way to
+     * compare and write in one step, so a change by someone else between the two is lost.
+     */
     private static boolean disable(Context context, boolean wasOff) {
         ContentResolver resolver = context.getContentResolver();
         // Read the list again. Any service can have been turned on or off in the meantime.
@@ -275,8 +273,10 @@ final class A11ySession {
             return false;
         }
         String others = A11yServiceList.remove(services, packageName, className);
-        Settings.Secure.putString(
-                resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others);
+        if (!Settings.Secure.putString(
+                resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others)) {
+            throw new IllegalStateException();
+        }
         if (wasOff && others == null) {
             Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0);
         }

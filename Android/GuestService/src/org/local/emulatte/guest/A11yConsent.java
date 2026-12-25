@@ -6,12 +6,13 @@ import java.util.UUID;
 record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked) {
     /** What {@link #close} needs from Android. */
     interface Device {
-        boolean listed();
+        /**
+         * Returns false, and changes nothing, if the entry has already gone. Throws if Android
+         * does not store the new list, so nothing is saved.
+         */
+        boolean remove();
 
         void save(A11yConsent consent);
-
-        /** Returns false, and changes nothing, if the entry has already gone. */
-        boolean remove();
     }
 
     static A11yConsent fresh() {
@@ -35,18 +36,13 @@ record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked
     }
 
     /**
-     * Saves before removing our own entry, so a crash in between does not look like a revocation.
-     * Someone can turn the service off while the save waits for the disk, so the removal checks
-     * again.
+     * Removes our own entry before saving. Android cannot change both at once. If the process dies
+     * in between, the next start sees an active session without an entry and revokes the permission.
+     * Saving first could lose the choice of someone who turned the service off.
      */
     A11yConsent close(Device device) {
-        boolean listed = device.listed();
-        A11yConsent closed = finish(listed);
+        A11yConsent closed = finish(device.remove());
         device.save(closed);
-        if (listed && !device.remove()) {
-            closed = finish(false);
-            device.save(closed);
-        }
         return closed;
     }
 }
