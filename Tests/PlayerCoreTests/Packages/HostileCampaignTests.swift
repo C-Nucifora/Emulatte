@@ -8,8 +8,9 @@
   /// read or refused with a `PackageError`, using under a second of CPU. A trap ends the whole
   /// test run: set HOSTILE_TRACE=1 to print each case before it starts.
   ///
-  /// The budget for the whole suite is 15 seconds in a debug build. It runs one case at a time:
-  /// running them together takes every test thread, and other tests' deadlines then pass.
+  /// The budget for the whole suite is 30 seconds in a debug build. It took 10 on Linux and 27 on
+  /// a hosted Mac. It runs one case at a time, because running them together held up every other
+  /// test in the target for 19 seconds.
   @Suite("Hostile inputs", .serialized, .timeLimit(.minutes(1)))
   struct HostileCampaignTests {
     static let seed: UInt64 = 0x1A5B_EC70
