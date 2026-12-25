@@ -346,7 +346,8 @@ public final class PackageArchive: Sendable {
       let high = try Self.number(
         root.attribute("versionCodeMajor", id: AndroidAttribute.versionCodeMajor))
       versionCode = low == nil && high == nil ? nil : (Int64(high ?? 0) << 32) | Int64(low ?? 0)
-      let sdk = root.first("uses-sdk")
+      // Android applies every uses-sdk element in turn, so the last one stands.
+      let sdk = root.children.last { $0.name == "uses-sdk" }
       minSdk = try Self.number(sdk?.attribute("minSdkVersion", id: AndroidAttribute.minSdkVersion))
       targetSdk = try Self.number(
         sdk?.attribute("targetSdkVersion", id: AndroidAttribute.targetSdkVersion))

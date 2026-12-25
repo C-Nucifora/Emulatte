@@ -123,6 +123,18 @@
       #expect(listed == [permission])
     }
 
+    /// Android parses every `uses-sdk` element, so the last one decides.
+    @Test func theLastSDKDeclarationCounts() throws {
+      let apk = try makeAPK(children: [
+        Node("uses-sdk", [("minSdkVersion", .int(21)), ("targetSdkVersion", .int(35))]),
+        Node("uses-sdk", [("minSdkVersion", .int(40)), ("targetSdkVersion", .int(25))]),
+      ])
+      let summary = try summary(of: apk)
+      #expect(summary.minSdk == 40)
+      #expect(summary.targetSdk == 25)
+      #expect(!summary.isInstallable)
+    }
+
     // MARK: Helpers
 
     /// An APK whose label is the first resource of the table.
