@@ -73,7 +73,7 @@ case ${0##*/} in
 import plistlib, sys
 key, kind, value, path = sys.argv[1:]
 info = plistlib.load(open(path, "rb"))
-info[key] = value == "true" if kind == "-bool" else value
+info[key] = {"-bool": lambda v: v == "true", "-integer": int}.get(kind, str)(value)
 plistlib.dump(info, open(path, "wb"))' "$2" "$3" "$4" "$last"
             exit
         fi
@@ -106,6 +106,8 @@ def make_key(bits=4096):
 
 KEY = make_key()
 DIGEST = hashlib.sha256(KEY).hexdigest()
+SEQUENCE, INDEX = 12, 1796428801
+FLOORS = ("--min-image-sequence", SEQUENCE, "--min-rollback-index", INDEX)
 
 
 def write(path, data="text"):
@@ -208,6 +210,7 @@ class ScriptCase(unittest.TestCase):
         self.answer("avo-vmm.entitlements", (RELEASE / "engine.entitlements").read_text())
         self.answer("verdict", "accepted\nsource=Notarized Developer ID\n")
         self.answer("stapled", "")
+        self.info(EmulatteMinimumImageSequence=SEQUENCE, EmulatteMinimumRollbackIndex=INDEX)
 
 
 class VerifyTests(ScriptCase):
@@ -225,7 +228,7 @@ class VerifyTests(ScriptCase):
         result = self.run_script("verify.sh", self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.make_notarized()
-        result = self.run_script("verify.sh", "--notarized", "--avb-digest", DIGEST, self.app)
+        result = self.run_script("verify.sh", "--notarized", "--avb-digest", DIGEST, *FLOORS, self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_entitlements_are_these_and_no_more(self):
@@ -329,6 +332,26 @@ class VerifyTests(ScriptCase):
             self.assertIn("needs the SHA-256", result.stdout)
         self.make_notarized()
         self.fails("a release needs --avb-digest")
+
+    def test_the_oldest_android_must_be_there_and_expected(self):
+        keys = ("EmulatteMinimumImageSequence", "EmulatteMinimumRollbackIndex")
+        self.assertIn("so this build takes any", self.run_script("verify.sh", self.app).stdout)
+        self.fails("needs EmulatteMinimumImageSequence .missing.", *FLOORS)
+        self.info(**{keys[0]: SEQUENCE})
+        self.fails(r"EmulatteMinimumRollbackIndex .missing.")
+        self.info(**{keys[1]: INDEX})
+        result = self.run_script("verify.sh", *FLOORS, self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("oldest Android: image sequence 12, rollback index 1796428801", result.stdout)
+        self.fails("expected 13 and", "--min-image-sequence", 13, "--min-rollback-index", INDEX)
+        for sequence, index in ((str(SEQUENCE), INDEX), (True, INDEX), (0, INDEX), (INDEX, SEQUENCE), (2**53 + 1, 2**53)):
+            with self.subTest((sequence, index)):
+                self.info(**dict(zip(keys, (sequence, index))))
+                self.fails("the oldest Android in Info.plist makes no sense")
+        self.make_notarized()
+        self.fails("a release needs --min-image-sequence", "--avb-digest", DIGEST)
+        self.info(**dict.fromkeys(keys))
+        self.fails("needs EmulatteMinimumImageSequence", "--avb-digest", DIGEST)
 
     def test_the_android_key_must_be_there_and_signed(self):
         key = self.app / "Contents" / avb_key.BUNDLED
@@ -461,6 +484,38 @@ class PackageTests(ScriptCase):
         self.assertEqual((self.output / "Contents" / avb_key.BUNDLED).read_bytes(), KEY)
         self.assertEqual((self.folder / "victim").read_text(), "text")
         self.assertEqual(avb_key.app_digest(self.output), DIGEST)
+
+    def test_a_release_names_the_oldest_android_it_takes(self):
+        self.make_notarized()
+        self.info(EmulatteMinimumImageSequence=None, EmulatteMinimumRollbackIndex=None)
+        self.answer("verdict", "rejected\nsource=Unnotarized Developer ID\n")
+        release = ("--avb-key", self.key, "--identity", "Developer ID Application: Example (TEAM)")
+        for values, pattern in (
+            ((), "Pass both"), (FLOORS[:2], "Pass both"), (FLOORS[2:], "Pass both"),
+            (("--min-image-sequence", INDEX, "--min-rollback-index", SEQUENCE), "look swapped"),
+            (("--min-image-sequence", 1, "--min-rollback-index", 1), "look swapped"),
+            (("--min-image-sequence", "012", "--min-rollback-index", INDEX), "not a whole number"),
+            (("--min-image-sequence", SEQUENCE, "--min-rollback-index", 2**53 + 1), "not a whole number"),
+            (("--min-image-sequence", "a[$(touch x)]", "--min-rollback-index", INDEX), "not a whole number"),
+        ):
+            with self.subTest(values):
+                result = self.package(*release, *values)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(pattern, result.stdout)
+                self.assertFalse(self.output.exists())
+        result = self.package(*release, *FLOORS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        info = plistlib.loads((self.output / "Contents/Info.plist").read_bytes())
+        self.assertEqual((info["EmulatteMinimumImageSequence"], info["EmulatteMinimumRollbackIndex"]), (SEQUENCE, INDEX))
+
+    def test_an_ad_hoc_build_may_leave_the_oldest_android_out(self):
+        result = self.package("--avb-key", self.key)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn(b"EmulatteMinimum", (self.output / "Contents/Info.plist").read_bytes())
+        self.assertIn("Pass both", self.package("--avb-key", self.key, *FLOORS[:2]).stdout)
+        result = self.package("--avb-key", self.key, *FLOORS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Oldest Android: image sequence 12", result.stdout)
 
     def test_there_is_no_package_without_a_good_key(self):
         pem = self.folder / "avb.pem"

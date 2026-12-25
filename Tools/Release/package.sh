@@ -16,6 +16,8 @@ Usage: $0 --avb-key FILE [options]
   --avb-key FILE           public key the Android images are signed with, the player-*.avbpubkey
                            file from Android/Image/release/release.py
   --identity NAME          "Developer ID Application: ..." (default: ad hoc, for testing)
+  --min-image-sequence N   oldest image package the app takes, needed with --identity
+  --min-rollback-index N   oldest rollback index the engine starts, needed with --identity
   --app PATH               development app (default: build/Emulatte.app)
   --engine DIR             holds avo-vmm and licenses (default: build/Engine)
   --renderer DIR           holds lib64 and licenses (default: build/Renderer)
@@ -33,12 +35,14 @@ app="$root/build/Emulatte.app"
 engine="$root/build/Engine"
 renderer="$root/build/Renderer"
 out="$root/build/release/Emulatte.app"
-sparkle='' sparkle_license='' feed='' public_key='' avb_key=''
+sparkle='' sparkle_license='' feed='' public_key='' avb_key='' min_sequence='' min_index=''
 while (( $# )); do
     (( $# >= 2 )) || usage
     case $1 in
         --avb-key) avb_key=$2 ;;
         --identity) identity=$2 ;;
+        --min-image-sequence) min_sequence=$2 ;;
+        --min-rollback-index) min_index=$2 ;;
         --app) app=$2 ;;
         --engine) engine=$2 ;;
         --renderer) renderer=$2 ;;
@@ -57,6 +61,14 @@ done
 # The release engine starts nothing without this key.
 [[ -n $avb_key ]] || die '--avb-key is missing. Pass the player-*.avbpubkey file that Android/Image/release/release.py wrote beside the images.'
 avb_digest=$(python3 -I "$here/avb-key.py" "$avb_key")
+checks=(--avb-digest "$avb_digest")
+# There is no default for a release. Only a person knows what may still start.
+if [[ $identity != - || -n $min_sequence$min_index ]]; then
+    [[ -n $min_sequence && -n $min_index ]] ||
+        die 'Pass both --min-image-sequence and --min-rollback-index. See "The oldest Android a release takes" in Tools/Release/README.md.'
+    problem=$(check_floors "$min_sequence" "$min_index") || die "$problem"
+    checks+=(--min-image-sequence "$min_sequence" --min-rollback-index "$min_index")
+fi
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || die 'Run this on an Apple silicon Mac.'
 [[ -f $app/Contents/Info.plist && -x $app/Contents/MacOS/Emulatte ]] ||
@@ -94,6 +106,10 @@ ditto --norsrc --noextattr --noqtn "$app" "$stage"
 rm -rf "$contents/_CodeSignature" "$contents/Frameworks/Sparkle.framework"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$contents/Info.plist"
+if [[ -n $min_sequence ]]; then
+    plutil -replace EmulatteMinimumImageSequence -integer "$min_sequence" "$contents/Info.plist"
+    plutil -replace EmulatteMinimumRollbackIndex -integer "$min_index" "$contents/Info.plist"
+fi
 
 # Remove first, so that a link in the development app can't send the copy elsewhere.
 rm -f "$contents/Resources/Emulatte.avbpubkey"
@@ -191,7 +207,7 @@ codesign "${flags[@]}" --entitlements "$app_entitlements" "$stage"
 if [[ $identity != - && $(signing_kind "$stage") != developerid ]]; then
     die "The identity \"$identity\" is not a Developer ID Application certificate."
 fi
-"$here/verify.sh" --avb-digest "$avb_digest" "$stage"
+"$here/verify.sh" "${checks[@]}" "$stage"
 
 check_replaceable_app "$out"
 if [[ -d $out ]]; then mv "$out" "$work/previous.app"; fi
@@ -201,3 +217,4 @@ if ! mv "$stage" "$out"; then
 fi
 echo "Packaged $out ($VERSION, build $BUILD)"
 echo "Android public key SHA-256 $avb_digest"
+if [[ -n $min_sequence ]]; then echo "Oldest Android: image sequence $min_sequence, rollback index $min_index"; fi

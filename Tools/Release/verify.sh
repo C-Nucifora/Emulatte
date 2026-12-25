@@ -9,8 +9,8 @@ here="$root/Tools/Release"
 # shellcheck source=Tools/Release/common.sh
 source "$here/common.sh"
 
-usage="Usage: $0 [--notarized] [--avb-digest SHA256] Emulatte.app"
-notarized='' avb_digest=''
+usage="Usage: $0 [--notarized] [--avb-digest SHA256] [--min-image-sequence N --min-rollback-index N] Emulatte.app"
+notarized='' avb_digest='' want_sequence='' want_index=''
 while [[ ${1-} == -* ]]; do
     case $1 in
         --notarized) notarized=yes; shift ;;
@@ -19,10 +19,15 @@ while [[ ${1-} == -* ]]; do
             avb_digest=$2
             shift 2
             ;;
+        --min-image-sequence) want_sequence=${2-}; shift; shift || die "$usage" ;;
+        --min-rollback-index) want_index=${2-}; shift; shift || die "$usage" ;;
         *) die "$usage" ;;
     esac
 done
 (( $# == 1 )) || die "$usage"
+if [[ -n $want_sequence$want_index ]]; then
+    problem=$(check_floors "$want_sequence" "$want_index") || die "$problem"
+fi
 [[ -d $1/Contents ]] || die "No app bundle at $1"
 app=$(cd "$1" && pwd -P)
 contents="$app/Contents"
@@ -194,6 +199,23 @@ elif [[ $kind == developerid ]]; then
     fail "a release needs --avb-digest with the SHA-256 on record. This bundle has $found"
 else
     warn "nobody said which Android public key to expect. This bundle has $found"
+fi
+# Everything outside the bundle can be edited by any program of this user, so the
+# oldest Android that may start has to be in here. Info.plist is signed.
+min_sequence=$(plist_integer "$contents/Info.plist" EmulatteMinimumImageSequence) || min_sequence=wrong
+min_index=$(plist_integer "$contents/Info.plist" EmulatteMinimumRollbackIndex) || min_index=wrong
+if [[ $min_sequence$min_index == missingmissing && $kind == adhoc && -z $want_sequence ]]; then
+    warn 'Info.plist does not say which Android images are too old, so this build takes any'
+elif [[ $min_sequence == missing || $min_index == missing ]]; then
+    fail "Info.plist needs EmulatteMinimumImageSequence ($min_sequence) and EmulatteMinimumRollbackIndex ($min_index)"
+elif ! problem=$(check_floors "$min_sequence" "$min_index"); then
+    fail "the oldest Android in Info.plist makes no sense: $problem"
+elif [[ -n $want_sequence && "$min_sequence $min_index" != "$want_sequence $want_index" ]]; then
+    fail "the oldest Android is sequence $min_sequence and rollback index $min_index, expected $want_sequence and $want_index"
+elif [[ -z $want_sequence && $kind == developerid ]]; then
+    fail "a release needs --min-image-sequence and --min-rollback-index from its record. This bundle has $min_sequence and $min_index"
+else
+    ok "oldest Android: image sequence $min_sequence, rollback index $min_index"
 fi
 # A developer engine starts any image. The usage text finds one under another
 # name, also inside Sparkle.

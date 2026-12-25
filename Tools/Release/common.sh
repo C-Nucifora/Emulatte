@@ -65,6 +65,32 @@ check_release_engine() {
     fi
 }
 
+# Prints a whole number from a plist, "missing", or "wrong" for any other type.
+# plutil prints the text "5" and the number 5 the same way, and the app doesn't.
+plist_integer() {
+    python3 -I -c '
+import plistlib, sys
+value = plistlib.load(open(sys.argv[1], "rb")).get(sys.argv[2])
+print("missing" if value is None else value if type(value) is int else "wrong")' "$1" "$2"
+}
+
+# Checks the oldest image sequence and rollback index that an app takes. Prints
+# what is wrong and fails. 2^53 is the most an image manifest can hold. A rollback
+# index counts seconds from 1970, so a small one means that the two are swapped.
+check_floors() {
+    local value
+    for value in "$1" "$2"; do
+        if [[ ! $value =~ ^[1-9][0-9]{0,15}$ ]] || (( value > 9007199254740992 )); then
+            echo "\"$value\" is not a whole number from 1 to 9007199254740992."
+            return 1
+        fi
+    done
+    if (( $2 < 1000000000 || $1 >= $2 )); then
+        echo "Sequence $1 and rollback index $2 look swapped. The index comes from the facts file of the images, such as 1796428801."
+        return 1
+    fi
+}
+
 # Replace an earlier output only if it is one of our app bundles.
 check_replaceable_app() {
     [[ -e $1 || -L $1 ]] || return 0
