@@ -1,0 +1,160 @@
+"""Run the scripted Gate 2 mode against a simulated guest and a simulated adb."""
+
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+from vdm_guest import Guest
+
+DRIVER = Path(__file__).resolve().parents[2] / "Android/GuestService/vdm/gate2.py"
+NEEDS_ADB = {"routing.displays", "routing.devices", "blocked.event", "replay.open.43",
+             "replay.open.43.stream", "replay.43", "top.43", "frame.43", "pixels.43",
+             "replay.source", "disconnect.displays", "disconnect.devices", "lock.session",
+             "lock.streams", "lock.displays", "unlock.session", "policy.node", "policy.denials"}
+
+
+def picture(path):
+    """Decode a PNG written by the driver. Returns its size and distinct RGB colours."""
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    offset, chunks = 8, {}
+    while offset < len(data):
+        size, kind = struct.unpack(">I4s", data[offset:offset + 8])
+        body = data[offset + 8:offset + 8 + size]
+        assert zlib.crc32(kind + body) == struct.unpack(">I", data[offset + 8 + size:][:4])[0]
+        chunks[kind] = chunks.get(kind, b"") + body
+        offset += 12 + size
+    width, height, depth, colour = struct.unpack(">IIBB", chunks[b"IHDR"][:10])
+    assert (depth, colour) == (8, 2)
+    rows = zlib.decompress(chunks[b"IDAT"])
+    assert len(rows) == height * (1 + width * 3)
+    return (width, height), {rows[i:i + 3] for i in range(1, 1 + width * 3, 3)}
+
+
+class ScriptTest(unittest.TestCase):
+    def gate(self, *options, adb=True, **faults):
+        """Run the driver. Returns its exit status, check rows and evidence folder."""
+        runtime = tempfile.TemporaryDirectory()
+        self.addCleanup(runtime.cleanup)
+        guest = Guest(runtime.name, **faults)
+        self.addCleanup(guest.close)
+        self.guest, self.folder = guest, Path(runtime.name) / "evidence"
+        command = [sys.executable, "-B", DRIVER, runtime.name, *options]
+        if "--probe" not in options:
+            command += ["--script", self.folder, "--timeout", "3", "--settle", "0.2"]
+            command += ["--adb", guest.adb] if adb else ["--no-adb"]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=180,
+                              env=dict(os.environ, FAKE_ADB=str(Path(runtime.name) / "adb.sock")))
+        rows = {}
+        for line in done.stdout.splitlines():
+            status, _, rest = line.partition(" ")
+            if status in ("PASS", "FAIL", "SKIP"):
+                name, _, evidence = rest.partition(": ")
+                self.assertNotIn(name, rows, "one line per check")
+                rows[name] = (status, evidence)
+        return done, rows
+
+    def named(self, rows, status):
+        return {name for name, (found, _) in rows.items() if found == status}
+
+    def test_every_scripted_row_passes(self):
+        done, rows = self.gate()
+        self.assertEqual(self.named(rows, "FAIL") | self.named(rows, "SKIP"), set(), done.stdout)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertGreaterEqual(set(rows), NEEDS_ADB | {
+            "apps", "session", "open.17", "open.17.stream", "open.42", "open.42.stream",
+            "open.displays", "launch.17", "top.17", "frame.17", "pixels.17", "launch.42",
+            "top.42", "frame.42", "pixels.42", "touch.17", "touch.42", "keys.42",
+            "keys.isolated", "ime.local", "ime.hide", "back.key", "back.empty", "close.42",
+            "close.42.stream", "resize.17", "resize.17.stream", "resize.17.frame",
+            "resize.17.touch", "disconnect.streams", "session.again", "session.association",
+            "gpu.open.17", "gpu.open.17.stream", "gpu.launch.17", "gpu.frame.17",
+            "unlock.association"})
+        self.assertIn("display 101", rows["open.displays"][1])
+        self.assertIn("display 102", rows["open.displays"][1])
+        self.assertIn("association 12 then 12", rows["session.association"][1])
+        self.assertRegex(rows["gpu.frame.17"][1], "resource 700[12]")
+        # The first frame is usually the empty display. The judged frame is the launched app.
+        self.assertEqual(picture(self.folder / "17-first.png")[0], (540, 900))
+        for name in ("17-launched.png", "42-launched.png", "17-touched.png", "42-typed.png",
+                     "42-ime-local.png", "42-ime-hide.png", "43-launched.png"):
+            size, colours = picture(self.folder / name)
+            self.assertEqual(size, (540, 900), name)
+            self.assertGreater(len(colours), 100, name)
+        self.assertEqual(picture(self.folder / "17-resized.png")[0], (720, 1000))
+        report = (self.folder / "report.txt").read_text()
+        self.assertEqual(report.count("PASS "), len(rows))
+        self.assertIn("0 failed, 0 skipped", report)
+        self.assertIn('"event": "blocked"', (self.folder / "messages.jsonl").read_text())
+        self.assertIn("EmulatteVDM", (self.folder / "logcat-vdm.txt").read_text())
+        shell = [c[1] for c in self.guest.commands if c[0] == "shell"]
+        self.assertIn("am start --display 101 -a android.intent.action.VIEW "
+                      "-d https://example.org/ -p org.cromite.cromite", shell)
+        self.assertIn("date '+%m-%d %H:%M:%S.000'", shell)
+        self.assertIn(["logcat", "-b", "all", "-d", "-t", "12-24 10:00:00.000"],
+                      self.guest.commands)
+
+    def test_rows_that_need_adb_are_skipped_without_it(self):
+        done, rows = self.gate(adb=False)
+        self.assertEqual(self.named(rows, "FAIL"), set(), done.stdout)
+        self.assertEqual(self.named(rows, "SKIP"), NEEDS_ADB)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(rows["disconnect.streams"][0], "PASS")
+        self.assertEqual(rows["gpu.frame.17"][0], "PASS")
+
+    def test_faults_fail_their_own_rows_only(self):
+        done, rows = self.gate(blank=True, stuck=True, no_lock=True, denial=True, gpu_fail=True)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.named(rows, "FAIL"), {
+            "pixels.17", "pixels.42", "pixels.43", "touch.17", "touch.42", "keys.42",
+            "back.key", "back.empty", "resize.17.frame", "gpu.frame.17", "lock.session",
+            "policy.denials"}, done.stdout)
+        self.assertEqual(self.named(rows, "SKIP"), {"lock.streams", "lock.displays"})
+        self.assertIn("1 colours", rows["pixels.17"][1])
+        self.assertIn("no empty event after 8 presses", rows["back.empty"][1])
+        self.assertIn('"code": -4', rows["gpu.frame.17"][1])
+        self.assertIn("stayed open after KEYCODE_SLEEP, mWakefulness=Asleep",
+                      rows["lock.session"][1])
+        self.assertIn("1 denials for player_guest_app", rows["policy.denials"][1])
+        # Rows that do not depend on the picture still pass.
+        for name in ("top.17", "top.42", "routing.devices", "close.42", "close.42.stream",
+                     "blocked.event", "top.43", "resize.17", "session.association",
+                     "lock.cleanup", "unlock.session"):
+            self.assertEqual(rows[name][0], "PASS", name)
+
+    def test_old_service_and_refused_device_are_explained(self):
+        done, rows = self.gate(old=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.named(rows, "FAIL"), {"session"})
+        self.assertIn("process from before the update", rows["session"][1])
+        # Nothing that needs a session can pass. The policy rows only need adb.
+        self.assertEqual(self.named(rows, "PASS"), {"apps", "policy.node", "policy.denials"})
+        done, rows = self.gate(denied=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Requires CREATE_VIRTUAL_DEVICE permission", rows["session"][1])
+
+    def test_probe_tells_a_new_service_from_an_old_or_locked_one(self):
+        done, _ = self.gate("--probe")
+        self.assertEqual((done.returncode, "has the virtual window streams" in done.stdout),
+                         (0, True), done.stdout + done.stderr)
+        done, _ = self.gate("--probe", old=True)
+        self.assertEqual((done.returncode, "lacks the virtual window streams" in done.stdout),
+                         (3, True), done.stdout + done.stderr)
+        done, _ = self.gate("--probe")
+        self.guest.asleep = True
+        done = subprocess.run([sys.executable, "-B", DRIVER, self.guest.folder, "--probe"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, "Android is locked" in done.stdout), (4, True))
+        with tempfile.TemporaryDirectory() as empty:
+            done = subprocess.run([sys.executable, "-B", DRIVER, empty, "--probe"],
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, "no answer" in done.stdout), (2, True))
+
+
+if __name__ == "__main__":
+    unittest.main()
