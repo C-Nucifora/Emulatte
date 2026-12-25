@@ -375,7 +375,7 @@ def check_keys(old, new, report):
         if release["beside"] not in (None, avb_key(release)):
             problems.append(f"the .avbpubkey file beside {label} is not the key in its vbmeta")
     report.line("AVB key", problems, was, "Sign NEW with the avb.pem that signed OLD",
-                "KeyMint mixes the boot key into every key blob, so the data disk could never be opened "
+                "KeyMint mixes the boot key into every key blob, so nothing would open the data disk "
                 "(keymint ta lib.rs:457, 631). The engine exits with 79 first")
 
     # Packages and APEXes that vanish take their data along.
@@ -502,7 +502,8 @@ def check_disks(old, new, report):
     report.line("fstab of userdata and metadata", problems,
                 f"{len(lines)} lines in {len(new['fstab'])} files are the same, {', '.join(options)}",
                 "Restore OLD's lines. A new disk layout needs a new data disk",
-                "init cannot mount the old disk and asks recovery to wipe it (init builtins.cpp:619)")
+                "With other encryption options init asks recovery to wipe the disk (init builtins.cpp:465). "
+                "With another file system or key folder /data does not mount and Android hangs (fs_mgr.cpp:1784)")
 
     settings = [{f"{part}:{key}": value for part, props in release["props"].items() for key, value in props.items()
                  if ENCRYPTION.fullmatch(key)} for release in (old, new)]
