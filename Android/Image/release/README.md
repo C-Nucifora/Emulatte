@@ -27,7 +27,7 @@ Android/Image/release/release.py "$HOME/emulatte-release" \
   --keys /path/to/private/keys --version 1
 ```
 
-Raise `--version` for every release, also if only the patch level changed. It ends up in the build fingerprint, which Android compares to notice an update, and in the [rollback indexes](#rollback-indexes). The fingerprint does not hold the patch level. Two releases with one number look the same to Android, so it skips its update steps.
+Raise `--version` for every release, also if only the patch level changed. It ends up in the build fingerprint, which Android compares to notice an update, and in the [rollback indexes](#rollback-indexes). The fingerprint does not hold the patch level. Two releases with one number look the same to Android, so it skips its update steps. `compare.py` and the app's rule for updates refuse such a pair. The engine's `update` does not compare fingerprints and would take it.
 
 The tool refuses a number that a `*.facts.json` in the work directory already has. Name the facts file or `manifest.json` of each release published from elsewhere with `--earlier FILE`. The tool cannot know of others.
 
@@ -69,7 +69,7 @@ Three services come with Cuttlefish and send Android's inside to the machine it 
 
 The six that stay are AOSP's. `base_system.mk` lists the first five for every build variant.
 
-`seriallogging` has to go before a release ships, because app logs hold private data. It stays until the engine has another sign that Android is up. Today that sign is the first byte of this log. Without it the engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. The plan is that init writes a few fixed marker lines to `/dev/kmsg`. They reach the engine through the kernel's console, `hvc0`, and not through this one, `hvc2`. An image without those lines still needs this service. Once the engine reads the lines, empty `WAITING` in `services.py`. `--drop-log-stream` removes the service from one build, to test that.
+`seriallogging` has to go before a release ships, because app logs hold private data. It stays for now. An engine that does not list `updates-in-place` may take the first byte of this log as the sign that Android is up. On an image without the service, such an engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. An engine that lists the word only writes the log to a file. Empty `WAITING` in `services.py` once a release has passed its tests with such an engine and no older one has to run releases. `--drop-log-stream` removes the service from one build, to test that.
 
 The tool stops if a service it should have removed is in the finished images. `compare.py` fails if a new release regains one.
 
@@ -84,6 +84,8 @@ The tool adds `avb_keys=` with that file to `fstab.postinstall`, and the signer 
 | No signature, or another key | It does not mount the partition and copies nothing. Those apps start slower at first |
 | A changed block | The kernel repairs it or restarts Android, as for any other partition |
 | The one from an older release of ours | It mounts it. `libfs_avb` has no rollback check here |
+
+The engine checks the partition too, at every start, and there the [rollback index](#rollback-indexes) counts. An engine that lists `updates-in-place` also gives Android the partition's signed contents and the partition table from memory, as it checked them. A change in the file after the start then has no effect. The hash tree still comes from the file.
 
 `--without-system-other` builds a release without the partition's contents and without the copy step. It is there to measure what the copy is worth.
 
@@ -116,7 +118,15 @@ Three published keys still appear in two packages. Two sit in files for nested V
 
 ## Verified boot
 
-This section describes a release engine, `avo-vmm`, that starts an image only if everything leads back to our AVB key. **That engine patch is not in this checkout yet.** One test release has booted under a build that has it, from before [Android checked `system_other`](#compiled-app-code-in-system_other). The app refuses a release engine that does not report `verified-boot`, and passes the key to one that does. The developer engine checks nothing and reports orange.
+This section describes a release engine, `avo-vmm`, that starts an image only if everything leads back to our AVB key. **That engine patch is not in this checkout yet.** Ask an engine what it does with `avo-vmm --features`.
+
+| Word | What the engine does |
+| --- | --- |
+| `verified-boot` | Checks the images as described here. The app refuses a release engine without the word, and passes the key to one that has it |
+| `min-rollback` | Knows `--avb-min-rollback` |
+| `updates-in-place` | Has the [update commands](#replace-a-release-and-keep-the-data) and keeps the rollback indexes as described below |
+
+What this guide says about `updates-in-place` comes from reading the engine's source at `c3f421d` and from running its image checks on Linux, not from a device. One test release has booted under an earlier build with `verified-boot`, from before [Android checked `system_other`](#compiled-app-code-in-system_other). The developer engine checks nothing and reports orange.
 
 `release.py` runs the same checks on the finished images, in [engine.py](engine.py), and stops if one fails.
 
@@ -126,8 +136,10 @@ This section describes a release engine, `avo-vmm`, that starts an image only if
 | Every chained vbmeta signed with the key that `vbmeta` names, with zero flags and no further chain | One key signs all. The five chains are `boot`, `init_boot`, `vbmeta_system`, `vbmeta_system_dlkm` and `vbmeta_vendor_dlkm` |
 | A rollback location other than 0 for each chain | Locations 2, 3, 1, 5 and 4 from the stock build. Ours must also differ from each other |
 | A signed hash for `boot`, `init_boot` and `vendor_boot` | The first two carry their own. The hash of `vendor_boot` is in `vbmeta` |
-| `system_other` signed with the same key, with a SHA-256 hash tree of 4 KiB blocks | The flow signs it. The engine allows an image without one. The flow does not |
+| `system_other` signed with the same key, with a SHA-256 hash tree of 4 KiB blocks | The flow signs it. The engine allows an image without one, and so does the flow with `--without-system-other` |
 | At most 64 KiB for each vbmeta, 2 GiB for each image it hashes and 1 MiB of partition table | The flow measures all three |
+
+For `update` the engine also reads four signed properties, `com.android.build.system.os_version` and the `security_patch` of `system`, `vendor` and `boot`. It refuses a new release that lacks one, or that has a lower version or date than the release in the instance. The flow stops if they are missing or differ from Android's own `ro.` properties, which the [facts file](#facts-for-the-packaging-step) holds.
 
 Android then gets `green`, `locked` and the digest of our key. Its init checks the vbmeta digest and dm-verity checks the other partitions as Android reads them.
 
@@ -147,13 +159,20 @@ The app must bring the file itself. The app's signature then protects it. Never 
 
 ### Rollback indexes
 
-The engine keeps the highest index each instance has run and refuses a lower one. It raises them when Android starts to log, which is after the data disk is mounted and before anyone unlocks it. If an update never gets that far, the older release still starts. After that there is no way back.
+The engine keeps the highest index of each signed struct for an instance and refuses a release with a lower one. When it raises them depends on the engine.
+
+| Engine | The indexes rise |
+| --- | --- |
+| Lists `updates-in-place` | When the instance is made, and at `update-confirm`. A pending update raises nothing |
+| Lists only `verified-boot` | At the first byte of Android's log, which is after the data disk is mounted and before anyone unlocks it |
 
 Stock uses 1796428800 in all seven signed structs, the time of the December 2026 patch level. The flow adds the release number to it. Release 3 has 1796428803. A later patch level is always higher, and so is a later release on the same one.
 
-The index is a security floor, not a way to go back. An instance that ran a release cannot return to an older one, whatever the index says. KeyMint upgrades its keys to the newer patch level and Android version and then refuses them under an older one. Two releases on the same patch level could share keys, but the older one would meet app data from its own future. Replace a bad release with a newer one.
+The index is a security floor. After an update is confirmed there is no way back, whatever the index says. KeyMint upgrades its keys to the newer patch level and Android version and then refuses them under an older one. Two releases on the same patch level could share keys, but the older one would meet app data from its own future. Replace a bad release with a newer one. Only a pending update can be [undone](#replace-a-release-and-keep-the-data).
 
-`--rollback N` gives a release the index of release N instead of its own. Leave the default.
+`--rollback N` gives a release the index of release N instead of its own. No instance that confirmed a release after N takes it. Leave the default.
+
+**Keep `--avb-min-rollback` at or below the previous release's index for as long as people update from it.** The app passes that floor to the engine, and it also holds for going back. If an update to release 2 is pending and the floor is release 2's index, `update --revert` ends with exit 78 and `rollback`. If release 2 does not start either, the person cannot reach their data until an app passes a lower floor. So leave the floor alone in the app version that brings release 2, and raise it later. `rollbackIndex` in the facts file of the oldest release that must still start is the right value.
 
 ### When the engine refuses
 
@@ -161,6 +180,8 @@ The index is a security floor, not a way to go back. An instance that ran a rele
 | --- | --- |
 | 78 | The image did not pass. The last line on standard error reads `error: verified boot: <partition>: <word>: <reason>`. Nothing ran, unless dm-verity found the damage later |
 | 79 | The instance's disks were made in another boot state or with another key. They are unchanged |
+
+An engine that lists `updates-in-place` has more codes. 80 means that an update did not happen, 81 that the instance is busy, missing or damaged, or that an earlier engine made it, and 82 that Android asked to erase its data while an update is pending. **Never erase the data of a pending update.** Go back instead.
 
 KeyMint ties its keys to the boot key and the locked state. That is why an instance made with the developer engine cannot open its data under the release engine. Start release instances fresh.
 
@@ -186,7 +207,7 @@ The kernel's own count, also of successful repairs only, is in the device's stat
 
 - The partition table in `super` is unsigned, as on any Android device. It can point a partition at other blocks, but dm-verity then refuses their contents. The table has two copies and Android reads the second when it refuses the first. The tool wants both to be the same and `system_b` to be named once.
 - The empty `userdata.img` template is unsigned. The engine's `--data-size-gib` avoids it.
-- Whoever can write to the instance folder can delete the stored rollback indexes.
+- Whoever can write to the instance folder can change the stored rollback indexes. The floor in `--avb-min-rollback` is out of their reach, because the signed app passes it.
 
 ## Replace a release and keep the data
 
@@ -203,8 +224,9 @@ The tool reads both from the finished images. It prints one line for each check 
 | Same AVB key | KeyMint binds every key to it. The data disk stays shut for good |
 | Every package and APEX still there, with the same signers | Android deletes the data of a system package that is gone. Another signer breaks permissions and shared user IDs |
 | Same shared user IDs, and one signer for each | A package that moves loses its files. Two signers in one shared user stop the boot |
-| Another fingerprint | Android skips its update steps |
+| Another fingerprint | Android skips its update steps. The engine does not check this |
 | No lower rollback index | The engine refuses the image |
+| A signed Android version and signed patch dates that match Android's own | The engine's `update` goes by the signed ones and refuses a release without them |
 | No lower SDK level, OS version or patch level | KeyMint upgrades its keys to a new level and refuses them under an older one |
 | No lower app or APEX version | The app meets data from its own future |
 | Same `userdata` and `metadata` lines in the fstab, same encryption settings, same page size | Android hangs without the data disk, or init asks for a wipe |
@@ -213,16 +235,31 @@ The tool reads both from the finished images. It prints one line for each check 
 
 A failed line gives the reason with its place in the Android source, and the fix.
 
-### Swap two files in one step
+### With the engine's update commands
 
-An instance has its own `super.img` and `vbmeta.img`. The engine reads the other seven from the release folder. An update must replace both or neither, and start the engine with the new folder.
+Use these if `avo-vmm --features` lists `updates-in-place`. The engine must not run.
 
-| Half done | What the engine's check at the start says |
+```sh
+avo-vmm update NEW-FOLDER --instance DIR --avb-key FILE --avb-min-rollback INDEX
+avo-vmm update --revert --instance DIR --avb-key FILE --avb-min-rollback INDEX
+```
+
+The first copies the new release into the instance and clones the data disks. The next start runs the new release on the clones, and the old release and its disks stay as they were. The instance is then `pending`. The image folder on the command line of a start has no effect once there is an instance, so starting with another folder is not an update.
+
+- **Confirm** with `update-confirm <number>` on `control.sock`, once the guest service answers `image.info` with the `fingerprint` from the new release's facts file. `avo-vmm state` prints the number. The service starts after the first unlock, so a person at the lock screen has not failed. The engine does not look at the fingerprint itself.
+- **Go back** with `--revert` at any time before that. The old release continues with its own disks, also if the new one had a later patch level. What the person did since the update is lost. The [floor](#rollback-indexes) must permit the old release.
+- **A mixed release** is refused before anything runs, with exit 78 and `<partition>: hash`. The engine compares one block of each partition in `super.img` with the signatures.
+
+### By hand, with an older engine
+
+An engine that lists `verified-boot` and not `updates-in-place` keeps `super.img` and `vbmeta.img` in the instance and reads the other images from the release folder. Swap both files in one step and start it with the new folder.
+
+| Half done | What the check at the start says |
 | --- | --- |
 | `vbmeta.img` is old, or the folder is | Exit 78, `vendor_boot: hash` |
 | `super.img` is old | **It passes.** Of `super` it checks only `system_other`, which is signed on its own |
 
-In the second case dm-verity should stop Android when it reads the first block, with exit 78 and `super: hash`. Once the new release has run, the old `system_other` gives exit 78 and `rollback` at the start. So write both files under other names, sync them, and record that a swap is under way before you rename the first. After a crash, finish the swap or undo it before the next start.
+In the second case dm-verity should stop Android when it reads the first block. This is for tests only. An instance made that way does not start under an engine that lists `updates-in-place`, which answers with exit 81.
 
 The tool compares two releases. It cannot see what an app does to its own data, or whether NEW boots.
 
@@ -267,22 +304,21 @@ Use a fresh instance, the release engine and the key file from the same run.
 2. `ro.boot.verifiedbootstate` is `green`, `ro.boot.vbmeta.device_state` is `locked` and `ro.boot.veritymode` is `enforcing`.
 3. `kernel.log` has no `Compiling SELinux policy` line, no AVB error and no APEX activation failure. That line means init rejected the precompiled policy.
 4. Install an app and save a file. After a clean shutdown and a second start both are still there.
-5. `avb.rollback` in the instance folder holds seven lines with the index the tool printed. A release built with `--drop-log-stream` needs an engine that [does not rely on the log](#services-that-report-to-the-host).
+5. The stored rollback index is the one the tool printed. With `updates-in-place`, `avo-vmm state` shows it as `rollback=`. An older engine writes seven lines to `avb.rollback` in the instance folder.
 6. The guest service answers the app. Open two apps, resize them, type and touch in both.
 7. The composer, KeyMint, Gatekeeper and camera APEXes are active.
 8. Fingerprint, `ro.build.type`, `ro.debuggable`, `ro.adb.secure` and `ro.emulatte.*` have the released values.
 9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running. `getprop` shows no `init.svc.socket_vsock_proxy` or `init.svc.tombstone_transmit`.
 10. An APK signed with the public AOSP platform key installs as an ordinary app. It gets no signature permission and cannot join `android.uid.system`.
 11. WebView, networking, sound, camera, clipboard, file sharing and clean shutdown work.
-12. Release 2 with the same keys opens release 1's data, once the app can update an instance. Today it treats a new image as a new instance.
-
+12. With `updates-in-place`, `update` to release 2 with the same keys keeps release 1's data, and so does `--revert` before it is confirmed.
 13. On the first boot `kernel.log` has a `Built verity table` line for `system_b`, `/postinstall` is mounted, and the log says `cppreopts took` with a time.
 
 Then check the refusals, each on a copy of a stopped instance.
 
 - One changed byte in `boot.img` gives exit 78 and `boot: hash`. Another key file gives `vbmeta: key`.
-- An index in `avb.rollback` raised by one gives exit 78 and `rollback`.
-- Damage in a partition that dm-verity guards gives exit 78 and `super: hash`. One changed byte is not enough. The partitions carry error correction and the kernel repairs small damage, then boots. Overwrite a block and the partition's error correction data too.
+- `--avb-min-rollback` with the release's index plus one gives exit 78 and `rollback`, if the engine lists `min-rollback`.
+- Damage in a partition that dm-verity guards gives exit 78 and `hash`. The engine names the partition, or `super` if it is an older one or can't tell. One changed byte is not enough. The partitions carry error correction and the kernel repairs small damage, then boots. Overwrite a block and the partition's error correction data too.
 
 Run the offline tests from the repository root.
 
