@@ -8,6 +8,7 @@ on:
     paths: &engine-paths
       - 'Tools/Engine/**'
       - '!Tools/Engine/renderer-patches/**'
+      - '!Tools/Engine/moltenvk-patches/**'
       - '!Tools/Engine/renderer-source.sh'
       - '!Tools/Engine/build-renderer.sh'
       - '!Tools/Engine/renderer.sources'

@@ -23,6 +23,7 @@ CI_EXCEPTIONS = {
 
 RENDERER = (
     "Tools/Engine/renderer-patches/**",
+    "Tools/Engine/moltenvk-patches/**",
     "Tools/Engine/renderer-source.sh",
     "Tools/Engine/build-renderer.sh",
     "Tools/Engine/renderer.sources",
@@ -39,7 +40,7 @@ PATHS = {
         "Tools/Engine/**", *("!" + path for path in RENDERER),
         "ThirdParty/**", "!ThirdParty/ANGLE/**", ".github/workflows/engine.yml",
     ),
-    "renderer": (*RENDERER, "ThirdParty/ANGLE/**", ".github/workflows/renderer.yml"),
+    "renderer": (*RENDERER, "ThirdParty/ANGLE/**", "Tests/Renderer/**", ".github/workflows/renderer.yml"),
 }
 
 
