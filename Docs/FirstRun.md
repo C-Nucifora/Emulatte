@@ -1,23 +1,36 @@
 # First run on macOS
 
-This guide lists the checks for a first run with an Android image. It records no results of its own. Treat an app's compatibility and performance as **unmeasured** until you have logged them as the last section describes.
+Start with an Apple silicon Mac running macOS 15 or later. Follow the [build instructions](../README.md#build-and-run-from-source) to make the app, developer engine, renderer and Android 17 image. The image includes Emulatte Guest Service. Google Play is unavailable.
 
-You'll need an Apple silicon Mac running macOS 15 or later, the [player and engine](../Tools/Engine/README.md) and an [Android 17 arm64 `user` image](../Android/Image/README.md) with Emulatte Guest Service. Build the image yourself, or download a signed package as described below. Google Play is unavailable.
+Use the [repacked development image](../Android/Image/remix/README.md) on an isolated network and keep personal data off it. It uses public test keys and starts adb. See [what has run on a Mac](../README.md#state-of-the-project) and [record your own results](#record-each-run) for each app you try.
 
 ## Start or connect
 
 Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
 
+### Local engine
+
+1. Choose **Local engine**. For a repacked development image, set **Engine** to `build/Engine/avo-vmm-dev`. Check that **Development setup** appears. Leave **Android public key** empty.
+2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Image Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
+3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB. The sparse disk takes up space on the Mac as Android writes to it.
+4. Click **Start Android**. Once the app list appears, check that **Data disk** shows the capacity as read-only. Continue with [unlocking Android](#unlock-android).
+
+If Emulatte asks for a public key for a development image, check the engine filename. Build `avo-vmm-dev` with `Tools/Engine/build-avo-vmm.sh --dev`. A Developer ID build of the app accepts only verified images. Use the local development app for this check.
+
+### Running engine
+
+If the engine is already running, choose **Running engine** and select the private **Socket folder** containing `control.sock` and `vsock.sock`. Click **Connect**. Use one display manager per VM. **Disconnect** leaves Android running.
+
 ### Test a signed download
 
-There is no public image host yet. The app ships with an empty `EmulatteImageManifestURL`
-string and an empty `EmulatteImagePublicKeys` array in Info.plist. Set the string to
-the HTTPS URL of `manifest.json` and the array to one or more P-256 public keys in PEM
-format. Raise `ImageSource.minimumSequence` from 1 before shipping a release that must
-reject older packages on a new Mac.
+This optional check needs your own HTTPS host. There is no public download yet.
+You can test the download separately from starting Android. For a packaged app,
+follow the [release guide](../Tools/Release/README.md) to configure the manifest
+URL, public keys and oldest supported release.
 
 To test a [signed package](../Tools/Release/image-package.md) without editing the bundle,
-quit the app and run the executable with both variables set. Use your own HTTPS host.
+quit the development app. Replace the example URL with your manifest URL and use the
+P-256 public key for the package in PEM format.
 
 ```sh
 EMULATTE_IMAGE_MANIFEST_URL=https://example.invalid/android/manifest.json \
@@ -34,21 +47,14 @@ that supports sparse files and clones. It excludes filesystem metadata and futur
 data disk writes. Cancel partway through, relaunch and choose **Download Android**
 again. The store reuses saved parts if the server supports range requests.
 
-After import, choose **Start Android**. A development build still needs a local engine.
-To use your own images, choose **Choose Image Folder…** instead of downloading.
-For an update with identical images, stop Android and choose **Install Update**.
-The instance keeps its data disk. If any image changes, the app shows a notice.
-It cannot migrate the data disk to the new build.
-
-### Local engine
-
-1. Set **Engine** to `build/Engine/avo-vmm` and **Android images** to the unpacked image folder. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
-2. For a new instance, keep the suggested 64 GiB in **New data disk** or enter another positive whole number of GiB. The sparse disk takes up space on the Mac as Android writes to it.
-3. Click **Start Android**. Emulatte saves a private snapshot of the images. Check that **Data disk** now shows the capacity as read-only.
-
-### Running engine
-
-Choose the private **Socket folder** containing `control.sock` and `vsock.sock`. Click **Connect**. Use one display manager per VM. **Disconnect** leaves Android running.
+To boot a [release image](../Android/Image/release/README.md), check that
+`build/Engine/avo-vmm --features` lists `verified-boot`. If it is missing,
+stop after testing the download. With a compatible engine, choose **Local engine**,
+set **Engine** to `build/Engine/avo-vmm` and set **Android public key** to the
+trusted `.avbpubkey` from the image signing system. This key verifies Android.
+The PEM key above verifies the download manifest. Keep the private keys off the Mac.
+Start a fresh instance for the first verified boot. Android ties its data to the
+boot state and signing key.
 
 ### Unlock Android
 
