@@ -1,0 +1,480 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 12:18:18 +1000
+Subject: [PATCH] discard microphone input when sharing stops
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs | 311 ++++++++++++++++++++---------
+ 1 file changed, 220 insertions(+), 91 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index 9df1415991761ac5fdd14f5e3ee448fc1d96d513..712d43098615fb4ef3374ddd60c140cac076569d 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -187,6 +187,18 @@ struct Stream {
+     stats: Stats,
+ }
+ 
++impl Stream {
++    fn clear_recording(&mut self) {
++        self.captured.clear();
++        self.priming = true;
++    }
++
++    fn current_capture(&self, tag: &Tag, microphone: &Microphone) -> bool {
++        let current = self.audio.as_ref().and_then(|audio| audio._tag.as_deref());
++        self.started && microphone.allowed() && current.is_some_and(|current| std::ptr::eq(current, tag))
++    }
++}
++
+ /// A running stream: an AudioQueue (once it is open), or a clock when Core
+ /// Audio has no device.
+ struct Audio {
+@@ -235,11 +247,17 @@ static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+ /// opened, so macOS never asks for it; turning it off closes one that is
+ /// open, and turning it on opens it for a recording that is already running.
+ /// The process's: it lasts through guest reboots.
+-pub static MICROPHONE: Microphone = Microphone { open: open_microphone, allowed: AtomicBool::new(true), devices: Mutex::new(Vec::new()) };
++pub static MICROPHONE: Microphone = Microphone {
++    open: open_microphone,
++    close: close_microphone,
++    allowed: AtomicBool::new(true),
++    devices: Mutex::new(Vec::new()),
++};
+ 
+ pub struct Microphone {
+     /// Opens the Mac's microphone for a capture run (`open_microphone`).
+-    open: fn(Arc<Mutex<State>>, u64, Params, Arc<Tag>),
++    open: fn(Arc<Mutex<State>>, Params, Arc<Tag>),
++    close: fn(QueueRef),
+     allowed: AtomicBool,
+     /// Every machine's sound device, to close its microphone.
+     devices: Mutex<Vec<Weak<Mutex<State>>>>,
+@@ -251,52 +269,37 @@ impl Microphone {
+     }
+ 
+     pub fn set(&self, allowed: bool) {
++        // Serialize changes of mind. A later grant must not expose any of
++        // the previous grant's buffers, even while a queue is opening.
++        let mut devices = self.devices.lock().unwrap();
+         self.allowed.store(allowed, Ordering::Release);
+-        if allowed {
+-            for (state, id, params, tag) in self.silent_recordings() {
+-                (self.open)(state, id, params, tag);
+-            }
+-            return;
+-        }
+-        let queues: Vec<QueueRef> = {
+-            let mut devices = self.devices.lock().unwrap();
+-            devices.retain(|device| device.strong_count() > 0);
+-            devices
+-                .iter()
+-                .filter_map(Weak::upgrade)
+-                .filter_map(|state| state.lock().unwrap().streams[CAPTURE].audio.as_mut().and_then(|audio| audio.queue.take()))
+-                .collect()
+-        };
+-        if !queues.is_empty() {
+-            eprintln!("[vmm] sound: the Mac's microphone is closed; Android records silence");
+-        }
+-        for queue in queues {
+-            // Never under a lock: callbacks in flight take the device's.
+-            unsafe {
+-                AudioQueueStop(queue.0, 1);
+-                AudioQueueDispose(queue.0, 1);
++        devices.retain(|device| device.strong_count() > 0);
++        for state in devices.iter().filter_map(Weak::upgrade) {
++            let mut guard = state.lock().unwrap();
++            let entry = &mut guard.streams[CAPTURE];
++            if allowed {
++                let Some(audio) = entry.audio.as_ref().filter(|audio| entry.started && audio.queue.is_none()) else { continue };
++                let (Some(params), Some(tag)) = (entry.params, audio._tag.clone()) else { continue };
++                drop(guard);
++                (self.open)(state, params, tag);
++            } else {
++                entry.clear_recording();
++                let Some(audio) = entry.audio.as_mut() else { continue };
++                // Keep the guest clock's run id. Only the new tag can
++                // install a queue or supply samples after a later grant.
++                let next = Arc::new(Tag { state: Arc::downgrade(&state), stream: CAPTURE, id: audio.id });
++                let old = audio._tag.replace(next);
++                let queue = audio.queue.take();
++                drop(guard);
++                // The callback borrows the old tag until disposal finishes.
++                if let Some(queue) = queue {
++                    (self.close)(queue);
++                }
++                drop(old);
+             }
+         }
+     }
+ 
+-    /// Capture runs without a microphone. One that is just opening counts too:
+-    /// `install_microphone` keeps the first of the two.
+-    fn silent_recordings(&self) -> Vec<(Arc<Mutex<State>>, u64, Params, Arc<Tag>)> {
+-        let devices: Vec<_> = self.devices.lock().unwrap().iter().filter_map(Weak::upgrade).collect();
+-        devices
+-            .into_iter()
+-            .filter_map(|state| {
+-                let (id, params, tag) = {
+-                    let state = state.lock().unwrap();
+-                    let entry = &state.streams[CAPTURE];
+-                    let audio = entry.audio.as_ref().filter(|audio| entry.started && audio.queue.is_none())?;
+-                    (audio.id, entry.params?, audio._tag.clone()?)
+-                };
+-                Some((state, id, params, tag))
+-            })
+-            .collect()
+-    }
+-
+     fn register(&self, state: &Arc<Mutex<State>>) {
+         self.devices.lock().unwrap().push(Arc::downgrade(state));
+     }
+@@ -317,6 +320,8 @@ impl Sound {
+         let paused = Arc::downgrade(&state);
+         crate::pause::GATE.observe(Box::new(move |pause| {
+             let Some(state) = paused.upgrade() else { return false };
++            // Revocation can dispose input even with the vCPUs parked.
++            let _devices = MICROPHONE.devices.lock().unwrap();
+             let queues: Vec<QueueRef> = {
+                 let mut state = state.lock().unwrap();
+                 let audios = state.streams.iter_mut().filter_map(|s| s.audio.as_mut());
+@@ -483,7 +488,7 @@ impl Sound {
+             self.install(stream, Audio::new(id, Some(tag.clone())));
+             spawn_clock(&self.state, stream, id, params);
+             if MICROPHONE.allowed() {
+-                open_microphone(self.state.clone(), id, params, tag);
++                open_microphone(self.state.clone(), params, tag);
+             }
+         } else {
+             self.install(stream, Audio::new(id, Some(tag.clone())));
+@@ -502,8 +507,7 @@ impl Sound {
+         entry.started = true;
+         entry.audio = Some(audio);
+         if stream == CAPTURE {
+-            entry.captured.clear();
+-            entry.priming = true;
++            entry.clear_recording();
+         }
+     }
+ 
+@@ -721,7 +725,11 @@ unsafe fn enqueue(queue: QueueRef, buffer: *mut AudioQueueBuffer, dry: bool, rat
+ /// and Android heard a period of silence cut into speech.) Silence goes over
+ /// until the slack is recorded: at the start, before the microphone is up,
+ /// and again whenever it fell behind.
+-fn record_period(active: &mut Active, stream: &mut Stream, params: Params) {
++fn record_period(active: &mut Active, stream: &mut Stream, params: Params, allowed: bool) {
++    // Off sets the permission flag before waiting for the device lock.
++    if !allowed {
++        stream.clear_recording();
++    }
+     release_stale(active, RX, stream);
+     let Some(chain) = stream.pending.pop_front() else { return };
+     let room = chain.writable_len().saturating_sub(STATUS_LEN);
+@@ -790,7 +798,7 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+             if stream == PLAYBACK {
+                 play_period(active, entry, id, params);
+             } else {
+-                record_period(active, entry, params);
++                record_period(active, entry, params, MICROPHONE.allowed());
+                 report_stats(entry, CAPTURE);
+             }
+         }
+@@ -972,26 +980,40 @@ fn report_stats(stream: &mut Stream, kind: usize) {
+     stats.longest = Duration::ZERO;
+ }
+ 
+-/// Gives a capture run its microphone. False when the run is over, has one
+-/// already, or may not have one.
+-fn install_microphone(state: &Mutex<State>, id: u64, queue: QueueRef, microphone: &Microphone) -> bool {
++fn close_microphone(queue: QueueRef) {
++    unsafe {
++        AudioQueueStop(queue.0, 1);
++        AudioQueueDispose(queue.0, 1);
++    }
++}
++
++/// The opener owns the queue until this succeeds. An intervening off/on
++/// changes the tag even when the guest has kept the same recording running.
++fn install_microphone(state: &Mutex<State>, tag: &Tag, queue: QueueRef, microphone: &Microphone) -> bool {
+     let mut state = state.lock().unwrap();
+     let entry = &mut state.streams[CAPTURE];
+-    match entry.audio.as_mut().filter(|audio| audio.id == id && audio.queue.is_none() && entry.started && microphone.allowed()) {
+-        Some(audio) => {
+-            audio.queue = Some(queue);
+-            true
+-        }
+-        None => false,
++    if !entry.current_capture(tag, microphone) {
++        return false;
+     }
++    let Some(audio) = entry.audio.as_mut().filter(|audio| audio.queue.is_none()) else { return false };
++    audio.queue = Some(queue);
++    true
+ }
+ 
+ /// Opens the Mac's microphone for one capture run, off the vCPU thread.
+-fn open_microphone(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>) {
++fn open_microphone(state: Arc<Mutex<State>>, params: Params, tag: Arc<Tag>) {
+     if muted() {
+         return;
+     }
+     let _ = std::thread::Builder::new().name("avo-microphone".into()).spawn(move || {
++        let wanted = || {
++            let guard = state.lock().unwrap();
++            let entry = &guard.streams[CAPTURE];
++            entry.current_capture(&tag, &MICROPHONE) && entry.audio.as_ref().is_some_and(|audio| audio.queue.is_none())
++        };
++        if !wanted() {
++            return;
++        }
+         let (queue, buffers) = match open_queue(CAPTURE, &params, &tag) {
+             Ok(opened) => opened,
+             Err(status) => {
+@@ -1002,24 +1024,26 @@ fn open_microphone(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<T
+         for buffer in buffers {
+             unsafe { AudioQueueEnqueueBuffer(queue.0, buffer.0, 0, std::ptr::null()) };
+         }
+-        // macOS asks for permission here the first time.
++        if !wanted() {
++            unsafe { AudioQueueDispose(queue.0, 1) };
++            return;
++        }
++        // macOS may wait for permission here. No device lock is held.
+         let status = unsafe { AudioQueueStart(queue.0, std::ptr::null()) };
+-        // Kept from Android meanwhile: closed again (checked under the lock
+-        // `MICROPHONE.set` takes too, so one of the two closes it).
+-        if status == 0 && install_microphone(&state, id, queue, &MICROPHONE) {
+-            // Paused while it opened: the gate's resume starts it again.
++        if status == 0 {
++            // Pause while the opener still owns the queue. Once installed,
++            // a stop or revocation can dispose it immediately.
++            let _devices = MICROPHONE.devices.lock().unwrap();
+             if crate::pause::is_paused() {
+                 unsafe { AudioQueuePause(queue.0) };
+             }
+-        } else {
+-            if status != 0 {
+-                eprintln!("[vmm] sound: cannot record from the Mac's microphone (OSStatus {status}); recording silence");
+-            }
+-            unsafe {
+-                AudioQueueStop(queue.0, 1);
+-                AudioQueueDispose(queue.0, 1);
++            if install_microphone(&state, &tag, queue, &MICROPHONE) {
++                return;
+             }
++        } else {
++            eprintln!("[vmm] sound: cannot record from the Mac's microphone (OSStatus {status}); recording silence");
+         }
++        close_microphone(queue);
+     });
+ }
+ 
+@@ -1276,13 +1300,26 @@ extern "C" fn recorded(user: *mut c_void, queue: AudioQueueRef, buffer: *mut Aud
+     let Some(state) = tag.state.upgrade() else { return };
+     let mut state = state.lock().unwrap();
+     let stream = &mut state.streams[tag.stream];
+-    if stream.audio.as_ref().map(|audio| audio.id) != Some(tag.id) || !stream.started {
+-        return;
+-    }
+-    // The clock hands it to the guest.
+     let bytes = unsafe { std::slice::from_raw_parts((*buffer).data as *const u8, (*buffer).size as usize) };
+-    keep_recorded(stream, bytes);
+-    unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, std::ptr::null()) };
++    if capture_buffer(stream, tag, QueueRef(queue), bytes, &MICROPHONE) {
++        unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, std::ptr::null()) };
++    }
++}
++
++/// Whether this callback should give the buffer back to its queue.
++fn capture_buffer(stream: &mut Stream, tag: &Tag, queue: QueueRef, bytes: &[u8], microphone: &Microphone) -> bool {
++    if !stream.current_capture(tag, microphone) {
++        return false;
++    }
++    // Early callbacks may recycle their buffer before installation, but
++    // only the installed queue may contribute to the guest's recording.
++    if let Some(current) = stream.audio.as_ref().and_then(|audio| audio.queue) {
++        if current.0 != queue.0 {
++            return false;
++        }
++        keep_recorded(stream, bytes);
++    }
++    true
+ }
+ 
+ #[cfg(test)]
+@@ -1536,34 +1573,34 @@ mod tests {
+         assert_eq!(RECORDING.capture_slack_bytes(), 48);
+ 
+         // Before the microphone is up: silence, and that is no underrun.
+-        record_period(&mut active, &mut stream, RECORDING);
++        record_period(&mut active, &mut stream, RECORDING, true);
+         assert_eq!(received(&active, 0), [0; 16]);
+         // Two periods recorded are less than the slack: still silence.
+         keep_recorded(&mut stream, &[1; 32]);
+-        record_period(&mut active, &mut stream, RECORDING);
++        record_period(&mut active, &mut stream, RECORDING, true);
+         assert_eq!(received(&active, 1), [0; 16]);
+         assert_eq!(stream.captured.len(), 32);
+         // The third: recording from now on, oldest first, with two to spare.
+         keep_recorded(&mut stream, &[2; 16]);
+-        record_period(&mut active, &mut stream, RECORDING);
++        record_period(&mut active, &mut stream, RECORDING, true);
+         assert_eq!(received(&active, 2), [1; 16]);
+         assert!(!stream.priming);
+         assert_eq!(stream.captured.len(), 32);
+         // The microphone a little late, twice: the slack covers it.
+-        record_period(&mut active, &mut stream, RECORDING);
+-        record_period(&mut active, &mut stream, RECORDING);
++        record_period(&mut active, &mut stream, RECORDING, true);
++        record_period(&mut active, &mut stream, RECORDING, true);
+         assert_eq!((received(&active, 3), received(&active, 4)), ([1; 16].to_vec(), [2; 16].to_vec()));
+         assert_eq!(stream.stats.underruns, 0);
+ 
+         // Half a period recorded when the clock wants a whole one: silence,
+         // not half of each, and the clock waits for the slack again.
+         keep_recorded(&mut stream, &[3; 8]);
+-        record_period(&mut active, &mut stream, RECORDING);
++        record_period(&mut active, &mut stream, RECORDING, true);
+         assert_eq!(received(&active, 5), [0; 16]);
+         assert_eq!(stream.stats.underruns, 1);
+         assert!(stream.priming);
+         keep_recorded(&mut stream, &[4; 40]);
+-        record_period(&mut active, &mut stream, RECORDING);
++        record_period(&mut active, &mut stream, RECORDING, true);
+         let pcm = received(&active, 6);
+         assert_eq!((&pcm[..8], &pcm[8..]), (&[3; 8][..], &[4; 8][..]), "nothing recorded is lost");
+         assert_eq!(stream.stats.played, 4);
+@@ -1574,7 +1611,8 @@ mod tests {
+     fn turning_the_microphone_on_opens_it_for_a_running_recording() {
+         static OPENED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+         let microphone = Microphone {
+-            open: |_, id, _, _| OPENED.lock().unwrap().push(id),
++            open: |_, _, tag| OPENED.lock().unwrap().push(tag.id),
++            close: |_| {},
+             allowed: AtomicBool::new(false),
+             devices: Mutex::new(Vec::new()),
+         };
+@@ -1593,18 +1631,18 @@ mod tests {
+         // Never opened or closed here, only told apart.
+         let queue = |n: usize| QueueRef(std::ptr::without_provenance_mut(n));
+ 
+-        assert!(!install_microphone(&devices[1], 3, queue(1), &microphone), "not allowed yet");
++        let tag = devices[1].lock().unwrap().streams[CAPTURE].audio.as_ref().unwrap()._tag.clone().unwrap();
++        let stale = Tag { state: Arc::downgrade(&devices[1]), stream: CAPTURE, id: 4 };
++        assert!(!install_microphone(&devices[1], &tag, queue(1), &microphone), "not allowed yet");
+         microphone.set(true);
+         assert_eq!(opened(), [3], "only the recording");
+-        assert!(install_microphone(&devices[1], 3, queue(1), &microphone));
+-        assert!(!install_microphone(&devices[1], 3, queue(2), &microphone), "a second opener closes its own");
+-        assert!(!install_microphone(&devices[1], 4, queue(2), &microphone), "another run's");
++        assert!(install_microphone(&devices[1], &tag, queue(1), &microphone));
++        assert!(!install_microphone(&devices[1], &tag, queue(2), &microphone), "a second opener closes its own");
++        assert!(!install_microphone(&devices[1], &stale, queue(2), &microphone), "another run's");
+         microphone.set(true);
+         assert!(opened().is_empty(), "it is open");
+ 
+-        // Closed (`set(false)` hands the queue to Core Audio, so by hand), and
+-        // on again for the same recording.
+-        devices[1].lock().unwrap().streams[CAPTURE].audio.as_mut().unwrap().queue = None;
++        microphone.set(false);
+         microphone.set(true);
+         assert_eq!(opened(), [3]);
+         // A recording that has stopped needs none.
+@@ -1613,6 +1651,97 @@ mod tests {
+         assert!(opened().is_empty());
+     }
+ 
++    fn recording() -> (Sound, Microphone, Arc<Tag>) {
++        let microphone = Microphone {
++            open: |_, _, _| {},
++            close: |_| {},
++            allowed: AtomicBool::new(true),
++            devices: Mutex::new(Vec::new()),
++        };
++        let state = Arc::new(Mutex::new(State::default()));
++        microphone.register(&state);
++        let tag = Arc::new(Tag { state: Arc::downgrade(&state), stream: CAPTURE, id: 7 });
++        state.lock().unwrap().streams[CAPTURE].params = Some(RECORDING);
++        let mut sound = Sound { state, recording: None, streams: None, reported: [false; 2] };
++        sound.install(CAPTURE, Audio::new(tag.id, Some(tag.clone())));
++        (sound, microphone, tag)
++    }
++
++    #[test]
++    fn revoking_capture_discards_buffered_input_and_late_callbacks() {
++        let (sound, microphone, tag) = recording();
++        let queue = QueueRef(std::ptr::without_provenance_mut(1));
++        assert!(install_microphone(&sound.state, &tag, queue, &microphone));
++        let (mut active, chains) = receive();
++        {
++            let mut state = sound.state.lock().unwrap();
++            let stream = &mut state.streams[CAPTURE];
++            stream.pending.extend(chains);
++            assert!(capture_buffer(stream, &tag, queue, &[1; 48], &microphone));
++            record_period(&mut active, stream, RECORDING, microphone.allowed());
++            assert_eq!(received(&active, 0), [1; 16]);
++            assert_eq!(stream.captured.len(), 32);
++        }
++        microphone.set(false);
++        let next = {
++            let mut state = sound.state.lock().unwrap();
++            let stream = &mut state.streams[CAPTURE];
++            assert!(stream.started && stream.priming && stream.captured.is_empty());
++            assert!(!capture_buffer(stream, &tag, queue, &[2; 48], &microphone));
++            record_period(&mut active, stream, RECORDING, microphone.allowed());
++            assert_eq!(received(&active, 1), [0; 16]);
++            let audio = stream.audio.as_ref().unwrap();
++            assert!(audio.queue.is_none());
++            assert_eq!(audio.id, tag.id, "the guest clock keeps running");
++            audio._tag.clone().unwrap()
++        };
++        microphone.set(true);
++        // Even reuse of the same queue address cannot revive an old callback.
++        assert!(install_microphone(&sound.state, &next, queue, &microphone));
++        let mut state = sound.state.lock().unwrap();
++        let stream = &mut state.streams[CAPTURE];
++        assert!(!capture_buffer(stream, &tag, queue, &[3; 48], &microphone));
++        let other = QueueRef(std::ptr::without_provenance_mut(2));
++        assert!(!capture_buffer(stream, &next, other, &[3; 48], &microphone));
++        assert!(capture_buffer(stream, &next, queue, &[4; 16], &microphone));
++        record_period(&mut active, stream, RECORDING, microphone.allowed());
++        assert_eq!(received(&active, 2), [0; 16], "prime again from fresh input");
++        assert!(capture_buffer(stream, &next, queue, &[5; 32], &microphone));
++        record_period(&mut active, stream, RECORDING, microphone.allowed());
++        assert_eq!(received(&active, 3), [4; 16]);
++    }
++
++    #[test]
++    fn opening_capture_cannot_outlive_permission_or_reset() {
++        let (mut sound, microphone, tag) = recording();
++        let queue = QueueRef(std::ptr::without_provenance_mut(1));
++        {
++            let mut state = sound.state.lock().unwrap();
++            let stream = &mut state.streams[CAPTURE];
++            assert!(capture_buffer(stream, &tag, queue, &[1; 48], &microphone));
++            assert!(stream.captured.is_empty(), "before installation only recycle the buffer");
++        }
++        microphone.set(false);
++        microphone.set(true);
++        assert!(!install_microphone(&sound.state, &tag, queue, &microphone));
++        let next = sound.state.lock().unwrap().streams[CAPTURE].audio.as_ref().unwrap()._tag.clone().unwrap();
++        sound.reset();
++        assert!(!install_microphone(&sound.state, &next, queue, &microphone));
++        let mut state = sound.state.lock().unwrap();
++        assert!(!capture_buffer(&mut state.streams[CAPTURE], &next, queue, &[2; 48], &microphone));
++    }
++
++    #[test]
++    fn capture_clock_checks_permission_before_using_queued_input() {
++        let (mut active, chains) = receive();
++        let mut stream = Stream { params: Some(RECORDING), ..Default::default() };
++        stream.pending.extend(chains);
++        keep_recorded(&mut stream, &[1; 48]);
++        record_period(&mut active, &mut stream, RECORDING, false);
++        assert_eq!(received(&active, 0), [0; 16]);
++        assert!(stream.priming && stream.captured.is_empty());
++    }
++
+     #[test]
+     fn a_microphone_far_ahead_loses_its_oldest_recording_down_to_the_slack() {
+         let mut stream = Stream { params: Some(RECORDING), ..Default::default() };

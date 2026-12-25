@@ -1,0 +1,433 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 12:18:18 +1000
+Subject: [PATCH] measure playback startup and count early drops
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs | 228 +++++++++++++++++++++++++++--
+ 1 file changed, 219 insertions(+), 9 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index 712d43098615fb4ef3374ddd60c140cac076569d..251be14b89c29058f9cf2e2f03e32a4ea9114bfe 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -150,6 +150,74 @@ struct Held {
+     since: Instant,
+ }
+ 
++/// Opt in independently of verbose control logs. These are whole milliseconds
++/// relative to playback start. TX and PREPARE can precede it. A callback
++/// releases a buffer for reuse, not necessarily when the listener hears it.
++fn timing() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("AVO_VMM_SOUND_TIMING").is_some_and(|value| value == "1"))
++}
++
++#[derive(Default)]
++struct Opening {
++    worker: Option<Instant>,
++    created: Option<Instant>,
++    allocated: Option<Instant>,
++    lead_in: Option<Instant>,
++    started: Option<Instant>,
++}
++
++#[derive(Default)]
++struct Startup {
++    prepared: Option<Instant>,
++    first_tx: Option<Instant>,
++    start: Option<Instant>,
++    period: Duration,
++    opening: Opening,
++    installed: Option<Instant>,
++    first_period: Option<Instant>,
++    first_enqueue: Option<Instant>,
++    first_callback: Option<Instant>,
++    first_data: Option<Instant>,
++    no_queue: u64,
++    full: u64,
++    enqueue_errors: u64,
++    other: u64,
++}
++
++impl Startup {
++    fn callback(&mut self, now: Instant, lead_in: bool) {
++        self.first_callback.get_or_insert(now);
++        if !lead_in {
++            self.first_data.get_or_insert(now);
++        }
++    }
++
++    fn summary(&self, start: Instant) -> String {
++        let ms = |event: Option<Instant>| match event {
++            Some(at) if at < start => (-((start - at).as_millis() as i128)).to_string(),
++            Some(at) => (at - start).as_millis().to_string(),
++            None => "-".to_string(),
++        };
++        format!(
++            "[vmm] sound: playback startup period-ms {} ms-from-start prepare {} tx {} first-period {} \
++             worker {} created {} allocated {} lead-in {} started {} installed {} enqueued {} callback {} \
++             data-callback {} drops no-queue {} full {} enqueue-error {} other {}",
++            self.period.as_millis(),
++            ms(self.prepared), ms(self.first_tx), ms(self.first_period), ms(self.opening.worker),
++            ms(self.opening.created), ms(self.opening.allocated), ms(self.opening.lead_in), ms(self.opening.started),
++            ms(self.installed), ms(self.first_enqueue), ms(self.first_callback), ms(self.first_data),
++            self.no_queue, self.full, self.enqueue_errors, self.other,
++        )
++    }
++
++    fn report(&self) {
++        if let Some(start) = self.start {
++            eprintln!("{}", self.summary(start));
++        }
++    }
++}
++
+ /// What `AVO_VMM_SOUND_DEBUG=1` reports.
+ #[derive(Default)]
+ struct Stats {
+@@ -185,9 +253,19 @@ struct Stream {
+     priming: bool,
+     audio: Option<Audio>,
+     stats: Stats,
++    // Only while timing a playback start, including the wait for START.
++    startup: Option<Box<Startup>>,
+ }
+ 
+ impl Stream {
++    fn begin_playback(&mut self) {
++        if timing() {
++            let startup = self.startup.get_or_insert_with(Box::default);
++            startup.start = Some(Instant::now());
++            startup.period = self.params.unwrap().period();
++        }
++    }
++
+     fn clear_recording(&mut self) {
+         self.captured.clear();
+         self.priming = true;
+@@ -444,13 +522,23 @@ impl Sound {
+                     return status(S_BAD_MSG);
+                 }
+                 state.streams[stream].params = Some(params);
++                state.streams[stream].startup = None;
+                 status(S_OK)
+             }
+             R_PCM_PREPARE | R_PCM_RELEASE | R_PCM_START | R_PCM_STOP => {
+                 let Some(stream) = word(4).map(|s| s as usize).filter(|s| *s < DIRECTIONS.len()) else { return status(S_BAD_MSG) };
+                 let code = match code {
+                     R_PCM_PREPARE => {
+-                        if self.state.lock().unwrap().streams[stream].params.is_some() { S_OK } else { S_BAD_MSG }
++                        let mut state = self.state.lock().unwrap();
++                        let entry = &mut state.streams[stream];
++                        if entry.params.is_some() {
++                            if stream == PLAYBACK && !entry.started && timing() {
++                                entry.startup.get_or_insert_with(Box::default).prepared = Some(Instant::now());
++                            }
++                            S_OK
++                        } else {
++                            S_BAD_MSG
++                        }
+                     }
+                     R_PCM_START => self.start(stream),
+                     R_PCM_STOP => {
+@@ -508,18 +596,25 @@ impl Sound {
+         entry.audio = Some(audio);
+         if stream == CAPTURE {
+             entry.clear_recording();
++        } else {
++            entry.begin_playback();
+         }
+     }
+ 
+     /// Stops the stream's audio; its messages stay pending for a restart
+     /// (and a held one stays held).
+     fn stop(&mut self, stream: usize) {
+-        let audio = {
++        let (audio, startup) = {
+             let mut state = self.state.lock().unwrap();
+             let entry = &mut state.streams[stream];
++            // start() also calls stop() before a run exists. Keep its PREPARE and TX.
++            let startup = if entry.started { entry.startup.take() } else { None };
+             entry.started = false;
+-            entry.audio.take()
++            (entry.audio.take(), startup)
+         };
++        if let Some(startup) = startup {
++            startup.report();
++        }
+         if let Some(Audio { queue: Some(queue), .. }) = audio {
+             // Never under the lock: callbacks in flight take it.
+             unsafe {
+@@ -535,6 +630,7 @@ impl Sound {
+         let State { active, streams, .. } = &mut *state;
+         let entry = &mut streams[stream];
+         entry.captured.clear();
++        entry.startup = None;
+         let held = entry.held.take();
+         let pending: Vec<Chain> = entry.pending.drain(..).collect();
+         if let Some(active) = active.as_mut() {
+@@ -565,6 +661,15 @@ impl Sound {
+                 respond(active_ref, queue, chain, &[], S_BAD_MSG);
+                 continue;
+             }
++            if expected == PLAYBACK {
++                let entry = &mut streams[expected];
++                if !entry.started && timing() {
++                    entry.startup.get_or_insert_with(Box::default);
++                }
++                if let Some(startup) = entry.startup.as_mut() {
++                    startup.first_tx.get_or_insert_with(Instant::now);
++                }
++            }
+             streams[expected].stats.received += 1;
+             streams[expected].pending.push_back(chain);
+             arrived = true;
+@@ -664,9 +769,14 @@ fn release_stale(active: &mut Active, queue: usize, stream: &mut Stream) {
+ fn play_period(active: &mut Active, stream: &mut Stream, id: u64, params: Params) {
+     release_stale(active, TX, stream);
+     let Some(chain) = stream.pending.pop_front() else { return };
++    let mut startup = stream.startup.as_mut().filter(|s| s.first_data.is_none());
++    if let Some(times) = &mut startup {
++        times.first_period.get_or_insert_with(Instant::now);
++    }
+     let data = chain.read_all(&active.memory).unwrap_or_default();
+     let pcm = data.get(4..).unwrap_or(&[]);
+     let mut queued = false;
++    let mut enqueue_failed = false;
+     if let Some(audio) = stream.audio.as_mut().filter(|audio| audio.id == id) {
+         if let (Some(queue), false) = (audio.queue, pcm.is_empty()) {
+             if audio.queued() < params.max_queued_periods() {
+@@ -679,6 +789,7 @@ fn play_period(active: &mut Active, stream: &mut Stream, id: u64, params: Params
+                         enqueue(queue, buffer.0, dry, params.rate) == 0
+                     };
+                     if !queued {
++                        enqueue_failed = true;
+                         audio.idle.push(buffer);
+                     }
+                 }
+@@ -690,6 +801,23 @@ fn play_period(active: &mut Active, stream: &mut Stream, id: u64, params: Params
+     if !queued {
+         stream.stats.dropped += 1;
+     }
++    if let Some(startup) = startup {
++        if queued {
++            startup.first_enqueue.get_or_insert_with(Instant::now);
++        } else if enqueue_failed {
++            startup.enqueue_errors += 1;
++        } else if let Some(audio) = stream.audio.as_ref().filter(|audio| audio.id == id) {
++            if audio.queue.is_none() {
++                startup.no_queue += 1;
++            } else if pcm.is_empty() {
++                startup.other += 1;
++            } else {
++                startup.full += 1;
++            }
++        } else {
++            startup.other += 1;
++        }
++    }
+     hand_back(active, TX, stream, chain, &[]);
+ }
+ 
+@@ -818,7 +946,8 @@ fn start_speaker(state: &Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Ta
+ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>) {
+     let _ = std::thread::Builder::new().name("avo-speaker".into()).spawn(move || {
+         let began = Instant::now();
+-        let opened = open_queue(PLAYBACK, &params, &tag).and_then(|(queue, mut buffers)| {
++        let mut opening = timing().then(|| Opening { worker: Some(began), ..Default::default() });
++        let opened = open_queue(PLAYBACK, &params, &tag, opening.as_mut()).and_then(|(queue, mut buffers)| {
+             if muted() {
+                 unsafe { AudioQueueSetParameter(queue.0, QUEUE_VOLUME, 0.0) };
+             }
+@@ -836,7 +965,14 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+             }
+             // The lead-in's buffers come back through `played` before the
+             // queue is installed; they wait in the run's idle list.
+-            match unsafe { AudioQueueStart(queue.0, std::ptr::null()) } {
++            if let Some(times) = &mut opening {
++                times.lead_in = Some(Instant::now());
++            }
++            let status = unsafe { AudioQueueStart(queue.0, std::ptr::null()) };
++            if let Some(times) = &mut opening {
++                times.started = Some(Instant::now());
++            }
++            match status {
+                 0 => Ok((queue, buffers)),
+                 status => {
+                     unsafe { AudioQueueDispose(queue.0, 1) };
+@@ -853,6 +989,11 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+         let State { active, streams, .. } = &mut *guard;
+         let entry = &mut streams[PLAYBACK];
+         let current = entry.started && entry.audio.as_ref().is_some_and(|audio| audio.id == id);
++        if current {
++            if let (Some(startup), Some(times)) = (entry.startup.as_mut(), opening) {
++                startup.opening = times;
++            }
++        }
+         match opened {
+             Ok((queue, buffers)) if current => {
+                 let audio = entry.audio.as_mut().unwrap();
+@@ -860,6 +1001,9 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+                 audio.total = buffers.len() + params.lead_in_periods();
+                 audio.idle.extend(buffers);
+                 audio.heard = Instant::now();
++                if let Some(startup) = entry.startup.as_mut() {
++                    startup.installed = Some(audio.heard);
++                }
+                 let _ = active;
+                 drop(guard);
+                 // Paused while it opened: the gate's resume starts it again
+@@ -877,7 +1021,11 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+                 }
+             }
+             Err(status) if current => {
++                let startup = entry.startup.take();
+                 drop(guard);
++                if let Some(startup) = startup {
++                    startup.report();
++                }
+                 eprintln!("[vmm] sound: no audio output on the Mac (OSStatus {status}); running on a clock");
+             }
+             Err(_) => {}
+@@ -910,6 +1058,11 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+         }
+         report_stats(entry, PLAYBACK);
+         if queued == 0 || silent < STALL_LIMIT {
++            if entry.startup.as_ref().is_some_and(|s| s.first_data.is_some()) {
++                let startup = entry.startup.take().unwrap();
++                drop(guard);
++                startup.report();
++            }
+             continue;
+         }
+         let Some(params) = entry.params else { return };
+@@ -918,7 +1071,12 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+         let tag = Arc::new(Tag { state: weak.clone(), stream: PLAYBACK, id: next });
+         let old = entry.audio.replace(Audio::new(next, Some(tag.clone())));
+         entry.stats.restarts += 1;
++        let startup = entry.startup.take();
++        entry.begin_playback();
+         drop(guard);
++        if let Some(startup) = startup {
++            startup.report();
++        }
+         start_speaker(&state, next, params, tag);
+         if let Some(Audio { queue: Some(queue), .. }) = &old {
+             unsafe {
+@@ -1014,7 +1172,7 @@ fn open_microphone(state: Arc<Mutex<State>>, params: Params, tag: Arc<Tag>) {
+         if !wanted() {
+             return;
+         }
+-        let (queue, buffers) = match open_queue(CAPTURE, &params, &tag) {
++        let (queue, buffers) = match open_queue(CAPTURE, &params, &tag, None) {
+             Ok(opened) => opened,
+             Err(status) => {
+                 eprintln!("[vmm] sound: no microphone on the Mac (OSStatus {status}); recording silence");
+@@ -1057,7 +1215,7 @@ fn prewarm() {
+         let _ = std::thread::Builder::new().name("avo-sound-warm".into()).spawn(|| {
+             let params = Params { buffer_bytes: 3840, period_bytes: 3840, channels: 2, rate: 48000 };
+             let tag = Arc::new(Tag { state: Weak::new(), stream: PLAYBACK, id: 0 });
+-            if let Ok((queue, _)) = open_queue(PLAYBACK, &params, &tag) {
++            if let Ok((queue, _)) = open_queue(PLAYBACK, &params, &tag, None) {
+                 unsafe { AudioQueueDispose(queue.0, 1) };
+             }
+         });
+@@ -1227,7 +1385,7 @@ fn muted() -> bool {
+ const LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+ const SIGNED_PACKED: u32 = (1 << 2) | (1 << 3);
+ 
+-fn open_queue(stream: usize, params: &Params, tag: &Arc<Tag>) -> Result<(QueueRef, Vec<BufferRef>), i32> {
++fn open_queue(stream: usize, params: &Params, tag: &Arc<Tag>, mut opening: Option<&mut Opening>) -> Result<(QueueRef, Vec<BufferRef>), i32> {
+     let format = AudioStreamBasicDescription {
+         sample_rate: params.rate as f64,
+         format_id: LINEAR_PCM,
+@@ -1251,6 +1409,9 @@ fn open_queue(stream: usize, params: &Params, tag: &Arc<Tag>) -> Result<(QueueRe
+     if status != 0 {
+         return Err(status);
+     }
++    if let Some(times) = &mut opening {
++        times.created = Some(Instant::now());
++    }
+     // Enough buffers for every period the guest can have in flight.
+     let count = if stream == PLAYBACK {
+         (params.buffer_bytes / params.period_bytes).clamp(2, MAX_PERIODS) as usize + params.lead_in_periods()
+@@ -1267,6 +1428,9 @@ fn open_queue(stream: usize, params: &Params, tag: &Arc<Tag>) -> Result<(QueueRe
+         }
+         buffers.push(BufferRef(buffer));
+     }
++    if let Some(times) = opening {
++        times.allocated = Some(Instant::now());
++    }
+     Ok((QueueRef(queue), buffers))
+ }
+ 
+@@ -1283,6 +1447,9 @@ extern "C" fn played(user: *mut c_void, _queue: AudioQueueRef, buffer: *mut Audi
+     stream.stats.longest = stream.stats.longest.max(now - audio.heard);
+     audio.heard = now;
+     let lead_in = unsafe { std::mem::replace(&mut (*buffer).user_data, std::ptr::null_mut()) } == LEAD_IN_BUFFER;
++    if let Some(startup) = stream.startup.as_mut() {
++        startup.callback(now, lead_in);
++    }
+     // The clock handed its period back already; this is for recordings.
+     if !lead_in {
+         if let Some(params) = stream.params {
+@@ -1460,6 +1627,49 @@ mod tests {
+         assert_eq!(stream.stats.dropped, 3);
+     }
+ 
++    #[test]
++    fn startup_distinguishes_the_lead_in_from_guest_audio() {
++        let start = Instant::now();
++        let mut startup = Startup {
++            prepared: Some(start - Duration::from_millis(12)),
++            first_tx: Some(start - Duration::from_millis(3)),
++            period: Duration::from_micros(21333),
++            ..Default::default()
++        };
++        startup.callback(start + Duration::from_millis(350), true);
++        assert!(startup.first_data.is_none());
++        startup.installed = Some(start + Duration::from_millis(355));
++        startup.callback(start + Duration::from_millis(380), false);
++        startup.callback(start + Duration::from_millis(400), false);
++        assert_eq!(
++            startup.summary(start),
++            "[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period - \
++             worker - created - allocated - lead-in - started - installed 355 enqueued - callback 350 \
++             data-callback 380 drops no-queue 0 full 0 enqueue-error 0 other 0"
++        );
++    }
++
++    #[test]
++    fn startup_counts_only_drops_before_the_first_data_callback() {
++        let (mut active, chains) = transmit();
++        let mut stream = Stream { startup: Some(Box::default()), audio: Some(Audio::new(7, None)), ..Default::default() };
++        stream.pending.extend(chains);
++        play_period(&mut active, &mut stream, 7, RECORDING);
++        let audio = stream.audio.as_mut().unwrap();
++        // No idle buffers. This pointer is never passed to Core Audio.
++        audio.queue = Some(QueueRef(std::ptr::without_provenance_mut(1)));
++        audio.total = RECORDING.max_queued_periods();
++        play_period(&mut active, &mut stream, 7, RECORDING);
++        stream.startup.as_mut().unwrap().callback(Instant::now(), false);
++        play_period(&mut active, &mut stream, 7, RECORDING);
++        let startup = stream.startup.as_ref().unwrap();
++        assert!(startup.first_period.is_some());
++        assert!(startup.first_enqueue.is_none());
++        assert_eq!((startup.no_queue, startup.full), (1, 1));
++        assert_eq!(stream.stats.dropped, 3);
++        assert_eq!(returned(&active), [0, 1, 2]);
++    }
++
+     #[test]
+     fn the_macs_queue_holds_whole_periods_up_to_its_limit() {
+         let stock = Params { buffer_bytes: 4 * 16384, period_bytes: 16384, channels: 2, rate: 48000 };
+@@ -1492,7 +1702,7 @@ mod tests {
+         const LEVEL_METER: u32 = u32::from_be_bytes(*b"aqmv");
+         let params = Params { buffer_bytes: 4 * 3840, period_bytes: 3840, channels: 2, rate: 48000 };
+         let tag = Arc::new(Tag { state: Weak::new(), stream: PLAYBACK, id: 0 });
+-        let (queue, mut buffers) = open_queue(PLAYBACK, &params, &tag).expect("an output device");
++        let (queue, mut buffers) = open_queue(PLAYBACK, &params, &tag, None).expect("an output device");
+         let level = || {
+             let mut meter = [0f32; 4];
+             let mut size = std::mem::size_of_val(&meter) as u32;

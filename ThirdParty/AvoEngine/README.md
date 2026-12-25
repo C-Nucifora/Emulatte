@@ -30,7 +30,8 @@ display changes that arrive while the guest acknowledges an earlier change.
 
 They also refuse connections from Android to the Mac's loopback address, sync
 only the partitions a guest wrote, publish only frames that changed and that
-somebody watches, open the microphone during a recording,
+somebody watches, open the microphone during a recording
+and drop what it heard when sharing stops,
 keep the instance and runtime folders private, keep an instance in the boot
 state it was made in, keep the images and disks of a release in one folder,
 update it with a way back and report which variant runs. Apps hear how far Android got.
