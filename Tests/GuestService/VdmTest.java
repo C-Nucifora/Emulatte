@@ -87,6 +87,14 @@ final class VdmTest {
         check(streams.close().isEmpty());
         check(!streams.add("late"));
         System.out.println("pass: a closed session ends its frame streams and refuses new ones");
+
+        Throwable denied = new SecurityException("Requires ADD_TRUSTED_DISPLAY permission");
+        check("SecurityException".equals(Failure.kind(denied)));
+        check("Requires ADD_TRUSTED_DISPLAY permission".equals(Failure.detail(denied, true)));
+        check(Failure.detail(denied, false) == null);
+        check(Failure.detail(new IllegalStateException(), true) == null);
+        check(Failure.detail(new IllegalStateException(""), true) == null);
+        System.out.println("pass: only a debuggable build sends the reason for a failure");
     }
 
     private static void reject(Runnable operation) {

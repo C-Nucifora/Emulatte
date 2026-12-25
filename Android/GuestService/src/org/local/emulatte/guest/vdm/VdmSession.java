@@ -20,6 +20,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.IntentSender;
+import android.os.Build;
 import android.os.UserHandle;
 import android.util.Log;
 import android.view.Display;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class VdmSession implements VirtualDeviceManager.ActivityListener {
     private static final AtomicReference<VdmSession> ACTIVE = new AtomicReference<>();
     private static final String TAG = "EmulatteVDM";
+    private static final boolean DEBUGGABLE = !"user".equals(Build.TYPE);
 
     private final Context mContext;
     private final VdmChannel mControl;
@@ -102,8 +104,23 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
         } catch (IOException ignored) {
             // A disconnected socket may have a partial frame. Never append an error.
         } catch (Throwable failure) {
-            Log.w(TAG, "stream stopped: " + failure.getClass().getSimpleName());
+            log("stream stopped", failure);
         }
+    }
+
+    // A first device run needs the reason, not only the exception class.
+    private static void log(String what, Throwable failure) {
+        if (DEBUGGABLE) {
+            Log.w(TAG, what, failure);
+        } else {
+            Log.w(TAG, what + ": " + Failure.kind(failure));
+        }
+    }
+
+    private static JSONObject error(Throwable failure) throws JSONException {
+        JSONObject reply = new JSONObject().put("error", Failure.kind(failure));
+        String detail = Failure.detail(failure, DEBUGGABLE);
+        return detail == null ? reply : reply.put("detail", detail);
     }
 
     private synchronized FrameStream frames(JSONObject request) {
@@ -157,11 +174,10 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
     }
 
     private void fail(Throwable failure) {
-        String name = failure.getClass().getSimpleName();
-        Log.w(TAG, "session failed: " + name);
+        log("session failed", failure);
         try {
             if (!(failure instanceof IOException)) {
-                mControl.send(new JSONObject().put("error", name));
+                mControl.send(error(failure));
             }
         } catch (Throwable ignored) {
             // The host may already have disconnected.
@@ -237,9 +253,8 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
             if (mDevice == null) throw new IllegalStateException("device not ready");
             reply = apply(command);
         } catch (RuntimeException | IntentSender.SendIntentException | LinkageError e) {
-            String kind = e.getClass().getSimpleName();
-            Log.w(TAG, "command failed: " + kind);
-            reply = new JSONObject().put("error", kind);
+            log("command failed", e);
+            reply = error(e);
         }
         mControl.send(reply.put("request", request));
     }

@@ -48,7 +48,7 @@ Keep this connection open. The guest applies commands serially and sends one rep
 {"v":1,"ok":true,"request":2,"window":42,"generation":7,"display":19}
 ```
 
-Every successful window reply has the four identifying fields shown above. Resize replies identify the new generation. Dismiss replies have only `v`, `ok` and `request`. A rejected command returns `{"v":1,"ok":false,"request":2,"error":"IllegalArgumentException"}`, for example on stale generation. The error string is diagnostic. Discard stale input. Invalid framing, version or request ID can end the stream. An error without a request ID is terminal.
+Every successful window reply has the four identifying fields shown above. Resize replies identify the new generation. Dismiss replies have only `v`, `ok` and `request`. A rejected command returns `{"v":1,"ok":false,"request":2,"error":"IllegalArgumentException"}`, for example on stale generation. The error string is diagnostic. On userdebug and eng builds a failed command or session also carries `detail`, the framework's message for the failure. Never show `detail` to a user. Discard stale input. Invalid framing, version or request ID can end the stream. An error without a request ID is terminal.
 
 Map Cocoa points through the displayed content rectangle, removing any borders and flipping Y if needed. Send down before move and balance with up or cancel. Release held keys and contacts on focus loss, before resize and before pause. The guest scales touches to the axes originally registered with Android. A successful input reply confirms submission to the virtual device. Android can still log a rejected event. Launch success means the framework call returned. Confirm placement with `top` and a frame.
 

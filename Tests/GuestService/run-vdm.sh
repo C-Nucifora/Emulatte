@@ -9,6 +9,7 @@ trap 'exit 1' HUP INT TERM
 javac --release 17 -encoding UTF-8 -Xlint:all -Werror -cp "$work" -d "$work" \
     "$source/Geometry.java" "$source/FrameLease.java" "$source/LaunchTokens.java" \
     "$source/TouchPhase.java" "$source/FrameConnections.java" \
+    "$source/Failure.java" \
     "$tests/VdmTest.java"
 java -cp "$work" org.local.emulatte.guest.vdm.VdmTest
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -fsyntax-only "$tests/VdmRowsTest.cpp"
