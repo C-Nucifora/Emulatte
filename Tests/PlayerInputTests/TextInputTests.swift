@@ -1480,6 +1480,26 @@
           isARepeat: false, keyCode: UInt16(keyCode)))
     }
 
+    @Test func aLetterEndsTheRepeatOfAHeldKey() async throws {
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
+      focusEditor(bank)
+      // A finger that the game controls hold down is not a key, so it stays.
+      view.setGameContacts([TouchContact(id: 2, x: 0.5, y: 0.25)])
+      #expect(view.sendKey(with: try press(kVK_Delete, "\u{7F}")))
+      #expect(view.typeText(with: try press(kVK_ANSI_H, "x")))
+      #expect(channel.calls == [.commit("h", 0)])
+      // The letter names the release, so Android sees it first.
+      #expect(channel.keysBefore == [1: [14, -14]])
+      // The key's own release has nothing left to do.
+      view.keyUp(with: try press(kVK_Delete, "\u{7F}"))
+      view.typing.applied(through: channel.sequence)
+      #expect(view.sendKey(with: try press(kVK_Escape, "\u{1B}")))
+      #expect(
+        try await engine.lines(4)
+          == ["touch 3 2:16384:8192", "key 14 1", "key 14 0", "key 1 1"])
+    }
+
     /// The characters of these events are not what the layout types, so a letter that went
     /// through the text system would show.
     @Test func lettersAfterTabWaitUntilThePasswordFieldIsKnown() throws {
