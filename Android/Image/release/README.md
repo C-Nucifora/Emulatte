@@ -2,7 +2,7 @@
 
 This tool turns Google's published `userdebug` build into a player image signed only with our keys. It needs no AOSP checkout. It edits the target-files archive first and signs once, the way device makers do.
 
-No image from this tool has booted yet. Finish the [checks on a Mac](#check-on-a-mac) before you publish one. The engine also has to [verify the image](#verified-boot), which it does not do today.
+No image from this tool has booted yet. Finish the [checks on a Mac](#check-on-a-mac) before you publish one. The release engine [verifies the image](#verified-boot) before it starts, and the tool makes the same checks.
 
 Google publishes no `user` build of this target. The tool turns debugging off by property, removes debug files and takes `su` out of permissive mode. [Some debug behaviour is compiled in](#what-stays-different-from-a-source-build) and stays.
 
@@ -27,7 +27,7 @@ Android/Image/release/release.py "$HOME/emulatte-release" \
   --keys /path/to/private/keys --version 1
 ```
 
-Raise `--version` for every release. It ends up in the build fingerprint, which Android compares to notice an update.
+Raise `--version` for every release. It ends up in the build fingerprint, which Android compares to notice an update, and in the [rollback indexes](#rollback-indexes).
 
 A release carries the composer of the development image. The tool runs [the repacker's composer build](../composer/README.md) with the patches that [payload.json](../remix/payload.json) names, [our resize patch](../goldfish-hwc3.patch) today. The pins, the control builds, the check of a cached build and [the expected result](../composer/README.md#the-expected-result) are the repacker's. The tool then signs the APEX again with our keys, like every other APEX. The first run downloads about 2.7 GB more into `cache/composer` below the work directory and takes about seven minutes longer.
 
@@ -35,7 +35,7 @@ Two options choose another composer. `--composer FILE` installs an APEX you buil
 
 `ro.emulatte.composer_sha256` holds the hash of the composer APEX before our signature, or `stock`. A development image from the same checkout reports the same value, and the signed file in the image hashes to another. The revision ends in `-dirty` if [the composer's pins](../composer/README.md#the-expected-result) do not list FILE, because the commit then does not lead back to its source.
 
-The result is a `player-*` folder with the nine images, a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
+The result is a `player-*` folder with the nine images. Beside it are the engine's [key file](#the-key-file), a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
 
 ## What it does
 
@@ -48,7 +48,7 @@ The result is a `player-*` folder with the nine images, a `.signers.json` list a
 7. Builds the images with `img_from_target_files` and adds the stock empty `userdata.img`.
 8. Unpacks the finished images and stops if a check fails.
 
-The checks cover AVB hashes, signatures and chains with our key, [verify-images.sh](../verify-images.md) against the signed archive, the signer of every APK and APEX including nested APKs, the policy, the removed files and a search for published test keys. Signing changes the composer APEX, so the tool unpacks the signed one and compares every file in it with the APEX that went in.
+The checks cover AVB hashes, signatures and chains with our key, the engine's own rules, [verify-images.sh](../verify-images.md) against the signed archive, the signer of every APK and APEX including nested APKs, the policy, the removed files and a search for published test keys. Signing changes the composer APEX, so the tool unpacks the signed one and compares every file in it with the APEX that went in.
 
 ## Traps in the standard signing flow
 
@@ -65,10 +65,11 @@ The [AOSP guide](https://source.android.com/docs/core/ota/sign_builds) suggests 
 
 | Gap | Effect |
 | --- | --- |
-| `init` and `fs_mgr` compiled for `userdebug` | `init` accepts permissive SELinux and a first-stage console if the boot configuration asks. Only the engine writes that. `init` also reads `/data/local.prop`. `fs_mgr` still allows writable overlays on system partitions once dm-verity is off, so the engine must keep `vbmeta` read-only. |
+| `init` and `fs_mgr` compiled for `userdebug` | `init` accepts permissive SELinux and a first-stage console if the boot configuration asks. Only the engine writes that. `init` also reads `/data/local.prop`. `fs_mgr` still allows writable overlays on system partitions once dm-verity is off, so the engine attaches `vbmeta` and `super` read-only. |
 | `userdebug` SELinux rules | The platform policy keeps 354 debug-only allow rules that do not name `su`. The image has no permissive domain. |
 | Debug variants inside APEXes, such as `adbd` | `adbd` allows root only while `ro.debuggable` is 1. |
-| `system_other` in slot B | It holds compiled code for some system apps. Android copies that to the data partition on first boot without checking it. A source build has the same hole. The image is signed, so the engine can check it. |
+| `system_other` in slot B | It holds compiled code for some system apps. Android copies that to the data partition on first boot without checking it. A source build has the same hole. The flow signs the image and the engine checks it at every start. |
+| Security fixes | We cannot patch the framework ourselves. A fix needs a newer build from Google. |
 | Display overlay | A separate static overlay APK sets the value. The source build changes the framework's own resource. |
 | Kernel | The same Google build either way. |
 
@@ -78,21 +79,51 @@ Three published keys still appear in two packages. Two sit in files for nested V
 
 ## Verified boot
 
-The images chain to `avb.pem`. The tool prints the SHA-256 of the public key. The engine must check it, because Android assumes its bootloader did.
+The release engine, `avo-vmm`, starts an image only if everything leads back to our AVB key. [Its guide](../../../Tools/Engine/README.md#verified-boot) has the details. No image has booted under it yet, and the app does not pass it the key yet. The developer engine checks nothing and reports orange.
 
-Before loading the kernel, the engine must
+`release.py` runs the same checks on the finished images, in [engine.py](engine.py), and stops if one fails.
 
-1. check the `vbmeta.img` signature against a public key built into the engine or app, and require zero flags
-2. check each chained vbmeta against the key in its chain descriptor
-3. check `boot`, `init_boot` and `vendor_boot` against their hash descriptors, using the bytes it is about to run
-4. check `system_other`, slot B of `super.img`, against the same key before the first boot
-5. reject a rollback index below the highest one it has accepted, stored where the guest cannot write
-6. attach `vbmeta` read-only
-7. report `verifiedbootstate=green`, `vbmeta.device_state=locked` and `vbmeta.public_key_digest`
+| The engine requires | How the flow meets it |
+| --- | --- |
+| `vbmeta` signed with the key in `--avb-key` | `avb.pem` signs it |
+| Every chained vbmeta signed with the key that `vbmeta` names, with zero flags and no further chain | One key signs all. The five chains are `boot`, `init_boot`, `vbmeta_system`, `vbmeta_system_dlkm` and `vbmeta_vendor_dlkm` |
+| A rollback location other than 0 for each chain | Locations 2, 3, 1, 5 and 4 from the stock build. Ours must also differ from each other |
+| A signed hash for `boot`, `init_boot` and `vendor_boot` | The first two carry their own. The hash of `vendor_boot` is in `vbmeta` |
+| `system_other` signed with the same key, with a SHA-256 hash tree of 4 KiB blocks | The flow signs it. The engine allows an image without one. The flow does not |
+| At most 64 KiB for each vbmeta, 2 GiB for each image it hashes and 1 MiB of partition table | The flow measures all three |
 
-Android then refuses to boot when a vbmeta signature or digest is wrong, and dm-verity rejects changed blocks. A development engine must keep reporting orange and unlocked.
+Android then gets `green`, `locked` and the digest of our key. Its init checks the vbmeta digest and dm-verity checks the other partitions as Android reads them.
 
-KeyMint ties its keys to the boot key and the locked state. An instance created unlocked cannot open its data once the engine reports locked. Start release instances fresh.
+### The key file
+
+Each run writes `player-*.avbpubkey` beside the image folder, in the format the engine takes. The tool also prints its SHA-256. The file is public.
+
+The app must ship this file itself, for example as `Contents/Resources/release.avbpubkey`, and pass that path to the engine. The app's signature then protects it. Never take the key from an image folder or a download, because any image can bring a key that matches itself. [package.sh](../../../Tools/Release/package.sh) doesn't copy it yet.
+
+`avbtool info_image --image vbmeta.img --output_pubkey FILE` recovers the key from an image. Compare its SHA-256 with a trusted record before using it.
+
+### Rollback indexes
+
+The engine keeps the highest index each instance has run and refuses a lower one. It raises them only after Android's userspace has started, so an update that never gets that far can still be replaced by the older release.
+
+Stock uses 1796428800 in all seven signed structs, the time of the December 2026 patch level. The flow adds the release number to it. Release 3 has 1796428803. A later patch level is always higher, and so is a later release on the same one.
+
+By default an instance that ran a release cannot go back to an older one. To allow it, name the oldest release people may return to. Release 5 with `--rollback 3` carries release 3's index, so releases 3 and 4 still start after it. Raise it when a release fixes a security hole.
+
+### When the engine refuses
+
+| Exit code | Meaning |
+| --- | --- |
+| 78 | The image did not pass. The last line on standard error reads `error: verified boot: <partition>: <word>: <reason>`. Nothing ran, unless dm-verity found the damage later |
+| 79 | The instance's disks were made in another boot state or with another key. They are unchanged |
+
+KeyMint ties its keys to the boot key and the locked state. That is why an instance made with the developer engine cannot open its data under the release engine. Start release instances fresh.
+
+### What nothing checks
+
+- The partition table in `super` is unsigned, as on any Android device. It can point a partition at other blocks, but dm-verity and the engine then refuse their contents.
+- The empty `userdata.img` template is unsigned. The engine's `--data-size-gib` avoids it.
+- Whoever can write to the instance folder can delete the stored rollback indexes.
 
 ## Licences
 
@@ -106,18 +137,26 @@ Google built every binary in the image except our own APKs and the composer serv
 
 ## Check on a Mac
 
-Use a fresh instance each time.
+Use a fresh instance, the release engine and the key file from the same run.
 
-1. Android boots to the home screen with the normal engine, and again after a restart.
-2. `kernel.log` has no `Compiling SELinux policy` line, no AVB error and no APEX activation failure. That line means init rejected the precompiled policy.
-3. The guest service answers the app. Open two apps, resize them, type and touch in both.
-4. The composer, KeyMint, Gatekeeper and camera APEXes are active.
-5. Fingerprint, `ro.build.type`, `ro.debuggable`, `ro.adb.secure` and `ro.emulatte.*` have the released values.
-6. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running.
-7. An APK signed with the public AOSP platform key installs as an ordinary app. It gets no signature permission and cannot join `android.uid.system`.
-8. WebView, networking, sound, camera, clipboard, file sharing and clean shutdown work.
-9. Version 2 with the same keys opens version 1's data, once the app can update an instance. Today it treats a new image as a new instance.
-10. With a verifying engine, changing one byte of `boot.img`, `vbmeta.img` or a system file stops the boot.
+1. Android boots to the home screen. The engine prints `verified boot: key` with the SHA-256 that the tool printed.
+2. `ro.boot.verifiedbootstate` is `green`, `ro.boot.vbmeta.device_state` is `locked` and `ro.boot.veritymode` is `enforcing`.
+3. `kernel.log` has no `Compiling SELinux policy` line, no AVB error and no APEX activation failure. That line means init rejected the precompiled policy.
+4. Install an app and save a file. After a clean shutdown and a second start both are still there.
+5. `avb.rollback` in the instance folder holds seven lines with the index the tool printed.
+6. The guest service answers the app. Open two apps, resize them, type and touch in both.
+7. The composer, KeyMint, Gatekeeper and camera APEXes are active.
+8. Fingerprint, `ro.build.type`, `ro.debuggable`, `ro.adb.secure` and `ro.emulatte.*` have the released values.
+9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running.
+10. An APK signed with the public AOSP platform key installs as an ordinary app. It gets no signature permission and cannot join `android.uid.system`.
+11. WebView, networking, sound, camera, clipboard, file sharing and clean shutdown work.
+12. Release 2 with the same keys opens release 1's data, once the app can update an instance. Today it treats a new image as a new instance.
+
+Then check the refusals, each on a copy of a stopped instance.
+
+- One changed byte in `boot.img` gives exit 78 and `boot: hash`. Another key file gives `vbmeta: key`.
+- An index in `avb.rollback` raised by one gives exit 78 and `rollback`.
+- Damage in a partition that dm-verity guards gives exit 78 and `super: hash`. One changed byte is not enough. The partitions carry error correction and the kernel repairs small damage, then boots. Overwrite a block and the partition's error correction data too.
 
 Run the offline tests from the repository root.
 
