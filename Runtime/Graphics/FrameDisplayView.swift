@@ -23,6 +23,9 @@ public final class FrameDisplayView: NSView {
   /// An offer whose surfaces are still on their way. Until they arrive, the
   /// presenter keeps whatever it was showing.
   private var connecting: SurfaceGeneration?
+  /// Offers whose surfaces are being fetched, wanted or not. The producer hands
+  /// a pool over once, so an offer it repeats meanwhile waits for the same fetch.
+  private(set) var fetching: [SurfaceGeneration] = []
   private var active: SurfaceGeneration? { presenter?.source.pool?.id }
   /// Whether a surface pool shows this view's frames or is on its way. The host
   /// keeps such a view mapped while its window is hidden. The pool's frames
@@ -33,7 +36,9 @@ public final class FrameDisplayView: NSView {
   /// on another socket. A second is ample for that and short for a stuck window.
   var retirementGrace = Duration.seconds(1)
   /// The ring that the active pool replaced, if it had the same layout, and the
-  /// host's callback for it.
+  /// host's callback for it. Kept until the pool's first frame is on screen. The
+  /// producer has given its memory up by then, and announces a new ring after a
+  /// fallback.
   private var fallbackRing: SharedFrameRing?
   private var fallbackFirstFrame: (() -> Void)?
   // A previous generation can stay visible while the replacement is empty.
@@ -113,6 +118,9 @@ public final class FrameDisplayView: NSView {
     // Without an answer the producer would hold the surfaces and wait.
     guard let commandQueue else { return post(.fallback(id), nil) }
     connecting = id
+    // A new event stream repeats an open offer, after the ring's layout.
+    guard !fetching.contains(id) else { return }
+    fetching.append(id)
     let send: @Sendable (SurfaceCommand) -> Void = { [weak self] command in
       if case .fallback = command {
         post(command, nil)
@@ -128,7 +136,15 @@ public final class FrameDisplayView: NSView {
     Thread.detachNewThread { [weak self] in
       let frames = autoreleasepool { try? importer(device.device, send) }
       Task { @MainActor in
-        guard let self, self.connecting == id else { return }
+        guard let self else { return }
+        self.fetching.removeAll { $0 == id }
+        guard self.connecting == id else {
+          // A ring layout or a newer offer overtook this one. The producer took
+          // it back itself then. A fallback now would take back the offer that
+          // followed as well, and could go on doing so with each next one.
+          frames?.discardPending(retiring: true)
+          return
+        }
         self.connecting = nil
         // The active pool, if there is one, carries on. Only this offer failed.
         guard let frames else { return post(.fallback(id), nil) }
@@ -415,6 +431,10 @@ public final class FrameDisplayView: NSView {
       return
     }
     guard isFirst else { return }
+    if source.source.pool != nil {
+      fallbackRing = nil
+      fallbackFirstFrame = nil
+    }
     cancelRetry()
     CATransaction.begin()
     CATransaction.setDisableActions(true)

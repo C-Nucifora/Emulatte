@@ -13,6 +13,11 @@ private final class Shown {
   var names = [String]()
 }
 
+private final class Weak {
+  weak var ring: SharedFrameRing?
+  init(_ ring: SharedFrameRing?) { self.ring = ring }
+}
+
 @MainActor
 @Suite(
   "Surface offers in a view", .timeLimit(.minutes(1)),
@@ -151,6 +156,67 @@ struct SurfaceViewTests {
     connect(offer, answer: { _ in .failure(.disconnected) })
     try await eventually { log.commands.contains(.fallback(offer.id)) }
     #expect(view.presenter == nil)
+  }
+
+  private static let layout = FrameLayout(
+    generation: 1, width: 64, height: 64, bytesPerRow: 256, pixelFormat: .bgra)
+
+  private func mapRing() throws {
+    try withFrameMemory(Self.layout) { name, _ in
+      try view.map(sharedMemoryName: name, layout: Self.layout)
+    }
+  }
+
+  /// The engine takes an open offer back when it announces a layout, and makes
+  /// another. A fallback for the old one would take that one back too.
+  @Test func anOfferThatALayoutOvertookEndsWithoutAWord() async throws {
+    let offer = surfaceOffer()
+    let gate = DispatchSemaphore(value: 0)
+    connect(offer, using: { device, send in
+      gate.wait()
+      return try SurfaceFrames(
+        offer, handles: surfaceSlots() as CFArray, device: device, send: send)
+    })
+    try mapRing()
+    gate.signal()
+    try await eventually { view.fetching.isEmpty }
+    // Anything the pool had to say as it went would follow within this.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(log.commands.isEmpty)
+    #expect(ring != nil)
+  }
+
+  /// Rule 21. A new event stream sends the layout and then the open offer again,
+  /// but rule 5 lets the surfaces be fetched only once.
+  @Test func aRepeatedOfferWaitsForTheFetchUnderWay() async throws {
+    let offer = surfaceOffer()
+    let gate = DispatchSemaphore(value: 0)
+    connect(offer, using: { device, send in
+      gate.wait()
+      return try SurfaceFrames(
+        offer, handles: surfaceSlots() as CFArray, device: device, send: send)
+    })
+    try mapRing()
+    connect(offer, using: { _, _ in throw FrameDisplayError.invalidLayout })
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(log.commands.isEmpty)
+    gate.signal()
+    try await eventually { view.presenter?.source.pool?.id == offer.id }
+    #expect(log.commands == [.accept(offer.id)])
+  }
+
+  /// The engine frees the ring once a window has surfaces. A view that kept it
+  /// mapped would hold on to three whole frames for nothing.
+  @Test func theRingGoesOnceThePoolIsOnScreen() async throws {
+    try mapRing()
+    let old = Weak(ring)
+    let offer = surfaceOffer()
+    connect(offer)
+    try await eventually { log.commands == [.accept(offer.id)] }
+    #expect(old.ring != nil)
+    view.presentation(of: try #require(view.presenter), displayed: true)
+    try await eventually { old.ring == nil }
+    #expect(view.presenter?.source.pool?.id == offer.id)
   }
 
   /// The slot of the last frame may be the one the producer writes next.
