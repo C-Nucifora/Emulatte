@@ -160,6 +160,90 @@
       }
     }
 
+    /// Android's shared storage finds these files under the usual spelling.
+    @Test(arguments: [
+      "Android/obb/\(playerPackage)/main.OBB", "android/obb/\(playerPackage)/main.obb",
+      "ANDROID/Obb/COM.Example.Player/main.Obb",
+    ])
+    func acceptsGameDataInAnyCase(path: String) throws {
+      let expected = OBBFile(
+        entryPath: path, destination: "Android/obb/\(playerPackage)/main.obb", size: 4)
+      let undeclared = try zip([
+        ZipFile("base.apk", try makeAPK()), ZipFile(path, Data(count: 4)),
+      ])
+      let manifest = #"{"expansions":[{"file":"\#(path)"}]}"#
+      let declared = try zip([
+        ZipFile("manifest.json", Data(manifest.utf8)), ZipFile("base.apk", try makeAPK()),
+        ZipFile(path, Data(count: 4)),
+      ])
+      try withFiles([("one.xapk", undeclared), ("two.xapk", declared)]) { urls in
+        for url in urls {
+          let summary = try PackageArchive(url: url).summary
+          #expect(summary.obbFiles == [expected])
+          #expect(summary.leftOut.isEmpty)
+          #expect(summary.leftOutNotice == nil)
+        }
+      }
+    }
+
+    @Test func refusesAnotherPackagesExpansionInAnyCase() throws {
+      let bundle = try zip([
+        ZipFile("base.apk", try makeAPK()), ZipFile("android/OBB/com.other/main.OBB", Data()),
+      ])
+      try withFiles([("player.xapk", bundle)]) { urls in
+        expectMalformed { try PackageArchive(url: urls[0]) }
+      }
+    }
+
+    @Test func saysWhichFilesAreLeftOut() throws {
+      let folder = "Android/obb/\(playerPackage)"
+      let extras = [
+        "\(folder)/readme.txt", "android/data/\(playerPackage)/files/level.bin", "extra/main.obb",
+        "PATCH.OBB",
+      ]
+      let game = try zip(
+        [
+          ZipFile("base.apk", try makeAPK()), ZipFile("icon.png", Data()), ZipFile("\(folder)/", Data()),
+          ZipFile("\(folder)/main.obb", Data(count: 1)),
+        ] + extras.map { ZipFile($0, Data()) })
+      let manifest = #"{"expansions":[{"file":"\#(folder)/main.obb"}]}"#
+      let declared = try zip([
+        ZipFile("manifest.json", Data(manifest.utf8)), ZipFile("base.apk", try makeAPK()),
+        ZipFile("\(folder)/main.obb", Data()), ZipFile("\(folder)/patch.obb", Data()),
+      ])
+      // Only an XAPK describes where its game data goes.
+      let other = try zip([
+        ZipFile("base.apk", try makeAPK()), ZipFile("\(folder)/main.obb", Data()),
+      ])
+      try withFiles([("game.xapk", game), ("declared.xapk", declared), ("other.apks", other)]) {
+        urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.obbFiles.map(\.name) == ["main.obb"])
+        #expect(summary.leftOut == extras)
+        let notice = try #require(summary.leftOutNotice)
+        #expect(notice.contains("these files") && notice.contains("readme.txt"))
+        #expect(notice.hasSuffix("extra/main.obb and 1 more."))
+
+        let partial = try PackageArchive(url: urls[1]).summary
+        #expect(partial.leftOut == ["\(folder)/patch.obb"])
+        #expect(partial.leftOutNotice?.contains("this file") == true)
+        #expect(try PackageArchive(url: urls[2]).summary.leftOut == ["\(folder)/main.obb"])
+      }
+    }
+
+    @Test func onlyGameDataNeedsTheSignatureNotice() throws {
+      let plain = try makeAPK()
+      let game = try zip([
+        ZipFile("base.apk", plain),
+        ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 1)),
+      ])
+      try withFiles([("base.apk", plain), ("game.xapk", game)]) { urls in
+        #expect(try PackageArchive(url: urls[0]).summary.gameDataNotice == nil)
+        let notice = try PackageArchive(url: urls[1]).summary.gameDataNotice
+        #expect(notice?.contains("No signature covers the game data") == true)
+      }
+    }
+
     // MARK: Split selection
 
     @Test(arguments: ["player.apk", "player.apkm"])

@@ -36,6 +36,7 @@ enum Diagnostics {
           "parts": item.parts.map(\.installName), "bytes": item.installBytes,
           "skippedSplits": item.skippedSplits, "nativeABIs": item.nativeABIs,
           "issues": item.compatibility.map(\.message), "expansionFiles": item.obbFiles.count,
+          "leftOut": item.leftOut,
           "installable": item.isInstallable,
         ])
       }

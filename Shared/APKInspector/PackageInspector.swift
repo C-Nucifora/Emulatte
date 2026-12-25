@@ -90,12 +90,30 @@ public struct PackageSummary: Sendable {
   /// Split IDs omitted from the selected variant and its asset packs.
   public let skippedSplits: [String]
   public let obbFiles: [OBBFile]
+  /// Archive entries that look like app data and will not be installed.
+  public let leftOut: [String]
   public let nativeABIs: [String]
   public let compatibility: [CompatibilityIssue]
 
   public let installBytes: UInt64
   public let obbBytes: UInt64
   public var hasLooseExpansions: Bool { format == .apk && !obbFiles.isEmpty }
+
+  /// Shown where the user decides to install.
+  public var gameDataNotice: String? {
+    guard !obbFiles.isEmpty, !hasLooseExpansions else { return nil }
+    return "No signature covers the game data, so Android cannot tell if someone changed it."
+  }
+
+  /// Shown before the install and with its result.
+  public var leftOutNotice: String? {
+    guard !leftOut.isEmpty else { return nil }
+    var names = leftOut.prefix(3).joined(separator: ", ")
+    if leftOut.count > 3 { names += " and \(leftOut.count - 3) more" }
+    let files = leftOut.count == 1 ? "this file" : "these files"
+    return "Emulatte does not install \(files) from the archive: \(names)."
+  }
+
   public var isInstallable: Bool { !hasLooseExpansions && !compatibility.contains { $0.isBlocking } }
 
   /// Recheck the guest's API level without losing issues found during inspection.
@@ -173,7 +191,7 @@ public final class PackageArchive: Sendable {
       guard base.part.splitName == nil else { throw PackageError.noBaseAPK }
       let selection = try Self.select(base: base, splits: splits)
       summary = try Self.summarize(
-        format: .apk, base: base, selection: selection, obb: obb, guestSDK: guestSDK,
+        format: .apk, base: base, selection: selection, obb: obb, leftOut: [], guestSDK: guestSDK,
         languages: languages)
       expansionSources = [:]
       sources = Dictionary(uniqueKeysWithValues: selection.apks.map { ($0.part, $0.archive) })
@@ -535,9 +553,15 @@ public final class PackageArchive: Sendable {
         ? [] : [.unsupportedAssetPacks(names: unsupportedPacks.sorted())])
     let obb =
       format == .xapk ? try obbFiles(in: outer, package: base.packageName, manifest: xapk) : []
+    let used = Set(obb.map(\.entryPath))
+    let leftOut = outer.entries.filter { entry in
+      let path = entry.path.lowercased()
+      return !entry.isDirectory && !used.contains(entry.path)
+        && (path.hasPrefix("android/") || path.hasSuffix(".obb"))
+    }
     return try summarize(
-      format: format, base: base, selection: selection, obb: obb, guestSDK: guestSDK,
-      languages: languages)
+      format: format, base: base, selection: selection, obb: obb, leftOut: leftOut.map(\.path),
+      guestSDK: guestSDK, languages: languages)
   }
 
   // MARK: Asset packs
@@ -743,7 +767,7 @@ public final class PackageArchive: Sendable {
 
   private static func summarize(
     format: PackageFormat, base: ParsedAPK, selection: Selection,
-    obb: [OBBFile], guestSDK: Int, languages: [String]
+    obb: [OBBFile], leftOut: [String], guestSDK: Int, languages: [String]
   ) throws -> PackageSummary {
     let archives = selection.apks.map(\.archive)
     let resources = try Resources(archives: archives, guestSDK: guestSDK)
@@ -780,7 +804,7 @@ public final class PackageArchive: Sendable {
       versionCode: base.versionCode ?? 0, minSdk: minSdk, targetSdk: base.targetSdk,
       permissions: permissions, icon: icon, parts: selection.apks.map(\.part),
       skippedSplits: selection.skipped,
-      obbFiles: obb, nativeABIs: selection.abis, compatibility: issues,
+      obbFiles: obb, leftOut: leftOut, nativeABIs: selection.abis, compatibility: issues,
       installBytes: try total(selection.apks.map(\.part.size)), obbBytes: try total(obb.map(\.size))
     )
   }
@@ -817,20 +841,25 @@ public final class PackageArchive: Sendable {
   private static func obbFiles(in archive: ZipArchive, package: String, manifest: XAPKManifest?)
     throws -> [OBBFile]
   {
-    let directory = "Android/obb/\(package)/"
+    // Android's shared storage ignores case, so a folder in another case is the same folder. Both
+    // the folder and the extension get the spelling that Android and the guest service use.
+    let folder = ["Android", "obb", package]
+    let directory = folder.joined(separator: "/") + "/"
     var files: [OBBFile] = []
     var entries = Set<String>()
     var names = Set<String>()
 
     func append(_ entry: ZipEntry, destination: String) throws {
-      guard !entry.isDirectory, ZipEntry.isSafePath(destination), destination.hasPrefix(directory)
+      let path = destination.split(separator: "/", omittingEmptySubsequences: false)
+      guard !entry.isDirectory, ZipEntry.isSafePath(destination), path.count == folder.count + 1,
+        zip(path, folder).allSatisfy({ $0.lowercased() == $1.lowercased() })
       else {
         throw PackageError.malformed("Game data must go directly in \(directory).")
       }
-      let name = destination.dropFirst(directory.count)
-      guard !name.utf8.contains(UInt8(ascii: "/")), name.hasSuffix(".obb"), name != ".obb" else {
-        throw PackageError.malformed("Game data needs a single file name ending in .obb.")
+      guard let leaf = path.last, leaf.count > 4, leaf.lowercased().hasSuffix(".obb") else {
+        throw PackageError.malformed("Game data needs a file name ending in .obb.")
       }
+      let name = leaf.dropLast(4) + ".obb"
       guard name.utf8.count <= 255 else {
         throw PackageError.malformed("A game data file name exceeds 255 UTF-8 bytes.")
       }
@@ -844,7 +873,7 @@ public final class PackageArchive: Sendable {
         throw PackageError.malformed("The XAPK lists a game data file twice.")
       }
       files.append(
-        OBBFile(entryPath: entry.path, destination: destination, size: entry.uncompressedSize))
+        OBBFile(entryPath: entry.path, destination: directory + name, size: entry.uncompressedSize))
     }
 
     if let declared = manifest?.expansions, !declared.isEmpty {
@@ -856,8 +885,9 @@ public final class PackageArchive: Sendable {
       }
     } else {
       // XAPK v1 uses the ZIP path as the destination.
-      for entry in archive.entries
-      where entry.path.hasPrefix("Android/obb/") && entry.path.hasSuffix(".obb") {
+      for entry in archive.entries {
+        let path = entry.path.lowercased()
+        guard path.hasPrefix("android/obb/"), path.hasSuffix(".obb") else { continue }
         try append(entry, destination: entry.path)
       }
     }

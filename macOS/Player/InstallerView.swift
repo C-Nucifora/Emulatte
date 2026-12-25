@@ -100,6 +100,7 @@ struct InstallerView: View {
           if !summary.obbFiles.isEmpty {
             partList("Game data", summary.obbFiles.map(\.name))
           }
+          if !summary.leftOut.isEmpty { partList("Not installed", summary.leftOut) }
           partList("Requested permissions", summary.permissions)
           Text(
             "These details come from the package. Android verifies signatures during installation. Only install software you trust."
@@ -122,6 +123,14 @@ struct InstallerView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 22).padding(.top, 12)
+      }
+      let deciding = !item.installed && model.installing != item.id && unavailable(summary) == nil
+      let notices = [deciding ? summary.gameDataNotice : nil, summary.leftOutNotice]
+      ForEach(notices.compactMap(\.self), id: \.self) { notice in
+        Label(notice, systemImage: "info.circle")
+          .font(.callout).fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 22).padding(.top, 12)
       }
       HStack {
         if let bytes = model.gameDataBytes, model.installing == item.id {
