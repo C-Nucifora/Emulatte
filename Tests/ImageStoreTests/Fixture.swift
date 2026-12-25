@@ -19,8 +19,8 @@ final class Fixture: Sendable {
 
   deinit { try? FileManager.default.removeItem(at: root) }
 
-  func canCloneImages() throws -> Bool {
-    let source = storeRoot.appending(path: "Images/super.img")
+  func canCloneImages(in images: URL? = nil) throws -> Bool {
+    let source = (images ?? storeRoot.appending(path: "Images")).appending(path: "super.img")
     let probe = root.appending(path: UUID().uuidString)
     try #require(FileManager.default.fileExists(atPath: source.path))
     guard clonefile(source.path, probe.path, 0) == 0 else { return false }

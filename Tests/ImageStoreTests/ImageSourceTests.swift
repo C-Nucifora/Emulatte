@@ -507,6 +507,8 @@ struct ImageSourceTests {
     let settings = try await install(source)
     let selection = try #require(settings.selection)
     let release = try #require(try source.installed())
+    let firstDownload = await server.requests.chunks.count
+    let repair = try fixture.canCloneImages(in: source.images) ? 0 : firstDownload
     try Data("{}".utf8).write(to: source.images.appending(path: "installed.json"))
 
     server.requests = Requests()
@@ -514,6 +516,7 @@ struct ImageSourceTests {
     // An Android that runs this release needs nothing from the store.
     await model.check(instance: try snapshot(source, selection, running: release))
     #expect(model.offer == nil && model.message == nil)
+    #expect(await server.requests.chunks.isEmpty)
 
     // One that has yet to start needs images that the store can vouch for.
     await model.check(instance: try snapshot(source, selection))
@@ -526,8 +529,9 @@ struct ImageSourceTests {
       #expect(!updated)
     }
     await task?.value
-    // The images themselves were fine, so nothing is fetched and no instance is added.
-    #expect(await server.requests.chunks.isEmpty)
+    // Repair reuses the intact images only when the volume can clone them.
+    #expect(await server.requests.chunks.count == repair)
+    #expect(try source.installed() == release)
     #expect(current.selection == selection)
     #expect(InstanceStore(support: source.support).entries().count == 1)
     await model.check(instance: try snapshot(source, selection))
