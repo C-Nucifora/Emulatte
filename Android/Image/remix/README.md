@@ -38,6 +38,16 @@ On the 12.9 GB Ubuntu builder a run with cached downloads and a cached composer 
 | Rebuild EROFS, sign and assemble super | 8 to 9 |
 | Read back, verify and hash images | 33 to 42 |
 
+## Virtual windows
+
+The [lab option](../../GuestService/vdm/README.md) is off by default. Build it in a private work folder with the same pinned inputs plus two Android 17 headers.
+
+```sh
+Android/Image/remix/remix.py "$work" --vdm
+```
+
+Boot with fresh data and check for `vdm` in `image.info`. Run [Gate 2](../../GuestService/vdm/Gate2.md) with `--image`. The image already has the service. No update or reboot is needed. For an APK alone use `Android/Image/remix/guest.sh "$work" --vdm`. The stamp still hashes the base payload. Use the feature word and revision to identify the extra [fragment](../../GuestService/vdm/payload.json).
+
 ## Identify a booted image
 
 The repacker prints five read-only properties and writes them to `system_ext/etc/build.prop`. Read them on the Mac with adb connected to the guest.
@@ -101,6 +111,8 @@ The table lists changes from CI build 17174557. Product variables come from [aos
 | `PRODUCT_PACKAGES`, [EmulatteFrameworkOverlay](../overlay/EmulatteFrameworkOverlay/res/values/config.xml) | Install on system_ext with priority 1, `config_disableLockscreenByDefault=true`, `config_multiuserMaximumUsers=1`, `config_enableMultiUserUI=false` and `config_defaultFirstUserRestrictions=[no_bluetooth]` |
 | `PRODUCT_PACKAGES`, [GuestService](../../GuestService/Android.bp), [BoardConfig.mk](../player_arm64/BoardConfig.mk) | Install system_ext privileged `EmulatteGuestService`, `libplayerguest_jni.so`, permission allowlist and private SELinux rules and app mapping from `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS` |
 | `PRODUCT_PACKAGES`, [LogReader](../../GuestService/LogReader/AndroidManifest.xml) | Install `EmulatteLogReader` and its `READ_LOGS` allowlist on `system_ext` |
+| `EMULATTE_VDM=true`, Soong guest defaults | Only with `--vdm`, add the Java sources, dispatch, supplemental manifest, `libplayer_vdm_jni.so` and extra permissions XML |
+| Optional `PRODUCT_PACKAGE_OVERLAYS` and `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS` | Add the signed EmulatteCompanion overlay, GPU rules and `vdm` feature word with the same switch |
 | `BOARD_VENDOR_SEPOLICY_DIRS`, [setup_wifi.te](../sepolicy/vendor/setup_wifi.te) | Append the two [VirtWifi route messages](../../GuestService/README.md#networking) to `vendor/etc/selinux/vendor_sepolicy.cil` |
 | `PRODUCT_PACKAGES`, [emulatte-composer.rc](../composer/Android.bp) | Set `ro.emulatte.composer_sha256` to the SHA-256 of the installed composer APEX. The source build sets it from init, the repack in system_ext `build.prop` |
 | `PRODUCT_BUILD_PVMFW_IMAGE=false` | Omit the firmware disk and its AVB descriptors |

@@ -179,6 +179,10 @@ With `--cameras`, the engine selects Cuttlefish's [virtio-media provider](https:
 
 On a booted guest, compare the default camera list before and after installing the image. With sharing enabled, check that the provider stays up, the loopback node stays hidden and each enabled camera reports the right facing and orientation. Check preview and capture at both rates for each size, including portrait rotation and selfie mirroring.
 
+## Virtual windows
+
+The default service has no virtual window operations or extra permissions. For a lab build, export `EMULATTE_VDM=true` before lunch and keep it set through the build. Use a separate output directory and a fresh data disk. Unset the variable to select the default. The product includes the [virtual window service](../GuestService/vdm/README.md), a framework overlay and extra system_ext policy. Check for `vdm` in the feature list after boot. Run [Gate 2](../GuestService/vdm/Gate2.md) with `--image`.
+
 ## Build and record the inputs
 
 ```bash

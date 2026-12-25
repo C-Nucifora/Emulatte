@@ -1,29 +1,36 @@
 # Android virtual windows
 
-This experiment gives one unlocked Mac session a VirtualDevice and one trusted display, touchscreen, keyboard and image reader per window. It runs only on request. It leaves Android System on physical display 0. No HWC or input port changes are required.
+The optional guest service creates one virtual device per host session. Each window gets a trusted display, touchscreen, keyboard and image reader. Physical displays still work. Android System stays on display 0 for unlock and consent. Nothing starts a virtual device at boot.
 
-Use [Gate 2](Gate2.md) for the test APK, the scripted run and the interactive CPU previews. See the [host contract](Host.md) for control, events, replay, input and frame transport. The code has passed host compilation and tests. No Android device has run it.
+Build a [lab image](../../Image/remix/README.md#virtual-windows) with `--vdm` or set `EMULATTE_VDM=true` for the [source build](../../Image/README.md#virtual-windows). Both options default to off. Run [Gate 2](Gate2.md) with `--image`. The [host contract](Host.md) describes control, events, replay, input and frame ownership. This integration still needs a device run.
 
-## Android 17 integration
+## Permissions
 
-Soong merges the [supplemental manifest](AndroidManifest.xml) into EmulatteGuestService and installs the [extra privileged grants](privapp-permissions-org.local.emulatte.guest-vdm.xml) beside the existing XML on system_ext. SystemConfig accumulates entries for the same package. The second JNI library loads on the first window open. The base image does not include the optional overlay or extra policy file by default.
+The [supplement](AndroidManifest.xml) adds five permissions and declares the optional feature `android.software.companion_device_setup`. CDM checks the declaration even for self-managed associations. The Cuttlefish phone declares the feature in handheld_core_hardware.xml. Android combines the [extra grants](privapp-permissions-org.local.emulatte.guest-vdm.xml) with the existing system_ext allowlist.
 
-| Manifest entry | Protection at android-17.0.0_r2 and use |
+| Permission | Source and use on Android 17 |
 | --- | --- |
-| `android.software.companion_device_setup` | CDM checks that the app declares this feature. Cuttlefish phone inherits it from handheld_core_hardware.xml. |
-| `REQUEST_COMPANION_SELF_MANAGED` | signature or privileged. Allows association without discovery. Included in the extra privapp XML. |
-| `REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING` | signature or privileged. Requests the Mac's streaming profile. Included in the extra privapp XML. |
-| `CREATE_VIRTUAL_DEVICE` | internal or role. The streaming role grants device creation for the associated package. |
-| `ADD_TRUSTED_DISPLAY` | signature or role. Required for trusted displays with dedicated input and focus. |
-| `CAPTURE_SECURE_VIDEO_OUTPUT` | signature or role. Allows secure displays and content from other UIDs. Use only on a trusted development host. |
+| `REQUEST_COMPANION_SELF_MANAGED` | Signature or privileged. Create an association without device discovery. |
+| `REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING` | Signature or privileged. Ask Android for the nearby streaming role. |
+| `CREATE_VIRTUAL_DEVICE` | Internal or role. Create a virtual device for an association. |
+| `ADD_TRUSTED_DISPLAY` | Signature or role. Create trusted displays with dedicated input and focus. |
+| `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE` | Signature, module or role. Receive keyguard changes. Android can also mark this privileged, so the allowlist includes it. |
 
-The nearby streaming role qualifies for VDM without the app-streaming role's automatic notification-listener grant. The app keeps the existing lock checks. It does not request always-unlocked displays, task management, unrestricted event injection or direct uinput access. Treat the runtime directory and every host process with access to its sockets as trusted. A secure display can expose sensitive content. Do not use personal accounts in the test VM.
+There is no request for always-unlocked displays, unrestricted input injection or secure capture. Trust every process with access to the runtime sockets. Keep personal accounts out of lab images.
+
+### Secure content
+
+The service omits both `CAPTURE_SECURE_VIDEO_OUTPUT` and `VIRTUAL_DISPLAY_FLAG_SECURE`. A bank can show a blank sign-in screen. Protected video can be black even while its controls work. Android can also block older secure activities. Keep the physical path available and respect an app's restrictions there too.
+
+Marking the display secure and requesting capture would let sensitive pixels reach the host, including previews, screenshots and saved test evidence. It would give no guarantee of DRM playback. Keep capture off until the product can protect that whole path. There is no switch to enable it.
 
 ### Association and policy
 
-The service reuses a self-managed nearby streaming association for user 0. On first request it submits a new one and opens Android's confirmation on display 0 if CDM returns a pending IntentSender. The [overlay](overlay/frameworks/base/core/res/res/values/config.xml) pairs the package with the SHA-256 digest of the tag's AOSP development platform certificate. Replace that digest for a different signer and preserve any existing package/certificate pairs in order.
+A first `vdm.session` requests a self-managed nearby streaming association. Android exempts self-managed requests from the foreground check. When CDM supplies an IntentSender the service opens the system dialog on display 0 and sends `pending`. Android asks to let Emulatte Guest Service stream apps and system features between the phone and Emulatte Mac. Review the listed permissions and approve or decline. No typing or shell is needed. On approval CDM grants the role and stores the association for user 0. The guest sends `ready` after device creation. A refusal ends the attempt. A later session reuses the association only while the app holds the role.
 
-The overlay alone does **not** establish promptless setup. AssociationRequestsProcessor puts both streaming profiles in its required-confirmation set. It computes the skip-prompt flag from the two arrays, subject to the framework's five-recent-associations-in-an-hour check. CompanionAssociationActivity's self-managed UI does not take the discovery flow's skip-prompt branch. Gate 2 uses the userdebug shell to grant the role and create the association directly. Run a separate clean-image test without those shell grants to judge the real consent flow.
+On `android-17.0.0_r2` the nearby streaming role is system-only. It has no default holder resource. Even a preassigned holder must pass the streaming profile's required confirmation in AssociationRequestsProcessor. The [overlay](overlay/frameworks/base/core/res/res/values/config.xml) names the development platform signer for eligible prompt exemptions. It cannot remove this self-managed dialog. A changed signer does not match that entry.
+
+The certificate-based direct association API creates an ordinary association without a profile. The test-only skip-role API needs another permission and an insecure keyguard and grants no role. A boot command in the shell domain could use the gate's private shell interface to create an association, but that would grant streaming without the person's consent. The image leaves the decision to Android. Only the historical userdebug setup script uses that interface. Check the dialog, role and second connection on a clean image before relying on them.
 
 Every display starts with custom activity policy. The guest exempts the requested package, the permission controller, the Android chooser, the framework ResolverActivity and system handlers for OPEN_DOCUMENT. The separate cross-task rule stays at its default because it would block exempt destinations too. Registering an intent interceptor would consume links before Android creates a replayable sender. Instead the blocked callback keeps the original sender in the guest. A result-bearing launch may have no sender. An unexempted picker can still fail. The guest keeps the newest 32 replay tickets of a source window and drops older ones.
 
@@ -35,19 +42,17 @@ The guest reports full pressure and a one pixel contact with every touch down an
 
 ### Lock detection
 
-The session ends itself on ACTION_SCREEN_OFF and ACTION_USER_BACKGROUND. Every write first checks that user 0 is unlocked and the keyguard is not showing. A stream opened while locked gets the error `locked`.
+The guest applies [SharingState](../README.md#lock-state) on entry, before commands and before each write. A device lock or a secure keyguard that is showing means `locked`. A phantom nonsecure keyguard alone allows access. A failed query or unavailable user gives `unavailable`.
 
-In the tag's PowerManagerService the screen-off broadcast follows the wakefulness of all display groups together. A virtual device's trusted displays form their own group. That group has no screen-off timeout unless VirtualDeviceParams sets one, and the sleep key only puts the default and adjacent groups to sleep. So display 0 can sleep while the windows stay awake, and no broadcast arrives. On an image without a lock screen nothing then ends the session. On an image with one, the keyguard check stops frames and replies at the next write, but an idle control stream stays open. A keyguard listener would close this gap. It needs SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE, which the streaming role can grant. No device has confirmed any of this.
+Display 0 must also be on. Its own listener ends the session on sleep, doze or removal, even when a separate virtual display group keeps the rest of Android awake. A keyguard listener checks sharing again on every change. Screen-off and user-background broadcasts also stop streams. The callbacks shut down the sockets directly so an idle read, a blocked write or an outstanding frame release cannot hold the session open. The control thread removes the listeners on exit.
 
-The platform sets own focus, touch support and destroy-content-on-removal. It defaults to 50 virtual displays per owner UID and 100 system-wide. The PoC adds no window-count limit. Memory, SurfaceFlinger, guest input devices and host texture dimensions can bind first. Each CPU copy moves four bytes per pixel before vsock framing. A stalled consumer holds one image while a newer pending image replaces its predecessor. Releasing the current image is the engine's responsibility. Closing the control stream ends every frame stream of its session.
+The platform sets own focus, touch support and destroy-content-on-removal. It defaults to 50 virtual displays per owner UID and 100 system-wide. The guest adds no window-count limit. Memory, SurfaceFlinger, guest input devices and host texture dimensions can bind first. Each CPU copy moves four bytes per pixel before vsock framing. A stalled consumer holds one image while a newer pending image replaces its predecessor. Releasing the current image is the engine's responsibility. Closing the control stream ends every frame stream of its session.
 
-### Repack payload
+### Image contents
 
-[Payload additions](payload.json) are a fragment for the [development repacker](../../Image/remix/README.md). Append each array to the matching array in its payload.json when preparing a VDM development image. Keep the original apps, display overlay, input associations and base policy. The fragment installs the second privapp XML, a signed static framework overlay and the [render-node rules](sepolicy/private/player_guest_vdm.te). The repacker's stock APK step builds only the base manifest and vsock library. Install the VDM update from Gate 2 on top. The repacker cannot inject the second JNI library into an APK through a loose-file entry.
+Only the option adds [Java sources](src), the [dispatch cases](dispatch.sed), the manifest supplement and the second JNI library. Soong and the repacker insert those cases into a generated copy of RequestHandler. The base source and APK stay unchanged. The repacker reads the [payload fragment](payload.json), builds the overlay and installs the XML and [policy](sepolicy/private/player_guest_vdm.te). Verify effective overlay values and AVCs after boot.
 
-For an AOSP product, add this directory's `overlay` to PRODUCT_PACKAGE_OVERLAYS and `sepolicy/private` to SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS to include the same optional changes. Verify effective values and AVCs after boot. The base player domain already finds companion_device_service, virtual_device_service, display_service and input_service through app_api_service. The virtual device sets the IME through system_server. No additional window_service grant is needed.
-
-Cuttlefish labels /dev/dri and renderD128 with gpu_device and gives the render node mode 0666. The policy fragment permits directory search and read/write open with ioctl for PRIME import and resource lookup. These permissions are already inherited on the tag through appdomain, technical_debt.cil and gpu_sphal_domain.te. The explicit subset documents the dependency for repacks. It does not grant access to the card node, change enforcing mode or exempt ioctl restrictions.
+Cuttlefish labels /dev/dri and renderD128 with gpu_device and gives the render node mode 0666. The policy fragment permits directory search and read/write open with ioctl for PRIME import and resource lookup. These permissions are already inherited on the tag through appdomain, technical_debt.cil and gpu_sphal_domain.te. The explicit subset documents the dependency for repacks. The rules name the SELinux type, so they also cover other nodes with that type. File modes and ioctl restrictions still apply.
 
 ## Pinned source checks
 

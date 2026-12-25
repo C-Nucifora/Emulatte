@@ -1,5 +1,7 @@
 # Virtual window protocol v1
 
+Send `image.info` and check for `vdm` in the reply’s `image.features` array on integrated images. Without the option, expect `unknown operation` and keep physical displays. The gate update on older images changes no feature word.
+
 The Mac owns one control stream per VM. The engine opens one frame stream per window generation. Both are clients of the existing host-only guest service. No scanout, HWC mode or virtio input port belongs to a virtual window. Keep Android System on display 0 for unlock, association prompts and apps that need a physical display.
 
 ## Transport and identity
@@ -21,7 +23,7 @@ Use native integer JSON decoding. Keep session, window and generation together e
 
 ## Mac control stream
 
-Send `{"v":1,"op":"vdm.session"}`. A second controller gets `ok:false`. While Android is locked, a new control or frame stream gets `{"v":1,"ok":false,"error":"locked"}` and then EOF. The guest may send `{"v":1,"ok":true,"event":"pending"}` while Android shows the companion confirmation on display 0. Wait for the device.
+Send `{"v":1,"op":"vdm.session"}`. A second controller gets `ok:false`. While Android is locked, a new control or frame stream gets `{"v":1,"ok":false,"error":"locked","code":"locked"}` and then EOF. The guest may send `{"v":1,"ok":true,"event":"pending"}` while Android shows the companion confirmation on display 0. Keep Android System visible. Wait for `ready` before sending commands. Refusal ends the session. Only `locked` calls for an unlock. Wake display 0 for `display asleep`. Treat `unavailable` as a failed access check. A background user, a secure lock or display 0 sleeping can end all streams even while the virtual displays are awake. Clear the last displayed picture on disconnect.
 
 ```json
 {"v":1,"ok":true,"event":"ready","session":"e65c1ce5-40eb-4562-8717-9967dff190b8","association":12,"device":3}
@@ -85,6 +87,10 @@ After open or resize, connect on a fresh socket. Pass the session UUID and the r
 - In `cpu` mode, `resource` is zero. Read exactly `bytes = width * height * 4` raw bytes immediately after the JSON frame. The guest locks the buffer and removes row padding. Pixels run left to right, top row first, in R G B A byte order. Use checked arithmetic. Validate dimensions against the bound pool before allocating or copying. CPU mode needs no ColorBuffer lookup in the engine. The guest's lock still asks the virtio-gpu device to transfer the rendered buffer from the host, so a blank CPU frame points at that transfer.
 - Release after the last source read, including any asynchronous GPU use. For a dropped frame, consume its entire CPU payload and release without presenting. A private completed copy can outlive RELEASE. Never let a slow Metal presentation hold a guest buffer unnecessarily.
 - A frame error has `ok:false`, `error` and optionally a negative `code`. Codes -2, -3, -4 and -5 mean acquisition, mismatched buffer layout, GPU import and CPU lock failure respectively. The stream ends. A host lookup failure also requires release. Report the failure to the Mac and close and reopen in CPU mode if GPU import or lookup failed. A reader's usage flags cannot change in place.
+
+## Questions for the engine
+
+The gate can read a nonzero resource number. It cannot prove the renderer can use it. Does the active backend expose a Goldfish host handle or a virtio resource ID to the engine? In which device and context can the engine resolve it? Which fence or completion signal proves the final host read is over before `vdm.release`? How will the renderer drain outstanding reads if the guest closes a stream at lock or resize? Confirm these points with a known pattern before enabling GPU presentation. CPU frames are the reference.
 
 ## Mac and engine handoff
 

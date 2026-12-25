@@ -1,18 +1,31 @@
-# Gate 2 on Android 17 userdebug
+# Gate 2 on Android 17
 
-Use a disposable Cuttlefish phone VM with the original platform-signed privileged guest service installed, SELinux enforcing, user 0 unlocked and adb connected to that guest. The [development repack](../../Image/remix/README.md) is suitable. Keep its public test keys and adb off untrusted networks. A fresh sideload on stock Android will lack the domain, system identity and role eligibility.
+## Lab image with virtual windows
 
-Get the APK, run the scripted gate, then run the preview for the rows that need a person. A new APK requires a reboot and a second invocation of the setup script.
+Use a disposable [lab image](../../Image/remix/README.md#virtual-windows) with SELinux enforcing. The [source build](../../Image/README.md#virtual-windows) uses the same option. Keep public test keys and adb off untrusted networks. Never put personal accounts in the test VM.
 
-The update replaces the whole guest service with the copy on this branch. Operations that the Mac app gained on other branches after this one was cut answer `unknown operation` while the update is installed. Use a guest you can discard.
+1. Boot with fresh data. If you have adb, run `adb devices` and export ANDROID_SERIAL for the intended guest. Unlock display 0. Use the Mac's Android Runtime socket folder as RUNTIME.
+2. Keep the Android Settings launcher enabled for the drag checks. Install Markor and Cromite on user 0. Check `adb shell pm path net.gsantner.markor` and `adb shell pm path org.cromite.cromite`. Complete their first-run prompts and make Cromite the default browser. Close any existing physical app windows. Disable automatic pause during this test.
+3. Run the gate with Python 3 on the engine machine. The image route skips installation, reboot, role commands and settings changes. The driver still sends input and sleeps and wakes the guest when adb is available.
 
-## Get the update APK
+```sh
+out=$(mktemp -d)
+Android/GuestService/vdm/gate2.sh --image "$RUNTIME" --script "$out"
+```
 
-The `VDM gate APK` workflow builds, signs and checks the APK on every push to a `work/vdm-*` branch. From a checkout of the commit you want to test, with `gh` signed in:
+Without adb append `--no-adb`. The driver skips checks that depend on shell observations or input. On a fresh image, watch display 0 for the [streaming confirmation](README.md#association-and-policy). Try declining once. Expect a session failure and no virtual device. Run again with a fresh output folder and approve. The next session should reuse the association without a prompt. The ordinary 20-second reply timeout includes the prompt. Use `--timeout` if you need longer.
+
+Use `--probe` in place of `--script "$out"` to check for the streams without starting a session. Check the `vdm` word in `image.info` separately. If the IME row fails, record Android's hardware keyboard setting. The integrated gate leaves it alone.
+
+## Older development images
+
+Use this route only for a disposable userdebug image with the original platform-signed privileged guest service. A standalone install on stock Android lacks the domain, system identity and role eligibility. This route pre-creates the association and cannot test first-use consent.
+
+The `Android guest` workflow builds, signs and checks the APK. From the commit you want to test, run the following with `gh` signed in.
 
 ```sh
 work=$(mktemp -d)
-run=$(gh run list --workflow 'VDM gate APK' --commit "$(git rev-parse HEAD)" --status success \
+run=$(gh run list --workflow 'Android guest' --commit "$(git rev-parse HEAD)" --status success \
     --limit 1 --json databaseId --jq '.[0].databaseId')
 gh run download "$run" --name emulatte-vdm-gate-apk --dir "$work"
 (cd "$work" && shasum -a 256 -c EmulatteGuestService-vdm.apk.sha256)
@@ -21,20 +34,14 @@ apk="$work/EmulatteGuestService-vdm.apk"
 
 The artifact also holds `signer.txt`, `badging.txt` and `source-commit.txt`. The signer is the AOSP development platform certificate, SHA-256 `c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8`. Google publishes its private key with the source under `build/make/target/product/security`, so anyone can sign with it. Never install this APK on a guest that holds real accounts.
 
-To build it yourself on Linux, install JDK 21 and an Android SDK, then run the same script as the workflow. It downloads the two platform header projects at `android-17.0.0_r2`, three class jars and the test key, checks each against a pinned digest, and fails if the signature, 16 KiB alignment or badging is wrong.
+To build the artifact on x86-64 Linux with the [repacker tools](../../Image/remix/README.md#build-on-linux), run the same check as CI.
 
 ```sh
-sdkmanager "build-tools;37.0.0" "platforms;android-37.0" "ndk;28.2.13676358"
-Android/GuestService/vdm/build-gate-apk.sh "$work"
+python3 -B Android/Image/remix/check_guest.py "$work" --vdm
+apk="$work/gate/EmulatteGuestService-vdm.apk"
 ```
 
-Two builds of one commit give the same bytes. Compare your digest with the workflow's to confirm what you run. D8 uses minimum API 36 because this compiler warns on 37. The APK minimum, target and version code are all 37. JNI targets arm64 API 35 with 16 KiB page alignment.
-
-## Run the scripted gate
-
-1. Boot the guest and run `adb devices`. Export ANDROID_SERIAL for the intended guest. Unlock display 0. Use the Mac's Android Runtime socket folder as RUNTIME.
-2. Keep the Android Settings launcher enabled for the drag checks. Install Markor and Cromite on user 0. Check `adb shell pm path net.gsantner.markor` and `adb shell pm path org.cromite.cromite`. Complete their first-run prompts and make Cromite the default browser. Close any existing physical app windows. Disable automatic pause during this test.
-3. Run the gate on the engine machine. It needs Python 3 and adb. The driver uses the engine socket for display and input, because adb alone cannot impersonate the trusted vsock host CID.
+The APK targets Android 17 with version code 37. D8 uses minimum API 36 to avoid its warning about 37. JNI targets arm64 API 35 with 16 KiB alignment. With the same apps and runtime folder as above, run the update route.
 
 ```sh
 out=$(mktemp -d)
@@ -77,7 +84,7 @@ The revised gate has only run against the simulator. Checks that need adb are sk
 
 The Markor and Cromite start screens can be too short to scroll. The gate closes their session before opening the Settings windows because Android binds each window to one package. It closes each Settings window before reusing its number. A missing Settings launcher skips both drags. The existing reaction check needs more than 972 of 486,000 pixels to change within 4 seconds. A ripple or animation can also change pixels.
 
-Two checks may fail without a guest fault. `back.empty` fails when the browser keeps its task after the last Back. `lock.session` may fail because, in the Android 17 source, display 0 going to sleep need not produce a screen-off broadcast while a virtual display is awake. See the [lock notes](README.md#lock-detection). Report both as found.
+A browser can keep its task after the last Back and fail `back.empty`. Treat a failed `lock.session` as a guest fault. The [display listener](README.md#lock-detection) must catch display 0 sleeping even on a guest without a credential or a screen-off broadcast.
 
 A successful Gate 2 needs the scripted checks and the rows below, under enforcing SELinux.
 
@@ -86,18 +93,18 @@ A successful Gate 2 needs the scripted checks and the rows below, under enforcin
 Use Python 3 with Tk 8.6 or newer for live, clickable CPU previews. Check with `python3 -c 'import tkinter; print(tkinter.TkVersion)'`. The previews load each frame from memory, which the Tk 8.5 that ships with macOS may not support.
 
 ```sh
-Android/GuestService/vdm/gate2.sh "$apk" "$RUNTIME" --view
+Android/GuestService/vdm/gate2.sh --image "$RUNTIME" --view
 ```
 
 Click to touch and type to send keys. F2 requests the local IME and F3 hides it. Escape is Back. Closing a preview closes its window. End session closes the control stream. Work through the last column of the table. The pictures from the scripted run answer most of it. The typing, link and picker rows need the preview.
 
 Omit every mode option to print events and drain CPU frames without Tk. `--gpu` does the same with GPU windows.
 
-For a separate consent test, use a clean VDM-enabled system image without the shell-created association. Run the Python client directly and watch display 0 for `pending`. Record whether confirmation appears. The overlay alone may still require consent.
+Check a secure test window with harmless content. Expect blank protected pixels or a blocked activity in the preview. The guest does not request secure capture. Repeat lock and wake with a PIN and without a lock screen. The previews must close in both cases.
 
 ## After the gate
 
-The role, the association and the update stay on the guest's data disk. Discard that disk to remove them. The gate leaves `show_ime_with_hard_keyboard` set to 1.
+The role and association persist. Only the older update route leaves an APK update and sets `show_ime_with_hard_keyboard` to 1. Discard the test data disk after collecting evidence.
 
 ## Host checks
 
