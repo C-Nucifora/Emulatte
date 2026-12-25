@@ -4,6 +4,27 @@ Send `image.info` and check for `vdm` in the reply’s `image.features` array on
 
 The Mac owns one control stream per VM. The engine opens one frame stream per window generation. Both are clients of the existing host-only guest service. No scanout, HWC mode or virtio input port belongs to a virtual window. Keep Android System on display 0 for unlock, association prompts and apps that need a physical display.
 
+## Mac window probe
+
+Run the SwiftPM test executable from the repository root on macOS with Python 3 available.
+
+```sh
+swift run VirtualWindowProbe --check
+swift run VirtualWindowProbe --simulate
+```
+
+Both commands start a private synthetic guest. The first draws offscreen and checks pixel order and orientation. The second brings two AppKit windows forward. Watch Lime resize and close while Plum keeps keyboard focus. Both check the commands the guest received, including the release of a held key when focus changes. The synthetic test fails after 60 seconds.
+
+For a supervised test, start a disposable [VDM lab image](Gate2.md#lab-image-with-virtual-windows) and finish the other controller's session. Set RUNTIME to the absolute path of your private engine socket directory. Install the two example apps or substitute launcher packages from this guest.
+
+```sh
+swift run VirtualWindowProbe --runtime "$RUNTIME" net.gsantner.markor org.cromite.cromite
+```
+
+Keep Android System visible for consent. There is no consent timeout. If a package has several launchers, append a slash and the full activity class name. Click inside the picture before typing, including after switching windows. Drag a window edge, try full screen and close each window separately. Command-Q disconnects the session. A lost connection clears both pictures.
+
+The probe reads CPU frames directly over the engine socket. It saves no images and makes no change to the app's display settings. A synthetic pass does not verify Android placement, physical keyboard input, protected content or GPU presentation.
+
 ## Transport and identity
 
 Connect to `<runtime>/vsock.sock` for each stream, send ASCII `CONNECT 5701\n` and read `OK <decimal port>\n`. Direct VMM clients can connect to guest port 5701 instead. This reuses the CID 2 check and existing SELinux policy. Separate sockets keep a stalled frame copy out of the input and event stream.
