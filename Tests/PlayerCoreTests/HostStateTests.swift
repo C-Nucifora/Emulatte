@@ -64,7 +64,7 @@
                 following: [.appearance, .languages, .hour24, .fontScale],
                 unsupported: GuestHostState.Item.accessibility))
           var following = HostStateFollowing(off: [])
-          following.received(result, resumed: [])
+          following.received(result, resumed: [:])
           // Not knowing an item is different from the user changing it.
           #expect(following.held.isEmpty)
           #expect(following.unsupported == GuestHostState.Item.accessibility)
@@ -117,7 +117,7 @@
         test: { client in
           let result = try await client.setHostState(GuestHostState(increaseContrast: true))
           var following = HostStateFollowing(off: [])
-          following.received(result, resumed: [])
+          following.received(result, resumed: [:])
           #expect(following.held == [.increaseContrast])
           #expect(following.unsupported.isEmpty)
           #expect(following.isOn(.reduceMotion))
@@ -202,7 +202,7 @@
 
     @Test func guestReportTurnsHeldItemsOff() {
       var following = HostStateFollowing(off: [])
-      following.received(.applied(following: [.appearance, .hour24]), resumed: [])
+      following.received(.applied(following: [.appearance, .hour24]), resumed: [:])
       #expect(following.held == [.languages, .fontScale, .reduceMotion, .increaseContrast])
       #expect(following.isOn(.appearance))
       #expect(!following.isOn(.languages))
@@ -212,13 +212,13 @@
 
     @Test func turningAnItemOnAsksToResumeUntilAnswered() {
       var following = HostStateFollowing(off: [])
-      following.received(.applied(following: []), resumed: [])
+      following.received(.applied(following: []), resumed: [:])
       following.set(.languages, on: true)
       #expect(following.isOn(.languages))
       #expect(following.pendingResume == [.languages])
-      following.received(.unsupported, resumed: [.languages])
+      following.received(.unsupported, resumed: following.resume)
       #expect(following.pendingResume == [.languages])
-      following.received(.applied(following: [.languages]), resumed: [.languages])
+      following.received(.applied(following: [.languages]), resumed: following.resume)
       #expect(following.pendingResume.isEmpty)
       #expect(following.isOn(.languages))
     }
@@ -227,14 +227,14 @@
       var following = HostStateFollowing(off: [])
       // Switched on while a request without the resume was on its way.
       following.set(.appearance, on: true)
-      following.received(.applied(following: []), resumed: [])
+      following.received(.applied(following: []), resumed: [:])
       #expect(following.isOn(.appearance))
       #expect(following.pendingResume == [.appearance])
     }
 
     @Test func aRefusalDropsTheResumeSoItIsNotRepeated() {
       var following = HostStateFollowing(pendingResume: [.fontScale])
-      following.received(.rejected("Android refused hour24"), resumed: [.fontScale])
+      following.received(.rejected("Android refused hour24"), resumed: following.resume)
       #expect(following.pendingResume.isEmpty)
     }
 

@@ -118,8 +118,9 @@ final class HostStateMatcher: NSObject, ObservableObject {
     var failures = failures
     while changed, !Task.isCancelled, let session {
       changed = false
-      let resume = following.pendingResume
-      let result = await session.sync(following.outgoing(current()), resume: resume)
+      let resume = following.resume
+      let result = await session.sync(
+        following.outgoing(current()), resume: Set(resume.keys))
       // A cancelled request belongs to an earlier pause or session.
       guard !Task.isCancelled else { return }
       guard let result else {

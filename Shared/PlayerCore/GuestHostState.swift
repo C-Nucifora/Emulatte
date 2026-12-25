@@ -115,7 +115,11 @@ public struct HostStateFollowing: Equatable, Sendable {
   public static let optIn: Set<GuestHostState.Item> = [.languages, .hour24]
 
   public private(set) var off: Set<GuestHostState.Item>
-  public private(set) var pendingResume: Set<GuestHostState.Item>
+  /// What the next request asks Android to give back. A number tells a later wish
+  /// from an earlier one for the same item.
+  public private(set) var resume: [GuestHostState.Item: Int]
+  private var wishes = 0
+  public var pendingResume: Set<GuestHostState.Item> { Set(resume.keys) }
   public private(set) var held: Set<GuestHostState.Item> = []
   /// Items the connected guest image does not know.
   public private(set) var unsupported: Set<GuestHostState.Item> = []
@@ -124,7 +128,7 @@ public struct HostStateFollowing: Equatable, Sendable {
     off: Set<GuestHostState.Item> = optIn, pendingResume: Set<GuestHostState.Item> = []
   ) {
     self.off = off
-    self.pendingResume = pendingResume
+    resume = Dictionary(uniqueKeysWithValues: pendingResume.map { ($0, 0) })
   }
 
   public func isOn(_ item: GuestHostState.Item) -> Bool {
@@ -136,10 +140,11 @@ public struct HostStateFollowing: Equatable, Sendable {
     if on {
       off.remove(item)
       held.remove(item)
-      pendingResume.insert(item)
+      wishes += 1
+      resume[item] = wishes
     } else {
       off.insert(item)
-      pendingResume.remove(item)
+      resume[item] = nil
     }
   }
 
@@ -155,20 +160,21 @@ public struct HostStateFollowing: Equatable, Sendable {
     return result
   }
 
-  /// `resumed` is what the request asked to take back. A switch turned on while
-  /// that request was in flight stays pending.
+  /// `resumed` is `resume` as the request had it. A switch turned on while that
+  /// request was in flight stays pending, also if the request had the same switch.
   public mutating func received(
-    _ result: GuestHostStateSync, resumed: Set<GuestHostState.Item>
+    _ result: GuestHostStateSync, resumed: [GuestHostState.Item: Int]
   ) {
+    let answered = { (item: GuestHostState.Item, wish: Int) in resumed[item] == wish }
     switch result {
     case .applied(let following, let missing):
-      pendingResume.subtract(resumed)
+      resume = resume.filter { !answered($0.key, $0.value) }
       unsupported = missing
       held = Set(GuestHostState.Item.allCases).subtracting(following).subtracting(pendingResume)
         .subtracting(missing)
     case .rejected:
       // Asking again with every later change could override a newer choice.
-      pendingResume.subtract(resumed)
+      resume = resume.filter { !answered($0.key, $0.value) }
     case .unsupported:
       break
     }
@@ -218,6 +224,7 @@ public struct HostStateStore {
   }
 }
 
+#if canImport(Darwin)
 extension GuestClient {
   /// Sends the Mac's settings to Android. `resume` takes items back after a
   /// change made in Android. Returns `.unsupported` if an older guest image does
@@ -345,3 +352,4 @@ private struct HostStateReply: Decodable, Sendable {
   let following: [String]?
   let held: [String]?
 }
+#endif

@@ -89,7 +89,7 @@ let package = Package(
         "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
         "GuestAccessibility.swift", "GuestApps.swift", "GuestClient.swift", "GuestClipboard.swift",
         "GuestClipboardTransport.swift", "GuestClock.swift", "GuestDisplays.swift",
-        "GuestFiles.swift", "GuestFolder.swift", "GuestHostState.swift", "GuestLimits.swift",
+        "GuestFiles.swift", "GuestFolder.swift", "GuestLimits.swift",
         "GuestNotifications.swift", "GuestObb.swift", "GuestOffer.swift", "GuestSocket.swift",
         "ImageSource.swift", "ImageSourceModel.swift", "ImageSourcePreview.swift",
         "LauncherLock.swift", "LocationGuest.swift",
