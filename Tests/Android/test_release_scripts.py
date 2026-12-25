@@ -21,9 +21,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / "Tools/Release"
 SOURCES = ROOT / "Tools/Engine/renderer.sources"
-PATCHES = sorted((SOURCES.parent / "renderer-patches").glob("[!.]*.patch"))
-PATCH_ID = hashlib.sha256(b"".join(p.read_bytes() for p in PATCHES)).hexdigest()[:12]
-PROPERTIES = "Pkg.BuildId=gfxstream-test.patches-%s\n" % PATCH_ID
+GFXSTREAM_PATCHES = sorted((SOURCES.parent / "renderer-patches").glob("[!.]*.patch"))
+MVK_PATCHES = sorted((SOURCES.parent / "moltenvk-patches").glob("[!.]*.patch"))
+GFXSTREAM_ID = hashlib.sha256(b"".join(p.read_bytes() for p in GFXSTREAM_PATCHES)).hexdigest()[:12]
+MVK_ID = hashlib.sha256(b"".join(p.read_bytes() for p in MVK_PATCHES)).hexdigest()[:12]
+PROPERTIES = "Pkg.BuildId=gfxstream-test.moltenvk-patches-%s.patches-%s\n" % (MVK_ID, GFXSTREAM_ID)
 SPEC = importlib.util.spec_from_file_location("check_licenses", RELEASE / "check-licenses.py")
 check_licenses = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_licenses)
@@ -163,12 +165,13 @@ def make_licences(folder):
         write(folder / "Renderer/angle" / name, (ROOT / "ThirdParty/ANGLE" / name).read_bytes())
     for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
         write(folder / "Renderer" / name, "\n".join(index) + "\n")
-    index.extend(["", "gfxstream patches in the order applied, each with the files it changes"])
-    for patch in PATCHES:
-        text = patch.read_text()
-        subject = re.search(r"^Subject: \[PATCH\] (.+)", text, re.MULTILINE)[1]
-        index.append("%s %s" % (patch.name.split("-")[0], subject))
-        index.extend("  " + name for name in re.findall(r"^diff --git a/(\S+)", text, re.MULTILINE))
+    for name, patches in (("gfxstream", GFXSTREAM_PATCHES), ("MoltenVK", MVK_PATCHES)):
+        index.extend(["", name + " patches in the order applied, each with the files it changes"])
+        for patch in patches:
+            text = patch.read_text()
+            subject = re.search(r"^Subject: \[PATCH\] (.+)", text, re.MULTILINE)[1]
+            index.append("%s %s" % (patch.name.split("-")[0], subject))
+            index.extend("  " + path for path in re.findall(r"^diff --git a/(\S+)", text, re.MULTILINE))
     write(folder / "Renderer/INDEX.txt", "\n".join(index) + "\n")
 
 
@@ -264,20 +267,23 @@ class VerifyTests(ScriptCase):
 
     def test_renderer_patch_id_must_match_the_checkout(self):
         properties = self.app / "Contents/Resources/Renderer/source.properties"
-        for data in ("Pkg.BuildId=gfxstream-test\n", PROPERTIES.replace(PATCH_ID, "000000000000")):
+        for data in ("Pkg.BuildId=gfxstream-test\n", PROPERTIES * 2,
+                     PROPERTIES.replace(GFXSTREAM_ID, "000000000000"), PROPERTIES.replace(MVK_ID, "000000000000")):
             with self.subTest(data):
                 write(properties, data)
-                self.fails(r"Pkg\.BuildId.*patches-" + PATCH_ID)
+                self.fails(r"Pkg\.BuildId.*moltenvk-patches-%s\.patches-%s" % (MVK_ID, GFXSTREAM_ID))
 
     def test_renderer_index_must_match_even_with_the_right_build_id(self):
         index = self.app / "Contents/Resources/Licenses/Renderer/INDEX.txt"
         current = index.read_text()
-        write(index, current.split("\ngfxstream patches")[0])
-        self.fails(r"Renderer/INDEX\.txt.*patches")
-        lines = current.splitlines()
-        lines[-2], lines[-1] = lines[-1], lines[-2]
-        write(index, "\n".join(lines))
-        self.fails(r"Renderer/INDEX\.txt.*patches")
+        for name in ("gfxstream", "MoltenVK"):
+            section = next(part for part in current.rstrip().split("\n\n") if part.startswith(name + " patches"))
+            lines = section.splitlines()
+            lines[-2], lines[-1] = lines[-1], lines[-2]
+            for replacement in ("", "\n".join(lines), section + "\n\n" + section):
+                with self.subTest(name=name, replacement=replacement):
+                    write(index, current.replace(section, replacement))
+                    self.fails(r"Renderer/INDEX\.txt.*%s patches" % name)
         write(index, current.replace("@", "@stale", 1))
         self.fails(r"don't match renderer\.sources")
 
@@ -551,6 +557,13 @@ class PackageTests(ScriptCase):
         result = self.package("--avb-key", self.key)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("Pkg.BuildId", result.stdout)
+        self.assertFalse(self.output.exists())
+
+    def test_package_refuses_the_old_gfxstream_only_build_id(self):
+        write(self.renderer / "source.properties", "Pkg.BuildId=gfxstream-test.patches-%s\n" % GFXSTREAM_ID)
+        result = self.package("--avb-key", self.key)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("moltenvk-patches-" + MVK_ID, result.stdout)
         self.assertFalse(self.output.exists())
 
     def test_package_requires_the_angle_shader_attribution(self):

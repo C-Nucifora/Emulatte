@@ -87,13 +87,13 @@ def check_engine(folder, problems):
     return len(crates)
 
 
-def check_renderer_patches(lines, properties, problems):
-    """Compare the two records written by build-renderer.sh with this checkout."""
-    folder = Path(__file__).resolve().parents[1] / "Engine/renderer-patches"
+def check_patch_series(directory, name, lines, problems):
+    """Check one ordered index section and return the build script's patch digest."""
+    folder = Path(__file__).resolve().parents[1] / "Engine" / directory
     # Match the shell's *.patch glob, which skips hidden files.
     series = sorted(folder.glob("[!.]*.patch"))
     if not series:
-        problems.append("No patches in Tools/Engine/renderer-patches")
+        problems.append("No patches in Tools/Engine/" + directory)
         return
     digest = hashlib.sha256()
     expected = []
@@ -111,13 +111,23 @@ def check_renderer_patches(lines, properties, problems):
         if not subject:
             problems.append("No patch subject in %s" % patch.name)
 
-    suffix = ".patches-" + digest.hexdigest()[:12]
+    heading = name + " patches in the order applied"
+    if sum(line.startswith(heading) for line in lines) != 1 or block_after(lines, heading) != expected:
+        problems.append("Renderer/INDEX.txt doesn't match the ordered %s patches and changed files. "
+                        "Rebuild the renderer." % name)
+    return digest.hexdigest()[:12]
+
+
+def check_renderer_patches(lines, properties, problems):
+    gfxstream = check_patch_series("renderer-patches", "gfxstream", lines, problems)
+    mvk = check_patch_series("moltenvk-patches", "MoltenVK", lines, problems)
+    if not gfxstream or not mvk:
+        return
+    suffix = ".moltenvk-patches-%s.patches-%s" % (mvk, gfxstream)
     values = properties.read_bytes().splitlines() if filled(properties) else []
     ids = [line for line in values if line.startswith(b"Pkg.BuildId=")]
     if len(ids) != 1 or not ids[0].endswith(suffix.encode()):
         problems.append("Renderer/source.properties needs one Pkg.BuildId ending in %s. Rebuild the renderer." % suffix)
-    if block_after(lines, "gfxstream patches in the order applied") != expected:
-        problems.append("Renderer/INDEX.txt doesn't match the ordered patches and changed files. Rebuild the renderer.")
 
 
 def check_renderer(folder, sources, properties, problems):
