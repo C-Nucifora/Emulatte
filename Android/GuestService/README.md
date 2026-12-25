@@ -559,9 +559,9 @@ If `package` has no accessible exported activity that accepts the content, the g
 | `ready` | none |
 | `posted` | `id`, `package`, `label`, `title`, `text` |
 | `removed` | `id` |
-| `disconnected` | The watch is over. The optional `code` is `revoked` if the guest detected loss of access. |
+| `disconnected` | Optional `code`. The watch is over. |
 
-On `revoked`, the Mac withdraws mirrored alerts and turns off mirroring for that instance. Restoring the grant alone does not restart it. A disconnect without a code allows the Mac to check access and reconnect. This can happen before Android binds the listener.
+If the guest detects a loss of access, it sends `disconnected` with code `revoked`. The Mac withdraws mirrored alerts and turns off mirroring for that instance. Restoring the grant alone does not restart it. A disconnect without a code allows the Mac to check access and reconnect. This can happen before Android binds the listener.
 
 An update reuses the notification's random `id`. Send nothing after the request. Close the connection to stop.
 
