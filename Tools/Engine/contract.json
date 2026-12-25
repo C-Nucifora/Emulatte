@@ -1,12 +1,13 @@
 {
   "version": 2,
-  "engineStages": ["main", "instances", "updates", "extended"],
+  "engineStages": ["main", "instances", "updates", "extended", "guarded"],
   "activeEngine": "main",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
     "changed-frames": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "data-size": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "guarded-revert": {"status": "guarded", "variants": ["avo-vmm"], "app": "guarded", "smoke": "guarded"},
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
@@ -109,7 +110,9 @@
         "<images> --instance <dir> --avb-key <file> --avb-min-rollback <index>",
         "<images> --instance <dir> --avb-key <file> --avb-min-rollback <index> --label <label>",
         "--revert --instance <dir> --avb-key <file>",
-        "--revert --instance <dir> --avb-key <file> --avb-min-rollback <index>"
+        "--revert --instance <dir> --avb-key <file> --avb-min-rollback <index>",
+        "--revert --instance <dir> --avb-key <file> --if-unstarted <current>",
+        "--revert --instance <dir> --avb-key <file> --avb-min-rollback <index> --if-unstarted <current>"
       ]
     }
   },
@@ -124,6 +127,7 @@
     "--exit-on-reboot": {"status": "main", "app": "main"},
     "--gfxstream-dir": {"status": "main", "arg": "dir", "app": "main"},
     "--gpu": {"status": "main", "arg": "gfxstream", "app": "main"},
+    "--if-unstarted": {"status": "guarded", "arg": "current", "app": "guarded", "feature": "guarded-revert"},
     "--instance": {"status": "main", "arg": "dir", "app": "main"},
     "--label": {"status": "instances", "arg": "label", "app": "held"},
     "--mem": {"status": "main", "arg": "MiB", "app": "main"},
@@ -143,7 +147,7 @@
     "77": {"status": "main", "constant": "EXIT_GUEST_REBOOT", "app": "main"},
     "78": {"status": "updates", "feature": "verified-boot", "constant": "EXIT_NOT_VERIFIED", "subject": "verified boot", "partition": true, "words": ["no-key", "missing", "malformed", "unsigned", "key", "signature", "hash", "flags", "rollback"], "app": "main"},
     "79": {"status": "main", "constant": "EXIT_OTHER_BOOT_STATE", "subject": "<instance>", "app": "main"},
-    "80": {"status": "updates", "constant": "EXIT_UPDATE", "subject": "update", "words": ["no-clone", "no-space", "pending", "older", "developer", "io", "not-pending"], "app": "held"},
+    "80": {"status": "updates", "constant": "EXIT_UPDATE", "subject": "update", "words": ["no-clone", "no-space", "pending", "older", "developer", "io", "not-pending"], "guardedWords": ["not-unused"], "app": "held"},
     "81": {"status": "instances", "constant": "EXIT_INSTANCE", "subject": "instance", "words": ["busy", "old-layout", "new-layout", "damaged"], "app": "held", "updateWords": ["none"]},
     "82": {"status": "updates", "constant": "EXIT_WIPE_WHILE_PENDING", "subject": "android", "words": ["wipe"], "app": "held"},
     "101": {"status": "main", "constant": "EXIT_PANIC"}
@@ -166,6 +170,7 @@
     "previous": {"status": "updates", "type": "positive"},
     "previous-label": {"status": "updates", "type": "label-or-dash"},
     "previous-vbmeta": {"status": "updates", "type": "sha256"},
-    "attempts": {"status": "updates", "type": "unsigned"}
+    "attempts": {"status": "updates", "type": "unsigned"},
+    "started": {"status": "guarded", "values": ["yes", "no"]}
   }
 }

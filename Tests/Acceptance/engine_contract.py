@@ -20,6 +20,7 @@ def unique_keys(pairs):
 CONTRACT = json.loads((ROOT / "Tools/Engine/contract.json").read_text(encoding="utf-8"),
                       object_pairs_hook=unique_keys)
 ENGINES = CONTRACT["engineStages"]
+UPDATE_ONLY = {"--revert", "--if-unstarted"}
 
 
 def without_comments(source):

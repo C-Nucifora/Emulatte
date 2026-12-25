@@ -11,7 +11,7 @@ import subprocess
 import sys
 import unittest
 
-from engine_contract import CONTRACT, ENGINES, quoted, without_comments
+from engine_contract import CONTRACT, ENGINES, UPDATE_ONLY, quoted, without_comments
 
 
 def git(*args):
@@ -156,7 +156,7 @@ class EngineTests(unittest.TestCase):
                 flags = parser_flags(boot)
                 expected = {}
                 for flag, entry in self.entries("flags"):
-                    if flag == "--revert":
+                    if flag in UPDATE_ONLY:
                         continue
                     if "feature" in entry and binary not in CONTRACT["features"][entry["feature"]]["variants"]:
                         continue
@@ -186,7 +186,8 @@ class EngineTests(unittest.TestCase):
         main = files["main.rs"]
         update = main.split("fn parse_update(")[1].split("\n}")[0]
         verb = CONTRACT["verbs"]["update"]
-        names = {field for form in verb["args"] for field in form.split() if field.startswith("--")}
+        names = {field for form in verb["args"] for field in form.split()
+                 if field.startswith("--") and CONTRACT["flags"][field]["status"] in self.stages}
         self.assertEqual(parser_flags(update), {name: "arg" in CONTRACT["flags"][name] for name in names})
         self.assertIn('Some("update") => parse_update(&args[1..]).and_then(cuttlefish::update)', main)
         self.assertIn("images.is_some() == revert", update)
@@ -196,7 +197,10 @@ class EngineTests(unittest.TestCase):
         self.assertIn('"--revert" => revert = true', update)
         self.assertIn('"--label" => label = parse_label(value()?)?', update)
         engine = files["cuttlefish.rs"]
-        self.assertIn("None => instance::revert(instance, &boot, check)", engine)
+        if "guarded" in self.stages:
+            self.check_guarded_revert(update, engine, files["instance.rs"])
+        else:
+            self.assertIn("None => instance::revert(instance, &boot, check)", engine)
         self.assertIn("Some(images) => instance::update(", engine)
         if binary in CONTRACT["features"][verb["feature"]]["variants"]:
             for body, value in ((boot, "value(i)?"), (update, "value()?")):
@@ -213,6 +217,22 @@ class EngineTests(unittest.TestCase):
             self.assertIn("open(instance, &update.boot)?", files["instance.rs"])
             self.assertIn("open(instance, boot)?", files["instance.rs"])
             self.assertRegex(files["instance.rs"], r'if \*boot == Boot::Orange \{\s*return Err\(Problem::Update\("developer"')
+
+    def check_guarded_revert(self, update, engine, instance):
+        self.assertRegex(update, r'if_unstarted\.is_some\(\) && !revert|!revert && if_unstarted\.is_some\(\)')
+        self.assertRegex(engine, r'None => instance::revert\(instance, &boot, [^)]*if_unstarted[^)]*\)')
+        # open takes vm.lock. Check the identity and marker before replacing either release.
+        opened = instance.split("fn open(")[1].split("\n}")[0]
+        self.assertIn("let lock = lock(instance)?", opened)
+        revert = instance.split("pub fn revert(")[1].split("\n}")[0]
+        self.assertIn("open(instance, boot)?", revert)
+        self.assertIn("manifest.write(instance)?", revert)
+        guard = revert.split("open(instance, boot)?")[1].split("manifest.write(instance)?")[0]
+        self.assertIn("if_unstarted", guard)
+        self.assertRegex(guard, r'ready\.current\.number\s*!=|!=\s*ready\.current\.number')
+        self.assertRegex(guard, r'\bSTARTED\b|\b\w*started\(')
+        self.assertRegex(guard, r'Problem::Update\(\s*"not-unused"')
+        self.assertIn("mark_started(&self.disks())?", instance)
 
     def test_confirmation(self):
         if "updates" not in self.stages:
@@ -247,8 +267,9 @@ class EngineTests(unittest.TestCase):
                         self.assertRegex(engine, rf'error: {re.escape(subject)}:[^\n]*\n\s*exit\({entry["constant"]}\)')
                 if "updates" in self.stages:
                     update = CONTRACT["exits"]["80"]
-                    words = re.findall(r'Problem::Update\("([\w-]+)"', files["instance.rs"] + engine)
-                    self.assertEqual(set(words), set(update["words"]))
+                    words = re.findall(r'Problem::Update\(\s*"([\w-]+)"', files["instance.rs"] + engine)
+                    extra = update["guardedWords"] if "guarded" in self.stages else []
+                    self.assertEqual(set(words), set(update["words"] + extra))
                     wipe = CONTRACT["exits"]["82"]
                     self.assertIn(f'error: {wipe["subject"]}: {wipe["words"][0]}:', engine)
                     self.assertRegex(engine, r'if instance\.is_pending\(\) \{\s*eprintln!.*\s*exit\(EXIT_WIPE_WHILE_PENDING\)')
@@ -279,10 +300,18 @@ class EngineTests(unittest.TestCase):
                 if "updates" in self.stages:
                     self.assertIn("state={state} current={number} label={label} vbmeta={vbmeta}", state)
                     self.assertIn('None => "confirmed".into()', state)
-                    self.assertIn('Some(waiting) => format!("pending attempts={}", waiting.attempts)', state)
                     self.assertIn("previous={number} previous-label={label} previous-vbmeta={vbmeta}", state)
-                    waiting = state.split("let state = match &ready.waiting {")[1].split("};")[0]
-                    values += re.findall(r'=> (?:format!\()?"([a-z-]+)', waiting)
+                    waiting = state.split("let state = match &ready.waiting {")[1].split("let mut line")[0]
+                    if "guarded" in self.stages:
+                        pending = waiting.split("Some(waiting) =>")[1]
+                        self.assertIn("started=", pending)
+                        self.assertIn("waiting.attempts", pending)
+                        self.assertRegex(pending, r'\bSTARTED\b|\b\w*started\(')
+                        for word in CONTRACT["state"]["started"]["values"]:
+                            self.assertIn(f'"{word}"', pending)
+                    else:
+                        self.assertIn('Some(waiting) => format!("pending attempts={}", waiting.attempts)', state)
+                    values += re.findall(r'"([a-z-]+)(?="\.into\(\)| attempts=)', waiting)
                     expected = expected + CONTRACT["state"]["state"]["updateValues"]
                 self.assertCountEqual(values, expected)
                 self.assertCountEqual(re.findall(r'boot=([a-z-]+)', state), CONTRACT["state"]["boot"]["values"])
