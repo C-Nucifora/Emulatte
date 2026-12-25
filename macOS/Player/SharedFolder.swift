@@ -169,7 +169,7 @@ struct SharedFolderSection: View {
     } header: {
       Text("Shared folder")
     } footer: {
-      Text(availability)
+      if let availability { Text(availability) }
       Text(
         "While shared, Android can read, change and add files in the folder and its subfolders. Edits change the originals on your Mac, and stopping does not undo them. Let Android finish saving before you stop. A file it was replacing then keeps its old contents, but one it was editing in place can be left half edited."
       )
@@ -179,12 +179,18 @@ struct SharedFolderSection: View {
     }
   }
 
-  private var availability: String {
+  private var availability: String? {
     if session.settings.mode == .attach { return "Available with the local engine only." }
-    if folder.active { return "Open the folder from the file picker in an Android app." }
-    return session.ready
-      ? "Choose one folder to use from Android’s file picker."
-      : "Start or resume Android to share a folder."
+    switch folder.state {
+    case .off:
+      return session.ready
+        ? "Choose one folder to use from Android’s file picker."
+        : "Start or resume Android to share a folder."
+    case .sharing:
+      return session.ready ? "Open the folder from the file picker in an Android app." : nil
+    case .choosing, .connecting, .stopping:
+      return nil
+    }
   }
 
   private func row(

@@ -1,12 +1,53 @@
 #if os(macOS)
   import Darwin
   import Foundation
+  import Synchronization
   import Testing
 
   @testable import PlayerCore
 
   @Suite("Shared folder protocol", .timeLimit(.minutes(1)))
   struct FolderProtocolTests {
+    @Test func stoppingAnIdleShareClosesTheConnectionAndRetiresItsRoot() async throws {
+      try await withTemporaryFolder { folder in
+        let selected = try selectedFolder(folder)
+        let firstRoot = Mutex<String?>(nil)
+        try await withGuest(
+          script: { guest in
+            let attachment = try guest.folderFrame()
+            guard attachment.op == "folder.attach", let root = attachment.root else {
+              throw GuestPeerError("Expected a folder attachment.")
+            }
+            firstRoot.withLock { $0 = root.id }
+            try guest.reply(#"{"v":1,"ok":true}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let (events, ready) = AsyncStream.makeStream(of: Bool.self)
+            let share = Task {
+              defer { ready.finish() }
+              try await client.shareFolder(selected) { ready.yield(true) }
+            }
+            var iterator = events.makeAsyncIterator()
+            let connected = await iterator.next()
+            share.cancel()
+            await expectError(CancellationError()) { try await share.value }
+            #expect(connected == true)
+          })
+
+        let old = try #require(firstRoot.withLock { $0 })
+        try await withFolder(folder) { guest, root in
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.reply(#"{"v":1,"op":"stat","id":"\#(old)"}"#)
+          try guest.expectRequest([
+            "v": 1, "ok": false, "error": "The Mac could not complete the file operation.",
+          ])
+          try guest.reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true, "done": true])
+        }
+      }
+    }
+
     @Test func aRejectedWriteDoesNotInterruptTheNextRead() async throws {
       try await withTemporaryFolder { folder in
         let file = folder.appending(path: "notes.txt")
@@ -104,17 +145,21 @@
     }
   }
 
+  private func selectedFolder(_ folder: URL) throws -> URL {
+    // FolderAccess rejects symlinks in the path, including the Mac's /var alias.
+    guard let path = realpath(folder.path, nil) else {
+      throw GuestPeerError("Could not resolve the temporary folder.")
+    }
+    defer { free(path) }
+    return URL(fileURLWithPath: String(cString: path), isDirectory: true)
+  }
+
   // Sharing lasts until the peer hangs up, even after the last file closes.
   private func withFolder(
     _ folder: URL, expecting error: any Error = GuestError.transport(ECONNRESET),
     script: @escaping @Sendable (GuestConnection, String) throws -> Void
   ) async throws {
-    // FolderAccess rejects symlinks in the path, including the Mac's /var alias.
-    guard let path = realpath(folder.path, nil) else {
-      throw GuestPeerError("Could not resolve the temporary folder.")
-    }
-    let selected = URL(fileURLWithPath: String(cString: path), isDirectory: true)
-    free(path)
+    let selected = try selectedFolder(folder)
     try await withGuest(
       script: { guest in
         let attachment = try guest.folderFrame()
