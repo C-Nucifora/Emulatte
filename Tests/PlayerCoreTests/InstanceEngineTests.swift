@@ -11,13 +11,19 @@ struct InstanceEngineTests {
     let folder = FileManager.default.temporaryDirectory
       .appending(path: "engine-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let binary = try Self.binary(in: folder, script: script)
+    return (InstanceEngine(binary: binary), folder)
+  }
+
+  static func binary(in folder: URL, script: String) throws -> URL {
+    // A parallel child can inherit the writer on Linux. Execute a fixed script
+    // so an open response file cannot make exec fail with ETXTBSY.
     let binary = folder.appending(path: "avo-vmm")
-    // On Linux, launching a newly written script can fail with ETXTBSY during parallel tests.
     let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     try Data(script.utf8).write(to: folder.appending(path: "response"))
     try FileManager.default.createSymbolicLink(
       at: binary, withDestinationURL: tests.appending(path: "Fixtures/instance-engine.sh"))
-    return (InstanceEngine(binary: binary), folder)
+    return binary
   }
 
   private func calls(_ folder: URL) throws -> [String] {

@@ -136,14 +136,11 @@ struct RuntimeGatesTests {
 
   @Test(.timeLimit(.minutes(2))) func cancelStopsAnEngineThatIsSlowToAnswer() async throws {
     try await withTemporaryFolder { folder in
-      let binary = folder.appending(path: "avo-vmm")
       let script = """
-        #!/bin/sh
         : > "$0.started"
         exec sleep 50
         """
-      try Data(script.utf8).write(to: binary)
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      let binary = try InstanceEngineTests.binary(in: folder, script: script)
       let query = Task.detached { try EngineBinary.features(from: binary) }
       while !FileManager.default.fileExists(atPath: binary.path + ".started") {
         try await Task.sleep(for: .milliseconds(10))
@@ -157,9 +154,7 @@ struct RuntimeGatesTests {
   /// The engine neither prints a reply nor exits before the deadline.
   @Test(.timeLimit(.minutes(2))) func anEngineThatIsTooSlowIsAnErrorAndNotAnOldEngine() async throws {
     try await withTemporaryFolder { folder in
-      let binary = folder.appending(path: "avo-vmm")
-      try Data("#!/bin/sh\nexec sleep 50\n".utf8).write(to: binary)
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      let binary = try InstanceEngineTests.binary(in: folder, script: "exec sleep 50")
       #expect(throws: PlayerError.self) {
         try EngineBinary.features(from: binary, timeout: .milliseconds(200))
       }
@@ -171,9 +166,7 @@ struct RuntimeGatesTests {
 
   @Test func aFullProbeReplyCannotBlockTheEngineOrBeCutShort() async throws {
     try await withTemporaryFolder { folder in
-      let binary = folder.appending(path: "avo-vmm")
-      try Data("#!/bin/sh\nexec cat \"$0.reply\"\n".utf8).write(to: binary)
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      let binary = try InstanceEngineTests.binary(in: folder, script: #"exec cat "$0.reply""#)
       let file = binary.appendingPathExtension("reply")
       let word = Data("camera-facing".utf8)
       let answer = Data(repeating: 32, count: (64 << 10) - word.count) + word
@@ -191,9 +184,7 @@ struct RuntimeGatesTests {
   #if canImport(Darwin)
   @Test(.timeLimit(.minutes(2))) func aProgramTheEngineLeftBehindDoesNotHoldUpTheAnswer() async throws {
     try await withTemporaryFolder { folder in
-      let binary = folder.appending(path: "avo-vmm")
       let script = """
-        #!/bin/sh
         end=50
         while [ -e "$0" ] && [ "$end" -gt 0 ]; do
           end=$((end - 1))
@@ -202,8 +193,7 @@ struct RuntimeGatesTests {
         echo $! > "$0.child"
         echo camera-facing
         """
-      try Data(script.utf8).write(to: binary)
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      let binary = try InstanceEngineTests.binary(in: folder, script: script)
       #expect(try EngineBinary.features(from: binary) == ["camera-facing"])
       // It still runs, so nothing waited for the pipe to close.
       let child = try #require(
@@ -230,17 +220,14 @@ struct RuntimeGatesTests {
   }
 
   @Test func queryUsesOnlySuccessfulFeatureOutput() async throws {
-    try await withTemporaryFolder { folder in
-      let binary = folder.appending(path: "avo-vmm")
-      for status in [0, 1] {
+    for status in [0, 1] {
+      try await withTemporaryFolder { folder in
         let script = """
-          #!/bin/sh
           [ "$1" = --features ] || exit 1
           echo "camera-facing return-free-memory"
           exit \(status)
           """
-        try Data(script.utf8).write(to: binary)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        let binary = try InstanceEngineTests.binary(in: folder, script: script)
         let words = try EngineBinary.features(from: binary)
         #expect(words == (status == 0 ? engine : []))
       }
@@ -249,14 +236,11 @@ struct RuntimeGatesTests {
 
   @Test func versionQueryReadsTheEngineIdentity() async throws {
     try await withTemporaryFolder { folder in
-      let binary = folder.appending(path: "avo-vmm")
       let script = """
-        #!/bin/sh
         [ "$1" = --version ] || exit 1
         echo "avo-vmm 1.2.3 developer"
         """
-      try Data(script.utf8).write(to: binary)
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      let binary = try InstanceEngineTests.binary(in: folder, script: script)
       #expect(try EngineBinary.identity(from: binary)?.line == "avo-vmm 1.2.3 developer")
     }
   }
