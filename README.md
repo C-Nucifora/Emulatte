@@ -26,7 +26,7 @@ These are the limits we measured.
 
 The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
-The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). Each time the engine reported verified boot and Android listed its apps. These runs used the command line. The packaged Mac app still needs a complete boot test.
+The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven starts reported verified boot. These checks ran from the command line. Starting Android from the packaged app's windows still needs testing.
 
 These checks still need a Mac running a real Android guest.
 

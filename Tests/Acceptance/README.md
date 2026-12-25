@@ -331,7 +331,7 @@ A failure skips dependent checks and leaves independent ones running.
 | `pause` | Both runners hold pause for 100 ms and require a reported duration between 99 ms and the measured round trip plus 1 ms for rounding. |
 | `list` | The service returned a positive SDK and an array of launcher activities. `first_list_ms` includes retries from the first request attempt. |
 | `displays` | The service returned physical ports, logical IDs, unique IDs and panel dimensions. An empty array is valid. |
-| `notifications` | `notifications.status` returned a boolean. Either permission state passes. The check never requests access. |
+| `notifications` | `notifications.status` returned a boolean. Either permission state passes. The check never requests access. The separate device suite also checks for the `revoked` code when access is off. |
 | `clipboard` | `clipboard.set` succeeded and `clipboard.get` refused sensitive text. The current guest has no code for this refusal, so a change to its error text can fail the check. |
 | `import` | The guest accepted 65,537 random bytes and returned a Downloads name. JSON records the source size and SHA-256. The simulator also returns its own size and hash for comparison. Android returns only a name. |
 | `export` | The selected file matched this run's import by name, byte count and SHA-256. The runner checks the final success frame and discards the bytes. |
@@ -345,8 +345,8 @@ A failure skips dependent checks and leaves independent ones running.
 | `fps` | The runner counted the selected port's frame events over `--seconds`. A static display can produce zero. |
 | `usage` | `ps` reported CPU percent and resident KiB for the engine socket peer. Supply `--pid` if peer lookup fails. |
 | `resize` | The guest reported the new mode and a new layout event, validated ring header and fresh frame agreed with it. |
-| `replug` | The port disappeared, the engine emitted `frames-off` and the reattached display supplied a new layout and frame at the original size. |
-| `warm` | A second launch after replug met the same rule as the cold launch. |
+| `replug` | The port disappeared and returned at the original size. The engine sent `frames-off` if it had published a layout. Android can leave a new display idle until launch. |
+| `warm` | The same activity launched again on the reattached display. A fresh frame at the original size met the same rule as the cold launch. |
 | `locked` | Launch failed with the explicit top-level `code` value `locked`. A generic refusal fails. |
 
 Use ports 1 to 15, sides of 64 to 8192 pixels and 24 to 240 Hz. Tap coordinates

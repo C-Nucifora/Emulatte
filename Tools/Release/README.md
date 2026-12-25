@@ -2,7 +2,7 @@
 
 These scripts turn the development build into an app the public can download. They sign with a Developer ID certificate, or ad hoc so the layout can be tested without one.
 
-**Status.** Ad hoc packaging works and passes `verify.sh`. Nothing has been signed with Developer ID, notarised or downloaded by another Mac. The app [finds its own engine and renderer](#how-the-app-finds-them), but nobody has started a packaged app yet.
+**Status.** An ad hoc build passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. Starting it through the packaged app's windows remains untested. Gatekeeper rejected the ad hoc signature as expected. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
 
 ## What you need
 
