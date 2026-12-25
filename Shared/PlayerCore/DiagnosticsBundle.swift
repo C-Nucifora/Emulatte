@@ -133,7 +133,7 @@ public struct DiagnosticsBundle: Sendable {
     let maximumCrashBytes = DiagnosticsBundle.crashBytes
     var files: [String: Int] = [:]
     var omitted = [
-      "Images, disks and Android user data are private. Only recorded image hashes and sizes are included.",
+      "Images, disks and Android user data stay private. The zip includes Android release metadata and rollback history when available.",
       "Clipboard, notifications and shared folders are private.",
       "Emulatte does not keep a log of the Mac app.",
       DiagnosticsBundle.androidLogNotice,
