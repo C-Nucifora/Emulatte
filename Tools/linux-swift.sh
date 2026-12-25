@@ -26,6 +26,11 @@ if [[ -x $bin/swift ]]; then
   exit 0
 fi
 
+if ! command -v sqv >/dev/null && ! command -v gpg >/dev/null; then
+  echo "Install sqv or gpg to verify the Swift release." >&2
+  exit 1
+fi
+
 mkdir -p "$root"
 work=$(mktemp -d "$root/.install.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -94,5 +99,10 @@ EOF
   ln -s swift "$tools/swiftc"
   chmod +x "$tools/swift" "$tools/ld.gold"
 fi
-mv -T "$name" "$root/$name"
+# A second worktree may have finished the same install during the download.
+mv -nT "$name" "$root/$name"
+if [[ ! -x $bin/swift ]]; then
+  echo "Incomplete Swift installation at $root/$name" >&2
+  exit 1
+fi
 echo "$bin"
