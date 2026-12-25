@@ -92,8 +92,9 @@ struct DiagnosticsBundleTests {
   @Test func engineExitSurvivesAnotherStart() async throws {
     try await withTemporaryFolder { root in
       var settings = RuntimeConfiguration()
-      settings.selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
-      let instance = InstanceStore(support: root).directory(for: try #require(settings.selection))
+      let id = UUID()
+      settings.selection = InstanceSelection(id: id)
+      let instance = InstanceStore(support: root).directory(id)
       try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
       let reason = "error: verified boot: boot: missing: \(root.path)/personal"
       DiagnosticsBundle.EngineExit(status: 78, lastError: reason, instance: instance).save(in: instance)
@@ -304,9 +305,9 @@ struct DiagnosticsBundleTests {
       settings.executable = root.appending(path: "custom-engine")
       settings.images = root.appending(path: "personal-images")
       settings.renderer = root.appending(path: "personal-renderer")
-      let selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
+      let selection = InstanceSelection(id: UUID())
       settings.selection = selection
-      let instance = InstanceStore(support: root).directory(for: selection)
+      let instance = InstanceStore(support: root).directory(selection.id)
       try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
       let screen = UUID().uuidString
       let log = """
