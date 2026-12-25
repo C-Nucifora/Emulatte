@@ -4,7 +4,7 @@ This is an engineering inventory, not legal advice.
 
 This lists what Emulatte distributes or will distribute, and what each licence asks of the distributor. Nothing has been released yet.
 
-It was checked on 24 December 2026 against `main` at `5d9c123`, `work/microg-verified` at `f147937` and Android CI build 17174557. That build is tag `android-17.0.0_r2`, build ID `CP4A.261205.010`. Licence texts come from this repository, from upstream sources or from files inside the image.
+It was checked on 24 and 25 December 2026 against `main` at `8abe298` and Android CI build 17174557. That build is tag `android-17.0.0_r2`, build ID `CP4A.261205.010`. Licence texts come from this repository, from upstream sources or from files inside the image.
 
 ## How to read the tables
 
@@ -34,6 +34,7 @@ The rules behind those words are as follows.
 | Android image package, from [image-package.py](../Tools/Release/image-package.py) | Nine disk images | Planned |
 | Development app from [build-macos.sh](../Tools/build-macos.sh) | Mac app only | Not as a binary |
 | [Repacked development image](../Android/Image/remix/README.md) | Stock build with our changes and public test keys | Never |
+| [microG variant](../Android/Image/microg/README.md) of the image | The image with two microG apps and a framework change | Not decided |
 
 ## Mac app
 
@@ -51,7 +52,7 @@ The rules behind those words are as follows.
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
-| `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | 22 [patches](../Tools/Engine/patches), our changes under Apache-2.0 | Notice, BSD text, Apache text |
+| `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | 27 [patches](../Tools/Engine/patches), our changes under Apache-2.0 | Notice, BSD text, Apache text |
 | Vulkan layer inside the engine, C layer | Avo, `engine/hvf/vmm/layer` | Same | BSD-3-Clause, with the engine crates | None | Notice, Text |
 | Vulkan layer inside the engine, `frag_outputs.c` and `.h` | Avo, `guest/gfxsync/src` | Same | Apache-2.0. We apply Avo's root licence, since the files have no header. | None | Text, Notice |
 | smoltcp | [smoltcp-rs/smoltcp](https://github.com/smoltcp-rs/smoltcp) | 0.14.0 | 0BSD | None. The offline build edits its manifest. | Nothing |
@@ -75,7 +76,7 @@ The crate versions come from the `Cargo.lock` in the pinned Avo archive. We work
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
-| gfxstream | [google/gfxstream](https://github.com/google/gfxstream) | `ec3143b4ac34` | Apache-2.0 | 5 [patches](../Tools/Engine/renderer-patches). The first is Avo's. | Text, Notice, Mark |
+| gfxstream | [google/gfxstream](https://github.com/google/gfxstream) | `ec3143b4ac34` | Apache-2.0 | 7 [patches](../Tools/Engine/renderer-patches). The first is Avo's. | Text, Notice, Mark |
 | Avo's ASTC fix, renderer patch 0001 | [nizwar/avo](https://github.com/nizwar/avo) | `8758854f168b` | Apache-2.0 | None | Text, Notice, Avo's `NOTICE` |
 | GLM, inside gfxstream | gfxstream `third_party/glm` | Same as gfxstream | Happy Bunny or MIT | None | Notice, Text |
 | libdrm headers, inside gfxstream | `third_party/drm` | Same | MIT | None | Notice, Text |
@@ -243,7 +244,14 @@ Keep our own copy of the manifests and sources. A link to Google's servers can s
 
 ## Optional microG image
 
-This exists only on `work/microg-verified`, in `Android/Image/microg`. It adds microG to the image and changes how Android reports microG's certificate.
+The variant in `Android/Image/microg` adds the genuine microG packages to the image and changes how Android reports microG's certificate. The owner has not decided whether it is ever distributed. Its guide says never to distribute the output of its repacker, which uses public test keys.
+
+Distributing the variant would add these to what the default image already asks.
+
+- The licence text and notices for two Apache-2.0 apps, microG Services and Companion.
+- Attribution for artwork under CC-BY-4.0 and CC-BY-SA-4.0.
+- Notices and possibly more for the native libraries inside GmsCore. Their licences are not established, so we cannot say what they ask.
+- A marked change to AOSP's framework and device configuration.
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
@@ -253,7 +261,16 @@ This exists only on `work/microg-verified`, in `Android/Image/microg`. It adds m
 | Signature reporting change | [LineageOS](https://github.com/LineageOS/android_frameworks_base/commit/198fa72864710315a791ca620ffb2f6c823b6054) and AOSP `frameworks/base` | `198fa728` | Apache-2.0 | Ported to Android 17. The repacker redirects one call in `services.jar`. | Text, Notice, Mark |
 | Device configuration patch | AOSP `device/google/cuttlefish` | `2258630a0f68` | Apache-2.0 | `cuttlefish-microg.patch` | Text, Notice, Mark |
 
-The branch's repack guide says never to distribute its output. The smali library that the repacker uses is not placed in the image.
+The smali library that the repacker uses is not placed in the image.
+
+## Tools we use and do not ship
+
+| Tool | Where it comes from | Licence | What it is for |
+| --- | --- | --- | --- |
+| Swift 6.4.4 toolchain for Linux | swift.org, installed by `Tools/linux-swift.sh` | [Apache-2.0 with a Runtime Library Exception](https://github.com/swiftlang/swift/blob/swift-6.4.4-RELEASE/LICENSE.txt) | Checks Swift code on Linux. Nothing we ship is built with it. |
+| Probe app | This repository, `Tests/Probe` | Apache-2.0 | A test tool that reports what a guest supports. It is never part of a release. The Android guest workflow saves a build of it as an artifact. |
+
+The toolchains that the repacker and composer build download also stay on the build machine. The parts of them that end up in the composer are in [its table](#code-in-the-patched-composer).
 
 ## Downloaded at the person's request and not distributed by us
 
