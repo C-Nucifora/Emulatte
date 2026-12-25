@@ -61,10 +61,12 @@ final class WindowExercise {
       activate(plum)
     case .second:
       guard let lime, let plum, session.focused(plum) else { return }
+      scroll(plum, accepted: false)
       try typeA(in: plum, down: false)
       try typeA(in: plum, down: true)
       try typeA(in: plum, down: false)
       try click(plum)
+      scroll(plum, accepted: true)
       // Revoke typing while holding a modifier. Its up must precede the next click.
       session.key(.flagsChanged(isDown: true), code: 0x38, in: plum)
       expected.append(Input(plum, "down", keyCode: 59))
@@ -168,6 +170,21 @@ final class WindowExercise {
       try typeA(in: panel, down: down)
       expected.append(Input(panel, down ? "down" : "up", keyCode: 29))
     }
+  }
+
+  private func scroll(_ panel: ProbePanel, accepted: Bool) {
+    let rect = panel.content
+    let point = CGPoint(x: rect.midX, y: rect.midY)
+    let session = panel.session
+    session.scroll(.began, at: point, in: panel, dx: 0, dy: -rect.height / 4, precise: true)
+    session.scroll(.ended, at: point, in: panel, dx: 0, dy: 0, precise: true)
+    session.scroll(.momentum, at: point, in: panel, dx: 0, dy: -rect.height / 4, precise: true)
+    guard accepted else { return }
+    let x = panel.geometry.width / 2
+    let height = panel.geometry.height
+    expected.append(Input(panel, "down", x: x, y: height / 2))
+    expected.append(Input(panel, "move", x: x, y: height / 4))
+    expected.append(Input(panel, "up", x: x, y: height / 4))
   }
 
   private func typeA(in panel: ProbePanel, down: Bool) throws {

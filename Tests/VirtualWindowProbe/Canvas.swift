@@ -27,6 +27,30 @@ final class Canvas: NSView {
   override func mouseDragged(with event: NSEvent) { touch(.move, event) }
   override func mouseUp(with event: NSEvent) { touch(.up, event) }
 
+  override func scrollWheel(with event: NSEvent) {
+    guard let panel else { return }
+    let phase: VirtualScroll.Phase
+    if !event.momentumPhase.isEmpty {
+      phase = .momentum
+    } else if event.phase.isEmpty {
+      phase = .discrete
+    } else if event.phase.contains(.cancelled) {
+      phase = .cancelled
+    } else if event.phase.contains(.ended) {
+      phase = .ended
+    } else if event.phase.contains(.began) {
+      phase = .began
+    } else if event.phase.contains(.changed) {
+      phase = .changed
+    } else {
+      return
+    }
+    panel.session.scroll(
+      phase, at: convert(event.locationInWindow, from: nil), in: panel,
+      dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas
+    )
+  }
+
   private func touch(_ action: VirtualTouchAction, _ event: NSEvent) {
     guard let panel else { return }
     panel.session.touch(action, at: convert(event.locationInWindow, from: nil), in: panel)

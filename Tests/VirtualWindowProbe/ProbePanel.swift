@@ -37,6 +37,7 @@ final class ProbePanel: NSObject, NSWindowDelegate {
   var closing = false
   var touching = false
   var keys = VirtualKeyPresses()
+  var scroll = VirtualScroll()
 
   init(number: Int64, session: ProbeSession) {
     self.number = number
@@ -102,6 +103,7 @@ final class ProbePanel: NSObject, NSWindowDelegate {
 
   func resetInput() {
     canvas?.resetModifiers()
+    scroll.reset()
     touching = false
     keys.reset()
   }

@@ -131,6 +131,36 @@ final class ProbeSession {
   }
 
   func touch(_ action: VirtualTouchAction, at point: CGPoint, in panel: ProbePanel) {
+    // A click takes over the same guest pointer. End the drag before its new down.
+    if action == .down {
+      scroll(.cancelled, at: point, in: panel, dx: 0, dy: 0, precise: true)
+    } else if panel.scroll.isDragging {
+      return
+    }
+    sendTouch(action, at: point, in: panel)
+  }
+
+  func scroll(
+    _ phase: VirtualScroll.Phase, at point: CGPoint, in panel: ProbePanel,
+    dx: CGFloat, dy: CGFloat, precise: Bool
+  ) {
+    // Scrolling can't select a display or interrupt a mouse drag.
+    guard let id = panel.id, focus.canType(in: id), coordinator?.acceptsInput(for: id) == true,
+      !panel.touching || panel.scroll.isDragging
+    else { return }
+    let touches = panel.scroll.handle(
+      phase, at: point, in: panel.content, dx: dx, dy: dy, precise: precise)
+    for touch in touches {
+      switch touch {
+      case .down(let at): sendTouch(.down, at: at, in: panel)
+      case .move(let at): sendTouch(.move, at: at, in: panel)
+      case .up(let at): sendTouch(.up, at: at, in: panel)
+      case .cancel(let at): sendTouch(.cancel, at: at, in: panel)
+      }
+    }
+  }
+
+  private func sendTouch(_ action: VirtualTouchAction, at point: CGPoint, in panel: ProbePanel) {
     guard let coordinator, let id = panel.id, focused(panel),
       coordinator.acceptsInput(for: id), (action == .down) != panel.touching
     else { return }
