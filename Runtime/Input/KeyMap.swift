@@ -36,6 +36,42 @@ enum KeyMap {
     return down
   }
 
+  /// Each event repeats the modifier flags, including presses that the game
+  /// took. Leave the other side alone when both keys are down. If a synthetic
+  /// event has no side bits, the shared flag can stand for either press.
+  static func inputFlags(
+    _ flags: NSEvent.ModifierFlags, excluding gameKeys: Set<UInt16>
+  ) -> NSEvent.ModifierFlags {
+    guard !gameKeys.isEmpty else { return flags }
+    var raw = flags.rawValue
+    for key in modifierKeys where flags.contains(key.flag) {
+      let left = gameKeys.contains(UInt16(key.leftMac))
+      let right = gameKeys.contains(UInt16(key.rightMac))
+      guard left || right else { continue }
+      if left { raw &= ~UInt(key.leftMask) }
+      if right { raw &= ~UInt(key.rightMask) }
+      if raw & UInt(key.leftMask | key.rightMask) == 0 { raw &= ~key.flag.rawValue }
+    }
+    return NSEvent.ModifierFlags(rawValue: raw)
+  }
+
+  /// Remove the game's modifiers when the key arrives. The press can reach
+  /// the text system or Android after the player has let go of the game key.
+  @MainActor
+  static func keyPress(_ event: NSEvent, excluding gameKeys: Set<UInt16>) -> NSEvent? {
+    guard !event.modifierFlags.contains(.command) else { return event }
+    let flags = inputFlags(event.modifierFlags, excluding: gameKeys)
+    guard flags != event.modifierFlags else { return event }
+    guard let characters = event.characters(byApplyingModifiers: flags) else { return nil }
+    return NSEvent.keyEvent(
+      with: .keyDown, location: event.locationInWindow, modifierFlags: flags,
+      timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+      characters: characters,
+      charactersIgnoringModifiers: event.characters(byApplyingModifiers: flags.intersection(.shift))
+        ?? characters,
+      isARepeat: event.isARepeat, keyCode: event.keyCode)
+  }
+
   /// The Android form of a Command shortcut, or nil to leave it to macOS.
   static func shortcut(for event: NSEvent) -> (code: UInt16, modifier: UInt16?)? {
     // Control and Option with Command belong to the system, such as full screen.
@@ -78,11 +114,18 @@ enum KeyMap {
 
   private static let modifierKeys:
     [(
-      flag: NSEvent.ModifierFlags, leftMask: Int32, rightMask: Int32, left: UInt16, right: UInt16
+      flag: NSEvent.ModifierFlags, leftMask: Int32, rightMask: Int32, left: UInt16, right: UInt16,
+      leftMac: Int, rightMac: Int
     )] = [
-      (.shift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK, 42, 54),
-      (.control, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, leftControl, 97),
-      (.option, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, leftOption, 100),
+      (.shift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK, 42, 54, kVK_Shift, kVK_RightShift),
+      (
+        .control, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, leftControl, 97, kVK_Control,
+        kVK_RightControl
+      ),
+      (
+        .option, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, leftOption, 100, kVK_Option,
+        kVK_RightOption
+      ),
     ]
 
   private static let codes: [Int: UInt16] = [

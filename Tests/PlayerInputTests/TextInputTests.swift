@@ -1216,6 +1216,57 @@
       #expect(!view.typeText(with: try press(kVK_Return, "\r", .shift)))
     }
 
+    @Test func aHeldGameModifierDoesNotChangeAPassword() throws {
+      view.passwordLayout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      let held: Set<UInt16> = [UInt16(kVK_Control), UInt16(kVK_Shift), UInt16(kVK_Option)]
+      let key = try press(kVK_ANSI_C, "x", [.control, .shift, .option])
+      let filtered = try #require(KeyMap.keyPress(key, excluding: held))
+      focusEditor(bank)
+      #expect(view.typeText(with: filtered))
+      #expect(channel.calls == [.commit("c", 0)])
+      #expect(!view.typeText(with: try press(kVK_ANSI_C, "x", .control)))
+    }
+
+    @Test(.enabled("needs a plain keyboard layout", usesKeyboardLayout))
+    func aHeldGameModifierDoesNotChangeTheTextEvent() throws {
+      let event = try press(kVK_ANSI_C, "C", [.shift, .control])
+      let plain = try #require(event.characters(byApplyingModifiers: []))
+      let held: Set<UInt16> = [UInt16(kVK_Control), UInt16(kVK_Shift)]
+      let text = try #require(KeyMap.keyPress(event, excluding: held))
+      #expect(text.characters == plain)
+      #expect(text.charactersIgnoringModifiers == plain)
+      #expect(text.modifierFlags.isDisjoint(with: [.control, .shift]))
+      #expect(text.keyCode == event.keyCode)
+      #expect(KeyMap.keyPress(event, excluding: []) === event)
+      let command = try press(kVK_ANSI_C, "c", [.command, .control])
+      #expect(KeyMap.keyPress(command, excluding: held) === command)
+    }
+
+    @Test func gameModifiersDoNotReachAndroidOnTheNextClickOrKey() throws {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      defer { view.removeFromSuperview() }
+      #expect(window.makeFirstResponder(view))
+      view.sourceSize = view.frame.size
+      view.gameKeys = { [UInt16(kVK_Control), UInt16(kVK_Shift), UInt16(kVK_Option)] }
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      let click = try #require(
+        NSEvent.mouseEvent(
+          with: .leftMouseDown, location: NSPoint(x: 50, y: 100),
+          modifierFlags: [.control, .shift],
+          timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+      view.mouseDown(with: click)
+      #expect(view.isFocusedForTyping)
+      #expect(keys.values.isEmpty)
+      view.keyDown(with: try press(kVK_ANSI_C, "C", [.control, .shift]))
+      view.keyDown(with: try press(kVK_Delete, "\u{7F}", .option))
+      #expect(keys.values == [.init(code: 46, isDown: true), .init(code: 14, isDown: true)])
+      view.releaseInput()
+    }
+
     @Test func aDeadKeyDoesNotOutliveThePasswordField() throws {
       let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
       view.passwordLayout = us

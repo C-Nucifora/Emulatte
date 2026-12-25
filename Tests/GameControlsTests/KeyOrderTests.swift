@@ -134,6 +134,21 @@ struct KeyOrderTests {
     #expect(window.usedKeys.isEmpty)
   }
 
+  @Test func aGameModifierBelongsToTheGameOnlyUntilItLifts() throws {
+    let control: UInt16 = 59
+    let window = try makeWindow([tapButton("crouch", 0.8, 0.5, .key(control))])
+    #expect(window.press(control))
+    #expect(!window.press(Keys.r))
+    #expect(window.usedKeys == [control])
+    window.typing = .editing
+    #expect(!window.press(Keys.a))
+    #expect(window.usedKeys == [control])
+    #expect(window.lift(control))
+    #expect(window.usedKeys.isEmpty)
+    #expect(!window.press(control))
+    #expect(window.usedKeys.isEmpty)
+  }
+
   @Test func theKeyboardIsNotAskedWhileSecureInputIsOn() {
     let held: Set<UInt16> = [Keys.w, Keys.a]
     #expect(

@@ -36,6 +36,7 @@ final class ControlsEvents: NSObject {
   /// typing. See `KeyOrder`.
   var typing: () -> KeyOrder.Typing = { .off }
   private var order = KeyOrder()
+  var usedKeys: Set<UInt16> { order.usedKeys }
 
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 

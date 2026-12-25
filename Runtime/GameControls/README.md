@@ -41,6 +41,8 @@ A key press is offered in this order.
 2. Typing, when an Android text editor has input on the window.
 3. The engine's keyboard, as a raw key.
 
+If the game takes a Shift, Control or Option press, that key stays with the game until release. Holding a bound Control to crouch and pressing an unbound C sends C. A click or a switch to typing also leaves that Control out. The other Control key still works independently.
+
 While `InputView.isTypingText` is true, the keyboard belongs to typing and step 1 is skipped. A person can write in a game's chat box without switching the mapping off. The bound keys, the backtick key and modifier keys all type then. While the Mac's input method has text open, it gets every key, so Space still picks a Pinyin candidate when the profile binds Space. A password field counts like any other field. It has no input context and the keyboard layout types into it, but the rule reads only `isTypingText`.
 
 Getting back to playing needs no switch. Keys play again as soon as the editor loses input, for example when the message is sent, when Back closes the field or after a click elsewhere in the game.

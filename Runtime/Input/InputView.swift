@@ -38,6 +38,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   public var reservePointerContact: () -> Bool = { true }
   /// Called after the pointer's finger lifts.
   public var releasePointerContact: () -> Void = {}
+  /// Mac key codes whose press the game took, until their release.
+  package var gameKeys: () -> Set<UInt16> = { [] }
   /// Gets each controller report first. True keeps it from Android, which then
   /// sees a controller at rest.
   public var onGamepadReport: ((GamepadReport) -> Bool)? {
@@ -408,6 +410,7 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func keyDown(with event: NSEvent) {
     guard canType() else { return }
+    guard let event = KeyMap.keyPress(event, excluding: gameKeys()) else { return }
     syncModifiers(with: event)
     guard !event.modifierFlags.contains(.command) else { return super.keyDown(with: event) }
     if typeText(with: event) { return }
@@ -546,7 +549,8 @@ public final class InputView: NSView, NSMenuItemValidation {
     }
     // The key up of a key still held now would never arrive.
     if event.modifierFlags.contains(.command) { releaseKeys() }
-    setModifiers(KeyMap.modifiers(in: event.modifierFlags))
+    let flags = KeyMap.inputFlags(event.modifierFlags, excluding: gameKeys())
+    setModifiers(KeyMap.modifiers(in: flags))
     setCapsLock(event.modifierFlags.contains(.capsLock))
   }
 

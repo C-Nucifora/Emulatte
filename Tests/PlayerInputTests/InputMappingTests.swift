@@ -136,6 +136,24 @@
       #expect(KeyMap.modifiers(in: [.shift, .control, .option]) == [42, 29, 56])
     }
 
+    @Test func onlyTheSideTheGameTookIsRemoved() {
+      let both = modifierFlags(
+        [.shift, .control, .option], mask: NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK,
+        NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK)
+      let left: Set<UInt16> = [UInt16(kVK_Shift), UInt16(kVK_Control), UInt16(kVK_Option)]
+      let right: Set<UInt16> = [
+        UInt16(kVK_RightShift), UInt16(kVK_RightControl), UInt16(kVK_RightOption),
+      ]
+      #expect(KeyMap.modifiers(in: KeyMap.inputFlags(both, excluding: left)) == [54, 97, 100])
+      #expect(KeyMap.modifiers(in: KeyMap.inputFlags(both, excluding: right)) == [42, 29, 56])
+      #expect(KeyMap.inputFlags(both, excluding: left.union(right)).isEmpty)
+      #expect(KeyMap.inputFlags(both, excluding: [UInt16(kVK_ANSI_W)]) == both)
+      // Software events have no side bits.
+      let flags: NSEvent.ModifierFlags = [.control, .shift, .option, .command, .capsLock]
+      #expect(KeyMap.inputFlags(flags, excluding: right) == [.command, .capsLock])
+      #expect(KeyMap.inputFlags(flags, excluding: []) == flags)
+    }
+
     @Test func deviceMasksDistinguishLeftRightAndSimultaneousModifiers() {
       #expect(KeyMap.modifiers(in: modifierFlags(.shift, mask: NX_DEVICELSHIFTKEYMASK)) == [42])
       #expect(KeyMap.modifiers(in: modifierFlags(.shift, mask: NX_DEVICERSHIFTKEYMASK)) == [54])

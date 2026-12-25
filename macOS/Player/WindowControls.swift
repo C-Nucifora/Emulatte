@@ -87,6 +87,7 @@ final class WindowControls {
     }
     input.reservePointerContact = { [weak session] in session?.reservePointerContact() ?? true }
     input.releasePointerContact = { [weak session] in session?.releasePointerContact() }
+    input.gameKeys = { [weak events] in events?.usedKeys ?? [] }
     input.onGamepadReport = { [weak self] in self?.controller($0) ?? false }
     self.session = session
     self.events = events
