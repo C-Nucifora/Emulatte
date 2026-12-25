@@ -723,7 +723,8 @@ Limits:
 - With an input method such as Pinyin selected, the layout under it types.
 - The emoji picker and press and hold for accents do not work in a password field. A held key repeats.
 - A key, a click or an editor action can move input into a password field, and the Mac hears of the field a moment later. So a letter typed right after one waits on the Mac. The Mac asks with `settle`, and lets the letter go when the guest has answered. Backspace and Forward Delete do not count, and keys that type nothing do not wait.
-- If the answer takes longer than 500 ms, the layout types the letter as into a password field, with secure event input on. Input methods come back with the answer. A click gets 100 ms to reach the app before the Mac asks about it.
+- If the window loses focus while a letter is waiting, the Mac discards it. Click inside the picture before typing again.
+- If the window keeps focus and the answer takes longer than 500 ms, the layout types the letter as into a password field, with secure event input on. Input methods come back with the answer. A click gets 100 ms to reach the app before the Mac asks about it.
 - While a letter waits, secure event input is not on yet. A Mac process that watches the keyboard can see it.
 - The Mac keeps none of what was typed, so nothing can ask for it back.
 - The screen lock password goes through raw keys, but the Mac guards it in the same way while `idle` carries `password`.

@@ -1767,14 +1767,18 @@
       #expect(held(calls) == 0)
     }
 
-    @Test func lettersStillWaitingAreTypedWhenTheWindowLosesTheKeyboard() throws {
+    @Test(arguments: [false, true])
+    func lettersStillWaitingAreDroppedWhenTheWindowLosesTheKeyboard(
+      editorChanged: Bool
+    ) throws {
       let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
       view.passwordLayout = us
       focusEditor()
       #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
       #expect(view.typeText(with: try press(kVK_ANSI_H, "x")))
+      if editorChanged { focusEditor(bank) }
       view.releaseInput()
-      #expect(channel.calls == [.commit("h", 0)])
+      #expect(channel.calls.isEmpty)
 
       // A paused guest gets nothing. The release of Tab was a second question.
       inputSettles()
@@ -1783,7 +1787,7 @@
       #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
       #expect(view.typeText(with: try press(kVK_ANSI_I, "x")))
       view.isInputEnabled = false
-      #expect(channel.calls.count == 1)
+      #expect(channel.calls.isEmpty)
     }
 
     // The next four go through AppKit's own text input system, as a real key press does. They

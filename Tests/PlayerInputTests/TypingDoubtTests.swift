@@ -55,6 +55,20 @@ struct InputDoubtTests {
     #expect(!press("b"))
   }
 
+  @Test func losingFocusDropsALetterWaitingForTheNewEditor() throws {
+    tab()
+    let held = typing.hold(waits: true) { [typing] in typing.type("h") }
+    try #require(held)
+    typing.editorChanged(bank, restarted: false)
+    #expect(channel.calls.isEmpty)
+    typing.focusLost()
+    #expect(channel.calls.isEmpty)
+    clock.advance(by: TextTyping.holdPatience)
+    guestAnswers()
+    #expect(channel.calls.isEmpty)
+    #expect(!press("b"))
+  }
+
   @Test func keysNeverWaitForAnAnswer() {
     tab()
     typing.post(KeyGate.Key(code: 15, isDown: false))

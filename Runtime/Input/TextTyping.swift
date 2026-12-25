@@ -130,11 +130,15 @@ final class TextTyping {
   /// between the text already typed and the touch.
   func clickedContent() { accessibilityField = nil }
 
-  /// A lost target must not flush waiting text or touches into a new one.
-  func discardPendingInput() {
+  private func discardHeld() {
     holdEnd?()
     holdEnd = nil
     held = []
+  }
+
+  /// A lost target must not flush waiting text or touches into a new one.
+  func discardPendingInput() {
+    discardHeld()
     pointerTravel?()
     pointerTravel = nil
     isPointerBusy = false
@@ -314,6 +318,12 @@ final class TextTyping {
   }
 
   // MARK: - Keys and clicks
+
+  /// The next editor may already have input. Drop presses still waiting for confirmation.
+  func focusLost() {
+    discardHeld()
+    interrupt()
+  }
 
   /// A click, or a key that may edit the text or move the caret, is about to reach Android.
   /// The open text stays as it is, as it does when you click away in a Mac text view.

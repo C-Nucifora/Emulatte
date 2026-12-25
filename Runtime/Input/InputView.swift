@@ -309,7 +309,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     if Self.lender === self { Self.lender = nil }
     saidHowToType = false
     gamepad.setActive(false)
-    typing.interrupt()
+    typing.focusLost()
     releaseTyping()
     updateSecureInput()
     onFocusLost?()
@@ -322,7 +322,6 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   private func releaseHeldInput() {
-    typing.releaseHeld()
     typing.pointerLifted()
     releaseKeys()
     setModifiers([])
@@ -451,7 +450,10 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   @objc private func sheetWillOpen(_ note: Notification) { releaseInput() }
-  @objc private func menuOpened(_ note: Notification) { releaseHeldInput() }
+  @objc private func menuOpened(_ note: Notification) {
+    typing.releaseHeld()
+    releaseHeldInput()
+  }
   /// The two notifications that take the keyboard away settle secure event input themselves,
   /// whatever the window and the app still say. Nothing else might come to correct it.
   @objc private func windowResignedKey(_ note: Notification) {
