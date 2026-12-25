@@ -107,6 +107,9 @@
       case int(Int)
       case bool(Bool)
       case reference(Int)
+      /// A string whose raw text differs from its typed value. Android reads one or the other,
+      /// depending on the attribute.
+      case divergent(raw: String, typed: String)
     }
 
     let name: String
@@ -178,6 +181,10 @@
         case .reference(let id):
           type = 0x01
           data = id
+        case .divergent(let text, let typed):
+          type = 0x03
+          data = index(typed)
+          raw = index(text)
         }
         let isFramework = androidIDs[name] != nil
         start.append32(isFramework ? index("http://schemas.android.com/apk/res/android") : -1)

@@ -80,6 +80,16 @@
       #expect(try summary(of: archive).packageName == installed)
     }
 
+    // MARK: Binary XML
+
+    /// `XmlBlock.getAttributeValue` returns the raw text, and Android reads these that way.
+    @Test(arguments: ["package", "split", "configForSplit"])
+    func namesWithoutANamespaceAreReadFromTheirRawText(name: String) throws {
+      let root = try BinaryXML.parse(
+        binaryXML(Node("manifest", [(name, .divergent(raw: installed, typed: shown))])))
+      #expect(root.attribute(name) == .string(installed))
+    }
+
     // MARK: Helpers
 
     /// An APK whose label is the first resource of the table.
