@@ -335,6 +335,10 @@ final class MovieFile: @unchecked Sendable {
     ]
     if options.requiresHardwareEncoder {
       settings[AVVideoEncoderSpecificationKey] = hardwareOnly
+    } else if options.usesSoftwareEncoder {
+      settings[AVVideoEncoderSpecificationKey] = [
+        kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: false
+      ]
     }
     return settings
   }

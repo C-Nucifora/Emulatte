@@ -245,12 +245,32 @@ struct RecorderTests {
   }
 
   @Test func keepsAStillStretchOfManyHours() async throws {
-    let recorder = try makeRecorder(url)
+    try await recordStillStretch(makeRecorder(url), codec: kCMVideoCodecType_H264)
+  }
+
+  /// The only test that takes hardware encoder sessions, one for each codec. A
+  /// Mac without a free one has to say so when the recording starts.
+  @Test(arguments: [RecordingOptions.Codec.h264, .hevc])
+  func recordsOnTheHardwareEncoder(codec: RecordingOptions.Codec) async throws {
+    let recorder: WindowRecorder
+    do {
+      recorder = try makeRecorder(url, options: RecordingOptions(codec: codec))
+    } catch CaptureError.hardwareEncoderUnavailable {
+      print("CaptureTests: no free hardware \(codec) encoder")
+      #expect(!FileManager.default.fileExists(atPath: url.path))
+      return
+    }
+    try await recordStillStretch(
+      recorder, codec: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC)
+  }
+
+  private func recordStillStretch(_ recorder: WindowRecorder, codec: FourCharCode) async throws {
     try await recorder.appendAndSettle(solid(.red), at: 0)
     try solid(.green).withFrame { try recorder.append($0, at: 50_000) }
     let summary = try await recorder.stop(at: 100_000)
     #expect(abs(summary.duration - 100_000) < 0.001)
     let movie = try await Movie.read(url)
+    #expect(movie.codec == codec)
     #expect(abs(movie.duration - 100_000) < 0.05)
     let times = movie.frames.map(\.time)
     #expect(times.count == summary.frameCount)
@@ -347,6 +367,15 @@ struct RecorderTests {
     #expect(try await recorder.stop().frameCount == 2)
   }
 
+  /// Whether a copy of the unfinished file already has a picture to show.
+  private func hasFragment() async throws -> Bool {
+    let copy = folder.file("\(UUID().uuidString).mp4")
+    try FileManager.default.copyItem(at: url, to: copy)
+    defer { try? FileManager.default.removeItem(at: copy) }
+    guard let movie = try? await Movie.read(copy) else { return false }
+    return !movie.frames.isEmpty
+  }
+
   @Test @MainActor func quittingGivesUpOnAStuckEncoder() async throws {
     #expect(MovieFile.quitSeconds == 10)
     let gate = Flag(true)
@@ -359,6 +388,11 @@ struct RecorderTests {
     }
     gate.value = false
     try solid(.black).withFrame { try recorder.append($0, at: 5) }
+    // The writer puts fragments on disk in the background.
+    let limit = ContinuousClock.now + .seconds(30)
+    while try await !hasFragment(), ContinuousClock.now < limit {
+      try await Task.sleep(for: .milliseconds(20))
+    }
     let start = ContinuousClock.now
     notifications.post(name: NSApplication.willTerminateNotification, object: nil)
     let waited = start.duration(to: .now)

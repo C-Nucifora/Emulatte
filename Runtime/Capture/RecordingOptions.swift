@@ -8,9 +8,11 @@ public struct RecordingOptions: Sendable, Equatable {
   public var codec: Codec
   /// Average bits per second. Nil leaves the rate to the encoder.
   public var bitRate: Int?
-  /// When false, VideoToolbox may encode in software. The tests use this on
-  /// machines without a hardware encoder.
+  /// When false, VideoToolbox may encode in software.
   public var requiresHardwareEncoder: Bool
+  /// Keeps VideoToolbox off the hardware, which all processes on a Mac share.
+  /// Only the tests set this.
+  var usesSoftwareEncoder = false
 
   public init(codec: Codec = .h264, bitRate: Int? = nil, requiresHardwareEncoder: Bool = true) {
     self.codec = codec
