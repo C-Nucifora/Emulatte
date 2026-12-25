@@ -117,7 +117,9 @@ func dismissAlert(_ pid: pid_t, message: String) {
       }
       if read(button, kAXEnabledAttribute) as? Bool == true, Date() < deadline {
         let result = press(button)
-        if result == .cannotComplete {
+        // AppKit can return attributeUnsupported (-25205) as OK dismisses this
+        // alert. Check the windows again before accepting either result.
+        if result == .cannotComplete || result == .attributeUnsupported {
           var value: CFTypeRef?
           let query = AXUIElementCopyAttributeValue(button, kAXEnabledAttribute as CFString, &value)
           let detail = "OK after AXPress returned \(query.rawValue), enabled \(String(describing: value))\n"
