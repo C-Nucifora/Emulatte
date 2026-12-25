@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 19:10:15 +1000
+Subject: [PATCH] retire disconnected display subscriptions
+
+---
+ engine/hvf/vmm/src/control.rs | 146 +++++++++++++++++++++++++++-------
+ 1 file changed, 119 insertions(+), 27 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index c6c807a35f5b0f91d561585200e7b8318cd8cfaa..02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -304,7 +304,12 @@ fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool)
+ fn hung_up(stream: &UnixStream) -> bool {
+     use std::os::fd::AsRawFd;
+     let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+-    unsafe { libc::poll(&mut fd, 1, 0) == 1 && fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 }
++    unsafe { libc::poll(&mut fd, 1, 0) == 1 && disconnected(fd.revents) }
++}
++
++// POLLERR alone may be transient. Let write_line decide whether to retry.
++fn disconnected(events: libc::c_short) -> bool {
++    events & (libc::POLLHUP | libc::POLLNVAL) != 0
+ }
+ 
+ /// An event stream. Lines go out on the subscriber's own thread, so one
+@@ -346,9 +351,8 @@ impl Subscriber {
+         Ok(Subscriber { displays, peer: Peer::of(&stream), outbox, stream })
+     }
+ 
+-    /// Whether it is still there and takes the frames of display `index`.
+-    fn watches(&self, index: usize) -> bool {
+-        self.displays >> index & 1 != 0 && !self.outbox.0.lock().unwrap().closed && !hung_up(&self.stream)
++    fn connected(&self) -> bool {
++        !self.outbox.0.lock().unwrap().closed && !hung_up(&self.stream)
+     }
+ 
+     /// Whether `line` is not about a display it did not ask for.
+@@ -381,9 +385,21 @@ fn tell(subscribers: &mut Vec<Subscriber>, peer: &Peer, line: String) -> bool {
+     heard
+ }
+ 
+-/// Whether `peer` has a stream with the frames of display `index`.
+-fn sees(subscribers: &[Subscriber], peer: &Peer, index: usize) -> bool {
+-    subscribers.iter().any(|s| s.peer.as_ref() == Some(peer) && s.watches(index))
++/// Stop at the first live watcher, dropping dead streams as we find them.
++/// For a window only its own process counts.
++fn watched(subscribers: &mut Vec<Subscriber>, peer: Option<&Peer>, index: usize) -> bool {
++    let mut i = 0;
++    while i < subscribers.len() {
++        let s = &subscribers[i];
++        if s.displays >> index & 1 == 0 || peer.is_some() && s.peer.as_ref() != peer {
++            i += 1;
++        } else if s.connected() {
++            return true;
++        } else {
++            subscribers.remove(i);
++        }
++    }
++    false
+ }
+ 
+ impl Drop for Subscriber {
+@@ -443,10 +459,10 @@ impl Controls {
+             // Only the window's own process: the others have no use for them.
+             let (windows, watchers) = (subscribers.clone(), subscribers.clone());
+             surfaces.set_events(Box::new(move |peer, line| tell(&mut windows.lock().unwrap(), peer, line)),
+-                                Box::new(move |peer, index| sees(&watchers.lock().unwrap(), peer, index)));
++                                Box::new(move |peer, index| watched(&mut watchers.lock().unwrap(), Some(peer), index)));
+         }
+         let watchers = subscribers.clone();
+-        frames.set_watched(Arc::new(move |index| watchers.lock().unwrap().iter().any(|s| s.watches(index))));
++        frames.set_watched(Arc::new(move |index| watched(&mut watchers.lock().unwrap(), None, index)));
+         let pad = Mutex::new(PadState::default());
+         Arc::new(Controls { touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, touch, pad, held: Mutex::default(), subscribers })
+     }
+@@ -464,6 +480,9 @@ impl Controls {
+                 subscriber.send(line);
+             }
+             subscribers.push(subscriber);
++            // A visibility check can stop at an earlier watcher or never
++            // run for an unplugged display or a `subscribe none` stream.
++            subscribers.retain(Subscriber::connected);
+         };
+         match self.displays.surfaces() {
+             Some(surfaces) => surfaces.subscribed(peer.as_ref(), displays, register),
+@@ -895,19 +914,52 @@ mod tests {
+         assert!(!write_line(&mut writer, b"frame 0 42\n", || true));
+     }
+ 
++    #[test]
++    fn a_poll_error_alone_does_not_end_a_subscription() {
++        assert!(!disconnected(0));
++        assert!(!disconnected(libc::POLLERR));
++        assert!(!disconnected(libc::POLLERR | libc::POLLOUT));
++        assert!(disconnected(libc::POLLHUP | libc::POLLERR));
++        assert!(disconnected(libc::POLLNVAL));
++    }
++
++    #[track_caller]
++    fn wait_until(done: impl Fn() -> bool) {
++        let deadline = std::time::Instant::now() + Duration::from_secs(10);
++        while !done() {
++            assert!(std::time::Instant::now() < deadline, "timed out");
++            std::thread::sleep(Duration::from_millis(1));
++        }
++    }
++
++    // A child that another test starts can hold on to a socket for a moment.
++    fn wait_for_hangup(subscribers: &[Subscriber]) {
++        wait_until(|| subscribers.iter().all(|s| hung_up(&s.stream)));
++    }
++
+     #[test]
+     fn a_window_is_seen_through_a_stream_of_its_own_process_for_its_display() {
+         let line = |index| format!("surface 1 {index} 1 {} 1 0", "0".repeat(36));
+         let (ours, theirs) = UnixStream::pair().unwrap();
+         let me = Peer::of(&ours).unwrap();
+-        let mut subscribers = vec![Subscriber::start(ours, 1 << 3).unwrap()];
+-        assert!(sees(&subscribers, &me, 3) && tell(&mut subscribers, &me, line(3)));
+-        assert!(!sees(&subscribers, &me, 4) && !tell(&mut subscribers, &me, line(4)), "another display");
++        let (failed, _open) = UnixStream::pair().unwrap();
++        let closed = Subscriber::start(failed, 1 << 3).unwrap();
++        closed.outbox.0.lock().unwrap().closed = true;
++        let mut subscribers = vec![closed, Subscriber::start(ours, 1 << 3).unwrap()];
++        assert!(watched(&mut subscribers, Some(&me), 3));
++        assert_eq!(subscribers.len(), 1, "the closed outbox was dropped");
++        assert!(tell(&mut subscribers, &me, line(3)));
++        assert!(!watched(&mut subscribers, Some(&me), 4) && !tell(&mut subscribers, &me, line(4)), "another display");
+         let other = me.successor();
+-        assert!(!sees(&subscribers, &other, 3) && !tell(&mut subscribers, &other, line(3)), "another process");
++        assert!(!watched(&mut subscribers, Some(&other), 3) && !tell(&mut subscribers, &other, line(3)), "another process");
+         drop(theirs);
+-        assert!(!sees(&subscribers, &me, 3), "closed");
+-        assert!(!sees(&[], &me, 3) && !tell(&mut Vec::new(), &me, line(3)));
++        wait_for_hangup(&subscribers);
++        assert!(!watched(&mut subscribers, Some(&other), 3));
++        assert!(!watched(&mut subscribers, Some(&me), 4));
++        assert_eq!(subscribers.len(), 1, "only matching streams are checked");
++        assert!(!watched(&mut subscribers, Some(&me), 3), "closed");
++        assert!(subscribers.is_empty());
++        assert!(!tell(&mut subscribers, &me, line(3)));
+     }
+ 
+     #[test]
+@@ -1088,15 +1140,58 @@ mod tests {
+         assert!(parse_displays(&["1", "none"]).is_err());
+     }
+ 
++    fn subscription(controls: &Controls, displays: u32) -> BufReader<UnixStream> {
++        let (ours, theirs) = UnixStream::pair().unwrap();
++        theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++        controls.subscribe(ours, displays);
++        BufReader::new(theirs)
++    }
++
+     #[test]
+-    fn only_watched_displays_publish_and_a_new_subscriber_gets_the_current_frame() {
+-        let (controls, dir) = machine_with("watched", Arc::default());
++    fn subscribing_clears_streams_a_visibility_check_misses() {
++        let (controls, dir) = machine_with("cleanup", Arc::default());
++        controls.displays.set_display(1, Some((64, 64, 60)));
++        controls.frames.emit_sticky("gpu active test".into());
+         let subscribe = |displays| {
+-            let (ours, theirs) = UnixStream::pair().unwrap();
+-            theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+-            controls.subscribe(ours, displays);
+-            BufReader::new(theirs)
++            let mut reader = subscription(&controls, displays);
++            let mut replay = String::new();
++            reader.read_line(&mut replay).unwrap();
++            assert_eq!(replay, "gpu active test\n");
++            reader
+         };
++        let live = subscribe(1);
++        live.get_ref().shutdown(Shutdown::Write).unwrap();
++        let masked = subscribe(1);
++        let removed = subscribe(1 << 1);
++        let none = subscribe(0);
++        controls.displays.set_display(1, None);
++        drop((masked, removed, none));
++        let sleeping = {
++            let mut subscribers = controls.subscribers.lock().unwrap();
++            wait_for_hangup(&subscribers[1..]);
++            assert!(watched(&mut subscribers, None, 0));
++            assert_eq!(subscribers.len(), 4, "the first watcher was live");
++            Arc::downgrade(&subscribers[3].outbox)
++        };
++
++        let mut events = subscribe(0).lines().map(Result::unwrap);
++        assert_eq!(controls.subscribers.lock().unwrap().len(), 2);
++        // The idle `subscribe none` writer released its copy too.
++        wait_until(|| sleeping.upgrade().is_none());
++        controls.displays.flush_solid(0, [1; 4]);
++        controls.frames.emit("microphone".into());
++        let mut live = live.lines().map(Result::unwrap);
++        assert!(live.next().unwrap().starts_with("frames 0 "));
++        assert_eq!(live.next().unwrap(), "frame 0 1");
++        assert_eq!(live.next().unwrap(), "microphone");
++        assert_eq!(events.next().unwrap(), "microphone");
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn only_watched_displays_publish_and_a_new_subscriber_gets_the_current_frame() {
++        let (controls, dir) = machine_with("watched", Arc::default());
++        let subscribe = |displays| subscription(&controls, displays);
+         let line = |reader: &mut BufReader<UnixStream>| {
+             let mut line = String::new();
+             reader.read_line(&mut line).unwrap();
+@@ -1134,14 +1229,11 @@ mod tests {
+         window.get_ref().shutdown(Shutdown::Write).unwrap();
+         controls.displays.flush_solid(1, [5; 4]);
+         assert_eq!(line(&mut window), "frame 1 3");
+-        // The window closes: its display is not read even once more. (A child
+-        // that another test starts can hold on to the socket for a moment.)
++        // The window closes: its display is not read even once more.
+         drop(window);
+-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+-        while controls.subscribers.lock().unwrap().iter().any(|s| s.watches(1)) && std::time::Instant::now() < deadline {
+-            std::thread::sleep(Duration::from_millis(1));
+-        }
++        wait_for_hangup(&controls.subscribers.lock().unwrap());
+         controls.displays.flush_solid(1, [6; 4]);
++        assert!(controls.subscribers.lock().unwrap().is_empty());
+         assert!(controls.frames.current_layouts().is_empty(), "the old picture is not offered to the next window");
+ 
+         // A subscriber to every display gets both, a snapshot needs none.
