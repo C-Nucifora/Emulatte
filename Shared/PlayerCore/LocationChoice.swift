@@ -39,6 +39,13 @@ public struct LocationChoice: Codable, Equatable, Sendable {
     self.mode = mode
     self.place = place
   }
+
+  /// What a new session begins with. Any program of this Mac user can edit the
+  /// saved choice, so unless that is trusted, only a click shares the Mac's own
+  /// location again.
+  public func restored(isTrusted: Bool) -> LocationChoice {
+    mode == .mac && !isTrusted ? LocationChoice(mode: .off, place: place) : self
+  }
 }
 
 /// Remembers the choice for each Android instance.

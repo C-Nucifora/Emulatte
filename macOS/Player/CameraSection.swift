@@ -9,11 +9,11 @@ struct CameraSection: View {
   var body: some View {
     Section {
       Toggle("Share Mac camera", isOn: Binding(
-        get: { camera.settings.enabled || camera.requesting },
+        get: { camera.isOn || camera.requesting },
         set: { camera.setEnabled($0) }
       ))
       .disabled(!session.ownsEngine || (!session.ready && session.phase != .paused)
-        || (session.phase == .paused && !camera.settings.enabled))
+        || (session.phase == .paused && !camera.isOn))
 
       Picker("Mac camera", selection: Binding(
         get: { camera.settings.deviceID ?? "" },

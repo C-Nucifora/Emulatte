@@ -49,12 +49,15 @@ struct CameraSharingTests {
     support: FileManager.default.temporaryDirectory.appending(path: "camera-\(UUID().uuidString)"))
   private let instance = UUID()
 
-  private func withCamera(_ body: (CameraSharing) async throws -> Void) async throws {
+  private func withCamera(
+    trustsSavedChoice: Bool = true, _ body: (CameraSharing) async throws -> Void
+  ) async throws {
     defer { try? FileManager.default.removeItem(at: store.support) }
     let folder = store.directory(instance)
     try PlayerPaths.privateDirectory(folder)
     try InstanceRecord(id: instance, name: "Android").write(in: folder)
-    let camera = CameraSharing(source: source, store: store)
+    let camera = CameraSharing(
+      source: source, store: store, trustsSavedChoice: trustsSavedChoice)
     camera.connect(instance: instance, controlPath: "control.sock", camera: nil)
     camera.setRunning(true)
     defer { camera.disconnect() }
@@ -241,6 +244,47 @@ struct CameraSharingTests {
       source.failed?()
       #expect(source.stops == 3)
       #expect(camera.settings.enabled)
+    }
+  }
+
+  @Test func anEditedSettingCannotTurnTheCameraOnInASignedBuild() async throws {
+    try await withCamera(trustsSavedChoice: false) { camera in
+      // Any program of this user can edit the instance's record.
+      let edited = CameraSettings(enabled: true, deviceID: "built-in", facing: .front)
+      edited.save(instance, store: store)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      #expect(source.starts.isEmpty)
+      #expect(!camera.isOn)
+      #expect(camera.status.contains("Turn this on"))
+      // Android was still started with the camera, so a click is enough.
+      #expect(camera.settings.bootCamera(authorized: true) == .front)
+      camera.setEnabled(true)
+      #expect(source.starts.count == 1)
+      #expect(camera.isOn)
+
+      // The click applies only to this instance for this run of the app.
+      let other = try store.create(release: nil).id
+      edited.save(other, store: store)
+      camera.connect(instance: other, controlPath: "other", camera: .front)
+      camera.setRunning(true)
+      camera.streaming(.front, format: format)
+      #expect(camera.settings == edited)
+      #expect(!camera.isOn)
+      #expect(source.starts.count == 1)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      #expect(source.starts.count == 2)
+      camera.setEnabled(false)
+      camera.disconnect()
+
+      // Editing the file cannot undo an explicit choice to stop sharing.
+      edited.save(instance, store: store)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      #expect(camera.settings == edited)
+      #expect(!camera.isOn)
+      #expect(source.starts.count == 2)
     }
   }
 

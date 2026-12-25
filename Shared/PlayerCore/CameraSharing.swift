@@ -75,6 +75,7 @@ public final class CameraSharing {
   private let source: any CameraCaptureSource
   /// Camera settings belong to an instance and are kept in its record.
   private let store: InstanceStore
+  private let trustsSavedChoice: Bool
   private var instance: UUID?
   private var controlPath = ""
   private var bootCamera: EngineCamera?
@@ -83,17 +84,32 @@ public final class CameraSharing {
   /// Capture failed. Wait for Android or the user to do something new, or a
   /// camera that never works would be tried again with every update.
   private var halted = false
+  /// The instances the user turned sharing on for since the app opened.
+  #if canImport(Combine)
+    @Published
+  #endif
+  private var chosen: Set<UUID> = []
   private var active: CameraRequest?
   private var generation = 0
   private var permission: Task<Void, Never>?
 
-  public init(source: any CameraCaptureSource, store: InstanceStore = InstanceStore()) {
+  /// Any program of this Mac user can edit the saved choice. Pass false for
+  /// `trustsSavedChoice` in a build that macOS lets use the camera under its own
+  /// name. Sharing then starts off until the user turns it on in this run of the app.
+  public init(
+    source: any CameraCaptureSource, store: InstanceStore = InstanceStore(),
+    trustsSavedChoice: Bool = true
+  ) {
     self.source = source
     self.store = store
+    self.trustsSavedChoice = trustsSavedChoice
     source.devicesChanged = { [weak self] in self?.refresh() }
   }
 
   public var authorized: Bool { source.access == .authorized }
+  /// Whether Android gets pictures when it opens the camera.
+  public var isOn: Bool { settings.enabled && isChosen }
+  private var isChosen: Bool { trustsSavedChoice || instance.map(chosen.contains) == true }
 
   public func connect(instance: UUID, controlPath: String, camera: EngineCamera?) {
     // A permission prompt or stream from the previous boot can still be open.
@@ -156,8 +172,7 @@ public final class CameraSharing {
     cancelPermission()
     halted = false
     guard enabled else {
-      settings.enabled = false
-      save()
+      rememberChoice(false)
       update()
       return
     }
@@ -170,15 +185,20 @@ public final class CameraSharing {
         guard !Task.isCancelled, let self, self.instance == instance else { return }
         self.permission = nil
         self.requesting = false
-        self.settings.enabled = granted
-        self.save()
+        self.rememberChoice(granted)
         self.refresh()
       }
     } else {
-      settings.enabled = authorized
-      save()
+      rememberChoice(authorized)
       refresh()
     }
+  }
+
+  private func rememberChoice(_ enabled: Bool) {
+    guard let instance else { return }
+    if enabled { chosen.insert(instance) } else { chosen.remove(instance) }
+    settings.enabled = enabled
+    save()
   }
 
   private func cancelPermission() {
@@ -191,8 +211,7 @@ public final class CameraSharing {
     guard let instance, !requesting else { return }
     devices = authorized ? source.devices : []
     if settings.enabled && !authorized {
-      settings.enabled = false
-      save()
+      rememberChoice(false)
     }
     // Keep a disconnected camera's ID. Never silently switch to another lens.
     if settings.deviceID == nil, let first = devices.first {
@@ -221,6 +240,9 @@ public final class CameraSharing {
       return stop(bootCamera == nil
         ? "Android uses emulated cameras."
         : "Sharing is off. Restart Android to restore emulated cameras.")
+    }
+    guard isChosen else {
+      return stop("You shared the camera last time. Turn this on to share it again.")
     }
     guard settings.facing == bootCamera else {
       return stop("Restart Android to use the Mac camera as the \(settings.facing.rawValue) camera.")

@@ -21,6 +21,21 @@ private func running(
   return machine
 }
 
+@Suite("A location choice from a file anyone can edit")
+struct RestoredLocationChoiceTests {
+  @Test func onlyAClickSharesTheMacsLocationInASignedBuild() {
+    let mac = LocationChoice(mode: .mac, place: library)
+    #expect(mac.restored(isTrusted: true) == mac)
+    let restored = mac.restored(isTrusted: false)
+    #expect(restored == LocationChoice(mode: .off, place: library))
+    // The machine then never touches Core Location.
+    var machine = LocationFeedMachine()
+    #expect(machine.attach(restored, authorization: unread()) == withdrawn)
+    let fixed = LocationChoice(mode: .fixed, place: library)
+    #expect(fixed.restored(isTrusted: false) == fixed)
+  }
+}
+
 private func unread() -> LocationAuthorization {
   Issue.record("Core Location was consulted outside Mac mode.")
   return .denied

@@ -17,6 +17,10 @@ final class LocationFeed: ObservableObject {
   private var flushTask: Task<Void, Never>?
   private var androidTask: Task<Void, Never>?
 
+  private static let trustsSavedChoice = SystemSignatures().isDevelopmentBuild
+  /// The instances the user chose the Mac's location for since the app opened.
+  private var sharesMac: Set<String> = []
+
   private static var hasUsageDescription: Bool {
     let description =
       Bundle.main.object(forInfoDictionaryKey: "NSLocationUsageDescription") as? String
@@ -29,7 +33,8 @@ final class LocationFeed: ObservableObject {
     self.control = control
     self.guest = guest
     instanceKey = instance.flatMap { UUID(uuidString: $0.lastPathComponent)?.uuidString }
-    let stored = instanceKey.map { store[$0] } ?? LocationChoice()
+    let stored = (instanceKey.map { store[$0] } ?? LocationChoice())
+      .restored(isTrusted: Self.trustsSavedChoice || instanceKey.map(sharesMac.contains) == true)
     run(machine.attach(stored, authorization: authorization()))
   }
 
@@ -110,7 +115,10 @@ final class LocationFeed: ObservableObject {
           self.run(self.machine.flush(at: .now))
         }
       case .remember(let choice):
-        if let instanceKey { store[instanceKey] = choice }
+        if let instanceKey {
+          if choice.mode == .mac { sharesMac.insert(instanceKey) } else { sharesMac.remove(instanceKey) }
+          store[instanceKey] = choice
+        }
       }
     }
   }

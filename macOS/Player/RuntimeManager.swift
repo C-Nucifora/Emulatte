@@ -94,7 +94,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   private(set) lazy var updates = InstanceUpdates(session: self)
   @Published private(set) var gates = RuntimeGates(engine: [], image: [])
   @Published private(set) var instanceFeatures = InstanceFeatures()
-  let camera = CameraSharing(source: CameraFeed())
+  let camera = CameraSharing(
+    source: CameraFeed(), trustsSavedChoice: SystemSignatures().isDevelopmentBuild)
   let microphone = MicrophoneSharing(
     access: RuntimeManager.microphoneAccess,
     requestAccess: { await AVCaptureDevice.requestAccess(for: .audio) })
