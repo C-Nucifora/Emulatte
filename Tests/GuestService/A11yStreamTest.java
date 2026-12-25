@@ -263,6 +263,20 @@ final class A11yStreamTest {
             opening.saved = original.begin(original.revision().toString());
             check(refuses(opening.close(), original));
         });
+        test("consent: an interrupted enable cannot explain a missing entry", () -> {
+            A11yConsent original = A11yConsent.fresh();
+            for (boolean added : new boolean[] {false, true}) {
+                FakeDevice device = new FakeDevice(original, OTHER);
+                device.saved = original.begin(original.revision().toString());
+                if (added) {
+                    device.turnOn();
+                    device.turnOff();
+                }
+                // The same cleanup runs whether the write failed or its reply was lost.
+                check(refuses(device.close(), original));
+                equal(OTHER, device.services);
+            }
+        });
         test("consent: a list that Android does not store saves nothing", () -> {
             for (boolean turnedOff : new boolean[] {false, true}) {
                 A11yConsent original = A11yConsent.fresh();

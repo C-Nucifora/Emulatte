@@ -139,12 +139,12 @@ final class A11ySession {
             ErrnoException {
         begin(context, revision, in);
         boolean wasOff = false;
-        boolean enabled = false;
         boolean ready = false;
         boolean removed;
         try {
-            wasOff = enable(context);
-            enabled = true;
+            wasOff = Settings.Secure.getInt(context.getContentResolver(),
+                    Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0;
+            enable(context, wasOff);
             if (A11yBridge.await(true, CONNECT_TIMEOUT_MS) && listed(context)) {
                 sGrant = grant;
                 Wire.writeReply(out, A11yJson.event("ready"));
@@ -156,7 +156,7 @@ final class A11ySession {
                 }
             }
         } finally {
-            removed = end(context, wasOff, enabled);
+            removed = end(context, wasOff);
         }
         if (!ready) {
             if (removed) {
@@ -202,21 +202,15 @@ final class A11ySession {
         }
     }
 
-    private static boolean end(Context context, boolean wasOff, boolean enabled)
-            throws InterruptedException {
+    private static boolean end(Context context, boolean wasOff) throws InterruptedException {
         boolean gone = false;
         boolean removed = false;
         try {
             synchronized (LOCK) {
                 sGrant = null;
                 sState = State.CLOSING;
-                if (enabled) {
-                    removed = close(context, sConsent, wasOff).revoked();
-                } else {
-                    // Our entry may never have been listed, so its absence means nothing.
-                    disable(context, wasOff);
-                    save(context, sConsent.finish(true));
-                }
+                // A failed enable can still have added our entry before someone turned it off.
+                removed = close(context, sConsent, wasOff).revoked();
             }
             gone = A11yBridge.await(false, DISCONNECT_TIMEOUT_MS);
         } catch (RuntimeException e) {
@@ -243,20 +237,16 @@ final class A11ySession {
                 A11yBridge.class.getName());
     }
 
-    /** Returns true if accessibility was off before. */
-    private static boolean enable(Context context) {
+    private static void enable(Context context, boolean wasOff) {
         ContentResolver resolver = context.getContentResolver();
-        boolean wasOff = Settings.Secure.getInt(
-                resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0;
         if (!Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                 A11yServiceList.add(services(context), context.getPackageName(),
                         A11yBridge.class.getName()))) {
             throw new IllegalStateException();
         }
-        if (wasOff) {
-            Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+        if (wasOff && !Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)) {
+            throw new IllegalStateException();
         }
-        return wasOff;
     }
 
     /**
