@@ -7,6 +7,11 @@ import Foundation
 /// The engine writes to the file itself and not through a pipe to the app. It has
 /// to go on writing while it shuts Android down after the app has gone, and a
 /// write that fails ends it.
+///
+/// So nothing here can make the engine wait, and a line can arrive at any moment.
+/// While it runs, a full log therefore only gives back the space of its oldest
+/// lines, which are in engine.1.log by then. The file keeps its length and starts
+/// with a hole. It becomes short again when the next run starts.
 public final class EngineLog: @unchecked Sendable {  // Every property is immutable.
   static let name = "engine.log"
   static let oldName = "engine.1.log"
@@ -22,7 +27,11 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
   private let descriptor: Int32
   private let watch: any DispatchSourceFileSystemObject
 
-  init(folder: URL, limit: off_t = EngineLog.rotationBytes) throws {
+  /// Tests use `moved` to write between the copy and the release of its space.
+  init(
+    folder: URL, limit: off_t = EngineLog.rotationBytes,
+    moved: @escaping @Sendable () -> Void = {}
+  ) throws {
     let url = folder.appending(path: Self.name)
     let failure = PlayerError("Could not open \(Self.name). Check \(folder.path).")
     // O_APPEND keeps the engine writing at the new end after a rotation.
@@ -35,15 +44,15 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
       close(descriptor)
       throw failure
     }
-    Self.rotate(descriptor, at: url, limit: limit)
-    Self.reserve(descriptor)
+    let space = LogSpace(descriptor: descriptor, url: url, limit: limit, moved: moved)
+    space.startRun()
     // The blank line ends whatever the last run left unfinished.
     let start = Array("\n\(Self.marker) \(Date.now.ISO8601Format()) ===\n".utf8)
     _ = start.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
     let watch = DispatchSource.makeFileSystemObjectSource(
       fileDescriptor: descriptor, eventMask: [.write, .extend],
       queue: DispatchQueue(label: "org.local.emulatte.engine-log"))
-    watch.setEventHandler { EngineLog.rotate(descriptor, at: url, limit: limit) }
+    watch.setEventHandler { space.trim() }
     watch.setCancelHandler { close(descriptor) }
     watch.activate()
     self.descriptor = descriptor
@@ -67,7 +76,10 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
     var bytes = [UInt8](repeating: 0, count: Int(info.st_size - start))
     let count = pread(descriptor, &bytes, bytes.count, start)
     guard count > 0 else { return nil }
-    return Self.lastError(in: String(decoding: bytes.prefix(count), as: UTF8.self), cut: start > 0)
+    // Zeros are the hole in front of what is left. A line can start inside it.
+    let tail = bytes.prefix(count).drop { $0 == 0 }
+    return Self.lastError(
+      in: String(decoding: tail, as: UTF8.self), cut: start > 0 || tail.count < count)
   }
 
   /// `cut` says the text starts partway through the log, so partway through a line.
@@ -80,28 +92,86 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
     }
     return nil
   }
+}
 
-  /// Moves a full log aside and leaves the open descriptor on an empty file.
-  private static func rotate(_ descriptor: Int32, at url: URL, limit: off_t) {
-    var info = stat()
-    guard fstat(descriptor, &info) == 0, info.st_size >= limit else { return }
-    let old = url.deletingLastPathComponent().appending(path: oldName)
-    unlink(old.path)
-    // A clone takes no new space. Other file systems need a real copy.
-    guard fclonefileat(descriptor, AT_FDCWD, old.path, 0) == 0
-      || (try? FileManager.default.copyItem(at: url, to: old)) != nil
-    else { return }
-    ftruncate(descriptor, 0)
-    reserve(descriptor)
+/// Keeps a log within its limit. `trim` runs on one queue, and `startRun` before
+/// that queue has any work.
+private final class LogSpace: @unchecked Sendable {
+  private let descriptor: Int32
+  private let old: URL
+  private let limit: off_t
+  private let moved: @Sendable () -> Void
+  /// Where the lines still in the log begin. Before it is a hole.
+  private var start: off_t = 0
+
+  init(descriptor: Int32, url: URL, limit: off_t, moved: @escaping @Sendable () -> Void) {
+    self.descriptor = descriptor
+    old = url.deletingLastPathComponent().appending(path: EngineLog.oldName)
+    self.limit = limit
+    self.moved = moved
   }
 
-  private static func reserve(_ descriptor: Int32) {
+  /// No engine writes yet, so a full log can move aside whole.
+  func startRun() {
+    if let size, size >= limit {
+      let first = lseek(descriptor, 0, SEEK_DATA)
+      if move(max(0, first)..<size) { ftruncate(descriptor, 0) }
+    }
+    reserve()
+  }
+
+  /// Leaves the newest lines alone, because the engine may be adding to them.
+  func trim() {
+    guard let size, size - start >= limit else { return }
+    var volume = statfs()
+    guard fstatfs(descriptor, &volume) == 0, volume.f_bsize > 0 else { return }
+    let block = off_t(volume.f_bsize)
+    let end = (size - min(EngineLog.searchBytes, limit / 2)) / block * block
+    guard end > start, move(start..<end) else { return }
+    moved()
+    var hole = fpunchhole_t(fp_flags: 0, reserved: 0, fp_offset: start, fp_length: end - start)
+    // A file system without holes keeps the whole log until the next run.
+    guard fcntl(descriptor, F_PUNCHHOLE, &hole) == 0 else { return }
+    start = end
+    reserve()
+  }
+
+  private var size: off_t? {
     var info = stat()
-    guard fstat(descriptor, &info) == 0, info.st_blocks * 512 - info.st_size < reserveBytes
+    return fstat(descriptor, &info) == 0 ? info.st_size : nil
+  }
+
+  private func move(_ range: Range<off_t>) -> Bool {
+    // First, because on a full volume its space is needed.
+    unlink(old.path)
+    let target = open(old.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard target >= 0 else { return false }
+    defer { close(target) }
+    var buffer = [UInt8](repeating: 0, count: 1 << 20)
+    var offset = range.lowerBound
+    // A hole reads as zeros, and `SEEK_DATA` may point in front of one.
+    var inHole = true
+    while offset < range.upperBound {
+      let count = pread(
+        descriptor, &buffer, min(buffer.count, Int(range.upperBound - offset)), offset)
+      guard count > 0 else { return false }
+      let first = inHole ? buffer[..<count].firstIndex { $0 != 0 } ?? count : 0
+      if first < count { inHole = false }
+      let written = buffer[first..<count].withUnsafeBytes { write(target, $0.baseAddress, $0.count) }
+      guard written == count - first else { return false }
+      offset += off_t(count)
+    }
+    return true
+  }
+
+  private func reserve() {
+    var info = stat()
+    guard fstat(descriptor, &info) == 0,
+      info.st_blocks * 512 - (info.st_size - start) < EngineLog.reserveBytes
     else { return }
     var store = fstore_t(
       fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0,
-      fst_length: reserveBytes, fst_bytesalloc: 0)
+      fst_length: EngineLog.reserveBytes, fst_bytesalloc: 0)
     _ = fcntl(descriptor, F_PREALLOCATE, &store)
   }
 }

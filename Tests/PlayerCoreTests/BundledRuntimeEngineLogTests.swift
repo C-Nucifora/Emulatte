@@ -1,4 +1,5 @@
 #if os(macOS)
+  import Darwin
   import Foundation
   import Testing
 
@@ -82,23 +83,50 @@
       }
     }
 
-    @Test(.timeLimit(.minutes(1))) func rotatesWhileTheEngineWrites() async throws {
+    /// The engine dies right when the log is full, and its reason arrives while
+    /// the oldest lines are on their way to the other file.
+    @Test(.timeLimit(.minutes(1))) func aLineThatArrivesDuringTheMoveSurvives() async throws {
       let folder = try makeFolder()
       defer { try? FileManager.default.removeItem(at: folder) }
       let url = folder.appending(path: "engine.log")
       let old = folder.appending(path: "engine.1.log")
-      let log = try EngineLog(folder: folder, limit: 4096)
-      let output = try log.handle()
-      try output.write(contentsOf: Data(repeating: 97, count: 8192))
-      // The copy appears before the log is emptied.
-      while try Data(contentsOf: url).count >= 4096 {
-        try await Task.sleep(for: .milliseconds(10))
+      let (moves, signal) = AsyncStream.makeStream(of: Void.self)
+      let late = Data("error: the reason\n".utf8)
+      let log = try EngineLog(folder: folder, limit: 64 << 10) {
+        let file = open(url.path, O_WRONLY | O_APPEND)
+        _ = late.withUnsafeBytes { Darwin.write(file, $0.baseAddress, $0.count) }
+        close(file)
+        signal.yield()
       }
-      #expect(try Data(contentsOf: old).count > 8192)
-      // The same handle carries on at the start of the emptied file.
+      let output = try log.handle()
+      let lines = (0..<10_000).map { "[vmm] line \($0)\n" }.joined()
+      try output.write(contentsOf: Data(lines.utf8))
+      for await _ in moves { break }
+      #expect(log.lastError == "error: the reason")
+
+      // Both files together still hold every line.
+      let first = try Data(contentsOf: old)
+      while try Data(contentsOf: url).first != 0 { try await Task.sleep(for: .milliseconds(10)) }
+      let rest = try Data(contentsOf: url).drop { $0 == 0 }
+      let text = String(decoding: first + rest, as: UTF8.self)
+      #expect(text.hasSuffix(lines + "error: the reason\n"))
+      // The same handle carries on, and the space of the moved lines is free again.
       try output.write(contentsOf: Data("error: after\n".utf8))
-      #expect(try Data(contentsOf: url) == Data("error: after\n".utf8))
       #expect(log.lastError == "error: after")
+    }
+
+    @Test func aTrimmedLogIsShortAgainAtTheNextStart() throws {
+      try withFolder { folder in
+        let url = folder.appending(path: "engine.log")
+        let file = open(url.path, O_RDWR | O_CREAT, 0o600)
+        #expect(ftruncate(file, 1 << 20) == 0)
+        #expect(pwrite(file, "last\n", 5, 1 << 20) == 5)
+        close(file)
+        _ = try EngineLog(folder: folder, limit: 4096)
+        #expect(try Data(contentsOf: url).count < 200)
+        let old = try Data(contentsOf: folder.appending(path: "engine.1.log"))
+        #expect(old == Data("last\n".utf8))
+      }
     }
 
     @Test func refusesALinkInPlaceOfTheLog() throws {
