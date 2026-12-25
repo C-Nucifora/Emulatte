@@ -52,17 +52,24 @@ struct LocationFeedTests {
     #expect(
       machine.choose(choice, authorization: unread()) == [.remember(choice)] + withdrawn)
     #expect(machine.status == .needsPlace)
+    machine.androidAnswered(enabled: false, .applied)
+    #expect(machine.android == .applied)
   }
 
   @Test func choosingTheMacAsksBeforeItStartsUpdates() {
     var machine = running()
+    machine.androidAnswered(enabled: false, .applied)
     let choice = LocationChoice(mode: .mac)
     #expect(
       machine.choose(choice, authorization: .notDetermined)
         == [.remember(choice)] + withdrawn + [.requestPermission])
     #expect(machine.status == .askingPermission)
+    #expect(machine.android == .unknown)
     #expect(machine.authorizationChanged(.notDetermined) == [])
+    machine.androidAnswered(enabled: true, .failed)
+    #expect(machine.android == .failed)
     #expect(machine.authorizationChanged(.authorized) == [.setAndroidLocation(true), .startUpdates])
+    #expect(machine.android == .unknown)
     #expect(machine.authorizationChanged(.authorized) == [])
     #expect(machine.status == .waitingForMac)
   }
@@ -120,6 +127,7 @@ struct LocationFeedTests {
   @Test func leavingTheMacForAPlaceMakesAndroidForgetIt() {
     var machine = running(LocationChoice(mode: .mac))
     _ = machine.macFix(here, at: .now)
+    machine.androidAnswered(enabled: true, .applied)
     let choice = LocationChoice(mode: .fixed, place: library)
     let reset: [LocationEffect] = [.send(.location(library.fix)), .resetAndroidLocation]
     #expect(
@@ -214,7 +222,14 @@ struct LocationFeedTests {
 
   @Test func pausingStopsTheMacAndResumingRestartsIt() {
     var machine = running(LocationChoice(mode: .mac))
+    machine.androidAnswered(enabled: true, .applied)
+    #expect(machine.android == .applied)
     #expect(machine.suspend() == [.stopUpdates, .send(.locationOff)])
+    #expect(machine.status == .paused)
+    #expect(machine.android == .unknown)
+    machine.androidAnswered(enabled: true, .failed)
+    machine.sendFailed()
+    #expect(machine.android == .unknown)
     #expect(machine.status == .paused)
     #expect(machine.suspend() == [])
     #expect(machine.macFix(here, at: .now) == [])
@@ -235,7 +250,10 @@ struct LocationFeedTests {
 
   @Test func stoppingStopsTheMacAndForgetsTheSession() {
     var machine = running(LocationChoice(mode: .mac))
+    machine.androidAnswered(enabled: true, .applied)
     #expect(machine.detach() == [.stopUpdates, .send(.locationOff)])
+    #expect(machine.choice == LocationChoice())
+    #expect(machine.android == .unknown)
     #expect(machine.status == .unavailable)
     #expect(machine.detach() == [])
     #expect(machine.macFix(here, at: .now) == [])
@@ -246,6 +264,16 @@ struct LocationFeedTests {
   @Test func stoppingWhilePausedSendsNothingMore() {
     var machine = running(LocationChoice(mode: .mac))
     _ = machine.suspend()
+    #expect(machine.detach() == [])
+  }
+
+  @Test func aSecondAttachCannotReplaceAnActiveChoice() {
+    let choice = LocationChoice(mode: .fixed, place: library)
+    var machine = running(choice)
+    #expect(machine.attach(LocationChoice(), authorization: unread()) == [])
+    #expect(machine.choice == choice)
+    machine.sendFailed()
+    #expect(machine.status == .sendFailed)
     #expect(machine.detach() == [])
   }
 
@@ -273,6 +301,16 @@ struct LocationFeedTests {
     #expect(machine.flush(at: start.advanced(by: .seconds(1))) == [])
     _ = machine.resume(authorization: .authorized)
     #expect(machine.macFix(here, at: start) == [.send(.location(here))])
+  }
+
+  @Test func aLateFlushStartsANewInterval() {
+    var machine = running(LocationChoice(mode: .mac))
+    let start = ContinuousClock.now
+    _ = machine.macFix(here, at: start)
+    _ = machine.macFix(there, at: start)
+    let late = start + .seconds(2)
+    #expect(machine.flush(at: late) == [.send(.location(there))])
+    #expect(machine.macFix(here, at: late) == [.flush(after: .seconds(1))])
   }
 
   @Test func saysWhenAndroidCouldNotSwitchLocationOff() {
@@ -303,10 +341,25 @@ struct LocationFeedTests {
         speed: 0, course: 0) == nil)
   }
 
+  @Test func dueNorthIsAValidCourseOnlyWhileMoving() {
+    let north = LocationFix.measured(
+      latitude: 1, longitude: 2, horizontalAccuracy: 0, altitude: 30, verticalAccuracy: 0,
+      speed: 4, course: 0)
+    #expect(north == LocationFix(latitude: 1, longitude: 2, accuracy: 0, speed: 4))
+    for (speed, course) in [(0.0, 90.0), (4.0, -1.0)] {
+      let fix = LocationFix.measured(
+        latitude: 1, longitude: 2, horizontalAccuracy: 5, altitude: 0, verticalAccuracy: -1,
+        speed: speed, course: course)
+      #expect(fix == LocationFix(latitude: 1, longitude: 2, accuracy: 5))
+    }
+  }
+
   @Test func readsTypedCoordinates() {
     #expect(LocationPlace(coordinates: "-27.4975, 153.0137")?.latitude == -27.4975)
     #expect(LocationPlace(coordinates: "-27.4975 153.0137")?.longitude == 153.0137)
-    for text in ["", "Brisbane", "91, 0", "0, 181", "1", "1, 2, 3", "nan, 0"] {
+    #expect(LocationPlace(coordinates: "90, 180")?.latitude == 90)
+    #expect(LocationPlace(coordinates: "90, 180")?.longitude == 180)
+    for text in ["", "Brisbane", "91, 0", "0, 181", "-91, 0", "0, -181", "1", "1, 2, 3", "nan, 0"] {
       #expect(LocationPlace(coordinates: text) == nil, "\(text)")
     }
   }

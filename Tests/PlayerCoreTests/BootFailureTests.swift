@@ -16,7 +16,10 @@ struct BootFailureTests {
       #expect(message.contains(hint))
       #expect(!message.contains("detail"))
     }
-    for line in [nil, "error: other", "error: verified boot: boot: future: reason"] {
+    for line in [
+      nil, "error: other", "error: verified boot: boot: future: reason",
+      "noise: verified boot: boot: hash: reason", "error: verified boot: boot: hash",
+    ] {
       let message = try #require(BootFailure.message(status: 78, lastError: line, wasRunning: false))
       #expect(message.contains("failed verification"))
     }

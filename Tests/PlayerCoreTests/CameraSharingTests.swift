@@ -113,6 +113,112 @@ struct CameraSharingTests {
     }
   }
 
+  @Test func aNewConnectionWaitsForItsOwnStreamAndForAndroid() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      camera.disconnect()
+      #expect(camera.settings == CameraSettings())
+      #expect(camera.devices.isEmpty)
+      source.devicesChanged?()
+      #expect(camera.devices.isEmpty)
+
+      // A late stream report from the old connection must not carry over.
+      camera.streaming(.front, format: format)
+      camera.connect(instance: instance, controlPath: "new.sock", camera: .front)
+      camera.setRunning(true)
+      #expect(source.starts.count == 1)
+
+      camera.disconnect()
+      camera.connect(instance: instance, controlPath: "next.sock", camera: .front)
+      camera.streaming(.front, format: format)
+      #expect(source.starts.count == 1)
+      camera.setRunning(true)
+      #expect(source.starts.map(\.controlPath) == ["control.sock", "next.sock"])
+    }
+  }
+
+  @Test func changingCameraSettingsOrResumingRetriesAFailedStream() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      source.failed?()
+      camera.select(deviceID: "missing")
+      #expect(camera.settings.deviceID == "built-in")
+      #expect(source.starts.count == 1)
+      camera.select(deviceID: "phone")
+      #expect(source.starts.count == 2)
+      source.failed?()
+      camera.select(facing: .back)
+      camera.select(facing: .front)
+      #expect(source.starts.count == 3)
+      source.failed?()
+      camera.setEnabled(false)
+      camera.setEnabled(true)
+      #expect(source.starts.count == 4)
+      source.failed?()
+      camera.setRunning(false)
+      camera.setRunning(true)
+      #expect(source.starts.count == 5)
+    }
+  }
+
+  @Test func enablingNeedsARunningInstance() async {
+    await withCamera { camera in
+      camera.setRunning(false)
+      camera.setEnabled(true)
+      #expect(!camera.settings.enabled)
+      camera.disconnect()
+      camera.setRunning(true)
+      camera.setEnabled(true)
+      #expect(!camera.settings.enabled)
+    }
+  }
+
+  @Test func turningSharingOffDiscardsALatePermissionGrant() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      source.access = .undetermined
+      source.answer = .authorized
+      source.holdsPrompt = true
+      camera.setEnabled(true)
+      while source.prompt == nil { await Task.yield() }
+      source.devicesChanged?()
+      #expect(camera.settings.enabled)
+      camera.setEnabled(false)
+      #expect(!camera.requesting)
+      source.prompt?.resume()
+      while source.access == .undetermined { await Task.yield() }
+      #expect(!camera.settings.enabled)
+      restart(camera)
+      #expect(!camera.settings.enabled)
+    }
+  }
+
+  @Test func startingCaptureRechecksPermissionAfterBoot() async {
+    await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      source.access = .undetermined
+      camera.streaming(.front, format: format)
+      #expect(source.starts.isEmpty)
+    }
+  }
+
+  @Test func framesExactlyOnTimeAndOneIntervalLateResetTheDeadline() {
+    let interval = 1 / Double(format.fps)
+    var rate = CameraFrameRate(format: format)
+    #expect(rate.accepts(seconds: 0) == true)
+    #expect(rate.accepts(seconds: interval) == true)
+
+    var late = CameraFrameRate(format: format)
+    #expect(late.accepts(seconds: 0) == true)
+    #expect(late.accepts(seconds: 2 * interval) == true)
+    #expect(late.accepts(seconds: 2.5 * interval) == false)
+  }
+
   @Test func reconnectsOnlyTheSelectedCameraAndIgnoresOldFailures() async {
     await withCamera { camera in
       camera.setEnabled(true)

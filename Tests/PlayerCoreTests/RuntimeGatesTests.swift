@@ -112,4 +112,18 @@ struct RuntimeGatesTests {
       }
     }
   }
+
+  @Test func versionQueryReadsTheEngineIdentity() async throws {
+    try await withTemporaryFolder { folder in
+      let binary = folder.appending(path: "avo-vmm")
+      let script = """
+        #!/bin/sh
+        [ "$1" = --version ] || exit 1
+        echo "avo-vmm 1.2.3 developer"
+        """
+      try Data(script.utf8).write(to: binary)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      #expect(EngineBinary.identity(from: binary)?.line == "avo-vmm 1.2.3 developer")
+    }
+  }
 }
