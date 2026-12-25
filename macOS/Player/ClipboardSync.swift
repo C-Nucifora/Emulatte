@@ -18,6 +18,7 @@ final class ClipboardSync: NSObject, ObservableObject {
   private var watch: Task<Void, Never>?
   private var send: Task<Void, Never>?
   private var changes = GuestClipboardChanges()
+  private var gate = ClipboardGate()
   private var isLauncher: ((NSRunningApplication) -> Bool)?
 
   override init() {
@@ -27,6 +28,23 @@ final class ClipboardSync: NSObject, ObservableObject {
       self, selector: #selector(answer(_:)), name: ClipboardSyncMonitor.query, object: nil)
     center.addObserver(
       self, selector: #selector(changed(_:)), name: ClipboardSyncMonitor.changed, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(frontChanged),
+      name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(frontChanged), name: name, object: nil)
+    }
+  }
+
+  @objc private func frontChanged() {
+    var isFront = false
+    if let app = NSWorkspace.shared.frontmostApplication, record != nil {
+      isFront =
+        app.processIdentifier == getpid()
+        ? NSApp.keyWindow?.delegate is DisplayWindow : isLauncher?(app) == true
+    }
+    gate.androidWindow(isFront: isFront)
   }
 
   func connect(
@@ -47,6 +65,7 @@ final class ClipboardSync: NSObject, ObservableObject {
     stop()
     session = nil
     record = nil
+    gate = ClipboardGate()
     instance = nil
     isLauncher = nil
     enabled = false
@@ -119,6 +138,8 @@ final class ClipboardSync: NSObject, ObservableObject {
       }
       ClipboardSyncMonitor.announce(session: record.id, enabled: true)
     case .changed(_, let text):
+      frontChanged()
+      guard gate.accepts() else { return }
       let board = NSPasteboard.general
       board.prepareForNewContents(with: .currentHostOnly)
       if board.setString(text, forType: .string) { changes.reset(to: board.changeCount) }

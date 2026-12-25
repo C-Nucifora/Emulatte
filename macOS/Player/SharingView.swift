@@ -138,7 +138,7 @@ private struct ClipboardSection: View {
         Text("This Android image supports manual copying only.")
       } else {
         Text(
-          "While Android is unlocked, new Android text replaces your Mac clipboard. Mac text goes to Android when you switch to an Emulatte window, or copy while one is active. Text you copied before turning this on or starting Android stays on the Mac. Private clips stay on their device."
+          "Text copied in Android replaces your Mac clipboard while an Android window is in front and for one second after you switch away. Mac text goes to Android when you switch to an Emulatte window, or copy while one is active. Text you copied before turning this on or starting Android stays on the Mac. Private clips stay on their device."
         )
         if session.settings.mode == .attach {
           Text("Turn this on again each time you connect to a running engine.")
