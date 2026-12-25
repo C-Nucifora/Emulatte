@@ -154,11 +154,15 @@ def crash_lines(args, since, package):
     return [line for line in output.splitlines() if process.match(line.partition("[")[2])]
 
 
+def error_message(error):
+    return str(error) or type(error).__name__
+
+
 def attempt(row, operation, action):
     try:
         return action()
     except ERRORS as error:
-        row["errors"].append(f"{operation}: {error}")
+        row["errors"].append(f"{operation}: {error_message(error)}")
         return None
 
 
@@ -269,12 +273,14 @@ def run_app(args, guest, port, app):
             finally:
                 temporary.unlink(missing_ok=True)
             row["png"] = str(image)
+            # A frames-off event clears the layout but leaves the last picture in the sample.
+            require(engine.layout is not None, f"Engine reported frames-off for port {port}")
         row["outcome"] = ("permission_prompt" if row["permission_prompt"]
                           else "not_foreground" if row["foreground"] is False
                           else "healthy_stable" if row["foreground"] and row["frames"] == "stable"
                           else row["frames"] or "no_frame")
     except ERRORS as error:
-        row["errors"].append(str(error))
+        row["errors"].append(error_message(error))
         row["outcome"] = stage + "_failed"
     finally:
         if attaching:
@@ -284,9 +290,9 @@ def run_app(args, guest, port, app):
             attempt(row, "close sockets", engine.close)
         if row["install"]:
             row["removal"] = remove(args, row, since)
-            if row["logcat"] and row["outcome"] in (
-                    "healthy_stable", "permission_prompt", "stable", "changing"):
-                row["outcome"] = "crash_or_anr"
+    if row["logcat"] and row["outcome"] in (
+            "healthy_stable", "permission_prompt", "stable", "changing"):
+        row["outcome"] = "crash_or_anr"
     return row
 
 

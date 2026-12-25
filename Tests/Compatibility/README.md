@@ -159,6 +159,12 @@ permission response instructions. Other dialogs and responsiveness still
 need a person. Without foreground evidence, the runner reports a stable
 picture as `stable`.
 
+If the engine reports `frames-off` after a readable frame and the display
+stays disconnected, the runner keeps the last picture and reports
+`observation_failed`. Check `errors` for the cause of a failed stage.
+When an exception has no message, the runner records its type, such as
+`ConnectionResetError` or `TimeoutError`.
+
 The runner checks for crashes and ANRs in the package and its subprocesses
 since installation began. A match gives `crash_or_anr` in place of `healthy_stable`,
 `permission_prompt`, `stable` or `changing`. The `frames` field keeps the

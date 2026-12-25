@@ -14,7 +14,7 @@ import zipfile
 
 import run
 from frames import Layout, Ring
-from launch import activity_state, displayed_ms, foreground, oriented_size
+from launch import activity_state, displayed_ms, foreground, has_content, oriented_size
 from sim import Screen, Simulator
 
 
@@ -276,6 +276,18 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(row["launch_ms"])
         self.assertTrue(row["closed"])
 
+    def test_disconnect_and_timeout_without_messages_keep_the_cause(self):
+        self.need_ring()
+        self.add("offline")
+        self.add("late")
+        with patch.object(run.Guest, "launch", side_effect=[ConnectionResetError(), TimeoutError()]):
+            rows = self.invoke("--all")
+        self.assertEqual(rows["offline"]["errors"], ["ConnectionResetError"])
+        self.assertEqual(rows["late"]["errors"], ["TimeoutError"])
+        for row in rows.values():
+            self.assertEqual(row["outcome"], "launch_failed")
+            self.assertTrue(row["closed"])
+
     def test_lost_attach_reply_releases_only_the_new_port(self):
         self.need_ring()
         self.add("timeout")
@@ -312,6 +324,29 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in saved["results"]], ["first"])
         self.assertEqual(set(self.invoke("--all")), {"first", "second"})
         self.assertEqual(len(self.sim.launches), 2)
+
+    def test_interrupt_with_crash_log_leaves_observation_pending(self):
+        self.need_ring()
+        self.add("first")
+        saved = self.invoke("--all")
+        self.add("interrupted")
+        crash = "I/am_crash( 13): [0,46,org.example.interrupted,0,Error]"
+
+        def device(command, **kwargs):
+            args = command[3:]
+            output = "1234567890.123456789" if args[:2] == ["shell", "date"] else "Success"
+            if args[:3] == ["logcat", "-b", "events"]:
+                output = crash
+            return subprocess.CompletedProcess(command, 0, output, "")
+
+        with patch.object(subprocess, "run", side_effect=device), \
+                patch.object(run, "observe", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.invoke("--all", "--adb", "test")
+        self.assertEqual(self.sim.screens, {})
+        self.assertEqual(self.invoke("--apps", "first"), saved)
+        self.assertEqual(self.invoke("--all")["interrupted"]["outcome"], "stable")
+        self.assertEqual(len(self.sim.launches), 3)
 
     def test_interrupt_closes_parallel_installs_before_joining(self):
         self.add("first")
@@ -377,6 +412,24 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(row["png"])
         self.assertIsNone(row["frames"])
         self.assertTrue(row["closed"])
+
+    def test_unplug_during_observation_cannot_pass_on_a_stale_frame(self):
+        self.need_ring()
+        self.add("lost")
+
+        def unplug_after_content(layout, rgb):
+            if not has_content(layout, rgb):
+                return False
+            with self.sim.lock:
+                self.sim.command("display 1 off")
+            return True
+
+        with patch("launch.has_content", unplug_after_content):
+            row = self.invoke("--all")["lost"]
+        self.assertEqual(row["outcome"], "observation_failed")
+        self.assertIn("frames-off", row["errors"][0])
+        self.assertEqual(row["frames"], "stable")
+        self.assertTrue((self.output / row["png"]).is_file())
 
     def test_adb_foreground_exit_logs_and_removal(self):
         self.need_ring()
