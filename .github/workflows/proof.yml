@@ -1,0 +1,59 @@
+name: Proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Full commit SHA of the old code
+        type: string
+        required: true
+      test_ref:
+        description: Full commit SHA containing the test
+        type: string
+        required: true
+      test_file:
+        description: Test file to copy onto the old code, relative to the repository
+        type: string
+        required: true
+      filter:
+        description: Swift test filter or Python Class.test_method within the file
+        type: string
+        required: true
+      expected:
+        description: Text to look for in the failing assertion
+        type: string
+        required: true
+      suite:
+        description: Test runner
+        type: choice
+        options: [swift-linux, swift-macos, python]
+        default: swift-linux
+
+permissions: {}
+
+jobs:
+  proof:
+    runs-on: ${{ inputs.suite == 'swift-macos' && 'xcode-27' || 'ubuntu-latest' }}
+    steps:
+      - name: Check out the public repository without credentials
+        run: |
+          git clone --no-checkout "https://github.com/$GITHUB_REPOSITORY.git" .
+          git switch --detach "$GITHUB_SHA"
+
+      - name: Select Xcode
+        if: inputs.suite == 'swift-macos'
+        run: sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+
+      - name: Install Swift
+        if: inputs.suite == 'swift-linux'
+        run: Tools/linux-swift.sh >> "$GITHUB_PATH"
+
+      - name: Check the expected failure on the old code
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+          TEST_REF: ${{ inputs.test_ref }}
+          TEST_FILE: ${{ inputs.test_file }}
+          FILTER: ${{ inputs.filter }}
+          EXPECTED: ${{ inputs.expected }}
+          SUITE: ${{ inputs.suite }}
+        run: python3 -Bu Tools/ci_proof.py

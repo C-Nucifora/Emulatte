@@ -28,10 +28,26 @@ The workflows in [.github/workflows](.github/workflows) are the gate. Run the on
 | [CI](.github/workflows/ci.yml) | Always |
 | [Engine](.github/workflows/engine.yml) | `Tools/Engine` apart from the renderer files, or `ThirdParty`, changes |
 | [Renderer](.github/workflows/renderer.yml) | The renderer pins, scripts or patches change |
-| [Android guest](.github/workflows/guest.yml) | `Android/GuestService`, `Android/Image`, `Tests/Android` or `Tests/Probe` changes |
+| [Android guest](.github/workflows/guest.yml) | `Android/GuestService`, `Android/Image`, `Tests/Android`, `Tests/GuestService`, `Tests/Acceptance/sim` or `Tests/Probe` changes |
 | [UI smoke](.github/workflows/ui-smoke.yml) | The Mac app, `Package.swift`, the build script or the acceptance and smoke tests change |
 
-Each workflow also runs when its own file changes. On pushes to work branches, [ci_gate.py](Tools/ci_gate.py) can skip a macOS job that the branch does not affect. CI uses Xcode 27.3 on macOS.
+Each workflow above also runs when its own file changes. A new push to a work branch cancels older runs of the same workflow on that branch. Each push to `main` keeps its own runs.
+
+On work branches, [ci_gate.py](Tools/ci_gate.py) skips Mac jobs that the branch does not affect. Update an old branch from `origin/main` before pushing so it uses the current workflows. CI waits for Linux Swift to finish before requesting a Mac. A Linux Swift failure blocks the Mac job only on work branch pushes. CI uses Xcode 27.3 on macOS.
+
+### Prove a regression
+
+Run [Proof](.github/workflows/proof.yml) manually against two full commit IDs available in the public repository. The workflow copies one test file onto the old code. It passes only when the filtered test reports the expected assertion. A build error, an empty selection or a passing test fails the proof.
+
+This example checks that an unrelated workflow used to trigger a Mac job.
+
+```sh
+gh workflow run proof.yml -f suite=python -f base_ref=5d9c1230abc7849c7bf38b312f34e974786da553 \
+  -f test_ref=13041698a5366014e5071c093185395359f44d98 -f test_file=Tests/CI/test_ci_gate.py \
+  -f filter=BranchTests.test_only_ci_workflow_affects_ci -f expected=macos=true
+```
+
+For Python, choose a `test_*.py` module in Acceptance, Android, CI, Compatibility, Docs or Probe. For Swift, choose a `*Tests.swift` file in a Swift test target and a Swift test filter. Proof defaults to `swift-linux`. Use `swift-macos` for tests that need a Mac.
 
 ### Swift package, on macOS
 
