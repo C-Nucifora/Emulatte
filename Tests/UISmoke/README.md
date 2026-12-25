@@ -114,6 +114,16 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   release 5 on the first instance. Its waiting note and local package record are
   missing. A failed start refreshes the state, and the signed manifest restores
   the note. Both disk sets stay until the guest confirms the update.
+* **Withdrawing permission while Android is stopped.** After the update checks,
+  the driver gives a temporary copy of the development app a unique bundle
+  ID and signs the copy ad hoc. It uses macOS `defaults` to save the runtime
+  configuration and two choices for the same synthetic guest in that copy's
+  domain. Only the first instance offers Stop Sharing Android Text and
+  Controls. The driver switches to the second and back, presses the button,
+  then repeats the switch. The button stays hidden. The driver checks for
+  `denied` on the first instance and `revoked` on the second, then removes
+  the temporary domain. No guest starts and the driver leaves VoiceOver and
+  System Settings alone.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 

@@ -1,4 +1,4 @@
-"""Walk setup, Android updates and instance selection through the built app.
+"""Walk setup, Android updates, instance selection and offline sharing through the built app.
 
 The app downloads signed packages of made-up images from a folder, which a
 development build accepts in place of a server. The simulated engine keeps the
@@ -9,10 +9,14 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
+import shutil
 import subprocess
 import sys
 import time
-from uuid import UUID
+from uuid import UUID, uuid4
+
+import instances
 
 HERE = Path(__file__).resolve().parent
 PACKER = HERE.parents[1] / "Tools/Release/image-package.py"
@@ -21,6 +25,8 @@ sys.path.insert(0, str(HERE.parent / "Fixtures"))
 import image_fixture
 
 GO_BACK = "Go Back to the Previous Android Version…"
+STOP_SHARING = "Stop Sharing Android Text and Controls"
+SHARING_OFF = "Start Android to manage sharing with VoiceOver and Switch Control."
 
 
 def check(condition, message):
@@ -64,6 +70,56 @@ class Releases:
         os.replace(link, self.current)
 
 
+def sharing_instances(home, releases):
+    """Make two stopped instances without starting a guest or downloading again."""
+    home.mkdir(mode=0o700)
+    support = home / "Library/Application Support/Emulatte"
+    support.mkdir(mode=0o700, parents=True)
+    root = support / "Instances"
+    root.mkdir(mode=0o700)
+    first, second = str(uuid4()).upper(), str(uuid4()).upper()
+    for index, identifier in enumerate((first, second), 1):
+        folder = root / identifier
+        folder.mkdir(mode=0o700)
+        record = dict(format=1, id=identifier, name=f"Android {index}",
+                      created="2026-01-01T00:00:00Z", settings={})
+        (folder / "Instance.json").write_text(json.dumps(record))
+        held, _, _ = instances.start(folder, releases.folder / "images-1", releases.android,
+                                     label=None, size_gib=64)
+        held.close()
+    return first, second
+
+
+def sharing_manager(program, home, env, stack, choices):
+    """Give the disposable manager its own writable UserDefaults domain."""
+    # CFFIXED_USER_HOME moves the instance folders. A plist written there
+    # directly need not be what the macOS preferences service sees.
+    domain = f"org.local.emulatte.smoke.{uuid4()}"
+    bundle = home / "Emulatte.app"
+    shutil.copytree(program.parents[2], bundle, symlinks=True)
+    path = bundle / "Contents/Info.plist"
+    info = plistlib.loads(path.read_bytes())
+    info["CFBundleIdentifier"] = domain
+    path.write_bytes(plistlib.dumps(info))
+    # The changed Info.plist needs the same ad hoc seal as build-macos.sh.
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", bundle],
+                   check=True, timeout=30, env=env)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", bundle],
+                   check=True, timeout=30, env=env)
+
+    def defaults(action, *args, **kwargs):
+        return subprocess.check_output(["/usr/bin/defaults", action, domain, *args],
+                                       env=env, timeout=30, **kwargs)
+
+    def saved():
+        return plistlib.loads(defaults("export", "-"))
+
+    defaults("import", "-", input=plistlib.dumps(choices))
+    stack.callback(defaults, "delete")
+    check(saved() == choices, "macOS did not save the offline manager's preferences")
+    return bundle / "Contents/MacOS" / program.name, saved
+
+
 def walk(driver, program, output, home, stack):
     releases = Releases(home / "releases")
     releases.publish(1)
@@ -83,17 +139,21 @@ def walk(driver, program, output, home, stack):
     # A test image source keeps settings of its own. These name the engine and the key.
     settings = dict(mode="managed", executable=ENGINE.as_uri(), avbKey=releases.android.as_uri(),
                     cpus=4, memoryMiB=4096, displayWidth=720, displayHeight=1280, refreshRate=60)
-    process = subprocess.Popen(
-        [program, "--wake", "-testRuntimeConfiguration",
-         "<" + json.dumps(settings).encode().hex() + ">", "-pauseAfterLastApp", "NO"],
-        env=env, stdout=log, stderr=log)
 
-    def cleanup():
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=5)
+    def launch(executable, *arguments):
+        child = subprocess.Popen(
+            [executable, "--wake", *arguments, "-pauseAfterLastApp", "NO"],
+            env=env, stdout=log, stderr=log)
 
-    stack.callback(cleanup)
+        def cleanup():
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+        stack.callback(cleanup)
+        return child
+
+    process = launch(program, "-testRuntimeConfiguration", "<" + json.dumps(settings).encode().hex() + ">")
     manager = process.pid
     print(f"Started the manager for updates, pid {manager}")
 
@@ -302,3 +362,63 @@ def walk(driver, program, output, home, stack):
     # the original one again, and the update recovered from the manifest.
     check([event["pending"] for event in starts] ==
           [False, True, False, True, False, False, False, True], starts)
+
+    # Keep the selection and permission in the same persistent domain.
+    # Launch arguments take precedence over changes made in the library.
+    offline = home / "sharing"
+    first, other = sharing_instances(offline, releases)
+    guest = str(uuid4()).upper()
+    permission = f"accessibilitySharing.{first}.{guest}"
+    revoked = f"accessibilitySharing.{other}.{guest}"
+    revision = str(uuid4()).upper()
+    offline_trace = offline / "engine.jsonl"
+    env = dict(env, HOME=str(offline), CFFIXED_USER_HOME=str(offline), SMOKE_TRACE=str(offline_trace))
+    configuration = json.dumps(dict(settings, selection=dict(id=first))).encode()
+    executable, saved = sharing_manager(program, offline, env, stack, {
+        "testRuntimeConfiguration": configuration, permission: revision, revoked: "revoked",
+    })
+    process = launch(executable)
+    manager = process.pid
+    print(f"Started the manager for stopped Android instances, pid {manager}")
+    wait("Status item", lambda: tool("status", manager))
+    check("Start Android" in json.loads(tool("items", manager)),
+          "The manager did not load its saved test runtime configuration")
+    tool("menu", manager, "Open Library")
+    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+
+    def select(identifier):
+        tool("instance", manager, identifier[:8])
+
+        # The picker closes before the manager finishes checking the disks.
+        def selected():
+            data = saved().get("testRuntimeConfiguration")
+            return (data and json.loads(data).get("selection") == {"id": identifier}
+                    and tool("instance", manager) == "enabled")
+
+        wait(f"Selected {identifier}", selected)
+
+    def sharing_off():
+        names = buttons()
+        return "Start Android" in names and STOP_SHARING not in names and SHARING_OFF in texts()
+
+    wait("The first instance offers withdrawal",
+         lambda: tool("instance", manager) == "enabled" and STOP_SHARING in buttons())
+    select(other)
+    wait("No withdrawal for the other instance", sharing_off)
+    select(first)
+    check(saved().get(permission) == revision, "Changing instances withdrew permission")
+    click(STOP_SHARING)
+    wait("Withdrew permission while stopped",
+         lambda: saved().get(permission) == "denied" and sharing_off())
+    select(other)
+    wait("The other instance still has sharing off", sharing_off)
+    select(first)
+    wait("Sharing stayed off after reselection", sharing_off)
+    tool("quit", manager)
+    check(process.wait(timeout=20) == 0, f"The manager exited with {process.returncode}")
+    choices = saved()
+    check(choices.get(permission) == "denied" and choices.get(revoked) == "revoked",
+          "Withdrawal did not preserve the two instances' separate decisions")
+    offline_session = offline / "Library/Application Support/Emulatte/Session.json"
+    check(not offline_trace.exists() and not offline_session.exists(),
+          "The manager started Android during offline withdrawal")
