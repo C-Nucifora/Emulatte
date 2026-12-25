@@ -435,8 +435,11 @@ case "reopen":
   else { fail("Cannot find the launcher's File menu at pid \(pid)") }
   let menu = openMenu(file)
   guard let item = children(menu).first(where: { title($0) == "Reopen App" }),
-    attribute(item, kAXEnabledAttribute) as? Bool == true, press(item) == .success
+    attribute(item, kAXEnabledAttribute) as? Bool == true,
+    let trace = FileHandle(forReadingAtPath: args[4]), let offset = try? trace.seekToEnd(),
+    press(item) == .success
   else { fail("Cannot select File > Reopen App") }
+  print(offset)
   waitForMenuToClose(pid)
 case "items":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }

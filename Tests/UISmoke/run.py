@@ -349,6 +349,7 @@ def exercise(driver, output, home, stack, send_input):
     check([row["corner"] for row in rows] == list(places.values()), rows)
     if send_input:
         simulator.call("test.hold", port=port)
+    before_resize = len(events())
     delta = (96, -80)
     tool("resize", running["Plum"].pid, *delta)
     dx, dy = (int(change * rows[1]["scale"]) for change in delta)
@@ -376,8 +377,12 @@ def exercise(driver, output, home, stack, send_input):
         owner = f"{record['id']}:{resized['pid']}"
         check_lease(session, port, owner)
         check(resized["copies"] == resized["count"] == 1, resized)
-        reopen_start = len(events())
-        tool("reopen", resized["pid"], bundles["Plum"])
+        # The helper reads the trace length immediately before pressing the
+        # menu item. A launch during resize or menu opening must not count.
+        offset = int(tool("reopen", resized["pid"], bundles["Plum"], trace))
+        reopen_start = len(trace.read_bytes()[:offset].splitlines())
+        check(not any(e.get("request") == "launch" for e in events()[before_resize:reopen_start]),
+              "An app launched before the menu item was pressed")
         launch, = wait("File > Reopen App launched Plum",
                        lambda: [e for e in events()[reopen_start:] if "launched" in e])
         check(launch["launched"] == "Plum" and launch["port"] == port
@@ -425,7 +430,7 @@ def exercise(driver, output, home, stack, send_input):
     quit("Plum")
     if hosted:
         # Count through close so a second, delayed launch cannot pass the wait.
-        attempts = sum(e.get("request") == "launch" for e in events()[reopen_start:])
+        attempts = sum(e.get("request") == "launch" for e in events()[before_resize:])
         check(attempts == 1, f"Expected one Reopen App request, got {attempts}")
     if send_input:
         profile.unlink()
