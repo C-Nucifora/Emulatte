@@ -229,6 +229,7 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 | `keyboard` | Both input method files for Emulatte Keyboard |
 | `virtio-balloon` | An init command to load `virtio_balloon.ko` |
 | `microg` | microG in place of Google Play Services, with its [signature change](../Image/microg/README.md). The default image never lists it |
+| `milestones` | Init writes four [boot milestones](../Image/README.md#boot-milestones) to the kernel console |
 
 The other fields are strings, including `sdk`. A missing property gives an empty string.
 

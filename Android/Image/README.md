@@ -279,6 +279,23 @@ swift run Emulatte --probe "$RUNTIME"
 
 A reply confirms access to the app and display lists over vsock. Check display 0 first, then open two apps, resize them and check that typing and touches reach the intended window. Check adb defaults, SELinux, clean shutdown and persistence before using personal data.
 
+## Boot milestones
+
+The `milestones` word in `ro.emulatte.features` means the image includes [four init actions](init/init.emulatte-milestones.rc). Each writes one fixed message to `/dev/kmsg`. On the Mac, look for these messages on the kernel console (`hvc0`) after the timestamp and thread ID.
+
+Keep `\n` immediately after the closing quote in each write. Android 17's [init tokenizer](https://android.googlesource.com/platform/system/core/+/f27a8b52f9bf2b6c185c244ea0d7373df6ecfd8a/init/tokenizer.cpp#67) treats it as a newline there. Inside the quotes it copies both characters literally. Without a newline the kernel can hold the message until the next log entry.
+
+| Message | What Android has reached |
+| --- | --- |
+| `emulatte-milestone: start` | Second-stage init has loaded the vendor scripts and reached `early-init`. |
+| `emulatte-milestone: data` | Init has reached `post-fs-data` after the late mount of `/data`. User files can still be locked. |
+| `emulatte-milestone: boot` | ActivityManager has set `sys.boot_completed=1`. User 0 can still be locked. |
+| `emulatte-milestone: unlock` | Android has prepared user 0's credential-encrypted storage. The guest service may still be starting. |
+
+On this phone build, [ActivityManager](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/services/core/java/com/android/server/am/ActivityManagerService.java#6428) signals boot before [UserController](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/services/core/java/com/android/server/am/UserController.java#2485) tries to unlock storage. Without a credential, expect `unlock` automatically. With a PIN, reboot and check that `boot` appears before entry and `unlock` after it. [UserDataPreparer](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/services/core/java/com/android/server/pm/UserDataPreparer.java#121) checks user 0 specifically. A screen relock leaves that storage available.
+
+A framework restart can repeat property writes. Count each word once per kernel boot. Treat the messages as progress hints. A missing message alone cannot establish a hang, and `unlock` cannot confirm an update or prove that the guest service is ready.
+
 ## Release and data safety
 
 - A plain AOSP build uses public test keys. Follow [AOSP release signing](https://source.android.com/docs/core/ota/sign_builds) for APKs, OTA certificates, APEX containers and payloads, and all AVB keys. Keep private keys outside the source tree.

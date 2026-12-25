@@ -46,8 +46,9 @@ PRODUCT_PRODUCT_PROPERTIES += \
     bluetooth.profile.bap.broadcast.assist.enabled=false \
     bluetooth.profile.bap.broadcast.source.enabled=false
 
-# Start the balloon driver, set up expansion file access and remove the A+B shortcut.
+# Report boot progress, load the balloon driver, set up OBB access and remove the A+B shortcut.
 PRODUCT_COPY_FILES += \
+    vendor/emulatte/Image/init/init.emulatte-milestones.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.emulatte-milestones.rc \
     vendor/emulatte/Image/init/init.emulatte.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.emulatte.rc \
     vendor/emulatte/Image/init/obb-access.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/emulatte/obb-access.sh
 

@@ -157,6 +157,8 @@ def image_features(files):
     if init and re.search(r"^\s*exec_background .* -- /system/bin/modprobe -d "
                           r"/system/lib/modules virtio_balloon\.ko\s*$", init.read_text(), re.M):
         words.append("virtio-balloon")
+    if "vendor/etc/init/init.emulatte-milestones.rc" in installed:
+        words.append("milestones")
     return " ".join(words)
 
 

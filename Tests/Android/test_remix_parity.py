@@ -245,7 +245,7 @@ class RepackParity(unittest.TestCase):
                      else entry for entry in self.data["files"]]
             for command, suffix in (("# " + load, ""), (load, " virtio-balloon")):
                 init.write_text(f"on early-init\n    {command}\n")
-                expected = "external-camera keyboard" + suffix
+                expected = "external-camera keyboard" + suffix + " milestones"
                 self.assertEqual(product_line(product_settings(init)), f"{key}={expected}")
                 self.assertEqual(remix.image_features(files), expected)
 
@@ -271,6 +271,31 @@ class RepackParity(unittest.TestCase):
         self.assertRegex(source.read_text(),
                          r"(?m)^on early-init\n\s+exec_background u:r:modprobe:s0 root root -- "
                          r"/system/bin/modprobe -d /system/lib/modules virtio_balloon\.ko$")
+
+    def test_boot_milestones(self):
+        source = IMAGE / "init/init.emulatte-milestones.rc"
+        destination = "vendor/etc/init/init.emulatte-milestones.rc"
+        self.assertIn(f"vendor/emulatte/Image/init/{source.name}:{destination}",
+                      self.product["PRODUCT_COPY_FILES"].split())
+        files = self.data["files"]
+        self.assertEqual([f["source"] for f in files if f["destination"] == destination], [source])
+        triggers = [
+            ("early-init", "start"),
+            ("post-fs-data", "data"),
+            ("property:sys.boot_completed=1", "boot"),
+            ("property:sys.user.0.ce_available=true", "unlock"),
+        ]
+        expected = []
+        for trigger, word in triggers:
+            expected.append(f"on {trigger}")
+            expected.append(rf'    write /dev/kmsg "<6>emulatte-milestone: {word}"\n')
+        self.assertEqual([line for line in source.read_text().splitlines() if line], expected)
+        self.assertIn("milestones", remix.image_features(files).split())
+        without = [f for f in files if f["destination"] != destination]
+        self.assertNotIn("milestones", remix.image_features(without).split())
+        for entry in without:
+            if entry["destination"].endswith(".rc"):
+                self.assertNotIn("emulatte-milestone:", entry["source"].read_text())
 
     def test_obb_access_applies_on_any_boot_only_in_default_mode(self):
         manifest = ET.parse(GUEST / "AndroidManifest.xml").getroot()

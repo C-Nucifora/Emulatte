@@ -1,0 +1,11 @@
+on early-init
+    write /dev/kmsg "<6>emulatte-milestone: start"\n
+
+on post-fs-data
+    write /dev/kmsg "<6>emulatte-milestone: data"\n
+
+on property:sys.boot_completed=1
+    write /dev/kmsg "<6>emulatte-milestone: boot"\n
+
+on property:sys.user.0.ce_available=true
+    write /dev/kmsg "<6>emulatte-milestone: unlock"\n
