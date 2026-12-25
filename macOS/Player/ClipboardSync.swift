@@ -14,7 +14,7 @@ final class ClipboardSync: NSObject, ObservableObject {
   private var session: GuestClipboardSession?
   private var instance: String?
   private var paused = false
-  private var watching = false
+  private let reads = ClipboardReadGate()
   private var watch: Task<Void, Never>?
   private var send: Task<Void, Never>?
   private var changes = GuestClipboardChanges()
@@ -132,7 +132,7 @@ final class ClipboardSync: NSObject, ObservableObject {
     case .ready:
       // Keep the count from before a pause. The copy that made the user open
       // an Android window often comes just before the resume.
-      watching = true
+      reads.start()
       ClipboardSyncMonitor.shared.observe { [weak self] report in
         self?.handle(report, from: getpid())
       }
@@ -151,14 +151,16 @@ final class ClipboardSync: NSObject, ObservableObject {
   private func stopMonitoring() {
     send?.cancel()
     send = nil
-    guard watching, let record else { return }
-    watching = false
+    guard reads.isWatching, let record else { return }
+    reads.stop()
     ClipboardSyncMonitor.shared.observe(nil)
     ClipboardSyncMonitor.announce(session: record.id, enabled: false)
   }
 
   @objc private func answer(_ note: Notification) {
-    guard watching, let record, note.object as? String == record.id.uuidString else { return }
+    guard reads.isWatching, let record, note.object as? String == record.id.uuidString else {
+      return
+    }
     ClipboardSyncMonitor.announce(session: record.id, enabled: true)
   }
 
@@ -174,7 +176,7 @@ final class ClipboardSync: NSObject, ObservableObject {
 
   private func handle(_ report: ClipboardSyncMonitor.Report, from pid: pid_t) {
     if report.isFromAndroid {
-      if watching, NSPasteboard.general.changeCount == report.count {
+      if reads.isWatching, NSPasteboard.general.changeCount == report.count {
         changes.reset(to: report.count)
       }
     } else {
@@ -191,17 +193,24 @@ final class ClipboardSync: NSObject, ObservableObject {
   }
 
   private func forward(_ count: Int, from pid: pid_t) {
-    guard watching, let record, isFrontmost(pid) else { return }
-    let board = NSPasteboard.general
-    guard board.changeCount == count, changes.shouldRead(count),
-      let items = board.pasteboardItems, items.count == 1,
-      let item = items.first, GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue)),
-      let text = item.string(forType: .string), GuestClipboardChanges.fits(text),
-      board.changeCount == count, isFrontmost(pid)
-    else { return }
+    guard let record else { return }
+    let text = reads.read {
+      guard isFrontmost(pid) else { return nil }
+      let board = NSPasteboard.general
+      guard board.changeCount == count, changes.shouldRead(count),
+        let items = board.pasteboardItems, items.count == 1,
+        let item = items.first, GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue)),
+        let text = item.string(forType: .string), GuestClipboardChanges.fits(text),
+        board.changeCount == count, isFrontmost(pid)
+      else { return nil }
+      return text
+    }
+    guard let text else { return }
     send?.cancel()
     send = Task {
-      guard !Task.isCancelled, isFrontmost(pid), board.changeCount == count else { return }
+      guard !Task.isCancelled, isFrontmost(pid), NSPasteboard.general.changeCount == count else {
+        return
+      }
       // setClipboardText checks the encoded frame, including JSON escapes.
       // Android marks the new clip sensitive, so the watch won't echo it.
       try? await record.guest.setClipboardText(text)

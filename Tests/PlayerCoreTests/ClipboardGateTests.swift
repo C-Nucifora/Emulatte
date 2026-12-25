@@ -28,3 +28,35 @@ struct ClipboardGateTests {
     #expect(gate.accepts(at: left + .seconds(6)))
   }
 }
+
+@Suite("Mac text for the Android clipboard")
+@MainActor
+struct ClipboardReadGateTests {
+  @Test func aStoppedWatchCannotReadOrForwardText() {
+    let gate = ClipboardReadGate()
+    gate.start()
+    let result = gate.read {
+      gate.stop()
+      return "late"
+    }
+    #expect(result == nil)
+    #expect(!gate.isWatching)
+    let stopped = gate.read {
+      Issue.record("Read the pasteboard while sync was off")
+      return "private"
+    }
+    #expect(stopped == nil)
+  }
+
+  @Test func aReplacementWatchCannotInheritAnUnfinishedRead() {
+    let gate = ClipboardReadGate()
+    gate.start()
+    let result = gate.read {
+      gate.stop()
+      gate.start()
+      return "old"
+    }
+    #expect(result == nil)
+    #expect(gate.read { "new" } == "new")
+  }
+}

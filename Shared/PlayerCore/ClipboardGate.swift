@@ -26,3 +26,23 @@ public struct ClipboardGate: Sendable {
     isFront || left.map { now - $0 < Self.grace } == true
   }
 }
+
+/// A pasteboard owner can supply text on demand. The watch that asked for it
+/// must still be active when the owner returns, even if sync is back on.
+@MainActor
+package final class ClipboardReadGate {
+  private final class Watch {}
+  private var watch: Watch?
+
+  package init() {}
+
+  package var isWatching: Bool { watch != nil }
+
+  package func start() { watch = Watch() }
+  package func stop() { watch = nil }
+
+  package func read(_ provider: () -> String?) -> String? {
+    guard let watch, let text = provider(), self.watch === watch else { return nil }
+    return text
+  }
+}
