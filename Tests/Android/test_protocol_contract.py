@@ -236,6 +236,12 @@ class MacClientTests(unittest.TestCase):
                                     for followup in op.get("followups", {})}
         self.assertEqual(sorted(self.swift.sent() - known), [])
 
+    def test_virtual_window_commands_match_the_optional_protocol(self):
+        expected = set(VDM) | {name for op in VDM.values() for name in op["followups"]}
+        # The lab client dismisses blocked launches and never replays a ticket.
+        sent = {name for name in self.swift.sent() if name.startswith("vdm.")}
+        self.assertEqual(sent, expected - {"vdm.replay"})
+
     def test_fields_and_events(self):
         for name, op in OPERATIONS.items():
             if name in self.unsent:
