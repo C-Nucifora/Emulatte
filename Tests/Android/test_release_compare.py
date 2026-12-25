@@ -209,7 +209,7 @@ class Facts(unittest.TestCase):
                 "securityPatch": {"system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05"}},
             "release": 3, "sdk": 37, "osVersion": "17",
             "rollbackIndexes": {"vbmeta at 0": 1003, "boot at 2": 1003, "system_other": 1003},
-            "composerSha256": "9" * 64, "virtualizationModule": None,
+            "composerServiceSha256": "9" * 64, "virtualizationModule": None,
             "debuggable": False, "secure": True, "watchedServices": ["traced", "incidentd"]})
         release["indexes"]["boot at 2"] = 7
         with self.assertRaisesRegex(ValueError, "different rollback indexes"):
@@ -269,7 +269,7 @@ class Facts(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             compare.compare(old, new, report)
         self.assertEqual(report.failed, 0)
-        self.assertNotEqual(compare.facts(old)["composerSha256"], compare.facts(new)["composerSha256"])
+        self.assertNotEqual(compare.facts(old)["composerServiceSha256"], compare.facts(new)["composerServiceSha256"])
         new["composer"] = None
         with self.assertRaisesRegex(ValueError, "composer.ranchu.apex"):
             compare.facts(new)

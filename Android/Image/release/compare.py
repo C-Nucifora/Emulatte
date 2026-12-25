@@ -209,13 +209,18 @@ class Reader:
 
 def verified_boot(folder, work):
     """Check a release as the engine would and read its key and rollback indexes."""
-    raw = work / "super.raw"
-    out("simg2img", folder / "super.img", raw)
+    raw = folder / "super.img"
+    with raw.open("rb") as file:
+        if file.read(4) == bytes.fromhex("3aff26ed"):  # An Android sparse image, as release.py once wrote.
+            raw = work / "super.raw"
+            out("simg2img", folder / "super.img", raw)
     data = engine.read(folder, "vbmeta")
     start = 256 + engine.be(data, 12, 8)
     key = engine.part(data, start + engine.be(data, 64, 8), engine.be(data, 72, 8))
     top = engine.vbmeta("vbmeta", data, key)
-    engine.verify(key, folder, raw, top["index"])
+    with raw.open("rb") as file:
+        other = engine.logical_partition(file, "system_b")
+    engine.verify(key, folder, raw, top["index"], bool(other))
     indexes = {f"vbmeta at {top['location']}": top["index"]}
     for one in top["descriptors"]:
         if one["kind"] == "chain":
@@ -223,12 +228,11 @@ def verified_boot(folder, work):
             child = engine.vbmeta(one["name"], image if one["name"].startswith("vbmeta")
                                   else engine.behind_footer(image), one["key"])
             indexes[f"{one['name']} at {one['location']}"] = child["index"]
-    with raw.open("rb") as file:
-        other = engine.behind_footer(engine.logical_partition(file, "system_b"))
-    indexes["system_other"] = engine.vbmeta("system_other", other, key)["index"]
+    if other:
+        indexes["system_other"] = engine.vbmeta("system_other", engine.behind_footer(other), key)["index"]
     (work / "lp").mkdir()
     out("lpunpack", raw, work / "lp")
-    raw.unlink()
+    (work / "super.raw").unlink(missing_ok=True)
     beside = folder.with_name(folder.name + ".avbpubkey")
     return dict(key=hashlib.sha256(key).hexdigest(), indexes=indexes,
                 beside=hashlib.sha256(beside.read_bytes()).hexdigest() if beside.is_file() else None)
@@ -307,8 +311,11 @@ def signers_digest(release):
     return hashlib.sha256("\n".join(signers(release)).encode()).hexdigest()
 
 
-def composer(release):
-    """The display composer's program. Releases that differ only in it are otherwise hard to tell apart."""
+def composer_service(release):
+    """The program in the display composer's APEX.
+
+    ro.emulatte.composer_sha256 is another value, the APEX before our signature.
+    """
     if not release["composer"]:
         raise ValueError(f"there is no {COMPOSER}")
     return release["composer"]
@@ -347,7 +354,7 @@ OTHERS = {
     "osVersion": os_version,
     "rollbackIndexes": rollback_indexes,
     "signersSha256": signers_digest,
-    "composerSha256": composer,
+    "composerServiceSha256": composer_service,
     "virtualizationModule": virtualization_module,
     "debuggable": debuggable,
     "secure": secure,
@@ -451,7 +458,7 @@ def check_exposure(old, new, report):
                 "adb could become root and read every app's data (adb daemon/main.cpp, should_drop_privileges)")
     was, now = ([s for s in watched_services(release) if s in services.REMOVED] for release in (old, new))
     report.line("services that report to the host", [f"NEW regains {name}" for name in now if name not in was],
-                f"none regained, {', '.join(now) or 'none'} in NEW", "Build NEW without --keep-log-stream",
+                f"none regained, {', '.join(now) or 'none'} in NEW", "Leave it out of NEW again, as services.py says",
                 "They send logs, crash dumps or an adb port out of Android (services.py)")
 
 
@@ -532,7 +539,7 @@ def check_versions(old, new, report):
                 "Android runs its update steps only when the fingerprint changes (PackageManagerService.java:2445)")
 
     before, after = rollback_indexes(old), rollback_indexes(new)
-    problems = [f"{name} is missing in NEW" for name in before.keys() - after.keys()]
+    problems = [f"{name} is missing in NEW" for name in before.keys() - after.keys() if name != "system_other"]
     problems += [f"{name} went from {old['indexes'][name]} to {new['indexes'][name]}"
                  for name in sorted(before.keys() & after.keys())
                  if after[name] < before[name]]
