@@ -974,9 +974,11 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private func engineExited(token: UUID, status: Int32) {
     guard identifier == token else { return }
+    let lastError = plan?.log?.lastError
+    plan?.recordEngineExit(status: status, lastError: lastError)
     let restart = status == 77 && record != nil && phase != .stopping && onTermination == nil
     if let failure = BootFailure.message(
-      status: status, lastError: plan?.log?.lastError, wasRunning: record != nil)
+      status: status, lastError: lastError, wasRunning: record != nil)
     {
       error = failure
       // Its disks need the engine and images they were made with, or a fresh start.
@@ -1003,7 +1005,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           "The engine exited with status \(status). Check the image, entitlements and engine logs."
       }
       // The engine's own reason beats a guess from its exit status.
-      if status != 0, record == nil, let reason = plan?.log?.lastError { error = reason }
+      if status != 0, record == nil, let lastError { error = lastError }
     }
     finish()
     if restart { start() }

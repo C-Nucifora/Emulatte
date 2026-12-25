@@ -105,3 +105,12 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
     _ = fcntl(descriptor, F_PREALLOCATE, &store)
   }
 }
+
+extension RuntimePlan {
+  /// Save before teardown, including when Android immediately starts another engine.
+  public func recordEngineExit(status: Int32, lastError: String?) {
+    guard let instance else { return }
+    DiagnosticsBundle.EngineExit(status: status, lastError: lastError, instance: instance)
+      .save(in: instance)
+  }
+}

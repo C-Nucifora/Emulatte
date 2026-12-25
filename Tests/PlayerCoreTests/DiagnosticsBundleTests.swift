@@ -44,6 +44,7 @@ struct DiagnosticsBundleTests {
       #expect(redact(head + "net.example.reader") == head + "<details removed>")
       #expect(redact(head + "it is not what was signed") == head + "it is not what was signed")
     }
+    #expect(redact("error: gpu: /Users/pat/renderer") == "error: gpu: <details removed>")
     let damaged = "error: verified boot: vbmeta: rollback: avb.rollback: it is damaged"
     #expect(redact(damaged) == damaged)
     let verity = "reboot: Restarting system with command 'dm-verity device corrupted'"
@@ -84,6 +85,41 @@ struct DiagnosticsBundleTests {
           error: <instance>: <details removed>
           error: verified boot: boot: missing: <details removed>
           """)
+    }
+  }
+
+  @Test func engineExitSurvivesAnotherStart() async throws {
+    try await withTemporaryFolder { root in
+      var settings = RuntimeConfiguration()
+      settings.selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
+      let instance = InstanceStore(support: root).directory(for: try #require(settings.selection))
+      try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
+      let reason = "error: verified boot: boot: missing: \(root.path)/personal"
+      DiagnosticsBundle.EngineExit(status: 78, lastError: reason, instance: instance).save(in: instance)
+      #expect(try !contents(instance, "EngineExit.json").contains(root.path))
+      var bundle = DiagnosticsBundle(settings: settings)
+      bundle.support = root
+      let first = root.appending(path: "first")
+      try await bundle.collect(in: first)
+      let report = try contents(first, "engine.json")
+      #expect(report.contains("verified boot: boot: missing: <details removed>"))
+      #expect(!report.contains(root.path))
+      #expect(!report.contains("currentError"))
+      let log = "error: previous\n\(EngineLog.marker) now ===\nerror: gpu: no device\n"
+      try Data(log.utf8).write(to: instance.appending(path: EngineLog.name))
+      bundle.runtime = root
+      let next = root.appending(path: "next")
+      try await bundle.collect(in: next)
+      struct Report: Decodable {
+        let lastExit: DiagnosticsBundle.EngineExit
+        let currentError: String
+      }
+      let data = try Data(contentsOf: next.appending(path: "engine.json"))
+      let engine = try JSONDecoder().decode(Report.self, from: data)
+      #expect(engine.lastExit.status == 78)
+      #expect(engine.currentError == "error: gpu: no device")
+      DiagnosticsBundle.EngineExit(status: 77, lastError: nil, instance: instance).save(in: instance)
+      #expect(try !contents(instance, "EngineExit.json").contains("missing"))
     }
   }
 

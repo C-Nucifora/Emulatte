@@ -231,7 +231,7 @@ extension DiagnosticsBundle {
       // report is for, so they stay.
       guard
         let error = line.wholeMatch(
-          of: /(error: (?:verified boot: [a-z0-9_]{1,64}: [a-z-]{1,32}|<instance>): )(.+)/)
+          of: /(error: (?:verified boot: [a-z0-9_]{1,64}: [a-z-]{1,32}|gpu|<instance>): )(.+)/)
       else { return clean(line) }
       return clean(String(error.1)).map { $0 + (clean(String(error.2)) ?? "<details removed>") }
     }.joined(separator: "\n")
@@ -376,7 +376,38 @@ extension DiagnosticsBundle {
       refreshRate: settings.refreshRate)
   }
 
+  struct EngineExit: Codable {
+    static let file = "EngineExit.json"
+    let status: Int32
+    let lastError: String?
+
+    init(status: Int32, lastError: String?, instance: URL) {
+      self.status = status
+      self.lastError = Self.reason(lastError, instance: instance)
+    }
+
+    // Never persist the raw error. Keep this independent of the package list opt-in.
+    static func reason(_ line: String?, instance: URL) -> String? {
+      guard let line, line.hasPrefix("error:"), !line.contains(where: \.isNewline) else { return nil }
+      let text = line.replacingOccurrences(of: "error: \(instance.path): ", with: "error: <instance>: ")
+      let safe = DiagnosticsBundle.redact(text, excludePaths: true)
+      return safe.isEmpty ? nil : safe
+    }
+
+    func save(in instance: URL) {
+      let url = instance.appending(path: Self.file)
+      do {
+        try JSONEncoder().encode(self).write(to: url, options: .atomic)
+      } catch {
+        // A full disk must not make the previous exit look like this one.
+        _ = unlink(url.path)
+      }
+    }
+  }
+
   private struct Engine: Encodable {
+    var currentError: String?
+    var lastExit: EngineExit?
     var variant: String?
     var versionLine: String?
     var configuredArguments: [String]?
@@ -395,6 +426,19 @@ extension DiagnosticsBundle {
       }
     }
     guard settings.mode == .managed else { return engine }
+    if let instance {
+      if let data = Self.read(instance.appending(path: EngineExit.file))?.data,
+        let exit = try? JSONDecoder().decode(EngineExit.self, from: data)
+      {
+        engine.lastExit = EngineExit(status: exit.status, lastError: exit.lastError, instance: instance)
+      }
+      if runtime != nil,
+        let tail = Self.read(instance.appending(path: EngineLog.name), limit: Int(EngineLog.searchBytes), tail: true)
+      {
+        let line = EngineLog.lastError(in: String(decoding: tail.data, as: UTF8.self), cut: false)
+        engine.currentError = EngineExit.reason(line, instance: instance)
+      }
+    }
     if let instance, let data = Self.read(instance.appending(path: "EngineVersion.txt"))?.data,
       let identity = EngineIdentity(line: String(decoding: data, as: UTF8.self))
     {
