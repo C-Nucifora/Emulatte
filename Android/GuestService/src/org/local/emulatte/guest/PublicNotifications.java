@@ -59,11 +59,16 @@ public final class PublicNotifications extends NotificationListenerService {
         }
     }
 
+    private static void requireAccess(Context context) throws RequestException {
+        if (!access(context, false)) {
+            throw new RequestException(
+                    "Allow notification access for Emulatte Guest Service first.", "revoked");
+        }
+    }
+
     static void watch(Context context, FileInputStream in, OutputStream out)
             throws IOException, RequestException, JSONException {
-        if (!access(context, false)) {
-            throw new RequestException("Allow notification access for Emulatte Guest Service first.");
-        }
+        requireAccess(context);
         PublicNotifications listener = sListener;
         if (listener == null) {
             // Settings can report a grant before Android has bound the service.
@@ -389,9 +394,14 @@ public final class PublicNotifications extends NotificationListenerService {
                 StructPollfd[] socket, OutputStream out)
                 throws IOException, ErrnoException, InterruptedException, JSONException {
             boolean ready = false;
+            JSONObject end = event("disconnected");
             try {
-                while (!mMirror.disconnected() && listener == sListener
-                        && access(context, false)) {
+                while (true) {
+                    // A listener disconnect can mean either a restart or a revoked grant.
+                    requireAccess(context);
+                    if (mMirror.disconnected() || listener != sListener) {
+                        break;
+                    }
                     // The protocol allows no more input, including a half-close.
                     try {
                         if (Os.poll(socket, 0) != 0) {
@@ -416,10 +426,12 @@ public final class PublicNotifications extends NotificationListenerService {
                     }
                     sendNext(context, listener, out);
                 }
-            } catch (RequestException | RuntimeException ignored) {
-                // Fail closed on lost access or a failed system service.
+            } catch (RequestException e) {
+                end.put("code", e.getCode());
+            } catch (RuntimeException ignored) {
+                // Fail closed on a failed system service.
             }
-            Wire.writeReply(out, event("disconnected").toString());
+            Wire.writeReply(out, end.toString());
         }
 
         private void sendNext(Context context, PublicNotifications listener, OutputStream out)
@@ -442,8 +454,8 @@ public final class PublicNotifications extends NotificationListenerService {
                     .put("package", post.packageName())
                     .put("label", label(context, post.packageName()))
                     .put("title", post.title()).put("text", post.text()).toString();
-            boolean allowed = access(context, false) && unlocked(context)
-                    && visible(next.key(), listener.getCurrentRanking());
+            requireAccess(context);
+            boolean allowed = unlocked(context) && visible(next.key(), listener.getCurrentRanking());
             synchronized (mMirror) {
                 if (sListener != listener || !mMirror.commit(next.key(), post, id, allowed)) {
                     return;

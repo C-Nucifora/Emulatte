@@ -1,5 +1,7 @@
 import Foundation
 
+package struct NotificationAccessRevoked: Error {}
+
 public enum GuestNotification: Sendable {
   case ready
   case posted(id: String, package: String, label: String, title: String, text: String)
@@ -207,6 +209,8 @@ private struct NotificationReply: Decodable, Sendable {
       else {
         throw GuestError.invalidReply
       }
+      // The grant may already be back by the time the Mac reconnects.
+      if reply.code == "revoked" { throw NotificationAccessRevoked() }
       // Guest error strings may contain notification content.
       guard reply.ok else {
         if reply.code == "locked" { throw GuestError.locked }

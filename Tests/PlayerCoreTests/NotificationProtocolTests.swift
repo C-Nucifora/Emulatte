@@ -43,6 +43,26 @@
     }
 
     @Test(arguments: [
+      #"{"v":1,"ok":false,"code":"revoked"}"#,
+      #"{"v":1,"ok":true,"event":"disconnected","code":"revoked"}"#,
+    ])
+    func revocationEndsTheWatchWithoutReconnecting(payload: String) async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "notifications.watch"])
+          try guest.reply(payload)
+          try guest.waitForClose()
+        },
+        test: { client in
+          await #expect(throws: NotificationAccessRevoked.self) {
+            try await client.watchNotifications { _ in
+              Issue.record("A revoked watch reported a retryable disconnect.")
+            }
+          }
+        })
+    }
+
+    @Test(arguments: [
       "not JSON",
       #"{"v":1,"ok":true,"event":"removed","id":"not-a-uuid"}"#,
       #"{"v":1,"ok":true,"event":"posted","id":"da7e6f2b-5c13-49c8-a049-8c764fd4b332","#

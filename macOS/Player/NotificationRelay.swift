@@ -207,6 +207,9 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
             try await guest.watchNotifications { [weak self] event in
               await self?.receive(event, from: guest, run: run)
             }
+          } catch is NotificationAccessRevoked {
+            if self?.run == run { self?.turnOff(Self.androidAccess) }
+            return
           } catch GuestError.rejected(let reason) {
             // Losing access between the check and the watch also lands here.
             if (try? await self?.checkAccess(guest, run: run)) != false {
@@ -289,7 +292,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       responses.remove(id)
       if let alert = alerts.removeValue(forKey: id) { Self.withdraw([alert.identifier]) }
     case .disconnected:
-      // Android also sends this after the user revokes access.
+      // Older guests also send this after the user revokes access.
       follow(guest, after: .seconds(2))
     }
   }
