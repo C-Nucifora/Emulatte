@@ -5,6 +5,7 @@ import argparse
 import itertools
 import json
 from pathlib import Path
+import re
 import shlex
 import shutil
 import socket
@@ -526,7 +527,8 @@ class Script:
         if frame is None:
             return "no frame"
         if frame.pixels is None:
-            return f"{frame.width}x{frame.height} sequence {frame.sequence} resource {frame.resource}"
+            return (f"{frame.width}x{frame.height} sequence {frame.sequence} "
+                    f"resource {frame.resource}")
         write_png(self.folder / name, frame.width, frame.height, frame.pixels)
         return (f"{frame.width}x{frame.height} sequence {frame.sequence}, "
                 f"{colours(frame.pixels)} colours, saved {name}")
@@ -629,11 +631,17 @@ class Script:
             time.sleep(0.05)
         return failed
 
-    def acted(self, name, window, failed, picture):
-        """Pass when the commands were accepted and the watched window visibly reacted."""
-        most, shown = self.streams[window].watched(REACTION)
-        evidence = (f"{most} of {WIDTH * HEIGHT} pixels changed, "
-                    + self.save(picture, shown or self.streams[window].frame))
+    def acted(self, name, window, failed, picture, final=False):
+        """Pass when the commands were accepted and the watched window visibly reacted.
+
+        The saved picture is the frame that changed most, or the settled one when the
+        end state is what a person needs to see.
+        """
+        stream = self.streams[window]
+        most, shown = stream.watched(REACTION)
+        frame = stream.settle() if final else shown or stream.frame
+        evidence = (f"at most {most} of {WIDTH * HEIGHT} pixels changed, "
+                    + self.save(picture, frame))
         if failed:
             evidence = f"{len(failed)} commands failed, first {failed[0]}. " + evidence
         return self.check(name, not failed and most > NOTICEABLE, evidence)
@@ -646,17 +654,17 @@ class Script:
                    else f"missing {', '.join(missing)} in {save}")
 
     def gone(self, name, command, save):
-        """Check that an adb dump stops naming Emulatte displays or devices."""
+        """Check that an adb dump stops naming the displays or devices of the gate's windows."""
+        ours = re.compile(r"Emulatte (17|42|43)\b")
         deadline = time.monotonic() + self.args.timeout
         while True:
             _, text = self.adb.shell(*command, save=save)
-            left = sorted({line.strip()[:120] for line in text.splitlines()
-                           if "Emulatte " in line})
+            left = sorted({line.strip()[:160] for line in text.splitlines() if ours.search(line)})
             if not left or time.monotonic() > deadline:
                 break
             time.sleep(0.5)
         self.check(name, not left, f"none left in {save}" if not left
-                   else f"{len(left)} lines still name Emulatte, first: {left[0]}")
+                   else f"{len(left)} lines still name a gate window, first: {left[0]}")
 
     def ended(self, name, streams):
         """Check that the guest ended every given frame stream."""
@@ -782,7 +790,7 @@ class Script:
         self.streams[42].watch(self.streams[42].settle())
         other = self.streams[17].frame if editor else None
         failed += self.keys(control, 42, [29 + ord(c) - ord("a") for c in "emulatte"])
-        self.acted("keys.42", 42, failed, "42-typed.png")
+        self.acted("keys.42", 42, failed, "42-typed.png", final=True)
         if not editor:
             return self.skip("keys.isolated", "window 17 did not launch")
         delta = changed(other, self.streams[17].settle())
