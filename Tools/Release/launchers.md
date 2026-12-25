@@ -1,6 +1,6 @@
 # Launchers from a notarised app
 
-The app writes one small bundle per Android app into `~/Applications/Emulatte/` and signs it ad hoc on the user's Mac. This note asks whether that still works once the app itself is notarised and hardened, and what `Runtime/Launchers` should change.
+The app writes one small bundle per Android app into `~/Applications/Emulatte/` and signs it ad hoc on the user's Mac. This note asks whether that still works once the app itself is notarised and hardened, what `Runtime/Launchers` does about it and what is still open.
 
 ## Answer
 
@@ -14,20 +14,35 @@ Keep ad hoc signing with `/usr/bin/codesign`. Give launchers their own small pro
 
 **A hardened app can still sign.** The hardened runtime doesn't restrict starting `/usr/bin/codesign`. A test program signed with it started `codesign`, which signed and verified a new bundle with no quarantine mark.
 
-**Users don't need developer tools.** `/usr/bin/codesign` is part of macOS. It signed a bundle with Xcode and the Command Line Tools hidden by a sandbox profile, an empty environment and every other program blocked. The public Security framework can check signatures but has no call that makes one, so there is nothing to replace it with. `SecStaticCodeCheckValidity` could replace the `--verify` run if the extra process ever matters.
+**Users don't need developer tools.** `/usr/bin/codesign` is part of macOS. It signed a bundle with Xcode and the Command Line Tools hidden by a sandbox profile, an empty environment and every other program blocked. The public Security framework can check signatures but has no call that makes one, so there is nothing to replace it with. The launcher code checks its own signatures with `SecStaticCodeCheckValidity`, so only signing starts `codesign`.
 
 **An ad hoc identity changes with every rebuild.** Its designated requirement is the code hash. Anything macOS keys on that, such as a privacy permission or a keychain item, resets when the launcher is rebuilt. Launchers hold neither. Keep it that way and ask for permissions in the app.
 
-**Dock pins follow the path and the folder.** The bundle identifier and path already stay the same across updates. A pinned item also stores a file bookmark. I tested bookmarks through Foundation, not the Dock itself.
+**Dock pins follow the path and the folder.** The bundle identifier and path stay the same across updates, even when Android changes the label. A pinned item also stores a file bookmark. I tested bookmarks through Foundation, not the Dock itself.
 
 | Update method | Bookmark |
 | --- | --- |
-| Swap the whole `.app`, same label (now) | Resolves by path, marked stale |
-| Swap the whole `.app`, new label (now) | Does not resolve |
-| Swap only `Contents`, same label | Resolves, not stale |
-| Swap only `Contents`, new label | Resolves to the new name |
+| Swap the whole `.app`, same file name | Resolves by path, marked stale |
+| Swap the whole `.app`, new file name | Does not resolve |
+| Swap only `Contents`, same file name (now) | Resolves, not stale |
+| Swap only `Contents`, new file name | Resolves to the new name |
 
-A bundle whose `Contents` was swapped still passes `codesign --verify`.
+A bundle whose `Contents` was swapped still passes `codesign --verify`. If something outside `Contents` is wrong, the launcher code swaps the whole `.app` instead, which costs the bookmark but keeps the path.
+
+## The name people see
+
+A launcher's file keeps the name it first got. `en.lproj/InfoPlist.strings` supplies the name macOS shows, so that can change without breaking a Dock pin. macOS reads it only while `CFBundleDisplayName` in `Info.plist` matches the file name.
+
+An Android app with the same name as a Mac app is shown as "Name (Android)":
+
+- The names compared are the ones the Finder and Spotlight show. Case and full or half width don't matter, and accents do.
+- `MacAppNames` looks three folders deep in the folders macOS keeps apps in, then asks Spotlight for apps anywhere else. It leaves out Emulatte's launchers, programs inside other apps, simulator apps and the Trash. With Spotlight turned off, only the first part works.
+- The check runs when Emulatte starts and whenever the library gets a new list of apps. Nothing watches for new Mac apps in between.
+- A Mac app that arrives later adds the suffix at the next check. The suffix then stays, even if the Mac app is deleted, so it changes a name at most once.
+- The launcher's own `Info.plist` records it as `PlayerNameHasSuffix`, and a rebuild copies that over. Uninstalling the Android app deletes the launcher and the record, so a later install is judged afresh.
+- Only the shown name changes. The file, its path, the bundle identifier and the label in the Emulatte library stay as they were.
+
+Two Android apps with the same label get separate launchers that show the same name. The library shows the package under each of them.
 
 ## A signed stub instead of ad hoc signing
 
@@ -38,7 +53,7 @@ The other way is to copy a program that already has your Developer ID signature 
 | Signed program copied beside a different `Info.plist` | The program runs. The bundle fails verification with "invalid Info.plist". |
 | Program signed on its own, then copied into a bundle | The program runs with its identifier and hardened runtime. The bundle fails verification because nothing seals its resources. |
 
-It keeps a team identity and needs no `codesign` at run time. It gives up the seal over the icon, name and package fields, `owns` and `isCurrent` would need another integrity check, and Gatekeeper would find a broken seal if the bundle were ever quarantined. I don't recommend it.
+It keeps a team identity and needs no `codesign` at run time. It gives up the seal over the icon, name and package fields, `LauncherBundle.owns` and `LauncherBundle.verify(_:)` would need another integrity check, and Gatekeeper would find a broken seal if the bundle were ever quarantined. I don't recommend it.
 
 Copy the stub and sign the finished bundle ad hoc. That seals everything, as now.
 
@@ -50,17 +65,23 @@ There is a second reason. Apple says [local network privacy](https://developer.a
 
 A `PlayerLauncher` product that links only the launcher and window code avoids both. It is smaller, and launchers are rebuilt only when their own code changes, not on every app release.
 
-This is more than a change to `Runtime/Launchers`. `LauncherDelegate` and the display window code live in the `Emulatte` target, so `Package.swift` and `macOS/Player` change too. Put the stub in `Contents/Helpers`, have `package.sh` sign it there, and pass it to `AppLauncher.make` in place of `Bundle.main.executableURL`.
+This is more than a change to `Runtime/Launchers`. `LauncherDelegate` and the display window code live in the `Emulatte` target, so `Package.swift` and `macOS/Player` change too. Put the stub in `Contents/Helpers`, have `package.sh` sign it there, and return it from `AppLauncher.program` in place of `Bundle.main.executableURL`.
 
 A shortcut, if the split has to wait, is to copy Sparkle into each launcher. I don't recommend it, because it puts an updater in every launcher.
 
 ## Changes to `Runtime/Launchers`
 
-1. **Swap `Contents`.** In `LockedFolder.publish`, when a bundle exists, call `renamex_np(built/Contents, destination/Contents, RENAME_SWAP)`. Keep the plain rename of the `.app` folder for a new label.
-2. **Refresh after an update.** Add a call that rebuilds every existing launcher, reusing its `AppIcon.icns`, and run it when the app starts with a new build number. A pinned launcher otherwise keeps the old program until someone opens that app from the library, and may then speak an old protocol to the new app.
-3. **Harden the signature.** Add `--options runtime` in `CodeSignature.signAdHoc`, once the launcher program links only system libraries. An ad hoc hardened program runs, and then ignores `DYLD_INSERT_LIBRARIES`.
-4. **Rebuild old bundles with care.** The signing flags aren't part of the content digest. Raising `format` rebuilds them, but `owns` accepts only `"1"` and the current value. Make it accept `"2"` too, or every existing launcher reports `occupied`.
-5. **Notices.** The launcher needs no Sparkle or engine licences if the stub links neither.
+Done:
+
+- **`Contents` is swapped in place.** `LockedFolder.publish` uses `RENAME_SWAP`, and keeps the bundle's path when the label changes.
+- **Launchers are refreshed at startup.** `AppLauncher.repairAll` checks each one when the app starts and rebuilds those that differ, reusing `AppIcon.icns`. A pinned launcher would otherwise keep the old program after an update, and might speak an old protocol to the new app.
+- **The signature is hardened.** `CodeSignature.signAdHoc` passes `--options runtime`. An ad hoc hardened program runs, and then ignores `DYLD_INSERT_LIBRARIES`.
+- **Old bundles need no version number.** `LauncherBundle.verify(_:)` compares every file and the signature with what this copy of Emulatte would write, so any change to the format rebuilds them. `LauncherBundle.owns` goes by `CFBundleIdentifier` or the presence of `Contents/MacOS/PlayerLauncher`. Keep both when changing the format, or every existing launcher reports `occupied`.
+
+Still open:
+
+- **The separate `PlayerLauncher` program**, as described above. `AppLauncher.program` still returns the app's own executable.
+- **Notices.** The launcher needs no Sparkle or engine licences if the stub links neither.
 
 ## During an update
 
