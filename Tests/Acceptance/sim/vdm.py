@@ -26,6 +26,8 @@ class Window:
         self.backs = 0
         self.dragging = False
         self.peer, self.sequence = None, 0
+        # Tickets for launches blocked here. They only replay into another window.
+        self.tickets = set()
 
     def retire(self):
         # An outstanding frame keeps its connection until release or disconnect.
@@ -63,6 +65,8 @@ class VirtualWindows:
         self.changed = threading.Condition()
         self.session, self.sessions, self.generation = None, 0, 0
         self.drags = []
+        # Count across sessions so that an old ticket never names a new one.
+        self.issued = 0
         self.associated = False
         self.locked = False
 
@@ -139,11 +143,26 @@ class VirtualWindows:
             # Every simulated app exports one launcher, under the name the list operation gives.
             if op == "vdm.launch" and command.get("activity") != window.package + ".Main":
                 return session.write(request=request, error="IllegalArgumentException")
-            if op == "vdm.replay" and session.tickets.pop(command["ticket"], None) != window.package:
-                return session.write(request=request, error="IllegalArgumentException")
-            events.append(dict(event="top", package=window.package,
-                               activity=window.package + ".Main"))
-            window.version += 1
+            if op == "vdm.replay":
+                # Like LaunchTokens, a refused replay keeps the ticket for the right window.
+                ticket = command.get("ticket")
+                if ticket in window.tickets or session.tickets.get(ticket) != window.package:
+                    return session.write(request=request, error="IllegalArgumentException")
+                del session.tickets[ticket]
+            event = dict(event="top", package=window.package, activity=window.package + ".Main")
+            blocked = self.faults.get("block_launch")
+            if blocked:
+                # Android accepts the start, then its window policy refuses the activity.
+                # The display keeps its picture and no top activity follows.
+                event["event"] = "blocked"
+                if blocked == "ticket":
+                    self.issued += 1
+                    event["ticket"] = ticket = f"blocked-{self.issued}"
+                    session.tickets[ticket] = window.package
+                    window.tickets.add(ticket)
+            else:
+                window.version += 1
+            events.append(event)
         elif op == "vdm.touch":
             if command["action"] == "move":
                 window.dragging = True
@@ -173,6 +192,8 @@ class VirtualWindows:
         elif op == "vdm.close":
             idle = window.retire()
             del session.windows[window.id]
+            for ticket in window.tickets:
+                session.tickets.pop(ticket, None)
         if window.peer and window.peer.idle and window.sent != window.version:
             # Queue one wakeup. The reader takes the latest version when it runs.
             window.peer.idle = False

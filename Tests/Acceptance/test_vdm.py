@@ -266,3 +266,133 @@ class VirtualWindows(unittest.TestCase):
             self.assertEqual(receive(control)["request"], 9)
             self.assertEqual(receive(control)["event"], "top")
             self.assertEqual(window.version, 1)
+
+    def open_another(self, sock, control, window, request, package=vdm.SETTINGS):
+        send_json(sock, "vdm.open", window=window, request=request, package=package,
+                  width=3, height=5, density=240, mode="cpu", ime="hide")
+        return dict(window=window, generation=receive(control)["generation"])
+
+    def start(self, sock, control, op, request, identity, **fields):
+        """Expect the successful reply first, then return the one event for the launch."""
+        send_json(sock, op, request=request, **identity, **fields)
+        reply = receive(control)
+        self.assertEqual(reply, dict(v=1, ok=True, request=request, display=reply["display"],
+                                     **identity))
+        event = receive(control)
+        self.assertEqual({k: event[k] for k in ("window", "generation", "display")},
+                         dict(display=reply["display"], **identity))
+        self.assertEqual((event["package"], event["activity"]),
+                         (vdm.SETTINGS, vdm.SETTINGS + ".Main"))
+        return event
+
+    def test_accepted_launch_can_still_be_blocked(self):
+        for fault in ("ticket", "no ticket"):
+            with self.subTest(fault=fault):
+                sim, guest = self.guest(True)
+                sim.vdm.faults["block_launch"] = fault
+                activity = vdm.SETTINGS + ".Main"
+                with guest.request("vdm.session") as (sock, control):
+                    session, identity = self.open_window(sock, control)
+                    with self.attach(guest, session, identity) as (client, frames):
+                        self.picture(frames, identity, 1, 0)
+                        send_json(client, "vdm.release", sequence=1, **identity)
+                        event = self.start(sock, control, "vdm.launch", 2, identity,
+                                           activity=activity)
+                        self.assertEqual(event["event"], "blocked")
+                        self.assertEqual("ticket" in event, fault == "ticket")
+
+                        # The next message is the next reply, so no top event came between.
+                        # The next picture is the first change after the empty display.
+                        send_json(sock, "vdm.ime", request=3, ime="local", **identity)
+                        self.assertEqual(receive(control)["request"], 3)
+                        self.picture(frames, identity, 2, 1)
+                        send_json(client, "vdm.release", sequence=2, **identity)
+
+                        sim.vdm.faults.clear()
+                        event = self.start(sock, control, "vdm.launch", 4, identity,
+                                           activity=activity)
+                        self.assertEqual(event["event"], "top")
+                        self.picture(frames, identity, 3, 2)
+
+    def block(self, sim, sock, control, request, identity):
+        sim.vdm.faults["block_launch"] = "ticket"
+        event = self.start(sock, control, "vdm.launch", request, identity,
+                           activity=vdm.SETTINGS + ".Main")
+        sim.vdm.faults.clear()
+        return event["ticket"]
+
+    def test_replay_ticket_scope_and_single_use(self):
+        sim, guest = self.guest(True)
+        with guest.request("vdm.session") as (sock, control):
+            _, source = self.open_window(sock, control)
+            ticket = self.block(sim, sock, control, 2, source)
+            target = self.open_another(sock, control, 18, 3)
+            other = self.open_another(sock, control, 19, 4, vdm.PACKAGES[0])
+
+            # A refused replay must not use up the ticket.
+            self.refuse(sock, control, "vdm.replay", 5, ticket=ticket, **source)
+            self.refuse(sock, control, "vdm.replay", 6, ticket=ticket, **other)
+            stale = dict(target, generation=target["generation"] + 100)
+            self.refuse(sock, control, "vdm.replay", 7, ticket=ticket, **stale)
+            self.refuse(sock, control, "vdm.replay", 8, ticket="unknown", **target)
+            self.refuse(sock, control, "vdm.replay", 9, **target)
+
+            # The ticket belongs to the window, so a new generation does not end it.
+            send_json(sock, "vdm.resize", request=10, width=5, height=3, density=240, **source)
+            source["generation"] = receive(control)["generation"]
+            self.refuse(sock, control, "vdm.replay", 11, ticket=ticket, **source)
+            event = self.start(sock, control, "vdm.replay", 12, target, ticket=ticket)
+            self.assertEqual(event["event"], "top")
+            self.refuse(sock, control, "vdm.replay", 13, ticket=ticket, **target)
+
+    def test_blocked_replay_moves_to_a_new_ticket(self):
+        sim, guest = self.guest(True)
+        with guest.request("vdm.session") as (sock, control):
+            _, source = self.open_window(sock, control)
+            first = self.block(sim, sock, control, 2, source)
+            target = self.open_another(sock, control, 18, 3)
+            sim.vdm.faults["block_launch"] = "ticket"
+            event = self.start(sock, control, "vdm.replay", 4, target, ticket=first)
+            self.assertEqual(event["event"], "blocked")
+            sim.vdm.faults.clear()
+            self.assertNotEqual(event["ticket"], first)
+            self.refuse(sock, control, "vdm.replay", 5, ticket=first, **target)
+            # The second block came from the target window, so only the source can take it.
+            self.refuse(sock, control, "vdm.replay", 6, ticket=event["ticket"], **target)
+            event = self.start(sock, control, "vdm.replay", 7, source, ticket=event["ticket"])
+            self.assertEqual(event["event"], "top")
+
+    def test_tickets_end_on_dismiss_close_and_disconnect(self):
+        sim, guest = self.guest(True)
+        with guest.request("vdm.session") as (sock, control):
+            _, source = self.open_window(sock, control)
+            dismissed = self.block(sim, sock, control, 2, source)
+            closed = self.block(sim, sock, control, 3, source)
+            target = self.open_another(sock, control, 18, 4)
+            kept = self.block(sim, sock, control, 5, target)
+            lost = self.block(sim, sock, control, 6, target)
+
+            send_json(sock, "vdm.dismiss", request=7, ticket=dismissed)
+            self.assertEqual(receive(control), dict(v=1, ok=True, request=7))
+            self.refuse(sock, control, "vdm.replay", 8, ticket=dismissed, **target)
+
+            send_json(sock, "vdm.close", request=9, **source)
+            self.assertEqual(receive(control)["request"], 9)
+            self.refuse(sock, control, "vdm.replay", 10, ticket=closed, **target)
+            # Reusing the window number does not bring its tickets back.
+            source = self.open_another(sock, control, 17, 11)
+            self.refuse(sock, control, "vdm.replay", 12, ticket=closed, **target)
+            event = self.start(sock, control, "vdm.replay", 13, source, ticket=kept)
+            self.assertEqual(event["event"], "top")
+            sock.shutdown(socket.SHUT_WR)
+            self.assertEqual(control.read(1), b"")
+
+        with guest.request("vdm.session") as (sock, control):
+            self.assertEqual(receive(control)["event"], "ready")
+            source = self.open_another(sock, control, 17, 1)
+            target = self.open_another(sock, control, 18, 2)
+            fresh = self.block(sim, sock, control, 3, source)
+            self.assertNotIn(fresh, (dismissed, closed, kept, lost))
+            self.refuse(sock, control, "vdm.replay", 4, ticket=lost, **target)
+            event = self.start(sock, control, "vdm.replay", 5, target, ticket=fresh)
+            self.assertEqual(event["event"], "top")
