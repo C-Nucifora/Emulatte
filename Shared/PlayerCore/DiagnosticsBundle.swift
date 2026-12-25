@@ -252,6 +252,7 @@ extension DiagnosticsBundle {
       guard !privateLine.matches(line), !android || !androidPrivateLine.matches(line),
         includeApps || !package.matches(ownFile.replacing(line, with: " "))
       else { return nil }
+      line = identifier.replacing(line, with: "<id>")
       if let name { line = name.replacing(line, with: "~") }
       return address.replacing(line, with: "<address>")
     }
@@ -267,6 +268,10 @@ extension DiagnosticsBundle {
     }.joined(separator: "\n")
   }
 
+  // Instance and display IDs can also turn up without a label in log output.
+  private static let identifier = try! NSRegularExpression(
+    pattern: #"(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])"#)
+
   /// IPv4, IPv6 and MAC addresses.
   private static let address = try! NSRegularExpression(
     pattern: #"(?i)(?<![0-9])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])|"#
@@ -277,7 +282,8 @@ extension DiagnosticsBundle {
     pattern: #"(?<![\w./])/[^/\s]|\\/"#)
   private static let privateLine = try! NSRegularExpression(
     pattern: #"(?i)authorization\s*["']?\s*[:=]|bearer\s+|token|password|passwd|api[_-]?key|secret|cookie|://|"#
-      + #"serial[ _-]?n(?:o\b|um)|(?:hardware|platform)[ _-]?uuid|imei|imsi|iccid|\bmeid\b|android[_-]?id|ssid|"#
+      + #"serial(?:[ _-]?n(?:o\b|um)|["']?\s*[:=#])|(?:hardware|platform|display|screen)[ _-]?uuid|"#
+      + #"imei|imsi|iccid|\bmeid\b|android[_-]?id|ssid|"#
       + #"clipboard|clipdata|pasteboard|notif(?:y|ication)|shared[ _-]?(?:dir|folder)|avo_shared|"#
       + #"/data/|/sdcard/|/storage/|/Volumes/|/var/folders/|/Users/[^/\s]+/|@[^\s]+\."#)
   private static let androidPrivateLine = try! NSRegularExpression(
@@ -366,21 +372,27 @@ extension DiagnosticsBundle {
     let displays: [Display]
   }
 
+  /// Keep the model shared by all Macs of this type. Discard any extra hardware details.
+  static func modelName(_ value: String) -> String {
+    guard let model = value.firstMatch(of: /^([A-Za-z]+[0-9]+,[0-9]+)(?:\s|$)/) else { return "Unknown" }
+    return String(model.1)
+  }
+
   private func hostInfo() -> Host {
     func hardware(_ name: String) -> String {
       var size = 0
       guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "Unknown" }
       var bytes = [UInt8](repeating: 0, count: size)
       guard sysctlbyname(name, &bytes, &size, nil, 0) == 0 else { return "Unknown" }
-      return clean(String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self))
+      return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
     }
     let info = Bundle.main.infoDictionary
     let system = ProcessInfo.processInfo
     return Host(
       version: clean(info?["CFBundleShortVersionString"] as? String ?? "Unknown"),
       build: clean(info?["CFBundleVersion"] as? String ?? "Unknown"),
-      macOS: clean(system.operatingSystemVersionString), model: hardware("hw.model"),
-      cpu: hardware("machdep.cpu.brand_string"), processors: system.processorCount,
+      macOS: clean(system.operatingSystemVersionString), model: Self.modelName(hardware("hw.model")),
+      cpu: clean(hardware("machdep.cpu.brand_string")), processors: system.processorCount,
       memoryBytes: system.physicalMemory, displays: displays)
   }
 
@@ -401,10 +413,13 @@ extension DiagnosticsBundle {
   private func configuration() -> Configuration {
     Configuration(
       mode: settings.mode.rawValue,
-      executable: settings.engine(with: bundled).map { clean($0.lastPathComponent) },
-      images: settings.images.map { clean($0.lastPathComponent) },
-      renderer: settings.rendererFolder(with: bundled).map { clean($0.lastPathComponent) },
-      runtime: runtime.map { clean($0.lastPathComponent) },
+      executable: settings.engine(with: bundled).map {
+        let name = $0.lastPathComponent
+        return RuntimeConfiguration.acceptedEngineNames.contains(name) ? name : "<engine>"
+      },
+      images: settings.images.map { _ in "<images>" },
+      renderer: settings.rendererFolder(with: bundled).map { _ in "<renderer>" },
+      runtime: runtime.map { _ in "<runtime>" },
       cpus: settings.cpus, memoryMiB: settings.memoryMiB, dataSizeGiB: settings.dataSizeGiB,
       displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
       refreshRate: settings.refreshRate)
@@ -498,14 +513,14 @@ extension DiagnosticsBundle {
     }
     // Mirror RuntimeConfiguration.prepare without importing images, taking locks or creating disks.
     var arguments = [
-      "cuttlefish", "Images", "--runtime", runtime.map { clean($0.lastPathComponent) } ?? "<temporary>",
-      "--instance", instance?.lastPathComponent ?? "<unselected>",
+      "cuttlefish", "Images", "--runtime", runtime == nil ? "<temporary>" : "<runtime>",
+      "--instance", instance == nil ? "<unselected>" : "<instance>",
       "--data-size-gib", String(settings.dataSizeGiB), "--cpus", String(settings.cpus),
       "--mem", String(settings.memoryMiB), "--display", "\(settings.displayWidth)x\(settings.displayHeight)",
       "--refresh-rate", String(settings.refreshRate), "--no-microphone", "--exit-on-reboot",
     ]
-    if let renderer = settings.rendererFolder(with: bundled) {
-      arguments += ["--gpu", "gfxstream", "--gfxstream-dir", clean(renderer.lastPathComponent)]
+    if settings.rendererFolder(with: bundled) != nil {
+      arguments += ["--gpu", "gfxstream", "--gfxstream-dir", "<renderer>"]
     }
     engine.configuredArguments = arguments
     return engine

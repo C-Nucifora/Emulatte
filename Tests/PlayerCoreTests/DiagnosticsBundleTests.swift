@@ -272,6 +272,7 @@ struct DiagnosticsBundleTests {
 
   @Test func dropsIdentifiersPathsAndWebAddresses() {
     let lines = [
+      "serial=ABC", "Serial: ABC", "displayUUID: ABC", "IOPlatformUUID ABC",
       "serial number ABC", "IOPlatformSerialNumber ABC", "androidboot.serialno=ABC", "Hardware UUID: ABC",
       "imei 490154203237518", "android_id 9774d56d682e549c", "associated SSID \"Home\"", "Cookie: sid=1",
       "GET https://bank.example/login?acct=42", "args --dir,/private/var/folders/ab/T", "open </opt/project>",
@@ -284,6 +285,55 @@ struct DiagnosticsBundleTests {
     }
     let kept = "read/write ok, 5 MB/s, n/a, serial console on"
     #expect(DiagnosticsBundle.redact(kept, computer: [], excludePaths: true) == kept)
+  }
+
+  @Test func keepsOnlyTheMacModelName() {
+    #expect(DiagnosticsBundle.modelName("Mac16,1") == "Mac16,1")
+    #expect(DiagnosticsBundle.modelName("MacBookPro18,3 serial ABC") == "MacBookPro18,3")
+    #expect(DiagnosticsBundle.modelName("Mac16,1-ABC") == "Unknown")
+    #expect(DiagnosticsBundle.modelName("unrecognized hardware") == "Unknown")
+  }
+
+  @Test(arguments: [false, true])
+  func archiveOmitsStableIdentifiers(_ includeApps: Bool) async throws {
+    try await withTemporaryFolder { root in
+      var settings = RuntimeConfiguration()
+      settings.executable = root.appending(path: "custom-engine")
+      settings.images = root.appending(path: "personal-images")
+      settings.renderer = root.appending(path: "personal-renderer")
+      let selection = InstanceSelection(id: UUID(), dataSizeGiB: 80, digest: "unused")
+      settings.selection = selection
+      let instance = InstanceStore(support: root).directory(for: selection)
+      try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
+      let screen = UUID().uuidString
+      let log = """
+        restored \(screen.lowercased())
+        attached \(screen.replacingOccurrences(of: "-", with: ""))
+        error: \(instance.path): disk \(selection.id)
+        serial=TESTSERIAL
+        """
+      try Data(log.utf8).write(to: instance.appending(path: "engine.log"))
+      var bundle = DiagnosticsBundle(settings: settings)
+      bundle.runtime = root.appending(path: "personal-runtime")
+      bundle.support = root
+      bundle.includeApps = includeApps
+      bundle.apps = []
+      bundle.displays = [.init(width: 1920, height: 1080, scale: 2, maximumHz: 60)]
+      let folder = root.appending(path: "report")
+      try await bundle.collect(in: folder)
+      for file in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
+        let text = try contents(folder, file).lowercased()
+        for value in [
+          selection.id.uuidString, screen, screen.replacingOccurrences(of: "-", with: ""),
+          "custom-engine", "personal-images", "personal-renderer", "personal-runtime", "TESTSERIAL",
+        ] {
+          #expect(!text.contains(value.lowercased()), "\(file) includes \(value)")
+        }
+      }
+      #expect(try contents(folder, "engine.json").contains("<instance>"))
+      #expect(try contents(folder, "engine.log").contains("restored <id>"))
+      #expect(try contents(folder, "host.json").contains("1920"))
+    }
   }
 
   private struct Manifest: Decodable {
