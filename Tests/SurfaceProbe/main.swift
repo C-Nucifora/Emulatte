@@ -99,6 +99,9 @@ case "consumer", "check-consumer":
   try await consume(
     session: UUID(uuidString: arguments[2])!, window: UInt64(arguments[3])!,
     isCheck: arguments[1] == "check-consumer")
+case "real-guest":
+  // Attach to a running engine and read one display's frames. See RealGuest.swift.
+  try await realGuest(Array(arguments.dropFirst(2)))
 case "intruder":
   let surfaces = player_broker_receive(arguments[2], audit_token_t(), PLAYER_BROKER_TIMEOUT_MS)
   exit(surfaces == nil ? 0 : 1)
