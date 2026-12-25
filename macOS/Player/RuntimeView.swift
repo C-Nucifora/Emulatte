@@ -1,3 +1,4 @@
+import AccessibilityBridge
 import AppKit
 import PlayerCore
 import SwiftUI
@@ -104,6 +105,17 @@ struct RuntimeView: View {
         }
         if let stall = session.gpuStallMilliseconds, session.hasControl {
           LabeledContent("Last GPU stall", value: "\(stall) ms")
+        }
+      }
+      if let accessibility = model.accessibilitySession {
+        AndroidAccessibilitySettings(access: accessibility)
+          .task(id: session.ready) {
+            if session.ready { await accessibility.inspectPermission() }
+          }
+          .id(ObjectIdentifier(accessibility))
+      } else {
+        Section("Android accessibility") {
+          Text("Start Android to manage sharing with VoiceOver and Switch Control.")
         }
       }
       if let pid = session.enginePID {
@@ -437,6 +449,41 @@ private struct AndroidImageSetup: View {
       }
       .fixedSize(horizontal: false, vertical: true)
       .padding(.vertical, 6)
+    }
+  }
+}
+
+private struct AndroidAccessibilitySettings: View {
+  @ObservedObject var access: AccessibilitySession
+
+  var body: some View {
+    Section {
+      Text(status)
+      if access.canTurnOff {
+        Button("Stop Sharing Android Text and Controls") { access.turnOff() }
+      } else if access.state == .off || access.state == .revoked {
+        Button("Share Android Text and Controls…") { access.requestPermission() }
+      }
+    } header: {
+      Text("Android accessibility")
+    } footer: {
+      Text(AccessibilitySession.explanation)
+    }
+  }
+
+  private var status: String {
+    switch access.state {
+    case .inactive:
+      access.canTurnOff
+        ? "Sharing is inactive. You can withdraw the saved permission now."
+        : "To allow sharing, run Android and turn on VoiceOver or Switch Control."
+    case .checking: "Checking Android accessibility permission…"
+    case .unsupported: "Sharing is off. This guest needs an updated accessibility service."
+    case .unavailable: "Sharing is off. Android could not confirm accessibility permission."
+    case .asking: "Waiting for your permission."
+    case .off: "Sharing is off for this Android instance."
+    case .revoked: "Sharing was turned off in Android. Allow it again here to resume."
+    case .sharing: "Sharing text and controls from this Android instance."
     }
   }
 }

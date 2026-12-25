@@ -141,6 +141,13 @@ Open **File** in an app window. Check that **Copy Screenshot**, **Save Screensho
 
 ## Check VoiceOver and typing
 
+Turn on VoiceOver or Switch Control. Emulatte asks once per Android instance
+before sharing text and controls with macOS. This can include protected
+windows and private notifications in the open notification shade while
+Android is unlocked. Capture stays off. To change your choice or restore
+sharing after turning the service off in Android, open **Emulatte > Settings
+> Android accessibility**.
+
 Follow the checks at the end of the [accessibility guide](../Runtime/Accessibility/README.md) with VoiceOver on, and the typing checks in the [guest service guide](../Android/GuestService/README.md). With VoiceOver on, also cover an app's window with another window and check that VoiceOver still finds the app's controls.
 
 ## Check a local instance after restart

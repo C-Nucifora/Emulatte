@@ -7,9 +7,13 @@ import PlayerInput
 public final class AccessibilityWatch {
   public let display: Int
   private let stream: AccessibilityStream
+  private let permission: AccessibilityGrant
+  private var paused = false
 
   public init(guest: GuestClient, display: Int, input: InputView) {
     self.display = display
+    let permission = AccessibilityGrant(guest: guest)
+    self.permission = permission
     let tree = AccessibilityTree(host: input) { [weak input] in
       guard let input, let window = input.window else {
         return DisplayGeometry(video: .zero, pixels: .zero)
@@ -21,7 +25,8 @@ public final class AccessibilityWatch {
       return DisplayGeometry(video: video, pixels: input.pictureSize)
     }
     tree.canAct = { [weak input] asked in
-      guard let input, input.isInputEnabled, let window = input.window,
+      guard permission.current != nil, AccessibilityStream.needed,
+        let input, input.isInputEnabled, let window = input.window,
         window.attachedSheet == nil
       else { return false }
       if asked && !window.isKeyWindow {
@@ -33,12 +38,17 @@ public final class AccessibilityWatch {
     let mirror = DisplayMirror(
       tree: tree,
       perform: { request in
+        guard !Task.isCancelled, AccessibilityStream.needed, let grant = permission.current,
+          permission.allows(grant)
+        else { throw GuestAccessibilityError.disabled }
         try await guest.accessibilityAction(
-          display: display, node: request.element.id, action: request.action,
+          grant: grant, display: display, node: request.element.id, action: request.action,
           text: request.text, selection: request.selection)
       },
       announce: { [weak input] text, high in
-        guard let window = input?.window else { return }
+        guard AccessibilityStream.needed, let grant = permission.current, permission.allows(grant),
+          let window = input?.window
+        else { return }
         let priority: NSAccessibilityPriorityLevel = high ? .high : .low
         NSAccessibility.post(
           element: window, notification: .announcementRequested,
@@ -51,15 +61,32 @@ public final class AccessibilityWatch {
         mirror.clear()
       },
       run: { [weak input] in
-        input?.guestAccessibility = tree
-        try await guest.watchAccessibility(display: display) { event in
-          await mirror.receive(event)
+        guard !Task.isCancelled, AccessibilityStream.needed, let grant = permission.current,
+          permission.allows(grant)
+        else { throw GuestAccessibilityError.disabled }
+        try await guest.watchAccessibility(grant: grant, display: display) { [weak input] event in
+          guard !Task.isCancelled, AccessibilityStream.needed, permission.allows(grant) else {
+            return
+          }
+          if case .ready = event { input?.guestAccessibility = tree }
+          mirror.receive(event)
         }
       })
+    permission.changed = { [weak self] in
+      guard let self else { return }
+      // Even two consecutive grants need separate trees and action queues.
+      self.stream.setPaused(true)
+      self.setPaused(self.paused)
+    }
+    setPaused(false)
     stream.observeWorkspace()
   }
 
-  public func setPaused(_ paused: Bool) { stream.setPaused(paused) }
+  public func setPaused(_ paused: Bool) {
+    self.paused = paused
+    stream.setPaused(paused || permission.current == nil)
+  }
+
   public func stop() { stream.stop() }
 }
 

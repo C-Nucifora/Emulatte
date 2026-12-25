@@ -155,6 +155,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   let hostState = HostStateMatcher()
 
   var runtime: URL? { plan?.runtime }
+  var runningInstanceID: UUID? { plan?.selection?.id }
   var instance: URL? { plan?.instance }
   /// Also known while Android is stopped, so its files can be found and restored.
   var instanceFolder: URL? {

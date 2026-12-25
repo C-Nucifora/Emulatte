@@ -12,37 +12,63 @@ display. Android System uses display 0 in the manager. App windows use the
 logical Android id from `guest.displays()`. A port or lease index can point
 to a different display after a relaunch.
 
+## Permission and privacy
+
+With Android running, open **Emulatte > Settings > Android accessibility**.
+Turn on VoiceOver or Switch Control. The manager asks once for each Android
+instance. Choose **Don’t Allow** to keep sharing off. To change your mind,
+use **Share Android Text and Controls…** or **Stop Sharing Android Text and
+Controls** in Settings.
+
+You can withdraw a saved permission after restarting the manager with both
+Mac features off. For a managed instance, Settings checks the local preference
+keys for that instance. For an attached guest, Settings reads `a11y.status`
+only if it needs the identity to check a saved allowance. Neither path opens
+the service or shows a permission sheet.
+
+While Android is unlocked, macOS can read text and use controls, including
+in windows that block screenshots. Opening the notification shade on Android
+System can expose private notifications, even when notification mirroring
+is off. Screenshots and recording stay disabled. The prompt, Settings and
+logs contain no window text.
+
+The manager first asks for `a11y.status`. This returns only a guest instance
+UUID, a permission revision and a revocation flag. The Mac stores the
+decision in its preferences under the guest UUID and the managed instance
+UUID. Attached guests use their own guest UUID in a separate namespace.
+A fresh Android data disk gets a new identity. A prompt interrupted by pause,
+quit or turning both features off counts as a refusal.
+
+An explicit request survives a temporary status failure. After you choose
+**Allow**, the manager remembers your answer in memory while it retries the
+same guest and revision. It saves the allowance only after `ready`. A pause,
+cancellation, rejection or change of guest or revision ends that attempt.
+A saved allowance alone cannot override Android’s revocation flag.
+
+Only an allowed revision permits `a11y.connect`. After `ready`, the manager
+publishes that connection’s grant in the private session record. Each window
+watches the record’s directory for atomic replacements. It checks the manager,
+session, socket path and current grant before opening a watch, accepting
+events or sending actions. Getters only use the cached tree. Losing the
+grant detaches the tree and cancels queued work.
+
 Both processes observe the VoiceOver and Switch Control properties of
-`NSWorkspace` with KVO. Either setting enables the streams. Turning off both
-cancels the tasks and shuts down their sockets. The session socket keeps
-Android's service enabled. Pause and shutdown close it too. A watch can start
-before the manager connects. Turning the service off in Android Settings
-ends the session with `disconnected`. The manager reopens it after one second
-if either Mac feature still needs it. The same retry applies to a disabled
-watch, a busy or unavailable service and a lost connection. An unknown
-operation, an unrecognized rejection or a malformed reply stops retries.
+`NSWorkspace` with KVO. Turning both off, pausing or stopping Android closes
+the sockets. The Mac retries a lost connection, transient unbind, disabled
+watch or busy or unavailable service after one second. Removing the service in
+Android Settings changes the guest’s saved revision, even if the socket
+breaks before the Mac receives `revoked`. That stops automatic reconnection.
+Use Emulatte Settings to allow sharing again. An older guest, an unrecognized
+rejection or a malformed reply leaves sharing off. Only a confirmed unsupported
+operation prompts advice to update the guest. There is no legacy fallback.
 
 ## Wiring
 
-The player has the call sites below. Both player files import `AccessibilityBridge`.
-
-`LibraryModel.swift` stores the session next to the notification relay. It
-connects before the `ownsEngine` guard so an attached guest works too.
-
-```swift
-private var accessibilitySession: AccessibilitySession?
-
-// In session.onReady, after guard let self.
-self.accessibilitySession?.stop()
-self.accessibilitySession = AccessibilitySession(guest: record.guest)
-
-// In session.onPause.
-self?.accessibilitySession?.setPaused(paused)
-
-// In session.onStop.
-self?.accessibilitySession?.stop()
-self?.accessibilitySession = nil
-```
+`LibraryModel.swift` creates the manager’s session in `session.onReady`
+before the `ownsEngine` guard. The session uses the library window for its
+permission sheet. `RuntimeView.swift` shows the decision and Settings buttons.
+`session.onPause` calls `setPaused`. `session.onStop` stops and releases the
+session. The window’s watch cannot grant permission.
 
 `DisplayWindow.swift` has the property and method below. It keeps the watch
 when a reopen resolves to the same id. If launch fails, the old display is
@@ -188,8 +214,11 @@ The test suites allow one minute per test to catch stalled reads.
 ## Checks on a Mac
 
 1. Start Android with both features off. Check that the guest service is off.
-   Turn VoiceOver on, open two apps and Android System, then close one app.
-   Check that the manager holds one session and each window shows its own tree.
+   Turn on VoiceOver. Read the permission sheet and refuse. Reopen an app,
+   pause, resume and restart. Verify there is no second prompt, tree or action.
+   Allow sharing from Settings. Open two apps and Android System, then close
+   one app. Check that one session serves all three displays. Repeat with only
+   Switch Control and check a second instance asks separately.
 2. Navigate with VoiceOver and Switch Control. Check frontmost dialogs,
    headings, tables, mixed switches, tabs, sliders, menus and custom actions.
    Verify that an unrelated update leaves the VoiceOver cursor in place.
@@ -204,8 +233,16 @@ The test suites allow one minute per test to catch stalled reads.
 6. Pause, resume, reopen an app and restart the guest. Test an older guest.
    Leave Switch Control on while turning VoiceOver off. Turn off the last
    feature and confirm all watches close and Android disables the service.
-7. With VoiceOver on, disable the service in Android Settings. Check that it
-   reconnects. Rotate a window and check the corners and hit targets again.
-8. Open a field longer than 4 KiB. Verify that AXValue is read-only and
+7. With VoiceOver on, turn off the service in Android Settings. Verify the
+   tree, queued actions and announcements disappear. Drop the socket and
+   restart. Check that sharing stays off until you allow it again in Emulatte
+   Settings. Repeat with another Android service enabled. Check that it stays
+   enabled. A socket loss alone should reconnect. Rotate a window and check
+   the corners and hit targets again.
+8. With permission saved, quit the manager. Turn off VoiceOver and Switch
+   Control. Start Android and withdraw permission from Settings. Turn on
+   VoiceOver. Check sharing stays off, with no prompt or new Android service.
+   Repeat with an attached guest and confirm other instances keep their choices.
+9. Open a field longer than 4 KiB. Verify that AXValue is read-only and
    keyboard edits preserve the unseen suffix. Try a revealed password,
    a localized Compose switch and a field with a separate label.

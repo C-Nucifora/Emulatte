@@ -123,6 +123,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       window.setFrameAutosaveName("Emulatte.Library")
       window.delegate = self
       library = window
+      model.libraryWindow = window
     }
     library?.makeKeyAndOrderFront(nil)
     NSApp.activate()

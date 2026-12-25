@@ -54,9 +54,8 @@ final class LibraryModel: ObservableObject {
   @Published var error: String?
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
-  /// Keeps Android's accessibility service on while VoiceOver or Switch Control
-  /// is on. The manager holds it, because a launcher can exit at any time.
-  private var accessibilitySession: AccessibilitySession?
+  weak var libraryWindow: NSWindow?
+  @Published private(set) var accessibilitySession: AccessibilitySession?
   var systemWindowChanged: (() -> Void)?
   private var systemDisplay: DisplayWindow? { didSet { systemWindowChanged?() } }
   private var systemPresentation = UUID()
@@ -116,7 +115,12 @@ final class LibraryModel: ObservableObject {
       self.systemDisplay?.sessionPublished(record.id)
       // Before the guard below, so that an attached guest gets it too.
       self.accessibilitySession?.stop()
-      self.accessibilitySession = AccessibilitySession(guest: record.guest)
+      let managed = self.session.runningInstanceID
+      self.accessibilitySession = AccessibilitySession(record: record, managedInstance: managed) {
+        [weak self] in
+        self?.configure()
+        return self?.libraryWindow
+      }
       self.syncLaunchers()
       guard self.session.ownsEngine else { return }
       self.notifications.connect(record, instance: self.session.instance)
