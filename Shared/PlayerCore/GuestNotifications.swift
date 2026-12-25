@@ -145,7 +145,10 @@ enum AlertText {
 extension GuestClient {
   public func notificationAccess(request: Bool) async throws -> Bool {
     let op = request ? "notifications.request" : "notifications.status"
-    return try await withNotificationSocket(NotificationRequest(op: op)) { socket in
+    // Asking opens a settings page in Android.
+    return try await withNotificationSocket(
+      NotificationRequest(op: op), timeout: request ? nil : replyTimeout
+    ) { socket in
       guard let allowed = try await NotificationReply.read(from: socket).allowed else {
         throw GuestError.invalidReply
       }
@@ -168,7 +171,9 @@ extension GuestClient {
   }
 
   public func dismissNotification(_ id: String) async throws {
-    try await withNotificationSocket(NotificationRequest(op: "notifications.dismiss", id: id)) {
+    try await withNotificationSocket(
+      NotificationRequest(op: "notifications.dismiss", id: id), timeout: replyTimeout
+    ) {
       _ = try await NotificationReply.read(from: $0)
     }
   }
@@ -176,15 +181,18 @@ extension GuestClient {
   public func openNotification(_ id: String, app: GuestApp, display: Int) async throws {
     let request = NotificationRequest(
       op: "notifications.open", id: id, package: app.package, activity: app.activity, display: display)
-    try await withNotificationSocket(request) {
+    try await withNotificationSocket(request, timeout: replyTimeout) {
       _ = try await NotificationReply.read(from: $0)
     }
   }
 
   private func withNotificationSocket<T: Sendable>(
-    _ request: NotificationRequest, _ body: (GuestSocket) async throws -> T
+    _ request: NotificationRequest, timeout: Duration? = nil,
+    _ body: (GuestSocket) async throws -> T
   ) async throws -> T {
     let socket = try GuestSocket()
+    let deadline = socket.expire(after: timeout)
+    defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {
       try await notificationIO {
         let payload = try JSONEncoder().encode(request)

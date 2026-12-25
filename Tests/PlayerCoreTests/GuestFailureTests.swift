@@ -1,5 +1,6 @@
 #if os(macOS)
   import Darwin
+  import EngineClient
   import Foundation
   import Testing
 
@@ -50,6 +51,54 @@
         test: { client in
           await expectError(GuestError.unavailable) { _ = try await client.list() }
         })
+    }
+
+    @Test func aGuestThatNeverAnswersEndsTheWait() async throws {
+      try await withGuest(
+        script: { guest in
+          try expectList(guest)
+          try guest.waitForClose()
+        },
+        test: { client in
+          var client = client
+          client.replyTimeout = .milliseconds(100)
+          let hurried = client
+          await expectError(GuestError.transport(ETIMEDOUT)) { _ = try await hurried.list() }
+        })
+    }
+
+    @Test func aPromptWaitsForThePersonHoweverLongItTakes() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "uninstall", "package": "org.example"])
+          usleep(400_000)
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in
+          var client = client
+          client.replyTimeout = .milliseconds(100)
+          try await client.uninstall(package: "org.example")
+        })
+    }
+
+    /// The control socket of a stuck engine accepts connections and says nothing.
+    @Test func aStuckEngineStillGetsAndroidAskedToShutDown() async throws {
+      try await withTemporaryFolder { runtime in
+        let silent = try GuestListener(path: runtime.appending(path: "control.sock").path)
+        try await withGuest(
+          in: runtime,
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "shutdown"])
+            try guest.reply(#"{"v":1,"ok":true}"#)
+          },
+          test: { client in
+            let control = try EngineControl(
+              socketPath: runtime.appending(path: "control.sock").path)
+            defer { control.close() }
+            try await client.shutdown(resuming: control, within: .milliseconds(100))
+          })
+        withExtendedLifetime(silent) {}
+      }
     }
 
     @Test func cancellingAPendingReplyClosesTheConnection() async throws {

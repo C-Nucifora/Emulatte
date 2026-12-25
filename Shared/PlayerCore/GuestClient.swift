@@ -1,5 +1,6 @@
 import APKInspector
 import Darwin
+import EngineClient
 import Foundation
 
 public enum GuestError: LocalizedError, Sendable {
@@ -105,6 +106,9 @@ public struct GuestDisplay: Decodable, Sendable {
 
 public struct GuestClient: Sendable {
   public let socketPath: String
+  /// How long Android may take to answer a request that needs nobody's consent.
+  /// A busy phone can take many seconds, so this only ends the wait for a dead one.
+  var replyTimeout = Duration.seconds(60)
 
   public init(runtime: URL) {
     socketPath = runtime.appending(path: "vsock.sock").path
@@ -151,6 +155,17 @@ public struct GuestClient: Sendable {
   /// exit before unlocking or moving any instance files.
   public func shutdown() async throws {
     _ = try await call(Request(op: "shutdown"))
+  }
+
+  /// A paused Android can't shut down, so resume it first. Resuming also queues
+  /// behind a pause that is under way, and does nothing to an Android that runs.
+  /// An engine that no longer answers may still carry the request.
+  public func shutdown(
+    resuming engine: EngineControl?, within timeout: Duration = .seconds(5)
+  ) async throws {
+    try? await engine?.perform(.resume, timeout: timeout)
+    try Task.checkCancellation()
+    try await shutdown()
   }
 
   public func clipboardText() async throws -> String {
@@ -240,17 +255,23 @@ public struct GuestClient: Sendable {
   }
 
   func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
-    let body = try await exchange(JSONEncoder().encode(request), archive: archive)
+    let body = try await exchange(
+      JSONEncoder().encode(request), archive: archive, timeout: archive == nil ? replyTimeout : nil)
     return try Self.decodeReply(body, launching: request.op == "launch")
   }
 
-  /// Keep blocking I/O off Swift's cooperative pool. Prompts have no deadline.
-  /// Cancelling the task closes the connection Android is waiting on.
-  func exchange(_ payload: Data, archive: PackageArchive? = nil) async throws -> Data {
+  /// Keep blocking I/O off Swift's cooperative pool. Pass no timeout for a request
+  /// that shows a prompt. Cancelling the task closes the connection Android is
+  /// waiting on.
+  func exchange(
+    _ payload: Data, archive: PackageArchive? = nil, timeout: Duration?
+  ) async throws -> Data {
     guard payload.count <= 1 << 20 else {
       throw PlayerError("The request exceeds the guest's 1 MiB limit.")
     }
     let socket = try GuestSocket()
+    let deadline = socket.expire(after: timeout)
+    defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {

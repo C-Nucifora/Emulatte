@@ -74,7 +74,7 @@ extension GuestClient {
   /// Refresh the library after any result, including errors.
   public func uninstall(package: String) async throws {
     do {
-      _ = try await appRequest(AppRequest(op: "uninstall", package: package))
+      _ = try await appRequest(AppRequest(op: "uninstall", package: package), asksUser: true)
     } catch GuestError.transport {
       throw GuestAppError.uninstallUnconfirmed
     }
@@ -93,8 +93,9 @@ extension GuestClient {
     _ = try await appRequest(AppRequest(op: "settings.open", display: display, page: page))
   }
 
-  private func appRequest(_ request: AppRequest) async throws -> Data {
-    let body = try await exchange(JSONEncoder().encode(request))
+  private func appRequest(_ request: AppRequest, asksUser: Bool = false) async throws -> Data {
+    let body = try await exchange(
+      JSONEncoder().encode(request), timeout: asksUser ? nil : replyTimeout)
     guard let reply = try? JSONDecoder().decode(AppReply.self, from: body), reply.v == 1 else {
       throw GuestError.invalidReply
     }

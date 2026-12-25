@@ -166,7 +166,7 @@
     }
   }
 
-  private final class GuestListener: Sendable {
+  final class GuestListener: Sendable {
     private struct State {
       var connection: GuestConnection?
       var stopped = false

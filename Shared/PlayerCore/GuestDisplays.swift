@@ -14,7 +14,7 @@ package struct GuestDisplayState: Decodable, Sendable, Equatable {
 
 extension GuestClient {
   package func displayStates() async throws -> [GuestDisplayState] {
-    try await displayRequest(DisplayRequest(op: "displays")) { socket in
+    try await displayRequest(DisplayRequest(op: "displays"), timeout: replyTimeout) { socket in
       try await DisplayReply.read(socket).states()
     }
   }
@@ -36,15 +36,18 @@ extension GuestClient {
   package func setDensity(_ density: Int, for display: GuestDisplayState) async throws {
     let request = DisplayRequest(
       op: "display.density", display: display.id, port: display.port, density: density)
-    try await displayRequest(request) { socket in
+    try await displayRequest(request, timeout: replyTimeout) { socket in
       _ = try await DisplayReply.read(socket)
     }
   }
 
   private func displayRequest<T: Sendable>(
-    _ request: DisplayRequest, _ body: (GuestSocket) async throws -> T
+    _ request: DisplayRequest, timeout: Duration? = nil,
+    _ body: (GuestSocket) async throws -> T
   ) async throws -> T {
     let socket = try GuestSocket()
+    let deadline = socket.expire(after: timeout)
+    defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {
       try await displayIO {
         let data = try JSONEncoder().encode(request)
