@@ -26,6 +26,17 @@ public enum ControlLimits {
   public static let rotationSpeed = 1.0...720
   public static let stepDuration = 0.01...60
   public static let waitDuration = 0.0...60
+
+  // How much one profile may hold. A person comes nowhere near these. They keep a
+  // damaged or hostile file from stalling the window or the editor, which draws
+  // every control and compares them all.
+  public static let fileBytes = 1 << 20
+  public static let controls = 256
+  /// Over all the roles of one control.
+  public static let bindings = 256
+  public static let macroSteps = 1000
+  /// Characters in an id or a label.
+  public static let textLength = 1000
 }
 
 /// One list of bindings in a control.

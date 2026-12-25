@@ -141,7 +141,18 @@ public struct ProfileStore: Sendable {
 
   /// Reads and validates one profile file.
   public static func read(from url: URL) throws -> ControlProfile {
-    try ControlProfile.load(from: Data(contentsOf: url))
+    // A pipe would wait for a writer, and a device or a huge file would fill
+    // memory. Ask about the open file, so that nothing can swap it meanwhile.
+    let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { throw systemError() }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var status = stat()
+    guard fstat(fd, &status) == 0 else { throw systemError() }
+    guard status.st_mode & S_IFMT == S_IFREG, status.st_size <= ControlLimits.fileBytes else {
+      throw ProfileError.tooLarge
+    }
+    let data = try file.read(upToCount: ControlLimits.fileBytes + 1) ?? Data()
+    return try ControlProfile.load(from: data)
   }
 
   /// Writes one profile file in one step.

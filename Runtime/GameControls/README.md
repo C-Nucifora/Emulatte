@@ -148,4 +148,4 @@ Two things differ from the earlier editor. The new one works over a still pictur
 
 ## Limits
 
-For touches the engine allows ten contacts per display, and the wiring adds no limit of its own. The editor's ranges are the ones `ControlProfile.validate()` enforces. The editor window opens at 1040 by 700 points and its content cannot go below 760 by 480.
+For touches the engine allows ten contacts per display, and the wiring adds no limit of its own. The editor's ranges are the ones `ControlProfile.validate()` enforces. A profile file holds at most 1 MiB, 256 controls, 256 bindings in one control, 1000 steps in one macro and 1000 characters in an id or a label. `ControlLimits` has the numbers. They keep a damaged or hostile file from stalling the window. A pipe or a device in place of a file is refused. The editor window opens at 1040 by 700 points and its content cannot go below 760 by 480.

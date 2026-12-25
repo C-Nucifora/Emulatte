@@ -5,6 +5,8 @@ public enum ProfileError: Error, Equatable, LocalizedError {
   /// Not JSON, or not shaped like a profile.
   case unreadable(String)
   case unsupportedVersion(Int)
+  /// More than `ControlLimits.fileBytes`, or not a plain file.
+  case tooLarge
   /// A value outside what the engine accepts.
   case invalid(String)
 
@@ -14,6 +16,8 @@ public enum ProfileError: Error, Equatable, LocalizedError {
       "This is not a readable game controls profile: \(reason)."
     case .unsupportedVersion(let version):
       "This profile is version \(version). This app reads versions 1 to \(ControlProfile.currentVersion)."
+    case .tooLarge:
+      "This is not a game controls profile, or it is larger than \(ControlLimits.fileBytes / 1024) KB."
     case .invalid(let reason):
       "This profile has a bad value: \(reason)."
     }
@@ -23,6 +27,7 @@ public enum ProfileError: Error, Equatable, LocalizedError {
 extension ControlProfile {
   /// Reads and validates a profile file.
   public static func load(from data: Data) throws(ProfileError) -> ControlProfile {
+    guard data.count <= ControlLimits.fileBytes else { throw .tooLarge }
     struct Header: Decodable { let version: Int }
     var profile: ControlProfile
     do {
@@ -48,11 +53,15 @@ extension ControlProfile {
     try validate()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    let data: Data
     do {
-      return try encoder.encode(self)
+      data = try encoder.encode(self)
     } catch {
       throw .unreadable(Self.describe(error))
     }
+    // It could not be read back.
+    guard data.count <= ControlLimits.fileBytes else { throw .tooLarge }
+    return data
   }
 
   private static func describe(_ error: any Error) -> String {
@@ -78,11 +87,22 @@ extension ControlProfile {
 
   public func validate() throws(ProfileError) {
     guard version == Self.currentVersion else { throw .unsupportedVersion(version) }
+    guard controls.count <= ControlLimits.controls else {
+      throw .invalid("more than \(ControlLimits.controls) controls")
+    }
     var ids: Set<String> = []
     var hasMouseLook = false
     var hasTilt = false
     for control in controls {
       guard !control.id.isEmpty else { throw .invalid("a control has an empty id") }
+      guard control.id.count <= ControlLimits.textLength,
+        control.label.count <= ControlLimits.textLength
+      else {
+        throw .invalid("an id or a label is longer than \(ControlLimits.textLength) characters")
+      }
+      guard control.allBindings.count <= ControlLimits.bindings else {
+        throw .invalid("\(control.id) has more than \(ControlLimits.bindings) bindings")
+      }
       guard ids.insert(control.id).inserted else {
         throw .invalid("two controls have the id \(control.id)")
       }
@@ -147,6 +167,9 @@ private struct Checker {
       try value(body.duration, "duration", ControlLimits.shakeDuration)
     case .macro(let body):
       guard !body.steps.isEmpty else { throw .invalid("\(id) has no steps") }
+      guard body.steps.count <= ControlLimits.macroSteps else {
+        throw .invalid("\(id) has more than \(ControlLimits.macroSteps) steps")
+      }
       for step in body.steps {
         switch step {
         case .tap(let at, let duration):

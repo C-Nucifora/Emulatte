@@ -200,6 +200,23 @@ struct ProfileStoreTests {
     #expect(try store.userProfile(for: package) == profile("Mine"))
   }
 
+  /// Reading a pipe would wait for a writer on the main thread, for ever.
+  @Test(.timeLimit(.minutes(1))) func refusesWhatIsNotAPlainSmallFile() throws {
+    defer { remove() }
+    let store = makeStore()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appending(path: "\(package).json")
+    #expect(mkfifo(file.path, 0o600) == 0)
+    #expect(throws: ProfileError.tooLarge) { try store.userProfile(for: package) }
+    // Saving puts a good file in its place, as for any damaged one.
+    try store.save(profile("Mine"), for: package)
+    #expect(try store.userProfile(for: package) == profile("Mine"))
+
+    try FileManager.default.removeItem(at: file)
+    try write(String(repeating: " ", count: ControlLimits.fileBytes + 1), as: "\(package).json")
+    #expect(throws: ProfileError.tooLarge) { try store.userProfile(for: package) }
+  }
+
   @Test(arguments: ["", ".", "..", "../escape", "a/b", ".hidden", "a..b", "café.game", "a b"])
   func refusesNamesThatAreNotPackages(name: String) {
     defer { remove() }

@@ -184,6 +184,42 @@ struct ProfileFileTests {
     #expect(throws: ProfileError.self) { try profile.fileData() }
   }
 
+  /// A file like this would hold up the window that loads it, and the editor.
+  @Test func refusesMoreThanAnyoneNeeds() throws {
+    func tap(_ index: Int) -> Control { tapButton("c\(index)", 0.5, 0.5, .key(1)) }
+    func macro(_ steps: Int) -> ControlProfile {
+      let body = MacroControl(
+        bindings: [.key(3)], steps: Array(repeating: .wait(duration: 0.1), count: steps))
+      return ControlProfile(name: "n", controls: [Control(id: "m", label: "M", kind: .macro(body))])
+    }
+    func labelled(_ length: Int) -> ControlProfile {
+      var control = tap(0)
+      control.label = String(repeating: "x", count: length)
+      return ControlProfile(name: "n", controls: [control])
+    }
+    func bound(_ count: Int) -> ControlProfile {
+      let button = ButtonControl(
+        at: point(0.5, 0.5), bindings: Array(repeating: .key(1), count: count))
+      return ControlProfile(name: "n", controls: [Control(id: "b", label: "B", kind: .tap(button))])
+    }
+    func controls(_ count: Int) -> ControlProfile {
+      ControlProfile(name: "n", controls: (0..<count).map(tap))
+    }
+    let cases: [((Int) -> ControlProfile, Int)] = [
+      (controls, ControlLimits.controls), (macro, ControlLimits.macroSteps),
+      (labelled, ControlLimits.textLength), (bound, ControlLimits.bindings),
+    ]
+    for (make, limit) in cases {
+      let data = try make(limit).fileData()
+      #expect(try ControlProfile.load(from: data) == make(limit))
+      #expect(throws: ProfileError.self) { try make(limit + 1).validate() }
+    }
+    let huge = ControlProfile(name: String(repeating: "x", count: ControlLimits.fileBytes))
+    #expect(throws: ProfileError.tooLarge) { try huge.fileData() }
+    let padded = Data(repeating: 0x20, count: ControlLimits.fileBytes + 1)
+    #expect(throws: ProfileError.tooLarge) { try ControlProfile.load(from: padded) }
+  }
+
   @Test func refusesClashingControls() {
     let twice = ControlProfile(
       name: "n", controls: [tapButton("a", 0, 0), tapButton("a", 1, 1)])
