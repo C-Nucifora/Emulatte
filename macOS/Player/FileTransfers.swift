@@ -11,6 +11,9 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
   private var task: Task<Void, Never>?
   private var panel: NSSavePanel?
   private var chosen: URL?
+  private var sending = false
+  /// Files are on their way. While a person is still choosing one, `busy` is true but not this.
+  var copying: Bool { busy && (sending || chosen != nil) }
   private var disconnected = false
 
   func cancel() {
@@ -71,6 +74,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
     busy = true
     disconnected = false
     chosen = nil
+    sending = false
     task = Task {
       await operation(record)
       task = nil
@@ -89,6 +93,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
         return
       }
     }
+    sending = true
     let files = GuestFiles(socketPath: socketPath(record))
     var saved: [String] = []
     for url in urls {
