@@ -19,12 +19,12 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
     "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" "$source/ObbFiles.java" \
     "$source/ObbRestart.java" "$tests/ObbRestartTest.java" \
-    "$source/StorageWait.java" \
     "$source/TextInputTracker.java" "$source/TextInputRules.java" "$source/TextInputOrder.java" \
     "$source/A11yActions.java" "$source/A11yAnnouncements.java" "$source/A11yIds.java" \
     "$source/A11yJson.java" "$source/A11yNode.java" "$source/A11yOrder.java" \
     "$source/A11yRole.java" "$source/A11ySchedule.java" "$source/A11yServiceList.java" \
     "$source/A11yTree.java" "$tests/A11yTreeTest.java" "$tests/A11yStreamTest.java" \
+    "$source/StorageWait.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
     "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \
     "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java" \
