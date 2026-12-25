@@ -625,20 +625,21 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 
 | Stage | Engine patches |
 | --- | --- |
-| `main` | Current engine at `7e6d9d4` |
+| `main` | Baseline engine at `7e6d9d4` |
 | `instances` | Instance state and boot milestones at `c09b0c9` |
 | `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 | `extended` | Local network guard and disk discard at `6a543ab` |
+| `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
 
-The default check uses `activeEngine`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check another series before promotion, use its own checkout script and patches, then run e.g. `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+The default check uses `activeEngine`, now `guarded`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
-`app` marks the words Swift uses on main, in the held update client or in the separate network switch. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test. A fixture can advertise a feature before the engine has it.
+`app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
-`releaseRequired` marks the words packaging requires. The current engine lacks both `verified-boot` and `min-rollback`. In the updates series, only the release binary advertises those words and `updates-in-place`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
+`releaseRequired` marks the two words packaging requires, `verified-boot` and `min-rollback`. Only the release binary advertises these words, `updates-in-place` and `guarded-revert`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
-Both extended binaries keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it.
+Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it.
 
 Each string in `args` is one form after the command, event or verb. An empty string means no arguments. Angle brackets name fields with examples in `samples`. A vertical bar separates alternatives. The suffixes `?`, `*` and `+` mean optional, zero or more and one or more. For example, `display` takes `<display> <width> <height> <hz>?` or `<display> off`. An exit can lack a stable word. Exit 78 adds a partition before the word.
 
