@@ -11,6 +11,6 @@
     <uses-permission android:name="android.permission.CREATE_VIRTUAL_DEVICE" />
     <!-- Dedicated input and focus require trusted displays. -->
     <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" />
-    <!-- A secure display can host apps that did not opt into remote displays. -->
-    <uses-permission android:name="android.permission.CAPTURE_SECURE_VIDEO_OUTPUT" />
+    <!-- Close active streams on a secure lock even when no frames are moving. -->
+    <uses-permission android:name="android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE" />
 </manifest>

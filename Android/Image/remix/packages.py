@@ -4,13 +4,30 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 GUEST = "EmulatteGuestService"
 LIBRARY = "libplayerguest_jni.so"
+VDM_LIBRARY = "libplayer_vdm_jni.so"
 JAVA_SOURCES = "src/**/*.java"
 JNI_SOURCE = "jni/vsock_peer.c"
 MANIFEST = "AndroidManifest.xml"
 RESOURCES = "res"
+
+
+def guest_libraries(app):
+    return [LIBRARY, VDM_LIBRARY] if app.get("vdm") else [LIBRARY]
+
+
+def vdm_sources(source, work, sources):
+    handler = source / "src/org/local/emulatte/guest/RequestHandler.java"
+    generated = work.absolute() / handler.name
+    with generated.open("w") as out:
+        subprocess.run(["sed", "-f", source / "vdm/dispatch.sed", handler], stdout=out, check=True)
+    if generated.read_text().count('case "vdm.session"') != 1:
+        raise ValueError("expected one virtual window dispatch case")
+    sources.remove(handler)
+    return sources + [generated] + sorted((source / "vdm").glob(JAVA_SOURCES))
 
 
 def certificate(apk):
@@ -29,8 +46,10 @@ def build_unsigned(entry, *, jni=None):
     def run(*args):
         subprocess.run(args, cwd=work, check=True)
 
+    vdm = entry.get("vdm", False)
+    version = ["37", "vdm"] if vdm else ["1", "1"]
     link = ["aapt2", "link", "-I", "../framework-res.apk", "--min-sdk-version", "37",
-            "--target-sdk-version", "37", "--version-code", "1", "--version-name", "1",
+            "--target-sdk-version", "37", "--version-code", version[0], "--version-name", version[1],
             "-o", "raw.apk"]
     if "resources" in entry:
         manifest = work.absolute() / "AndroidManifest.xml"
@@ -44,6 +63,13 @@ def build_unsigned(entry, *, jni=None):
     else:
         source = entry["source"]
         manifest = source / MANIFEST
+        if vdm:
+            # The supplement has only feature and permission declarations.
+            ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+            merged = ET.parse(manifest)
+            merged.getroot()[:0] = list(ET.parse(source / "vdm" / MANIFEST).getroot())
+            manifest = work.absolute() / MANIFEST
+            merged.write(manifest, encoding="utf-8", xml_declaration=True)
         resources = source / RESOURCES
         link += ["--java", "generated"]
     if resources.is_dir():
@@ -53,6 +79,8 @@ def build_unsigned(entry, *, jni=None):
 
     if "source" in entry:
         sources = sorted(source.glob(JAVA_SOURCES))
+        if vdm:
+            sources = vdm_sources(source, work, sources)
         sources += sorted((work.absolute() / "generated").rglob("*.java"))
         run("javac", "--release", "17", "-classpath", "../android.jar", "-d", "classes", *sources)
         run("jar", "cf", "app.jar", "-C", "classes", ".")
@@ -69,6 +97,15 @@ def build_unsigned(entry, *, jni=None):
                 "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
                 "-Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384", f"-Wl,-soname,{library}",
                 "-o", lib, source / native_source, *libraries)
+            files.append(lib)
+        if vdm:
+            lib = Path("lib/arm64-v8a") / VDM_LIBRARY
+            run("../android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang++",
+                "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
+                "-Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384", f"-Wl,-soname,{VDM_LIBRARY}",
+                "-fno-exceptions", "-static-libstdc++", "-I../headers", "-o", lib,
+                *sorted(source.glob("jni/vdm/*.cpp")), "-landroid", "-lmediandk", "-lnativewindow",
+                "-ldl", "-llog")
             files.append(lib)
         # Match mkfs.erofs' fixed timestamp so rebuilds don't change signed bytes.
         for path in files:

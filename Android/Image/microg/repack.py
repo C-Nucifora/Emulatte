@@ -251,7 +251,7 @@ def main(argv):
     inputs, archive, target = remix.pins(args)
     inputs |= pins()
     path = remix.HERE / "payload.json"
-    manifest = payload.load(path)
+    manifest = payload.load(path, vdm=args.vdm)
     remix.stamp(manifest, args.build, path)
     mark(manifest)
     print(f"Development only. {args.target} build {args.build} uses public keys and starts adb.")

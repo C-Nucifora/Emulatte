@@ -67,7 +67,7 @@ STOCK_AUDIO = ["audio_policy_configuration.xml", "bluetooth_with_le_audio_policy
 STOCK_PACKAGES = ["android.hardware.audio.parameter_parser.example_service", "com.android.hardware.audio"]
 
 
-def product_settings(init=None, derived=""):
+def product_settings(init=None, derived="", *, vdm=False):
     # Let Make expand the real includes, assignments and partition names
     # independently of the Python repacker. Record calls into absent AOSP.
     script = """
@@ -99,7 +99,8 @@ all: ; @:
         base = root / "device/google/cuttlefish/vsoc_arm64_only/BoardConfig.mk"
         base.parent.mkdir(parents=True)
         base.touch()
-        result = subprocess.run(["make", "-s", "-f", "-", f"DERIVED={derived}"], cwd=root, input=script,
+        result = subprocess.run(["make", "-s", "-f", "-", f"DERIVED={derived}",
+                                 "EMULATTE_VDM=" + ("true" if vdm else "")], cwd=root, input=script,
                                 text=True, capture_output=True, check=True)
     settings = {}
     for line in result.stdout.splitlines():
@@ -456,6 +457,43 @@ esac
         self.assertCountEqual(self.product["PRODUCT_PACKAGES"].split(),
                               [app["name"], reader["name"], "EmulatteFrameworkOverlay",
                                "emulatte-composer.rc"])
+
+    def test_virtual_window_option(self):
+        product = product_settings(vdm=True)
+        data = payload.load(TOOL / "payload.json", vdm=True)
+        directory = GUEST / "vdm"
+        prefix = "vendor/emulatte/GuestService/vdm"
+        self.assertEqual(product["soong"], self.product["soong"] + " emulatte vdm true")
+        self.assertEqual(product["PRODUCT_PACKAGE_OVERLAYS"],
+                         self.product["PRODUCT_PACKAGE_OVERLAYS"] + f" {prefix}/overlay")
+        self.assertEqual(product["SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS"],
+                         self.product["SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS"] + f" {prefix}/sepolicy/private")
+        self.assertEqual(data["policy"], self.data["policy"] + sorted((directory / "sepolicy/private").glob("*")))
+        self.assertEqual(data["overlays"], self.data["overlays"] + [
+            dict(name="EmulatteCompanion", package="org.local.emulatte.companion",
+                 resources=directory / "overlay/frameworks/base/core/res/res", partition="system_ext")])
+        tree = blueprint.Tree(GUEST)
+        app, reader = data["apps"]
+        self.assertEqual(reader, self.data["apps"][1])
+        service = tree.module(app["name"])
+        options = service["soong_config_variables"]["vdm"]
+        self.assertEqual(app, dict(self.data["apps"][0], vdm=True))
+        self.assertEqual(tree.module("player_guest_defaults")["config_namespace"], "emulatte")
+        self.assertEqual(tree.module("player_guest_defaults")["bool_variables"], ["vdm"])
+        self.assertEqual(options["additional_manifests"], ["vdm/AndroidManifest.xml"])
+        self.assertEqual(options["srcs"], ["vdm/src/**/*.java", ":player_vdm_handler"])
+        handler = tree.module("player_vdm_handler")
+        self.assertEqual(options["exclude_srcs"], handler["srcs"])
+        self.assertEqual(handler["tool_files"], ["vdm/dispatch.sed"])
+        self.assertEqual(service["jni_libs"] + options["jni_libs"],
+                         [name.removesuffix(".so") for name in packages.guest_libraries(app)])
+        self.assertEqual(tree.module(options["jni_libs"][0])["srcs"], ["jni/vdm/*.cpp"])
+        extra, = options["required"]
+        source = GUEST / tree.module(extra)["src"]
+        self.assertEqual(data["files"], self.data["files"] + [
+            dict(source=source, destination=f"system_ext/etc/permissions/{source.name}")])
+        prop = ANDROID / product["TARGET_SYSTEM_EXT_PROP"].removeprefix("vendor/emulatte/")
+        self.assertEqual(prop.read_text().strip(), "ro.emulatte.features=" + remix.image_features(data["files"]))
 
     def test_framework_resources(self):
         self.assertEqual(self.product["PRODUCT_PACKAGE_OVERLAYS"], "vendor/emulatte/Image/overlay")

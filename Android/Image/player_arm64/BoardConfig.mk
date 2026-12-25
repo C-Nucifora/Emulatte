@@ -12,13 +12,17 @@ endif
 # EmulatteGuestService cannot open its vsock listener without this domain.
 SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/emulatte/GuestService/sepolicy/private
 
+ifeq ($(EMULATTE_VDM),true)
+SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/emulatte/GuestService/vdm/sepolicy/private
+endif
+
 # Cuttlefish defines setup_wifi in vendor policy.
 BOARD_VENDOR_SEPOLICY_DIRS += vendor/emulatte/Image/sepolicy/vendor
 
 # PRODUCT_SYSTEM_EXT_PROPERTIES splits values at spaces. Keep the whole line in a prop file.
 # A derived product can name its own folder for the two files in PLAYER_FEATURES.
 ifneq ($(shell grep -E '^[[:space:]]*exec_background .* -- /system/bin/modprobe -d /system/lib/modules virtio_balloon[.]ko[[:space:]]*$$' vendor/emulatte/Image/init/init.emulatte.rc),)
-TARGET_SYSTEM_EXT_PROP += vendor/emulatte/Image/$(or $(PLAYER_FEATURES),player_arm64)/features-balloon.prop
+TARGET_SYSTEM_EXT_PROP += vendor/emulatte/Image/$(or $(PLAYER_FEATURES),player_arm64)/$(if $(filter true,$(EMULATTE_VDM)),vdm-)features-balloon.prop
 else
-TARGET_SYSTEM_EXT_PROP += vendor/emulatte/Image/$(or $(PLAYER_FEATURES),player_arm64)/features.prop
+TARGET_SYSTEM_EXT_PROP += vendor/emulatte/Image/$(or $(PLAYER_FEATURES),player_arm64)/$(if $(filter true,$(EMULATTE_VDM)),vdm-)features.prop
 endif

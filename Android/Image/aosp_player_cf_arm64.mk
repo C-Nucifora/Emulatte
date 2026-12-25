@@ -74,6 +74,11 @@ PRODUCT_PACKAGES += EmulatteGuestService EmulatteLogReader
 # with Bluetooth off and without its Quick Settings tile.
 PRODUCT_PACKAGE_OVERLAYS += vendor/emulatte/Image/overlay
 
+ifeq ($(EMULATTE_VDM),true)
+$(call soong_config_set,emulatte,vdm,true)
+PRODUCT_PACKAGE_OVERLAYS += vendor/emulatte/GuestService/vdm/overlay
+endif
+
 # A separate APK, so it can also be added to a prebuilt image.
 PRODUCT_PACKAGES += EmulatteFrameworkOverlay
 

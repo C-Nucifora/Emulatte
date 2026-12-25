@@ -178,8 +178,9 @@ def verify(target, manifest):
         if name == packages.GUEST:
             lib = apk.parent / "lib/arm64" / packages.LIBRARY
             with ZipFile(apk) as z:
-                if z.read("lib/arm64-v8a/" + packages.LIBRARY) != lib.read_bytes():
-                    raise ValueError("standalone and packaged JNI libraries differ")
+                for library in packages.guest_libraries(app):
+                    if z.read("lib/arm64-v8a/" + library) != (lib.parent / library).read_bytes():
+                        raise ValueError(f"standalone and packaged {library} differ")
             if "Java_org_local_emulatte_guest_VsockServer_peerCid" not in check_output(
                     ["readelf", "-Ws", lib], text=True):
                 raise ValueError("guest JNI library lacks peerCid")

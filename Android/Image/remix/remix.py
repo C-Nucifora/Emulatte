@@ -37,6 +37,7 @@ def arguments(argv):
     parser.add_argument("--build", default=DEFAULT_BUILD, help="Android CI build ID")
     parser.add_argument("--target", default=DEFAULT_TARGET, help="Android CI target including variant")
     parser.add_argument("--guest-only", action="store_true", help="print adb commands for an APK update")
+    parser.add_argument("--vdm", action="store_true", help="include virtual windows for lab images")
     args = parser.parse_args(argv)
     args.work = args.work.resolve()
     if args.work.is_relative_to(ROOT):
@@ -59,6 +60,8 @@ def pins(args, path=HERE / "inputs.ini"):
     target = f"{product}-target_files-{args.build}.zip"
     names = ["jdk.tar.gz", "sdk37.zip", "ndk.zip", "android.jar",
              "keys/platform.pk8.b64", "keys/platform.x509.pem.b64", target]
+    if getattr(args, "vdm", False):
+        names += ["headers/gralloc_cb_bp.h.b64", "headers/cutils/native_handle.h.b64"]
     if not args.guest_only:
         names += ["keys/rsa4096.pem.b64", "otatools.zip", images]
     inputs = {}
@@ -116,12 +119,16 @@ def step(label):
 def prepare(cache, inputs, target):
     for name, (digest, url) in inputs.items():
         fetch(cache / name, digest, url)
-    Path("keys").mkdir()
-    for name in inputs:
-        if name.endswith(".b64"):
-            Path(name).with_suffix("").write_bytes(base64.b64decode((cache / name).read_bytes()))
+    decode_inputs(cache, inputs)
     extract_framework(cache / target)
     unpack_tools(cache, inputs)
+
+
+def decode_inputs(cache, inputs):
+    for name in inputs:
+        if name.endswith(".b64"):
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).with_suffix("").write_bytes(base64.b64decode((cache / name).read_bytes()))
 
 
 def extract_framework(archive):
@@ -159,6 +166,8 @@ def image_features(files):
         words.append("virtio-balloon")
     if "vendor/etc/init/init.emulatte-milestones.rc" in installed:
         words.append("milestones")
+    if "system_ext/etc/permissions/privapp-permissions-org.local.emulatte.guest-vdm.xml" in installed:
+        words.append("vdm")
     return " ".join(words)
 
 
@@ -196,7 +205,7 @@ def main(argv):
     args = arguments(argv)
     inputs, archive, target = pins(args)
     path = HERE / "payload.json"
-    manifest = payload.load(path, args.guest_only)
+    manifest = payload.load(path, args.guest_only, vdm=args.vdm)
     if not args.guest_only:
         stamp(manifest, args.build, path)
     print(f"Development only. {args.target} build {args.build} uses public keys and starts adb.")

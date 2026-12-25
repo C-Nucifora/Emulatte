@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 import composer
 import policy
 import product
-from packages import GUEST, LIBRARY
+from packages import GUEST, guest_libraries
 
 ROOT = Path(__file__).resolve().parents[3]
 PARTITIONS = {"system_ext", "product", "vendor"}
@@ -30,7 +30,7 @@ def destination(path):
     return Path(path)
 
 
-def load(path, guest_only=False):
+def load(path, guest_only=False, *, vdm=False):
     data = json.loads(path.read_text())
     if set(data) != {"apps", "composer", "overlays", "files", "policy", "vendor_policy",
                      "properties", "product_makefiles", "remove_files"}:
@@ -56,6 +56,12 @@ def load(path, guest_only=False):
             product.add_settings(data, source(makefile))
         for name in data["remove_files"]:
             destination(name)
+    if vdm and not guest_only:
+        fragment = json.loads(source("Android/GuestService/vdm/payload.json").read_text())
+        if set(fragment) != {"overlays", "files", "policy"}:
+            raise ValueError("invalid virtual window payload")
+        for key, entries in fragment.items():
+            data[key].extend(entries)
     names = set()
     for kind, required, optional in (
         ("apps", {"name", "partition", "source"}, {"allowlist"}),
@@ -85,6 +91,8 @@ def load(path, guest_only=False):
                         or not 0 <= priority <= 999):
                     raise ValueError(f"invalid overlay resources or priority for {name}")
             else:
+                if vdm and name == GUEST:
+                    entry["vdm"] = True
                 manifest = ET.parse(entry["source"] / "AndroidManifest.xml")
                 entry["package"] = manifest.getroot().attrib["package"]
     if not any(a["name"] == GUEST for a in data["apps"]):
@@ -189,7 +197,8 @@ def install(data):
         folder = f"{part}/priv-app/{name}"
         write(f"{folder}/{name}.apk", Path("packages") / f"{name}.apk")
         if name == GUEST:
-            write(f"{folder}/lib/arm64/{LIBRARY}", Path(name) / "lib/arm64-v8a" / LIBRARY)
+            for library in guest_libraries(app):
+                write(f"{folder}/lib/arm64/{library}", Path(name) / "lib/arm64-v8a" / library)
         if "allowlist" in app:
             package = app["package"]
             path = write(f"{part}/etc/permissions/privapp-permissions-{package}.xml")

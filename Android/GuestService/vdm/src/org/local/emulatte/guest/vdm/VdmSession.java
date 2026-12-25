@@ -8,6 +8,8 @@ import static org.local.emulatte.guest.vdm.Protocol.number;
 import static org.local.emulatte.guest.vdm.Protocol.string;
 
 import android.app.ActivityOptions;
+import android.app.KeyguardManager;
+import android.app.role.RoleManager;
 import android.companion.AssociationInfo;
 import android.companion.AssociationRequest;
 import android.companion.CompanionDeviceManager;
@@ -20,7 +22,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.IntentSender;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.UserHandle;
 import android.util.Log;
 import android.view.Display;
@@ -64,8 +68,9 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
 
     public static void serve(Context context, JSONObject request, VdmChannel channel) {
         try {
-            if (!channel.unlocked()) {
-                channel.refuse("locked");
+            String refusal = channel.refusal();
+            if (refusal != null) {
+                channel.refuse(refusal);
                 return;
             }
             if ("vdm.frames".equals(string(request, "op"))) {
@@ -128,17 +133,60 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
         return window == null ? null : window.frames;
     }
 
+    // Do not wait for the session monitor. A writer may hold it while blocked in vsock.
+    private void stopStreams() {
+        mControl.stop();
+        for (VdmChannel frame : mFrames.close()) frame.stop();
+    }
+
+    private void checkAccess() {
+        if (!mControl.unlocked()) stopStreams();
+    }
+
     private void run() throws IOException, JSONException {
         BroadcastReceiver lock = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                mControl.stop();
+                stopStreams();
             }
         };
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_USER_BACKGROUND);
         mContext.registerReceiver(lock, filter, Context.RECEIVER_NOT_EXPORTED);
         try {
+            watchLock();
+        } finally {
+            mContext.unregisterReceiver(lock);
+        }
+    }
+
+    private void watchLock() throws IOException, JSONException {
+        KeyguardManager keyguard = mContext.getSystemService(KeyguardManager.class);
+        // A nonsecure keyguard can appear at boot. Always consult SharingState again.
+        KeyguardManager.KeyguardLockedStateListener listener = showing -> checkAccess();
+        keyguard.addKeyguardLockedStateListener(mContext.getMainExecutor(), listener);
+        try {
+            watchDisplay();
+        } finally {
+            keyguard.removeKeyguardLockedStateListener(listener);
+        }
+    }
+
+    private void watchDisplay() throws IOException, JSONException {
+        // The virtual display group can stay awake and suppress ACTION_SCREEN_OFF.
+        DisplayManager displays = mContext.getSystemService(DisplayManager.class);
+        DisplayManager.DisplayListener listener = new DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int id) {}
+            @Override public void onDisplayChanged(int id) {
+                if (id == Display.DEFAULT_DISPLAY) checkAccess();
+            }
+            @Override public void onDisplayRemoved(int id) {
+                if (id == Display.DEFAULT_DISPLAY) stopStreams();
+            }
+        };
+        displays.registerDisplayListener(listener, new Handler(mContext.getMainLooper()));
+        try {
+            if (!mControl.unlocked()) return;
             schedule(this::associate);
             while (true) {
                 JSONObject command = mControl.read();
@@ -146,7 +194,7 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
                 dispatch(command);
             }
         } finally {
-            mContext.unregisterReceiver(lock);
+            displays.unregisterDisplayListener(listener);
         }
     }
 
@@ -190,6 +238,8 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
         CompanionDeviceManager cdm = mContext.getSystemService(CompanionDeviceManager.class);
         for (AssociationInfo info : cdm.getMyAssociations()) {
             if (info.isSelfManaged()
+                    && mContext.getSystemService(RoleManager.class)
+                            .isRoleHeld(DEVICE_PROFILE_NEARBY_DEVICE_STREAMING)
                     && DEVICE_PROFILE_NEARBY_DEVICE_STREAMING.equals(info.getDeviceProfile())) {
                 start(info);
                 return;
@@ -202,8 +252,8 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
             @Override
             public void onAssociationPending(IntentSender sender) {
                 try {
-                    mControl.send(new JSONObject().put("event", "pending"));
                     send(sender, Display.DEFAULT_DISPLAY);
+                    mControl.send(new JSONObject().put("event", "pending"));
                 } catch (Exception e) {
                     fail(e);
                 }

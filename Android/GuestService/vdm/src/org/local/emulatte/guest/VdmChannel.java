@@ -1,9 +1,11 @@
 package org.local.emulatte.guest;
 
 import android.content.Context;
+import android.hardware.display.DisplayManager;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.view.Display;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -14,7 +16,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 
-/** Keeps the experimental streams on the guest's existing framing and lock checks. */
+/** Keeps the virtual window streams on the guest's existing framing and lock checks. */
 public final class VdmChannel {
     private final Context mContext;
     private final FileInputStream mIn;
@@ -27,7 +29,16 @@ public final class VdmChannel {
     }
 
     public boolean unlocked() {
-        return GuestApplication.sharingAllowed(mContext);
+        return refusal() == null;
+    }
+
+    public String refusal() {
+        return VdmAccess.refusal(GuestApplication.sharingState(mContext), () -> {
+            Display display = mContext.getSystemService(DisplayManager.class)
+                    .getDisplay(Display.DEFAULT_DISPLAY);
+            if (display == null) throw new IllegalStateException("no default display");
+            return display.getState() == Display.STATE_ON;
+        });
     }
 
     public FileDescriptor socket() throws IOException {
@@ -57,7 +68,7 @@ public final class VdmChannel {
 
     public synchronized void send(JSONObject message) throws IOException, JSONException {
         if (!unlocked()) {
-            throw new IOException("Android locked");
+            throw new IOException("sharing stopped");
         }
         Wire.writeReply(mOut, message.put("v", RequestHandler.VERSION)
                 .put("ok", !message.has("error")).toString());
@@ -68,13 +79,15 @@ public final class VdmChannel {
      * is sent even while locked. A silent close would look like a crash.
      */
     public synchronized void refuse(String error) throws IOException, JSONException {
-        Wire.writeReply(mOut, new JSONObject().put("v", RequestHandler.VERSION)
-                .put("ok", false).put("error", error).toString());
+        JSONObject reply = new JSONObject().put("v", RequestHandler.VERSION)
+                .put("ok", false).put("error", error);
+        if ("locked".equals(error)) reply.put("code", "locked");
+        Wire.writeReply(mOut, reply.toString());
     }
 
     public void writePixels(byte[] bytes, int length) throws IOException {
         if (!unlocked()) {
-            throw new IOException("Android locked");
+            throw new IOException("sharing stopped");
         }
         mOut.write(bytes, 0, length);
     }

@@ -5,5 +5,7 @@
         <permission name="android.permission.REQUEST_COMPANION_SELF_MANAGED" />
         <!-- Allow CDM to request the nearby streaming profile. -->
         <permission name="android.permission.REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING" />
+        <!-- Android 17 can mark this signature permission as privileged too. -->
+        <permission name="android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE" />
     </privapp-permissions>
 </permissions>

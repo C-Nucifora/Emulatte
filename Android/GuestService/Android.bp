@@ -16,19 +16,43 @@ android_app {
     certificate: "platform",
     platform_apis: true,
     java_version: "17",
+    defaults: ["player_guest_options"],
     srcs: ["src/**/*.java"],
-    additional_manifests: ["vdm/AndroidManifest.xml"],
-    jni_libs: [
-        "libplayerguest_jni",
-        "libplayer_vdm_jni",
-    ],
+    jni_libs: ["libplayerguest_jni"],
     optimize: {
         enabled: false,
     },
-    required: [
-        "privapp-permissions-org.local.emulatte.guest",
-        "privapp-permissions-org.local.emulatte.guest-vdm",
-    ],
+    required: ["privapp-permissions-org.local.emulatte.guest"],
+}
+
+soong_config_module_type {
+    name: "player_guest_defaults",
+    module_type: "java_defaults",
+    config_namespace: "emulatte",
+    bool_variables: ["vdm"],
+    properties: ["srcs", "exclude_srcs", "additional_manifests", "jni_libs", "required"],
+}
+
+player_guest_defaults {
+    name: "player_guest_options",
+    soong_config_variables: {
+        vdm: {
+            srcs: ["vdm/src/**/*.java", ":player_vdm_handler"],
+            exclude_srcs: ["src/org/local/emulatte/guest/RequestHandler.java"],
+            additional_manifests: ["vdm/AndroidManifest.xml"],
+            jni_libs: ["libplayer_vdm_jni"],
+            required: ["privapp-permissions-org.local.emulatte.guest-vdm"],
+        },
+    },
+}
+
+// Keep the default dispatch and its dex bytes unchanged. Remix uses the same insertion.
+genrule {
+    name: "player_vdm_handler",
+    srcs: ["src/org/local/emulatte/guest/RequestHandler.java"],
+    tool_files: ["vdm/dispatch.sed"],
+    cmd: "sed -f $(location vdm/dispatch.sed) $(in) > $(out)",
+    out: ["RequestHandler.java"],
 }
 
 cc_library_shared {

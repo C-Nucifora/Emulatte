@@ -1,11 +1,14 @@
-"""Check the unsigned guest APK and optionally sign a standalone probe with a disposable key."""
+"""Check the unsigned guest APK and optionally build the signed probe and lab update."""
 
 import argparse
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 import packages
 import payload
@@ -31,6 +34,21 @@ def framework(cache, target, pin):
         os.link("framework-res.apk", cached)
 
 
+def check_default(app):
+    apk = packages.build_unsigned(app)
+    packages.check_alignment(apk)
+    manifest = ET.parse(app["source"] / packages.MANIFEST)
+    names = {p.get("{http://schemas.android.com/apk/res/android}name")
+             for p in manifest.findall("uses-permission")}
+    report = subprocess.check_output(["aapt2", "dump", "badging", apk], text=True)
+    if set(re.findall(r"uses-permission: name='([^']+)'", report)) != names:
+        raise ValueError("the default APK permissions differ from the base manifest")
+    libraries = {"lib/arm64-v8a/" + packages.LIBRARY} if app["name"] == packages.GUEST else set()
+    with ZipFile(apk) as z:
+        if {n for n in z.namelist() if n.endswith(".so")} != libraries:
+            raise ValueError("unexpected native libraries in the default APK")
+
+
 def build_probe(output):
     source = remix.ROOT / "Tests/Probe"
     app = {"name": "EmulatteProbe", "source": source}
@@ -54,16 +72,21 @@ def main():
     parser.add_argument("work", help="private work directory outside the checkout")
     parser.add_argument("--cache-key", action="store_true")
     parser.add_argument("--probe", action="store_true", help="also test and sign the standalone probe")
+    parser.add_argument("--vdm", action="store_true", help="also sign the development virtual window APK")
     args = parser.parse_args()
     guest = remix.arguments(["--guest-only", args.work])
+    guest.vdm = args.vdm
     inputs, _, target = remix.pins(guest)
-    inputs = {name: pin for name, pin in inputs.items() if not name.startswith("keys/")}
+    if not args.vdm:
+        inputs = {name: pin for name, pin in inputs.items() if not name.startswith("keys/")}
     if args.cache_key:
         hashes = [digest for digest, _ in inputs.values()]
         print(hashlib.sha256("".join([*hashes, FRAMEWORK_SHA256]).encode()).hexdigest())
         return
 
     apps = payload.load(remix.HERE / "payload.json")["apps"]
+    # Match the file modes stored in the development image APK.
+    os.umask(0o077)
     cache = guest.work / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=guest.work) as tmp:
@@ -73,10 +96,21 @@ def main():
             framework(cache, target, inputs.pop(target))
             for name, pin in inputs.items():
                 remix.fetch(cache / name, *pin)
+            remix.decode_inputs(cache, inputs)
             remix.unpack_tools(cache, inputs)
         for app in apps:
             with remix.step("Build unsigned " + app["name"]):
-                packages.check_alignment(packages.build_unsigned(app))
+                check_default(app)
+        if args.vdm:
+            with remix.step("Build and verify the development gate APK"):
+                Path(packages.GUEST).rename("default-guest")
+                manifest = payload.load(remix.HERE / "payload.json", guest_only=True, vdm=True)
+                packages.build(manifest)
+                output = guest.work / "gate"
+                output.mkdir(exist_ok=True)
+                Path("packages/EmulatteGuestService.apk").replace(output / "EmulatteGuestService-vdm.apk")
+                lab, = manifest["apps"]
+                subprocess.run(["bash", lab["source"] / "vdm/check-apk.sh", output], check=True)
         if args.probe:
             with remix.step("Build and test the probe"):
                 build_probe(guest.work / "EmulatteProbe.apk")
