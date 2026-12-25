@@ -1,0 +1,117 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import ImageStore
+
+@Suite("Reusing chunks from a signed image")
+struct ChunkReuseTests {
+  let fixture: Fixture
+  let first: Server
+  let image: URL
+  let update: Data
+
+  init() async throws {
+    fixture = try Fixture()
+    first = try fixture.make()
+    let store = fixture.store(first)
+    _ = try await store.install(from: base)
+    image = store.images.appending(path: "super.img")
+    // Keep both copies of the same 1 MiB chunk and the hole between them.
+    var bytes = try Data(contentsOf: image)
+    bytes[bytes.count - 1] ^= 1
+    update = bytes
+  }
+
+  @Test func changingTheTailReusesBothMatchingChunksWhenCloningWorks() async throws {
+    let server = try fixture.make(2, superImage: update)
+    let probe = fixture.root.appending(path: "probe.img")
+    let canClone = clonefile(image.path, probe.path, 0) == 0
+    let shared = server.files.keys.filter { $0.hasSuffix(".xz") && first.files[$0] != nil }
+    try #require(shared.count == 1)
+    try await checkInstall(server, skipping: canClone ? shared[0] : nil)
+  }
+
+  private func checkInstall(_ server: Server, skipping reused: String? = nil) async throws {
+    let store = fixture.store(server)
+    let expected = server.files.filter { $0.key.hasSuffix(".xz") && $0.key != reused }
+    let compressed = expected.values.reduce(0) { $0 + $1.count }
+
+    let (events, sink) = AsyncStream.makeStream(of: ImageProgress.self)
+    _ = try await store.install(from: base, progress: sink)
+    let requests = await server.requests.chunks.compactMap { $0.url?.lastPathComponent }
+    #expect(requests.sorted() == expected.keys.sorted())
+    var downloaded = [Int]()
+    for await event in events where event.step == .downloading {
+      #expect(event.bytesTotal == compressed)
+      downloaded.append(event.bytesDone)
+    }
+    #expect(downloaded.first == 0)
+    #expect(downloaded == downloaded.sorted())
+    #expect(downloaded.last == compressed)
+    try fixture.check(store, sequence: 2)
+    for name in ["Chunks", "Staging"] {
+      #expect(!FileManager.default.fileExists(atPath: fixture.storeRoot.appending(path: name).path))
+    }
+  }
+
+  enum Change: CaseIterable {
+    case corruptTail, untrustedRecord, hardLink, symlink, newHole, longerTail, noMatchingData
+    case repeatedAtNewOffset
+  }
+
+  @Test(arguments: Change.allCases)
+  func downloadsEveryRequiredChunkOnce(_ change: Change) async throws {
+    let outside = fixture.root.appending(path: "outside.img")
+    let original = try Data(contentsOf: image)
+    var target = update
+    switch change {
+    case .corruptTail:
+      // Even corruption in bytes about to be overwritten invalidates the whole source.
+      var damaged = original
+      damaged[damaged.count - 1] ^= 2
+      try damaged.write(to: image)
+    case .untrustedRecord:
+      let record = image.deletingLastPathComponent().appending(path: "installed.json")
+      try Data("{}".utf8).write(to: record)
+    case .hardLink, .symlink:
+      try FileManager.default.moveItem(at: image, to: outside)
+      let plant: Plant = change == .hardLink ? .hardLink : .link
+      _ = try plant.put(at: image, target: outside)
+    case .newHole: target.resetBytes(in: (2 << 20)..<(3 << 20))
+    case .longerTail: target.append(1)
+    case .noMatchingData:
+      target[0] ^= 1
+      target[2 << 20] ^= 1
+    case .repeatedAtNewOffset:
+      target.replaceSubrange((1 << 20)..<(2 << 20), with: original.prefix(1 << 20))
+    }
+    try await checkInstall(fixture.make(2, superImage: target))
+    if change == .hardLink || change == .symlink {
+      #expect(try Data(contentsOf: outside) == original)
+    }
+  }
+
+  @Test(arguments: [ImageStore.Checkpoint.assembled, .recorded])
+  func failedUpdatePreservesOldImages(_ step: ImageStore.Checkpoint) async throws {
+    let server = try fixture.make(2, superImage: update)
+    var store = fixture.store(server)
+    let stage = fixture.storeRoot.appending(path: "Staging")
+    store.checkpoint = { [update] point in
+      guard point == step else { return }
+      let staged = stage.appending(path: "super.img")
+      var bytes = try Data(contentsOf: staged)
+      if point == .recorded {
+        #expect(bytes == update)
+        throw CancellationError()
+      }
+      bytes[0] ^= 1
+      try bytes.write(to: staged)
+    }
+    let interrupted = store
+    let error: ImageStoreError = step == .recorded ? .cancelled : .imageMismatch("super.img")
+    await #expect(throws: error) { try await interrupted.install(from: base) }
+    #expect(!FileManager.default.fileExists(atPath: stage.path))
+    try fixture.check(fixture.store(server), sequence: 1)
+  }
+}

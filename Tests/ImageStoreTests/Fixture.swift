@@ -33,7 +33,7 @@ final class Fixture: Sendable {
     try #require(process.terminationStatus == 0)
   }
 
-  func make(_ sequence: Int = 1) throws -> Server {
+  func make(_ sequence: Int = 1, superImage: Data? = nil) throws -> Server {
     let tool = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appending(path: "Tools/Release/image-package.py")
     let images = root.appending(path: "source-\(sequence)")
@@ -48,6 +48,7 @@ final class Fixture: Sendable {
       (folder / 'super.img').write_bytes(noise + bytes(1 << 20) + noise + b'tail')
       (folder / 'userdata.img').write_bytes(bytes(2 << 20))
       """, images.path])
+    if let superImage { try superImage.write(to: images.appending(path: "super.img")) }
     let facts = root.appending(path: "source-\(sequence).facts.json")
     let helper = tool.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .appending(path: "Tests/Fixtures/image_fixture.py")
