@@ -33,6 +33,7 @@ def made(number=1, patch="2026-12-05"):
              "ro.build.version.security_patch": patch}
     return {
         "key": "d" * 64, "beside": "d" * 64,
+        "signed": {"os_version": "17", "system": patch, "vendor": patch, "boot": patch},
         "indexes": {"vbmeta at 0": 1000 + number, "boot at 2": 1000 + number, "system_other": 1000 + number},
         "props": {
             "system/system/build.prop": dict(build, **{"ro.system.build.fingerprint": fingerprint(f"100.{number}")}),
@@ -140,8 +141,12 @@ class Rules(unittest.TestCase):
             return change
         self.fails(prop("ro.build.version.sdk", "36"), "SDK level")
         self.fails(prop("ro.build.version.sdk_full", "37.1"), "full SDK level")
-        self.fails(prop("ro.vendor.build.security_patch", "2026-11-05"), "patch level of vendor")
-        self.fails(prop("ro.vendor.boot_security_patch", "2025-12-31"), "patch level of boot")
+        for key, part, date in (("ro.vendor.build.security_patch", "vendor", "2026-11-05"),
+                                ("ro.vendor.boot_security_patch", "boot", "2025-12-31")):
+            def lower(new):
+                prop(key, date)(new)
+                new["signed"][part] = date
+            self.fails(lower, f"patch level of {part}")
         # Text order would get this wrong.
         old = made(1)
         prop("ro.build.version.sdk_full", "37.9")(old)
@@ -154,6 +159,22 @@ class Rules(unittest.TestCase):
             self.assertIn(name, self.fails(lambda new: new["indexes"].update({name: 5}), "rollback indexes"))
         # The engine keeps one number for each location.
         self.fails(lambda new: new["indexes"].update({"boot at 9": new["indexes"].pop("boot at 2")}), "rollback indexes")
+
+    def test_signed_versions(self):
+        for name, value in (("os_version", None), ("os_version", "16"), ("boot", "2026-11-05"), ("vendor", None)):
+            text = self.fails(lambda new: new["signed"].update({name: value}), "signed Android version and patch dates")
+            self.assertIn(f"the signed one is {value or 'missing'}", text)
+        # The engine asks nothing of the release that is there.
+        old = made(1)
+        old["signed"] = dict.fromkeys(old["signed"])
+        self.assertEqual(self.run_rules(old, made(2))[0], 0)
+
+    def test_guidance_names_the_floor_that_keeps_the_way_back(self):
+        old = made(4)
+        old["indexes"]["boot at 2"] = 1003
+        text = compare.guidance(old)
+        self.assertIn("--avb-min-rollback 1003 or less", text)
+        self.assertIn("lists updates-in-place", text)
 
     def test_exposure(self):
         def prop(key, value):
@@ -278,6 +299,10 @@ class Facts(unittest.TestCase):
             compare.check_facts(made(3), 4, 1003)
         with self.assertRaisesRegex(ValueError, "rollback"):
             compare.check_facts(made(3), 3, 1002)
+        built = made(3)
+        built["signed"]["system"] = "2026-11-05"
+        with self.assertRaisesRegex(ValueError, "system is 2026-12-05, and the signed one is 2026-11-05"):
+            compare.check_facts(built, 3, 1003)
         built = made(3)
         built["services"].append("seriallogging")
         with self.assertRaisesRegex(ValueError, "still have seriallogging"):

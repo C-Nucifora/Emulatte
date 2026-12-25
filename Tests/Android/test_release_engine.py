@@ -65,6 +65,11 @@ def chain(name, location, key):
     return descriptor(4, be(location) + be(len(name)) + be(len(key)) + bytes(64), name, key)
 
 
+def property_of(name, value):
+    name, value = name.encode(), value.encode()
+    return descriptor(0, be(len(name), 8) + be(len(value), 8), name + b"\0" + value + b"\0")
+
+
 def struct(signer, descriptors=b"", index=INDEX, flags=0, algorithm=1, header_bytes=()):
     descriptors = pad(descriptors, 8)
     rest = pad(descriptors + signer.public, 64)
@@ -229,6 +234,25 @@ class EngineRules(unittest.TestCase):
         for bad in ((94, 0x10), (175, 120)):
             self.build(vbmeta_system=struct(self.ours, header_bytes=[bad]))
             self.refused("vbmeta_system", "malformed")
+
+    def test_signed_android(self):
+        good = {"system.os_version": "17", "system.security_patch": "2026-12-05",
+                "vendor.security_patch": "2026-12-05", "boot.security_patch": "2027-01-05"}
+
+        def read(changes=None, extra=b""):
+            values = {**good, **(changes or {})}
+            data = b"".join(property_of(f"com.android.build.{n}", v) for n, v in values.items() if v is not None)
+            vbmeta = struct(self.ours, tree_of("system", b"s" * 4096) + data + extra)
+            return engine.signed_android(engine.vbmeta("vbmeta", vbmeta, self.ours.public)["descriptors"])
+
+        self.assertEqual(read(), {"os_version": "17", "system": "2026-12-05", "vendor": "2026-12-05", "boot": "2027-01-05"})
+        # The first one counts, as in the engine.
+        self.assertEqual(read(extra=property_of("com.android.build.system.os_version", "18"))["os_version"], "17")
+        for name, key in (("system.os_version", "os_version"), ("boot.security_patch", "boot")):
+            for value in (None, "", "soon", "1" * 33):
+                self.assertIsNone(read({name: value})[key], value)
+        # Wrong lengths say nothing and stop nothing.
+        self.assertEqual(read(extra=descriptor(0, be(99, 8) + be(1, 8)))["system"], "2026-12-05")
 
     def test_chain_rules(self):
         self.build(vbmeta_system=struct(self.ours, chain("boot", 9, self.ours.public)))

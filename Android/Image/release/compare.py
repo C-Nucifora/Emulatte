@@ -222,19 +222,21 @@ def verified_boot(folder, work):
         other = engine.logical_partition(file, "system_b")
     engine.verify(key, folder, raw, top["index"], bool(other))
     indexes = {f"vbmeta at {top['location']}": top["index"]}
+    found = list(top["descriptors"])
     for one in top["descriptors"]:
         if one["kind"] == "chain":
             image = engine.read(folder, one["name"])
             child = engine.vbmeta(one["name"], image if one["name"].startswith("vbmeta")
                                   else engine.behind_footer(image), one["key"])
             indexes[f"{one['name']} at {one['location']}"] = child["index"]
+            found += child["descriptors"]
     if other:
         indexes["system_other"] = engine.vbmeta("system_other", engine.behind_footer(other), key)["index"]
     (work / "lp").mkdir()
     out("lpunpack", raw, work / "lp")
     (work / "super.raw").unlink(missing_ok=True)
     beside = folder.with_name(folder.name + ".avbpubkey")
-    return dict(key=hashlib.sha256(key).hexdigest(), indexes=indexes,
+    return dict(key=hashlib.sha256(key).hexdigest(), indexes=indexes, signed=engine.signed_android(found),
                 beside=hashlib.sha256(beside.read_bytes()).hexdigest() if beside.is_file() else None)
 
 
@@ -293,6 +295,13 @@ def patch_levels(release):
 
 def os_version(release):
     return one(release, "ro.build.version.release")
+
+
+def signed_problems(release):
+    """Where the signed Android version and patch dates, which the engine reads, differ from Android's own."""
+    own = {"os_version": os_version(release), **patch_levels(release)}
+    return [f"{name} is {value}, and the signed one is {release['signed'][name] or 'missing'}"
+            for name, value in own.items() if release["signed"][name] != value]
 
 
 def sdk_level(release):
@@ -407,6 +416,8 @@ def check_facts(release, version, index, keep=()):
         raise ValueError(f"the images call themselves release {release_number(release)}")
     if set(rollback_indexes(release).values()) != {index}:
         raise ValueError("the images carry other rollback indexes")
+    if signed_problems(release):
+        raise ValueError("the images are signed for another Android: " + "; ".join(signed_problems(release)))
     if debuggable(release) or not secure(release):
         raise ValueError("the images are debuggable")
     left = [name for name in watched_services(release) if name in services.REMOVED and name not in keep]
@@ -553,7 +564,8 @@ def check_versions(old, new, report):
     moved = sum(prints[0].get(key) != value for key, value in prints[1].items())
     report.line("fingerprint", [] if moved else ["every fingerprint is the same"],
                 f"{moved} of {len(prints[1])} differ, {fingerprint(old)} became {fingerprint(new)}", "Raise --version",
-                "Android runs its update steps only when the fingerprint changes (PackageManagerService.java:2445)")
+                "Android runs its update steps only when the fingerprint changes (PackageManagerService.java:2445). "
+                "The engine's update does not compare it")
 
     before, after = rollback_indexes(old), rollback_indexes(new)
     problems = [f"{name} is missing in NEW" for name in before.keys() - after.keys() if name != "system_other"]
@@ -563,6 +575,10 @@ def check_versions(old, new, report):
     report.line("rollback indexes", problems, ", ".join(
         f"{name} {index} to {new['indexes'].get(name)}" for name, index in sorted(before.items())),
         "Raise --version, or --rollback if you set it", "The engine refuses a lower one with exit code 78 (avb.rs)")
+    report.line("signed Android version and patch dates", [f"NEW's {problem}" for problem in signed_problems(new)],
+                ", ".join(new["signed"][name] or "missing" for name in ("os_version", "system", "vendor", "boot")),
+                "Build NEW with release.py",
+                "The engine's update goes by the signed ones and refuses a release without them (instance.rs, older)")
 
     keymint = ("KeyMint upgrades key blobs to a higher level and then refuses them under a lower one, "
                "so the data disk stays shut (keymint ta lib.rs:497)")
@@ -637,6 +653,14 @@ def check_disks(old, new, report):
                 "F2FS mounts only with blocks as large as a page (fs_mgr.cpp:1531)")
 
 
+def guidance(old):
+    """What to do once every check passed. It depends on the engine."""
+    return ("If avo-vmm --features lists updates-in-place, use its update command. "
+            "Any older engine needs super.img and vbmeta.img swapped in one step.\n"
+            f"Pass --avb-min-rollback {min(rollback_indexes(old).values())} or less until the update is confirmed. "
+            "A higher one refuses OLD, so nobody can go back.")
+
+
 def main(argv):
     single = argv[:1] == ["facts"]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -665,7 +689,8 @@ def main(argv):
     if report.failed:
         print(f"\nNEW must not replace OLD. {report.failed} checks failed.")
         return 1
-    print("\nNEW may replace OLD under an existing data disk. Swap super.img and vbmeta.img in one step.")
+    print("\nNEW may replace OLD under an existing data disk.")
+    print(guidance(releases[0]))
     return 0
 
 

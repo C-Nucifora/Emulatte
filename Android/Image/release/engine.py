@@ -6,6 +6,7 @@ a rollback location of its own, and every rollback index must be the one asked f
 """
 
 import hashlib
+import re
 
 VBMETA_MAX = 64 << 10
 IMAGE_MAX = 1 << 31
@@ -54,7 +55,7 @@ def signed(key, algorithm, message, signature):
 
 
 def descriptors(data):
-    """Return the hash, hash tree and chain descriptors. Skip properties."""
+    """Return the property, hash, hash tree and chain descriptors."""
     found, at = [], 0
     while at < len(data):
         size = be(data, at + 8, 8) + 16
@@ -71,7 +72,12 @@ def descriptors(data):
             return values
 
         kind = be(one, 0, 8)
-        if kind == 1:
+        if kind == 0 and size >= 32:
+            name, value = be(one, 16, 8), be(one, 24, 8)
+            if 33 + name + value <= size:  # One with wrong lengths says nothing, as for libavb.
+                found.append(dict(kind="property", name=one[32:32 + name].decode(errors="replace"),
+                                  value=one[33 + name:33 + name + value].decode(errors="replace")))
+        elif kind == 1:
             name, salt, root = fields(180, 104, 108, 112)
             if be(one, 16) != 1 or be(one, 44) != be(one, 48):
                 raise IndexError("unknown kind of hash tree")
@@ -85,6 +91,21 @@ def descriptors(data):
             name, key = fields(92, 20, 24)
             found.append(dict(kind="chain", name=name.decode(), location=be(one, 16), key=key))
     return found
+
+
+def signed_android(found):
+    """Return the Android version and patch dates that signatures cover, by build property name.
+
+    The engine's update reads them here and refuses a release that lacks one or has a lower
+    one. A value it would not take is None.
+    """
+    def value(name, form):
+        first = next((one["value"] for one in found if one["kind"] == "property"
+                      and one["name"] == f"com.android.build.{name}"), "")
+        return first if re.fullmatch(form, first) else None
+
+    return {"os_version": value("system.os_version", r"[0-9.]{1,32}"),
+            **{part: value(f"{part}.security_patch", r"[0-9]{4}-[0-9]{2}-[0-9]{2}") for part in ("system", "vendor", "boot")}}
 
 
 def vbmeta(partition, data, key):
