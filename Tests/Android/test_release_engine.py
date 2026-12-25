@@ -83,23 +83,40 @@ def footer(data, vbmeta):
         b"AVBf" + be(1) + be(0) + be(len(data), 8) + be(at, 8) + be(len(vbmeta), 8)).ljust(64, b"\0")
 
 
-def super_image(partitions, limit=65536):
-    """A liblp image with one linear extent for each partition."""
+def sealed(data, at):
+    """Put the SHA-256 of data with zeros at that place there."""
+    data = bytearray(data)
+    data[at:at + 32] = bytes(32)
+    data[at:at + 32] = hashlib.sha256(data).digest()
+    return bytes(data)
+
+
+def super_image(partitions, limit=65536, first=None, entries=None):
+    """A liblp image with one linear extent for each partition and two copies of its tables.
+
+    first changes the first copy of the table alone, entries the partition rows of both.
+    """
     rows, extents, blobs, sector = b"", b"", b"", (1 << 20) // 512
     for n, (name, data) in enumerate(partitions):
         rows += name.encode().ljust(36, b"\0") + le(1) + le(n) + le(1) + le(0)
         extents += le(len(data) // 512, 8) + le(0) + le(sector + len(blobs) // 512, 8) + le(0)
         blobs += data
+    rows = entries(rows) if entries else rows
     tables = rows + extents
     header = bytearray(le(0x414C5030) + b"\x0a\0\2\0" + le(128) + bytes(32) + le(len(tables)) +
                        hashlib.sha256(tables).digest() + le(0) + le(len(partitions)) + le(52) +
                        le(len(rows)) + le(len(partitions)) + le(24) + bytes(24))
-    header[12:44] = hashlib.sha256(header).digest()
-    geometry = bytearray(le(0x616C4467) + le(52) + bytes(32) + le(limit) + le(3) + le(4096))
-    geometry[8:40] = hashlib.sha256(geometry).digest()
+    second = sealed(header, 12) + tables
+    first = first(second) if first else second
+    geometry = sealed(le(0x616C4467) + le(52) + bytes(32) + le(limit) + le(3) + le(4096), 8)
     image = bytearray(1 << 20)
-    image[4096:4096 + 52] = geometry
-    image[12288:12288 + 128 + len(tables)] = header + tables
+    for at in (4096, 8192):
+        image[at:at + 52] = geometry
+    image[12288:12288 + len(first)] = first
+    at = 12288 + 3 * limit
+    if at + len(second) > len(image):  # The largest limit puts the second copy past the extents.
+        return bytes(image) + blobs + bytes(at - len(image) - len(blobs)) + second
+    image[at:at + len(second)] = second
     return bytes(image) + blobs
 
 
@@ -141,8 +158,8 @@ class EngineRules(unittest.TestCase):
     def write(self, name, data):
         (self.folder / f"{name}.img").write_bytes(data)
 
-    def check(self, key=None, index=INDEX):
-        return engine.verify(key or self.ours.public, self.folder, self.super, index)
+    def check(self, key=None, index=INDEX, other=True):
+        return engine.verify(key or self.ours.public, self.folder, self.super, index, other)
 
     def refused(self, partition, word, **arguments):
         with self.assertRaises(engine.Refused) as caught:
@@ -220,6 +237,38 @@ class EngineRules(unittest.TestCase):
             self.refused("system_other", "unsigned")
         self.super.write_bytes(super_image([("system_a", b"a" * 4096)]))
         self.refused("system_other", "missing")
+        self.assertTrue(self.check(other=False))
+        self.build()
+        self.refused("system_other", "unsigned", other=False)
+
+    def test_both_copies_of_the_table_say_the_same(self):
+        # Android reads the second copy when it refuses the first, here for a version it does not know.
+        good = self.super.read_bytes()
+        for at in (4096 + 40, 8192 + 40, 12288 + 6, 12288 + 3 * 65536 + 6):
+            image = bytearray(good)
+            image[at] ^= 9
+            start, size, seal = (at - 40, 52, 8) if at < 12288 else (at - 6, 128, 12)
+            image[start:start + size] = sealed(image[start:start + size], seal)
+            self.super.write_bytes(image)
+            self.refused("super", "malformed")
+
+    def test_one_name_is_one_partition(self):
+        partitions = [("system_a", b"a" * 4096), ("system_b", footer(self.other, struct(
+            self.ours, tree_of("system_other", self.other)))), ("system_b", b"e" * 8192)]
+
+        def empty(rows):  # The first system_b has no extents, so Android maps the second.
+            return rows[:52 + 44] + le(0) + rows[52 + 48:]
+
+        def disabled(rows):
+            return rows[:52 + 36] + le(1 | 8) + rows[52 + 40:]
+
+        for entries in (None, empty, disabled):
+            self.super.write_bytes(super_image(partitions, entries=entries))
+            self.refused("super", "malformed")
+
+    def test_extents_stay_inside_the_image(self):
+        self.super.write_bytes(self.super.read_bytes()[:-4096])
+        self.refused("super", "malformed")
 
     def test_limits(self):
         self.build(vbmeta_system=struct(self.ours, descriptor(0, bytes(engine.VBMETA_MAX))))

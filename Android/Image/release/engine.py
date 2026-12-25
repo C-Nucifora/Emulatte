@@ -1,8 +1,8 @@
 """Refuse an image that avo-vmm would refuse, by the rules of its avb.rs.
 
 Errors use the engine's words, `<partition>: <word>: <reason>`. Three rules
-are stricter. A release must have system_other, each chain needs a rollback
-location of its own, and every rollback index must be the one asked for.
+are stricter. The caller says whether there is a system_other, each chain needs
+a rollback location of its own, and every rollback index must be the one asked for.
 """
 
 import hashlib
@@ -143,7 +143,11 @@ def read(folder, partition):
 
 
 def logical_partition(file, name):
-    """Read a partition's data through the first copy of slot 0's table in a raw super image."""
+    """Read a partition's data through slot 0's table in a raw super image.
+
+    Android turns to the second copy of the geometry or the table when it refuses
+    the first, for more reasons than a wrong checksum. So both must be the same.
+    """
     def at(offset, size):
         file.seek(offset)
         return file.read(size)
@@ -153,10 +157,10 @@ def logical_partition(file, name):
 
     try:
         geometry = at(4096, 52)
-        limit = le(geometry, 40)
+        limit, slots = le(geometry, 40), le(geometry, 44)
         if le(geometry, 0) != 0x616C4467 or le(geometry, 4) != 52 or not intact(geometry, 8) or \
-                not 256 <= limit <= TABLE_MAX:
-            raise IndexError("bad geometry")
+                not 256 <= limit <= TABLE_MAX or not slots or at(2 * 4096, 52) != geometry:
+            raise IndexError("bad geometry, or two that differ")
         table = at(3 * 4096, limit)
         size = le(table, 8)
         header = part(table, 0, size)
@@ -164,25 +168,31 @@ def logical_partition(file, name):
         if le(header, 0) != 0x414C5030 or header[4:6] != b"\x0a\0" or not 128 <= size <= 256 or \
                 not intact(header, 12) or hashlib.sha256(body).digest() != header[48:80]:
             raise IndexError("bad table")
+        # The second copies come after every slot's first.
+        if at(3 * 4096 + limit * slots, size + len(body)) != header + body:
+            raise IndexError("its two copies differ")
 
         def rows(index):
             offset, count, width = (le(header, 80 + index * 12 + n) for n in (0, 4, 8))
             return [part(body, offset + n * width, width) for n in range(count)]
 
         partitions, extents = rows(0), rows(1)
-        for row in partitions:
-            if row[:36].split(b"\0")[0] != name.encode():
-                continue
-            data = b""
+        named = [row for row in partitions if row[:36].split(b"\0")[0] == name.encode()]
+        # Android passes over an empty or disabled entry and maps the next of that name.
+        if len(named) > 1:
+            raise IndexError(f"it names {name} {len(named)} times")
+        end, data = file.seek(0, 2), b""
+        for row in named:
             for extent in extents[le(row, 40):le(row, 40) + le(row, 44)]:
-                length = le(extent, 0, 8) * 512
+                start, length = le(extent, 12, 8) * 512, le(extent, 0, 8) * 512
                 if le(extent, 8) or le(extent, 20):
                     raise IndexError("extent is not linear")
+                if start + length > end:
+                    raise IndexError("extent is outside the image")
                 if len(data) + length > IMAGE_MAX:
                     raise Refused("system_other", "malformed", "it is too large")
-                data += at(le(extent, 12, 8) * 512, length)
-            return data
-        return b""
+                data += at(start, length)
+        return data
     except IndexError as error:
         raise Refused("super", "malformed", f"its table of partitions is damaged: {error}") from error
 
@@ -196,7 +206,20 @@ def tree_root(data, salt):
             return data
 
 
-def verify(key, folder, raw_super, index):
+def system_other(data, key):
+    """Check slot B's system against the tree in its own footer. Return its struct."""
+    struct = vbmeta("system_other", behind_footer(data), key)
+    trees = [one for one in struct["descriptors"] if one["kind"] == "tree" and one["name"] == "system_other"
+             and one["hash"] == "sha256" and one["block"] == BLOCK]
+    if len(trees) != 1:
+        raise Refused("system_other", "unsigned", "no SHA-256 hash tree covers it")
+    tree = trees[0]
+    if tree["size"] > len(data) or tree_root(data[:tree["size"]], tree["salt"]) != tree["digest"]:
+        raise Refused("system_other", "hash", "it is not what was signed")
+    return struct
+
+
+def verify(key, folder, raw_super, index, other=True):
     """Check a folder of images. Return the size and digest that Android gets to compare."""
     key = read_key(key)
     top = vbmeta("vbmeta", read(folder, "vbmeta"), key)
@@ -233,16 +256,10 @@ def verify(key, folder, raw_super, index):
 
     with raw_super.open("rb") as file:
         data = logical_partition(file, "system_b")
-    if not data:
-        raise Refused("system_other", "missing", "a release needs one")
-    other = structs["system_other"] = vbmeta("system_other", behind_footer(data), key)
-    trees = [one for one in other["descriptors"] if one["kind"] == "tree" and one["name"] == "system_other"
-             and one["hash"] == "sha256" and one["block"] == BLOCK]
-    if len(trees) != 1:
-        raise Refused("system_other", "unsigned", "no SHA-256 hash tree covers it")
-    tree = trees[0]
-    if tree["size"] > len(data) or tree_root(data[:tree["size"]], tree["salt"]) != tree["digest"]:
-        raise Refused("system_other", "hash", "it is not what was signed")
+    if bool(data) != other:
+        raise Refused("system_other", *(("missing", "this release needs one") if other else ("unsigned", "this release has none")))
+    if other:
+        structs["system_other"] = system_other(data, key)
     for name, struct in structs.items():
         if struct["index"] != index:
             raise Refused(name, "rollback", f"its index is {struct['index']} and not {index}")
