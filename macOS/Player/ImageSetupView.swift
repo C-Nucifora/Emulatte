@@ -14,7 +14,7 @@ struct ImageSetupView: View {
     let instance: InstanceSnapshot?
   }
 
-  private var firstRun: Bool { session.settings.images == nil }
+  private var firstRun: Bool { session.settings.images == nil && session.settings.selection == nil }
 
   var body: some View {
     Section {
@@ -50,7 +50,7 @@ struct ImageSetupView: View {
               Button(installTitle, action: install)
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(
-                  setup.offer?.canInstall != true || setup.checking || session.phase != .stopped
+                  setup.offer?.canInstall != true || setup.checking || !session.canChangeInstance
                     || session.invalidNumbers["New data disk"] != nil)
             }
             if setup.message != nil && setup.offer == nil {
@@ -60,6 +60,7 @@ struct ImageSetupView: View {
             }
             if firstRun {
               Button("Choose Image Folder…", action: chooseFolder)
+                .disabled(!session.canChangeInstance)
             }
           }
         }
@@ -131,14 +132,14 @@ struct ImageSetupView: View {
   }
 
   private func install() {
-    guard session.phase == .stopped else { return }
+    guard session.canChangeInstance else { return }
     let requested = session.settings
     setup.install(settings: requested) { images, selection, updated in
       // The download can outlive this page. Leave a later selection alone.
       guard session.settings.mode == .managed, session.settings.selection == requested.selection,
         session.settings.images == requested.images else { return }
       var settings = session.settings
-      settings.images = images
+      if !updated || requested.images != nil { settings.images = images }
       settings.selection = selection
       session.settings = settings
       if updated {

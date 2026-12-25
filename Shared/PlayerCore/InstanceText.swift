@@ -2,6 +2,9 @@ import Foundation
 
 /// The words a person reads when an instance can't start as it is.
 public enum InstanceText {
+  static let noDisks =
+    "The engine found no Android disks in this folder. Restore the whole folder from a backup, or set up a new Android instance with an empty data disk."
+
   public static let engineTooOld =
     "This engine is older than this version of Emulatte and can't open its Android instances. Click Use Built-in beside Engine in Runtime. If you built the engine yourself, build it again from this version's sources."
 

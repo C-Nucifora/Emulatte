@@ -94,6 +94,12 @@ struct ImageSourceTests {
     var test = try #require(RuntimeConfiguration.saved(testing: true, in: defaults))
     #expect(test.cpus == 2)
     #expect(test.images == nil && test.selection == nil)
+    // An instance picked from the list needs no source path. It still belongs
+    // to the ordinary settings, never to a new test configuration.
+    usual.images = nil
+    usual.selection = InstanceSelection(id: UUID())
+    usual.save(in: defaults)
+    #expect(RuntimeConfiguration.saved(testing: true, in: defaults)?.selection == nil)
     test.images = URL(filePath: "/test/Images")
     test.selection = InstanceSelection(id: UUID())
     test.save(testing: true, in: defaults)
@@ -474,12 +480,14 @@ struct ImageSourceTests {
       try self.source(fixture, try fixture.make(3), minimum: 2),
       try self.source(fixture, try fixture.make(4), index: 1002),
     ] {
+      #expect(newer.knownReleases.isEmpty)
       #expect(throws: PlayerError.self) {
         try ImageSource.release(of: source.images, source: newer, support: support)
       }
     }
     // The app has another Android key than when it downloaded them.
     let rekeyed = try self.source(fixture, try fixture.make(2), androidKey: "another key")
+    #expect(rekeyed.knownReleases.isEmpty)
     #expect(throws: PlayerError.self) {
       try ImageSource.release(of: source.images, source: rekeyed, support: support)
     }

@@ -49,7 +49,7 @@ struct LibraryView: View {
           }
         case .sharing:
           SharingView(model: model, session: session, notifications: model.notifications)
-        case .runtime: RuntimeView(model: model, session: session)
+        case .runtime: RuntimeView(model: model, session: session, updates: session.updates)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)

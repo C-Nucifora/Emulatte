@@ -261,6 +261,33 @@ struct InstanceStoreTests {
   }
 
   #if os(macOS)
+    @Test func reselectingTheSameImageFolderKeepsTheDataDisk() throws {
+      try withStore { store in
+        let selected = InstanceSelection(id: try store.create(release: nil).id)
+        let images = store.support.appending(path: "Images", directoryHint: .isDirectory)
+        let alias = store.support.appending(path: "Alias")
+        try PlayerPaths.privateDirectory(images)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: images)
+        var settings = RuntimeConfiguration()
+        settings.images = images
+        settings.selection = selected
+        settings.images = images
+        #expect(settings.selection == selected)
+        settings.images = alias
+        #expect(settings.selection == selected)
+        settings.images = store.support.appending(path: "Other")
+        #expect(settings.selection == nil)
+
+        settings.executable = URL(filePath: "/engine/avo-vmm")
+        settings.images = nil
+        settings.selection = selected
+        #expect(settings.isConfigured(with: nil))
+        let restored = try JSONDecoder().decode(
+          RuntimeConfiguration.self, from: JSONEncoder().encode(settings))
+        #expect(restored.selection == selected && restored.images == nil)
+      }
+    }
+
     @Test func settingsNameAnInstanceAndChoosingImagesAsksForANewOne() throws {
       var settings = RuntimeConfiguration()
       #expect(settings.mode == .managed && settings.images == nil && settings.selection == nil)

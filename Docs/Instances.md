@@ -21,7 +21,11 @@ Instances/
 
 The app never reads or changes the engine's files. It runs `avo-vmm state --instance DIR` and reads the one line that comes back. [InstanceState.swift](../Shared/PlayerCore/InstanceState.swift) is the only file that reads what the engine prints: the `state` line, the last `error:` line, the answer to `update-confirm` and the `milestone` events. A change to the contract is a change to that file.
 
-The engine copies eight system images into its own disks at first start and on each update. The app still passes the image folder on later starts, even if the folder is gone. The engine ignores it once the instance exists. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
+The engine copies eight system images into its own disks at first start and on each update. It ignores the image path once the instance exists. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
+
+While Android is stopped, **Android instance** lists the folders that haven't been set aside. The app checks the selected folder and record again under its lock, asks the engine for the state and checks the boot key. A missing or replaced folder, an unsupported layout or an incompatible key leaves the selection unchanged.
+
+Choosing an installed instance saves its UUID and clears the old image path. The engine still takes a positional `IMAGES` argument, so the app passes the instance folder there. If the disks disappear, the app refuses to initialize new ones. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
 
 ## The app's record
 

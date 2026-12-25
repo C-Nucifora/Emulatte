@@ -85,9 +85,18 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   public let record: InstanceRecord?
   /// When the folder was set aside, as its name says.
   public let setAside: String?
+  fileprivate let device: dev_t
+  fileprivate let inode: ino_t
 
   public var id: String { folder.path }
   public var name: String { record?.name ?? "Android" }
+
+  /// The menu can stay open while someone restores or replaces a folder.
+  func stillPresent() -> Bool {
+    var info = stat()
+    return lstat(folder.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+      && info.st_dev == device && info.st_ino == inode
+  }
 }
 
 /// The folders that hold Android instances, in `Instances` in the app's support
@@ -198,7 +207,8 @@ public struct InstanceStore: Sendable {
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
       if let id = UUID(uuidString: name) {
         return InstanceEntry(
-          folder: folder, instance: id, record: try? InstanceRecord.read(in: folder), setAside: nil)
+          folder: folder, instance: id, record: try? InstanceRecord.read(in: folder), setAside: nil,
+          device: info.st_dev, inode: info.st_ino)
       }
       guard let mark = name.range(of: Self.setAsideMark),
         UUID(uuidString: String(name[..<mark.lowerBound])) != nil
@@ -207,7 +217,8 @@ public struct InstanceStore: Sendable {
       let record = (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
         .flatMap(InstanceRecord.decode)
       return InstanceEntry(
-        folder: folder, instance: nil, record: record, setAside: String(name[mark.upperBound...]))
+        folder: folder, instance: nil, record: record, setAside: String(name[mark.upperBound...]),
+        device: info.st_dev, inode: info.st_ino)
     }.sorted {
       ($0.instance == nil ? 1 : 0, $0.folder.path) < ($1.instance == nil ? 1 : 0, $1.folder.path)
     }

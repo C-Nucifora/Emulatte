@@ -15,10 +15,17 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public var executable: URL?
   /// A developer can test a signed image before its public key ships in the app.
   public var avbKey: URL?
-  /// Choosing a folder makes a new instance from it on the next start. The engine
-  /// reads the folder only then. An instance that exists starts from its own disks.
+  /// Only a different image folder selects a fresh install. A saved instance
+  /// can start from its own disks without any image folder.
   public var images: URL? {
-    didSet { selection = nil }
+    didSet {
+      if !usesImages(oldValue) { selection = nil }
+    }
+  }
+
+  public func usesImages(_ folder: URL?) -> Bool {
+    images?.standardizedFileURL.resolvingSymlinksInPath().path
+      == folder?.standardizedFileURL.resolvingSymlinksInPath().path
   }
   /// The instance that starts. Nil makes a new one.
   public var selection: InstanceSelection?
@@ -63,6 +70,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let saved = read(key(testing: testing)) { return saved }
     guard testing, var settings = read(key(testing: false)) else { return nil }
     settings.images = nil
+    settings.selection = nil
     return settings
   }
 
@@ -85,7 +93,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public var isConfigured: Bool { isConfigured(with: BundledRuntime.current) }
 
   public func isConfigured(with bundled: BundledRuntime?) -> Bool {
-    mode == .managed ? engine(with: bundled) != nil && images != nil : activeRuntime != nil
+    mode == .managed
+      ? engine(with: bundled) != nil && (images != nil || selection != nil) : activeRuntime != nil
   }
 
   public func rendererFolder(with bundled: BundledRuntime?) -> URL? {
@@ -134,8 +143,10 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw PlayerError("Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.")
     }
     try RuntimeChecks.engine(engine, bundled: bundled)
-    guard let images else { throw PlayerError("Choose the folder containing the Android images.") }
-    guard images.isFileURL else { throw PlayerError("Choose an image folder on this Mac.") }
+    guard images != nil || selection != nil else {
+      throw PlayerError("Choose the folder containing the Android images.")
+    }
+    if let images, !images.isFileURL { throw PlayerError("Choose an image folder on this Mac.") }
     try InstanceStore.validateDataSize(dataSizeGiB)
     let renderer = rendererFolder(with: bundled)
     var code = [engine]
@@ -176,6 +187,27 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       layers: layers)
   }
 
+  /// An existing instance never inherits the previous selection's image path.
+  /// Nil images with a selection means that its disks must still be there.
+  public func selecting(_ entry: InstanceEntry, source: ImageSource?) throws -> Self {
+    guard mode == .managed, let id = entry.instance else {
+      throw PlayerError("Choose an Android instance that hasn't been set aside.")
+    }
+    var chosen = self
+    chosen.images = nil
+    chosen.selection = InstanceSelection(id: id)
+    guard let files = try chosen.checkedFiles(bundled: BundledRuntime.current, signing: SystemSignatures())
+    else { throw PlayerError("The engine is not configured.") }
+    let state = try InstanceTools(files: files).validateSelection(
+      entry, boot: files.boot.state, canChooseKey: files.canChooseKey,
+      downloaded: source?.knownReleases.first)
+    if state.kind == .none {
+      chosen.images = source?.images
+      chosen.selection = InstanceSelection(id: id)
+    }
+    return chosen
+  }
+
   /// Hold SessionLock throughout. The plan also holds the instance's own lock.
   /// The engine makes a new instance's disks when it starts, so nothing here
   /// copies an image.
@@ -190,7 +222,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil, log: nil,
         snapshot: nil, lock: nil)
     }
-    guard let images, let files else { throw PlayerError("The engine is not configured.") }
+    guard let files else { throw PlayerError("The engine is not configured.") }
     let tools = InstanceTools(files: files)
     let features = tools.features
     try files.boot.checkEngine(identity: tools.identity, features: features)
@@ -219,7 +251,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   }
 
   private func plan(
-    _ selected: InstanceSelection, images: URL, files: Files, tools: InstanceTools,
+    _ selected: InstanceSelection, images: URL?, files: Files, tools: InstanceTools,
     source: ImageSource?, cameraAuthorized: Bool, recorded: (InstanceRecord.Release?) -> Void = { _ in }
   ) throws -> RuntimePlan {
     let features = tools.features
@@ -229,7 +261,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let instance = instanceStore.directory(selected.id)
     let lock = try InstanceLock(folder: instance)
     var snapshot = try tools.snapshot(
-      of: selected.id, known: source?.knownReleases ?? [], holding: lock)
+      of: selected.id, known: source?.knownReleases ?? [], holding: lock,
+      requiresDisks: images == nil)
     if let message = InstanceText.cannotStart(snapshot.state.kind) {
       throw PlayerError(
         message, damagedInstance: instance,
@@ -244,7 +277,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     var first: [String] = []
     if snapshot.state.kind == .none {
       // Only a first start reads the images, the label and the size.
-      guard FileManager.default.fileExists(atPath: images.path) else {
+      guard let images, FileManager.default.fileExists(atPath: images.path) else {
         throw PlayerError(
           "The Android image folder is gone. Choose it again in Runtime, or download Android again.")
       }
@@ -283,6 +316,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       try? FileManager.default.removeItem(at: runtime)
       throw PlayerError("This Mac's temporary folder path is too long for Unix sockets.")
     }
+    // The command still takes IMAGES for an installed instance but ignores it.
+    let images = images ?? instance
     var arguments = [
       "cuttlefish", images.path, "--runtime", runtime.path, "--instance", instance.path,
       "--data-size-gib", String(dataSizeGiB),

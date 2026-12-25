@@ -149,7 +149,9 @@ Click **Stop**. If an app is open, an install is in progress or a file is being 
 
 For a local engine, confirm with **Stop Android** if asked and wait for **Offline**. Click **Start Android** without reselecting the images. The instance starts from its own disks even if the original folder has changed or gone. Unlock Android and check that Markor still has your note.
 
-To try another build, stop Android and click **Choose…** beside **Android images**. Select the folder, even if its path is unchanged, then click **Start Android**. Choosing a folder always makes a new instance with an empty data disk. The instance you had stays in its folder. Only a signed release from the download can update an instance and keep its data, as [Instances and updates in the app](Instances.md) describes.
+To switch back to an existing Android, stop Android and choose it from **Android instance**. The list shows each name, the release when known and the start of the folder UUID. Click **Start Android** and check that your note is still there. You don't need the original images to open an existing data disk.
+
+Choosing the same image folder again keeps the selected instance. To try a fresh build from that folder, choose **Set Up Another Android…** first. Choosing a different folder also asks before setting up Android with an empty disk. Your existing instances stay in the list. Only a signed release from the download can update an instance and keep its data, as [Instances and updates in the app](Instances.md) describes.
 
 ## Record each run
 

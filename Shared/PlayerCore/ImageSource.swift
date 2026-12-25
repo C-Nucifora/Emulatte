@@ -103,7 +103,7 @@ public struct ImageSource: Sendable {
   /// Releases that the store vouches for. They name the release of an instance
   /// whose own record has lost it.
   var knownReleases: [InstanceRecord.Release] {
-    guard let release = try? installed() else { return [] }
+    guard let release = try? installed(), (try? accepts(release)) == true else { return [] }
     return [InstanceRecord.Release(release)]
   }
 

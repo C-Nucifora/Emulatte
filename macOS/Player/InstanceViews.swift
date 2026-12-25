@@ -1,5 +1,69 @@
+import AppKit
 import PlayerCore
 import SwiftUI
+
+struct InstancePicker: View {
+  @ObservedObject var session: RuntimeManager
+  @ObservedObject var updates: InstanceUpdates
+  @State private var entries: [InstanceEntry] = []
+  @State private var reload = UUID()
+
+  private struct ListKey: Equatable {
+    let selected: UUID?
+    let ready: Bool
+    let reload: UUID
+  }
+
+  private var selected: UUID? { session.settings.selection?.id }
+
+  var body: some View {
+    Section {
+      Picker("Android instance", selection: Binding(
+        get: { selected },
+        set: { choice in
+          guard let choice, let entry = entries.first(where: { $0.instance == choice }) else {
+            return
+          }
+          session.selectInstance(entry)
+        }
+      )) {
+        if selected == nil {
+          Text("New Android").tag(nil as UUID?)
+        } else if let selected, !entries.contains(where: { $0.instance == selected }) {
+          Text("Unavailable · \(selected.uuidString.prefix(8))").tag(Optional(selected))
+        }
+        ForEach(entries) { entry in
+          Text(title(entry)).tag(entry.instance)
+        }
+      }
+      .disabled(entries.isEmpty)
+      .accessibilityIdentifier("android-instance")
+      .help("Choose the Android instance and data disk to start")
+      if session.selectingInstance {
+        ProgressView("Checking Android instance…").controlSize(.small)
+      } else if selected != nil {
+        Button("Set Up Another Android…") { session.chooseImages(nil) }
+      }
+    }.disabled(!session.canChangeInstance)
+    .task(id: ListKey(selected: selected, ready: session.canChangeInstance, reload: reload)) {
+      let found = await Task.detached {
+        InstanceStore().entries().filter { $0.instance != nil }
+      }.value
+      guard !Task.isCancelled else { return }
+      entries = found
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      reload = UUID()
+    }
+    .onChange(of: updates.snapshot?.record) { reload = UUID() }
+  }
+
+  private func title(_ entry: InstanceEntry) -> String {
+    let version = entry.record?.waiting?.version ?? entry.record?.release?.version
+    let name = version.map { "\(entry.name) · \($0)" } ?? entry.name
+    return "\(name) · \(entry.folder.lastPathComponent.prefix(8))"
+  }
+}
 
 /// Shown on the Runtime page for as long as an update waits, and afterwards to
 /// say how it ended.
@@ -35,7 +99,7 @@ struct UpdateSection: View {
           if updates.isWaiting {
             Button(UpdateText.goBackCommand, action: updates.goBack)
               .disabled(
-                updates.previousTooOld || updates.busy || updates.flow.isGoingBack
+                session.selectingInstance || updates.previousTooOld || updates.busy || updates.flow.isGoingBack
                   || session.phase == .stopping)
             if updates.previousTooOld {
               if updates.notice != UpdateText.previousTooOld { Text(UpdateText.previousTooOld) }

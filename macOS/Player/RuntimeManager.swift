@@ -86,6 +86,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
   @Published private(set) var phase: Phase = .stopped
+  @Published private(set) var selectingInstance = false
   @Published private(set) var library: [GuestApp] = []
   @Published private(set) var sdk = 37
   @Published private(set) var graphics: String?
@@ -435,9 +436,64 @@ final class RuntimeManager: NSObject, ObservableObject {
     for request in waiting.values { answer(request, success: true) }
   }
 
+  var canChangeInstance: Bool {
+    phase == .stopped && !selectingInstance && imageSetup?.installing != true
+      && !updates.busy && !updates.flow.isGoingBack
+  }
+
+  func selectInstance(_ entry: InstanceEntry) {
+    guard canChangeInstance, settings.mode == .managed, entry.instance != settings.selection?.id
+    else { return }
+    let requested = settings
+    let source = imageSetup?.source
+    selectingInstance = true
+    Task {
+      let result = await Task.detached(priority: .userInitiated) {
+        Result { try requested.selecting(entry, source: source) }
+      }.value
+      selectingInstance = false
+      guard canChangeInstance, settings == requested else { return }
+      do {
+        let chosen = try result.get()
+        if chosen.images != nil {
+          // There is a downloaded package but the engine found no disks.
+          guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
+        }
+        invalidNumbers["New data disk"] = nil
+        settings = chosen
+      } catch {
+        self.error = error.localizedDescription
+      }
+    }
+  }
+
+  func chooseImages(_ images: URL?) {
+    guard canChangeInstance, settings.mode == .managed,
+      !settings.usesImages(images) || (images == nil && settings.selection != nil)
+    else { return }
+    let requested = settings
+    if settings.selection != nil {
+      guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
+    }
+    var chosen = requested
+    chosen.images = images
+    chosen.selection = nil
+    settings = chosen
+  }
+
+  private func confirmNewInstance() -> Bool {
+    let alert = NSAlert()
+    alert.messageText = "Set up Android with an empty data disk?"
+    alert.informativeText =
+      "Your existing Android instances keep their apps and data. To return to one, stop Android and choose it under Android instance."
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Set Up Android")
+    return alert.runModal() == .alertSecondButtonReturn
+  }
+
   func start() {
     guard phase == .stopped else { return }
-    guard imageSetup?.installing != true, !updates.busy else {
+    guard !selectingInstance, imageSetup?.installing != true, !updates.busy else {
       onShowLibrary?()
       failWaitingLaunchers()
       return
@@ -534,7 +590,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   func setAsideAndStartFresh() {
-    guard phase == .stopped, let folder = damagedInstance, settings.selection?.folder == folder
+    guard canChangeInstance, let folder = damagedInstance, settings.selection?.folder == folder
     else { return }
     // The new instance comes from this folder, not from the damaged snapshot.
     guard let images = settings.images, FileManager.default.fileExists(atPath: images.path) else {
@@ -548,7 +604,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       "Emulatte renames its folder and starts a new Android with an empty data disk. Your apps and data stay in the renamed folder. Nothing is deleted, so both take up space."
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Set Aside and Start Fresh")
-    guard alert.runModal() == .alertSecondButtonReturn, phase == .stopped,
+    guard alert.runModal() == .alertSecondButtonReturn, canChangeInstance,
       damagedInstance == folder, settings.selection?.folder == folder, settings.images == images
     else { return }
     do {
@@ -563,7 +619,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// For an instance that this version can never open, such as one from before
   /// the current layout. Nothing is deleted without this question.
   func removeDamagedInstance() {
-    guard phase == .stopped, damagedInstanceIsRemovable, let folder = damagedInstance else { return }
+    guard canChangeInstance, damagedInstanceIsRemovable, let folder = damagedInstance else { return }
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Move this Android instance to the Trash?"
@@ -575,7 +631,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.addButton(withTitle: "Show in Finder")
     let choice = alert.runModal()
     if choice == .alertThirdButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-    guard choice == .alertSecondButtonReturn, phase == .stopped, damagedInstance == folder,
+    guard choice == .alertSecondButtonReturn, canChangeInstance, damagedInstance == folder,
       settings.selection?.folder == folder
     else { return }
     do {

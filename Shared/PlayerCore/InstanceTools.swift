@@ -25,6 +25,44 @@ public struct InstanceTools: Sendable {
     return identity?.variant == "developer"
   }
 
+  /// Recheck the folder shown in the picker. Selection alone never creates a
+  /// record or installs images. An unstarted download needs its own package.
+  func validateSelection(
+    _ entry: InstanceEntry, boot mode: InstanceState.Boot, canChooseKey: Bool,
+    downloaded: InstanceRecord.Release?
+  ) throws -> InstanceState {
+    let changed = PlayerError("This Android instance changed. Choose it again from the updated list.")
+    guard let id = entry.instance, entry.folder.path == store.directory(id).path,
+      entry.stillPresent()
+    else { throw changed }
+    try boot.checkEngine(identity: identity, features: features)
+    guard features.contains(EngineWord.instanceState) else {
+      throw PlayerError(InstanceText.engineTooOld)
+    }
+    let lock = try InstanceLock(folder: entry.folder)
+    defer { withExtendedLifetime(lock) {} }
+    let state = try engine.state(of: entry.folder)
+    guard entry.stillPresent(), try InstanceRecord.read(in: entry.folder) == entry.record else {
+      throw changed
+    }
+    if state.kind == .oldLayout {
+      throw PlayerError(
+        "This folder uses an older layout or contains files the engine can't open. Choose another instance. The folder and its data are still in place.")
+    }
+    if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
+    if state.kind == .none {
+      guard let downloaded, entry.record?.release == downloaded, entry.record?.waiting == nil else {
+        throw PlayerError(InstanceText.noDisks)
+      }
+    }
+    if let made = state.boot,
+      let message = InstanceText.otherBoot(made: made, now: mode, canChooseKey: canChooseKey)
+    {
+      throw PlayerError(message)
+    }
+    return state
+  }
+
   /// Asks the engine and brings the app's record in line with its answer.
   /// A record is only written for an instance that the engine can use.
   public func snapshot(of id: UUID, known: [InstanceRecord.Release] = []) throws -> InstanceSnapshot {
@@ -32,7 +70,8 @@ public struct InstanceTools: Sendable {
   }
 
   func snapshot(
-    of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?
+    of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
+    requiresDisks: Bool = false
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -41,6 +80,9 @@ public struct InstanceTools: Sendable {
     var record = opened.record
     let folder = store.directory(id)
     let state = try engine.state(of: folder)
+    if requiresDisks, state.kind == .none {
+      throw PlayerError(InstanceText.noDisks, damagedInstance: folder)
+    }
     if InstanceText.cannotStart(state.kind) == nil {
       record.follow(state, known: known)
       if !opened.saved || record != opened.record {
@@ -55,7 +97,7 @@ public struct InstanceTools: Sendable {
             }
           }
         } else if let writer = try? InstanceLock(folder: folder) {
-          return try snapshot(of: id, known: known, holding: writer)
+          return try snapshot(of: id, known: known, holding: writer, requiresDisks: requiresDisks)
         }
       }
     }
@@ -209,7 +251,9 @@ extension RuntimeConfiguration {
   ) throws -> InstanceSnapshot? {
     guard mode == .managed, let tools = try instanceTools() else { return nil }
     let lock = running?.selection?.id == id ? running?.lock : nil
-    return try tools.snapshot(of: id, known: source?.knownReleases ?? [], holding: lock)
+    return try tools.snapshot(
+      of: id, known: source?.knownReleases ?? [], holding: lock,
+      requiresDisks: selection?.id == id && images == nil)
   }
 
   /// Goes back from the update that waits in one instance, with Android stopped.

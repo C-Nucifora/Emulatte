@@ -240,6 +240,70 @@ struct InstanceEngineTests {
     try test(tools, record, root.appending(path: "1002"), release)
   }
 
+  @Test func pickingAnInstanceChecksTheOriginalFolderRecordAndBootKey() throws {
+    try withInstance { tools, first, images, release in
+      let store = tools.store
+      let entry = try #require(store.entries().first)
+      let key = InstanceState.Boot.green(key: release.android.avbKeySha256)
+      func check(_ entry: InstanceEntry, boot: InstanceState.Boot? = nil) throws -> InstanceState {
+        try tools.validateSelection(entry, boot: boot ?? key, canChooseKey: true, downloaded: nil)
+      }
+      #expect(try check(entry).kind == .confirmed)
+      #expect(throws: PlayerError.self) { try check(entry, boot: .orange) }
+      #expect(throws: PlayerError.self) { try check(entry, boot: .green(key: "another")) }
+      let busy = try InstanceLock(folder: entry.folder)
+      #expect(throws: PlayerError.self) { try check(entry) }
+      busy.unlock()
+
+      let pending = try tools.update(first.id, images: images, release: release).after
+      #expect(throws: PlayerError.self) { try check(entry) }
+      let current = try #require(store.entries().first)
+      #expect(try check(current) == pending.state)
+      #expect(try store.record(of: first.id).record == pending.record)
+      let aside = try #require(try store.setAside(entry.folder))
+      #expect(throws: PlayerError.self) { try check(current) }
+      #expect(throws: PlayerError.self) { try check(try #require(store.entries().first)) }
+      // Even a replacement with a byte-for-byte copy of the record is stale.
+      try PlayerPaths.privateDirectory(entry.folder)
+      try pending.record.write(in: entry.folder)
+      #expect(!current.stillPresent())
+      #expect(throws: PlayerError.self) { try check(current) }
+      #expect(FileManager.default.fileExists(atPath: aside.path))
+    }
+  }
+
+  @Test func onlyAnUnstartedMatchingDownloadCanBePickedWithoutDisks() throws {
+    try withInstance { tools, first, _, release in
+      let store = tools.store
+      let next = InstanceRecord.Release(release)
+      let blank = try store.create(release: next)
+      let entry = try #require(store.entries().first { $0.instance == blank.id })
+      func check(_ entry: InstanceEntry, _ package: InstanceRecord.Release?) throws -> InstanceState {
+        try tools.validateSelection(
+          entry, boot: .green(key: release.android.avbKeySha256), canChooseKey: true,
+          downloaded: package)
+      }
+      #expect(throws: PlayerError.self) { try check(entry, first.release) }
+      #expect(throws: PlayerError.self) { try check(entry, nil) }
+      #expect(try check(entry, next).kind == .none)
+      #expect(throws: PlayerError.self) {
+        try tools.snapshot(of: blank.id, holding: nil, requiresDisks: true)
+      }
+      #expect(try store.record(of: blank.id).record == blank)
+
+      let legacy = store.directory(UUID())
+      try PlayerPaths.privateDirectory(legacy)
+      let old = try #require(store.entries().first { $0.folder == legacy })
+      #expect(throws: PlayerError.self) { try check(old, next) }
+      let disk = legacy.appending(path: "userdata.img")
+      try Data("preserved".utf8).write(to: disk)
+      let oldLayout = #expect(throws: PlayerError.self) { try check(old, next) }
+      #expect(oldLayout?.message.contains("older layout") == true)
+      #expect(try String(contentsOf: disk, encoding: .utf8) == "preserved")
+      #expect(try InstanceRecord.read(in: legacy) == nil)
+    }
+  }
+
   @Test func failedPreparationCanDiscardItsOwnFirstReleaseNote() throws {
     try withInstance { tools, first, _, release in
       let store = tools.store

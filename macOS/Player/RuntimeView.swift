@@ -5,37 +5,45 @@ import SwiftUI
 struct RuntimeView: View {
   @ObservedObject var model: LibraryModel
   @ObservedObject var session: RuntimeManager
+  @ObservedObject var updates: InstanceUpdates
   @State private var availableGiB: Int?
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
   private static let acceptsOwnKey = SystemSignatures().isDevelopmentBuild
 
-  private var installingImages: Bool { session.imageSetup?.installing == true }
+  private var imageFolder: Binding<URL?> {
+    Binding(get: { session.settings.images }, set: session.chooseImages)
+  }
 
   private var needsImage: Bool {
-    session.phase == .stopped && session.settings.mode == .managed && session.settings.images == nil
+    session.phase == .stopped && session.settings.mode == .managed
+      && session.settings.selection == nil && session.settings.images == nil
       && (session.imageSetup != nil
         || (bundled != nil && session.settings.executable == nil && session.settings.renderer == nil))
   }
 
   var body: some View {
     Form {
+      if session.settings.mode == .managed {
+        InstancePicker(session: session, updates: updates)
+      }
       if let setup = session.imageSetup, session.settings.mode == .managed,
         needsImage || setup.manages(session.settings.images)
+          || (session.settings.images == nil && updates.snapshot?.state.current?.label != nil)
       {
-        ImageSetupView(session: session, updates: session.updates, setup: setup) {
-          choose("Android image folder", value: $session.settings.images, folder: true)
+        ImageSetupView(session: session, updates: updates, setup: setup) {
+          choose("Android image folder", value: imageFolder, folder: true)
         }
         if needsImage {
           numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
-            .disabled(installingImages)
+            .disabled(!session.canChangeInstance)
         }
       } else if needsImage {
         AndroidImageSetup {
-          if session.phase == .stopped { session.settings.images = $0 }
-        }
+          choose("Android image folder", value: imageFolder, folder: true)
+        }.disabled(!session.canChangeInstance)
       }
-      UpdateSection(session: session, updates: session.updates)
+      UpdateSection(session: session, updates: updates)
       Section {
         HStack(spacing: 14) {
           Image(systemName: "cpu").font(.system(size: 28)).foregroundStyle(Color.accentColor)
@@ -65,7 +73,7 @@ struct RuntimeView: View {
               if session.damagedInstanceIsRemovable {
                 Button("Move to Trash…", action: session.removeDamagedInstance)
               }
-            }
+            }.disabled(!session.canChangeInstance)
           }
         }
         if session.instanceFolder != nil, session.hasControl || session.phase == .stopped {
@@ -102,7 +110,10 @@ struct RuntimeView: View {
       }
       MatchMacSection(matcher: session.hostState)
       Section {
-        Picker("Connection", selection: $session.settings.mode) {
+        Picker("Connection", selection: Binding(
+          get: { session.settings.mode },
+          set: { if session.canChangeInstance { session.settings.mode = $0 } }
+        )) {
           Text("Local engine").tag(RuntimeConfiguration.Mode.managed)
           Text("Running engine").tag(RuntimeConfiguration.Mode.attach)
         }.pickerStyle(.segmented)
@@ -129,8 +140,9 @@ struct RuntimeView: View {
               .font(.callout).foregroundStyle(.secondary)
           }
           if !needsImage {
-            path("Android images", value: $session.settings.images)
-            DataDiskRow(updates: session.updates) {
+            path("Android images", value: imageFolder,
+                 empty: session.settings.selection == nil ? nil : "Uses its own disks")
+            DataDiskRow(updates: updates) {
               numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
             }
           }
@@ -165,11 +177,11 @@ struct RuntimeView: View {
             }
           } else {
             Text(
-              "This Android starts from its own disks. Choosing an image folder makes a new Android from it, with an empty data disk. The one you have now stays in its folder."
+              "Choosing a different image folder sets up Android with an empty data disk. To return to your apps and data, choose this instance from the list above."
             )
           }
         }
-      }.disabled(session.phase != .stopped || installingImages)
+      }.disabled(!session.canChangeInstance)
       if session.settings.mode == .managed {
         Section {
           numeric("Virtual CPUs", value: $session.settings.cpus, unit: "CPUs")
@@ -252,7 +264,7 @@ struct RuntimeView: View {
         Button(
           session.settings.mode == .managed ? "Start Android" : "Connect", action: session.start
         )
-        .disabled(!session.settings.isConfigured || installingImages).buttonStyle(.borderedProminent)
+        .disabled(!session.settings.isConfigured || !session.canChangeInstance).buttonStyle(.borderedProminent)
       }
     case .starting, .waitingForAndroid:
       ProgressView().controlSize(.small)
@@ -304,11 +316,12 @@ struct RuntimeView: View {
   }
 
   private func path(
-    _ title: String, value: Binding<URL?>, folder: Bool = true, optional: Bool = false
+    _ title: String, value: Binding<URL?>, folder: Bool = true, optional: Bool = false,
+    empty: String? = nil
   ) -> some View {
     LabeledContent(title) {
       HStack {
-        Text(value.wrappedValue?.lastPathComponent ?? (optional ? "Software" : "Not selected"))
+        Text(value.wrappedValue?.lastPathComponent ?? empty ?? (optional ? "Software" : "Not selected"))
           .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
           .help(value.wrappedValue?.path ?? title)
         if value.wrappedValue != nil {
@@ -353,6 +366,8 @@ struct RuntimeView: View {
   }
 
   private func choose(_ title: String, value: Binding<URL?>, folder: Bool) {
+    guard session.canChangeInstance else { return }
+    let requested = session.settings
     let panel = NSOpenPanel()
     panel.title = title
     panel.canChooseDirectories = folder
@@ -365,7 +380,11 @@ struct RuntimeView: View {
         panel.directoryURL = engine
       }
     }
-    if panel.runModal() == .OK, session.phase == .stopped { value.wrappedValue = panel.url }
+    if panel.runModal() == .OK, session.canChangeInstance, session.settings == requested,
+      let url = panel.url
+    {
+      value.wrappedValue = url
+    }
   }
 
   private func numeric(_ name: String, value: Binding<Int>, unit: String) -> some View {
@@ -391,7 +410,7 @@ struct RuntimeView: View {
 
 /// A packaged app without a download source needs a local folder.
 private struct AndroidImageSetup: View {
-  let use: (URL) -> Void
+  let chooseFolder: () -> Void
 
   private static let guide = URL(
     string: "https://github.com/C-Nucifora/Emulatte/blob/main/Android/Image/README.md")!
@@ -405,14 +424,7 @@ private struct AndroidImageSetup: View {
           "For now, images are built from source with the guide in the Emulatte repository, or made with the development repack it describes."
         ).font(.callout).foregroundStyle(.secondary)
         HStack(spacing: 14) {
-          Button("Choose Image Folder…") {
-            let panel = NSOpenPanel()
-            panel.title = "Android image folder"
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            panel.allowsMultipleSelection = false
-            if panel.runModal() == .OK, let folder = panel.url { use(folder) }
-          }
+          Button("Choose Image Folder…", action: chooseFolder)
           .buttonStyle(.borderedProminent).controlSize(.large)
           Link("Image guide", destination: Self.guide)
         }
