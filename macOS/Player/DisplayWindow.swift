@@ -104,7 +104,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       self?.status.recordingSince = self?.captures.recordingSince
     }
     captures.onError = { [weak self] in self?.showError($0, title: $1) }
-    status.isVisible = { [weak self] in self?.visibleDisplay != nil }
     window.isReleasedWhenClosed = false
     window.collectionBehavior = [.managed, .fullScreenPrimary, .fullScreenAllowsTiling]
     window.backgroundColor = .black
@@ -200,7 +199,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard watching, !closing else { return }
     let wasVisible = visible
     visible = visibleDisplay != nil
-    if visible != wasVisible { surfaces.visibilityChanged(visible) }
+    if visible != wasVisible {
+      status.isVisible = visible
+      surfaces.visibilityChanged(visible)
+    }
     if WindowEvents.shared.update(self), wasVisible && !visible {
       input.releaseInput()
       // Rules 20 to 22 of SurfaceProtocol: a hidden window keeps its accepted
@@ -446,6 +448,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func setPaused(_ value: Bool) {
     paused = value
     captures.setPaused(value)
+    status.isPaused = value
     accessibilityWatch?.setPaused(value)
     if value { drops.cancel() }
     updateMessage()

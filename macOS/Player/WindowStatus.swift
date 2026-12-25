@@ -8,9 +8,8 @@ import QuartzCore
 /// asked for, two frame rates: the frames the window showed each second and
 /// the frames the engine published for its display.
 ///
-/// Nothing runs while there is nothing to show. Otherwise the line is written
-/// once a second. With the rates on, a window that can be seen also asks the
-/// engine for its counters once a second. A hidden one asks nothing.
+/// A visible window with the rates on asks for the engine's counters once a
+/// second. Covering the window or pausing Android stops both measurements.
 @MainActor
 final class WindowStatus {
   /// How often the line is written, and how often the engine is asked.
@@ -34,8 +33,12 @@ final class WindowStatus {
   }
   /// The engine lists `stats`. Without it only the window's own rate shows.
   var engineHasStats = false
-  /// Whether the window can be seen. Tells when to leave the engine alone.
-  var isVisible: () -> Bool = { true }
+  var isVisible = false {
+    didSet { if isVisible != oldValue { sync() } }
+  }
+  var isPaused = false {
+    didSet { if isPaused != oldValue { sync() } }
+  }
   private(set) var showsRates = false
 
   /// `control` is the window's own connection and `display` its engine display.
@@ -73,20 +76,24 @@ final class WindowStatus {
   /// Starts and stops the meter and the once-a-second writer to match what
   /// there is to show.
   private func sync() {
-    if showsRates, meter == nil {
+    let schedule = ReadoutSchedule(
+      visible: isVisible, paused: isPaused, showsRates: showsRates, recording: recordingSince != nil
+    )
+    if schedule.measuresRates, meter == nil {
       let meter = PresentationMeter()
       frames.onPresentation = { meter.record($0) }
       self.meter = meter
       isMeasuring = true
       published.reset()
-    } else if !showsRates, meter != nil {
+    } else if !schedule.measuresRates, meter != nil {
       frames.onPresentation = nil
       meter = nil
+      published.reset()
     }
     task?.cancel()
     task = nil
-    guard showsRates || recordingSince != nil else {
-      window.subtitle = ""
+    guard schedule.ticks else {
+      if window.subtitle != schedule.idleText { window.subtitle = schedule.idleText }
       return
     }
     task = Task { [weak self] in
@@ -114,23 +121,32 @@ final class WindowStatus {
     // The answer can arrive after the line was switched off or replaced.
     guard !Task.isCancelled else { return }
     line.recordingSeconds = recordingSince.map { CACurrentMediaTime() - $0 }
-    window.subtitle = line.text
+    let text = line.text
+    if window.subtitle != text { window.subtitle = text }
   }
 
   /// One `stats` query, for a window that can be seen. An engine that refuses
   /// the command is not asked again.
   private func publishedRate() async -> Double? {
-    guard engineHasStats, isVisible() else {
+    guard engineHasStats else {
       published.reset()
       return nil
     }
     do {
       let stats = try await control.stats()
-      guard let count = stats.displays[display]?.published else { return nil }
+      // A previous task can finish after the window has already resumed.
+      // Its count must not seed the fresh meter.
+      guard !Task.isCancelled, engineHasStats else { return nil }
+      guard let count = stats.displays[display]?.published else {
+        published.reset()
+        return nil
+      }
       return published.rate(count: count, at: CACurrentMediaTime())
     } catch EngineError.rejected {
+      guard !Task.isCancelled else { return nil }
       engineHasStats = false
     } catch {
+      guard !Task.isCancelled else { return nil }
       // A closed connection ends the window, and a malformed answer may be a passing one.
     }
     published.reset()

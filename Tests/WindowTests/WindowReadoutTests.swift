@@ -4,6 +4,27 @@ import Testing
 
 @Suite("The line under a window's title")
 struct WindowReadoutTests {
+  @Test(arguments: [false, true], [false, true])
+  func theMeterAndTimerStopWhenCoveredOrPaused(showsRates: Bool, recording: Bool) {
+    let running = ReadoutSchedule(
+      visible: true, paused: false, showsRates: showsRates, recording: recording)
+    #expect(running.measuresRates == showsRates)
+    #expect(running.ticks == (recording || showsRates))
+    #expect(running.idleText.isEmpty)
+    let hidden = ReadoutSchedule(
+      visible: false, paused: false, showsRates: showsRates, recording: recording)
+    #expect(!hidden.ticks && !hidden.measuresRates)
+    #expect(hidden.idleText == (recording ? "Recording waiting for the window to be visible" : ""))
+    let paused = ReadoutSchedule(
+      visible: true, paused: true, showsRates: showsRates, recording: recording)
+    #expect(!paused.ticks && !paused.measuresRates)
+    #expect(paused.idleText == (recording ? "Recording paused" : ""))
+    // Pausing while covered should leave the title untouched.
+    #expect(
+      ReadoutSchedule(visible: false, paused: true, showsRates: showsRates, recording: recording)
+        == hidden)
+  }
+
   @Test func nothingToSayIsAnEmptyLine() {
     #expect(WindowReadout().text.isEmpty)
   }

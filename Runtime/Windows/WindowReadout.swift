@@ -1,5 +1,25 @@
 import Foundation
 
+/// A covered recording holds the last picture. Explain it once, then leave the
+/// title alone until the window returns.
+package struct ReadoutSchedule: Equatable, Sendable {
+  package let measuresRates: Bool
+  package let ticks: Bool
+  package let idleText: String
+
+  package init(visible: Bool, paused: Bool, showsRates: Bool, recording: Bool) {
+    measuresRates = visible && !paused && showsRates
+    ticks = visible && !paused && (showsRates || recording)
+    if recording && !visible {
+      idleText = "Recording waiting for the window to be visible"
+    } else if recording && paused {
+      idleText = "Recording paused"
+    } else {
+      idleText = ""
+    }
+  }
+}
+
 /// The line under a window's title: a recording that runs and, if asked for,
 /// the frame rates.
 ///
