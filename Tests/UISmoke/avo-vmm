@@ -158,7 +158,10 @@ class WindowSimulator(Simulator):
             # The driver makes this file to stand for a disk that can't take the manifest.
             if Path(self.trace.name + ".unsaved").exists():
                 raise OSError("not saved: No space left on device")
-            instances.confirm(self.instance, int(line.split()[1]))
+            try:
+                instances.confirm(self.instance, int(line.split()[1]))
+            except (instances.Refusal, OSError) as error:
+                raise ValueError(f"not saved: {error}") from error
             self.log(confirmed=instances.state_line(self.instance))
             drop = Path(self.trace.name + ".drop-confirm")
             if drop.exists():

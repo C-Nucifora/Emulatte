@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
@@ -78,7 +79,39 @@ def started(folder, attempts):
     return True
 
 
-def read(instance, *, guarded=False):
+def valid_manifest(manifest):
+    """Check the whole live release before trusting a number marked for removal."""
+    current, previous = manifest["current"], manifest["previous"]
+    dropping = manifest.get("dropping")
+    limit, size = manifest["next"], manifest["data_size"]
+    if type(limit) is not int or limit < 1 or type(size) is not int:
+        return False
+    if current is None:
+        # A first start reserves its number before it has any disks.
+        return previous is None and dropping is None and size == 0
+    for number in (current, previous, dropping):
+        if number is not None and (type(number) is not int or not 0 < number < limit):
+            return False
+    if previous is not None and (previous >= current or dropping is not None):
+        return False
+    if dropping == current or size <= 0:
+        return False
+    labels = manifest["labels"]
+    if not isinstance(labels, dict) or set(labels) != {str(n) for n in (current, previous) if n}:
+        return False
+    if any(not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", label)
+           for label in labels.values()):
+        return False
+    for field in ("attempts", "rollback"):
+        if type(manifest[field]) is not int or manifest[field] < 0:
+            return False
+    key = manifest["key"]
+    if manifest["boot"] == "orange":
+        return key is None
+    return manifest["boot"] == "green" and isinstance(key, str) and bool(re.fullmatch(r"[0-9a-f]{64}", key))
+
+
+def read(instance):
     """The state word, the manifest if it is readable, and the reason for damage."""
     if (instance / "disks.manifest").exists() or (instance / "userdata.img").exists():
         return "old-layout", None, None
@@ -88,31 +121,26 @@ def read(instance, *, guarded=False):
         return ("damaged", None, "no-manifest") if folders else ("none", None, None)
     try:
         manifest = json.loads(path.read_text())
-        current, previous = manifest["current"], manifest["previous"]
-        size = manifest["data_size"]
+        if type(manifest["layout"]) is not int:
+            return "damaged", None, "manifest"
+        if manifest["layout"] != 1:
+            return "new-layout", None, None
+        if not valid_manifest(manifest):
+            return "damaged", None, "manifest"
     except (ValueError, KeyError, TypeError):
         return "damaged", None, "manifest"
-    if manifest.get("layout") != 1:
-        return "new-layout", None, None
+    current, previous = manifest["current"], manifest["previous"]
     named = [number for number in (current, previous) if number]
     dropping = manifest.get("dropping")
-    if dropping is not None:
-        numbers = named + [dropping]
-        if (not current or type(manifest.get("next")) is not int
-                or any(type(n) is not int or not 0 < n < manifest["next"] for n in numbers)
-                or len(set(numbers)) != len(numbers)):
-            return "damaged", None, "manifest"
     for number in named:
         folder = disks(instance, number)
         if not all((folder / name).is_file() for name in SYSTEM + DATA):
             return "damaged", None, "disks"
-        if (folder / "userdata.img").stat().st_size != size:
+        if folder.is_symlink() or any((folder / name).is_symlink() for name in SYSTEM + DATA):
             return "damaged", None, "disks"
-        if guarded or dropping is not None:
-            # The other simulated data disks have a fixed size.
-            if folder.is_symlink() or any((folder / name).is_symlink() for name in SYSTEM + DATA):
-                return "damaged", None, "disks"
-            if any((folder / name).stat().st_size != 1 << 20 for name in DATA if name != "userdata.img"):
+        for name in DATA:
+            size = manifest["data_size"] if name == "userdata.img" else 1 << 20
+            if (folder / name).stat().st_size != size:
                 return "damaged", None, "disks"
     # During cleanup the retired folder can still exist. The manifest names
     # exactly which one may go away while a reader is inspecting the others.
@@ -153,7 +181,7 @@ def state_line(instance):
 
 
 def describe(instance):
-    kind, manifest, reason = read(instance, guarded=True)
+    kind, manifest, reason = read(instance)
     clone = os.environ.get("SMOKE_CLONE", "yes")
     if kind == "none":
         return "state=none clone=" + clone
@@ -319,26 +347,41 @@ def asked_to_stop(instance):
         save(instance, manifest)
 
 
+def retirement_files(folder, *, guarded=False):
+    """Check every entry before removing any of them."""
+    try:
+        if stat.S_ISDIR(folder.lstat().st_mode):
+            entries = list(folder.iterdir())
+            if all(path.name in SYSTEM + DATA + ("started",) and stat.S_ISREG(path.lstat().st_mode)
+                   for path in entries):
+                return entries
+    except OSError:
+        pass
+    if guarded:
+        raise Refusal(80, "update", "not-unused", "cannot check the disks")
+    raise Refusal(81, "instance", "damaged")
+
+
 def clear_retired(instance, manifest):
     """Finish an interrupted removal before another change can replace its marker."""
     if (number := manifest.get("dropping")) is None:
         return
     folder = disks(instance, number)
     try:
-        entries = list(folder.iterdir())
-    except FileNotFoundError:
-        pass
-    else:
-        for path in entries:
-            if path.name not in SYSTEM + DATA + ("started",) or not stat.S_ISREG(path.lstat().st_mode):
-                raise Refusal(81, "instance", "damaged")
-        shutil.rmtree(folder)
+        if folder.exists():
+            for path in retirement_files(folder):
+                path.unlink()
+            # A file added after inspection must survive, along with the marker.
+            folder.rmdir()
+    except OSError as error:
+        raise Refusal(81, "instance", "damaged", str(error)) from error
     del manifest["dropping"]
     save(instance, manifest)
 
 
-def retire(instance, manifest, number):
-    """Publish the change before removing any files from the old release."""
+def retire(instance, manifest, number, *, guarded=False):
+    """Check before publishing, then remove only after readers can see the change."""
+    retirement_files(disks(instance, number), guarded=guarded)
     del manifest["labels"][str(number)]
     manifest["dropping"] = number
     save(instance, manifest)
@@ -348,13 +391,14 @@ def retire(instance, manifest, number):
 def confirm(instance, number):
     """The answer to `update-confirm <number>`, without "ok" or "error"."""
     kind, manifest, _ = read(instance)
+    unusable(kind)
     if manifest is None or manifest["current"] != number:
         raise ValueError("the current disks are %s" % (manifest["current"] if manifest else "gone"))
     if kind != "pending":
+        clear_retired(instance, manifest)
         return
     old = manifest["previous"]
     release = facts(disks(instance, number))
-    clear_retired(instance, manifest)
     manifest.update(previous=None, attempts=0, rollback=max(manifest["rollback"], release["rollback"]))
     retire(instance, manifest, old)
 
@@ -419,7 +463,7 @@ def revert(instance, key, minimum=0, if_unstarted=None):
 
 def go_back(instance, key, minimum, if_unstarted):
     try:
-        kind, manifest, _ = read(instance, guarded=if_unstarted is not None)
+        kind, manifest, _ = read(instance)
     except OSError as error:
         if if_unstarted is None:
             raise
@@ -442,6 +486,5 @@ def go_back(instance, key, minimum, if_unstarted):
         raise Refusal(78, "verified boot: vbmeta", "rollback")
     if previous["behaviour"] in ("refuse", "unsigned"):
         raise Refusal(78, "verified boot: vbmeta", "hash")
-    clear_retired(instance, manifest)
     manifest.update(current=old, previous=None, attempts=0)
-    retire(instance, manifest, new)
+    retire(instance, manifest, new, guarded=if_unstarted is not None)

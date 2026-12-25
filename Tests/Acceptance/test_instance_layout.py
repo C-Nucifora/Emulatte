@@ -1,8 +1,10 @@
 """The simulated engine's instances and updates, which the UI smoke test walks."""
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
-import shutil
+import runpy
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -10,9 +12,11 @@ import unittest
 from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(TESTS / "UISmoke"), str(TESTS / "Fixtures")]
+sys.path[:0] = [str(TESTS / "UISmoke"), str(TESTS / "Fixtures"), str(TESTS / "Acceptance")]
 import image_fixture
 import instances
+from protocol import command, connect
+import sim
 
 ENGINE = TESTS / "UISmoke/avo-vmm"
 
@@ -178,7 +182,7 @@ class InstanceLayoutTests(unittest.TestCase):
 
     def test_state_tolerates_only_the_folder_being_retired(self):
         self.start(self.images(1001))
-        remove = shutil.rmtree
+        remove = Path.rmdir
 
         def inspect(folder):
             seen.append(instances.state_line(self.instance))
@@ -186,7 +190,7 @@ class InstanceLayoutTests(unittest.TestCase):
             extra.mkdir()
             self.assertEqual(instances.state_line(self.instance),
                              "state=damaged reason=unknown-disks")
-            extra.rmdir()
+            remove(extra)
             remove(folder)
             seen.append(instances.state_line(self.instance))
 
@@ -195,7 +199,7 @@ class InstanceLayoutTests(unittest.TestCase):
                 self.assertEqual(self.update(self.images(1002))[0], 0)
                 current = int(self.state()["current"])
                 seen = []
-                with patch.object(shutil, "rmtree", inspect):
+                with patch.object(Path, "rmdir", inspect):
                     if revert:
                         instances.revert(self.instance, self.key)
                     else:
@@ -214,16 +218,16 @@ class InstanceLayoutTests(unittest.TestCase):
                 pending = self.state()
                 number = int(pending["current" if revert else "previous"])
                 retired = instances.disks(self.instance, number)
-                with patch.object(shutil, "rmtree", side_effect=PermissionError) as remove:
-                    with self.assertRaises(PermissionError):
+                with patch.object(Path, "unlink", autospec=True, side_effect=PermissionError) as remove:
+                    with self.assertRaises(instances.Refusal):
                         if revert:
                             instances.revert(self.instance, self.key)
                         else:
                             instances.confirm(self.instance, int(pending["current"]))
                     before = (self.instance / instances.MANIFEST).read_bytes()
-                    with self.assertRaises(PermissionError):
+                    with self.assertRaises(instances.Refusal):
                         instances.update(self.instance, self.images(1003), self.key, "third")
-                    remove.assert_called_with(retired)
+                    self.assertEqual(remove.call_args.args[0].parent, retired)
                     self.assertEqual((self.instance / instances.MANIFEST).read_bytes(), before)
                 self.assertEqual(self.state()["state"], "confirmed")
                 (retired / "boot.img").unlink()
@@ -232,27 +236,120 @@ class InstanceLayoutTests(unittest.TestCase):
                 instances.confirm(self.instance, int(self.state()["current"]))
                 self.assertEqual(self.state()["state"], "confirmed")
 
-    def test_interrupted_cleanup_preserves_unknown_files_and_active_disks(self):
+    def test_confirmation_refuses_an_unexpected_file_until_it_is_removed(self):
         self.start(self.images(1001))
         self.assertEqual(self.update(self.images(1002))[0], 0)
         pending = self.state()
         old = instances.disks(self.instance, int(pending["previous"]))
         extra = old / "unexpected"
         extra.write_bytes(b"keep")
+        # Load the smoke engine without leaving its service installed in other tests.
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(sys, "path", sys.path.copy()))
+            stack.enter_context(patch.object(sim, "Service", sim.Service))
+            stack.enter_context(patch.object(socketserver.ThreadingUnixStreamServer, "daemon_threads", True))
+            engine = stack.enter_context(runpy.run_path(str(ENGINE))["WindowSimulator"](self.root))
+            engine.trace = stack.enter_context((self.root / "trace").open("w"))
+            engine.instance = self.instance
+            sock = connect(stack, self.root / "control.sock", 2)
+            replies = stack.enter_context(sock.makefile("rb"))
+            confirm = "update-confirm " + pending["current"]
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "error not saved: "):
+                    command(sock, replies, confirm)
+                self.assertEqual(self.state(), pending)
+                self.assertEqual(extra.read_bytes(), b"keep")
+            self.assertTrue(self.start(self.images(1002))[1])
+            extra.unlink()
+            command(sock, replies, confirm)
+        self.assertFalse(old.exists())
+
+    def test_revert_keeps_an_unexpected_file_and_both_releases(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        current = int(pending["current"])
+        extra = instances.disks(self.instance, current) / "unexpected"
+        extra.write_bytes(b"keep")
+        self.assert_guard_refused(current)
+        self.assertEqual(self.revert()[0], 81)
+        self.assertEqual(self.state(), pending)
+        self.assertEqual(extra.read_bytes(), b"keep")
+
+    def test_cleanup_never_unlinks_a_file_added_after_inspection(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        _, manifest, _ = instances.read(self.instance)
+        current = manifest["current"]
+        old = instances.disks(self.instance, manifest["previous"])
+        extra = old / "unexpected"
+        unlink = Path.unlink
+
+        def add_file(path):
+            if not extra.exists():
+                extra.write_bytes(b"keep")
+            unlink(path)
+
+        with patch.object(Path, "unlink", add_file):
+            with self.assertRaises(instances.Refusal):
+                instances.confirm(self.instance, current)
+        self.assertEqual(self.state()["state"], "confirmed")
         with self.assertRaises(instances.Refusal):
-            instances.confirm(self.instance, int(pending["current"]))
+            instances.confirm(self.instance, current)
         self.assertEqual(self.update(self.images(1003))[0], 81)
         self.assertEqual(extra.read_bytes(), b"keep")
         extra.unlink()
-        _, manifest, _ = instances.read(self.instance)
-        active = instances.disks(self.instance, manifest["current"])
-        for number in (manifest["current"], manifest["next"], True):
-            with self.subTest(number=number):
-                instances.save(self.instance, dict(manifest, dropping=number))
+        instances.confirm(self.instance, current)
+        self.assertFalse(old.exists())
+        self.assertNotIn("dropping", instances.read(self.instance)[1])
+
+    def test_damaged_manifest_cannot_discard_either_release(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        _, pending, _ = instances.read(self.instance)
+        current, previous = pending["current"], pending["previous"]
+        active = instances.disks(self.instance, current)
+        old = instances.disks(self.instance, previous)
+        with (active / "userdata.img").open("r+b") as disk:
+            disk.write(b"new data")
+
+        def contents():
+            with (active / "userdata.img").open("rb") as new, (old / "userdata.img").open("rb") as saved:
+                return new.read(instances.HEAD), saved.read(instances.HEAD)
+
+        original = contents()
+        for change in (dict(previous=current), dict(current=str(current)), dict(previous=True),
+                       dict(labels={str(previous): "first", str(current): 2}), dict(attempts=False)):
+            with self.subTest(change=change):
+                instances.save(self.instance, dict(pending, **change))
                 self.assertEqual(self.state(), dict(state="damaged", reason="manifest"))
+                self.assertEqual(self.revert("--if-unstarted", current)[0], 80)
+                self.assertEqual(self.revert()[0], 81)
+                with self.assertRaises(instances.Refusal):
+                    instances.confirm(self.instance, current)
+                self.assertEqual(contents(), original)
+
+        instances.save(self.instance, pending)
+        with patch.object(Path, "unlink", side_effect=PermissionError):
+            with self.assertRaises(instances.Refusal):
+                instances.confirm(self.instance, current)
+        _, manifest, _ = instances.read(self.instance)
+        for change in (dict(dropping=current), dict(dropping=manifest["next"]), dict(dropping=True),
+                       dict(labels={}), dict(labels={str(current): 2}), dict(rollback=None)):
+            with self.subTest(change=change):
+                instances.save(self.instance, dict(manifest, **change))
+                self.assertEqual(self.state(), dict(state="damaged", reason="manifest"))
+                with self.assertRaises(instances.Refusal):
+                    self.start(self.images(1002))
                 self.assertEqual(self.update(self.images(1003))[0], 81)
-                self.assertTrue((active / "userdata.img").is_file())
-                self.assertTrue((old / "userdata.img").is_file())
+                self.assertEqual(contents(), original)
+
+        instances.save(self.instance, manifest)
+        os.truncate(active / "metadata.img", 5)
+        self.assertEqual(self.state(), dict(state="damaged", reason="disks"))
+        with self.assertRaises(instances.Refusal):
+            self.start(self.images(1002))
+        self.assertEqual(contents(), original)
 
     def test_a_failed_manifest_save_keeps_both_folders(self):
         self.start(self.images(1001))
@@ -355,8 +452,10 @@ class InstanceLayoutTests(unittest.TestCase):
                     self.assertTrue(error.startswith("error: update: not-unused: "), error)
                     self.assertEqual(manifest.read_bytes(), before)
                     self.assertTrue(all(path.is_dir() for path in folders))
-                    if name == "userdata.img":
-                        self.assertEqual(self.revert()[0], 81)
+                    self.assertEqual(self.revert()[0], 81)
+                    with self.assertRaises(instances.Refusal):
+                        instances.confirm(self.instance, int(current))
+                    self.assertEqual(manifest.read_bytes(), before)
                     saved.replace(disk)
         self.assertEqual(self.state(), state)
 
