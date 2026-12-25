@@ -223,7 +223,9 @@ public final class DisplayLease: Sendable {
     abandoned(session: session, pid: pid, support: PlayerPaths.support)
   }
 
-  static func abandoned(session: UUID, pid: pid_t, support: URL) -> [DisplayLease] {
+  static func abandoned(
+    session: UUID, pid: pid_t, support: URL, patience: Duration = reclaimPatience
+  ) -> [DisplayLease] {
     let owner = Array(Self.owner(session, pid).utf8)
     return (1..<16).compactMap { index in
       let path = support.appending(path: "Displays/\(index).lock").path
@@ -234,7 +236,7 @@ public final class DisplayLease: Sendable {
         return bytes.withUnsafeMutableBytes({ pread(fd, $0.baseAddress, $0.count, 0) })
           == owner.count && bytes.dropLast().elementsEqual(owner)
       }
-      let deadline = ContinuousClock.now + reclaimPatience
+      let deadline = ContinuousClock.now + patience
       // A display with another owner is not worth waiting for. Look again under
       // the lock, because a new owner can write its name until then.
       while isRecorded() {

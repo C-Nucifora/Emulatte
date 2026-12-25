@@ -90,8 +90,13 @@
         let engine = LockFile.open(path, O_RDONLY)
         try #require(engine >= 0)
         #expect(flock(engine, LOCK_SH | LOCK_NB) == 0)
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { close(engine) }
-        #expect(locks.abandoned().map(\.index) == [index])
+        #expect(locks.abandoned(patience: .zero).isEmpty)
+        // A thread of its own, because other tests can keep the shared ones busy.
+        Thread.detachNewThread {
+          usleep(5_000)
+          close(engine)
+        }
+        #expect(locks.abandoned(patience: .seconds(30)).map(\.index) == [index])
       }
     }
 
@@ -131,8 +136,10 @@
       try DisplayLease(session: session, occupiedPorts: occupiedPorts, support: support)
     }
 
-    func abandoned(pid: pid_t = getpid()) -> [DisplayLease] {
-      DisplayLease.abandoned(session: session, pid: pid, support: support)
+    func abandoned(
+      pid: pid_t = getpid(), patience: Duration = DisplayLease.reclaimPatience
+    ) -> [DisplayLease] {
+      DisplayLease.abandoned(session: session, pid: pid, support: support, patience: patience)
     }
   }
 
