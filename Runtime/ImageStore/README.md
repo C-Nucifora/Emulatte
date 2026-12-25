@@ -1,8 +1,16 @@
 # Install Android images
 
-Add ImageStore to the app target when wiring setup. Pass a dedicated private
-folder on the destination volume, the app version and the public keys shipped
-with the app. Never download the keys with the package.
+The app uses ImageStore for first-run setup and updates on the Android Runtime
+page. `PlayerCore` depends on it. [ImageSource](../../Shared/PlayerCore/ImageSource.swift)
+creates the store in the app's support folder, with the app version and the
+address and public keys from Info.plist. A development build can take a test
+address and key from its environment, which get a store of their own.
+[ImageSourceModel](../../Shared/PlayerCore/ImageSourceModel.swift) runs the steps
+and explains each error.
+
+Any other caller passes a dedicated private folder on the destination volume, the
+app version and the public keys shipped with the app. Never download the keys
+with the package.
 
 ```swift
 import CryptoKit
@@ -28,9 +36,16 @@ The space error includes required and available bytes.
 install. It checks the stored manifest against the pinned keys each time. A
 damaged or edited record, or one signed by a key the app no longer has, throws
 `untrustedRecord`. Installing repairs it and keeps the image files that still
-match. Until then the client has no installed sequence to compare with.
-The check does not read the image files. After an import, compare the digest of
-the copied images with `identity` before starting Android.
+match. Until then the client has no installed sequence to compare with. The app
+treats such a record as missing. It offers **Repair Images** if Android already
+runs from the offered release, and the ordinary download on a first run. Only
+`ImageSource.minimumSequence` then keeps an older release out.
+
+The check does not read the image files, which can have changed since. So the app
+passes `identity` to the instance importer, which hashes its own copy and refuses
+a different one before it creates an instance. That covers every import from the
+store's folder. A folder the user chose has no signed identity, and the engine
+checks its images.
 `try await store.release(at: packageURL)` checks the signed manifest, app
 version and installed sequence without fetching chunks. Installation repeats
 the checks under the folder lock. Both calls refuse a lower sequence unless
