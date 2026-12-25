@@ -51,11 +51,14 @@
     @Test func imageFeaturesIncludeOnlyReportedWords() async throws {
       let image = #"{"v":1,"ok":true,"image":{"revision":"","payloadSHA256":"","stockBuild":"","#
         + #""fingerprint":"","release":"","sdk":"","type":"","securityPatch":"""#
-      let cases: [(String, Set<String>)] = [
+      let cases: [(String, Set<String>?)] = [
         (#"{"v":1,"ok":false,"error":"unknown operation"}"#, []),
         (image + "}}", []),
         (image + #","features":[]}}"#, []),
         (image + #","features":["external-camera","future"]}}"#, ["external-camera", "future"]),
+        // Android gave no answer, so the saved one must stay.
+        (#"{"v":1,"ok":false,"error":"Android could not complete the request."}"#, nil),
+        (#"{"v":1,"ok":true}"#, nil),
       ]
       for (reply, expected) in cases {
         try await withGuest(

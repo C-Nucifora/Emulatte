@@ -58,6 +58,59 @@ public struct AlertGate {
   }
 }
 
+/// What the person did with alerts whose notifications Android still has. Decides only.
+public struct AlertResponses {
+  /// Making a launcher and starting its app takes seconds. A click older than this is forgotten, so
+  /// opening the app later for another reason cannot act on it.
+  static let clickLifetime = Duration.seconds(60)
+
+  private struct Click {
+    let app: GuestApp
+    let made: ContinuousClock.Instant
+
+    func waits(_ now: ContinuousClock.Instant) -> Bool { now - made < AlertResponses.clickLifetime }
+  }
+
+  private var clicks: [String: Click] = [:]
+  private var cleared: Set<String> = []
+
+  public init() {}
+
+  /// False while an earlier click on the alert still waits for its app's window.
+  public mutating func click(
+    _ id: String, app: GuestApp, now: ContinuousClock.Instant = .now
+  ) -> Bool {
+    if let click = clicks[id], click.waits(now) { return false }
+    clicks[id] = Click(app: app, made: now)
+    return true
+  }
+
+  /// The alerts to open now that this app has a window. Each click counts once.
+  public mutating func windowReady(
+    for app: String, now: ContinuousClock.Instant = .now
+  ) -> [(id: String, app: GuestApp)] {
+    let found = clicks.filter { $0.value.app.id == app }
+    for id in found.keys { clicks[id] = nil }
+    return found.filter { $0.value.waits(now) }.map { ($0.key, $0.value.app) }
+  }
+
+  /// Android may keep a notification that the person cleared here, such as an ongoing one.
+  public mutating func clear(_ id: String) {
+    clicks[id] = nil
+    cleared.insert(id)
+  }
+
+  /// True if the next version must arrive without a banner or sound.
+  public func wasCleared(_ id: String) -> Bool { cleared.contains(id) }
+
+  public mutating func remove(_ id: String) {
+    clicks[id] = nil
+    cleared.remove(id)
+  }
+
+  public mutating func removeAll() { self = Self() }
+}
+
 enum AlertText {
   /// Removes characters that can reorder or hide text, then cuts it to `limit` UTF-16 units
   /// without splitting a character. Line breaks become spaces unless `lines` is set.

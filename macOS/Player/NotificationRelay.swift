@@ -20,7 +20,6 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     var latest: Content
     var shown: Content?
     var delivering = false
-    var opening: GuestApp?
 
     init(_ content: Content) { latest = content }
   }
@@ -52,6 +51,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
   private var paused = false
   private var alerts: [String: Alert] = [:]
   private var gate = AlertGate()
+  private var responses = AlertResponses()
 
   override init() {
     super.init()
@@ -184,6 +184,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     Self.withdraw(alerts.values.map(\.identifier))
     alerts.removeAll()
     gate.removeAll()
+    responses.removeAll()
   }
 
   private func follow(_ guest: GuestClient, after delay: Duration = .zero) {
@@ -285,6 +286,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
           text: text), id: id)
     case .removed(let id):
       gate.remove(id)
+      responses.remove(id)
       if let alert = alerts.removeValue(forKey: id) { Self.withdraw([alert.identifier]) }
     case .disconnected:
       // Android also sends this after the user revokes access.
@@ -321,8 +323,9 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
         return
       }
       let content = alert.latest
+      let quiet = alert.shown != nil || responses.wasCleared(id)
       do {
-        try await Self.add(content, identifier: alert.identifier, isUpdate: alert.shown != nil)
+        try await Self.add(content, identifier: alert.identifier, isUpdate: quiet)
       } catch {
         guard alerts[id] === alert else { return }
         if alert.latest != content { continue }
@@ -379,12 +382,12 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
 
   private func respond(to identifier: String, dismiss: Bool) async {
     guard listening, let session,
-      let (id, alert) = alerts.first(where: { $0.value.identifier == identifier }),
-      alert.opening == nil
+      let (id, alert) = alerts.first(where: { $0.value.identifier == identifier })
     else { return }
     if dismiss {
       alerts[id] = nil
       gate.remove(id)
+      responses.clear(id)
       let run = run
       do {
         try await session.guest.dismissNotification(id)
@@ -408,8 +411,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     }
     // Launch Services asks an existing launcher to show its window. A new launcher
     // must finish its normal Android launch before the content intent can run.
-    alert.opening = app
-    model.launch(app)
+    if responses.click(id, app: app) { model.launch(app) }
   }
 
   private static func launcherID(_ process: NSRunningApplication) -> String? {
@@ -426,8 +428,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
   }
 
   @objc private func windowReady(_ note: Notification) {
-    guard listening, let session, alerts.values.contains(where: { $0.opening != nil }),
-      let message = note.object as? String,
+    guard listening, let session, let message = note.object as? String,
       let model = (NSApp.delegate as? LibraryDelegate)?.model
     else { return }
     let parts = message.split(separator: ":")
@@ -436,9 +437,8 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       let appID = Self.launcherID(launcher),
       DisplayLease.owns(port: port, session: session.id, pid: pid)
     else { return }
-    for (id, alert) in alerts {
-      guard let app = alert.opening, app.id == appID else { continue }
-      alert.opening = nil
+    for (id, app) in responses.windowReady(for: appID) {
+      guard let alert = alerts[id] else { continue }
       Task {
         do {
           let displays = try await session.guest.displays().filter { $0.port == port }

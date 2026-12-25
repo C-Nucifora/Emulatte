@@ -180,6 +180,47 @@
       #expect(delays("a", burst + 1, at: start + .seconds(3600)) == free + [.seconds(1)])
     }
 
+    @Test func aClickOpensOnceAndOnlyInItsOwnAppWindow() {
+      let notes = GuestApp(package: "com.example.notes", activity: ".Notes", label: "Notes")
+      let mail = GuestApp(package: "com.example.mail", activity: ".Mail", label: "Mail")
+      var responses = AlertResponses()
+      let first = responses.click("a", app: notes)
+      let again = responses.click("a", app: notes)
+      let other = responses.click("b", app: mail)
+      #expect(first && other)
+      #expect(!again)
+      let opened = responses.windowReady(for: notes.id)
+      #expect(opened.map { $0.id } == ["a"])
+      #expect(opened.map { $0.app } == [notes])
+      let repeated = responses.windowReady(for: notes.id)
+      #expect(repeated.isEmpty)
+      responses.remove("b")
+      let removed = responses.windowReady(for: mail.id)
+      #expect(removed.isEmpty)
+    }
+
+    @Test func aClickWhoseWindowNeverOpenedDoesNotFireLater() {
+      let app = GuestApp(package: "com.example.notes", activity: ".Notes", label: "Notes")
+      var responses = AlertResponses()
+      let start = ContinuousClock.now
+      let first = responses.click("a", app: app, now: start)
+      #expect(first)
+      let late = responses.windowReady(for: app.id, now: start + .seconds(3600))
+      #expect(late.isEmpty)
+      let next = responses.click("a", app: app, now: start + .seconds(3600))
+      let retry = responses.click("a", app: app, now: start + .seconds(7200))
+      #expect(next && retry)
+    }
+
+    @Test func anAlertThatAndroidKeepsReturnsQuietly() {
+      var responses = AlertResponses()
+      responses.clear("a")
+      #expect(responses.wasCleared("a"))
+      #expect(!responses.wasCleared("b"))
+      responses.remove("a")
+      #expect(!responses.wasCleared("a"))
+    }
+
     @Test func cancellingAnIdleWatchClosesTheConnection() async throws {
       try await withGuest(
         script: { guest in

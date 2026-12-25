@@ -100,7 +100,7 @@ Choose one Mac folder at a time. Android can read, edit and add files in that fo
 Opting in grants Emulatte Guest Service broad notification access. It filters alerts before sending them to the Mac. The player remembers your choice per VM.
 
 1. Under **Show public Android notifications**, click **Turn On…**. Allow Emulatte notifications on macOS. If **Android System** opens, grant Emulatte Guest Service notification access there and click **Turn On…** again. Denying either permission should leave mirroring off.
-2. With Android unlocked, trigger a new public alert. Check its app name, title and text in Notification Center. Dismissing it in Android should remove it on the Mac. Private, sensitive and local-only alerts should stay in Android.
+2. With Android unlocked, trigger a new public alert. Check its app name, title and text in Notification Center. Dismissing it in Android should remove it on the Mac. Private, sensitive and local-only alerts should stay in Android. Click an alert. Its app window should open at the matching content. If no window opens within 60 seconds, the click is dropped.
 3. Trigger another public alert, then click **Pause** in **Android Runtime**. Check that mirrored alerts clear from Notification Center. Locking Android, stopping it or losing the connection should also clear them.
 4. Click **Resume** and unlock Android. Check that a fresh alert appears and old alerts stay cleared. Click **Turn Off** in **Sharing**. The alert should disappear and new ones should stay in Android. Revoke notification access separately in Android Settings.
 
