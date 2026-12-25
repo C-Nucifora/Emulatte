@@ -408,6 +408,35 @@ struct SurfaceViewTests {
     #expect(view.presenter?.layer.superlayer === view.layer)
   }
 
+  @Test func blankingHidesTheLayerUntilAnActiveDrawLetsGo() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    try DetachedLayer(device, size: 64).requireDrawables()
+    let frames = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: device, send: log.append)
+    view.install(frames)
+    let old = try #require(view.presenter?.layer)
+    let gate = DispatchSemaphore(value: 0)
+    let drawing = Mutex(false)
+    view.visibility = { true }
+    view.onFrame = { _ in
+      drawing.withLock { $0 = true }
+      gate.wait()
+    }
+    let frame = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 0)
+    do {
+      defer { gate.signal() }
+      view.signalNewFrame(frame)
+      try await eventually { drawing.withLock { $0 } }
+      view.onFrame = nil
+      view.blank()
+      #expect(old.isHidden && old.superlayer === view.layer)
+      #expect(log.commands.isEmpty)
+    }
+    try await eventually { old.superlayer == nil && log.commands.contains(.release(frame)) }
+    #expect(log.commands == [.release(frame)])
+    #expect(view.presenter?.layer.superlayer === view.layer)
+  }
+
   @Test func layoutNeverWritesTheDrawableSize() throws {
     let offer = surfaceOffer()
     let device = try #require(MTLCreateSystemDefaultDevice())
