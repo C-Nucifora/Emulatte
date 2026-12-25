@@ -238,6 +238,10 @@ def exercise(driver, output, home, stack, send_input):
     watch = select.kevent(engine, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
                           fflags=select.KQ_NOTE_EXIT | 0x04000000)
     exits.control([watch], 0)
+    if send_input:
+        from input_smoke import Guest, exercise_input, install_profile
+        simulator = Guest(Path(events()[0]["runtime"]), timeout=30)
+        profile = install_profile(session.parent / "Controls", library["Plum"]["package"])
     bundles = {}
     for label in ("Lime", "Plum"):
         bundles[label] = open_app(label, launch_services=label == "Plum")
@@ -273,7 +277,6 @@ def exercise(driver, output, home, stack, send_input):
         check(width == guest["width"] and 20 <= title_height <= 40, (row, guest))
         capture(row["window"], output / f"{label}.png")
 
-    # Each app has the game controls items. No profile exists, so nothing is saved for them.
     controls = {"Edit Game Controls\u2026", "Enable Game Controls", "Shake"}
     captures = {"Save Screenshot", "Copy Screenshot", "Start Recording"}
     for label in bundles:
@@ -296,6 +299,8 @@ def exercise(driver, output, home, stack, send_input):
     tool("restore", running["Plum"].pid)
     wait("Restored window subscribed again", lambda: commands().count(subscription) > starts)
 
+    if send_input:
+        simulator.call("test.hold", port=port)
     delta = (96, -80)
     tool("resize", running["Plum"].pid, *delta)
     dx, dy = (int(change * rows[1]["scale"]) for change in delta)
@@ -307,10 +312,9 @@ def exercise(driver, output, home, stack, send_input):
     old_width, old_height = rows[1]["frame"]
     check(resized["frame"] == [old_width + dx, old_height + dy], resized)
     if send_input:
-        left, top = resized["corner"]
-        for x, y in ((left + 60, top + 100), (left + 120, top + 140)):
-            tool("hid", "move", x, y)
-            wait(f"HID pointer at {x} {y}", lambda: tool("hid", "pointer") == f"{x} {y}")
+        exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
+                       resized, width, height)
+        simulator.call("test.resize")
     tool("menu", manager, "Pause Android")
     wait("Menu pause", lambda: "pause" in commands())
     tool("menu", manager, "Resume Android")
@@ -332,6 +336,9 @@ def exercise(driver, output, home, stack, send_input):
     for label in ("Lime", "Plum"):
         wait(f"{label} recovered by itself", lambda: not complains(label))
     quit("Plum")
+    if send_input:
+        profile.unlink()
+        profile.parent.rmdir()
     changes = [line for line in commands() if line.startswith(f"display {port} ")]
     check(changes[1:] == [final, f"display {port} off"], changes)
     check(commands().count("pause") == 1 and inspect("Lime") == rows[:1],

@@ -1,0 +1,166 @@
+"""Post system events on the hosted Mac and check what reached the two sockets."""
+
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
+from protocol import Guest
+
+
+def install_profile(folder, package):
+    folder.mkdir()
+    file = folder / f"{package}.json"
+    tap = dict(id="tap", label="Tap", type="tap", at=dict(x=0.25, y=0.75), bindings=[dict(key=0)])
+    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap])))
+    return file
+
+
+def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height):
+    port = launch["port"]
+    lift = f"touch {port}"
+
+    def hid(*args):
+        return tool("hid", *args)
+
+    def focus(label):
+        pid = running[label].pid
+        hid("focus", pid)
+        wait(f"{label} is key", lambda: hid("focused", pid) == "yes")
+
+    def tap(code, *flags):
+        hid("press", code, *flags)
+        hid("release", code, *flags)
+
+    def move(point):
+        hid("move", *point)
+        x, y = point
+        wait(f"HID pointer at {x} {y}", lambda: hid("pointer") == f"{x} {y}")
+
+    # WindowServer includes the title bar. The old portrait picture now fits by
+    # height, with equal margins. Work in screen points from its top left.
+    scale = window["scale"]
+    left, top = window["corner"]
+    top += (window["frame"][1] - height) / scale
+    picture_height = height / scale
+    picture_width = picture_height * launch["width"] / launch["height"]
+    if picture_width >= width / scale:
+        raise RuntimeError(f"Expected side margins in {window}")
+    left += (width / scale - picture_width) / 2
+
+    def point(x, y):
+        return round(left + x * picture_width), round(top + y * picture_height)
+
+    def contact(at):
+        x, y = at
+        u = int((x - left) * 32767 / picture_width + 0.5)
+        v = int((y - top) * 32767 / picture_height + 0.5)
+        return f"{lift} 1:{u}:{v}"
+
+    # Keep one cursor across the whole test. Extra contacts on either port,
+    # duplicate releases and raw keys leaking from text or controls all count.
+    def inputs():
+        result = []
+        for event in events():
+            if event.get("command", "").startswith(("key ", "touch ")):
+                result.append(event["command"])
+            if "text" in event:
+                result.append((event["port"], event["text"]))
+        return result
+
+    def take(description, count):
+        nonlocal cursor
+
+        def received():
+            found = inputs()[cursor:]
+            return found if len(found) >= count else None
+
+        actual = wait(description, received)
+        cursor += count
+        return actual
+
+    def expect(description, *expected):
+        actual = take(description, len(expected))
+        if actual != list(expected):
+            raise RuntimeError(f"{description} expected {expected}, got {actual}")
+
+    def click(at):
+        move(at)
+        hid("down", *at)
+        hid("up", *at)
+        expect("Click and lift", contact(at), contact(at), lift)
+
+    focus("Lime")
+    focus("Plum")
+    cursor = len(inputs())
+    center = point(0.5, 0.5)
+    move(center)
+    hid("scroll", *center)
+    tap(0)  # Bound A
+    tap(1)  # Unbound S
+    wait("Plum asks for a click", lambda: "Click inside this window to type" in texts("Plum"))
+    # The first click must be the first input. Its lift fences the earlier events.
+    click(point(0.27, 0.31))
+    start, middle, end = point(0.71, 0.25), point(0.42, 0.58), point(0.33, 0.79)
+    move(start)
+    hid("down", *start)
+    try:
+        expect("Drag began", contact(start))
+        hid("drag", *middle)
+        expect("Drag moved before mouse up", contact(middle))
+    finally:
+        hid("up", *end)
+    expect("Drag ended", contact(end), lift)
+
+    move(center)
+    hid("scroll", *center)
+    first, second, last = take("Scroll stroke", 3)
+    if (first != contact(center) or last != lift or first == second
+            or first.rpartition(":")[0] != second.rpartition(":")[0]):
+        raise RuntimeError(f"Expected a vertical stroke on Plum, got {first}, {second}, {last}")
+
+    tap(1)
+    tap(2, "shift")
+    tap(3)
+    expect("S then Shift D then F", "key 31 1", "key 31 0", "key 42 1", "key 32 1",
+           "key 32 0", "key 42 0", "key 33 1", "key 33 0")
+    hid("press", 1)
+    try:
+        hid("press", 2)
+        expect("Two keys held", "key 31 1", "key 32 1")
+        focus("Lime")
+        released = take("Plum released both before physical key up", 2)
+        if sorted(released) != ["key 31 0", "key 32 0"]:
+            raise RuntimeError(f"Wrong releases on focus loss {released}")
+    finally:
+        hid("release", 2)
+        hid("release", 1)
+
+    focus("Plum")
+    tap(0)
+    wait("Plum needs another click", lambda: "Click inside this window to type" in texts("Plum"))
+    click(point(0.6, 0.36))
+    tap(0)
+    expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
+
+    def editor(password):
+        guest.call("test.editor", port=port, password=password)
+        state = "yes" if password else "no"
+        wait(f"Secure event input {state}", lambda: hid("secure") == state)
+
+    def commit(sequence, text, **fields):
+        return port, dict(v=1, op="commit", seq=sequence, text=text, **fields)
+
+    wait("Plum has a text session", lambda: any(e.get("attached") == port for e in events()))
+    editor(True)
+    tap(0, "substitute")
+    expect("Password used the layout", commit(1, "a"))
+    editor(False)
+    tap(0, "substitute")
+    tap(123)  # Left arrow
+    expect("Mac text before Left", commit(2, "q"), "key 105 1", "key 105 0")
+    tap(0)
+    tap(1)
+    tap(124)  # Right arrow
+    expect("Text names both preceding keys", commit(3, "a", keys=[105, -105]),
+           commit(4, "s"), "key 106 1", "key 106 0")

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CryptoKit
 
 func fail(_ message: String) -> Never {
@@ -130,11 +131,44 @@ case "hid":
   case "pointer":
     guard let point = CGEvent(source: nil)?.location else { fail("Cannot read the pointer") }
     print(Int(point.x), Int(point.y))
-  case "move":
+  case "focus":
+    let app = AXUIElementCreateApplication(pid_t(args[3])!)
+    guard AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+      == .success else { fail("Cannot bring the launcher forward") }
+  case "focused":
+    let pid = pid_t(args[3])!
+    if NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      attribute(appWindow(pid), kAXMainAttribute) as? Bool == true
+    { print("yes") }
+  case "secure":
+    print(IsSecureEventInputEnabled() ? "yes" : "no")
+  case "move", "down", "drag", "up", "scroll":
     let point = CGPoint(x: Int(args[3])!, y: Int(args[4])!)
+    let types: [String: CGEventType] = [
+      "move": .mouseMoved, "down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp,
+    ]
+    let event: CGEvent?
+    if let type = types[args[2]] {
+      event = CGEvent(
+        mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+      event?.setIntegerValueField(.mouseEventClickState, value: 1)
+    } else {
+      event = CGEvent(
+        scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)
+      event?.location = point
+    }
+    guard let event else { fail("Cannot create a pointer event") }
+    event.post(tap: .cghidEventTap)
+  case "press", "release":
     guard let event = CGEvent(
-      mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
-    else { fail("Cannot create a mouse event") }
+      keyboardEventSource: nil, virtualKey: CGKeyCode(args[3])!, keyDown: args[2] == "press")
+    else { fail("Cannot create a key event") }
+    event.flags = args.contains("shift") ? .maskShift : []
+    if args.contains("substitute") {
+      // The text system sees q. The password path reads the physical A key instead.
+      var unit: UniChar = 0x71
+      event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
+    }
     event.post(tap: .cghidEventTap)
   default:
     fail("Unknown HID action")

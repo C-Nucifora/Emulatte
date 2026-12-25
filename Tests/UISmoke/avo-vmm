@@ -69,6 +69,8 @@ class WindowSimulator(Simulator):
         # The simulator keeps its own guest watchers by operation. These are this engine's.
         self.window_watchers = set()
         self.densities = {}
+        self.hold_port = None
+        self.pending_mode = None
 
     def describe(self, screen):
         # A current guest reports both. The player then watches for changes.
@@ -133,12 +135,43 @@ class WindowSimulator(Simulator):
         # A launcher releases any stale touches before plugging in its display.
         if line.startswith("touch ") and len(line.split()) == 2:
             return
+        # Keep publishing the previous picture while the window changes shape.
+        if self.hold_port is not None and line.startswith(f"display {self.hold_port} "):
+            self.pending_mode = line
+            return
         super().command(line)
         if line.startswith("display "):
             self.displays_changed()
 
+    def watch(self, req, peer):
+        result = super().watch(req, peer)
+        if req["op"] == "text.attach" and not result:
+            self.log(attached=peer.port)
+        return result
+
+    def type_operation(self, peer, req):
+        self.log(port=peer.port, text=req)
+        return super().type_operation(peer, req)
+
     def request(self, op, req):
         self.log(request=op)
+        if op == "test.hold":
+            self.hold_port = req["port"]
+            return {}
+        if op == "test.resize":
+            self.hold_port = None
+            super().command(self.pending_mode)
+            self.pending_mode = None
+            self.displays_changed()
+            return {}
+        if op == "test.editor":
+            screen = self.screens[req["port"]]
+            peer, = (p for p in self.watchers["text.attach"] if p.port == screen.port)
+            screen.editor = True
+            password = req["password"]
+            peer.reply(dict(event="editor", display=screen.display, package=screen.package,
+                            inputType=129 if password else 1, imeOptions=0, password=password))
+            return {}
         if op == "list":
             self.log(apps=self.apps)
             return dict(sdk=37, apps=self.apps)

@@ -39,8 +39,9 @@ boots and the simulator checks no image signatures.
   Recording. The test chooses none of them.
 * Each launcher's Game menu has Edit Game Controls…, Enable Game Controls and
   Shake. The simulator does not list `motion`, and no `motion` command reaches it.
-  Neither app has a controls profile, and the run ends without a `Controls`
-  folder in Application Support.
+  With input enabled, only the first Plum launch has a test profile. The
+  driver removes it on close. Neither launcher creates a profile, and the run
+  ends without a `Controls` folder in Application Support.
 * Making Plum 96 points wider and 80 points shorter sends exactly one new
   display mode. Its size change matches the window at the screen scale.
   The manager's Pause Android and Resume Android actions reach the simulator.
@@ -78,6 +79,43 @@ boots and the simulator checks no image signatures.
 * The manager, launchers and simulator exit normally. The driver checks for
   new player and Python crash reports in the system and user log folders.
 
+## Real input on the hosted Mac
+
+The workflow passes `--input`. This **moves the real pointer**, clicks, drags,
+scrolls and types through the HID event tap. Without that flag the test posts
+no input. The driver refuses HID actions outside a GitHub-hosted runner.
+It checks Core Graphics posting access without prompting. The hosted image
+allows it with the access already available to the window driver.
+
+The simulator keeps Plum's original picture while the window changes shape.
+The driver uses the window position, title bar, screen scale and side margins
+to predict the touch coordinates. It reads all keys, touches and text frames
+from one trace, including input on the wrong display.
+
+* After Plum becomes key, a scroll, a bound A and an unbound S send nothing.
+  The click prompt appears. The first input is the click itself.
+* The click, drag and lift match the expected positions on Plum. A wheel
+  notch moves a finger vertically and lifts it.
+* S, Shift D and F reach the keyboard in order. Switching to Lime releases
+  two held keys before the driver sends either key up. Plum needs a new click.
+* A now taps the profile target. With an editor open, the same key types.
+  The driver puts a `q` in the event for A. The password editor enables secure
+  event input and types the layout's `a`. The ordinary editor ends secure
+  input and gets `q` through the Mac text system.
+* The trace shows numbered text commits around Left and Right. The first
+  commit after Left names both the key press and its release.
+
+Each check waits up to 30 seconds, polling every 0.1 seconds for the pointer,
+focus, prompt, secure input state or trace entries. Each driver invocation
+and simulator socket operation has a 30-second timeout. No input check sleeps
+for an assumed delivery time.
+
+This checks delivery to the simulated engine and guest. A booted Android
+device must confirm focus, gestures and edits in an app. A real input method
+and a person must check composition, candidate selection and how typing feels.
+The password test checks the result and secure input state. It cannot observe
+what another input method saw.
+
 ## Reading a run
 
 Check the **Exercise app windows** step for `UI smoke passed`. A failed step
@@ -89,11 +127,6 @@ Missing screen recording permission does not fail the test. The helper can
 read a redacted window title through Accessibility. The menu actions, window
 placement, menu titles, resize and close buttons require Accessibility. The hosted runner
 already grants it.
-
-The workflow passes `--input` to the runner. This moves the real pointer
-inside Plum through the HID event tap. The driver checks Core Graphics
-posting access without prompting and refuses HID actions outside a
-GitHub-hosted runner. Without the flag the test posts no input events.
 
 The hosted Mac's display never reports when Metal showed a drawable. The player
 takes a picture as shown after 30 drawables without a time, so a pass covers
