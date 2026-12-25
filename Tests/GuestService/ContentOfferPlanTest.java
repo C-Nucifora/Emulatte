@@ -39,6 +39,34 @@ final class ContentOfferPlanTest {
                 return true;
             }, () -> secure[0]));
         });
+        test("storage: a volume that attaches late is worth a short wait", () -> {
+            int[] calls = {0};
+            long[] slept = {0};
+            equal("row", StorageWait.retry(() -> {
+                if (++calls[0] < 4) {
+                    throw new IllegalArgumentException("Volume external_primary not found");
+                }
+                return "row";
+            }, millis -> slept[0] += millis));
+            check(calls[0] == 4 && slept[0] == 3 * StorageWait.POLL_MILLIS);
+        });
+        test("storage: the wait ends and other failures do not wait", () -> {
+            long[] slept = {0};
+            for (RuntimeException failure : new RuntimeException[] {
+                    new IllegalArgumentException(), new SecurityException()}) {
+                slept[0] = 0;
+                try {
+                    StorageWait.retry(() -> {
+                        throw failure;
+                    }, millis -> slept[0] += millis);
+                    throw new AssertionError("no failure");
+                } catch (RuntimeException e) {
+                    check(e == failure);
+                }
+                check(slept[0] == (failure instanceof IllegalArgumentException
+                        ? StorageWait.LIMIT_MILLIS : 0));
+            }
+        });
         test("package: valid Android package names pass and malformed ones fail", () -> {
             equal("com.example.notes", ContentOfferPlan.validatePackageName("com.example.notes"));
             equal("a.b_1.c2", ContentOfferPlan.validatePackageName("a.b_1.c2"));

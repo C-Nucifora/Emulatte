@@ -457,6 +457,8 @@ Only one `clipboard.watch` can run at a time. A second request gets an error rep
 
 `name` must be one file name, not `.` or `..`, without `/` or NUL. The guest prefixes `_` to `.nomedia` and to names that look like MediaStore's `.pending-` or `.trashed-` files.
 
+Android attaches shared storage a moment after the service starts. Until then MediaProvider [refuses the volume](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/MediaProvider.java#13619). `file.import` and `content.offer` try again every 100 ms for up to 5 seconds, then fail.
+
 The file stays pending under a random name until it is complete. Import and export recheck access on each chunk, including after a blocking read. The reply's `name` is what MediaStore assigned, which may differ from the request. A failed transfer removes the pending entry. `requireConnected` checks the connection just before publishing, but the Mac can still disconnect or cancel right after that check. A disconnect or confirmation error around publishing can still leave the finished file, so check Downloads before retrying.
 
 ### File export

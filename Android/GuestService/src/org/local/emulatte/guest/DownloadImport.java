@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Downloads;
 import android.system.ErrnoException;
@@ -51,8 +52,9 @@ final class DownloadImport {
             values.put(Downloads.DISPLAY_NAME, pendingName(name));
             values.put(Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
             values.put(Downloads.IS_PENDING, 1);
-            pending = resolver.insert(Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    values);
+            pending = StorageWait.retry(() -> resolver.insert(
+                    Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values),
+                    SystemClock::sleep);
             if (pending == null) {
                 throw new RequestException("Android could not create a file in Downloads.");
             }

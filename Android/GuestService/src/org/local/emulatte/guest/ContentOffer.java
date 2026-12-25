@@ -13,6 +13,7 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Downloads;
 import android.webkit.MimeTypeMap;
@@ -140,7 +141,8 @@ final class ContentOffer {
         List<ImportedFile> result = new ArrayList<>(fileNames.size());
         for (String name : fileNames) {
             String[] args = {name, relativePath, owner};
-            try (Cursor cursor = resolver.query(collection, projection, selection, args, sortOrder)) {
+            try (Cursor cursor = StorageWait.retry(() -> resolver.query(
+                    collection, projection, selection, args, sortOrder), SystemClock::sleep)) {
                 if (cursor == null || !cursor.moveToFirst()) {
                     throw new RequestException("downloaded file not found: " + name);
                 }
