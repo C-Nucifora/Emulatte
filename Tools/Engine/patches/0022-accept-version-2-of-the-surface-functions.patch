@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 08:50:29 +1000
+Subject: [PATCH] accept version 2 of the surface functions
+
+---
+ engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs
+index 88c17112718c5eae985ba35469818359faf56012..bcb3ece5a37d6820692a9f11109732849d64772f 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/ffi.rs
+@@ -134,12 +134,13 @@ impl Symbols {
+             find(c"stream_renderer_surface_copy")?,
+             find(c"stream_renderer_surface_pool_destroy")?,
+         );
+-        // SAFETY: the header's prototypes of version 1. The version function
+-        // itself has the same one in every version, and the others are only
+-        // called once it says 1.
++        // SAFETY: the header's prototypes, the same in versions 1 and 2. The
++        // version function itself has the same one in every version, and the
++        // others are only called once it names one of those two. Version 2
++        // adds a function that is not used here.
+         unsafe {
+             let version = std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(version);
+-            (version() == 1).then(|| Symbols {
++            matches!(version(), 1 | 2).then(|| Symbols {
+                 create: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, u32, *mut *mut c_void, *mut u32, *mut u64) -> c_int>(create),
+                 copy: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const RawCopy) -> c_int>(copy),
+                 destroy: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64) -> c_int>(destroy),

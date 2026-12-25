@@ -7,6 +7,8 @@ from pathlib import Path
 # Only include the modules that PID 1 loads, in stable archive order.
 MODULES = (
     "virtio-gpu.ko",
+    "virtio-media.ko",
+    "virtio_balloon.ko",
     "virtio_blk.ko",
     "virtio_console.ko",
     "virtio_dma_buf.ko",
@@ -16,6 +18,8 @@ MODULES = (
     "virtio_pci_modern_dev.ko",
     "vmw_vsock_virtio_transport.ko",
 )
+# Only some checks need these.
+OPTIONAL = {"virtio-media.ko", "virtio_balloon.ko", "virtio_blk.ko"}
 
 
 def archive(path, entries):
@@ -54,7 +58,7 @@ def main():
     vendor = []
     for name in MODULES:
         path = args.modules / name
-        if name == "virtio_blk.ko" and not path.exists():
+        if name in OPTIONAL and not path.exists():
             continue
         vendor.append((name, 0o100644, payload(path), 0, 0))
 

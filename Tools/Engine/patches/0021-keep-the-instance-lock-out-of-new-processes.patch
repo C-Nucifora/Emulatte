@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 08:07:48 +1000
+Subject: [PATCH] keep the instance lock out of new processes
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 9a4962cec01a2dcb358d27ad882667afb52d504b..9fb4bb45532da913996c3b56d8833ffa350113c7 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -293,6 +293,11 @@ fn clear_unfinished(directory: &Path) -> io::Result<()> {
+     Ok(())
+ }
+ 
++/// `open` keeps the file out of every child from its start. O_CLOEXEC alone
++/// leaves a child a copy until its exec, and a lock lasts as long as any copy.
++/// macOS 15 takes this flag here, but not from fcntl's F_SETFD.
++const O_CLOFORK: i32 = 0x0800_0000;
++
+ /// Keep the lock for the VM's lifetime. Only an empty disk set can be initialized.
+ /// Android's metadata holds the keys for userdata. Neither can be rebuilt alone.
+ fn prepare_instance(options: &Options) -> io::Result<File> {
+@@ -302,7 +307,7 @@ fn prepare_instance(options: &Options) -> io::Result<File> {
+     }
+     private_directory(directory)?;
+     let lock = File::options().write(true).create(true).truncate(false)
+-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(directory.join("vm.lock"))?;
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(directory.join("vm.lock"))?;
+     let metadata = lock.metadata()?;
+     if !metadata.is_file() || metadata.nlink() != 1 {
+         return Err(io::Error::other("invalid instance lock"));
+@@ -1338,6 +1343,22 @@ mod disk_set_tests {
+         }
+     }
+ 
++    #[test]
++    fn a_child_on_its_way_does_not_keep_the_instance() {
++        let (options, root) = options("child");
++        drop(prepare_instance(&options).unwrap());
++        let children = std::thread::spawn(|| {
++            for _ in 0..50 {
++                assert!(std::process::Command::new("/usr/bin/true").status().unwrap().success());
++            }
++        });
++        while !children.is_finished() {
++            drop(prepare_instance(&options).expect("whoever had it is gone"));
++        }
++        children.join().unwrap();
++        fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn nothing_is_cleared_once_android_may_have_booted() {
+         // A boot configuration without a manifest: part of a used instance.

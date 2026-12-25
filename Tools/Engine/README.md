@@ -83,6 +83,23 @@ mkdir -p /tmp/avo
 AVO_VMM_MUTE=1 TMPDIR=/tmp/avo cargo test --locked
 ```
 
+#### Tests that need the hypervisor
+
+Five tests run a small guest. They need Hypervisor.framework, which virtual Macs such as hosted CI runners may not give them. All five are in modules named `hypervisor_tests`, and no other test needs it. Leave them out like this.
+
+```sh
+AVO_VMM_MUTE=1 TMPDIR=/tmp/avo cargo test --locked -- --skip hypervisor_tests
+```
+
+Don't add `--exact`. The filter would then match nothing, and all five would run. Put a new test that makes a VM in a `hypervisor_tests` module too.
+
+| Module | Tests | What they check |
+| --- | --- | --- |
+| `machine::hypervisor_tests` in `avo-vmm` | 4 | Pausing virtual CPUs, their clusters, and memory that goes back to the Mac |
+| `hypervisor_tests` in `probe/tests/tiny_guest.rs` | 1 | MMIO and PSCI exits |
+
+The ignored tests are a separate matter. See [Test status](#test-status).
+
 Then go back to the `engine` branch and write the patches from the project root.
 
 ```sh
@@ -375,6 +392,7 @@ Both engines have these changes.
 - With a GPU renderer, a window can get its frames in IOSurfaces instead of the shared memory ring. See [Frames in IOSurfaces](#frames-in-iosurfaces).
 - Turning the microphone on opens it for a recording that is already running.
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
+- An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one and exits with status 79. Both variants report the same state, so this only concerns disks that ran under another engine.
 - `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New disk files get mode 0600.
 - The first log line and `--version` name the variant.
 
@@ -467,17 +485,26 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `return-free-memory` | `--return-free-memory` |
 | `stats` | The `stats` command |
 | `subscribe-displays` | `subscribe` takes display numbers or `none` |
+| `surface-subscriptions` | Rules 20 to 22 of the surface protocol. An app can leave a display out of `subscribe` while its window is hidden and keep the pool. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `surfaces` | The `surface-` commands. The engine refuses `surface-enable` with software rendering, or with a renderer that has no surface copies |
 
 Both variants list the same words. A word stays for as long as the feature works the same way. Add one to `features.rs` and to this table with each new feature that an app has to ask about.
 
 ### Frames in IOSurfaces
 
-The engine is the producer of the protocol in [SurfaceProtocol.swift](../../Runtime/Engine/SurfaceProtocol.swift). Its code is `virtio/gpu/surfaces.rs`, which cites the numbered rules, and `virtio/gpu/surfaces/ffi.rs`, which holds every foreign call. It uses the renderer's [surface copies](#surface-copies).
+The engine is the producer of the protocol in [SurfaceProtocol.swift](../../Runtime/Engine/SurfaceProtocol.swift). Its code is `virtio/gpu/surfaces.rs`, which cites the numbered rules, and `virtio/gpu/surfaces/ffi.rs`, which holds every foreign call. It uses the renderer's [surface copies](#surface-copies) and accepts versions 1 and 2 of them.
 
-A window sends `surface-enable`. The engine makes three surfaces of the size its display shows and offers them. Only the process at the other end of that control connection can fetch them, and only while it holds the lock on `Displays/<window>.lock` in the support folder. The engine reads that folder's path from `--support-dir` and never from a client. An offer nobody fetches within 4 seconds is withdrawn.
+A window sends `surface-enable`. The engine makes three surfaces of the size its display shows and offers them. Only the process at the other end of that control connection can fetch them, and only while it holds the lock on `Displays/<window>.lock` in the support folder. The engine reads that folder's path from `--support-dir` and never from a client. An offer nobody fetches within 4 seconds is withdrawn, and the window has to ask again unless it was hidden in that time.
 
 After `surface-accept`, each flush that used to cause a read back starts a GPU copy instead. The engine neither reads the display back nor writes its ring, and frees the ring's memory. Any other subscriber gets no `frame` events for that display meanwhile. `snapshot` still works.
+
+A window is hidden while its process has no event stream that names its display. Another process's stream doesn't count. The engine then copies nothing for it, publishes nothing and offers nothing. An accepted pool stays, and the engine writes to none of the slots it lent. So an app can drop the display from `subscribe` when a window hides and keep its surfaces mapped.
+
+When the process subscribes to the display again, the engine first repeats an open offer and the `surface` event of every slot still lent, because the last stream may have closed with them unread. Then it publishes the current picture in the same pool, changed or not. The window gets a new offer only if its pool ended meanwhile, as when the display changed size.
+
+An event stream that ends gives no slot back, because the window may still read one. The end of the control connection does, also when the process crashed or was killed. From `surface-accept` until the pool ends, the window's process hears of no ring layout for that display. These are rules 17 and 20 to 22 of the protocol.
+
+Each `surface-refresh` costs one more copy of the same picture, but never more than there are free slots, and nothing while the window is hidden. A window that answered every `surface` event with a refresh would keep the two going without end.
 
 The ring starts again, with a new layout and the current picture, in these cases.
 
@@ -535,7 +562,7 @@ Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB
 
 Emulatte keeps a private snapshot of the nine images and identifies the set by file contents. Selecting a new folder with identical files reopens the same instance. Selecting changed images creates another instance. Normal restarts use the snapshot even if the original folder moves.
 
-The engine keeps `super.img`, `userdata.img`, `vbmeta.img`, `metadata.img`, `misc.img` and `frp.img` under `--instance`. It refuses separate `--userdata` or `--disks` paths. The `disks.manifest` file records the six sizes. A missing or inconsistent set stops startup. Stop the VM before backing up the complete instance. Restore the whole directory together.
+The engine keeps `super.img`, `userdata.img`, `vbmeta.img`, `metadata.img`, `misc.img` and `frp.img` under `--instance`. It refuses separate `--userdata` or `--disks` paths. The `disks.manifest` file records the six sizes and `bootconfig.txt` the boot state. A missing or inconsistent set stops startup. One engine at a time can use an instance. It locks `vm.lock` there, and the lock ends with the engine, also when it is killed. Stop the VM before backing up the complete instance. Restore the whole directory together.
 
 You can cancel the first start at any point. The engine prepares new disks in a `.emulatte-preparing-N` folder under `--instance`. If it stops before it writes `disks.manifest`, nothing has booted from those disks, and the next start clears them and begins again. It never clears anything next to a `disks.manifest` or `bootconfig.txt`, or a disk it did not make.
 
@@ -567,11 +594,11 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-The engine's own tests pass for both engines, with 246 passed and 3 ignored each. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0018 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
+The engine's own tests pass for both engines, with 257 passed and 3 ignored each. The ignored tests need the Mac's audio output, a Bluetooth controller and a [renderer](#frames-in-iosurfaces). The last one passes too. Both engines booted a stock Android 17 image on an M3 Pro with an earlier version of these patches. Patches 0006 to 0023 and the later fixes in 0001, 0003 and 0005 have not run with Android yet.
 
 An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
 
-The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero.
+The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero. [check.py](../../Tests/KernelGuest/README.md#check-the-cameras-and-returned-memory) repeats both checks.
 
 ## Before sharing anything
 

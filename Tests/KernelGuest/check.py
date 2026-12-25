@@ -1,0 +1,155 @@
+"""Checks the camera control and returned memory with a real guest kernel.
+
+Starts the given engine three times, each with a new instance in a temporary
+folder, and ends only those processes.
+"""
+
+import argparse
+import ctypes
+import json
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+GUEST_PORT = 5701
+TAKEN_MIB = 600
+RUSAGE_INFO_V2 = 2
+
+
+def footprint_mib(pid):
+    info = (ctypes.c_uint64 * 40)()
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    if libproc.proc_pid_rusage(pid, RUSAGE_INFO_V2, info):
+        raise OSError(ctypes.get_errno(), "proc_pid_rusage")
+    # Two words of UUID, seven counters, then ri_phys_footprint.
+    return info[9] / 2**20
+
+
+class Guest:
+    def __init__(self, engine, images, *flags):
+        self.folder = tempfile.TemporaryDirectory(dir="/tmp", prefix="kg.")
+        root = Path(self.folder.name)
+        self.runtime = root / "r"
+        self.log = (root / "host.log").open("w+")
+        command = [engine, "cuttlefish", images, "--instance", root / "i", "--runtime", self.runtime,
+                   "--no-microphone", "--exit-on-reboot", "--mem", "1536", *flags]
+        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
+
+    def __enter__(self):
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                self.ask("status")
+                return self
+            except (OSError, EOFError):
+                if self.process.poll() is not None or time.monotonic() > deadline:
+                    self.log.seek(0)
+                    log = self.log.read()[-2000:]
+                    self.__exit__()
+                    raise SystemExit(f"The guest did not answer.\n{log}")
+                time.sleep(0.1)
+
+    def __exit__(self, *_):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        self.log.close()
+        self.folder.cleanup()
+
+    def connect(self, name):
+        stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stream.settimeout(60)
+        stream.connect(str(self.runtime / name))
+        return stream
+
+    def ask(self, op, **fields):
+        with self.connect("vsock.sock") as stream, stream.makefile("rb") as replies:
+            stream.sendall(b"CONNECT %d\n" % GUEST_PORT)
+            if not replies.readline().startswith(b"OK "):
+                raise EOFError
+            request = json.dumps({"v": 1, "op": op, **fields}).encode()
+            stream.sendall(struct.pack(">I", len(request)) + request)
+            size = replies.read(4)
+            if len(size) < 4:
+                raise EOFError
+            reply = json.loads(replies.read(struct.unpack(">I", size)[0]))
+        if not reply["ok"]:
+            raise SystemExit(f"{op}: {reply['error']}")
+        return reply
+
+    def stats(self):
+        with self.connect("control.sock") as stream, stream.makefile("r") as replies:
+            stream.sendall(b"stats\n")
+            return dict(pair.split("=") for pair in replies.readline().split()[1:])
+
+    def shut_down(self):
+        self.ask("shutdown")
+        if self.process.wait(20):
+            raise SystemExit(f"The engine exited with {self.process.returncode}")
+
+
+def check(condition, message):
+    if not condition:
+        raise SystemExit(f"FAILED: {message}")
+    print(f"ok: {message}")
+
+
+def cameras(engine, images):
+    """Back is 1 and front is 0, also for a camera that --cameras leaves out."""
+    with Guest(engine, images, "--cameras", "back") as guest:
+        reply = guest.ask("cameras")
+        check(reply["module"] == "loaded", "the kernel loaded virtio-media")
+        found = [(camera.get("found"), camera.get("facing")) for camera in reply["cameras"]]
+        check(found == [(True, 1), (True, 0)], f"both cameras say which way they look: {reply['cameras']}")
+        guest.shut_down()
+
+
+def used_and_freed(guest):
+    """The engine's footprint with the memory in use, and up to 40 s after."""
+    guest.ask("memory", do="take", mib=TAKEN_MIB)
+    used = footprint_mib(guest.process.pid)
+    check(guest.ask("memory", do="free")["wrongPages"] == 0, f"{TAKEN_MIB} MiB kept their contents")
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and used - footprint_mib(guest.process.pid) < TAKEN_MIB * 0.8:
+        time.sleep(1)
+    return used, footprint_mib(guest.process.pid)
+
+
+def returned_memory(engine, images, seconds):
+    with Guest(engine, images) as guest:
+        used, freed = used_and_freed(guest)
+        check(used - freed < TAKEN_MIB * 0.2, f"without the flag the engine keeps it: {used:.0f} MiB, then {freed:.0f}")
+        guest.shut_down()
+    with Guest(engine, images, "--return-free-memory") as guest:
+        check(guest.ask("memory")["module"] == "loaded", "the kernel loaded virtio_balloon")
+        used, freed = used_and_freed(guest)
+        check(used - freed >= TAKEN_MIB * 0.8, f"with it most goes back: {used:.0f} MiB, then {freed:.0f}")
+        # Reports come while memory is in use all around them.
+        guest.ask("memory", do="churn", mib=200)
+        time.sleep(seconds)
+        reply = guest.ask("memory", do="still")
+        stats = guest.stats()
+        check(reply["rounds"] and not reply["churnWrong"] and not reply["churnDirty"],
+              f"{reply['rounds']} rounds without a wrong or dirty page, "
+              f"{stats['memory.returned_mib']} MiB returned in {stats['memory.reports']} reports")
+        guest.shut_down()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", type=Path, help="a built avo-vmm-dev")
+    parser.add_argument("images", type=Path, help="folder with this guest's images")
+    parser.add_argument("--churn", type=float, default=20, help="seconds of taking and freeing memory")
+    args = parser.parse_args()
+    try:
+        cameras(args.engine, args.images)
+        returned_memory(args.engine, args.images, args.churn)
+    except (OSError, EOFError) as error:
+        raise SystemExit(f"FAILED: the guest stopped answering: {error!r}")
+
+
+if __name__ == "__main__":
+    main()

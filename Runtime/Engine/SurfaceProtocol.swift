@@ -17,8 +17,8 @@ import Foundation
 // manager process holds its lease like any launcher holds its own. The consumer
 // ignores events of another version, whatever else is on the line.
 //
-// The producer is the engine. Tests/SurfaceProbe has a stand-in that obeys all
-// of the following and cites it by number.
+// The producer is the engine. Tests/SurfaceProbe has a stand-in that obeys rules
+// 1 to 19 and cites them by number. Its consumer never hides.
 //
 // Identity and handoff
 //  1. Every session and pool ID is a UUID in the 36 character uppercase form.
@@ -54,7 +54,9 @@ import Foundation
 // 15. With all three slots lent, the producer drops the frame or waits for a
 //     release. Other windows carry on.
 // 16. After `surface-refresh` the producer publishes the current picture again,
-//     in a free slot and with a higher sequence.
+//     in a free slot and with a higher sequence. Many of them cost at most one
+//     copy for each free slot. A consumer never answers a `surface` event with
+//     one, or the two would go on for ever.
 //
 // Retirement
 // 17. A pool retires when a newer one for its window is accepted, on
@@ -65,6 +67,26 @@ import Foundation
 // 19. After `surface-fallback` for the current pool, or for an offer it never
 //     accepted, the window gets its frames from the shared memory ring. The
 //     producer announces it with a fresh `frames` layout.
+//
+// Hidden windows
+// 20. A window is hidden while its process has no event stream that names its
+//     display. The producer then copies nothing, publishes nothing and offers
+//     nothing, and `surface-refresh` waits. An accepted pool stays, with every
+//     slot that is lent. A copy that ends after the window hid is not
+//     published, and its slot stays the producer's.
+// 21. When its process opens a stream for the display, the producer first
+//     repeats an open offer and the `surface` event of every lent slot, oldest
+//     first, because the last stream may have closed with them unread. A repeat
+//     is the same lease, and a consumer ignores one it has seen. Then the
+//     producer publishes the current picture in the same pool, changed or not,
+//     as soon as a slot is free. It makes a new offer only if the pool ended
+//     meanwhile, as when the display changed size. A stream that ends gives no
+//     slot back, because the consumer may still read it. Only rule 17 does.
+// 22. From `surface-accept` until the pool ends, the producer sends the window's
+//     process no `frames` line for that display, also not on a new stream. One
+//     that comes means the pool ended, unless it was on its way before the
+//     accept. So a consumer that leaves a pool for a ring always sends
+//     `surface-fallback` for that pool. If it had ended, that changes nothing.
 
 // Bootstrap names and lease records compare bytes, so the parser rejects every
 // spelling but the one that `UUID.uuidString` prints. That makes the text on

@@ -1,7 +1,8 @@
-# Linux display regression guest
+# Linux regression guest
 
 This test runs as PID 1 in a disposable ARM64 Linux VM on Emulatte's Apple
-silicon engine. It drives virtio-gpu through DRM/KMS. The app list, launches
+silicon engine. It drives virtio-gpu through DRM/KMS, and checks the engine's
+cameras and memory with the drivers Android uses. The app list, launches
 and lock state are synthetic. Keep these ramdisks out of Android builds and
 production images.
 
@@ -11,7 +12,11 @@ Use Go 1.25 or later, Python 3 and an existing AOSP `mkbootimg.py` with its
 companion files. Set `MKBOOTIMG` to that script and `MODULES` to a directory
 containing the uncompressed modules listed in [pack.py](pack.py). They must
 match the guest kernel. The reference run used Linux 6.18.32 with 4 KiB
-pages. Include `virtio_blk.ko` for the storage test.
+pages. Include `virtio_blk.ko` for the storage test, `virtio-media.ko` for the
+cameras and `virtio_balloon.ko` for the memory check. For the reference kernel,
+`virtio-media.ko` comes from
+`kernel/prebuilts/common-modules/virtual-device/6.18/arm64` and the other two
+from `kernel/prebuilts/6.18/arm64`.
 
 Run these commands from this directory on Linux amd64 or arm64.
 
@@ -53,3 +58,28 @@ four-byte big-endian byte count.
    `list`, `test.lock` with a boolean `locked`, and `launch` with the listed
    `package`, `activity` and logical `display` to exercise the launcher.
    `storage` reads kernel metadata. Send `shutdown` to power off the VM.
+
+## Check the cameras and returned memory
+
+[check.py](check.py) starts the engine itself, on an Apple silicon Mac, with a
+folder that holds this guest's images. It takes about a minute.
+
+```sh
+python3 -B check.py build/Engine/avo-vmm-dev "$images"
+```
+
+- **Cameras.** The guest makes the calls of Android's virtio-media camera HAL
+  on both camera devices. The back camera must answer 1 and the front one 0,
+  also when `--cameras` leaves it out. Linux 6.15 and later pass the HAL's
+  `VIDIOC_QUERYCTRL` on as `VIDIOC_QUERY_EXT_CTRL`, so only a real kernel shows
+  that the engine answers what the HAL asks.
+- **Memory.** The guest uses 600 MiB and frees it. Without
+  `--return-free-memory` the engine's footprint must stay, with it at least 80%
+  must go back within 40 seconds. Then three threads take, mark, check and free
+  memory while the engine takes free blocks back. A page that lost its contents
+  or a new one that is not zero fails the check. `--churn` sets how many
+  seconds that lasts.
+
+By hand, `{"v":1,"op":"cameras"}` lists the camera devices. `memory` takes
+`"do"` with `take` and a size in `"mib"`, `free`, `churn` with the largest
+buffer in `"mib"`, or `still`. Without `"do"` it reports the counts so far.

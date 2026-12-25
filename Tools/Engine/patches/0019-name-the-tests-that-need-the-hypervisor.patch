@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 22:41:27 +1000
+Subject: [PATCH] name the tests that need the hypervisor
+
+---
+ engine/hvf/probe/tests/tiny_guest.rs | 41 +++++++++++++++-------------
+ engine/hvf/vmm/src/machine.rs        |  5 +++-
+ engine/hvf/vmm/src/sensors.rs        |  2 +-
+ 3 files changed, 27 insertions(+), 21 deletions(-)
+
+diff --git a/engine/hvf/probe/tests/tiny_guest.rs b/engine/hvf/probe/tests/tiny_guest.rs
+index e19849f3febe5fc6850544a9a5e92a55354fd6be..f463b22b6e8e0269c4b89d3a86da0472a8a76786 100644
+--- a/engine/hvf/probe/tests/tiny_guest.rs
++++ b/engine/hvf/probe/tests/tiny_guest.rs
+@@ -2,26 +2,29 @@
+ //! Needs Apple Silicon and the hypervisor entitlement (the cargo runner signs
+ //! the test binary, see .cargo/config.toml).
+ 
+-use hvf::{ExceptionClass, Exit, GuestRegion, Protection, Vcpu, Vm, decode_exception};
++/// Named like avo-vmm's tests that run a VM (vmm/src/machine.rs).
++mod hypervisor_tests {
++    use hvf::{ExceptionClass, Exit, GuestRegion, Protection, Vcpu, Vm, decode_exception};
+ 
+-#[test]
+-fn tiny_guest_traps_mmio_and_psci() {
+-    let vm = Vm::new(None).expect("hv_vm_create (is the binary signed with the hypervisor entitlement?)");
+-    let ram = GuestRegion::new(0x8000_0000, 1 << 20).unwrap();
+-    let code: [u32; 7] = [0xD282_4680, 0xD2A1_2001, 0xF900_0020, 0xD280_0100, 0xF2B0_8000, 0xD400_0002, 0x1400_0000];
+-    ram.write(0x8000_0000, &code.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+-    vm.map(&ram, Protection::RWX).unwrap();
+-    let mut vcpu = Vcpu::new(&vm).unwrap();
+-    vcpu.set_pc(0x8000_0000).unwrap();
+-    vcpu.set_cpsr(0x3c5).unwrap();
++    #[test]
++    fn tiny_guest_traps_mmio_and_psci() {
++        let vm = Vm::new(None).expect("hv_vm_create (is the binary signed with the hypervisor entitlement?)");
++        let ram = GuestRegion::new(0x8000_0000, 1 << 20).unwrap();
++        let code: [u32; 7] = [0xD282_4680, 0xD2A1_2001, 0xF900_0020, 0xD280_0100, 0xF2B0_8000, 0xD400_0002, 0x1400_0000];
++        ram.write(0x8000_0000, &code.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
++        vm.map(&ram, Protection::RWX).unwrap();
++        let mut vcpu = Vcpu::new(&vm).unwrap();
++        vcpu.set_pc(0x8000_0000).unwrap();
++        vcpu.set_cpsr(0x3c5).unwrap();
+ 
+-    let Exit::Exception { syndrome, physical_address, .. } = vcpu.run().unwrap() else { panic!("expected MMIO") };
+-    let ExceptionClass::Mmio(access) = decode_exception(syndrome, physical_address) else { panic!("expected MMIO") };
+-    assert_eq!((access.address, access.size, access.write), (0x0900_0000, 8, true));
+-    assert_eq!(vcpu.x(access.register).unwrap(), 0x1234);
+-    vcpu.advance_pc().unwrap();
++        let Exit::Exception { syndrome, physical_address, .. } = vcpu.run().unwrap() else { panic!("expected MMIO") };
++        let ExceptionClass::Mmio(access) = decode_exception(syndrome, physical_address) else { panic!("expected MMIO") };
++        assert_eq!((access.address, access.size, access.write), (0x0900_0000, 8, true));
++        assert_eq!(vcpu.x(access.register).unwrap(), 0x1234);
++        vcpu.advance_pc().unwrap();
+ 
+-    let Exit::Exception { syndrome, physical_address, .. } = vcpu.run().unwrap() else { panic!("expected HVC") };
+-    assert_eq!(decode_exception(syndrome, physical_address), ExceptionClass::Hvc(0));
+-    assert_eq!(vcpu.x(0).unwrap(), 0x8400_0008); // PSCI SYSTEM_OFF
++        let Exit::Exception { syndrome, physical_address, .. } = vcpu.run().unwrap() else { panic!("expected HVC") };
++        assert_eq!(decode_exception(syndrome, physical_address), ExceptionClass::Hvc(0));
++        assert_eq!(vcpu.x(0).unwrap(), 0x8400_0008); // PSCI SYSTEM_OFF
++    }
+ }
+diff --git a/engine/hvf/vmm/src/machine.rs b/engine/hvf/vmm/src/machine.rs
+index e687cb6c60372419775660522e131e54f078de93..e06b009cb86e75700cd8c0241861f3b9bf437cf5 100644
+--- a/engine/hvf/vmm/src/machine.rs
++++ b/engine/hvf/vmm/src/machine.rs
+@@ -741,8 +741,11 @@ fn ticks_to_duration(ticks: u64) -> Duration {
+     Duration::from_nanos(ticks.saturating_mul(125) / 3)
+ }
+ 
++/// Tests that run a VM. Every test that needs Hypervisor.framework is in a
++/// module of this name, here and in probe/tests, so that a Mac without it can
++/// run all others with `cargo test -- --skip hypervisor_tests`.
+ #[cfg(test)]
+-pub mod pause_tests {
++pub mod hypervisor_tests {
+     use super::*;
+     use crate::bus::MmioHandler;
+ 
+diff --git a/engine/hvf/vmm/src/sensors.rs b/engine/hvf/vmm/src/sensors.rs
+index cc867486ae05170427e4ecf1fb9ff59099365ff3..38672dae55f0870a38d6458eb89bfaae71322ecb 100644
+--- a/engine/hvf/vmm/src/sensors.rs
++++ b/engine/hvf/vmm/src/sensors.rs
+@@ -341,7 +341,7 @@ mod tests {
+     #[test]
+     fn new_motion_goes_out_at_once_and_only_the_newest_while_android_is_behind() {
+         // Nothing is reported while another test pauses the process's machines.
+-        let _running = crate::machine::pause_tests::ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
++        let _running = crate::machine::hypervisor_tests::ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
+         let consoles = [(); 2].map(|_| crate::virtio::console::Console::new(None));
+         let sensors = Sensors::new();
+         sensors.connect(consoles[0].input(), consoles[1].input());

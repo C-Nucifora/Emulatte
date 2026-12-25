@@ -1,0 +1,1032 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 08:11:48 +1000
+Subject: [PATCH] leave windows nobody sees alone
+
+---
+ engine/hvf/vmm/src/control.rs                 |  69 ++++-
+ engine/hvf/vmm/src/features.rs                |   5 +-
+ engine/hvf/vmm/src/virtio/gpu/render.rs       |   6 +-
+ engine/hvf/vmm/src/virtio/gpu/surfaces.rs     | 129 ++++++---
+ .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   | 190 ++++++++++++-
+ .../hvf/vmm/src/virtio/gpu/surfaces/tests.rs  | 260 ++++++++++++++++--
+ 6 files changed, 586 insertions(+), 73 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index aab91c76ddee3e61bd9d375420b19cc84c4199d4..59518f664ae0036333ce26d98489ca89ac52e380 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -80,7 +80,9 @@
+ //!
+ //! The process that asked for surfaces also hears `surfaces 1 <index>
+ //! <generation> <pool> <pid> <width> <height> <bytes per row>`, an offer, and
+-//! `surface 1 <index> <generation> <pool> <sequence> <slot>`, a frame.
++//! `surface 1 <index> <generation> <pool> <sequence> <slot>`, a frame. Both
++//! only on a stream for that display. A new stream repeats the offers that are
++//! open and the frames that were not released, then gets the picture of now.
+ //!
+ //! In GPU mode (virtio/gpu/render.rs) they also get `gpu active <device>`
+ //! (the renderer runs, on that GPU), `gpu context` (the guest created its
+@@ -329,10 +331,15 @@ impl Subscriber {
+         self.displays >> index & 1 != 0 && !self.outbox.0.lock().unwrap().closed && !hung_up(&self.stream)
+     }
+ 
++    /// Whether `line` is not about a display it did not ask for.
++    fn takes(&self, line: &str) -> bool {
++        frames_scanout(line).is_none_or(|index| self.displays >> index & 1 != 0)
++    }
++
+     /// Queues `line` without waiting, unless it is about a display this
+     /// subscriber did not ask for; false once the subscriber is gone.
+     fn send(&self, line: String) -> bool {
+-        if let Some(index) = frames_scanout(&line) && self.displays >> index & 1 == 0 {
++        if !self.takes(&line) {
+             return !self.outbox.0.lock().unwrap().closed;
+         }
+         let (lock, ready) = &*self.outbox;
+@@ -342,6 +349,23 @@ impl Subscriber {
+     }
+ }
+ 
++/// Sends `line` to `peer`'s streams. False if none of them takes it.
++fn tell(subscribers: &mut Vec<Subscriber>, peer: &Peer, line: String) -> bool {
++    let mut heard = false;
++    subscribers.retain(|s| {
++        let theirs = s.peer.as_ref() == Some(peer);
++        let there = !theirs || s.send(line.clone());
++        heard |= theirs && there && s.takes(&line);
++        there
++    });
++    heard
++}
++
++/// Whether `peer` has a stream with the frames of display `index`.
++fn sees(subscribers: &[Subscriber], peer: &Peer, index: usize) -> bool {
++    subscribers.iter().any(|s| s.peer.as_ref() == Some(peer) && s.watches(index))
++}
++
+ impl Drop for Subscriber {
+     fn drop(&mut self) {
+         let (lock, ready) = &*self.outbox;
+@@ -383,15 +407,20 @@ impl Controls {
+         let fanout = subscribers.clone();
+         // Only queues: events come from the render thread and vCPUs, often
+         // with a device lock held.
++        let surfaces = displays.surfaces();
+         frames.set_events(Arc::new(move |event: String| {
+-            fanout.lock().unwrap().retain(|s| s.send(event.clone()));
++            let send = |but: Option<&Peer>| fanout.lock().unwrap().retain(|s| but.is_some() && s.peer.as_ref() == but || s.send(event.clone()));
++            let layout = event.strip_prefix("frames ").and_then(|_| frames_scanout(&event));
++            match (surfaces, layout) {
++                (Some(surfaces), Some(index)) => surfaces.but_its_window(index, send),
++                _ => send(None),
++            }
+         }));
+-        if let Some(surfaces) = displays.surfaces() {
++        if let Some(surfaces) = surfaces {
+             // Only the window's own process: the others have no use for them.
+-            let windows = subscribers.clone();
+-            surfaces.set_events(Box::new(move |peer, line| {
+-                windows.lock().unwrap().retain(|s| s.peer.as_ref() != Some(peer) || s.send(line.clone()));
+-            }));
++            let (windows, watchers) = (subscribers.clone(), subscribers.clone());
++            surfaces.set_events(Box::new(move |peer, line| tell(&mut windows.lock().unwrap(), peer, line)),
++                                Box::new(move |peer, index| sees(&watchers.lock().unwrap(), peer, index)));
+         }
+         let watchers = subscribers.clone();
+         frames.set_watched(Arc::new(move |index| watchers.lock().unwrap().iter().any(|s| s.watches(index))));
+@@ -405,16 +434,17 @@ impl Controls {
+         let peer = subscriber.peer;
+         // The layouts that already exist are queued and the subscriber
+         // registered under one lock, so no event falls between the two.
+-        let register = |offers: Vec<String>| {
++        let register = |missed: Vec<String>, taken: u32| {
+             let mut subscribers = self.subscribers.lock().unwrap();
+-            for line in self.frames.current_layouts().into_iter().chain(offers) {
++            let layouts = self.frames.current_layouts().into_iter().filter(|line| frames_scanout(line).is_none_or(|index| taken >> index & 1 == 0));
++            for line in layouts.chain(missed) {
+                 subscriber.send(line);
+             }
+             subscribers.push(subscriber);
+         };
+         match self.displays.surfaces() {
+-            Some(surfaces) => surfaces.while_quiet(peer.as_ref(), register),
+-            None => register(Vec::new()),
++            Some(surfaces) => surfaces.subscribed(peer.as_ref(), displays, register),
++            None => register(Vec::new(), 0),
+         }
+         // Registered first: a flush from here on is published, and one before
+         // it that was skipped is seen now. After the lock, which a flush
+@@ -777,6 +807,21 @@ mod tests {
+         assert!(!write_line(&mut writer, b"frame 0 42\n", || true));
+     }
+ 
++    #[test]
++    fn a_window_is_seen_through_a_stream_of_its_own_process_for_its_display() {
++        let line = |index| format!("surface 1 {index} 1 {} 1 0", "0".repeat(36));
++        let (ours, theirs) = UnixStream::pair().unwrap();
++        let me = Peer::of(&ours).unwrap();
++        let mut subscribers = vec![Subscriber::start(ours, 1 << 3).unwrap()];
++        assert!(sees(&subscribers, &me, 3) && tell(&mut subscribers, &me, line(3)));
++        assert!(!sees(&subscribers, &me, 4) && !tell(&mut subscribers, &me, line(4)), "another display");
++        let other = me.successor();
++        assert!(!sees(&subscribers, &other, 3) && !tell(&mut subscribers, &other, line(3)), "another process");
++        drop(theirs);
++        assert!(!sees(&subscribers, &me, 3), "closed");
++        assert!(!sees(&[], &me, 3) && !tell(&mut Vec::new(), &me, line(3)));
++    }
++
+     #[test]
+     fn dropping_a_subscriber_ends_a_write_that_is_stuck() {
+         use std::io::Read;
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index d14af594aec7b1c13a0900c7b6651cba9ad57922..94b424710bbd31cae9eecba90283dfd57640a357 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 12] = [
++pub const FEATURES: [&str; 13] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -28,6 +28,9 @@ pub const FEATURES: [&str; 12] = [
+     "stats",
+     // `subscribe` takes the displays to watch, or `none` (control.rs).
+     "subscribe-displays",
++    // A window can leave a display out of `subscribe` while it is hidden and
++    // keep its surfaces (rules 20 to 22 of the surface protocol).
++    "surface-subscriptions",
+     // The `surface-…` commands (virtio/gpu/surfaces.rs). They are refused
+     // without a renderer that can copy into IOSurfaces.
+     "surfaces",
+diff --git a/engine/hvf/vmm/src/virtio/gpu/render.rs b/engine/hvf/vmm/src/virtio/gpu/render.rs
+index cb443cb8adf76247e77498ea311188b36ea25be5..c1a362df90aef026a25e6ca8fafef60da87ffbfe 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/render.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/render.rs
+@@ -1001,7 +1001,7 @@ impl Renderer {
+             let mut state = attach.state.lock().unwrap();
+             // Without a resource the guest is between two of them.
+             let shown = if id == 0 { Shown::Nothing } else { Shown::Other };
+-            let fresh = self.surfaces.is_some_and(|surfaces| surfaces.show(scanout, shown, false, true) == FramePath::FreshRing);
++            let fresh = self.surfaces.is_some_and(|surfaces| surfaces.show(scanout, shown, false) == FramePath::FreshRing);
+             if fresh {
+                 state.sink.surfaces_took(scanout, false);
+                 state.show(scanout);
+@@ -1018,7 +1018,7 @@ impl Renderer {
+         let mut state = attach.state.lock().unwrap();
+         for index in 0..MAX_SCANOUTS {
+             let scanout = state.scanouts[index];
+-            if scanout.enabled && scanout.resource == id && surfaces.show(index, Shown::Other, true, true) == FramePath::FreshRing {
++            if scanout.enabled && scanout.resource == id && surfaces.show(index, Shown::Other, true) == FramePath::FreshRing {
+                 state.sink.surfaces_took(index, false);
+             }
+         }
+@@ -1063,7 +1063,7 @@ impl Renderer {
+                 let skipped = state.sink.skipped_frame(index);
+                 let wanted = state.sink.wants_frame(index);
+                 let shown = if copyable { Shown::Picture { resource: id, x: r.x, y: r.y, width: r.width, height: r.height } } else { Shown::Other };
+-                let path = self.surfaces.map_or(FramePath::Ring, |surfaces| surfaces.show(index, shown, why == Why::Flush, wanted));
++                let path = self.surfaces.map_or(FramePath::Ring, |surfaces| surfaces.show(index, shown, why == Why::Flush));
+                 // What the ring announces comes before an offer (surfaces.rs).
+                 'ring: {
+                     match path {
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+index 402804264b55e17e2e26a5e1621afc687d11ac25..48ba8175604ac1bb46dce08dd2e4420a6c3d718d 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces.rs
+@@ -16,6 +16,9 @@
+ //! and waits for the window's process. The renderer's own thread reports
+ //! finished copies (`finished`).
+ //!
++//! A window whose process has no event stream for its display is hidden: it
++//! keeps its pool and what it was lent, and costs nothing (rules 20 and 21).
++//!
+ //! The lock is never held while a pool is destroyed: that waits for reports,
+ //! and a report takes the lock. Events go out with it held, so what a window
+ //! hears is in the order it happened.
+@@ -156,6 +159,8 @@ struct Pool {
+     copies: Option<u64>,
+     /// Whether the window's process got the surfaces. None: it may yet.
+     handed_over: Option<bool>,
++    /// The offer went out again, so its time says little about the window.
++    repeated: bool,
+     accepted: bool,
+     sequence: u64,
+     published: bool,
+@@ -167,6 +172,10 @@ impl Pool {
+     fn live(&self) -> bool {
+         self.accepted && self.copies.is_some()
+     }
++
++    fn frame(&self, index: usize, sequence: u64, slot: usize) -> String {
++        format!("surface 1 {index} {} {} {sequence} {slot}", self.generation, self.id)
++    }
+ }
+ 
+ #[derive(Default)]
+@@ -194,8 +203,11 @@ struct State {
+     dead: Vec<u64>,
+ }
+ 
+-/// Sends a line about a scanout to the event streams of one process.
+-pub type Events = Box<dyn Fn(&Peer, String) + Send + Sync>;
++/// Sends a line about a scanout to the event streams of one process. False if
++/// none of them is for that scanout.
++pub type Events = Box<dyn Fn(&Peer, String) -> bool + Send + Sync>;
++/// Whether a process has an event stream for a scanout.
++pub type Watches = Box<dyn Fn(&Peer, usize) -> bool + Send + Sync>;
+ 
+ pub struct Surfaces {
+     copies: Box<dyn Copies>,
+@@ -204,7 +216,7 @@ pub struct Surfaces {
+     state: Mutex<State>,
+     /// An offer's hand-over is over.
+     handed_over: Condvar,
+-    events: Mutex<Option<Events>>,
++    events: Mutex<Option<(Events, Watches)>>,
+     /// Makes the render thread `show` a scanout.
+     look: Box<dyn Fn(usize) + Send + Sync>,
+     generations: AtomicU32,
+@@ -243,14 +255,18 @@ impl Surfaces {
+         surfaces
+     }
+ 
+-    pub fn set_events(&self, events: Events) {
+-        *self.events.lock().unwrap() = Some(events);
++    pub fn set_events(&self, events: Events, watches: Watches) {
++        *self.events.lock().unwrap() = Some((events, watches));
+     }
+ 
+-    fn tell(&self, peer: &Peer, line: String) {
+-        if let Some(events) = self.events.lock().unwrap().as_ref() {
+-            events(peer, line);
+-        }
++    /// False if nobody hears it.
++    fn tell(&self, peer: &Peer, line: String) -> bool {
++        self.events.lock().unwrap().as_ref().is_some_and(|(events, _)| events(peer, line))
++    }
++
++    /// Whether `peer`'s window for `index` can be seen (rule 20).
++    fn watches(&self, peer: &Peer, index: usize) -> bool {
++        self.events.lock().unwrap().as_ref().is_some_and(|(_, watches)| watches(peer, index))
+     }
+ 
+     /// Unlocks, then destroys the pools that went.
+@@ -423,18 +439,47 @@ impl Surfaces {
+         }
+     }
+ 
+-    /// The offers `peer` has not answered, for an event stream it just opened.
+-    /// `register` runs before another one can go out.
+-    pub fn while_quiet(&self, peer: Option<&Peer>, register: impl FnOnce(Vec<String>)) {
++    /// Rule 21: `peer` opens an event stream for `displays`, a bit each. Its
++    /// last one may have closed with lines unread, so `register` gets every
++    /// open offer and every frame that is lent. It also gets the displays
++    /// whose ring that stream must not hear of (rule 22), a bit each. It runs
++    /// before another line can go out. The caller then has the render thread
++    /// look at `displays`.
++    pub fn subscribed(&self, peer: Option<&Peer>, displays: u32, register: impl FnOnce(Vec<String>, u32)) {
++        let mut state = self.state.lock().unwrap();
++        let (mut lines, mut taken) = (Vec::new(), 0);
++        for (index, window) in state.windows.iter_mut().enumerate().filter(|(index, _)| displays >> index & 1 != 0) {
++            for pool in window.pools.iter_mut().filter(|pool| Some(&pool.peer) == peer && pool.copies.is_some()) {
++                if !pool.accepted {
++                    pool.repeated = true;
++                    lines.push(pool.line.clone());
++                    continue;
++                }
++                let lent = pool.slots.iter().enumerate().filter_map(|(slot, state)| match state {
++                    Slot::Lent(sequence) => Some((*sequence, slot)),
++                    _ => None,
++                });
++                let lent: std::collections::BTreeMap<u64, usize> = lent.collect();
++                lines.extend(lent.into_iter().map(|(sequence, slot)| pool.frame(index, sequence, slot)));
++                window.owed = true;
++                taken |= 1 << index;
++            }
++        }
++        register(lines, taken);
++    }
++
++    /// Rule 22: has `send` pass on a layout of `index`'s ring, except to the
++    /// process it is given, whose window has a pool. The render thread may not
++    /// know yet that the window accepted it.
++    pub fn but_its_window(&self, index: usize, send: impl FnOnce(Option<&Peer>)) {
+         let state = self.state.lock().unwrap();
+-        let open = state.windows.iter().flat_map(|window| &window.pools).filter(|pool| Some(&pool.peer) == peer && !pool.accepted && pool.copies.is_some());
+-        register(open.map(|pool| pool.line.clone()).collect());
++        send(state.windows[index].pools.iter().find(|pool| pool.live()).map(|pool| &pool.peer));
+     }
+ 
+     /// Render thread: `index` shows `shown`, `flushed` just now or looked at
+     /// again. Starts the copy that follows, and says where the frame goes.
+-    /// Nobody hears of a frame unless it is `watched`. `offer` comes next.
+-    pub fn show(&self, index: usize, shown: Shown, flushed: bool, watched: bool) -> Path {
++    /// `offer` comes next.
++    pub fn show(&self, index: usize, shown: Shown, flushed: bool) -> Path {
+         let mut state = self.state.lock().unwrap();
+         let State { windows, dead, .. } = &mut *state;
+         let window = &mut windows[index];
+@@ -451,11 +496,12 @@ impl Surfaces {
+                 window.stop(dead, |pool| pool.size != size);
+             }
+         }
+-        let path = if window.pools.iter().any(Pool::live) {
++        let path = if let Some(peer) = window.pools.iter().find(|pool| pool.live()).map(|pool| pool.peer) {
+             window.owed |= flushed;
++            // Rule 20: a frame of a hidden window waits until it is seen.
+             if let Shown::Picture { resource, x, y, .. } = shown
+                 && window.owed
+-                && watched
++                && self.watches(&peer, index)
+             {
+                 self.copy(index, window, dead, resource, x, y);
+             }
+@@ -484,7 +530,8 @@ impl Surfaces {
+         if window.size.is_some() && !*unsupported {
+             for ask in &mut window.asks {
+                 let served = window.pools.iter().any(|pool| pool.ask == ask.serial && pool.copies.is_some());
+-                if !ask.preparing && !served {
++                // Rule 20.
++                if !ask.preparing && !served && self.watches(&ask.peer, index) {
+                     ask.preparing = true;
+                     offers.push(ask.clone());
+                 }
+@@ -541,11 +588,16 @@ impl Surfaces {
+         let Some((index, window, at)) = found else { return };
+         let pool = &mut window.pools[at];
+         if status == 0 {
+-            // Rules 11 and 12: accepted before the copy began, and written now.
+-            pool.slots[slot] = Slot::Lent(sequence);
+             pool.published = true;
+-            stats::count(&STATS.displays[index].surfaces);
+-            self.tell(&pool.peer, format!("surface 1 {index} {} {} {sequence} {slot}", pool.generation, pool.id));
++            // Rules 11 and 12: accepted before the copy began, and written now.
++            if self.tell(&pool.peer, pool.frame(index, sequence, slot)) {
++                pool.slots[slot] = Slot::Lent(sequence);
++                stats::count(&STATS.displays[index].surfaces);
++            } else {
++                // Rule 20: hidden meanwhile. Nobody could give back a slot
++                // they never heard of. `subscribed` has it copied again.
++                pool.slots[slot] = Slot::Free;
++            }
+             return;
+         }
+         eprintln!("[gpu] window {index}: a surface copy failed ({status}), frames go to shared memory");
+@@ -620,11 +672,16 @@ impl Surfaces {
+                 ask.preparing = false;
+                 current
+             });
+-            if !wanted {
++            // Rule 20: a window that was hidden meanwhile gets another offer
++            // when it is seen.
++            if !wanted || !self.tell(&ask.peer, line.clone()) {
+                 state.dead.push(copies);
+                 self.bury(state);
+-                // At its new size, if it has one.
+-                return (self.look)(index);
++                if !wanted {
++                    // At its new size, if it has one.
++                    (self.look)(index);
++                }
++                return;
+             }
+             window.pools.push(Pool {
+                 id,
+@@ -633,17 +690,18 @@ impl Surfaces {
+                 connection: ask.connection,
+                 peer: ask.peer,
+                 size,
+-                line: line.clone(),
++                line,
+                 copies: Some(copies),
+                 handed_over: None,
++                repeated: false,
+                 accepted: false,
+                 sequence: 0,
+                 published: false,
+                 slots: [Slot::Free; 3],
+             });
+-            self.tell(&ask.peer, line);
+         }
+         let given = self.hand_over(endpoint, index, &ask, surfaces);
++        let mut again = false;
+         let mut state = self.state.lock().unwrap();
+         let State { windows, dead, .. } = &mut *state;
+         let window = &mut windows[index];
+@@ -653,12 +711,21 @@ impl Surfaces {
+             }
+         } else if let Some(at) = window.pools.iter().position(|pool| pool.id == id) {
+             // The ring went on meanwhile, so there is nothing to announce.
+-            dead.extend(window.pools.remove(at).copies);
+-            window.asks.retain(|other| other.serial != ask.serial);
+-            eprintln!("[gpu] window {index}: nobody with its lease fetched the surfaces");
++            let pool = window.pools.remove(at);
++            dead.extend(pool.copies);
++            // Rules 20 and 21: a window that is hidden, or was, may not have
++            // heard of it in time. It gets another one once it is seen.
++            again = pool.repeated || !self.watches(&ask.peer, index);
++            if !again {
++                window.asks.retain(|other| other.serial != ask.serial);
++                eprintln!("[gpu] window {index}: nobody with its lease fetched the surfaces");
++            }
+         }
+         self.handed_over.notify_all();
+         self.bury(state);
++        if again {
++            (self.look)(index);
++        }
+     }
+ 
+     /// Nothing to make a pool for just now: the next flush asks again.
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+index 6e7bc2916f40f83c2777592e8afb59d7490f94ed..66bdc01e1f23bcbf9eb8d2ba2cb54b2871586001 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+@@ -225,6 +225,7 @@ impl Line {
+ /// lease, in this process.
+ struct Window {
+     index: u32,
++    socket: PathBuf,
+     session: String,
+     control: Line,
+     events: Line,
+@@ -239,8 +240,13 @@ struct Taken {
+ 
+ impl Window {
+     fn open(desk: &Desk, index: u32) -> Window {
++        Window::at(&desk.dir, index)
++    }
++
++    fn at(dir: &FilePath, index: u32) -> Window {
+         let session = Uuid::random().to_string();
+-        let path = desk.dir.join(format!("Displays/{index}.lock"));
++        let socket = dir.join("control.sock");
++        let path = dir.join(format!("Displays/{index}.lock"));
+         let mut lease = std::fs::OpenOptions::new()
+             .create(true)
+             .write(true)
+@@ -250,12 +256,13 @@ impl Window {
+             .unwrap();
+         lease.try_lock().expect("the lease");
+         write!(lease, "{session}:{}", std::process::id()).unwrap();
+-        let mut events = Line::connect(&desk.socket);
++        let mut events = Line::connect(&socket);
+         events.ok(&format!("subscribe {index}"));
+         Window {
+             index,
++            control: Line::connect(&socket),
++            socket,
+             session,
+-            control: Line::connect(&desk.socket),
+             events,
+             _lease: lease,
+         }
+@@ -266,6 +273,20 @@ impl Window {
+             .ok(&format!("surface-enable 1 {} {}", self.index, self.session));
+     }
+ 
++    /// Out of sight, as the app does it: a stream without any display.
++    fn hide(&mut self) {
++        self.subscribe("none".into());
++    }
++
++    fn unhide(&mut self) {
++        self.subscribe(self.index.to_string());
++    }
++
++    fn subscribe(&mut self, displays: String) {
++        self.events = Line::connect(&self.socket);
++        self.events.ok(&format!("subscribe {displays}"));
++    }
++
+     /// The next event that starts with `word`, and those before it.
+     fn until(&mut self, word: &str) -> (String, Vec<String>) {
+         let mut before = Vec::new();
+@@ -416,9 +437,12 @@ fn surfaces_with_a_renderer() {
+     if std::env::var_os("EMULATTE_SURFACE_TIMES").is_some() {
+         return measure(&renderer);
+     }
+-    let (desk, mut guest) = Desk::start(&renderer, &[(90, 70); 4], 8 << 20);
++    let (desk, mut guest) = Desk::start(&renderer, &[(90, 70); 7], 8 << 20);
+     pixels_and_leases(&desk, &mut guest);
+     resize_reset_and_snapshot(&desk, &mut guest);
++    hidden(&desk, &mut guest);
++    no_layout_beside_a_pool(&desk, &mut guest);
++    killed(&desk, &mut guest);
+     if let Some(probe) = std::env::var_os("EMULATTE_SURFACE_PROBE") {
+         the_reference_consumer(&desk, &mut guest, FilePath::new(&probe));
+     }
+@@ -557,8 +581,9 @@ fn pixels_and_leases(desk: &Desk, guest: &mut Guest) {
+ fn resize_reset_and_snapshot(desk: &Desk, guest: &mut Guest) {
+     let mut window = Window::open(desk, 2);
+     guest.scan_out(2, 1, [0, 0, 90, 70]);
+-    window.enable();
++    // Before the ring has a layout it would get an offer that the layout ends.
+     guest.flush(1, 90, 70);
++    window.enable();
+     let old = window.take();
+     let lent = window.frame(&old);
+     // Another size: the ring until the new pool is taken, and no old frame.
+@@ -623,6 +648,161 @@ fn resize_reset_and_snapshot(desk: &Desk, guest: &mut Guest) {
+     println!("a resize, a freed resource, a snapshot, a dumb buffer and a reset");
+ }
+ 
++/// Rules 20 and 21, with the app's way to hide and show a window.
++fn hidden(desk: &Desk, guest: &mut Guest) {
++    let (w, h) = (90, 70);
++    let index = 6;
++    guest.create(16, BGRA, w, h);
++    guest.scan_out(index, 16, [0, 0, w, h]);
++    let mut seed = 0;
++    let mut draw = |guest: &mut Guest| {
++        seed += 1;
++        guest.fill(16, w, h, &guest_bytes(BGRA, w, h, seed));
++        guest.flush(16, w, h);
++        seed
++    };
++    draw(guest);
++    let mut window = Window::open(desk, index);
++    window.enable();
++    let pool = window.take();
++    let lent = window.frame(&pool);
++    // A stream for another display does not make it visible.
++    let mut watcher = Line::connect(&desk.socket);
++    watcher.ok("subscribe 1");
++    window.hide();
++    let before = counts(index as usize);
++    let slots = || [0, 1, 2].map(|slot: usize| pool.surfaces[slot].pixels());
++    let pixels = slots();
++    for _ in 0..20 {
++        draw(guest);
++    }
++    window.control.ok(&format!("surface-refresh {}", pool.name));
++    std::thread::sleep(Duration::from_millis(100));
++    assert!(counts(index as usize) == before, "no copy, no read back, no frame");
++    assert!(slots() == pixels, "and no slot was written");
++
++    // The lease it has, the picture of now, and no offer.
++    let last = draw(guest);
++    window.unhide();
++    assert_eq!(window.frame(&pool), lent);
++    let now = window.frame(&pool);
++    assert!(pool.surfaces[now.1].pixels() == expected(w, h, last, 0, 0, w, h));
++    window.release(&pool, lent);
++    window.release(&pool, now);
++
++    // Hidden at any moment of a copy: no slot is lost, and the last picture
++    // always comes.
++    for round in 0..60 {
++        let last = draw(guest);
++        std::thread::sleep(Duration::from_micros(round * 20));
++        window.hide();
++        window.unhide();
++        loop {
++            let frame = window.frame(&pool);
++            let current = pool.surfaces[frame.1].pixels() == expected(w, h, last, 0, 0, w, h);
++            window.release(&pool, frame);
++            if current {
++                break;
++            }
++        }
++    }
++
++    // Another size while it is hidden.
++    window.hide();
++    guest.create(17, BGRA, 120, 50);
++    guest.fill(17, 120, 50, &guest_bytes(BGRA, 120, 50, 90));
++    guest.scan_out(index, 17, [0, 0, 120, 50]);
++    guest.flush(17, 120, 50);
++    window.unhide();
++    let resized = window.take();
++    assert_eq!(resized.size, (120, 50));
++    let frame = window.frame(&resized);
++    assert!(resized.surfaces[frame.1].pixels() == expected(120, 50, 90, 0, 0, 120, 50));
++    println!("a hidden window");
++}
++
++/// Rule 22: a stream that opens right after `surface-accept`, before the render
++/// thread knows of it, hears nothing of the ring's layout.
++fn no_layout_beside_a_pool(desk: &Desk, guest: &mut Guest) {
++    let (w, h) = (90, 70);
++    guest.create(8, BGRA, w, h);
++    guest.fill(8, w, h, &guest_bytes(BGRA, w, h, 70));
++    guest.scan_out(4, 8, [0, 0, w, h]);
++    guest.flush(8, w, h);
++    let mut window = Window::open(desk, 4);
++    window.ring();
++    for _ in 0..100 {
++        window.enable();
++        let pool = window.take();
++        window.unhide();
++        let (frame, before) = window.until("surface");
++        assert!(before.iter().all(|line| !line.starts_with("frames ")), "{before:?}");
++        assert!(frame.starts_with(&format!("surface {} ", pool.name)), "{frame}");
++        window.control.ok(&format!("surface-fallback {}", pool.name));
++        window.ring();
++    }
++    println!("no layout beside a pool");
++}
++
++/// What the child of `killed` holds, and where.
++const HELD: &str = "AVO_VMM_TEST_HELD";
++const HELD_IN: &str = "AVO_VMM_TEST_HELD_IN";
++
++/// Rule 17 when nobody can say goodbye: a window's process is killed while it
++/// holds one, two and all three slots.
++fn killed(desk: &Desk, guest: &mut Guest) {
++    let (w, h, index) = (90, 70, 5);
++    guest.create(9, BGRA, w, h);
++    guest.scan_out(index, 9, [0, 0, w, h]);
++    let draw = |guest: &mut Guest, seed| {
++        guest.fill(9, w, h, &guest_bytes(BGRA, w, h, seed));
++        guest.flush(9, w, h);
++    };
++    for held in 1..=3u32 {
++        draw(guest, held * 10);
++        let mut child = Command::new(std::env::current_exe().unwrap())
++            .args(["--exact", "virtio::gpu::surfaces::real::a_window_that_never_lets_go", "--nocapture"])
++            .env(HELD, held.to_string())
++            .env(HELD_IN, &desk.dir)
++            .stdout(Stdio::piped())
++            .stderr(Stdio::null())
++            .spawn()
++            .unwrap();
++        let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
++        for n in 1..=held {
++            assert!(said.any(|line| line.unwrap() == format!("holds {n}")), "it has {n} slots");
++            draw(guest, held * 10 + n);
++        }
++        child.kill().unwrap();
++        child.wait().unwrap();
++        // The next window for the display starts over, with the picture of now.
++        // If the dead one's event stream closed last, the ring has it already
++        // and sends no `frame`.
++        let mut window = Window::open(desk, index);
++        window.until("frames");
++        window.enable();
++        let pool = window.take();
++        let now = window.frame(&pool);
++        assert_eq!(now, (1, 0), "a pool of its own, with every slot free");
++        assert!(pool.surfaces[0].pixels() == expected(w, h, held * 10 + held, 0, 0, w, h));
++    }
++    println!("a window that is killed with one, two and three slots");
++}
++
++/// The child of `killed`. In a normal run it does nothing.
++#[test]
++fn a_window_that_never_lets_go() {
++    let (Ok(held), Some(dir)) = (std::env::var(HELD), std::env::var_os(HELD_IN)) else { return };
++    let mut window = Window::at(FilePath::new(&dir), 5);
++    window.enable();
++    let pool = window.take();
++    for n in 1..=held.parse().unwrap() {
++        window.frame(&pool);
++        println!("holds {n}");
++    }
++    std::thread::sleep(LIMIT);
++}
++
+ /// Emulatte's own consumer, which draws with Metal and checks the first pixel
+ /// of every frame against its sequence, in a process of its own.
+ fn the_reference_consumer(desk: &Desk, guest: &mut Guest, probe: &FilePath) {
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
+index f456de727438d2f038184cba01ba56935d50b855..4b1bc97f0ee8193b4fb0d558bd75e7f4c4e25ed5 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/tests.rs
+@@ -5,6 +5,7 @@ use super::ffi::{consumer, Done};
+ use super::*;
+ use std::fs::File;
+ use std::io::Write;
++use std::sync::atomic::AtomicBool;
+ use std::sync::Arc;
+ use std::time::Instant;
+ 
+@@ -94,6 +95,8 @@ struct Desk {
+     paths: Arc<Mutex<Vec<Path>>>,
+     support: PathBuf,
+     session: String,
++    /// The window's process has an event stream for scanout 3.
++    seen: Arc<AtomicBool>,
+ }
+ 
+ /// A window's control connection, and the engine's end of it.
+@@ -144,7 +147,7 @@ impl Desk {
+             let shown = *held(&look_shown);
+             let surfaces = *look_this.get().unwrap();
+             let show = move || {
+-                let path = surfaces.show(index, shown, false, true);
++                let path = surfaces.show(index, shown, false);
+                 surfaces.offer(index, None);
+                 path
+             };
+@@ -160,7 +163,16 @@ impl Desk {
+         this.set(surfaces).ok().unwrap();
+         let events: Arc<Mutex<Vec<String>>> = Arc::default();
+         let sink = events.clone();
+-        surfaces.set_events(Box::new(move |_, line| sink.lock().unwrap().push(line)));
++        let seen = Arc::new(AtomicBool::new(true));
++        let (hears, watches) = (seen.clone(), seen.clone());
++        let tell = move |_: &Peer, line| {
++            let heard = hears.load(Ordering::SeqCst);
++            if heard {
++                sink.lock().unwrap().push(line);
++            }
++            heard
++        };
++        surfaces.set_events(Box::new(tell), Box::new(move |_, _| watches.load(Ordering::SeqCst)));
+         Desk {
+             surfaces,
+             log,
+@@ -170,9 +182,28 @@ impl Desk {
+             paths,
+             support,
+             session: Uuid::random().to_string(),
++            seen,
+         }
+     }
+ 
++    /// The window's event stream closes.
++    fn hide(&self) {
++        self.seen.store(false, Ordering::SeqCst);
++    }
++
++    /// It opens another one, as `Controls::subscribe` has it. What it hears
++    /// at once.
++    fn subscribe(&self) -> Vec<String> {
++        let me = Peer::of(&UnixStream::pair().unwrap().0);
++        let mut missed = Vec::new();
++        self.surfaces.subscribed(me.as_ref(), 1 << INDEX, |lines, _| {
++            self.seen.store(true, Ordering::SeqCst);
++            missed = lines;
++        });
++        (self.surfaces.look)(INDEX);
++        missed
++    }
++
+     /// Takes the lease as the app's DisplayLease does.
+     fn lease(&self, session: &str, pid: u32) -> File {
+         let path = self.support.join(format!("Displays/{INDEX}.lock"));
+@@ -270,7 +301,7 @@ impl Desk {
+ 
+     fn show(&self, shown: Shown) -> Path {
+         *self.shown.lock().unwrap() = shown;
+-        let path = self.surfaces.show(INDEX, shown, true, true);
++        let path = self.surfaces.show(INDEX, shown, true);
+         self.surfaces.offer(INDEX, None);
+         path
+     }
+@@ -549,7 +580,7 @@ fn an_offer_follows_the_rings_layout() {
+     let shown = picture(7, 64, 48);
+     let flush = |layout| {
+         *desk.shown.lock().unwrap() = shown;
+-        assert_eq!(desk.surfaces.show(INDEX, shown, true, true), Path::Ring);
++        assert_eq!(desk.surfaces.show(INDEX, shown, true), Path::Ring);
+         std::thread::sleep(Duration::from_millis(20));
+         assert!(desk.events.lock().unwrap().is_empty(), "before the ring had its turn");
+         desk.surfaces.offer(INDEX, layout);
+@@ -571,6 +602,29 @@ fn an_offer_follows_the_rings_layout() {
+     assert_eq!(desk.copies(), 1);
+ }
+ 
++#[test]
++fn a_window_that_goes_gives_every_slot_back() {
++    // Rule 17: a crash closes the connection too, whatever the window held.
++    for held in 1..=3 {
++        let (desk, mut client) = (Desk::new(&format!("gone-{held}")), Client::new());
++        let (lease, _) = desk.window(&mut client);
++        for n in 0..held {
++            desk.finish(n, 0);
++            desk.event();
++            desk.show(picture(8, 64, 48));
++        }
++        drop((client, lease));
++        assert_eq!(desk.log.lock().unwrap().destroyed, [1], "{held}");
++        let mut next = Client::new();
++        let _next = desk.window(&mut next);
++        desk.show(picture(9, 64, 48));
++        desk.show(picture(9, 64, 48));
++        let log = desk.log.lock().unwrap();
++        let slots = log.copies.iter().filter(|copy| copy.0 == 2).map(|copy| copy.1);
++        assert_eq!(slots.collect::<Vec<_>>(), [0, 1, 2], "{held}: all of them are free");
++    }
++}
++
+ #[test]
+ fn a_window_that_goes_takes_its_pools_along() {
+     let (desk, mut client) = (Desk::new("gone"), Client::new());
+@@ -779,22 +833,186 @@ fn a_new_guest_and_other_pictures_end_the_pool() {
+ }
+ 
+ #[test]
+-fn an_unwatched_window_gets_its_frame_once_it_is_watched() {
+-    let (desk, mut client) = (Desk::new("unwatched"), Client::new());
+-    let _window = desk.window(&mut client);
+-    let copies = desk.copies();
+-    let shown = picture(8, 64, 48);
+-    *desk.shown.lock().unwrap() = shown;
+-    assert_eq!(
+-        desk.surfaces.show(INDEX, shown, true, false),
+-        Path::Surfaces
+-    );
+-    assert_eq!(desk.copies(), copies);
+-    assert_eq!(
+-        desk.surfaces.show(INDEX, shown, false, true),
+-        Path::Surfaces
+-    );
+-    assert_eq!(desk.copies(), copies + 1);
++fn a_hidden_window_costs_nothing_and_keeps_its_pool() {
++    let (desk, mut client) = (Desk::new("hidden"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.finish(0, 0);
++    assert_eq!(desk.event(), frame(&offer, 1, 0));
++    desk.hide();
++    // Rule 20: whatever the guest draws and the window sends.
++    for resource in 8..12 {
++        assert_eq!(desk.show(picture(resource, 64, 48)), Path::Surfaces);
++        desk.run(&mut client, &format!("surface-refresh {}", offer.name)).unwrap();
++    }
++    desk.run(&mut client, &release(&offer, 1, 0)).unwrap();
++    assert_eq!(desk.copies(), 1);
++    assert!(desk.events.lock().unwrap().is_empty());
++    // Rule 21: the newest picture, once, in the pool it has.
++    assert!(desk.subscribe().is_empty(), "it gave everything back");
++    assert_eq!(desk.log.lock().unwrap().copies[1..], [(1, 0, 2, 11)]);
++    desk.finish(1, 0);
++    assert_eq!(desk.event(), frame(&offer, 2, 0));
++    let log = desk.log.lock().unwrap();
++    assert_eq!((log.next, log.destroyed.len()), (1, 0), "no other pool");
++}
++
++#[test]
++fn a_window_that_is_seen_again_hears_what_it_may_have_missed() {
++    let (desk, mut client) = (Desk::new("missed"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    desk.finish(0, 0);
++    desk.show(picture(8, 64, 48));
++    desk.finish(1, 0);
++    desk.run(&mut client, &release(&offer, 1, 0)).unwrap();
++    desk.show(picture(9, 64, 48));
++    desk.finish(2, 0);
++    // Its stream closes with these unread: slot 0 has a newer frame than 1.
++    let unread = std::mem::take(&mut *desk.events.lock().unwrap());
++    assert_eq!(unread, [frame(&offer, 1, 0), frame(&offer, 2, 1), frame(&offer, 3, 0)]);
++    desk.hide();
++    // Rule 21: what is still lent, oldest first. Then the picture of now,
++    // although nothing changed.
++    assert_eq!(desk.subscribe(), unread[1..]);
++    assert_eq!(desk.log.lock().unwrap().copies[3..], [(1, 2, 4, 9)]);
++    // It is the same lease, which ends once.
++    for (sequence, slot) in [(2, 1), (3, 0)] {
++        desk.run(&mut client, &release(&offer, sequence, slot)).unwrap();
++        assert!(desk.run(&mut client, &release(&offer, sequence, slot)).is_err());
++    }
++    // Another display's stream says nothing about this one.
++    desk.finish(3, 0);
++    let me = Peer::of(&client.engine).unwrap();
++    let hears = |peer: Peer, displays| {
++        let mut lines = Vec::new();
++        desk.surfaces.subscribed(Some(&peer), displays, |missed, _| lines = missed);
++        lines
++    };
++    assert!(hears(me, !(1 << INDEX)).is_empty());
++    assert!(hears(me.successor(), u32::MAX).is_empty(), "nor another process's");
++    assert_eq!(hears(me, u32::MAX), [frame(&offer, 4, 2)]);
++}
++
++#[test]
++fn a_copy_that_ends_after_its_window_hid_takes_no_slot() {
++    let (desk, mut client) = (Desk::new("late-copy"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    // More often than there are slots.
++    for round in 0..5 {
++        desk.hide();
++        desk.finish(round, 0);
++        assert!(desk.events.lock().unwrap().is_empty(), "nobody would hear of it");
++        assert!(desk.subscribe().is_empty(), "nothing is lent");
++        assert_eq!(desk.copies(), round + 2, "the picture comes now");
++    }
++    desk.finish(5, 0);
++    assert_eq!(desk.event(), frame(&offer, 6, 0));
++}
++
++#[test]
++fn a_hidden_window_gets_its_offer_when_it_is_seen() {
++    let (desk, mut client) = (Desk::new("resized-hidden"), Client::new());
++    let (_lease, old) = desk.window(&mut client);
++    desk.finish(0, 0);
++    desk.event();
++    desk.hide();
++    // Rule 20: the size changes, and nobody would take the offer in time.
++    assert_eq!(desk.show(picture(8, 80, 48)), Path::FreshRing);
++    assert_eq!(desk.show(picture(9, 80, 48)), Path::Ring);
++    std::thread::sleep(Duration::from_millis(50));
++    assert_eq!(desk.log.lock().unwrap().next, 1);
++    assert!(desk.subscribe().is_empty());
++    let new = desk.offer();
++    assert_eq!(new.size, (80, 48));
++    assert_ne!(new.pool, old.pool);
++    desk.take(&mut client, &new);
++    assert_eq!(desk.log.lock().unwrap().copies[1..], [(2, 0, 1, 9)]);
++}
++
++#[test]
++fn an_offer_that_ends_unheard_is_made_again() {
++    let (desk, mut client) = (Desk::new("unheard"), Client::new());
++    // Without the lease an offer ends as soon as somebody asks for it. The
++    // other way takes HANDOFF.
++    let fail = |offer: &Offer| assert!(consumer::fetch(&desk.service(offer), 3 * SECOND).is_none());
++    desk.enable(&mut client);
++    desk.show(picture(7, 64, 48));
++    let first = desk.offer();
++    desk.hide();
++    fail(&first);
++    desk.closes(&first);
++    std::thread::sleep(Duration::from_millis(50));
++    assert_eq!(desk.log.lock().unwrap().next, 1, "not while it is hidden");
++    assert!(desk.subscribe().is_empty());
++    let second = desk.offer();
++    // Hidden and seen again before the offer ends: it is repeated, and does
++    // not count as turned down.
++    desk.hide();
++    assert_eq!(desk.subscribe().len(), 1);
++    fail(&second);
++    let third = desk.offer();
++    assert_ne!(third.pool, second.pool);
++    // One that a window saw all along does.
++    fail(&third);
++    desk.closes(&third);
++    std::thread::sleep(Duration::from_millis(50));
++    assert_eq!(desk.show(picture(8, 64, 48)), Path::Ring);
++    assert_eq!(desk.log.lock().unwrap().next, 3, "it has to ask again");
++}
++
++#[test]
++fn a_window_with_a_pool_hears_of_no_ring() {
++    let (desk, mut client) = (Desk::new("no-ring"), Client::new());
++    let me = Peer::of(&client.engine).unwrap();
++    let check = |peer: Peer, silent: bool| {
++        let (mut taken, mut but) = (0, None);
++        desk.surfaces.subscribed(Some(&peer), u32::MAX, |_, displays| taken = displays);
++        desk.surfaces.but_its_window(INDEX, |peer| but = peer.copied());
++        assert_eq!((taken, but == Some(peer)), ((silent as u32) << INDEX, silent));
++    };
++    check(me, false);
++    let _lease = desk.own_lease();
++    desk.enable(&mut client);
++    desk.show(picture(7, 64, 48));
++    let offer = desk.offer();
++    check(me, false);
++    // Rule 22: from the accept on, before the render thread looks.
++    desk.take(&mut client, &offer);
++    check(me, true);
++    check(me.successor(), false);
++    desk.hide();
++    check(me, true);
++    // The pool ends, and the ring is the window's again.
++    desk.subscribe();
++    assert_eq!(desk.show(picture(8, 80, 48)), Path::FreshRing);
++    check(me, false);
++    // Leaving a pool that ended says nothing about the next one.
++    let next = desk.offer();
++    desk.run(&mut client, &format!("surface-fallback {}", offer.name)).unwrap();
++    desk.take(&mut client, &next);
++    check(me, true);
++}
++
++#[test]
++fn many_refreshes_cost_no_more_than_the_free_slots() {
++    let (desk, mut client) = (Desk::new("refreshes"), Client::new());
++    let (_lease, offer) = desk.window(&mut client);
++    let refresh = format!("surface-refresh {}", offer.name);
++    let ask = |client: &mut Client| (0..100).for_each(|_| desk.run(client, &refresh).unwrap());
++    ask(&mut client);
++    assert_eq!(desk.copies(), 3);
++    for n in 0..3 {
++        desk.finish(n, 0);
++        desk.event();
++    }
++    ask(&mut client);
++    assert_eq!(desk.copies(), 3, "every slot is lent");
++    // One frame for all of them, and the next slot that comes back stays free.
++    desk.run(&mut client, &release(&offer, 1, 0)).unwrap();
++    desk.run(&mut client, &release(&offer, 2, 1)).unwrap();
++    assert_eq!(desk.copies(), 4);
++    desk.hide();
++    ask(&mut client);
++    assert_eq!(desk.copies(), 4);
+ }
+ 
+ #[test]
+@@ -807,7 +1025,7 @@ fn an_event_stream_that_comes_late_hears_of_the_offer() {
+     let me = Peer::of(&client.engine).unwrap();
+     let open = |peer: Option<&Peer>| {
+         let mut lines = Vec::new();
+-        desk.surfaces.while_quiet(peer, |offers| lines = offers);
++        desk.surfaces.subscribed(peer, u32::MAX, |missed, _| lines = missed);
+         lines
+     };
+     assert_eq!(open(Some(&me)).len(), 1);

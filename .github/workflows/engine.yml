@@ -92,21 +92,13 @@ jobs:
           TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
           export TMPDIR
           trap 'rm -rf "$TMPDIR"' EXIT
-          skip=()
-          for test in tiny_guest_traps_mmio_and_psci \
-              machine::pause_tests::a_pause_stops_the_vcpus_and_their_counter \
-              machine::pause_tests::each_vcpu_reports_its_clusters_core \
-              machine::pause_tests::memory_given_back_is_the_macs_again \
-              machine::pause_tests::a_vcpu_waits_for_memory_on_its_way_and_goes_on; do
-            echo "::notice::Skipping $test in both variants. It needs Hypervisor.framework access."
-            skip+=(--skip "$test")
-          done
+          echo "::notice::Skipping the tests in hypervisor_tests modules in both variants. They need Hypervisor.framework access."
 
           echo "Testing release engine"
-          cargo test --workspace --locked -- --exact "${skip[@]}"
+          cargo test --workspace --locked -- --skip hypervisor_tests
 
           # Like build-avo-vmm.sh --dev, stop before the first hardening patch.
           harden=$(git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" {print $1; exit}')
           git switch --detach "${harden:?Missing hardening commit}^"
           echo "Testing developer engine"
-          cargo test --workspace --locked -- --exact "${skip[@]}"
+          cargo test --workspace --locked -- --skip hypervisor_tests

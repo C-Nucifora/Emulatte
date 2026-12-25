@@ -101,19 +101,26 @@ func poweroff() {
 	}
 }
 
+// Modules the ramdisk may lack, and where to note how loading them went.
+var balloonModule, mediaModule string
+var optionalModules = map[string]*string{
+	"virtio_blk": &blockModule, "virtio_balloon": &balloonModule, "virtio-media": &mediaModule,
+}
+
 func load(name string) {
+	result := optionalModules[name]
 	f, err := os.Open("/" + name + ".ko")
-	if name == "virtio_blk" && err != nil {
-		blockModule = err.Error()
+	if result != nil && err != nil {
+		*result = err.Error()
 		return
 	}
 	must(err)
 	defer f.Close()
 	err = finitModule(int(f.Fd()))
-	if name == "virtio_blk" {
-		blockModule = "loaded"
+	if result != nil {
+		*result = "loaded"
 		if err != nil {
-			blockModule = err.Error()
+			*result = err.Error()
 		}
 	}
 	report("module %s err=%v", name, err)
@@ -305,6 +312,10 @@ func dispatch(req msg) (reply []byte, stop bool) {
 		}
 	case "storage":
 		storage(out)
+	case "cameras":
+		cameras(out)
+	case "memory":
+		memory(req, out)
 	case "shutdown":
 		stop = true
 	default:
@@ -328,6 +339,7 @@ func main() {
 		"virtio_pci_legacy_dev", "virtio_pci_modern_dev", "virtio_pci",
 		"virtio_blk", "virtio_console", "vmw_vsock_virtio_transport",
 		"virtio_input", "virtio_dma_buf", "virtio-gpu",
+		"virtio_balloon", "virtio-media",
 	} {
 		load(name)
 	}

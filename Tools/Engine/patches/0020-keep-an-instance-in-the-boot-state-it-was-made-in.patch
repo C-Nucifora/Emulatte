@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 24 Dec 2026 22:41:28 +1000
+Subject: [PATCH] keep an instance in the boot state it was made in
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 67 +++++++++++++++++++++++++++++++-
+ 1 file changed, 66 insertions(+), 1 deletion(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index cad076e8d4b48f6001d4c73133c874005c327c7f..9a4962cec01a2dcb358d27ad882667afb52d504b 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -94,6 +94,35 @@ pub struct Options {
+     pub exit_on_reboot: bool,
+ }
+ 
++/// What Android's KeyMint binds its keys to, besides the patch levels. Its
++/// keys open the data disk, so Android cannot read data made in another state.
++const BOOT_STATE: [&str; 3] = ["androidboot.verifiedbootstate", "androidboot.vbmeta.device_state", "androidboot.vbmeta.public_key_digest"];
++
++/// Keeps `bootconfig` beside the disks, unless they last ran in another boot
++/// state. What they hold would be lost on such a start, and Android may even
++/// format them.
++fn keep_bootconfig(instance: &Path, bootconfig: &str) -> Result<(), String> {
++    let path = instance.join("bootconfig.txt");
++    let state = |text: &str| {
++        let entries = android::parse_bootconfig(text);
++        BOOT_STATE.map(|key| entries.iter().rev().find(|(k, _)| k == key).map(|(_, value)| value.clone()))
++    };
++    match fs::read_to_string(&path) {
++        Ok(last) if state(&last) != state(bootconfig) => {
++            let name = |state: [Option<String>; 3]| state[0].clone().unwrap_or("unknown".into());
++            let (was, is) = (name(state(&last)), name(state(bootconfig)));
++            let how = if was == is { format!("with another key, in the same {is} boot state") } else { format!("in the {was} boot state, and this start is {is}") };
++            return Err(format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance"));
++        }
++        Ok(_) => {}
++        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++        Err(e) => return Err(format!("bootconfig.txt: {e}")),
++    }
++    // Whole or not at all: half a file would name no state.
++    let partial = instance.join(".bootconfig.txt");
++    fs::write(&partial, bootconfig).and_then(|_| fs::rename(&partial, &path)).map_err(|e| format!("bootconfig.txt: {e}"))
++}
++
+ const DISK_MANIFEST: &str = "disks.manifest";
+ const DISKS: [(&str, Option<u64>); 6] = [
+     ("super.img", None),
+@@ -782,6 +811,10 @@ pub const EXIT_GUEST_REBOOT: i32 = 77;
+ /// off; it simply ends the process so the daemon can start Android again.
+ pub const EXIT_VCPU_FAULT: i32 = 70;
+ 
++/// Exit code for an instance whose disks were made in another boot state
++/// (`keep_bootconfig`). Nothing has run, and its disks are as they were.
++pub const EXIT_OTHER_BOOT_STATE: i32 = 79;
++
+ /// Exit code for a panic (a bug of avo-vmm's own) on any thread but the
+ /// renderer's, the status Rust gives a panicking main thread: the daemon
+ /// reports it as the engine's failure, never the GPU's (GPURenderer.swift).
+@@ -965,7 +998,10 @@ fn boot(options: &Options, renderer: Option<&RenderHost>, bluetooth: Option<&Arc
+     let init_boot = options.init_boot.as_deref().or(Some(image_init_boot.as_path()).filter(|p| p.exists()));
+     let images = android::load(&options.images.join("boot.img"), init_boot, &options.images.join("vendor_boot.img"))?;
+     let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
+-    std::fs::write(options.instance.join("bootconfig.txt"), &bootconfig).map_err(|e| e.to_string())?;
++    if let Err(e) = keep_bootconfig(&options.instance, &bootconfig) {
++        eprintln!("error: {}: {e}", options.instance.display());
++        exit(EXIT_OTHER_BOOT_STATE);
++    }
+     let mut initrd = images.ramdisk;
+     // GPU mode's properties first: the device profile's replace them.
+     let mut properties = crate::virtio::gpu::guest::graphics_properties(&options.gpu).to_string();
+@@ -1326,6 +1362,35 @@ mod disk_set_tests {
+         fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn an_instance_stays_in_its_boot_state() {
++        let (options, root) = options("state");
++        prepare_instance(&options).unwrap();
++        let instance = &options.instance;
++        let config = |state: &str, device: &str, key: &str, rest: &str| {
++            let key = if key.is_empty() { String::new() } else { format!("androidboot.vbmeta.public_key_digest=\"{key}\"\n") };
++            format!("androidboot.verifiedbootstate=\"{state}\"\nandroidboot.vbmeta.device_state=\"{device}\"\n{key}{rest}")
++        };
++        let unlocked = config("orange", "unlocked", "", "");
++        keep_bootconfig(instance, &unlocked).unwrap();
++        // Anything else may change from start to start.
++        keep_bootconfig(instance, &config("orange", "unlocked", "", "androidboot.lcd_density=\"240\"\n")).unwrap();
++        let locked = config("green", "locked", "aa", "");
++        let error = keep_bootconfig(instance, &locked).unwrap_err();
++        assert!(error.contains("orange") && error.contains("green"), "{error}");
++        assert!(fs::read_to_string(instance.join("bootconfig.txt")).unwrap().contains("240"), "it is as it was");
++        // Nor back, or to another key.
++        fs::remove_file(instance.join("bootconfig.txt")).unwrap();
++        keep_bootconfig(instance, &locked).unwrap();
++        assert!(keep_bootconfig(instance, &config("green", "locked", "bb", "")).unwrap_err().contains("another key"));
++        for other in [&unlocked, &config("green", "unlocked", "aa", "")] {
++            assert!(keep_bootconfig(instance, other).is_err(), "{other}");
++        }
++        keep_bootconfig(instance, &locked).unwrap();
++        assert!(!instance.join(".bootconfig.txt").exists());
++        fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn a_disk_from_somewhere_else_is_never_cleared() {
+         // Restored by hand, without its manifest and boot configuration.
