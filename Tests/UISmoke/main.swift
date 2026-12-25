@@ -8,6 +8,14 @@ func fail(_ message: String) -> Never {
   exit(1)
 }
 
+func press(_ element: AXUIElement) -> AXError {
+  let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+  if result != .success {
+    FileHandle.standardError.write(Data("AXPress returned \(result.rawValue)\n".utf8))
+  }
+  return result
+}
+
 func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
   var result: CFTypeRef?
   AXUIElementCopyAttributeValue(element, key as CFString, &result)
@@ -52,6 +60,80 @@ func buttonNames(_ element: AXUIElement) -> [String] {
   return children(element).flatMap(buttonNames)
 }
 
+/// AppKit can dismiss the alert before replying to AXPress. Only a fresh
+/// reading of the windows can confirm that the press reached the right alert.
+func dismissAlert(_ pid: pid_t, message: String) {
+  let app = AXUIElementCreateApplication(pid)
+  let deadline = Date(timeIntervalSinceNow: 10)
+  var pressed = false
+  repeat {
+    var complete = true
+    func read(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+      var value: CFTypeRef?
+      let result = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+      // A leaf can have no children or label. A failed read can't prove dismissal.
+      if result != .success && result != .attributeUnsupported && result != .noValue {
+        complete = false
+      }
+      return value
+    }
+
+    let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    var hasContent = false
+    var hasMessage = false
+    var hasOK = false
+    var button: AXUIElement?
+    for window in windows {
+      var found = false
+      var ok: AXUIElement?
+      func visit(_ element: AXUIElement) {
+        guard let role = read(element, kAXRoleAttribute) as? String else {
+          complete = false
+          return
+        }
+        if role == kAXStaticTextRole, read(element, kAXValueAttribute) as? String == message {
+          found = true
+        } else if role == kAXButtonRole,
+          read(element, kAXTitleAttribute) as? String == "OK"
+            || read(element, kAXDescriptionAttribute) as? String == "OK"
+        {
+          ok = element
+        }
+        for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { visit(child) }
+      }
+      let contents = read(window, kAXChildrenAttribute) as? [AXUIElement] ?? []
+      if !contents.isEmpty { hasContent = true }
+      contents.forEach(visit)
+      hasMessage = hasMessage || found
+      hasOK = hasOK || ok != nil
+      if found, let ok, read(window, kAXMinimizedAttribute) as? Bool != true { button = ok }
+    }
+    guard Date() < deadline else { break }
+    if pressed {
+      if complete, hasContent, !hasMessage, !hasOK { return }
+    } else if complete {
+      guard let button else {
+        fail("Alert missing before AXPress. Expected ‘\(message)’. Message \(hasMessage), OK \(hasOK)")
+      }
+      if read(button, kAXEnabledAttribute) as? Bool == true, Date() < deadline {
+        let result = press(button)
+        if result == .cannotComplete {
+          var value: CFTypeRef?
+          let query = AXUIElementCopyAttributeValue(button, kAXEnabledAttribute as CFString, &value)
+          let detail = "OK after AXPress returned \(query.rawValue), enabled \(String(describing: value))\n"
+          FileHandle.standardError.write(Data(detail.utf8))
+        } else if result != .success {
+          fail("Could not dismiss ‘\(message)’")
+        }
+        pressed = true
+        continue
+      }
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+  } while Date() < deadline
+  fail(pressed ? "Alert or OK still present after AXPress" : "No enabled OK for ‘\(message)’")
+}
+
 /// One look, without waiting, for callers that poll.
 func statusItemNow(_ app: AXUIElement) -> AXUIElement? {
   guard let bar = attribute(app, kAXExtrasMenuBarAttribute) else { return nil }
@@ -79,7 +161,7 @@ func openStatusMenu(_ pid: pid_t) -> AXUIElement {
 func openMenu(_ item: AXUIElement) -> AXUIElement {
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
-  let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+  let result = press(item)
   guard result == .success || result == .cannotComplete else {
     fail("Opening the menu failed with \(result.rawValue)")
   }
@@ -116,7 +198,7 @@ func selectStatusItem(_ pid: pid_t, title: String) {
   guard let action = children(menu).first(where: {
     attribute($0, kAXTitleAttribute) as? String == title
   }) else { fail("Missing menu item \(title)") }
-  guard AXUIElementPerformAction(action, kAXPressAction as CFString) == .success else {
+  guard press(action) == .success else {
     fail("Cannot select \(title)")
   }
   waitForMenuToClose(pid)
@@ -229,7 +311,7 @@ case "toggle":
     attribute($0, kAXIdentifierAttribute) as? String == args[3]
   }) {
     guard attribute(control, kAXValueAttribute) as? Int == 0 else { fail("Expected \(args[3]) off") }
-    let result = AXUIElementPerformAction(control, kAXPressAction as CFString)
+    let result = press(control)
     guard result == .success else { fail("Pressing \(args[3]) failed with \(result.rawValue)") }
     print("pressed")
   }
@@ -291,7 +373,7 @@ case "state":
 case "close":
   let window = appWindow(pid_t(args[2])!, title: args.count > 3 ? args[3] : nil)
   guard let button = attribute(window, kAXCloseButtonAttribute),
-    AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
+    press(button as! AXUIElement) == .success
   else { fail("Could not press the window close button") }
 case "resize":
   let window = appWindow(pid_t(args[2])!)
@@ -336,7 +418,7 @@ case "press":
   repeat {
     for window in appWindows(pid) {
       if let button = children(window).first(where: { buttonLabels($0)?.contains(args[3]) == true }),
-        AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+        press(button) == .success
       {
         exit(0)
       }
@@ -375,10 +457,12 @@ case "instance":
   }) else {
     fail("No Android instance \(args[3]) in \(children(menu).map(title))")
   }
-  guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
+  guard press(item) == .success else {
     fail("Could not pick Android instance \(args[3])")
   }
   waitForMenuToClose(pid)
+case "dismiss-alert":
+  dismissAlert(pid_t(args[2])!, message: args[3])
 case "click", "open-dialog":
   // A button anywhere in a window, such as one in a form. It has to be enabled.
   let pid = pid_t(args[2])!
@@ -398,7 +482,7 @@ case "click", "open-dialog":
     for window in appWindows(pid) {
       if let button = find(window) {
         if args[1] == "open-dialog" { AXUIElementSetMessagingTimeout(button, 0.5) }
-        let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
+        let result = press(button)
         // AppKit can leave the press pending until the modal alert closes.
         if result == .success || (args[1] == "open-dialog" && result == .cannotComplete) {
           exit(0)

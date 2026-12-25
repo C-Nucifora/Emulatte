@@ -270,7 +270,14 @@ def walk(driver, program, output, home, stack):
                         "--label", releases.identities[5]], check=True, env=env)
         check("waiting" not in record(instance), record(instance))
         tool("menu", manager, "Start Android")
-        click("OK")
+        message = "Another copy of Emulatte is managing this session."
+        wait("The other manager blocked startup", lambda: message in texts() and "OK" in buttons())
+        try:
+            tool("dismiss-alert", manager, message)
+        except subprocess.CalledProcessError:
+            print("Buttons after the failed dismissal", buttons())
+            print("Texts after the failed dismissal", texts())
+            raise
         wait("The failed start refreshed the waiting release",
              lambda: record(instance).get("waiting", {}).get("identity") == releases.identities[5])
         check(not session.exists(), "Android started despite the other manager")
