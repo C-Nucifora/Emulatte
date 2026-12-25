@@ -10,6 +10,7 @@ These scripts turn the development build into an app the public can download. Th
 - To publish, a paid Apple Developer membership and a "Developer ID Application" certificate with its private key in your keychain.
 - To notarise, an app-specific password or an App Store Connect API key.
 - For updates, the `bin` folder from a [Sparkle](updates.md) release.
+- The [Android public key](#the-android-public-key) file that came with the signed Android images. Every package needs it, also an ad hoc one.
 
 ## From a clean checkout to a disk image
 
@@ -25,8 +26,10 @@ Tools/build-macos.sh
 mkdir -p build/release
 dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
 identity='Developer ID Application: Your Name (TEAMID)'
-Tools/Release/package.sh --identity "$identity"
+avb_digest='the SHA-256 on record'
+Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte.app
+Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" build/release/Emulatte.app
 Tools/Release/dmg.sh --identity "$identity" build/release/Emulatte.app
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte-0.1.0.dmg
 ```
@@ -45,11 +48,62 @@ Notarising the app before the disk image puts a ticket inside the copy people dr
 
 Then publish the [update feed](updates.md) and, when the Android image changes, its [package](image-package.md).
 
+## Release checklist
+
+1. The images came from one [release.py](../../Android/Image/release/README.md) run and passed its checks and [verify-images.sh](../../Android/Image/verify-images.md).
+2. `avb_digest` is the SHA-256 in your release records. Don't copy it from the output of `package.sh`, which only repeats what it was given.
+3. No private key for the images or the image package is on the packaging Mac. The `.avbpubkey` file is all it needs.
+4. The [image package](image-package.md) was built with `--avb-key` and the same file.
+5. `package.sh` ran with a Developer ID identity, and `verify.sh --notarized --avb-digest` passed after notarising.
+6. On a clean Mac, the app from the disk image boots the images from the published package. The engine logs `verified boot: key` with the same SHA-256.
+7. If the key is not the one in the last release, stop. Read [If the Android key changes](#if-the-android-key-changes) first.
+
+## The Android public key
+
+The release engine starts only images that one key signed, and it has no key of its own. The app carries the public half in `Contents/Resources/Emulatte.avbpubkey` and passes it on. A Developer ID build takes no other key. Without a key in the bundle it would take one from its saved settings, which any program can edit. So `verify.sh` fails such a bundle, whatever its signature.
+
+[release.py](../../Android/Image/release/README.md) signs the images on a Linux machine. It writes `player-<build>.avbpubkey` beside the image folder, never in it, and prints its SHA-256. Copy only that file to the Mac. The private `avb.pem` stays where it signs. `package.sh` refuses a PEM file.
+
+Write the SHA-256 down once, when you make the key, and keep it with the release records. The app's signature protects the file from then on.
+
+[avb-key.py](avb-key.py) checks the file. The engine takes RSA keys with 2048, 4096 or 8192 bits, and `release.py` makes 4096. The two other numbers in the file follow from the key, so a damaged copy is found too. It can't tell your key from someone else's. Only the SHA-256 can.
+
+## If the Android key changes
+
+Android ties the data of an instance to the key it first ran with. So an app with a new key can't open an old instance.
+
+| Who | What happens to an instance made with the old key |
+| --- | --- |
+| The app | Refuses before it starts the engine. It says the instance was created with a different Android public key, and to choose the original in Runtime. A Developer ID build doesn't offer that choice. |
+| The engine, with the old images | Exits 78, because another key signed them. |
+| The engine, with images signed by the new key | Exits 79. The app says to use the original engine, image and key, or a backup. |
+
+Nothing is deleted, but a released app can't open the old instance again. It accepts only the key it carries. The ways back are the last app release with the old key, or a development build and the old public key. An app update with a new key would lock every user out of their data at once. So a change needs a plan before the first public release.
+
+A change can be forced on you. If the private key is lost, you can't sign another image. If it leaks, someone else can.
+
+| Option | Users keep their data | Cost |
+| --- | --- | --- |
+| **A. Never change it** | Yes | None now. No answer to a lost or leaked key. |
+| **B. Start over.** Ship the new key and let users make new instances | No, unless they copied it out first | None in code. |
+| **C. Keep old public keys in the app.** It picks the one an instance was made with, from the record it already keeps. New images need the new key | Yes, but an old instance stays on its old images | A small change in the app, `package.sh` and `verify.sh`. |
+| **D. Carry the instance over.** The engine checks images with the new key and goes on telling Android the old digest, if the app vouches for the change | Yes, with new images | An engine change. The engine writes that digest itself, so it looks possible. Nobody has tried it. |
+
+**Recommendation: plan on A, be ready for C, and try D before the app can update an instance in place.**
+
+- Treat the key as permanent. Keep two offline backups in different places, and test one before the first release.
+- Agree now that a forced change ships as C, never as B. C can wait until it is needed, as long as it is in the same release as the new key. The app already records each instance's key digest.
+- Keep every public key you ever ship, and the last app release with each. Without them nobody can open that key's instances.
+- After a leak, C still accepts the old key, but only for instances that already ran with it. Downloads need the new one.
+- Today a new image always makes a new instance, so C loses nothing yet. That changes once instances can be updated. Then C leaves old ones without security fixes, and D is the way out.
+
+When you do change it, set `--min-app-version` of the first image package with the new key to the first app that carries it. Older apps then ask for an update.
+
 ## Test without a certificate
 
 ```sh
 Tools/build-macos.sh
-Tools/Release/package.sh
+Tools/Release/package.sh --avb-key player.avbpubkey
 Tools/Release/verify.sh build/release/Emulatte.app
 Tools/Release/dmg.sh --adhoc build/release/Emulatte.app
 python3 -B -m unittest discover -s Tests/Android
@@ -70,6 +124,7 @@ Emulatte.app/Contents/
             Renderer/avo-layer/             layer manifest and a link to the layer
             Renderer/source.properties
             Licenses/Engine, Renderer, Sparkle
+            Emulatte.avbpubkey              Android public key
             LICENSE, NOTICE, AvoPackages/
 ```
 
@@ -139,6 +194,9 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - The exact entitlements in the table above, the hardened runtime, and with Developer ID a timestamp and one team.
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
 - The engine calls itself a release one when run with `--version`. `package.sh` checks this first and refuses a developer engine, whatever its file name.
+- The engine lists `verified-boot` when run with `--features`. A release engine from before that starts any image.
+- The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
+- No `avo-vmm-dev` and no second engine under another name, also inside Sparkle.
 - `Info.plist` has the usage texts for the microphone, camera, location and local network.
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.
 - No path into the builder's home folder in any file, and no `LSFileQuarantineEnabled`.
@@ -164,6 +222,10 @@ Tested on an M-series Mac with macOS 27 and ad hoc signatures, on copies of the 
 - An unsigned disk image keeps the app's signature. `appcast.sh` signed a feed with a throwaway key and caught a wrong one.
 - The refusals in `notarize.sh` and `dmg.sh` that happen before the keychain or network.
 
+The Android tests also run these scripts on Linux and in CI, with stand-ins for the macOS tools. `package.sh` runs from start to finish that way. They show the checks, the order of the steps and the messages. They don't show what `codesign`, `plutil`, `otool` or `spctl` really answer.
+
+Not run on a Mac since they were added: the Android key in the bundle, the list of signed files that the real `codesign` writes, and the `--version` and `--features` questions to a real engine.
+
 Waiting for the certificate.
 
 - Developer ID signing, timestamps and the same-team loading of the renderer.
@@ -179,5 +241,6 @@ Not tested for other reasons. Nobody has started the packaged app, and there is 
 2. **Bundle identifier.** `org.local.emulatte` is a placeholder. Changing it after release loses settings, breaks pinned launchers and stops updates, so choose first. It appears in `Info.plist`, `PlayerPaths.identifier`, `LauncherIdentity` and these scripts.
 3. **Update feed host.** It needs HTTPS and a stable address, since the app carries the URL.
 4. **Image host.** A static file host that takes many files and Range requests. The image holds GPL code, so publish the matching source or a written offer beside it.
-5. **Signing keys.** Who holds the Sparkle key and the image key, and where the backups are. Neither belongs on the web host.
+5. **Signing keys.** Who holds the Sparkle key and the image key, and where the backups are. Neither belongs on the web host. The same goes for the Android key, which nobody can replace without [a plan](#if-the-android-key-changes).
 6. **Licences.** [The engine notes](../Engine/README.md#before-sharing-anything) still say binaries are not cleared for distribution. Settle the engine's BSD attribution and review the notices.
+7. **Android key change.** Whether to accept [the recommendation](#if-the-android-key-changes), and who keeps the two backups.
