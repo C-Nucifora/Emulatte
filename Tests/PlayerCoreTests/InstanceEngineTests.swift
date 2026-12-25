@@ -72,9 +72,11 @@ struct InstanceEngineTests {
     _ = try engine.update(
       images: folder, instance: folder, key: key, label: "a91b", minimumRollback: 1002)
     _ = try engine.revert(instance: folder, key: key, minimumRollback: 1002)
+    _ = try engine.revert(instance: folder, key: key, minimumRollback: 1002, ifUnstarted: 7)
     let checks = "--instance \(folder.path) --avb-key \(key.path) --avb-min-rollback 1002"
     #expect(try calls(folder) == [
       "update \(folder.path) \(checks) --label a91b", "update --revert \(checks)",
+      "update --revert \(checks) --if-unstarted 7",
     ])
     let limited = BootMode.release(Data([1]), minimumRollback: 1002)
     #expect(throws: PlayerError.self) {
@@ -88,6 +90,33 @@ struct InstanceEngineTests {
     defer { try? FileManager.default.removeItem(at: folder) }
     #expect(try engine.update(images: folder, instance: folder, key: folder, label: nil) == nil)
     #expect(try calls(folder) == ["update \(folder.path) --instance \(folder.path) --avb-key \(folder.path)"])
+  }
+
+  @Test func automaticRevertsRecheckTheDisksAndNeverFallBack() throws {
+    for (features, state, commands) in [
+      ("", "started=no", 0), ("guarded-revert", "", 0), ("guarded-revert", "started=yes", 0),
+      ("guarded-revert", "started=no", 1),
+    ] {
+      let (engine, folder) = try engine(
+        """
+        case "$1" in
+          --features) echo 'instance-state verified-boot updates-in-place min-rollback \(features)' ;;
+          state) echo '\(InstanceStateTests.pending(attempts: 0)) \(state)' | sed 's/ *$//' ;;
+          update) echo 'error: update: not-unused: changed disks' >&2; exit 80 ;;
+        esac
+        """)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let store = InstanceStore(support: folder.appending(path: "Support"))
+      let record = try store.create(release: nil)
+      let tools = InstanceTools(
+        binary: engine.binary, boot: .release(Data([1]), minimumRollback: 1002), store: store)
+      let result = try tools.revert(record.id, automatic: true, current: 2)
+      #expect(result.refusal?.word(of: "update") == "not-unused")
+      #expect(result.after.state.kind == .pending && result.after.record.wentBack == nil)
+      let reverts = try calls(folder).filter { $0.hasPrefix("update ") }
+      #expect(reverts.count == commands)
+      #expect(reverts.allSatisfy { $0.hasSuffix("--avb-min-rollback 1002 --if-unstarted 2") })
+    }
   }
 
   @Test func anEngineThatHangsDoesNotHoldUpTheApp() throws {

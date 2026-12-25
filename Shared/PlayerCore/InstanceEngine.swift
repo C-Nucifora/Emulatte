@@ -77,12 +77,15 @@ public struct InstanceEngine: Sendable {
     return try change(arguments, title: "update", instance: instance)
   }
 
-  /// Goes back to the release before the update. Nil means that it runs again.
-  public func revert(instance: URL, key: URL, minimumRollback: Int? = nil) throws -> EngineRefusal? {
-    try change(
-      ["update", "--revert", "--instance", instance.path]
-        + BootMode.arguments(key: key, minimumRollback: minimumRollback),
-      title: "update --revert", instance: instance)
+  /// For an automatic revert the engine checks the disk number and start marker
+  /// again while holding vm.lock. Never retry a refusal without the guard.
+  public func revert(
+    instance: URL, key: URL, minimumRollback: Int? = nil, ifUnstarted: Int? = nil
+  ) throws -> EngineRefusal? {
+    var arguments = ["update", "--revert", "--instance", instance.path]
+      + BootMode.arguments(key: key, minimumRollback: minimumRollback)
+    if let ifUnstarted { arguments += ["--if-unstarted", String(ifUnstarted)] }
+    return try change(arguments, title: "update --revert", instance: instance)
   }
 
   /// A label is 1 to 128 characters of `A-Z a-z 0-9 . _ -`. Nil for anything else.

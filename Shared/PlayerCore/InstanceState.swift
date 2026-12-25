@@ -13,6 +13,8 @@ public enum EngineWord {
   public static let instanceState = "instance-state"
   /// `update`, `--revert`, `update-confirm`, exit 80 and 82.
   public static let updatesInPlace = "updates-in-place"
+  /// The engine can refuse to revert a release that has ever started.
+  public static let guardedRevert = "guarded-revert"
   /// The `milestone` events, if the image sends them.
   public static let milestones = "milestones"
 }
@@ -57,6 +59,8 @@ public struct InstanceState: Equatable, Sendable {
   public let previous: Disks?
   /// Starts of the waiting release that nobody ended on purpose. 0 unless `pending`.
   public let attempts: Int
+  /// Unlike attempts, this stays true after a clean shutdown. Older engines omit it.
+  public let started: Bool?
   /// Nil with `boot=orange`.
   public let android: Android?
   /// The highest index that a confirmed release of this instance had.
@@ -70,12 +74,13 @@ public struct InstanceState: Equatable, Sendable {
   public init(
     kind: Kind, current: Disks? = nil, previous: Disks? = nil, attempts: Int = 0,
     android: Android? = nil, rollback: Int? = nil, boot: Boot? = nil, dataSize: Int64? = nil,
-    canClone: Bool = true
+    canClone: Bool = true, started: Bool? = nil
   ) {
     self.kind = kind
     self.current = current
     self.previous = previous
     self.attempts = attempts
+    self.started = started
     self.android = android
     self.rollback = rollback
     self.boot = boot
@@ -143,6 +148,12 @@ public struct InstanceState: Equatable, Sendable {
     current = try disks("current", "label", "vbmeta")
     previous = try disks("previous", "previous-label", "previous-vbmeta")
     attempts = try number("attempts", from: 0) ?? 0
+    switch fields["started"] {
+    case nil: started = nil
+    case "yes": started = true
+    case "no": started = false
+    case let other?: throw Unreadable(detail: "started=\(other)")
+    }
     let reportedRollback = try number("rollback", from: 0)
     dataSize = try number("data-size", from: 1).map(Int64.init)
     canClone = fields["clone"] != "no"

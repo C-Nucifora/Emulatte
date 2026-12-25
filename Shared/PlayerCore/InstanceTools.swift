@@ -150,14 +150,25 @@ public struct InstanceTools: Sendable {
     let lock = try InstanceLock(folder: folder)
     defer { withExtendedLifetime(lock) {} }
     let before = try snapshot(of: id, holding: lock)
-    if before.state.kind == .pending, before.state.current?.number != current {
+    if let problem = InstanceText.cannotStart(before.state.kind) { throw PlayerError(problem) }
+    guard before.state.kind == .pending else {
+      return (EngineRefusal(status: 80, subject: "update", word: "not-pending"), before)
+    }
+    guard before.state.current?.number == current else {
       throw PlayerError("A different Android update is waiting. Check the new version before going back.")
+    }
+    if automatic {
+      guard features.contains(EngineWord.guardedRevert), before.state.started == false,
+        before.state.attempts == 0, !before.confirmedBelowMinimum
+      else { return (EngineRefusal(status: 80, subject: "update", word: "not-unused"), before) }
     }
     let left = before.record.waiting
     let refusal: EngineRefusal?
     do {
       refusal = try withKey { key in
-        try engine.revert(instance: folder, key: key, minimumRollback: boot.minimumRollback)
+        try engine.revert(
+          instance: folder, key: key, minimumRollback: boot.minimumRollback,
+          ifUnstarted: automatic ? current : nil)
       }
     } catch {
       _ = try? snapshot(of: id, holding: lock)

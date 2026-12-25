@@ -55,6 +55,16 @@ struct InstanceStateTests {
     #expect(try InstanceState(line: "state=frozen later=1").kind == .other("frozen"))
   }
 
+  @Test func aCleanStopAndAnUnusedUpdateAreDifferent() throws {
+    let line = Self.pending(attempts: 0)
+    #expect(try InstanceState(line: line).started == nil)
+    #expect(try InstanceState(line: line + " started=no").started == false)
+    #expect(try InstanceState(line: line + " started=yes").started == true)
+    for suffix in [" started=", " started=0", " started=no started=yes"] {
+      #expect(throws: InstanceState.Unreadable.self) { try InstanceState(line: line + suffix) }
+    }
+  }
+
   @Test func ignoresUnknownKeysAndReadsADeveloperInstance() throws {
     let line = "state=confirmed current=3 label=- future=yes boot=orange data-size=1073741824 clone=no"
     let state = try InstanceState(line: line)
