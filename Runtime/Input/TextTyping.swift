@@ -62,6 +62,8 @@ final class TextTyping {
 
   /// Sends a key to the engine.
   var postKey: (KeyGate.Key) -> Void = { _ in }
+  /// Sends a step of a click to the engine.
+  var postTouch: (KeyGate.Touch) -> Void = { _ in }
   /// Tells the Mac's input method to drop the text it has open.
   var discardMarkedText: () -> Void = {}
   /// The text input system started or stopped typing here. See `usesTextSystem`.
@@ -250,6 +252,13 @@ final class TextTyping {
     if InputDoubt.canMoveInput(key) { inputMayMove() }
   }
 
+  /// Sends a step of a click once Android has dealt with the text typed before it.
+  func post(_ touch: KeyGate.Touch) {
+    if case .down = touch { pointerPressed() }
+    gate.add(.touch(touch))
+    drain()
+  }
+
   /// Stops waiting for Android and sends everything that is held, in order.
   func releaseKeys() {
     while gate.isHolding {
@@ -280,7 +289,7 @@ final class TextTyping {
   }
 
   /// A click started. It can move input when the finger goes down and when it lifts.
-  func pointerPressed() {
+  private func pointerPressed() {
     pointerTravel?()
     pointerTravel = nil
     isPointerBusy = true
@@ -410,6 +419,9 @@ final class TextTyping {
       switch next.item {
       case .key(let key):
         postKey(key)
+      case .touch(let touch):
+        postTouch(touch)
+        if touch == .up { pointerLifted() }
       case .operation(.settle, _):
         // Keys need not wait for the answer. They cannot overtake a question.
         doubt.ask(perform(.settle, after: next))

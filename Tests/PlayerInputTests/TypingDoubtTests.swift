@@ -91,9 +91,9 @@ struct InputDoubtTests {
   }
 
   @Test func aClickIsAskedAboutOnceItHasReachedTheApp() {
-    typing.pointerPressed()
+    typing.post(.down(.zero))
     #expect(press("a"))
-    typing.pointerLifted()
+    typing.post(.up)
     #expect(channel.questions.isEmpty)
     clock.advance(by: TextTyping.clickTravel)
     #expect(channel.questions == [1])

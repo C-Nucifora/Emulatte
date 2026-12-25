@@ -199,6 +199,31 @@ struct TypingWaitTests {
     #expect(channel.calls == [.commit("a", 0), .commit("b", 0)])
   }
 
+  @Test func aClickWaitsForTheTextTypedBeforeIt() {
+    let touches = Recorder<KeyGate.Touch>()
+    typing.postTouch = { [touches] in touches.values.append($0) }
+    typing.editorChanged(notes, restarted: false)
+    let field = CGPoint(x: 1, y: 2)
+    // Nothing is on its way, so the click goes at once.
+    typing.post(.down(field))
+    typing.post(.up)
+    #expect(touches.values == [.down(field), .up])
+
+    // The letter belongs to the old field.
+    typing.insert("a", replacing: noRange)
+    typing.post(.down(field))
+    typing.post(.up)
+    #expect(touches.values.count == 2)
+    typing.applied(through: 1)
+    #expect(touches.values == [.down(field), .up, .down(field), .up])
+
+    // A window that loses the keyboard holds nothing back.
+    typing.insert("b", replacing: noRange)
+    typing.post(.down(field))
+    typing.releaseKeys()
+    #expect(touches.values.last == .down(field))
+  }
+
   /// The app uses this one. How long it takes is up to the Mac.
   @Test func realTimePasses() async {
     await withCheckedContinuation { done in

@@ -1468,6 +1468,21 @@
       #expect(try await engine.lines(3) == ["key 28 1", "key 28 0", "key 1 1"])
     }
 
+    @Test func aClickReachesTheEngineAfterTheTextBeforeIt() async throws {
+      view.sourceSize = CGSize(width: 100, height: 200)
+      focusEditor()
+      view.insertText("a", replacementRange: noRange)
+      view.typing.post(.down(CGPoint(x: 50, y: 100)))
+      view.typing.post(.up)
+      // A key after the click goes after it.
+      view.typing.post(KeyGate.Key(code: 1, isDown: true))
+      view.textInputApplied(through: 1)
+      let lines = try await engine.lines(3)
+      #expect(lines[0].hasPrefix("touch 3 1:"))
+      #expect(lines[1] == "touch 3")
+      #expect(lines[2] == "key 1 1")
+    }
+
     /// A key press as AppKit delivers it. The characters are given, so the Mac's current
     /// keyboard layout does not matter.
     private func press(

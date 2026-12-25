@@ -1,3 +1,5 @@
+import Foundation
+
 /// Puts key presses and text operations in one order, and lets each go to Android only when
 /// what came before it has been dealt with.
 ///
@@ -17,8 +19,17 @@ struct KeyGate {
     var isDown: Bool
   }
 
+  /// A step of a click, in the view's coordinates.
+  enum Touch: Equatable {
+    case down(CGPoint)
+    case move(CGPoint)
+    case up
+  }
+
   enum Item: Equatable {
     case key(Key)
+    /// A click can move input. It waits for the text before it, which belongs to the old editor.
+    case touch(Touch)
     /// `closes` marks the last operation of one change to the composer.
     case operation(TextOperation, closes: Bool)
   }
@@ -77,6 +88,10 @@ struct KeyGate {
           skipped += 1
         }
       }
+      return Release(item: item)
+    case .touch:
+      guard lastSent <= lastApplied else { return nil }
+      queue.removeFirst()
       return Release(item: item)
     case .operation:
       queue.removeFirst()

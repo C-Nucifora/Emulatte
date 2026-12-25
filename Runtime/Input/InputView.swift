@@ -186,7 +186,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// The fingers the game controls hold down. They use contact IDs 2 to 11.
   private var gameContacts: [TouchContact] = []
   private var pointerTouch: TouchContact?
-  private var isMouseDown: Bool { pointerTouch != nil && !isScrolling }
+  /// The mouse button is down. The finger may still wait for the text typed before the click.
+  private var isMouseDown = false
   private var isScrolling = false
   /// Scrolling not yet sent because no finger is down.
   private var scrollTravel = CGVector.zero
@@ -198,6 +199,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     self.gamepad = GamepadInput(control: control)
     super.init(frame: frame)
     typing.postKey = { [control] key in control.post(.key(code: key.code, isDown: key.isDown)) }
+    typing.postTouch = { [weak self] in self?.click($0) }
     typing.discardMarkedText = { [weak self] in self?.textContext?.discardMarkedText() }
     typing.caretChanged = { [weak self] in self?.textContext?.invalidateCharacterCoordinates() }
     typing.editorPresenceChanged = { [weak self] in
@@ -598,6 +600,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   private func liftAllTouches() {
     let hadPointer = pointerTouch != nil
     pointerTouch = nil
+    isMouseDown = false
     resetScroll()
     guard hadPointer else { return }
     releasePointerContact()
@@ -616,21 +619,34 @@ public final class InputView: NSView, NSMenuItemValidation {
     lastClick = point
     typing.releaseHeld()
     typing.interrupt()
-    touch(point)
-    typing.pointerPressed()
+    isMouseDown = true
+    typing.post(.down(point))
     gamepad.setActive(true)
     onContentClick?()
   }
 
   public override func mouseDragged(with event: NSEvent) {
-    if isMouseDown { touch(convert(event.locationInWindow, from: nil)) }
+    if isMouseDown { typing.post(.move(convert(event.locationInWindow, from: nil))) }
   }
 
   public override func mouseUp(with event: NSEvent) {
     guard isMouseDown else { return }
-    touch(convert(event.locationInWindow, from: nil))
-    liftPointer()
-    typing.pointerLifted()
+    isMouseDown = false
+    typing.post(.move(convert(event.locationInWindow, from: nil)))
+    typing.post(.up)
+  }
+
+  /// A step of a click whose turn has come.
+  private func click(_ step: KeyGate.Touch) {
+    switch step {
+    case .down(let point):
+      if isScrolling { liftPointer() }
+      touch(point)
+    case .move(let point):
+      if pointerTouch != nil && !isScrolling { touch(point) }
+    case .up:
+      if !isScrolling { liftPointer() }
+    }
   }
 
   public override func rightMouseDown(with event: NSEvent) {
