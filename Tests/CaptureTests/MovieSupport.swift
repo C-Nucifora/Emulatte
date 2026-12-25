@@ -38,14 +38,53 @@ struct Movie {
     let decoder = Decoder(reader: reader, output: output)
     // Reading blocks, and the decoder needs threads of its own to get on. A
     // serial queue keeps that off Swift's small concurrency pool.
-    let frames: [Frame] = try await withCheckedThrowingContinuation { continuation in
-      DispatchQueue(label: "CaptureTests.decode").async {
-        continuation.resume(with: Result { try decoder.frames() })
+    let frames: [Frame]
+    do {
+      frames = try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue(label: "CaptureTests.decode").async {
+          continuation.resume(with: Result { try decoder.frames() })
+        }
       }
+    } catch {
+      print("FLAKE first \(url.path) \(error)")
+      await diagnose(url)
+      throw error
     }
     return Movie(
       width: Int(size.width), height: Int(size.height), duration: duration, codec: codec,
       frames: frames)
+  }
+
+  static func diagnose(_ url: URL) async {
+    if let folder = ProcessInfo.processInfo.environment["FLAKE_FOLDER"] {
+      let copy = URL(filePath: folder).appending(path: "\(UUID().uuidString).mp4")
+      try? FileManager.default.copyItem(at: url, to: copy)
+      print("FLAKE kept \(copy.lastPathComponent)")
+    }
+    for decoded in [false, true, true] {
+      do {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+          print("FLAKE no track")
+          continue
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+          track: track,
+          outputSettings: decoded
+            ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] : nil)
+        reader.add(output)
+        var times: [Double] = []
+        let started = reader.startReading()
+        while let sample = output.copyNextSampleBuffer() {
+          if CMSampleBufferGetNumSamples(sample) == 0 { continue }
+          times.append(CMSampleBufferGetPresentationTimeStamp(sample).seconds)
+        }
+        print(
+          "FLAKE again decoded=\(decoded) started=\(started) status=\(reader.status.rawValue)",
+          "count=\(times.count) last=\(times.last ?? -1) \(reader.error as NSError?)")
+      } catch { print("FLAKE again decoded=\(decoded) threw \(error)") }
+    }
   }
 
   /// Says why a movie could not be read to its end.
