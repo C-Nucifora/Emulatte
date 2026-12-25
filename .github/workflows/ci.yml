@@ -114,6 +114,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Check both engine variants against the contract
+        run: |
+          Tools/Engine/engine-source.sh checkout "$RUNNER_TEMP/engine"
+          python3 -B Tests/Acceptance/check_engine.py "$RUNNER_TEMP/engine"
+
       - name: Run Python tests
         run: |
           python3 -B -m unittest discover -s Tests/Android -v
