@@ -13,7 +13,7 @@ final class GetApps: ObservableObject {
 
   static let shared = GetApps()
 
-  /// Set by the menu item, to show the guide after apps have been added.
+  /// Keep the guide available after apps appear if requested or a download failed.
   @Published var reopened = false
   @Published private(set) var download = Download.idle
   private var task: Task<Void, Never>?
@@ -41,7 +41,12 @@ final class GetApps: ObservableObject {
       } catch {
         guard current == attempt else { return }
         task = nil
-        download = error is CancellationError ? .idle : .failed(error.localizedDescription)
+        if error is CancellationError {
+          download = .idle
+        } else {
+          reopened = true
+          download = .failed(error.localizedDescription)
+        }
       }
     }
   }

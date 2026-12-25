@@ -2,7 +2,7 @@ import PlayerCore
 import SwiftUI
 
 extension View {
-  /// Shows how to add apps while Android has only its own, or when the menu asks.
+  /// Shows how to add apps, including progress while F-Droid downloads.
   func getAppsGuide(model: LibraryModel, session: RuntimeManager) -> some View {
     modifier(GetAppsGuide(model: model, session: session))
   }
@@ -21,15 +21,16 @@ private struct GetAppsGuide: ViewModifier {
   @ObservedObject var session: RuntimeManager
   @ObservedObject var apps = GetApps.shared
 
-  /// The app list is only known once Android has started.
-  private var noAddedApps: Bool {
-    (session.phase == .running || session.phase == .paused)
+  private var staysOpen: Bool {
+    // Keep progress and Cancel visible even if the first added app appears.
+    if case .running = apps.download { return true }
+    return (session.phase == .running || session.phase == .paused)
       && !AppSourceLibrary.hasAddedApp(session.library)
   }
 
   func body(content: Content) -> some View {
     content.safeAreaInset(edge: .top, spacing: 0) {
-      if noAddedApps || apps.reopened { guide }
+      if staysOpen || apps.reopened { guide }
     }
   }
 
@@ -38,8 +39,7 @@ private struct GetAppsGuide: ViewModifier {
       HStack {
         Text("Get apps").font(.headline).accessibilityAddTraits(.isHeader)
         Spacer()
-        // With no added apps the guide stays, so there is nothing to close.
-        if !noAddedApps {
+        if !staysOpen {
           Button {
             apps.reopened = false
           } label: {
