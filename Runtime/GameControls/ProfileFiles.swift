@@ -1,0 +1,97 @@
+import Foundation
+
+/// One package's saved controls and recovery draft. The folder locks can
+/// wait for another launcher, so all file operations run on a dispatch queue.
+package struct ProfileFiles: Sendable {
+  package let package: String
+  package let title: String
+  private let profiles: ProfileStore
+  private let drafts: ProfileStore
+
+  package init(package: String, title: String, profiles: ProfileStore, drafts: ProfileStore) {
+    self.package = package
+    self.title = title
+    self.profiles = profiles
+    self.drafts = drafts
+  }
+
+  /// An existing profile wins, including one saved between the check and
+  /// the import of an earlier launcher's key layout.
+  package func load(legacyData: Data?) async throws -> ControlProfile {
+    try await Self.perform {
+      let current = try profiles.profile(for: package)
+      let fallback = current?.profile ?? ControlProfile(name: title)
+      guard current?.origin != .user, let legacyData else { return fallback }
+      let earlier = try ControlProfile(name: title, legacyData: legacyData)
+      guard !earlier.controls.isEmpty else { return fallback }
+      do {
+        try profiles.save(earlier, for: package, replacing: false)
+        return earlier
+      } catch ProfileStoreError.alreadyExists {
+        return try profiles.profile(for: package)?.profile ?? fallback
+      }
+    }
+  }
+
+  package struct Contents: Sendable {
+    package let saved: ResolvedProfile?
+    package let draft: ProfileStore.OpenedProfile?
+    package let problem: String?
+  }
+
+  /// Read the two files independently. A damaged profile must not hide a good
+  /// draft, and a damaged draft must not prevent editing the saved controls.
+  package func openEditor() async -> Contents {
+    var saved: ResolvedProfile?
+    var draft: ProfileStore.OpenedProfile?
+    var problems: [String] = []
+    do {
+      saved = try await Self.perform { try profiles.profile(for: package) }
+    } catch {
+      problems.append("\(error.localizedDescription) Saving replaces a damaged profile.")
+    }
+    do {
+      draft = try await Self.perform { try drafts.openProfile(for: package) }
+    } catch {
+      problems.append(
+        "Could not read the draft. \(error.localizedDescription) The file is still there.")
+    }
+    return Contents(
+      saved: saved, draft: draft, problem: problems.isEmpty ? nil : problems.joined(separator: " "))
+  }
+
+  package func save(_ profile: ControlProfile) async throws {
+    try await Self.perform { try profiles.save(profile, for: package) }
+  }
+
+  package func discard(_ opened: ProfileStore.OpenedProfile) async throws {
+    try await Self.perform { _ = try drafts.updateDraft(nil, for: package, replacing: opened) }
+  }
+
+  /// A crash after reopening must not cost the draft. Nor should a window
+  /// with no further edits recreate a draft another activity already saved.
+  package func keepDraft(
+    _ profile: ControlProfile, replacing opened: ProfileStore.OpenedProfile?
+  ) async throws {
+    guard profile != opened?.profile else { return }
+    try await Self.perform { _ = try drafts.updateDraft(profile, for: package, replacing: opened) }
+  }
+
+  package static func read(from url: URL) async throws -> ControlProfile {
+    try await perform { try ProfileStore.read(from: url) }
+  }
+
+  package static func write(_ profile: ControlProfile, to url: URL) async throws {
+    try await perform { try ProfileStore.write(profile, to: url) }
+  }
+
+  private static func perform<T: Sendable>(
+    _ work: @escaping @Sendable () throws -> T
+  ) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(with: Result { try work() })
+      }
+    }
+  }
+}

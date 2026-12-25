@@ -1,0 +1,94 @@
+import Foundation
+import Observation
+
+/// The edits in one controls window. Keep the original draft until a save
+/// succeeds or the user chooses to revert or discard it.
+@MainActor
+@Observable
+package final class ProfileDocument {
+  package let files: ProfileFiles
+  package var history: ProfileHistory
+  package var message: String?
+  private var isStored: Bool
+  private var restored: ProfileStore.OpenedProfile?
+  package private(set) var pending: Task<Bool, Never>?
+
+  package init(files: ProfileFiles, contents: ProfileFiles.Contents) {
+    self.files = files
+    var history = ProfileHistory(contents.saved?.profile ?? ControlProfile(name: files.title))
+    if let draft = contents.draft { history.change(to: draft.profile) }
+    self.history = history
+    restored = contents.draft
+    isStored = contents.saved?.origin == .user
+    message = contents.problem
+    if contents.draft != nil {
+      let recovery = "Your unsaved changes from last time are back. Save or revert them."
+      message = [message, recovery].compactMap { $0 }.joined(separator: " ")
+    }
+  }
+
+  package var hasUnsavedChanges: Bool { history.hasUnsavedChanges || restored != nil }
+  package var canSave: Bool { hasUnsavedChanges || !isStored }
+
+  package func save(onSaved: @escaping @MainActor (ControlProfile) -> Void) {
+    let profile = history.current
+    perform { [self] in
+      try await files.save(profile)
+      history.markSaved(profile)
+      isStored = true
+      onSaved(profile)
+      try await removeDraft()
+    }
+  }
+
+  package func revert() {
+    perform { [self] in
+      try await removeDraft()
+      history.revert()
+    }
+  }
+
+  private func removeDraft() async throws {
+    guard let restored else { return }
+    // A cleanup error should be reported, but must not trap the user in a
+    // window that cannot close because the file is no longer writable.
+    self.restored = nil
+    try await files.discard(restored)
+  }
+
+  package func importProfile(from url: URL) {
+    perform { [self] in
+      let imported = try await ProfileFiles.read(from: url)
+      history.change(to: imported)
+      message = "Imported. Save to keep it."
+    }
+  }
+
+  package func exportProfile(to url: URL) {
+    let profile = history.current
+    perform { try await ProfileFiles.write(profile, to: url) }
+  }
+
+  /// Android stopped. Finish a pending user decision before deciding what is
+  /// still unsaved. The editor can already be closed while this runs.
+  package func keepUnsavedChanges() async throws {
+    _ = await pending?.value
+    guard history.hasUnsavedChanges else { return }
+    try await files.keepDraft(history.current, replacing: restored)
+  }
+
+  private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+    guard pending == nil else { return }
+    message = nil
+    pending = Task {
+      defer { pending = nil }
+      do {
+        try await operation()
+        return true
+      } catch {
+        message = error.localizedDescription
+        return false
+      }
+    }
+  }
+}

@@ -567,7 +567,12 @@ public struct ProfileHistory: Sendable {
   }
 
   public mutating func markSaved() {
-    saved = current
+    markSaved(current)
+  }
+
+  /// A background save wrote this version. Any later edit is still unsaved.
+  mutating func markSaved(_ profile: ControlProfile) {
+    saved = profile
     mergeKey = nil
   }
 
