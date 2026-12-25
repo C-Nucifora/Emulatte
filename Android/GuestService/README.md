@@ -355,7 +355,7 @@ Clear storage asks the user to confirm. Clear cache does not. Android can disabl
 
 All three OBB operations use the primary shared volume and require an installed package visible to the service. They follow the same lock rule as `file.import`. The guest checks the UID and first install time again before returning a list, publishing a file or deleting one. A hidden or missing package returns `not_installed`. Listing can reveal private file names. Import and removal can change game data without another Android prompt.
 
-[Shared storage ignores case](https://android.googlesource.com/platform/build/+/android-17.0.0_r2/target/product/emulated_storage.mk), but package names do not. After each install, [Android gives](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#5015) the package's OBB directory and the files in it to the new app. Installing `com.example.Game` would hand over the files of `com.example.game`. `install` and all three OBB operations refuse a package whose name differs only by case from another installed one. The guest can only compare packages that are visible to it.
+[Shared storage ignores case](https://android.googlesource.com/platform/build/+/android-17.0.0_r2/target/product/emulated_storage.mk), but package names do not. After each install, [Android gives](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#5015) the package's OBB directory and the files in it to the new app. Installing `com.example.Game` would hand over the files of `com.example.game`. `install` and all three OBB operations refuse a package whose name differs only by case from another installed one. The guest compares the packages that Android shows it, and then the directory names in `Android/obb`. Those also cover apps that Android hides from the service. Android [hands over a directory only if it exists](https://android.googlesource.com/platform/system/vold/+/android-17.0.0_r2/VolumeManager.cpp#1134) and [deletes it when the app is uninstalled](https://android.googlesource.com/platform/frameworks/native/+/android-17.0.0_r2/cmds/installd/InstalldNativeService.cpp#1470), so a directory in another case is one that the install would take over. If the service has no access to `Android/obb`, it can compare only the packages it sees.
 
 When user 0's storage becomes available on each boot, [obb-access.sh](../Image/init/obb-access.sh) changes the guest service's `REQUEST_INSTALL_PACKAGES` app-op from `default` to `allow`. This trusts the service as an install source. [Installer](src/org/local/emulatte/guest/Installer.java) still requires confirmation for each APK install. If the first boot stops before unlock, the next boot applies the default. The script preserves an explicit denial. [Reset app preferences](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/applications/manageapplications/ResetAppsHelper.java#157) returns the op to [default even when Android keeps access times](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/appop/AppOpsService.java#2750), so the next boot restores access.
 
@@ -407,11 +407,13 @@ The guest opens the package directory without following links. It uses that dire
 
 ### XAPK installer integration
 
-`PackageInspector` reads the game data list when the user opens an XAPK. In `manifest.json`, each `expansions[].file` names the ZIP entry. Its destination is `install_path` if present, otherwise `file`. Without declared expansions, the inspector uses the `.obb` entries in `Android/obb/<package>/`. It rejects the archive if:
+`PackageInspector` reads the game data list when the user opens an XAPK. In `manifest.json`, each `expansions[].file` names the ZIP entry. Its destination is `install_path` if present, otherwise `file`. Without declared expansions, the inspector uses the `.obb` entries in `Android/obb/<package>/`. Shared storage ignores case, so it accepts the folder and the extension in any case and sends the usual spelling. It rejects the archive if:
 
 - a destination is not directly in the folder of the package being installed, or not a valid `.obb` name
 - two destinations differ only by case, or one entry is listed twice
 - there are more than 1024 game data files
+
+Other files that look like app data are not installed. These are entries under `Android/` and any `.obb` file that is not in the game data list. An APKS or APKM has no such list, so the inspector leaves out all of its game data. The Installer page names them before the install and with its result, and `--inspect` prints them as `leftOut`.
 
 The inspector reads names and sizes only. It does not unpack game data. Loose `.obb` files selected with a plain APK block the install, and the Mac asks for an XAPK instead.
 
@@ -423,7 +425,9 @@ The inspector reads names and sizes only. It does not unpack game data. Loose `.
 
 Click **Install** again to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
 
-Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data.
+Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data. The Installer page says so above the **Install** button.
+
+Quitting Emulatte during an install asks first and says what is lost. If the user quits anyway, the Mac closes the connection before it asks Android to shut down, and the guest deletes the unfinished file. If Android is forced to stop instead, the next `obb.list` or `obb.import` for that app deletes it.
 
 ### Clipboard
 

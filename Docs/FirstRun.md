@@ -63,6 +63,8 @@ To unlock Android, choose **Window > Show Android System** from an app window, o
 3. After the transfer, Android 17 may ask you to approve Emulatte Guest Service as the source. Choose the one-time option if offered. Confirm each installation in **Android System**.
 4. When **Installed** appears, click **Show Applications** and find the app.
 
+An XAPK can bring game data. No signature covers it, so Android cannot tell if someone changed it, even when the app itself is genuine. Get games with data only from a source you trust. If the archive holds other files that look like app data, **Installer** names the ones it does not install. Quitting during an install asks first and says what you would lose.
+
 Start installing another new app. Click **Cancel** in **Installer** while Android awaits confirmation. Emulatte refreshes **Applications** after cancellation. Check that the app is absent and retry with **Install…** to check for a fresh prompt. If you already confirmed the install, Android may finish it after that refresh. Click **Refresh** again before retrying.
 
 ## Check two windows
