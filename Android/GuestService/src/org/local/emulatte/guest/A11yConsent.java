@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /** A grant for an older revision cannot restart the bridge after a Settings change. */
 record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked) {
@@ -24,6 +25,17 @@ record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked
             throw new RequestException("Accessibility sharing needs permission.", "revoked");
         }
         return new A11yConsent(instance, revision, true, false);
+    }
+
+    /** A later Settings write can put the entry back before close. Record its absence now. */
+    boolean checkListed(boolean listed, Consumer<A11yConsent> save) {
+        if (!active) {
+            return false;
+        }
+        if (!listed) {
+            save.accept(finish(false));
+        }
+        return listed;
     }
 
     /** Check before removing our own entry, including after a crash or a lost socket. */

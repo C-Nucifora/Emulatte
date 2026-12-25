@@ -187,6 +187,28 @@ final class A11yStreamTest {
             A11yConsent allowed = revoked.begin(revoked.revision().toString());
             check(allowed.active() && !allowed.revoked());
         });
+        test("consent: a live check saves a removal before a stale write restores it", () -> {
+            A11yConsent original = A11yConsent.fresh();
+            for (String others : new String[] {null, OTHER}) {
+                FakeDevice device = new FakeDevice(original, others);
+                device.open(original);
+                check(device.saved.checkListed(device.listed(), device::save));
+                equal(List.of(), device.steps);
+                device.turnOff();
+                check(!device.saved.checkListed(device.listed(), device::save));
+                A11yConsent revoked = device.saved;
+                check(refuses(revoked, original));
+                equal(List.of("save"), device.steps);
+
+                device.turnOn();
+                check(!device.saved.checkListed(device.listed(), device::save));
+                equal(List.of("save"), device.steps);
+                device.restart();
+                equal(revoked, device.close());
+                equal(others, device.services);
+                check(refuses(device.saved, original));
+            }
+        });
         test("consent: a normal close keeps the revision and other services", () -> {
             for (String others : new String[] {null, OTHER}) {
                 A11yConsent original = A11yConsent.fresh();

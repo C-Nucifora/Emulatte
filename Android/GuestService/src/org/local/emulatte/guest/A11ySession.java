@@ -34,8 +34,9 @@ final class A11ySession {
     private static final Object LOCK = new Object();
     private static volatile State sState = State.OFF;
 
+    /** Guarded by LOCK after startup recovery. */
     private static A11yConsent sConsent;
-    private static volatile String sGrant;
+    private static String sGrant;
 
     private A11ySession() {}
 
@@ -118,7 +119,28 @@ final class A11ySession {
     }
 
     static boolean allows(Context context, String grant) {
-        return grant.equals(sGrant) && listed(context);
+        synchronized (LOCK) {
+            // An old watch or action must never check Settings on behalf of a new session.
+            return grant.equals(sGrant) && check(context);
+        }
+    }
+
+    private static boolean publishGrant(Context context, String grant) {
+        synchronized (LOCK) {
+            if (!check(context)) {
+                return false;
+            }
+            sGrant = grant;
+            return true;
+        }
+    }
+
+    /** Hold LOCK across the read and save so neither cleanup nor a reconnect can pass them. */
+    private static boolean check(Context context) {
+        return sConsent != null && sConsent.checkListed(listed(context), revoked -> {
+            sGrant = null;
+            save(context, revoked);
+        });
     }
 
     static void open(Context context, String revision, String grant, FileInputStream in,
@@ -145,11 +167,10 @@ final class A11ySession {
             wasOff = Settings.Secure.getInt(context.getContentResolver(),
                     Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0;
             enable(context, wasOff);
-            if (A11yBridge.await(true, CONNECT_TIMEOUT_MS) && listed(context)) {
-                sGrant = grant;
+            if (A11yBridge.await(true, CONNECT_TIMEOUT_MS) && publishGrant(context, grant)) {
                 Wire.writeReply(out, A11yJson.event("ready"));
                 ready = true;
-                while (A11yBridge.current() != null && listed(context)) {
+                while (A11yBridge.current() != null && allows(context, grant)) {
                     if (closed(in, POLL_MS)) {
                         return;
                     }
@@ -209,8 +230,15 @@ final class A11ySession {
             synchronized (LOCK) {
                 sGrant = null;
                 sState = State.CLOSING;
-                // A failed enable can still have added our entry before someone turned it off.
-                removed = close(context, sConsent, wasOff).revoked();
+                if (sConsent == null || sConsent.revoked()) {
+                    // A live check already tried to save the revocation. Remove any stale entry
+                    // without replacing that decision or clearing a storage failure.
+                    removed = sConsent != null;
+                    disable(context, wasOff);
+                } else {
+                    // A failed enable can still have added our entry before someone turned it off.
+                    removed = close(context, sConsent, wasOff).revoked();
+                }
             }
             gone = A11yBridge.await(false, DISCONNECT_TIMEOUT_MS);
         } catch (RuntimeException e) {
