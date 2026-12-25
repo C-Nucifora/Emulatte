@@ -467,9 +467,12 @@ final class ZipArchive: Sendable {
         || localOffset == zip64Sentinel
       {
         var extended = try zip64Field(extra)
-        if uncompressed == zip64Sentinel { uncompressed = try extended.u64() }
-        if compressed == zip64Sentinel { compressed = try extended.u64() }
-        if localOffset == zip64Sentinel { localOffset = try extended.u64() }
+        // libziparchive takes all three values from a complete field, whether or not the ones
+        // above are full. Some writers add a disk number to it.
+        let complete = extended.remaining == 24 || extended.remaining == 28
+        if complete || uncompressed == zip64Sentinel { uncompressed = try extended.u64() }
+        if complete || compressed == zip64Sentinel { compressed = try extended.u64() }
+        if complete || localOffset == zip64Sentinel { localOffset = try extended.u64() }
       }
       guard localOffset <= directory.offset, directory.offset - localOffset >= 30,
         compressed <= directory.offset - localOffset - 30,

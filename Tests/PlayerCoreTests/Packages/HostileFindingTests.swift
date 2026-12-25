@@ -54,6 +54,32 @@
       #expect(try summary(of: archive).packageName == shown)
     }
 
+    /// A ZIP64 field of 24 bytes replaces both sizes and the offset in libziparchive, even where
+    /// the ordinary record's own fields are not full.
+    @Test func aCompleteZIP64FieldReplacesAllThreeValues() throws {
+      let real = manifest(installed, spare: true)
+      let decoy = try forgingCRC(manifest(shown, spare: true), to: CRC32.checksum(real))
+      try #require(decoy.count == real.count)
+
+      let hidden = Hostile.Zip([("AndroidManifest.xml", decoy)])
+      var extra = Data()
+      extra.append16(1)
+      extra.append16(24)
+      for value in [real.count, real.count, hidden.body.count] {
+        extra.append(Hostile.little(UInt64(value), 8))
+      }
+      var zip = Hostile.Zip()
+      zip.add(Array("AndroidManifest.xml".utf8), real, extra: extra)
+      // Android reads the second entry. The ordinary record points at the first.
+      var record = zip.records[0]
+      record.replaceSubrange(24..<28, with: Hostile.little(0xFFFF_FFFF, 4))
+      record.replaceSubrange(42..<46, with: Data(count: 4))
+      let body = hidden.body + zip.body
+      let archive =
+        body + record + Hostile.Zip.end(count: 1, size: record.count, offset: body.count)
+      #expect(try summary(of: archive).packageName == installed)
+    }
+
     // MARK: Helpers
 
     /// An APK whose label is the first resource of the table.
