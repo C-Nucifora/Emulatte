@@ -83,8 +83,6 @@ struct VirtualCoordinatorSimulatorTests {
     try await withTemporaryFolder { runtime in
       let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       let simulator = Process()
-      let input = Pipe()
-      let output = Pipe()
       simulator.executableURL = URL(filePath: "/usr/bin/env")
       simulator.currentDirectoryURL = runtime
       simulator.arguments = [
@@ -140,19 +138,8 @@ struct VirtualCoordinatorSimulatorTests {
         """,
         tests.appending(path: "Acceptance").path, endBeforeReply ? "1" : "0",
       ]
-      simulator.standardInput = input
-      simulator.standardOutput = output
-      try simulator.run()
-      try await withTaskCancellationHandler {
-        defer {
-          input.fileHandleForWriting.closeFile()
-          simulator.waitUntilExit()
-          #expect(simulator.terminationStatus == 0)
-        }
-        try #require(output.fileHandleForReading.availableData == Data(".".utf8))
-        try await exercise(runtime, endByEOF: endByEOF, input: input.fileHandleForWriting)
-      } onCancel: {
-        if simulator.isRunning { simulator.terminate() }
+      try await withVirtualSimulator(simulator) { input in
+        try await exercise(runtime, endByEOF: endByEOF, input: input)
       }
       #expect(try FileManager.default.contentsOfDirectory(atPath: runtime.path).isEmpty)
     }

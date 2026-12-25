@@ -13,8 +13,6 @@
       try await withTemporaryFolder { runtime in
         let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let simulator = Process()
-        let input = Pipe()
-        let output = Pipe()
         simulator.executableURL = URL(filePath: "/usr/bin/env")
         simulator.currentDirectoryURL = runtime
         simulator.arguments = [
@@ -35,23 +33,12 @@
           tests.appending(path: "Acceptance").path, endBeforeReply ? "1" : "0",
           activityOverride ?? "",
         ]
-        simulator.standardInput = input
-        simulator.standardOutput = output
-        try simulator.run()
-        try await withTaskCancellationHandler {
-          defer {
-            input.fileHandleForWriting.closeFile()
-            simulator.waitUntilExit()
-            #expect(simulator.terminationStatus == 0)
-          }
-          try #require(output.fileHandleForReading.availableData == Data(".".utf8))
+        try await withVirtualSimulator(simulator) { _ in
           let guest = GuestClient(runtime: runtime)
           let listed = try await guest.list()
           let settings = try #require(listed.apps.first { $0.package == "com.android.settings" })
           if let activityOverride { #expect(settings.activity == activityOverride) }
           try await exercise(guest, app: settings)
-        } onCancel: {
-          if simulator.isRunning { simulator.terminate() }
         }
       }
     }
