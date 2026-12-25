@@ -119,9 +119,10 @@ If the rename fails, the current set stays in place. If the rename succeeds
 but flushing the parent folder fails, `publicationUnconfirmed` means the new
 set is visible and may not survive a power loss. Check the volume and retry.
 
-When a whole image stays the same, the installer checks its hash in staging
-through a hard link. It rebuilds missing or damaged files and files with
-another hard link.
+When a whole image stays the same, the installer checks the hash of an
+independent clone in staging. Each file keeps a single name, as the engine
+requires, even if a crash leaves both folders in place. The installer rebuilds
+missing, unreadable or damaged images and files with another hard link.
 
 On APFS an update can also reuse parts of an image. The installer clones the
 old image into staging and checks its entire hash against the old signed

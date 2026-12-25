@@ -114,4 +114,81 @@ struct ChunkReuseTests {
     #expect(!FileManager.default.fileExists(atPath: stage.path))
     try fixture.check(fixture.store(server), sequence: 1)
   }
+
+  @Test(arguments: [false, true])
+  func spaceCheckCountsOnlyTheWritesStillNeeded(damaged: Bool) async throws {
+    let server = try fixture.make(2, superImage: update)
+    let probe = fixture.root.appending(path: "probe.img")
+    let canClone = clonefile(image.path, probe.path, 0) == 0
+    if damaged {
+      let file = try FileHandle(forWritingTo: image)
+      try file.write(contentsOf: Data([update[0] ^ 1]))
+      try file.close()
+    }
+    var store = fixture.store(server)
+    // Enough for a new tail, the small system images and their compressed chunks.
+    store.freeSpace = { _ in 1 << 20 }
+    if canClone && !damaged {
+      _ = try await store.install(from: base)
+      try fixture.check(store, sequence: 2)
+    } else {
+      do {
+        _ = try await store.install(from: base)
+        Issue.record("A full rebuild should need more space.")
+      } catch ImageStoreError.insufficientSpace(let required, let available) {
+        #expect(required >= 3 << 20)
+        #expect(available == 1 << 20)
+      }
+      #expect(await server.requests.chunks.isEmpty)
+      #expect(try store.installed()?.sequence == 1)
+    }
+  }
+
+  @Test func unchangedSystemImageHasOneNameAcrossAnInterruptedSwap() async throws {
+    let server = try fixture.make(2, superImage: Data(contentsOf: image))
+    var store = fixture.store(server)
+    let stage = fixture.storeRoot.appending(path: "Staging/super.img")
+    store.checkpoint = { [image] point in
+      guard point == .recorded || point == .published else { return }
+      var current = stat()
+      var other = stat()
+      try #require(lstat(image.path, &current) == 0 && lstat(stage.path, &other) == 0)
+      #expect(current.st_nlink == 1)
+      #expect(other.st_nlink == 1)
+      #expect(current.st_ino != other.st_ino)
+      if point == .published { throw CancellationError() }
+    }
+    let interrupted = store
+    await #expect(throws: ImageStoreError.cancelled) { try await interrupted.install(from: base) }
+    // Reopen before another install has had a chance to clean up Staging.
+    let reopened = fixture.store(server)
+    let release = try #require(try reopened.installed(verifyingSystemImages: true))
+    #expect(release.sequence == 2)
+    #expect(try reopened.withInstalledImages(for: release) { $0 } == reopened.images)
+  }
+
+  @Test func unreadableUnchangedFileIsRebuilt() async throws {
+    let server = try fixture.make(2)
+    let store = fixture.store(server)
+    let user = store.images.appending(path: "userdata.img")
+    try #require(chmod(user.path, 0) == 0)
+    _ = try await store.install(from: base)
+    try fixture.check(store, sequence: 2)
+  }
+
+  @Test func anOldHardLinkRequiresRepairBeforeBoot() async throws {
+    let store = fixture.store(first)
+    let release = try #require(try store.installed())
+    let link = fixture.root.appending(path: "prior-super.img")
+    try FileManager.default.linkItem(at: image, to: link)
+    #expect(throws: ImageStoreError.imageMismatch("super.img")) {
+      try store.withInstalledImages(for: release) { _ in Issue.record("Used a linked image") }
+    }
+    _ = try await store.install(from: base)
+    #expect(try store.installed(verifyingSystemImages: true) == release)
+    let file = try FileHandle(forWritingTo: link)
+    try file.write(contentsOf: Data([0, 1, 2, 3]))
+    try file.close()
+    try fixture.check(store, sequence: 1)
+  }
 }

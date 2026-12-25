@@ -134,7 +134,7 @@ struct Storage {
       for image in manifest.images where image.name != "userdata.img" {
         let url = current.appending(path: image.name)
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-          info.st_size == image.size
+          info.st_nlink == 1, info.st_size == image.size
         else { throw ImageStoreError.imageMismatch(image.name) }
         try verify(image, at: url)
       }
@@ -142,38 +142,24 @@ struct Storage {
     return manifest
   }
 
-  func reuse(_ image: Manifest.Image, progress: (Int) -> Void) throws -> Bool {
-    let source = current.appending(path: image.name)
-    let target = stage.appending(path: image.name)
-    var info = stat()
-    // Without a trusted record, Images itself can be a link to another folder.
-    guard lstat(current.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-      lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-      // A second name elsewhere could still change the file after this check.
-      info.st_nlink == 1, info.st_size == image.size
-    else { return false }
-    try FileManager.default.linkItem(at: source, to: target)
-    do {
-      try verify(image, progress: progress)
-      return true
-    } catch ImageStoreError.imageMismatch {
-      // Never assemble into a hard link to the current installation.
-      try remove(target)
-      return false
-    }
-  }
-
   /// Return only the writes needed in Staging, or nil if the file is complete.
   func plan(
     _ image: Manifest.Image, replacing previous: Manifest.Image?, progress: (Int) -> Void
   ) throws -> Manifest.Image? {
-    guard let previous, previous.digest != image.digest else {
-      return try reuse(image, progress: progress) ? nil : image
+    let expected: Manifest.Image
+    let writes: Manifest.Image?
+    if let previous, previous.digest != image.digest {
+      guard let changes = image.changes(from: previous) else { return image }
+      expected = previous
+      writes = changes
+    } else {
+      // Without a trusted record we can only reuse an entire matching image.
+      expected = image
+      writes = nil
     }
-    guard let changes = image.changes(from: previous) else { return image }
 
-    // Never patch a hard link to Images. Open the exact regular file we checked
-    // and clone it before hashing, so the verified bytes belong to Staging.
+    // The engine requires a single link, even if a crash leaves both folders
+    // on disk. Verify an independent clone before relying on any of its bytes.
     let folder = open(current.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
     guard folder >= 0 else { return image }
     defer { close(folder) }
@@ -183,13 +169,15 @@ struct Storage {
     var info = stat()
     let target = stage.appending(path: image.name)
     guard fstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-      info.st_nlink == 1, info.st_size == previous.size, info.st_mode & S_IWUSR != 0,
+      info.st_nlink == 1, info.st_size == expected.size, info.st_mode & S_IWUSR != 0,
       fclonefileat(source, AT_FDCWD, target.path, 0) == 0
     else { return image }
     do {
-      try verify(previous, progress: progress)
-      return changes
-    } catch ImageStoreError.imageMismatch {
+      try verify(expected, progress: progress)
+      return writes
+    } catch {
+      // An unreadable clone is no more useful than a damaged one.
+      try Task.checkCancellation()
       try remove(target)
       return image
     }
