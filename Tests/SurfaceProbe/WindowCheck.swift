@@ -3,6 +3,39 @@ import EngineClient
 import FrameDisplay
 import QuartzCore
 
+func windowTrace(_ message: String) {
+  FileHandle.standardError.write(Data("SurfaceProbe: \(message)\n".utf8))
+}
+
+/// The view can reveal a layer even on displays that never report host
+/// times. Wait for both callbacks, in either order, for this exact pool.
+@MainActor
+private final class Presentation {
+  private var visible = false
+  private var timed = false
+  private var advance: (() -> Void)?
+
+  init(_ advance: @escaping () -> Void) {
+    self.advance = advance
+  }
+
+  func revealed() {
+    visible = true
+    check()
+  }
+
+  func presented() {
+    timed = true
+    check()
+  }
+
+  private func check() {
+    guard visible, timed, let advance else { return }
+    self.advance = nil
+    advance()
+  }
+}
+
 @MainActor
 func runWindowConsumer(session: UUID, window: UInt64) -> Never {
   alarm(30)
@@ -37,6 +70,7 @@ func checkWindow(
   host.center()
   host.makeKeyAndOrderFront(nil)
   NSApp.activate()
+  windowTrace("opened window \(host.windowNumber), visible \(host.isVisible)")
 
   func newestLayer() -> CAMetalLayer {
     guard let layer = view.layer?.sublayers?.last as? CAMetalLayer else {
@@ -54,6 +88,7 @@ func checkWindow(
   var shown: CAMetalLayer?
   var previous: CAMetalLayer?
   var current: EngineSurfacePool?
+  var presentation: Presentation?
   var sequence: UInt64 = 0
   while let event = try await reader.next() {
     switch event {
@@ -67,22 +102,38 @@ func checkWindow(
       shown = nil
       current = offer
       sequence = 0
-      view.map(surfacePool: offer, session: session, control: control) {
-        let layer = newestLayer()
-        precondition(current == offer && shown == nil && sequence > 0)
-        precondition(view.hasSurfaces && visible(layer) && layer.drawableSize == size)
-        shown = layer
+      let proof = Presentation {
+        precondition(current == offer)
+        view.onPresentation = nil
+        windowTrace("generation \(offer.id.generation) presented with a Metal host time")
         if first {
           host.setContentSize(resized)
-          precondition(view.bounds.size == resized && visible(layer))
+          precondition(view.bounds.size == resized && visible(newestLayer()))
           control.post(.display(Int(window), width: 480, height: 480))
         } else {
           precondition(previous?.isHidden == true)
           control.post(.displayOff(Int(window)))
         }
       }
+      presentation = proof
+      view.map(surfacePool: offer, session: session, control: control) {
+        let layer = newestLayer()
+        precondition(current == offer && shown == nil && sequence > 0)
+        precondition(view.hasSurfaces && visible(layer) && layer.drawableSize == size)
+        shown = layer
+        windowTrace("generation \(offer.id.generation) layer visible after frame \(sequence)")
+        proof.revealed()
+      }
     case .surfaceFrame(let frame):
       precondition(frame.id == current?.id && frame.sequence > sequence)
+      if sequence == 0, let presentation {
+        windowTrace(
+          "generation \(frame.id.generation) first frame, occlusion \(host.occlusionState.rawValue)"
+        )
+        view.onPresentation = { time in
+          if time > 0 { Task { @MainActor in presentation.presented() } }
+        }
+      }
       sequence = frame.sequence
       if let previous, shown == nil {
         // Acceptance installed a new presenter, but it has no picture yet.
@@ -91,6 +142,7 @@ func checkWindow(
       }
       view.signalNewFrame(frame)
     case .paused:
+      windowTrace("waiting for layer detachment")
       guard let previous, let shown else { fatalError("Missing first-frame callback") }
       while previous.superlayer != nil { try await Task.sleep(for: .milliseconds(5)) }
       precondition(visible(shown) && view.hasSurfaces)
@@ -101,6 +153,7 @@ func checkWindow(
       host.contentView = nil
       while shown.superlayer != nil { try await Task.sleep(for: .milliseconds(5)) }
       precondition(!host.isVisible && view.window == nil)
+      windowTrace("window closed")
       return
     default:
       fatalError("Expected IOSurface events, got \(event)")

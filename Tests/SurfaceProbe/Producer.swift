@@ -131,18 +131,22 @@ final class Producer {
   /// The window requests each change from its first-frame callback. A release
   /// alone only means the GPU has finished reading a slot.
   func checkWindow() throws {
+    windowTrace("first pool accepted")
     precondition(publish())
     try serve(waitingFor: "display \(window) 480 480 60") { isIdle }
     precondition(!isRetired)
+    windowTrace("first pool drained")
     previous = pool.offer.id
     pool = Pattern.Pool(
       device: gpu.device, window: UInt64(window), generation: 2, width: 480, height: 480)
     sequence = 0
     isAccepted = false
     try offer()
+    windowTrace("replacement pool accepted")
     precondition(publish())
     try serve(waitingFor: "display \(window) off") { isIdle }
     precondition(!isRetired)
+    windowTrace("replacement pool drained")
     endFrames()
     try serve { false }
     requireCleanExit()
@@ -177,7 +181,15 @@ final class Producer {
       let isKnown = try handle(line)
       reply(isKnown ? "ok" : "error unexpected command")
       precondition(isKnown, "Unexpected command: \(line)")
-      if isRefreshNeeded, publish() { isRefreshNeeded = false }  // 16
+      if waiting != nil, isIdle {
+        // Keep the synthetic 60 Hz display changing until the window reports
+        // presentation. Releasing the slot only confirms that Metal read it.
+        usleep(1_000_000 / 60)
+        precondition(publish())
+        isRefreshNeeded = false
+      } else if isRefreshNeeded, publish() {
+        isRefreshNeeded = false  // 16
+      }
     }
   }
 
@@ -190,6 +202,9 @@ final class Producer {
       let old = try SurfaceCommand.refresh(retired).encoded()
       let fallback = try SurfaceCommand.fallback(retired).encoded()
       let release = "surface-release" + old.dropFirst("surface-refresh".count) + " "
+      if line == fallback, mode == .window, !isAccepted {
+        preconditionFailure("Window abandoned its active pool during handoff")
+      }
       if line == old || line == fallback || line.hasPrefix(release) {
         return true
       }

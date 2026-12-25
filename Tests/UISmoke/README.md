@@ -18,8 +18,10 @@ Next, [SurfaceProbe](../SurfaceProbe/WindowCheck.swift) opens a native window.
 A separate process supplies synthetic frames through the IOSurface broker.
 The check waits for the first picture at 640×400, resizes to 480×480 and
 checks that the first layer stays visible until its replacement draws.
-Both layers must detach by the end of the test. Falling back to the frame
-ring fails the check. This step uses no Android guest and saves no pictures.
+Each size needs both a visible layer and a positive presentation time
+from Metal. Both layers must detach by the end of the test. Falling back
+to the frame ring fails the check. This step uses no Android guest and
+saves no pictures.
 
 The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
 The Swift helper compiles the same launcher sources with the package's debug
