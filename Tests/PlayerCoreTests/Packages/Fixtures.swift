@@ -220,7 +220,7 @@
     return chunk(.table, header: Data([1, 0, 0, 0]), stringPool([label], utf8: true) + package)
   }
 
-  private func chunk(_ type: ChunkType, header: Data = Data(), _ body: Data) -> Data {
+  func chunk(_ type: ChunkType, header: Data = Data(), _ body: Data) -> Data {
     var output = Data()
     output.append16(Int(type.rawValue))
     output.append16(8 + header.count)
@@ -231,7 +231,7 @@
   }
 
   /// Strings must be shorter than 128 bytes.
-  private func stringPool(_ strings: [String], utf8: Bool) -> Data {
+  func stringPool(_ strings: [String], utf8: Bool) -> Data {
     var offsets = Data()
     var contents = Data()
     for string in strings {
