@@ -98,6 +98,42 @@ class InstanceLayoutTests(unittest.TestCase):
         self.start(self.images(1003))
         self.assertGreater(int(self.state()["current"]), 1)
 
+    def test_labels_are_checked_before_changing_the_instance(self):
+        first, second = self.images(1001), self.images(1002)
+        invalid = ("", "two words", "a/b", "ä", "x" * 129)
+        for label in invalid:
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "--label"):
+                self.start(first, label)
+        self.assertEqual(list(self.instance.iterdir()), [])
+        self.start(first, None)
+        self.assertEqual(self.state()["label"], "-")
+        manifest = self.instance / instances.MANIFEST
+        before = manifest.read_bytes()
+        for label in invalid:
+            with self.subTest(label=label):
+                code, _, error = self.update(second, label)
+                self.assertNotEqual(code, 0)
+                self.assertIn("--label", error)
+                self.assertEqual(manifest.read_bytes(), before)
+        label = "Build_1.2-rc".ljust(128, "-")
+        self.assertEqual(self.update(second, label)[0], 0)
+        self.assertEqual(self.state()["label"], label)
+
+    def test_empty_system_images_cannot_be_installed_but_tiny_images_can(self):
+        images = self.images(1001)
+        for name in instances.SYSTEM:
+            (images / name).write_bytes(name.encode())
+        (images / "vbmeta.img").write_bytes(b"")
+        with self.assertRaises(instances.Refusal):
+            self.start(images)
+        self.assertEqual(self.state()["state"], "none")
+        (images / "vbmeta.img").write_bytes(b"vbmeta")
+        self.start(images)
+        before = self.state()
+        (images / "boot.img").write_bytes(b"")
+        self.assertEqual(self.update(images)[0], 78)
+        self.assertEqual(self.state(), before)
+
     def test_the_minimum_applies_to_the_release_that_would_run(self):
         first, second = self.images(1001), self.images(1002)
         with self.assertRaisesRegex(instances.Refusal, "verified boot: vbmeta: rollback") as refused:
@@ -219,11 +255,11 @@ class InstanceLayoutTests(unittest.TestCase):
                 number = int(pending["current" if revert else "previous"])
                 retired = instances.disks(self.instance, number)
                 with patch.object(Path, "unlink", autospec=True, side_effect=PermissionError) as remove:
-                    with self.assertRaises(instances.Refusal):
-                        if revert:
+                    if revert:
+                        with self.assertRaises(instances.Refusal):
                             instances.revert(self.instance, self.key)
-                        else:
-                            instances.confirm(self.instance, int(pending["current"]))
+                    else:
+                        instances.confirm(self.instance, int(pending["current"]))
                     before = (self.instance / instances.MANIFEST).read_bytes()
                     with self.assertRaises(instances.Refusal):
                         instances.update(self.instance, self.images(1003), self.key, "third")
@@ -236,7 +272,40 @@ class InstanceLayoutTests(unittest.TestCase):
                 instances.confirm(self.instance, int(self.state()["current"]))
                 self.assertEqual(self.state()["state"], "confirmed")
 
-    def test_confirmation_refuses_an_unexpected_file_until_it_is_removed(self):
+    def test_cleanup_waits_for_a_verified_current_release(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        _, pending, _ = instances.read(self.instance)
+        current = pending["current"]
+        old = instances.disks(self.instance, pending["previous"])
+        active = instances.disks(self.instance, current)
+        with patch.object(Path, "unlink", side_effect=PermissionError):
+            instances.confirm(self.instance, current)
+        manifest = self.instance / instances.MANIFEST
+        before = manifest.read_bytes()
+        saved = set(old.iterdir())
+        with self.assertRaisesRegex(instances.Refusal, "rollback"):
+            self.start(self.images(1002), minimum=1003)
+        self.assertEqual(set(old.iterdir()), saved)
+        for name, contents, code in (("vbmeta.img", b"", 81), ("vbmeta.img", b"vbmeta", 78),
+                                     ("init_boot.img", b"behaviour=refuse", 78)):
+            with self.subTest(name=name, contents=contents):
+                disk = active / name
+                original = disk.read_bytes()
+                disk.write_bytes(contents)
+                with self.assertRaises(instances.Refusal) as refused:
+                    self.start(self.images(1002))
+                self.assertEqual(refused.exception.code, code)
+                self.assertEqual(self.update(self.images(1003))[0], code)
+                with self.assertRaises(instances.Refusal):
+                    instances.confirm(self.instance, current)
+                self.assertEqual(manifest.read_bytes(), before)
+                self.assertEqual(set(old.iterdir()), saved)
+                disk.write_bytes(original)
+        self.start(self.images(1002))
+        self.assertFalse(old.exists())
+
+    def test_confirmation_reports_only_failures_before_publication(self):
         self.start(self.images(1001))
         self.assertEqual(self.update(self.images(1002))[0], 0)
         pending = self.state()
@@ -261,8 +330,41 @@ class InstanceLayoutTests(unittest.TestCase):
                 self.assertEqual(extra.read_bytes(), b"keep")
             self.assertTrue(self.start(self.images(1002))[1])
             extra.unlink()
+            with patch.object(instances, "save", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(ValueError, "error not saved: disk full"):
+                    command(sock, replies, confirm)
+                self.assertEqual(self.state()["state"], "pending")
+            with patch.object(Path, "unlink", side_effect=PermissionError):
+                command(sock, replies, confirm)
+                self.assertTrue(old.is_dir())
+                command(sock, replies, confirm)
+                kind, manifest, _ = instances.read(self.instance)
+                self.assertEqual((kind, manifest["dropping"]), ("confirmed", int(pending["previous"])))
             command(sock, replies, confirm)
         self.assertFalse(old.exists())
+        self.assertNotIn("dropping", instances.read(self.instance)[1])
+
+    def test_confirmation_survives_a_failed_save_after_removal(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        _, pending, _ = instances.read(self.instance)
+        save = instances.save
+
+        def fail_cleanup(instance, manifest):
+            if "dropping" not in manifest:
+                raise OSError("disk full")
+            save(instance, manifest)
+
+        with patch.object(instances, "save", fail_cleanup):
+            instances.confirm(self.instance, pending["current"])
+            self.assertFalse(instances.disks(self.instance, pending["previous"]).exists())
+            kind, manifest, _ = instances.read(self.instance)
+            self.assertEqual((kind, manifest["dropping"]), ("confirmed", pending["previous"]))
+            with self.assertRaises(instances.Refusal):
+                instances.update(self.instance, self.images(1003), self.key, "third")
+            self.assertEqual(instances.read(self.instance)[1], manifest)
+        self.start(self.images(1002))
+        self.assertNotIn("dropping", instances.read(self.instance)[1])
 
     def test_revert_keeps_an_unexpected_file_and_both_releases(self):
         self.start(self.images(1001))
@@ -291,11 +393,9 @@ class InstanceLayoutTests(unittest.TestCase):
             unlink(path)
 
         with patch.object(Path, "unlink", add_file):
-            with self.assertRaises(instances.Refusal):
-                instances.confirm(self.instance, current)
-        self.assertEqual(self.state()["state"], "confirmed")
-        with self.assertRaises(instances.Refusal):
             instances.confirm(self.instance, current)
+        self.assertEqual(self.state()["state"], "confirmed")
+        instances.confirm(self.instance, current)
         self.assertEqual(self.update(self.images(1003))[0], 81)
         self.assertEqual(extra.read_bytes(), b"keep")
         extra.unlink()
@@ -319,6 +419,7 @@ class InstanceLayoutTests(unittest.TestCase):
 
         original = contents()
         for change in (dict(previous=current), dict(current=str(current)), dict(previous=True),
+                       dict(labels={str(previous): "first", str(current): "x" * 129}),
                        dict(labels={str(previous): "first", str(current): 2}), dict(attempts=False)):
             with self.subTest(change=change):
                 instances.save(self.instance, dict(pending, **change))
@@ -331,8 +432,7 @@ class InstanceLayoutTests(unittest.TestCase):
 
         instances.save(self.instance, pending)
         with patch.object(Path, "unlink", side_effect=PermissionError):
-            with self.assertRaises(instances.Refusal):
-                instances.confirm(self.instance, current)
+            instances.confirm(self.instance, current)
         _, manifest, _ = instances.read(self.instance)
         for change in (dict(dropping=current), dict(dropping=manifest["next"]), dict(dropping=True),
                        dict(labels={}), dict(labels={str(current): 2}), dict(rollback=None)):
@@ -440,12 +540,14 @@ class InstanceLayoutTests(unittest.TestCase):
         before = manifest.read_bytes()
         folders = [instances.disks(self.instance, int(state[field])) for field in ("current", "previous")]
         for folder in folders:
-            for name in ("userdata.img", "metadata.img", "super.img"):
+            for name in ("userdata.img", "metadata.img", "super.img", "vbmeta.img"):
                 with self.subTest(folder=folder, name=name):
                     disk = folder / name
                     saved = self.root / name
                     disk.rename(saved)
-                    if name != "super.img":
+                    if name == "vbmeta.img":
+                        disk.touch()
+                    elif name != "super.img":
                         disk.write_bytes(b"short")
                     code, _, error = self.revert("--if-unstarted", current)
                     self.assertEqual(code, 80, error)

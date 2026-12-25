@@ -57,6 +57,15 @@ def facts(folder):
         fingerprint="emulatte/aosp_player_cf_arm64/player_arm64:17/TEST/%d:user/release-keys" % index)
 
 
+def verified_release(folder, minimum):
+    release = facts(folder)
+    if release["rollback"] < minimum:
+        raise Refusal(78, "verified boot: vbmeta", "rollback")
+    if release["behaviour"] in ("refuse", "unsigned"):
+        raise Refusal(78, "verified boot: vbmeta", "hash")
+    return release
+
+
 def digest(key):
     return hashlib.sha256(Path(key).read_bytes()).hexdigest()
 
@@ -79,6 +88,18 @@ def started(folder, attempts):
     return True
 
 
+def valid_label(label):
+    return isinstance(label, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", label) is not None
+
+
+def disk_label(label):
+    if label is None:
+        return "-"
+    if not valid_label(label):
+        raise ValueError("bad --label (1-128 of A-Z, a-z, 0-9, ., _ and -)")
+    return label
+
+
 def valid_manifest(manifest):
     """Check the whole live release before trusting a number marked for removal."""
     current, previous = manifest["current"], manifest["previous"]
@@ -99,8 +120,7 @@ def valid_manifest(manifest):
     labels = manifest["labels"]
     if not isinstance(labels, dict) or set(labels) != {str(n) for n in (current, previous) if n}:
         return False
-    if any(not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", label)
-           for label in labels.values()):
+    if not all(valid_label(label) for label in labels.values()):
         return False
     for field in ("attempts", "rollback"):
         if type(manifest[field]) is not int or manifest[field] < 0:
@@ -137,6 +157,8 @@ def read(instance):
         if not all((folder / name).is_file() for name in SYSTEM + DATA):
             return "damaged", None, "disks"
         if folder.is_symlink() or any((folder / name).is_symlink() for name in SYSTEM + DATA):
+            return "damaged", None, "disks"
+        if any((folder / name).stat().st_size == 0 for name in SYSTEM):
             return "damaged", None, "disks"
         for name in DATA:
             size = manifest["data_size"] if name == "userdata.img" else 1 << 20
@@ -253,7 +275,7 @@ def unusable(kind):
 
 def copy_system(images, folder):
     for name in SYSTEM:
-        if not (images / name).is_file():
+        if not (images / name).is_file() or (images / name).stat().st_size == 0:
             raise Refusal(78, "verified boot: " + name.removesuffix(".img"), "missing")
     if facts(images)["behaviour"] == "unsigned":
         raise Refusal(78, "verified boot: vbmeta", "signature")
@@ -279,6 +301,7 @@ def key_matches(instance, manifest, key):
 def start(instance, images, key, label, size_gib, minimum=0):
     """What `cuttlefish` does before Android runs. Returns the lock, the facts of
     the release that starts and whether an update waits."""
+    label = disk_label(label)
     held = lock(instance)
     try:
         return (held, *prepare(instance, images, key, label, size_gib, minimum))
@@ -297,30 +320,24 @@ def prepare(instance, images, key, label, size_gib, minimum):
         partial = instance / ("disks-%d.partial" % number)
         shutil.rmtree(partial, ignore_errors=True)
         copy_system(images, partial)
-        release = facts(partial)
-        if release["rollback"] < minimum:
+        try:
+            release = verified_release(partial, minimum)
+        except Refusal:
             shutil.rmtree(partial)
-            raise Refusal(78, "verified boot: vbmeta", "rollback")
-        if release["behaviour"] == "refuse":
-            shutil.rmtree(partial)
-            raise Refusal(78, "verified boot: vbmeta", "hash")
+            raise
         size = size_gib << 30
         for name in DATA:
             data_disk(partial / name, size if name == "userdata.img" else 1 << 20)
-        manifest.update(current=number, attempts=0, labels={str(number): label or "-"},
+        manifest.update(current=number, attempts=0, labels={str(number): label},
                         boot="green" if key else "orange", key=digest(key) if key else None,
                         rollback=release["rollback"], data_size=size)
         # The manifest names the folder before the folder has its name.
         save(instance, manifest)
         os.replace(partial, disks(instance, number))
     key_matches(instance, manifest, key)
-    clear_retired(instance, manifest)
     folder = disks(instance, manifest["current"])
-    release = facts(folder)
-    if release["rollback"] < minimum:
-        raise Refusal(78, "verified boot: vbmeta", "rollback")
-    if release["behaviour"] == "refuse":
-        raise Refusal(78, "verified boot: vbmeta", "hash")
+    release = verified_release(folder, max(minimum, manifest["rollback"]))
+    clear_retired(instance, manifest)
     pending = bool(manifest["previous"])
     if pending:
         # After every check, right before Android runs.
@@ -373,19 +390,18 @@ def clear_retired(instance, manifest):
                 path.unlink()
             # A file added after inspection must survive, along with the marker.
             folder.rmdir()
+        del manifest["dropping"]
+        save(instance, manifest)
     except OSError as error:
         raise Refusal(81, "instance", "damaged", str(error)) from error
-    del manifest["dropping"]
-    save(instance, manifest)
 
 
-def retire(instance, manifest, number, *, guarded=False):
-    """Check before publishing, then remove only after readers can see the change."""
+def publish_retirement(instance, manifest, number, *, guarded=False):
+    """Check before publishing which folder may be removed."""
     retirement_files(disks(instance, number), guarded=guarded)
     del manifest["labels"][str(number)]
     manifest["dropping"] = number
     save(instance, manifest)
-    clear_retired(instance, manifest)
 
 
 def confirm(instance, number):
@@ -394,17 +410,23 @@ def confirm(instance, number):
     unusable(kind)
     if manifest is None or manifest["current"] != number:
         raise ValueError("the current disks are %s" % (manifest["current"] if manifest else "gone"))
-    if kind != "pending":
-        clear_retired(instance, manifest)
+    if kind != "pending" and manifest.get("dropping") is None:
         return
-    old = manifest["previous"]
-    release = facts(disks(instance, number))
-    manifest.update(previous=None, attempts=0, rollback=max(manifest["rollback"], release["rollback"]))
-    retire(instance, manifest, old)
+    release = verified_release(disks(instance, number), manifest["rollback"])
+    if kind == "pending":
+        old = manifest["previous"]
+        manifest.update(previous=None, attempts=0, rollback=release["rollback"])
+        publish_retirement(instance, manifest, old)
+    try:
+        clear_retired(instance, manifest)
+    except Refusal:
+        # Confirmation is final. The next start or update can retry cleanup.
+        pass
 
 
 def update(instance, images, key, label, minimum=0):
     """`update IMAGES`. Prints what it does and leaves the update waiting."""
+    label = disk_label(label)
     with lock(instance):
         make_update(instance, images, key, label, minimum)
 
@@ -421,9 +443,9 @@ def make_update(instance, images, key, label, minimum):
     if os.environ.get("SMOKE_CLONE", "yes") == "no":
         raise Refusal(80, "update", "no-clone", "the volume can't clone files")
     key_matches(instance, manifest, key)
-    clear_retired(instance, manifest)
     current = manifest["current"]
-    old = facts(disks(instance, current))
+    old = verified_release(disks(instance, current), manifest["rollback"])
+    clear_retired(instance, manifest)
     number = reserve(instance, manifest)
     partial = instance / ("disks-%d.partial" % number)
     shutil.rmtree(partial, ignore_errors=True)
@@ -450,7 +472,7 @@ def make_update(instance, images, key, label, minimum):
         shutil.rmtree(partial, ignore_errors=True)
         raise
     manifest.update(current=number, previous=current, attempts=0)
-    manifest["labels"][str(number)] = label or "-"
+    manifest["labels"][str(number)] = label
     save(instance, manifest)
     os.replace(partial, disks(instance, number))
 
@@ -481,10 +503,7 @@ def go_back(instance, key, minimum, if_unstarted):
                                      or started(disks(instance, new), manifest["attempts"])):
         raise Refusal(80, "update", "not-unused", "the current disks changed or may have been used")
     print("checking the previous images")
-    previous = facts(disks(instance, old))
-    if previous["rollback"] < minimum:
-        raise Refusal(78, "verified boot: vbmeta", "rollback")
-    if previous["behaviour"] in ("refuse", "unsigned"):
-        raise Refusal(78, "verified boot: vbmeta", "hash")
+    verified_release(disks(instance, old), max(minimum, manifest["rollback"]))
     manifest.update(current=old, previous=None, attempts=0)
-    retire(instance, manifest, new, guarded=if_unstarted is not None)
+    publish_retirement(instance, manifest, new, guarded=if_unstarted is not None)
+    clear_retired(instance, manifest)
