@@ -63,7 +63,8 @@ struct StringPool {
     guard i < count, let offset = try? ByteCursor(bytes).u32(at: offsetsStart + i * 4) else {
       return nil
     }
-    let position = stringsStart + Int(offset)
+    // Android counts a UTF-16 offset in code units, which drops an odd bit.
+    let position = stringsStart + Int(utf8 ? offset : offset & ~1)
     if let cached = decoded[position] { return cached }
     guard position < stringsEnd, let bytes = try? encodedBytes(at: position) else { return nil }
     try budget.useString(bytes)

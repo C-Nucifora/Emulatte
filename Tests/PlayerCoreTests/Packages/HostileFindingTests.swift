@@ -90,6 +90,39 @@
       #expect(root.attribute(name) == .string(installed))
     }
 
+    /// Android halves the byte offset of a UTF-16 string, which drops an odd bit. Read at the odd
+    /// offset, this pool gives a long run of other characters instead of the permission.
+    @Test func anOddUTF16OffsetReadsTheStringAndroidReads() throws {
+      let permission = "android.permission.CAMERA"
+      var document = binaryXML(
+        Node(
+          "manifest", [("package", .string(shown))],
+          [Node("uses-permission", [("name", .string(permission))])]))
+      let pool = 8
+      let count = Int(try ByteCursor([UInt8](document)).u32(at: pool + 8))
+      let size = Int(try ByteCursor([UInt8](document)).u32(at: pool + 4))
+      let text = try #require(
+        document.range(
+          of: Data(
+            permission.utf16.flatMap {
+              [UInt8($0 & 0xFF), UInt8($0 >> 8)]
+            })))
+      let stringsStart = pool + 28 + count * 4
+      let offset = text.lowerBound - 2 - stringsStart
+      let slot = try #require(
+        (0..<count).map { pool + 28 + $0 * 4 }.first {
+          (try? ByteCursor([UInt8](document)).u32(at: $0)) == UInt32(offset)
+        })
+      document.replaceSubrange(slot..<slot + 4, with: Hostile.little(UInt64(offset + 1), 4))
+      // Zeros after the strings, so that the long reading also finds its terminator.
+      let padding = 1 << 16
+      document.insert(contentsOf: Data(count: padding), at: pool + size)
+      document.replaceSubrange(pool + 4..<pool + 8, with: Hostile.little(UInt64(size + padding), 4))
+      let apk = try zip([ZipFile("AndroidManifest.xml", Hostile.resized(document))])
+      let listed = try summary(of: apk).permissions
+      #expect(listed == [permission])
+    }
+
     // MARK: Helpers
 
     /// An APK whose label is the first resource of the table.
