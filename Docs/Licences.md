@@ -122,9 +122,35 @@ Each partition carries its notices in `etc/NOTICE.xml.gz` and each APEX module i
 | Guest service | This repository, `Android/GuestService` | Commit in `ro.emulatte.revision` | Apache-2.0 | Our own code | Text, Notice |
 | Overlays, configuration and SELinux rules | This repository, `Android/Image`. The audio policy file is AOSP's. | Same | Apache-2.0 | Added. The audio policy file is marked as changed. | Text, Notice, Mark |
 | Display composer service | `device/generic/goldfish` | `6d6774dfaa9a` | Apache-2.0 | [goldfish-hwc3.patch](../Android/Image/goldfish-hwc3.patch). The external display patch is off by default. | Text, Notice, Mark |
-| Code linked into our composer build | Projects and Rust crates in [inputs.ini](../Android/Image/composer/inputs.ini) | Pins in that file | **Not established** here, project by project | None | Keep the stock APEX notice. Whether it covers our build is not established. |
+| Code linked into our composer build | Source trees and Rust crates, [below](#code-in-the-patched-composer) | Below | Permissive. See below. | Only goldfish is patched. | Text, Notice |
 
-The toolchains and tools that the repacker and composer build download stay on the build machine. We do not distribute them.
+### Code in the patched composer
+
+We traced the instructions of the service binary back to source files through its debug information. That covers all but 1% of the code. The pins are the ones in [inputs.ini](../Android/Image/composer/inputs.ini).
+
+| Tree | Pin | Licence file | Licence | Distributor must |
+| --- | --- | --- | --- | --- |
+| `device/generic/goldfish` | `6d6774dfaa9a` | None for `hals/hwc3`. File headers. | Apache-2.0. `EdidInfo.cpp` has no header. | Text, Notice, Mark |
+| `external/mesa3d` | `3881e3b53fbc` | `LICENSE` | MIT in all 37 contributing files | Notice, Text |
+| `external/libyuv` | `bfa87b7dff1c` | `LICENSE` | BSD | Notice, Text |
+| `external/jsoncpp` | `97cca484243e` | `LICENSE` | Public domain or MIT | Notice, Text under MIT |
+| `bionic` | `1e1721d77f01` | `libc/NOTICE` | BSD in all 7 contributing files | Notice, Text |
+| `frameworks/native` | `593e3052380a` | `NOTICE` | Apache-2.0 | Text, Notice |
+| `hardware/interfaces` | `ad6c3f901a7d` | `NOTICE` | Apache-2.0 | Text, Notice |
+| `hardware/google/gfxstream` | `84e9068946c8` | `LICENSE` | Apache-2.0 | Text, Notice |
+| `system/core` | `f27a8b52f9bf` | `libutils/NOTICE`, `libcutils/NOTICE` | Apache-2.0, from file headers | Text, Notice |
+| `system/libbase` | `fb6ac5c11eca` | `NOTICE` | Apache-2.0 | Text, Notice |
+| clang-r596125, for libc++ and the compiler runtime | `f2a51799ed27` | `NOTICE` | Apache-2.0 with LLVM exception, from file headers | Text, Notice |
+| Rust 1.96.0 standard library | `b574c3c3c7bb` | `share/doc/rustc/COPYRIGHT-library.html` | Apache-2.0 or MIT. Android also lists NCSA and BSD-2-Clause. | Notice, Text |
+| Crates `errno`, `libc`, `log` and `thiserror` | `c364c9c79ebd` | `LICENSE` in each | MIT or Apache-2.0 | Notice, Text |
+| Crate `rustix` | `c364c9c79ebd` | `LICENSE` | Apache-2.0 with LLVM exception, Apache-2.0 or MIT | Notice, Text |
+| Crate `zerocopy` | `c364c9c79ebd` | `LICENSE`, `LICENSE-BSD` | BSD-2-Clause, Apache-2.0 or MIT | Notice, Text |
+| Crates `bitflags` and `cfg-if` | `c364c9c79ebd` | `LICENSE` in each | MIT or Apache-2.0. Linked, with no instruction traced. | Notice, Text |
+
+- Android's metadata lists GPL among the licences of the whole Mesa tree. None of the contributing files has a GPL header.
+- A macro counts towards the file that uses it, so a tree that supplies only macros, such as `system/logging`, cannot show up.
+- Our patch is Apache-2.0.
+- The other libraries in the composer's APEX module are Google's unchanged binaries.
 
 ### Kernel and modules
 
@@ -243,7 +269,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - The crate list from `cargo tree`.
 - Permission behind the Wine-derived code in MoltenVK, and the status of the ANGLE credit.
 - Whether patched gfxstream and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
-- Licences for the code linked into our composer build, and whether the stock notice covers it.
+- Whether the stock notice of the composer module covers every tree in the composer table.
 - Which files in APEX modules hold LGPL code. MediaProvider's use of libfuse, whose library is LGPL, is one place to look. We did not check it.
 - Licences of the eBPF programs in two APEX modules and of `/vendor/etc/bpf/filterPowerSupplyEvents.o`.
 - WebView's full third-party list.
