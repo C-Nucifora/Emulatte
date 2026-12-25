@@ -65,7 +65,7 @@ jobs:
       - name: Exercise simulated virtual windows
         run: |
           bin=$(swift build --configuration release --scratch-path "${SWIFT_BUILD_PATH:-$PWD/.build}" --show-bin-path)
-          "$bin/VirtualWindowProbe" --simulate
+          python3 -Bu Tests/UISmoke/virtual_windows.py "$RUNNER_TEMP/windows" "$bin/VirtualWindowProbe"
 
       - name: Exercise app windows
         run: python3 -Bu Tests/UISmoke/run.py "$RUNNER_TEMP/windows" "$RUNNER_TEMP/ui-smoke" --input

@@ -7,6 +7,13 @@ and uses the session's Launch Services and distributed notifications.
 
 ## What runs
 
+First, [virtual_windows.py](virtual_windows.py) runs the separate
+[virtual window probe](../../Android/GuestService/vdm/Host.md#mac-window-probe)
+with a synthetic guest. When both AppKit views have drawn, the probe waits
+for foreground activation if needed. The hosted driver selects that process
+by PID. The probe checks focus, input, resize and close against the guest's
+command trace. This step uses no VM and saves no pictures.
+
 The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
 The Swift helper compiles the same launcher sources with the package's debug
 notice lookup so it can sign bundles from the checkout. Python starts the

@@ -11,6 +11,7 @@ final class WindowExercise {
   private var replacement: VirtualWindowID?
   private var expected: [Input] = []
   private var previous = ""
+  private var requestedActivation = false
 
   static func report(_ status: String) {
     FileHandle.standardError.write(Data("VirtualWindowProbe \(status)\n".utf8))
@@ -40,6 +41,14 @@ final class WindowExercise {
     switch phase {
     case .opening:
       guard let lime, let plum, try ready(lime), try ready(plum) else { return }
+      if let window = lime.window, !NSApp.isActive {
+        // A command-line executable cannot always bring itself to the foreground.
+        // Wait for the hosted driver or a person to select the app before changing key windows.
+        guard window.occlusionState.contains(.visible), !requestedActivation else { return }
+        requestedActivation = true
+        Self.report("waiting for foreground")
+        return
+      }
       first = lime.id
       second = plum.id
       guard first != second, first?.session == second?.session else {
