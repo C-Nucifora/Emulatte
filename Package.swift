@@ -59,19 +59,19 @@ let package = Package(
   package.products = []
   package.targets.removeAll { target in
     switch target.name {
-    case "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests", "GameControlsTests":
+    case "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
+      "GameControlsTests", "EngineClient", "PlayerInputTests":
       break
+    case "EngineClientTests":
+      target.exclude = ["SurfacePeerTests.swift"]
     case "GameControls":
       target.exclude += ["ProfileStore.swift"]
     case "PlayerInput":
-      target.dependencies = []
       target.exclude = [
         "GamepadInput.swift", "InputView.swift", "KeyMap.swift", "LayoutKeys.swift",
         "SecureInput.swift", "TextInput.swift", "TextKeys.swift", "TextTyping.swift",
         "TouchMapping.swift",
       ]
-    case "PlayerInputTests":
-      target.dependencies = ["PlayerInput"]
     default:
       return true
     }

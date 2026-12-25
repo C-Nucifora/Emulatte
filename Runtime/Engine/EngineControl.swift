@@ -1,4 +1,6 @@
-import Darwin
+#if canImport(Darwin)
+  import Darwin
+#endif
 import Synchronization
 
 /// A connection that sends commands to a running engine.
@@ -18,8 +20,10 @@ public final class EngineControl: Sendable {
   private let replies: ReplyQueue
   private let socket: LineSocket
 
+  #if canImport(Darwin)
   /// The engine's identity, for checking who sent surfaces over Mach.
   package var peer: audit_token_t? { socket.peer }
+  #endif
 
   /// Connects to the engine's control socket. Throws at once if the engine is
   /// not listening yet; see `EngineError.cannotConnect`.

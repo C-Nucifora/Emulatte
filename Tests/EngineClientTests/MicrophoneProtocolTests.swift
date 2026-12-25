@@ -1,5 +1,8 @@
-#if os(macOS)
+#if canImport(Darwin)
   import Darwin
+#else
+  import Glibc
+#endif
   import Foundation
   import Testing
 
@@ -18,7 +21,7 @@
       defer { unlink(path) }
 
       let listener = try openControlSocket(at: path)
-      defer { Darwin.close(listener) }
+      defer { close(listener) }
 
       let received: Task<[String], Error> = Task.detached {
         var accepted: Int32
@@ -28,7 +31,7 @@
         guard accepted >= 0 else {
           throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        defer { Darwin.close(accepted) }
+        defer { close(accepted) }
 
         var lines: [String] = []
         for reply in ["ok\n", "ok\n", "error microphone busy\n"] {
@@ -54,20 +57,26 @@
   }
 
   private func openControlSocket(at path: String) throws -> Int32 {
-    let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+    #if canImport(Darwin)
+      let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+    #else
+      let fd = Glibc.socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+    #endif
     guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     var address = sockaddr_un()
     let bytes = Array(path.utf8)
     let size = socklen_t(MemoryLayout<sockaddr_un>.size)
     address.sun_family = sa_family_t(AF_UNIX)
-    address.sun_len = UInt8(size)
+    #if canImport(Darwin)
+      address.sun_len = UInt8(size)
+    #endif
     withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
     let bound = withUnsafePointer(to: &address) { pointer in
-      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, size) }
+      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) }
     }
     guard bound == 0, listen(fd, 1) == 0 else {
       let code = errno
-      Darwin.close(fd)
+      close(fd)
       throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
     return fd
@@ -96,4 +105,3 @@
       }
     }
   }
-#endif

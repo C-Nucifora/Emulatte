@@ -1,5 +1,11 @@
-import Darwin
-import Dispatch
+#if canImport(Darwin)
+  import Darwin
+  import Dispatch
+#else
+  import Glibc
+  // Linux Dispatch does not mark DispatchSourceRead as Sendable.
+  @preconcurrency import Dispatch
+#endif
 import Synchronization
 
 /// A connected Unix stream socket that carries lines of text.
@@ -10,9 +16,11 @@ final class LineSocket: Sendable {
   typealias LineHandler = @Sendable (String) throws(EngineError) -> Void
   typealias EndHandler = @Sendable (EngineError) -> Void
 
+  #if canImport(Darwin)
   /// The process that held the other end when this side connected, or nil if it
   /// had already gone. Read early, since a process ID can be reused later.
   let peer: audit_token_t?
+  #endif
   private let descriptor: Int32
   private let source: any DispatchSourceRead
   private let writes = DispatchQueue(label: "EngineClient.write", qos: .userInteractive)
@@ -26,14 +34,16 @@ final class LineSocket: Sendable {
   init(path: String, onLine: @escaping LineHandler, onEnd: @escaping EndHandler) throws(EngineError)
   {
     descriptor = try Self.connect(to: path)
-    peer = Self.peer(of: descriptor)
+    #if canImport(Darwin)
+      peer = Self.peer(of: descriptor)
+    #endif
     let reads = DispatchQueue(label: "EngineClient.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: reads)
     source.setEventHandler { self.receive(onLine) }
     source.setCancelHandler {
       onEnd(self.end.withLock { $0 } ?? .closed)
       // Nothing can queue a write any more, so this runs after the last one.
-      self.writes.async { Darwin.close(self.descriptor) }
+      self.writes.async { Self.closeSocket(self.descriptor) }
     }
     source.activate()
   }
@@ -57,7 +67,7 @@ final class LineSocket: Sendable {
       end = reason
       // Wakes a blocked write. The descriptor stays open until the
       // cancel handler has run.
-      shutdown(descriptor, SHUT_RDWR)
+      shutdown(descriptor, Int32(SHUT_RDWR))
       source.cancel()
     }
   }
@@ -65,7 +75,7 @@ final class LineSocket: Sendable {
   private func receive(_ onLine: LineHandler) {
     let (count, code, bytes) = withUnsafeTemporaryAllocation(byteCount: 65536, alignment: 1) {
       buffer in
-      let count = recv(descriptor, buffer.baseAddress, buffer.count, MSG_DONTWAIT)
+      let count = recv(descriptor, buffer.baseAddress, buffer.count, Int32(MSG_DONTWAIT))
       return (count, errno, count > 0 ? Array(buffer[..<count]) : [])
     }
     if count < 0 {
@@ -96,7 +106,11 @@ final class LineSocket: Sendable {
     var sent = 0
     while sent < bytes.count, end.withLock({ $0 == nil }) {
       let count = bytes.withUnsafeBytes {
-        Darwin.send(descriptor, $0.baseAddress! + sent, $0.count - sent, 0)
+        #if canImport(Darwin)
+          Darwin.send(descriptor, $0.baseAddress! + sent, $0.count - sent, 0)
+        #else
+          Glibc.send(descriptor, $0.baseAddress! + sent, $0.count - sent, Int32(MSG_NOSIGNAL))
+        #endif
       }
       if count >= 0 {
         sent += count
@@ -113,6 +127,15 @@ final class LineSocket: Sendable {
     }
   }
 
+  private static func closeSocket(_ descriptor: Int32) {
+    #if canImport(Darwin)
+      Darwin.close(descriptor)
+    #else
+      Glibc.close(descriptor)
+    #endif
+  }
+
+  #if canImport(Darwin)
   private static func peer(of descriptor: Int32) -> audit_token_t? {
     var token = audit_token_t()
     var length = socklen_t(MemoryLayout<audit_token_t>.size)
@@ -121,6 +144,7 @@ final class LineSocket: Sendable {
     else { return nil }
     return token
   }
+  #endif
 
   private static func connect(to path: String) throws(EngineError) -> Int32 {
     var address = sockaddr_un()
@@ -131,23 +155,33 @@ final class LineSocket: Sendable {
     }
     withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
 
-    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard descriptor >= 0 else { throw .cannotConnect(path: path, code: errno) }
     // Child processes must not inherit the connection, and a write after
     // the engine exits must fail instead of raising SIGPIPE.
-    var enabled: Int32 = 1
-    let connected =
-      fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0
-      && setsockopt(
-        descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0
-      && withUnsafePointer(to: &address) {
+    #if canImport(Darwin)
+      let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+      guard descriptor >= 0 else { throw .cannotConnect(path: path, code: errno) }
+      var enabled: Int32 = 1
+      let connected =
+        fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0
+        && setsockopt(
+          descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0
+        && withUnsafePointer(to: &address) {
+          $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+          }
+        } == 0
+    #else
+      let descriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
+      guard descriptor >= 0 else { throw .cannotConnect(path: path, code: errno) }
+      let connected = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-          Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+          Glibc.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
         }
       } == 0
+    #endif
     guard connected else {
       let code = errno
-      Darwin.close(descriptor)
+      closeSocket(descriptor)
       throw .cannotConnect(path: path, code: code)
     }
     return descriptor
