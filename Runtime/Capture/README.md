@@ -76,6 +76,10 @@ Emulatte can save or copy a screenshot and record video only from a source where
 
 The File menu explains why Save Screenshot, Copy Screenshot and Start Recording are disabled. The actions check for a capture source before asking for a still, installing a recording callback or creating a file. The game controls editor receives only the dimensions of the display. This applies to Emulatte's own capture actions.
 
+If Android supplies a redacted stream, the first save to the Desktop may prompt for access. macOS can ask separately for each launcher. Looking up the folder, creating the file and encoding the picture run off the main thread. A copy checks both the latest request and the pasteboard's change count before replacing its contents.
+
+Start Recording stays disabled while Android is paused. Pausing or closing during file creation cancels the request. A recording in progress leaves paused time out. Covering the window holds the last picture and the subtitle says the recording is waiting. No timer or frame counter runs for a covered or paused window.
+
 ## Limits and defaults
 
 | Setting | Value | Reason and effect |

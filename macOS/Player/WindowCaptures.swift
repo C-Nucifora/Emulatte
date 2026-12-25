@@ -23,6 +23,7 @@ final class WindowCaptures {
   private let frames: FrameDisplayView
   private var isClosed = false
   private var copies = PasteboardCopies()
+  private let recording = WindowRecording()
   private var recordingSource: (any AndroidRedactedFrames)?
   private var recorder: WindowRecorder?
   /// The app's name, which leads the file names.
@@ -31,9 +32,9 @@ final class WindowCaptures {
   var onChange: (() -> Void)?
   var onError: ((any Error, String) -> Void)?
   /// When the recording started, on the `CACurrentMediaTime` clock, or nil.
-  private(set) var recordingSince: TimeInterval?
+  var recordingSince: TimeInterval? { recording.since }
 
-  var isRecording: Bool { recorder != nil }
+  var isRecording: Bool { recording.request != nil }
 
   init(frames: FrameDisplayView) {
     self.frames = frames
@@ -100,46 +101,70 @@ final class WindowCaptures {
 
   /// `size` is the display's size in pixels, which stays the movie's size.
   func startRecording(size: CGSize) {
-    guard recorder == nil, size.width >= 1, size.height >= 1 else { return }
+    guard !isClosed, size.width >= 1, size.height >= 1 else { return }
     guard let source = frames.captureSource else {
       onError?(PlayerError(Self.unavailable), "Cannot start recording")
       return
     }
+    guard let request = recording.begin() else { return }
+    let name = appName
+    // The first Desktop access can bring up a permission prompt for this
+    // launcher. Even checking whether a file exists belongs off the main thread.
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard request.isOpening else { return }
+      let url = CaptureName.recordingURL(in: Self.folder, appName: name)
+      guard request.isOpening else { return }
+      let result = Result {
+        try WindowRecorder(
+          url: url, width: Int(size.width), height: Int(size.height),
+          onFailure: { [weak self] error in
+            Task { @MainActor [weak self] in self?.failed(error, request: request) }
+          })
+      }
+      Task { @MainActor [weak self] in
+        self?.opened(result, request: request, source: source)
+      }
+    }
+  }
+
+  private func opened(
+    _ result: Result<WindowRecorder, any Error>, request: WindowRecording.Request,
+    source: any AndroidRedactedFrames
+  ) {
+    guard recording.request === request else { return }
+    guard source === frames.captureSource else { return forget() }
     do {
-      let url = CaptureName.recordingURL(in: Self.folder, appName: appName)
-      let recorder = try WindowRecorder(
-        url: url, width: Int(size.width), height: Int(size.height),
-        onFailure: { [weak self] error in
-          Task { @MainActor in self?.failed(error, url: url) }
-        })
-      let append: @Sendable (LentFrame) -> Void = { frame in
-        guard
+      let recorder = try result.get()
+      guard recording.start(request, at: CACurrentMediaTime()) else { return }
+      self.recorder = recorder
+      recordingSource = source
+      let append: @Sendable (LentFrame, Bool) -> Void = { frame, initial in
+        guard request.takeFrame(initial: initial),
           let picture = try? CaptureFrame(
             pixels: frame.pixels, width: frame.width, height: frame.height,
             bytesPerRow: frame.bytesPerRow)
         else { return }
-        // A frame the writer refuses is left out. A writer that fails says so once.
         try? recorder.append(picture, at: frame.time)
       }
-      // The movie begins with the picture the window shows now, then takes each
-      // frame as it is drawn. Both run on the render queue, in this order.
+      // The source serializes these callbacks on its render queue. A live
+      // frame can satisfy the refresh before the initial still arrives.
+      source.onFrame = { append($0, false) }
       source.lendStill { frame in
-        if let frame { append(frame) }
+        if let frame { append(frame, true) }
       }
-      source.onFrame = append
-      recordingSource = source
-      self.recorder = recorder
-      recordingSince = CACurrentMediaTime()
       onChange?()
     } catch {
+      forget()
       onError?(error, "Cannot start recording")
     }
   }
 
   /// Finishes the file in the background. `reveal` shows it in the Finder.
   func stopRecording(reveal: Bool = true) {
-    guard let recorder else { return }
+    guard isRecording else { return }
+    let recorder = recorder
     forget()
+    guard let recorder else { return }
     Task { [weak self] in
       do {
         let summary = try await recorder.stop()
@@ -152,7 +177,10 @@ final class WindowCaptures {
 
   /// Android stands still while paused, so that time is left out of the movie.
   func setPaused(_ paused: Bool) {
-    if paused { recorder?.pause() } else { recorder?.resume() }
+    let time = CACurrentMediaTime()
+    recording.setPaused(paused, at: time)
+    if paused { recorder?.pause(at: time) } else { recorder?.resume(at: time) }
+    onChange?()
   }
 
   /// The window is closing. The file is finished without a word. If the app
@@ -164,17 +192,17 @@ final class WindowCaptures {
     stopRecording(reveal: false)
   }
 
-  private func failed(_ error: CaptureError, url: URL) {
-    guard recorder?.url == url else { return }
+  private func failed(_ error: CaptureError, request: WindowRecording.Request) {
+    guard recording.request === request else { return }
     forget()
     onError?(error, "The recording stopped")
   }
 
   private func forget() {
+    recording.stop()
     recordingSource?.onFrame = nil
     recordingSource = nil
     recorder = nil
-    recordingSince = nil
     onChange?()
   }
 }
