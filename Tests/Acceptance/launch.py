@@ -126,6 +126,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
     end = start + seconds
     last = layout = visible = None
     changing = False
+    missed = False
     row.update(first_rgb_change_ms=None, first_change_ms=None, frame_draw_ms=None, frames=None)
     while True:
         deadline = end
@@ -158,9 +159,17 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
         if size and (current.width, current.height) != size:
             continue
         rgb = engine.ring.snapshot(int(event[2]), exact=True)
-        if rgb is None or rgb == last:
+        if rgb is None:
+            # An overwritten slot might have held a blank frame. Even if the
+            # same picture returns it must now earn a fresh interval.
+            visible = None
+            missed = True
             continue
-        if final_window is not None and when >= end - final_window and last is not None:
+        if not missed and rgb == last:
+            continue
+        missed = False
+        if (final_window is not None and when >= end - final_window
+                and last is not None and rgb != last):
             changing = True
         last, layout = rgb, current
         solid = rgb.count(rgb[:3]) == len(rgb) // 3

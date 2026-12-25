@@ -121,6 +121,25 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(late["frame_draw_ms"], 10)
         self.assertEqual(late["frames"], "transition")
 
+    def test_overwritten_slot_breaks_visibility_even_if_the_picture_returns(self):
+        class Overwritten:
+            layout = Layout(1, 2, 1, 8, 0, "/test")
+
+            def snapshot(self, sequence, **kwargs):
+                if sequence == 2:
+                    return None
+                if sequence == 3:
+                    return bytes(6)
+                return b"\0\0\0\xff\xff\xff"
+
+        gap = [(1.01, 1), (1.04, 2)]
+        blank = self.observe(gap + [(1.20, 3)], Overwritten())
+        self.assertIsNone(blank["frame_draw_ms"])
+        self.assertEqual(blank["frames"], "blank")
+        back = self.observe(gap + [(1.21, 4)], Overwritten())
+        self.assertEqual(back["frame_draw_ms"], 210)
+        self.assertEqual(back["frames"], "stable")
+
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
