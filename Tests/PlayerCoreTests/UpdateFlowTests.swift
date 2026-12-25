@@ -37,6 +37,90 @@ struct UpdateFlowTests {
     #expect(UpdateText.notice(app.told[0]).contains("went back to the previous version"))
   }
 
+  @Test func aDamagedBlockAfterUseDoesNotDiscardAnyChanges() {
+    for stoppedBeforeFailure in [false, true] {
+      var app = Harness()
+      _ = app.update(to: second, .answersAs("unknown"))
+      app.start()
+      let exit = app.engine.stop()
+      if stoppedBeforeFailure {
+        app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+        app.relaunch()
+        #expect(app.engine.state.attempts == 0)
+        app.engine.folders[2]?.behaviour = .failsCheck("hash")
+        app.start()
+      } else {
+        let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
+        app.send(.exited(failure, asked: false, androidRan: true, state: app.engine.state))
+      }
+      #expect(app.reverts == 0 && app.engine.deleted.isEmpty && app.asked == [.verification])
+      app.send(.chose(.later))
+      #expect(app.engine.state.kind == .pending && app.flow.waiting != nil)
+      #expect(app.engine.folders.count == 2)
+    }
+  }
+
+  @Test func aMissingStateCannotAuthorizeAnAutomaticRevert() {
+    var app = Harness()
+    _ = app.update(to: second)
+    let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
+    app.send(.started(UUID()))
+    app.send(.exited(failure, asked: false, androidRan: false, state: nil))
+    #expect(app.reverts == 0 && app.engine.deleted.isEmpty && app.asked == [.verification])
+  }
+
+  @Test func anAutomaticRevertNeedsEveryCheck() {
+    for missing in ["feature", "started", "attempts", "did not run"] {
+      var app = Harness()
+      app.engine.supportsGuardedRevert = missing != "feature"
+      app.engine.reportsStarted = missing != "started"
+      _ = app.update(to: second)
+      if missing == "attempts" { app.engine.attempts = 1 }
+      let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
+      app.send(.started(UUID()))
+      app.send(.exited(failure, asked: false, androidRan: missing == "did not run", state: app.engine.state))
+      #expect(app.asked == [.verification] && app.reverts == 0, "\(missing)")
+      #expect(app.engine.deleted.isEmpty && app.starts == 0)
+      app.send(.chose(.goBack))
+      #expect(app.reverts == 1 && app.engine.deleted == [2])
+    }
+    for question in [UpdateFlow.Question.verification, .erase] {
+      #expect(UpdateText.question(question).detail.contains(UpdateText.goBackWarning))
+    }
+  }
+
+  @Test func anEngineRefusalNeverRetriesWithoutTheGuard() {
+    var app = Harness()
+    _ = app.update(to: second)
+    var flow = app.flow
+    let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
+    let exit = UpdateFlow.Event.exited(failure, asked: false, androidRan: false, state: app.engine.state)
+    #expect(flow.handle(exit) == [.revert(automatic: true)])
+    // Another copy used these disks before the engine acquired its lock.
+    _ = app.engine.start()
+    _ = app.engine.stop()
+    let refusal = app.engine.revert(ifUnstarted: 2)
+    #expect(refusal?.word == "not-unused" && app.engine.deleted.isEmpty)
+    #expect(flow.handle(.reverted(refusal, state: app.engine.state)) == [.ask(.verification)])
+    #expect(flow.handle(.chose(.later)).isEmpty)
+    #expect(!flow.isGoingBack && flow.waiting?.current == 2)
+  }
+
+  @Test func aNewerUpdateCannotInheritARevert() {
+    var app = Harness()
+    _ = app.update(to: second)
+    var flow = app.flow
+    let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
+    let exit = UpdateFlow.Event.exited(failure, asked: false, androidRan: false, state: app.engine.state)
+    #expect(flow.handle(exit) == [.revert(automatic: true)])
+    _ = app.engine.revert()
+    _ = app.update(to: TestRelease.make(3))
+    let refusal = app.engine.revert(ifUnstarted: 2)
+    #expect(flow.handle(.reverted(refusal, state: app.engine.state)) == [.readState])
+    #expect(flow.waiting == nil && flow.question == nil)
+    #expect(flow.handle(.chose(.goBack)).isEmpty && app.engine.state.current?.number == 3)
+  }
+
   @Test func thePersonSendsAnUpdateBackWhileAndroidWaitsAtItsLock() {
     var app = Harness()
     _ = app.update(to: second, .staysLocked)
@@ -212,7 +296,7 @@ struct UpdateFlowTests {
         #expect(app.confirms == 1 && app.engine.deleted == [1])
       }
     }
-    for question in [UpdateFlow.Question.erase, .failed(attempts: 2)] {
+    for question in [UpdateFlow.Question.erase, .verification, .failed(attempts: 2)] {
       let text = UpdateText.question(question, previousTooOld: true)
       #expect(text.detail.contains("too old") && text.detail.contains("backup"))
       #expect(!text.detail.lowercased().contains("go back"))
@@ -256,7 +340,8 @@ struct UpdateFlowTests {
         app.start()
         #expect(app.flow.attempt == nil && app.confirms == 0)
         #expect(app.engine.state.kind == .pending && app.engine.deleted.isEmpty)
-        #expect(UpdateText.stage(.unidentified).contains("Instance.json"))
+        #expect(UpdateText.stage(.unidentified).contains("both versions"))
+        #expect(!UpdateText.stage(.unidentified).contains("Instance.json"))
         app.send(.goBack)
         #expect(app.engine.state.kind == .confirmed && app.engine.deleted == [2])
       }
@@ -399,6 +484,47 @@ struct UpdateFlowTests {
     #expect(flow.handle(.goBack) == [.revert(automatic: false)])
     #expect(flow.handle(.reverted(refusal, state: nil)) == [.tell(.tooLate)])
     #expect(flow.waiting == nil)
+  }
+
+  @Test func aConfirmationDuringShutdownRestartsTheSameRelease() throws {
+    var app = Harness()
+    _ = app.update(to: second)
+    _ = app.engine.start()
+    var flow = app.flow
+    _ = flow.handle(.started(UUID()))
+    let attempt = try #require(flow.attempt)
+    let reply = UpdateFlow.Event.answered(fingerprint: second.android.fingerprint, attempt: attempt)
+    #expect(flow.handle(reply) == [.confirm(attempt)])
+    #expect(flow.handle(.goBack) == [.stop])
+    #expect(app.engine.confirm(2) == .confirmed)
+    #expect(flow.handle(.confirm(.confirmed, attempt: attempt)).isEmpty)
+    let exit = app.engine.stop()
+    let actions = flow.handle(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    #expect(actions == [.tell(.tooLate), .start])
+    #expect(!flow.isGoingBack && flow.waiting == nil)
+    #expect(app.engine.deleted == [1])
+  }
+
+  @Test func aLateRevertOnlyRestartsTheReleaseThatWasRunning() {
+    var app = Harness()
+    _ = app.update(to: second)
+    _ = app.engine.start()
+    var flow = app.flow
+    _ = flow.handle(.started(UUID()))
+    #expect(flow.handle(.goBack) == [.stop])
+    #expect(app.engine.confirm(2) == .confirmed)
+    let exit = app.engine.stop()
+    #expect(flow.handle(.exited(exit, asked: true, androidRan: true, state: nil)) == [
+      .revert(automatic: false)
+    ])
+    let refusal = EngineRefusal(status: 80, subject: "update", word: "not-pending")
+    var replaced = flow
+    #expect(flow.handle(.reverted(refusal, state: app.engine.state)) == [.tell(.tooLate), .start])
+    _ = app.update(to: TestRelease.make(3, patch: "2027-03-05"))
+    _ = app.engine.start()
+    #expect(app.engine.confirm(3) == .confirmed)
+    #expect(replaced.handle(.reverted(refusal, state: app.engine.state)) == [.tell(.tooLate)])
+    #expect(replaced.waiting == nil && !replaced.isGoingBack)
   }
 
   @Test func onlyTheEngineKnowsTheNextDiskNumber() throws {

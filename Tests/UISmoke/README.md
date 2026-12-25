@@ -94,7 +94,8 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   release 2, run `update` and start Android. The guest answers `image.info` with
   the new fingerprint, the app sends one `update-confirm`, and the old folder goes.
 * **An update refused at its first start.** Release 3 ends its first start with
-  exit 78. Nobody is asked. The app runs `update --revert`, starts release 2
+  exit 78. With `started=no`, the app runs `update --revert --if-unstarted N`
+  for the current disks without asking. The engine checks again under its lock. The app starts release 2
   again, records that it went back by itself and says so in the library.
 * **An update sent back by hand.** Release 4 boots to its lock screen, so its
   service never answers and the state stays `pending` with one attempt. The

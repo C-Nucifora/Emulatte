@@ -35,6 +35,7 @@ struct FakeEngine {
     var patch = "2026-12-05"
     var key = TestRelease.key
     var behaviour = Behaviour.boots
+    var started = false
   }
 
   var folders: [Int: Images] = [:]
@@ -46,6 +47,8 @@ struct FakeEngine {
   var canClone = true
   var hasSpace = true
   var developer = false
+  var reportsStarted = true
+  var supportsGuardedRevert = true
   /// How many confirms fail with `not saved` before one works.
   var unsavedConfirms = 0
   var deleted: [Int] = []
@@ -61,7 +64,8 @@ struct FakeEngine {
       android: developer
         ? nil : .init(version: "17", patch: .init(system: images.patch, vendor: images.patch, boot: images.patch)),
       rollback: developer ? nil : 1, boot: developer ? .orange : .green(key: TestRelease.key),
-      dataSize: 64 << 30, canClone: canClone)
+      dataSize: 64 << 30, canClone: canClone,
+      started: previous != nil && reportsStarted ? images.started : nil)
   }
 
   private func refusal(_ status: Int32, _ subject: String, _ word: String) -> EngineRefusal {
@@ -86,6 +90,7 @@ struct FakeEngine {
     case .failsEarly(let status): return EngineRefusal(status: status, lastError: nil)
     default: break
     }
+    folders[current]?.started = true
     if previous != nil { attempts += 1 }
     switch images.behaviour {
     case .crashes(let status): return EngineRefusal(status: status, lastError: nil)
@@ -124,9 +129,13 @@ struct FakeEngine {
     return nil
   }
 
-  mutating func revert() -> EngineRefusal? {
+  mutating func revert(ifUnstarted: Int? = nil) -> EngineRefusal? {
     guard !running else { return refusal(81, "instance", "busy") }
     guard let current, let previous else { return refusal(80, "update", "not-pending") }
+    if let ifUnstarted {
+      guard supportsGuardedRevert, current == ifUnstarted, folders[current]?.started == false,
+        attempts == 0 else { return refusal(80, "update", "not-unused") }
+    }
     if case .failsCheck(let word) = folders[previous]?.behaviour {
       return refusal(78, "verified boot", word)
     }
@@ -203,9 +212,11 @@ struct UpdateHarness {
   }
 
   var snapshot: InstanceSnapshot {
-    InstanceSnapshot(
+    var features: Set<String> = [EngineWord.instanceState, EngineWord.updatesInPlace]
+    if engine.supportsGuardedRevert { features.insert(EngineWord.guardedRevert) }
+    return InstanceSnapshot(
       folder: URL(filePath: "/Instances").appending(path: record.id.uuidString),
-      record: record, state: engine.state, engine: [EngineWord.instanceState, EngineWord.updatesInPlace],
+      record: record, state: engine.state, engine: features,
       developerEngine: engine.developer)
   }
 
@@ -255,9 +266,9 @@ struct UpdateHarness {
     case .stop:
       let exit = engine.stop()
       send(.exited(exit, asked: true, androidRan: true, state: engine.state))
-    case .revert:
+    case .revert(let automatic):
       reverts += 1
-      let refusal = engine.revert()
+      let refusal = engine.revert(ifUnstarted: automatic ? flow.waiting?.current : nil)
       record.follow(engine.state)
       send(.reverted(refusal, state: engine.state))
     case .confirm(let attempt), .confirmAgain(let attempt):

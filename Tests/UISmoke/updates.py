@@ -205,6 +205,7 @@ def walk(driver, program, output, home, stack):
     # An update whose Android waits at its lock, so its service never answers.
     install_update(4, "behaviour=locked")
     wait("Update waits", lambda: state()["state"] == "pending" and state().get("attempts") == "1")
+    check(state()["started"] == "yes", state())
     check(state()["previous-label"] == releases.identities[2], state())
     wait("The app asks for the unlock", lambda: any("Unlock Android" in text for text in texts()))
     check(GO_BACK in json.loads(tool("items", manager)), "No way back in the menu")
@@ -221,6 +222,9 @@ def walk(driver, program, output, home, stack):
     tool("quit", manager)
     check(process.wait(timeout=20) == 0, f"The manager exited with {process.returncode}")
     starts = [event for event in events() if "pid" in event]
+    # Only the automatic revert names a disk. The simulator checked its number under vm.lock.
+    guards = [event["ifUnstarted"] for event in events() if "ifUnstarted" in event]
+    check(len(guards) == 2 and guards[0] is not None and guards[1] is None, guards)
     print("Engine starts", [(event["behaviour"], event["pending"]) for event in starts])
     # Release 1, release 2 as an update, release 2 again after the refused one,
     # release 4 as an update and release 2 after the way back. The refused

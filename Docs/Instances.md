@@ -154,12 +154,13 @@ Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.expla
 - The guest service must answer `image.info` with that release's exact fingerprint. Only then does the app send `update-confirm <current>`. On `ok` the update is over. Replies and retries from an earlier boot or another set of disks cannot confirm this one.
 - `error not saved` is sent again every 5 seconds, and the Runtime page says to free up space.
 - An answer with another fingerprint confirms nothing. The page says that Android doesn't report the new version.
-- Without a matching release, the update stays pending and the engine keeps both copies. Stop Android, restore the matching `Instance.json` from a backup and start Android again, or use the way back if the previous version can still run.
+- Without a matching release, the update stays pending and the engine keeps both copies. A backup of `Instance.json` made before the update cannot identify the new release. Stop Android and check for updates. If no matching release is available, keep both copies or restore the whole instance from a backup.
 
 | After a start that ended | The app |
 | --- | --- |
 | Because somebody asked | Nothing. The update goes on waiting |
-| 78 with a recognized image failure | Goes back without asking, starts the old release and says so |
+| 78 with a recognized image failure before Android ran | Goes back automatically only if the engine can prove that the pending disks have never started. Otherwise asks and keeps both copies by default |
+| 78 after any use of the update | Keeps both copies and warns that going back would lose changes |
 | 78 with a missing, incomplete or unknown error | Keeps both versions and asks you to check the public key and try again |
 | 78 with a recognized image failure from `--revert` | Says that neither release can start, and that nothing was erased |
 | 79, 81, or 78 with `no-key` | Shows the usual message and says that it didn't go back |
@@ -169,9 +170,13 @@ Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.expla
 
 The app counts its own restart as well as reading `attempts`. `attempts` stays 0 for a start that fails before Android runs, and the app would otherwise start such a release forever.
 
+A clean shutdown can also leave `attempts=0` after days of use. For an automatic revert the engine must advertise `guarded-revert` and report `started=no` and zero attempts for the same pending disks after the failure. The app checks again under `Instance.lock` and passes `--if-unstarted N` with the current disk number. The engine rechecks under `vm.lock`. On `not-unused` the app asks before doing anything else. It never retries without the guard on its own.
+
 ### The way back
 
 "Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu while the state is `pending`. Android need not answer, boot or unlock. Going back loses everything done in Android since the update.
+
+The default button keeps both versions. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
 
 The engine's `rollback` still describes the confirmed release until the update finishes. If that index is below the app's minimum, the app warns before installation and disables the command while the update waits. When the index is unknown, the engine checks the previous release on revert. If it refuses the revert, both versions stay on disk. Try the new version again or restore the whole instance from a backup with a supported version.
 

@@ -287,21 +287,22 @@ final class InstanceUpdates: ObservableObject {
     alert.alertStyle = .warning
     alert.messageText = text.title
     alert.informativeText = text.detail
-    var choices: [UpdateFlow.Choice] = []
-    if !previousTooOld {
-      alert.addButton(withTitle: "Go Back")
-      choices.append(.goBack)
-    }
-    if case .failed = question {
+    var choices: [UpdateFlow.Choice] = [.later]
+    let canRetry = question != .erase
+    alert.addButton(withTitle: previousTooOld && !canRetry ? "OK" : "Not Now")
+    if canRetry {
       alert.addButton(withTitle: "Try Again")
       choices.append(.tryAgain)
     }
-    alert.addButton(withTitle: choices.isEmpty ? "OK" : "Not Now")
-    choices.append(.later)
+    if !previousTooOld {
+      alert.addButton(withTitle: "Go Back").hasDestructiveAction = true
+      choices.append(.goBack)
+    }
     session.onShowLibrary?()
     NSApp.activate()
     let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-    guard target == id, snapshot?.id == id, flow.waiting?.current == current else { return }
+    guard !busy, target == id, snapshot?.id == id, flow.waiting?.current == current,
+      flow.question == question else { return }
     let choice = choices.indices.contains(index) ? choices[index] : .later
     perform(flow.handle(.chose(choice)))
   }

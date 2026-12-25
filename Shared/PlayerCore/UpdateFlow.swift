@@ -21,6 +21,7 @@ public struct UpdateFlow: Equatable, Sendable {
     /// Nil if the release cannot be identified from the engine's label.
     public fileprivate(set) var expected: String?
     public fileprivate(set) var previousTooOld = false
+    fileprivate var supportsGuardedRevert = false
     public var milestones: BootMilestones = []
     /// What Android answered, if that was not the new release.
     public var otherAnswer: String?
@@ -44,6 +45,8 @@ public struct UpdateFlow: Equatable, Sendable {
   }
 
   public enum Question: Equatable, Sendable {
+    /// Verification failed, but the update may contain changes.
+    case verification
     /// Android asked to erase its data, and the engine stopped it with exit 82.
     case erase
     /// The new release stopped by itself more than once.
@@ -132,6 +135,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case .read(let snapshot):
       follow(snapshot.state, expected: snapshot.pendingFingerprint)
       waiting?.previousTooOld = snapshot.confirmedBelowMinimum
+      waiting?.supportsGuardedRevert = snapshot.engine.contains(EngineWord.guardedRevert)
       return []
 
     case .started(let token):
@@ -187,6 +191,13 @@ public struct UpdateFlow: Equatable, Sendable {
 
     case .exited(let refusal, let asked, let androidRan, let state):
       boot = nil
+      if case .byHand(restart: true) = goingBack, let state, state.kind == .confirmed,
+        let update = waiting, state.current == update.disks
+      {
+        // The engine saved a confirmation while we were stopping it.
+        self = UpdateFlow()
+        return [.tell(.tooLate), .start]
+      }
       if let state, state.kind == .pending, state.current != waiting?.disks {
         // This exit belongs to the previous disks. Never retry or undo a later update.
         self = UpdateFlow()
@@ -208,6 +219,13 @@ public struct UpdateFlow: Equatable, Sendable {
         return []
       case 78 where refusal.word(of: "verified boot") != "no-key":
         guard let word = refusal.imageFailure else { return [.tell(.unknownFailure)] }
+        guard !androidRan, !update.previousTooOld, update.supportsGuardedRevert,
+          let state, state.kind == .pending, state.current == update.disks,
+          state.started == false, state.attempts == 0
+        else {
+          question = .verification
+          return [.ask(.verification)]
+        }
         goingBack = .automatic(word: word)
         return [.revert(automatic: true)]
       case 78, 79, 81:
@@ -249,6 +267,11 @@ public struct UpdateFlow: Equatable, Sendable {
     case .reverted(let refusal, let state):
       let reason = goingBack
       goingBack = nil
+      let sameRelease = waiting != nil && state?.current == waiting?.disks
+      if let state, state.kind == .pending, !sameRelease {
+        self = UpdateFlow()
+        return [.readState]
+      }
       if let state { follow(state, expected: state.current == waiting?.disks ? waiting?.expected : nil) }
       guard let refusal else {
         waiting = nil
@@ -260,9 +283,18 @@ public struct UpdateFlow: Equatable, Sendable {
         case nil: return [.tell(.wentBack(automatic: false, word: nil))]
         }
       }
-      if refusal.status == 80, refusal.word == "not-pending" {
+      if refusal.status == 80, refusal.word(of: "update") == "not-pending" {
         waiting = nil
+        if case .byHand(restart: true) = reason, sameRelease, state?.kind == .confirmed {
+          return [.tell(.tooLate), .start]
+        }
         return [.tell(.tooLate)]
+      }
+      if case .automatic = reason, refusal.status == 80,
+        refusal.word(of: "update") == "not-unused", waiting != nil
+      {
+        question = .verification
+        return [.ask(.verification)]
       }
       if refusal.imageFailure == "rollback" {
         waiting?.previousTooOld = true
@@ -363,7 +395,7 @@ public enum UpdateText {
   public static func stage(_ stage: UpdateFlow.Stage) -> String {
     switch stage {
     case .unidentified:
-      "Emulatte can't identify this update, so it has kept both versions. Stop Android, restore the matching Instance.json from a backup and start Android again."
+      "Emulatte can't identify this update and has kept both versions. Stop Android and check for updates to find the matching release. If it stays unidentified, restore the whole instance from a backup."
     case .stopped:
       "The update is installed. Start Android to finish it."
     case .starting:
@@ -386,12 +418,18 @@ public enum UpdateText {
     -> (title: String, detail: String)
   {
     switch question {
+    case .verification:
+      (
+        "The new Android version failed verification",
+        previousTooOld ? self.previousTooOld
+          : "Emulatte kept both versions. The update may contain changes. \(goBackWarning)"
+      )
     case .erase:
       (
         "Android asked to erase its data after the update",
         previousTooOld
           ? "Emulatte stopped Android before anything was erased. The previous version is too old for this copy of Emulatte. Restore the whole instance from a backup with a supported Android version."
-          : "Emulatte stopped it before anything was erased. The new version can't open your data. Try going back to the previous version to keep your apps and data as they were before the update."
+          : "Emulatte stopped Android before anything was erased. \(goBackWarning)"
       )
     case .failed(let attempts):
       (
@@ -410,7 +448,7 @@ public enum UpdateText {
     case .wentBack(false, _):
       return "Emulatte went back to the previous Android version. Your apps and data are as they were before the update."
     case .neitherRuns:
-      return "The new Android version failed its check, and so did the previous one, so neither can start. Nothing was erased. Restore the instance's whole folder from a backup, or set it aside and start with an empty Android."
+      return "Neither Android version passed verification. Nothing was erased. Keep both versions and restore the whole instance from a backup with a supported Android version."
     case .unknownFailure:
       return "Emulatte couldn't tell why Android failed verification. It kept both versions. Check the public key in Runtime and try starting Android again."
     case .cannotGoBack(let refusal):
