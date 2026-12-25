@@ -3,6 +3,22 @@ import Foundation
 // What an editor does to a profile, kept apart from its views so that it can be
 // tested.
 
+/// Control positions are fractions of this rectangle. The editor needs the
+/// display dimensions alone to place them.
+package struct ControlCanvas: Sendable {
+  package let aspect: Double
+
+  package init(displaySize: CGSize) {
+    aspect = displaySize.width > 0 && displaySize.height > 0
+      ? displaySize.width / displaySize.height : 16 / 9
+  }
+
+  package func fitted(in space: CGSize) -> CGSize {
+    let width = max(0, min(space.width, space.height * aspect))
+    return CGSize(width: width, height: width / aspect)
+  }
+}
+
 /// The kinds of control, without their settings.
 public enum ControlType: String, CaseIterable, Sendable {
   case tap, toggle, turbo, joystick, mouseLook, fire, swipe, pinchRotate, macro, tilt, shake

@@ -13,8 +13,7 @@ struct ControlsEditorSlot: Hashable {
 @MainActor
 @Observable
 final class ControlsEditorModel {
-  let preview: NSImage?
-  let displaySize: CGSize
+  let canvas: ControlCanvas
   let toggleKey: UInt16
   private let package: String
   private let store: ProfileStore
@@ -34,13 +33,12 @@ final class ControlsEditorModel {
 
   init(
     package: String, title: String, store: ProfileStore, draft: ControlProfile? = nil,
-    preview: NSImage?, displaySize: CGSize, toggleKey: UInt16,
+    displaySize: CGSize, toggleKey: UInt16,
     onSaved: @escaping (ControlProfile) -> Void
   ) {
     self.package = package
     self.store = store
-    self.preview = preview
-    self.displaySize = displaySize
+    canvas = ControlCanvas(displaySize: displaySize)
     self.toggleKey = toggleKey
     self.onSaved = onSaved
     var profile = ControlProfile(name: title)
@@ -72,12 +70,7 @@ final class ControlsEditorModel {
   var canSave: Bool { hasUnsavedChanges || !isStored }
 
   /// The display's width divided by its height.
-  var aspect: Double {
-    for size in [displaySize, preview?.size ?? .zero] where size.width > 0 && size.height > 0 {
-      return size.width / size.height
-    }
-    return 16 / 9
-  }
+  var aspect: Double { canvas.aspect }
 
   // MARK: - Editing
 

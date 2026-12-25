@@ -281,12 +281,13 @@ def exercise(driver, output, home, stack, send_input):
         capture(row["window"], output / f"{label}.png")
 
     controls = {"Edit Game Controls\u2026", "Enable Game Controls", "Shake"}
-    captures = {"Save Screenshot", "Copy Screenshot", "Start Recording"}
+    captures = {"Save Screenshot", "Copy Screenshot", "Start Recording",
+                "Capture off to protect private content"}
     for label in bundles:
         wait(f"{label} game menu",
              lambda: controls <= set(json.loads(tool("bar", running[label].pid, "Game"))))
-        wait(f"{label} capture items",
-             lambda: captures <= set(json.loads(tool("bar", running[label].pid, "File"))))
+        wait(f"{label} capture items disabled",
+             lambda: captures <= set(json.loads(tool("disabled", running[label].pid, "File"))))
 
     port = launches["Plum"]["port"]
     check([row["corner"] for row in rows] == list(places.values()), rows)

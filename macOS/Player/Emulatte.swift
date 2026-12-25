@@ -268,14 +268,20 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       withTitle: "Reopen App", action: #selector(LauncherDelegate.reopenApp(_:)), keyEquivalent: ""
     ).target = NSApp.delegate
     file.addItem(.separator())
-    // Of the app's picture, in the display's own pixels. See WindowCaptures.swift.
+    let reason = file.addItem(
+      withTitle: "Capture off to protect private content", action: nil, keyEquivalent: "")
+    reason.isEnabled = false
+    reason.toolTip = WindowCaptures.unavailable
     for (title, action) in [
       ("Save Screenshot", #selector(LauncherDelegate.saveScreenshot(_:))),
       ("Copy Screenshot", #selector(LauncherDelegate.copyScreenshot(_:))),
       // The delegate changes this title to Stop Recording while one runs.
       ("Start Recording", #selector(LauncherDelegate.toggleRecording(_:))),
     ] {
-      file.addItem(withTitle: title, action: action, keyEquivalent: "").target = NSApp.delegate
+      let item = file.addItem(withTitle: title, action: action, keyEquivalent: "")
+      item.target = NSApp.delegate
+      item.isEnabled = false
+      item.toolTip = WindowCaptures.unavailable
     }
     file.addItem(.separator())
   }

@@ -3,6 +3,14 @@ import EngineClient
 import Metal
 import QuartzCore
 
+/// Only a stream whose pixels Android has already redacted may implement this.
+/// A display flag received on another connection cannot vouch for a frame.
+@MainActor
+package protocol AndroidRedactedFrames: AnyObject {
+  func lendStill(_ body: @escaping @Sendable (LentFrame?) -> Void)
+  var onFrame: (@Sendable (LentFrame) -> Void)? { get set }
+}
+
 /// Shows the newest ring or IOSurface frame, aspect fitted on black.
 ///
 /// The view knows nothing about how events arrive. The host maps a layout when
@@ -213,16 +221,22 @@ public final class FrameDisplayView: NSView {
     if case .surfaces(let pool) = presenter?.source, pool.publish(frame) { render() }
   }
 
-  /// Gets each frame as it is drawn, on the render queue, for a recording. The
-  /// frame is lent for the call only. A window that is not drawn, because it is
-  /// covered or hidden, sends none. Nil stops it and costs nothing.
-  public var onFrame: (@Sendable (LentFrame) -> Void)?
+  /// Both transports carry the full panel, including protected pixels. Keep
+  /// their readers inside the renderer. A new source must make its own choice.
+  package var captureSource: (any AndroidRedactedFrames)? {
+    switch presenter?.source {
+    case nil, .ring, .surfaces: nil
+    }
+  }
+
+  /// Renderer tap. Never expose the panel to capture clients.
+  var onFrame: (@Sendable (LentFrame) -> Void)?
 
   /// Lends the newest frame once, on the render queue, or nil if there is none.
   /// It runs in order with `onFrame`, off the main thread. On the surface path
   /// the frame may come from a slot that has gone back to the producer, and mix
   /// two pictures. `lendStill` never does that for a window that can be seen.
-  public func lendNewestFrame(_ body: @escaping @Sendable (LentFrame?) -> Void) {
+  func lendNewestFrame(_ body: @escaping @Sendable (LentFrame?) -> Void) {
     let source = presenter?.source
     renderQueue.async {
       if source?.lendNewest({ body($0) }) != true { body(nil) }
@@ -242,7 +256,7 @@ public final class FrameDisplayView: NSView {
   /// again and lends the frame as it is drawn, while the slot is still lent to
   /// this view. A window nobody sees is not written to, and neither is one whose
   /// producer stays silent, so there the newest frame will do.
-  public func lendStill(_ body: @escaping @Sendable (LentFrame?) -> Void) {
+  func lendStill(_ body: @escaping @Sendable (LentFrame?) -> Void) {
     guard let pool = presenter?.source.pool, isOnScreen else { return lendNewestFrame(body) }
     let request = StillRequest(body)
     stills.append(request)
@@ -256,9 +270,8 @@ public final class FrameDisplayView: NSView {
     }
   }
 
-  /// The newest frame as a still picture in the display's own pixels, or nil
-  /// while there is none. The game controls editor draws over it.
-  public func snapshot() -> NSImage? {
+  /// The newest frame in the display's own pixels, for renderer checks.
+  func snapshot() -> NSImage? {
     guard let image = presenter?.source.snapshot() else { return nil }
     return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
   }

@@ -242,7 +242,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     case #selector(toggleRecording(_:)):
       let isRecording = controller?.isRecording == true
       item.title = isRecording ? "Stop Recording" : "Start Recording"
-      return isRecording || controller?.canCapture == true
+      return isRecording || controller?.canStartRecording == true
     default: return true
     }
   }

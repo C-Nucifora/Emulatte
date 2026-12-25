@@ -1,7 +1,7 @@
 import GameControls
 import SwiftUI
 
-/// The last picture of the app with the controls on it.
+/// A blank canvas with the proportions of the Android display.
 struct ControlsEditorCanvas: View {
   let model: ControlsEditorModel
 
@@ -9,7 +9,7 @@ struct ControlsEditorCanvas: View {
 
   var body: some View {
     GeometryReader { proxy in
-      let size = fitted(in: proxy.size)
+      let size = model.canvas.fitted(in: proxy.size)
       let warned = Set(model.warnings.flatMap(\.controls))
       ZStack(alignment: .topLeading) {
         picture(size)
@@ -34,31 +34,13 @@ struct ControlsEditorCanvas: View {
     return controls.filter { $0.type == .mouseLook } + controls.filter { $0.type != .mouseLook }
   }
 
-  private func fitted(in space: CGSize) -> CGSize {
-    let width = max(0, min(space.width, space.height * model.aspect))
-    return CGSize(width: width, height: width / model.aspect)
-  }
-
-  @ViewBuilder
   private func picture(_ size: CGSize) -> some View {
-    Group {
-      if let preview = model.preview {
-        Image(nsImage: preview).resizable()
-      } else {
-        Rectangle()
-          .fill(Color(white: 0.16))
-          .overlay(alignment: .top) {
-            Text("No picture of the app yet")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .padding(8)
-          }
-      }
-    }
-    .frame(width: size.width, height: size.height)
-    .contentShape(Rectangle())
-    .onTapGesture { model.selection = nil }
-    .accessibilityLabel("Picture of the app")
+    Rectangle()
+      .fill(Color(white: 0.16))
+      .frame(width: size.width, height: size.height)
+      .contentShape(Rectangle())
+      .onTapGesture { model.selection = nil }
+      .accessibilityLabel("Game controls canvas")
   }
 
   private func tint(of control: Control, warned: Set<String>) -> Color {

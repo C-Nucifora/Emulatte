@@ -9,8 +9,13 @@ struct ControlsEditorView: View {
       bar
       Divider()
       HStack(spacing: 0) {
-        ControlsEditorCanvas(model: model)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+          Text("The preview is off because this display can include protected content.")
+            .font(.callout)
+            .padding(8)
+          ControlsEditorCanvas(model: model)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
         Divider()
         ControlsEditorInspector(model: model)
           .frame(width: 300)

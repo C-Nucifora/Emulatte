@@ -1,9 +1,22 @@
+import Foundation
 import Testing
 
 @testable import GameControls
 
 @Suite("Profile editing")
 struct ProfileEditingTests {
+  @Test func theBlankCanvasFitsTheDisplayWithoutReadingAPicture() {
+    let space = CGSize(width: 640, height: 640)
+    let phone = ControlCanvas(displaySize: CGSize(width: 720, height: 1280))
+    let game = ControlCanvas(displaySize: CGSize(width: 1920, height: 1080))
+    #expect(phone.fitted(in: space) == CGSize(width: 360, height: 640))
+    #expect(game.fitted(in: space) == CGSize(width: 640, height: 360))
+    #expect(ControlCanvas(displaySize: .zero).aspect == game.aspect)
+    var button = Control.make(.tap, id: "tap", at: point(0.5, 0.5))
+    button.drag(.body, to: point(0.2, 0.8), aspect: phone.aspect)
+    #expect(button.handles(aspect: phone.aspect).first?.1 == point(0.2, 0.8))
+  }
+
   private func isValid(_ control: Control) -> Bool {
     (try? ControlProfile(name: "n", controls: [control]).validate()) != nil
   }

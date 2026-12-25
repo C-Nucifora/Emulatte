@@ -52,8 +52,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var canToggleGameControls: Bool { canEditGameControls && controls.hasControls }
   var canShake: Bool { canEditGameControls && controls.canShake }
   var showsMetrics: Bool { status.showsRates }
-  /// A frame is showing, so there is a picture to capture.
-  var canCapture: Bool { !closing && hasFrame && input.sourceSize != .zero }
+  var canCapture: Bool {
+    !closing && hasFrame && input.sourceSize != .zero && frames.captureSource != nil
+  }
+  var canStartRecording: Bool { !paused && canCapture }
   var isRecording: Bool { captures.isRecording }
   private var needsKeyboardFocus = false
   private var waitingForPort = false
@@ -88,7 +90,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
     frames = FrameDisplayView(frame: box)
-    controls = WindowControls(input: input, frames: frames, control: control)
+    controls = WindowControls(input: input, control: control)
     surfaces = WindowSurfaces(window: index, frames: frames, control: control)
     captures = WindowCaptures(frames: frames)
     window = WindowHost(
@@ -242,7 +244,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func toggleRecording() {
     if captures.isRecording {
       captures.stopRecording()
-    } else if canCapture {
+    } else if canStartRecording {
       captures.startRecording(size: input.sourceSize)
     }
   }

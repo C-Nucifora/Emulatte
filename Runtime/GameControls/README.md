@@ -136,7 +136,7 @@ The mapping's on or off state is saved under `usesGameControls` in the launcher'
 
 ## The editor
 
-The editor opens in its own window over a still picture of the app, taken with `FrameDisplayView.snapshot()`. Without a frame it draws a plain rectangle of the display's shape. Quitting the app or pressing the window's close button asks about unsaved changes.
+The editor opens in its own window with a blank canvas the same shape as the display. The panel can include protected content, so the editor receives only its dimensions. Use the game window beside it to line up the controls. Quitting the app or pressing the window's close button asks about unsaved changes.
 
 A window that closes because Android stopped does not ask, because that close must not wait for an answer. It keeps the unsaved changes as a draft in `Controls/Drafts/<package>.json` instead. The next time the editor opens for that package, it opens with those changes as unsaved changes and says so. Save keeps them and Revert drops them. The draft file is removed as soon as the editor has read it. A draft that is not a valid profile cannot be kept and is lost.
 
@@ -144,7 +144,7 @@ A window that closes because Android stopped does not ask, because that close mu
 
 The earlier editor saved a JSON array under `touchBindings` in each launcher's defaults. On the first `start` for a package without a profile file, `WindowControls` converts that array with `ControlProfile(name:legacyData:)` and saves it as the package's profile. Each entry becomes a tap button on the same key and spot. The defaults entry is left in place and is not read again once the file exists. `TouchBinding.swift` stays because `LegacyLayoutTests` checks the old format with it.
 
-Two things differ from the earlier editor. The new one works over a still picture in its own window, and it has no Clear All button.
+The editor has no Clear All button.
 
 ## Limits
 

@@ -167,6 +167,25 @@ struct SurfaceViewTests {
     }
   }
 
+  @Test func neitherPanelTransportProvidesCaptureFrames() throws {
+    #expect(view.captureSource == nil)
+    try mapRing()
+    #expect(view.captureSource == nil)
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let pool = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: device, send: log.append)
+    view.install(pool)
+    view.signalNewFrame(EngineSurfaceFrame(id: pool.id, sequence: 1, slot: 0))
+    #expect(view.captureSource == nil)
+    view.captureSource?.lendStill { _ in Issue.record("The panel lent a screenshot") }
+    view.captureSource?.onFrame = { _ in Issue.record("The panel recorded a frame") }
+    #expect(view.onFrame == nil)
+    #expect(pool.hasFrame)
+    #expect(log.commands.isEmpty)
+    view.fallback(from: pool.id)
+    #expect(view.captureSource == nil)
+  }
+
   /// The engine takes an open offer back when it announces a layout, and makes
   /// another. A fallback for the old one would take that one back too.
   @Test func anOfferThatALayoutOvertookEndsWithoutAWord() async throws {

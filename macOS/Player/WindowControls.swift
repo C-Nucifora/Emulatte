@@ -1,6 +1,5 @@
 import AppKit
 import EngineClient
-import FrameDisplay
 import GameControls
 import PlayerCore
 import PlayerInput
@@ -23,7 +22,6 @@ final class WindowControls {
   private static let earlierLayoutKey = "touchBindings"
 
   private let input: InputView
-  private let frames: FrameDisplayView
   private let control: EngineControl
   private let defaults = UserDefaults.standard
   /// One file per Android package, in Application Support.
@@ -51,9 +49,8 @@ final class WindowControls {
   /// The Game menu's Shake was used, so the monitor runs for an empty profile too.
   private var hasShaken = false
 
-  init(input: InputView, frames: FrameDisplayView, control: EngineControl) {
+  init(input: InputView, control: EngineControl) {
     self.input = input
-    self.frames = frames
     self.control = control
   }
 
@@ -153,7 +150,7 @@ final class WindowControls {
     remember()
   }
 
-  /// Opens the editor over a still of the app, or brings it forward.
+  /// The editor needs the size of the display, never its pixels.
   func edit() {
     if let editor { return editor.show() }
     guard let session else { return }
@@ -163,7 +160,7 @@ final class WindowControls {
     _ = try? drafts.delete(for: package)
     isSettled = false
     let editor = ControlsEditorWindow(
-      package: package, title: title, store: store, draft: draft, preview: frames.snapshot(),
+      package: package, title: title, store: store, draft: draft,
       displaySize: input.sourceSize
     ) { [weak self] profile in self?.saved(profile) }
     editor.onClose = { [weak self] in self?.editor = nil }

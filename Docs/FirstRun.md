@@ -120,7 +120,7 @@ Opting in grants Emulatte Guest Service broad notification access. It filters al
 | [mpv-android](https://github.com/mpv-android/mpv-android/releases) (`is.xyz.mpv`) | Play the transferred clip. Seek, resize, pause and resume. Record dropped frames, audio output and any loss of sync. |
 | [Luanti](https://www.luanti.org/downloads/) (`net.minetest.minetest`) | Select the base APK and matching splits together. Check **Selected APKs** for the base and arm64 split and **Skipped splits** for other ABIs. Install once and launch. A standalone APK leaves this check unmeasured. |
 
-In SuperTuxKart, choose **Game > Edit Game Controls…**. The editor opens in its own window over a still picture of the game. Choose **Add > Tap**, drag the new marker onto a touch control, click **Add Key**, press a key and click **Save**. Click inside the game and hold the key. The touch should last until you release the key or switch windows. Check that the mapping survives relaunch. Uncheck **Game > Enable Game Controls**, or press the key above Tab, to restore normal keys.
+In SuperTuxKart, choose **Game > Edit Game Controls…**. Check that the blank canvas has the same proportions as the game and the editor explains why the preview is off. Put the game window beside the editor. Choose **Add > Tap**, drag the marker to the position of a touch control, click **Add Key**, press a key and click **Save**. Click inside the game and hold the key. The touch should last until you release the key or switch windows. Check that the mapping survives relaunch. Uncheck **Game > Enable Game Controls**, or press the key above Tab, to restore normal keys.
 
 With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
 
@@ -130,10 +130,7 @@ In a game that steers by tilting, open the editor and choose **Presets > Tilt wi
 
 ## Check screenshots and recordings
 
-1. With an app showing, choose **File > Copy Screenshot** and paste into Preview. Choose **File > Save Screenshot** and find a file like `Markor Screenshot 2026-03-01 at 14.05.09.png` on the Desktop. Both should show the app's picture in Android's own pixels, without the title bar.
-2. Choose **File > Start Recording**. The line under the window's title should count up from `Recording 0:00`, and the menu item should read **Stop Recording**. Use the app, resize the window, then cover it with another window for a few seconds.
-3. Choose **File > Stop Recording**. The Finder should show an `.mp4` on the Desktop. Play it. Expect the resized picture scaled to fit the first size, and the last picture held for as long as the window was covered.
-4. Start another recording and quit the app with Cmd-Q. Check that the file on the Desktop plays to its end. Repeat by clicking **Stop** in **Android Runtime** instead.
+Open **File** in an app window. Check that **Copy Screenshot**, **Save Screenshot** and **Start Recording** are disabled and the menu explains why. The current display paths can include protected content. Emulatte needs frames with that content removed by Android before it can capture them.
 
 ## Check VoiceOver and typing
 

@@ -11,16 +11,15 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
 
   /// - Parameters:
   ///   - draft: changes a forced close left unsaved, to open with.
-  ///   - preview: the app's last frame, or nil to edit over a plain background.
   ///   - displaySize: the display's size in pixels.
   ///   - onSaved: gets each saved profile.
   init(
     package: String, title: String, store: ProfileStore, draft: ControlProfile? = nil,
-    preview: NSImage?, displaySize: CGSize, toggleKey: UInt16 = ControlsEvents.toggleKey,
+    displaySize: CGSize, toggleKey: UInt16 = ControlsEvents.toggleKey,
     onSaved: @escaping (ControlProfile) -> Void
   ) {
     model = ControlsEditorModel(
-      package: package, title: title, store: store, draft: draft, preview: preview,
+      package: package, title: title, store: store, draft: draft,
       displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
     window = NSWindow(
       contentViewController: NSHostingController(rootView: ControlsEditorView(model: model)))

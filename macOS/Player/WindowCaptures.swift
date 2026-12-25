@@ -6,12 +6,14 @@ import WindowCapture
 
 /// Screenshots and recordings of one app window.
 ///
-/// Both read the frames the window draws, in the display's own pixels. The
+/// Both need a separate source that Android has already redacted. The
 /// window's title bar and the letterbox bars are not part of them. Files go to
 /// the Desktop under names like `Maps Screenshot 2026-03-01 at 14.05.09.png`.
 @MainActor
 final class WindowCaptures {
   enum Destination: Sendable { case pasteboard, file }
+  static let unavailable =
+    "Android must hide protected content before Emulatte can capture this display."
 
   /// A frame copied out of the render queue, so that encoding does not hold it up.
   private struct Still: Sendable {
@@ -42,6 +44,7 @@ final class WindowCaptures {
   }
 
   private let frames: FrameDisplayView
+  private var recordingSource: (any AndroidRedactedFrames)?
   private var recorder: WindowRecorder?
   /// The app's name, which leads the file names.
   var appName = ""
@@ -66,9 +69,13 @@ final class WindowCaptures {
   // MARK: - Screenshots
 
   func screenshot(to destination: Destination) {
+    guard let source = frames.captureSource else {
+      onError?(PlayerError(Self.unavailable), "Cannot take a screenshot")
+      return
+    }
     let name = appName
     let folder = Self.folder
-    frames.lendStill { [weak self] frame in
+    source.lendStill { [weak self] frame in
       // On the render queue. Copy the frame and encode it elsewhere.
       let still = frame.map(Still.init)
       DispatchQueue.global(qos: .userInitiated).async {
@@ -102,6 +109,10 @@ final class WindowCaptures {
   /// `size` is the display's size in pixels, which stays the movie's size.
   func startRecording(size: CGSize) {
     guard recorder == nil, size.width >= 1, size.height >= 1 else { return }
+    guard let source = frames.captureSource else {
+      onError?(PlayerError(Self.unavailable), "Cannot start recording")
+      return
+    }
     do {
       let url = CaptureName.recordingURL(in: Self.folder, appName: appName)
       let recorder = try WindowRecorder(
@@ -120,10 +131,11 @@ final class WindowCaptures {
       }
       // The movie begins with the picture the window shows now, then takes each
       // frame as it is drawn. Both run on the render queue, in this order.
-      frames.lendNewestFrame { frame in
+      source.lendStill { frame in
         if let frame { append(frame) }
       }
-      frames.onFrame = append
+      source.onFrame = append
+      recordingSource = source
       self.recorder = recorder
       recordingSince = CACurrentMediaTime()
       onChange?()
@@ -165,7 +177,8 @@ final class WindowCaptures {
   }
 
   private func forget() {
-    frames.onFrame = nil
+    recordingSource?.onFrame = nil
+    recordingSource = nil
     recorder = nil
     recordingSince = nil
     onChange?()

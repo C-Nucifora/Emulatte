@@ -322,7 +322,7 @@ case "texts":
   }
   let found = appWindows(pid_t(args[2])!).flatMap(texts)
   print(String(decoding: try JSONEncoder().encode(found), as: UTF8.self))
-case "bar":
+case "bar", "disabled":
   // The titles in one menu of an app's menu bar. Empty until the app has built it.
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let app = AXUIElementCreateApplication(pid_t(args[2])!)
@@ -331,7 +331,9 @@ case "bar":
     let menu = children(bar as! AXUIElement).first(where: { title($0) == args[3] }),
     let list = children(menu).first
   {
-    titles = children(list).map(title)
+    titles = children(list).filter {
+      args[1] == "bar" || attribute($0, kAXEnabledAttribute) as? Bool == false
+    }.map(title)
   }
   print(String(decoding: try JSONEncoder().encode(titles), as: UTF8.self))
 case "quit":

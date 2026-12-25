@@ -37,8 +37,8 @@ passes it.
   ports. Core Graphics reports one on-screen layer-zero window per launcher.
   Each title matches its app label. The frame width matches the guest width
   in backing pixels. The height allows 20 to 40 points for the title bar.
-* Each launcher's File menu has Save Screenshot, Copy Screenshot and Start
-  Recording. The test chooses none of them.
+* Each launcher's File menu disables Save Screenshot, Copy Screenshot and Start
+  Recording and explains why. The simulator sends unredacted panel frames.
 * Each launcher's Game menu has Edit Game Controls…, Enable Game Controls and
   Shake. The simulator does not list `motion`, and no `motion` command reaches it.
   With input enabled, only the first Plum launch has a test profile. The
