@@ -35,7 +35,7 @@ Two options choose another composer. `--composer FILE` installs an APEX you buil
 
 `ro.emulatte.composer_sha256` holds the hash of the composer APEX before our signature, or `stock`. A development image from the same checkout reports the same value, and the signed file in the image hashes to another. The revision ends in `-dirty` if [the composer's pins](../composer/README.md#the-expected-result) do not list FILE, because the commit then does not lead back to its source.
 
-The result is a `player-*` folder with the nine images. Beside it are the engine's [key file](#the-key-file), a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
+The result is a `player-*` folder with the nine images. Beside it are the engine's [key file](#the-key-file), a [facts file](#facts-for-the-packaging-step), a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
 
 ## What it does
 
@@ -98,13 +98,13 @@ Android then gets `green`, `locked` and the digest of our key. Its init checks t
 
 Each run writes `player-*.avbpubkey` beside the image folder, in the format the engine takes. The tool also prints its SHA-256. The file is public.
 
-The app must ship this file itself, for example as `Contents/Resources/release.avbpubkey`, and pass that path to the engine. The app's signature then protects it. Never take the key from an image folder or a download, because any image can bring a key that matches itself. [package.sh](../../../Tools/Release/package.sh) doesn't copy it yet.
+The app must ship this file itself, as `Contents/Resources/Emulatte.avbpubkey`, and pass that path to the engine. The app's signature then protects it. Never take the key from an image folder or a download, because any image can bring a key that matches itself.
 
 `avbtool info_image --image vbmeta.img --output_pubkey FILE` recovers the key from an image. Compare its SHA-256 with a trusted record before using it.
 
 ### Rollback indexes
 
-The engine keeps the highest index each instance has run and refuses a lower one. It raises them only after Android's userspace has started, so an update that never gets that far can still be replaced by the older release.
+The engine keeps the highest index each instance has run and refuses a lower one. It raises them when Android starts to log, which is after the data disk is mounted and before anyone unlocks it. An update that never gets that far can still be replaced by the older release. One that fails later cannot, unless `--rollback` allowed it.
 
 Stock uses 1796428800 in all seven signed structs, the time of the December 2026 patch level. The flow adds the release number to it. Release 3 has 1796428803. A later patch level is always higher, and so is a later release on the same one.
 
@@ -124,6 +124,38 @@ KeyMint ties its keys to the boot key and the locked state. That is why an insta
 - The partition table in `super` is unsigned, as on any Android device. It can point a partition at other blocks, but dm-verity and the engine then refuse their contents.
 - The empty `userdata.img` template is unsigned. The engine's `--data-size-gib` avoids it.
 - Whoever can write to the instance folder can delete the stored rollback indexes.
+
+## Replace a release and keep the data
+
+Android treats a new system over an existing data disk like an over-the-air update. It does not check first whether the two fit. With a wrong pair it deletes app data, asks for a wipe or hangs without the data disk. So compare the two releases before you publish the second.
+
+```sh
+Android/Image/release/compare.py OLD-FOLDER NEW-FOLDER
+```
+
+The tool reads both from the finished images. It prints one line for each check and exits with 0 only if all pass, 1 if a rule forbids the update and 2 if it cannot read a release. It takes the signing tools from the cache of `release.py`, next to the new release. Name another work directory with `--work`. Reading a release takes about a minute.
+
+| Check | If it fails |
+| --- | --- |
+| Same AVB key | KeyMint binds every key to it. The data disk stays shut for good |
+| Every package and APEX still there, with the same signers | Android deletes the data of a system package that is gone. Another signer breaks permissions and shared user IDs |
+| Same shared user IDs, and one signer for each | A package that moves loses its files. Two signers in one shared user stop the boot |
+| Another fingerprint | Android skips its update steps |
+| No lower rollback index | The engine refuses the image |
+| No lower SDK level, OS version or patch level | KeyMint upgrades its keys to a new level and refuses them under an older one |
+| No lower app or APEX version | The app meets data from its own future |
+| Same `userdata` and `metadata` lines in the fstab, same encryption settings, same page size | Android hangs without the data disk, or init asks for a wipe |
+| Same Keystore namespaces | Stored keys, the lock screen's among them, belong to nobody |
+
+A failed line gives the reason with its place in the Android source, and the fix.
+
+The tool compares two releases. It cannot see what an app does to its own data, or whether NEW boots.
+
+### Facts for the packaging step
+
+`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. It holds the SHA-256 of the AVB public key, the fingerprint, the release number, the SDK level and OS version, three patch levels, every rollback index with the lowest, and a digest over all signers.
+
+Equal signer digests mean the same packages and APEXes with the same signers. Different ones can also mean that a package came or went, so run the comparison then.
 
 ## Licences
 
