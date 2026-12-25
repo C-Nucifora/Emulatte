@@ -17,7 +17,10 @@ android_app {
     platform_apis: true,
     java_version: "17",
     srcs: ["src/**/*.java"],
-    jni_libs: ["libplayerguest_jni"],
+    jni_libs: [
+        "libplayerguest_jni",
+        "libplayer_vdm_jni",
+    ],
     optimize: {
         enabled: false,
     },
@@ -30,6 +33,29 @@ cc_library_shared {
     srcs: ["jni/vsock_peer.c"],
     header_libs: ["jni_headers"],
     stl: "none",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
+
+cc_library_shared {
+    name: "libplayer_vdm_jni",
+    system_ext_specific: true,
+    srcs: ["jni/vdm/*.cpp"],
+    header_libs: [
+        "jni_headers",
+        "libgralloc_cb.ranchu",
+    ],
+    shared_libs: [
+        "libandroid",
+        "libdl",
+        "liblog",
+        "libmediandk",
+        "libnativewindow",
+    ],
+    cpp_std: "c++17",
     cflags: [
         "-Wall",
         "-Wextra",
