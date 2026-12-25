@@ -168,6 +168,7 @@ if [[ -n $sparkle ]]; then
 fi
 plutil -lint "$contents/Info.plist" >/dev/null
 python3 -I "$here/check-licenses.py" --renderer-sources "$root/Tools/Engine/renderer.sources" \
+    --renderer-properties "$contents/Resources/Renderer/source.properties" \
     "$contents/Resources/Licenses"
 
 # Debug symbol entries name the source and object folders on the build Mac.

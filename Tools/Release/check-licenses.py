@@ -4,10 +4,11 @@
 The folder holds Engine/ (from build/Engine/licenses) and Renderer/ (from
 build/Renderer/licenses).
 
-Usage: check-licenses.py [--renderer-sources FILE] LICENSES_DIR
+Usage: check-licenses.py [--renderer-sources FILE] [--renderer-properties FILE] LICENSES_DIR
 """
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
@@ -86,7 +87,40 @@ def check_engine(folder, problems):
     return len(crates)
 
 
-def check_renderer(folder, sources, problems):
+def check_renderer_patches(lines, properties, problems):
+    """Compare the two records written by build-renderer.sh with this checkout."""
+    folder = Path(__file__).resolve().parents[1] / "Engine/renderer-patches"
+    # Match the shell's *.patch glob, which skips hidden files.
+    series = sorted(folder.glob("[!.]*.patch"))
+    if not series:
+        problems.append("No patches in Tools/Engine/renderer-patches")
+        return
+    digest = hashlib.sha256()
+    expected = []
+    prefix = "Subject: [PATCH] "
+    for patch in series:
+        data = patch.read_bytes()
+        digest.update(data)
+        subject = None
+        for line in data.decode("utf-8").splitlines():
+            if line.startswith(prefix) and not subject:
+                subject = line[len(prefix):]
+                expected.append("%s %s" % (patch.name.partition("-")[0], subject))
+            elif line.startswith("diff --git a/"):
+                expected.append("  " + line.split()[2][2:])
+        if not subject:
+            problems.append("No patch subject in %s" % patch.name)
+
+    suffix = ".patches-" + digest.hexdigest()[:12]
+    values = properties.read_bytes().splitlines() if filled(properties) else []
+    ids = [line for line in values if line.startswith(b"Pkg.BuildId=")]
+    if len(ids) != 1 or not ids[0].endswith(suffix.encode()):
+        problems.append("Renderer/source.properties needs one Pkg.BuildId ending in %s. Rebuild the renderer." % suffix)
+    if block_after(lines, "gfxstream patches in the order applied") != expected:
+        problems.append("Renderer/INDEX.txt doesn't match the ordered patches and changed files. Rebuild the renderer.")
+
+
+def check_renderer(folder, sources, properties, problems):
     index = folder / "INDEX.txt"
     if not filled(index):
         problems.append("Renderer/INDEX.txt is missing")
@@ -114,22 +148,25 @@ def check_renderer(folder, sources, problems):
         for directory in sorted(set(wanted) | set(pins)):
             if wanted.get(directory) != pins.get(directory):
                 problems.append("Renderer licences for %s don't match %s. Rebuild the renderer." % (directory, sources.name))
+    if properties:
+        check_renderer_patches(lines, properties, problems)
     return len(entries)
 
 
-def check(folder, sources=None):
+def check(folder, sources=None, properties=None):
     problems = []
     crates = check_engine(folder / "Engine", problems)
-    pinned = check_renderer(folder / "Renderer", sources, problems)
+    pinned = check_renderer(folder / "Renderer", sources, properties, problems)
     return problems, crates, pinned
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--renderer-sources", type=Path)
+    parser.add_argument("--renderer-properties", type=Path)
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    problems, crates, pinned = check(args.folder, args.renderer_sources)
+    problems, crates, pinned = check(args.folder, args.renderer_sources, args.renderer_properties)
     if problems:
         sys.exit("\n".join(problems))
     print("licences complete: %d engine crates and %d renderer sources" % (crates, pinned))

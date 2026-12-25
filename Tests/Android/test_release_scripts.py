@@ -21,6 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / "Tools/Release"
 SOURCES = ROOT / "Tools/Engine/renderer.sources"
+PATCHES = sorted((SOURCES.parent / "renderer-patches").glob("[!.]*.patch"))
+PATCH_ID = hashlib.sha256(b"".join(p.read_bytes() for p in PATCHES)).hexdigest()[:12]
+PROPERTIES = "Pkg.BuildId=gfxstream-test.patches-%s\n" % PATCH_ID
 SPEC = importlib.util.spec_from_file_location("check_licenses", RELEASE / "check-licenses.py")
 check_licenses = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_licenses)
@@ -156,8 +159,15 @@ def make_licences(folder):
         write(folder / "Renderer" / directory / "LICENSE")
     for name in getattr(check_licenses, "BORROWED", ()):
         write(folder / "Renderer" / name)
-    for name in ("INDEX.txt", "loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
+    for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
         write(folder / "Renderer" / name, "\n".join(index) + "\n")
+    index.extend(["", "gfxstream patches in the order applied, each with the files it changes"])
+    for patch in PATCHES:
+        text = patch.read_text()
+        subject = re.search(r"^Subject: \[PATCH\] (.+)", text, re.MULTILINE)[1]
+        index.append("%s %s" % (patch.name.split("-")[0], subject))
+        index.extend("  " + name for name in re.findall(r"^diff --git a/(\S+)", text, re.MULTILINE))
+    write(folder / "Renderer/INDEX.txt", "\n".join(index) + "\n")
 
 
 class ScriptCase(unittest.TestCase):
@@ -205,7 +215,8 @@ class ScriptCase(unittest.TestCase):
         for name in LIBRARIES:
             write(contents / "Frameworks" / (name + ".dylib"), bytes.fromhex("cffaedfe"))
         view = contents / "Resources/Renderer"
-        for name in ("source.properties", "lib64/vulkan/MoltenVK_icd.json", "avo-layer/VkLayer_avo_native_astc.json"):
+        write(view / "source.properties", PROPERTIES)
+        for name in ("lib64/vulkan/MoltenVK_icd.json", "avo-layer/VkLayer_avo_native_astc.json"):
             write(view / name)
         for folder, name in zip(("lib64", "lib64/vulkan", "lib64/vulkan", "avo-layer"), LIBRARIES):
             up = "../" * (3 + folder.count("/"))
@@ -248,6 +259,25 @@ class VerifyTests(ScriptCase):
         self.make_notarized()
         result = self.run_script("verify.sh", "--notarized", "--avb-digest", DIGEST, *FLOORS, self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_renderer_patch_id_must_match_the_checkout(self):
+        properties = self.app / "Contents/Resources/Renderer/source.properties"
+        for data in ("Pkg.BuildId=gfxstream-test\n", PROPERTIES.replace(PATCH_ID, "000000000000")):
+            with self.subTest(data):
+                write(properties, data)
+                self.fails(r"Pkg\.BuildId.*patches-" + PATCH_ID)
+
+    def test_renderer_index_must_match_even_with_the_right_build_id(self):
+        index = self.app / "Contents/Resources/Licenses/Renderer/INDEX.txt"
+        current = index.read_text()
+        write(index, current.split("\ngfxstream patches")[0])
+        self.fails(r"Renderer/INDEX\.txt.*patches")
+        lines = current.splitlines()
+        lines[-2], lines[-1] = lines[-1], lines[-2]
+        write(index, "\n".join(lines))
+        self.fails(r"Renderer/INDEX\.txt.*patches")
+        write(index, current.replace("@", "@stale", 1))
+        self.fails(r"don't match renderer\.sources")
 
     def test_entitlements_are_these_and_no_more(self):
         security = "com.apple.security."
@@ -303,7 +333,7 @@ class VerifyTests(ScriptCase):
     def test_finds_the_home_folder_in_any_file(self):
         write(self.app / "Contents/Resources/Renderer/source.properties", "from %s/src" % self.home)
         self.fails("source.properties: contains a path into this user")
-        write(self.app / "Contents/Resources/Renderer/source.properties")
+        write(self.app / "Contents/Resources/Renderer/source.properties", PROPERTIES)
         write(self.app / "Contents/Helpers/avo-vmm", bytes.fromhex("cffaedfe") + str(self.home).encode() + b"/src")
         self.fails("avo-vmm: contains a path into this user")
 
@@ -492,7 +522,7 @@ class PackageTests(ScriptCase):
             folder = "lib64" if name == "libgfxstream_backend" else "lib64/vulkan"
             write(self.renderer / folder / (name + ".dylib"), bytes.fromhex("cffaedfe"))
         write(self.renderer / "lib64/vulkan/MoltenVK_icd.json")
-        write(self.renderer / "source.properties")
+        write(self.renderer / "source.properties", PROPERTIES)
         (licences / "Renderer").rename(self.renderer / "licenses")
         self.key = self.folder / "player.avbpubkey"
         write(self.key, KEY)
@@ -513,6 +543,13 @@ class PackageTests(ScriptCase):
         return self.run_script(
             "package.sh", "--app", self.app, "--engine", self.engine, "--renderer", self.renderer,
             "--output", self.output, *arguments)
+
+    def test_package_refuses_a_renderer_without_patch_metadata(self):
+        write(self.renderer / "source.properties", "Pkg.Desc=Emulatte local Metal renderer\n")
+        result = self.package("--avb-key", self.key)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Pkg.BuildId", result.stdout)
+        self.assertFalse(self.output.exists())
 
     def test_the_key_is_in_place_before_signing(self):
         # A link here must not send the key to another file.

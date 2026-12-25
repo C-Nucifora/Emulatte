@@ -291,6 +291,7 @@ for file in LICENSE NOTICE AvoPackages/LICENSE AvoPackages/NOTICE AvoPackages/RE
 done
 if [[ -n $sparkle && ! -s $contents/Resources/Licenses/Sparkle/LICENSE ]]; then fail 'missing the Sparkle licence'; fi
 if out=$(python3 -I "$here/check-licenses.py" --renderer-sources "$root/Tools/Engine/renderer.sources" \
+    --renderer-properties "$contents/Resources/Renderer/source.properties" \
     "$contents/Resources/Licenses" 2>&1); then
     ok "$out"
 else
