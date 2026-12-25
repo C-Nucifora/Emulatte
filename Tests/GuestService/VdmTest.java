@@ -40,7 +40,17 @@ final class VdmTest {
         String ignored = tokens.issue(42, "browser", "ignore");
         tokens.discard(ignored);
         reject(() -> tokens.take(ignored, 43, "browser"));
-        System.out.println("pass: replay tickets check target, origin, lifetime and single use");
+        LaunchTokens<Integer> flood = new LaunchTokens<>();
+        String survivor = flood.issue(7, "browser", -1);
+        String first = flood.issue(42, "browser", 0);
+        String second = flood.issue(42, "browser", 1);
+        for (int i = 2; i <= LaunchTokens.MAX_PER_SOURCE; i++) {
+            flood.issue(42, "browser", i);
+        }
+        reject(() -> flood.take(first, 43, "browser"));
+        check(flood.take(second, 43, "browser") == 1);
+        check(flood.take(survivor, 43, "browser") == -1);
+        System.out.println("pass: replay tickets check target, origin, lifetime, single use and a bound");
 
         FrameLease old = new FrameLease(Long.MAX_VALUE, 11);
         reject(() -> old.attach(10));
