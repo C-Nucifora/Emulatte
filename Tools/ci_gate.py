@@ -33,7 +33,8 @@ RENDERER = (
 PATHS = {
     "ui-smoke": (
         "macOS/**", "Runtime/**", "Shared/**", "Package.swift", "Tools/build-macos.sh",
-        "Tests/UISmoke/**", "Tests/VirtualWindowProbe/**", "Tests/Acceptance/**",
+        "Tests/UISmoke/**", "Tests/VirtualWindowProbe/**", "Tests/SurfaceProbe/**",
+        "Tests/Acceptance/**",
         ".github/workflows/ui-smoke.yml",
     ),
     "engine": (

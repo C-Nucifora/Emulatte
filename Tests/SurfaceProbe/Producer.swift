@@ -38,9 +38,19 @@ private final class Handoff: @unchecked Sendable {
 /// Stands in for the engine with one consumer process. The numbers are the
 /// producer requirements in SurfaceProtocol.swift.
 final class Producer {
+  enum Mode: String {
+    case measure = "consumer"
+    case check = "check-consumer"
+    case window = "window-consumer"
+  }
+
+  private let mode: Mode
+  private let session: UUID
+  private var peer = audit_token_t()
   private let gpu: Pattern
   private let window: Int
-  private let pool: Pattern.Pool
+  private var pool: Pattern.Pool
+  private var previous: SurfaceGeneration?
   private let process = Process()
   private let output = Pipe()
   private let control: UnsafeMutablePointer<FILE>
@@ -56,13 +66,18 @@ final class Producer {
   var isIdle: Bool { leases.isEmpty }
 
   init(
-    listener: Int32, gpu: Pattern, session: UUID, window: Int, executable: URL, isCheck: Bool
+    listener: Int32, gpu: Pattern, session: UUID, window: Int, executable: URL, mode: Mode
   ) throws {
+    self.mode = mode
+    self.session = session
     self.gpu = gpu
     self.window = window
-    pool = Pattern.Pool(device: gpu.device, window: UInt64(window))  // 2, 8
+    pool =
+      mode == .window
+      ? Pattern.Pool(device: gpu.device, window: UInt64(window), width: 640, height: 400)
+      : Pattern.Pool(device: gpu.device, window: UInt64(window))  // 2, 8
     process.executableURL = executable
-    process.arguments = [isCheck ? "check-consumer" : "consumer", session.uuidString, "\(window)"]
+    process.arguments = [mode.rawValue, session.uuidString, "\(window)"]
     process.standardOutput = output
     try process.run()
     let connection = accept(listener, nil, nil)
@@ -78,17 +93,20 @@ final class Producer {
     // 7. Nothing is offered before this command.
     let enable = try SurfaceCommand.enable(window: UInt64(window), session: session).encoded()
     precondition(Self.line(from: control) == enable)
-    var peer = audit_token_t()
     precondition(player_broker_peer(connection, &peer))  // 4
     reply("ok")
 
+    try offer(intruder: mode == .check ? executable : nil)
+  }
+
+  private func offer(intruder executable: URL? = nil) throws {
     let service = pool.offer.id.service(session: session)  // 1
     let port = player_broker_open(service)  // 5
     precondition(port != 0, "Cannot register \(service)")
     defer { player_broker_close(port) }
     let handoff = Handoff(  // 3, 6
       port: port, peer: peer, session: session, window: UInt64(window), surfaces: pool.surfaces)
-    if isCheck {
+    if let executable {
       // Another process of this user finds the service first and gets nothing.
       let intruder = Process()
       intruder.executableURL = executable
@@ -110,6 +128,26 @@ final class Producer {
     if let ring { shm_unlink(ring) }
   }
 
+  /// The window requests each change from its first-frame callback. A release
+  /// alone only means the GPU has finished reading a slot.
+  func checkWindow() throws {
+    precondition(publish())
+    try serve(waitingFor: "display \(window) 480 480 60") { isIdle }
+    precondition(!isRetired)
+    previous = pool.offer.id
+    pool = Pattern.Pool(
+      device: gpu.device, window: UInt64(window), generation: 2, width: 480, height: 480)
+    sequence = 0
+    isAccepted = false
+    try offer()
+    precondition(publish())
+    try serve(waitingFor: "display \(window) off") { isIdle }
+    precondition(!isRetired)
+    endFrames()
+    try serve { false }
+    requireCleanExit()
+  }
+
   /// Draws and publishes a frame, or drops it if no slot may be written.
   @discardableResult
   func publish() -> Bool {
@@ -125,37 +163,49 @@ final class Producer {
     return true
   }
 
-  /// Answers commands until `isDone`, or until the consumer goes away.
-  func serve(until isDone: () -> Bool) throws {
-    while !isDone() {
+  /// Keep serving refreshes and releases until the requested command has
+  /// arrived and `isDone` holds, or the consumer goes away.
+  func serve(waitingFor command: String? = nil, until isDone: () -> Bool) throws {
+    var waiting = command
+    while waiting != nil || !isDone() {
       guard let line = Self.line(from: control) else { return retire() }  // 17
+      if line == waiting {
+        waiting = nil
+        reply("ok")
+        continue
+      }
       let isKnown = try handle(line)
       reply(isKnown ? "ok" : "error unexpected command")
       precondition(isKnown, "Unexpected command: \(line)")
-      if isRefreshNeeded {
-        isRefreshNeeded = false
-        precondition(publish(), "No free slot for a refresh")  // 16
-      }
+      if isRefreshNeeded, publish() { isRefreshNeeded = false }  // 16
     }
   }
 
   private func handle(_ line: String) throws -> Bool {
     let id = pool.offer.id
     let refresh = try SurfaceCommand.refresh(id).encoded()
-    if isRetired {  // 18
-      let identity = refresh.dropFirst("surface-refresh".count)
-      return ["surface-release", "surface-refresh", "surface-fallback"].contains {
-        line.hasPrefix($0 + identity)
+    // The old pool has drained. Late acknowledgements and refresh requests
+    // must not release or publish anything in its replacement (rule 18).
+    if let retired = isRetired ? id : previous {
+      let old = try SurfaceCommand.refresh(retired).encoded()
+      let fallback = try SurfaceCommand.fallback(retired).encoded()
+      let release = "surface-release" + old.dropFirst("surface-refresh".count) + " "
+      if line == old || line == fallback || line.hasPrefix(release) {
+        return true
       }
+      if isRetired { return false }
     }
     let accept = try SurfaceCommand.accept(id).encoded()
     let fallback = try SurfaceCommand.fallback(id).encoded()
     switch line {
     case accept:
+      guard !isAccepted else { return false }
       isAccepted = true
     case refresh:
+      guard isAccepted else { return false }
       isRefreshNeeded = true
     case fallback:
+      precondition(mode != .window, "Window fell back to the shared memory ring")
       retire()
       startRing()
     default:

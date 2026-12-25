@@ -39,11 +39,15 @@ private func withEngineFolder(_ body: (_ listener: Int32, _ executable: URL) thr
   try body(listener, executable)
 }
 
-/// One consumer through the whole protocol, with an intruder at the start.
-private func check(listener: Int32, executable: URL) throws {
+private func check(listener: Int32, executable: URL, mode: Producer.Mode) throws {
   let producer = try Producer(
     listener: listener, gpu: try Pattern(), session: UUID(), window: 1, executable: executable,
-    isCheck: true)
+    mode: mode)
+  if mode == .window {
+    try producer.checkWindow()
+    print("PASS IOSurface window 640x400 to 480x480, retired both layers")
+    return
+  }
   for _ in 1...4 {
     precondition(producer.publish())
     try producer.serve { producer.isIdle }
@@ -59,7 +63,7 @@ private func measure(_ count: Int, listener: Int32, gpu: Pattern, executable: UR
   let peers = try (1...count).map {
     try Producer(
       listener: listener, gpu: gpu, session: session, window: $0, executable: executable,
-      isCheck: false)
+      mode: .measure)
   }
   let period = 1.0 / 144
   var next = CACurrentMediaTime()
@@ -95,19 +99,28 @@ private func measure(_ count: Int, listener: Int32, gpu: Pattern, executable: UR
 
 let arguments = CommandLine.arguments
 switch arguments.dropFirst().first {
-case "consumer", "check-consumer":
-  try await consume(
-    session: UUID(uuidString: arguments[2])!, window: UInt64(arguments[3])!,
-    isCheck: arguments[1] == "check-consumer")
+case "consumer", "check-consumer", "window-consumer":
+  guard arguments.count >= 4, let mode = Producer.Mode(rawValue: arguments[1]),
+    let session = UUID(uuidString: arguments[2]), let window = UInt64(arguments[3])
+  else { exit(64) }
+  if mode == .window {
+    guard arguments.count == 4, window == 1 else { exit(64) }
+    runWindowConsumer(session: session, window: window)
+  }
+  try await consume(session: session, window: window, mode: mode)
 case "real-guest":
   // Attach to a running engine and read one display's frames. See RealGuest.swift.
   try await realGuest(Array(arguments.dropFirst(2)))
 case "intruder":
   let surfaces = player_broker_receive(arguments[2], audit_token_t(), PLAYER_BROKER_TIMEOUT_MS)
   exit(surfaces == nil ? 0 : 1)
-case "check":
+case "check", "window-check":
+  guard arguments[1] == "check" || arguments.count == 2 else { exit(64) }
   alarm(30)
-  try withEngineFolder(check)
+  try withEngineFolder { listener, executable in
+    try check(
+      listener: listener, executable: executable, mode: arguments[1] == "check" ? .check : .window)
+  }
 default:
   alarm(55)
   let start = CACurrentMediaTime()

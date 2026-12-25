@@ -44,7 +44,7 @@ private func makeTargets(
 }
 
 @MainActor
-func consume(session: UUID, window: UInt64, isCheck: Bool) async throws {
+func consume(session: UUID, window: UInt64, mode: Producer.Mode) async throws {
   let lock = LockFile.open("Displays/\(window).lock", O_CREAT | O_RDWR | O_EXLOCK, 0o600)
   precondition(lock >= 0)
   defer { close(lock) }
@@ -54,6 +54,11 @@ func consume(session: UUID, window: UInt64, isCheck: Bool) async throws {
   let events = try EngineEvents(socketPath: "control.sock")
   var reader = events.makeAsyncIterator()
   try await control.perform(.surface(.enable(window: window, session: session)))
+  if mode == .window {
+    return try await checkWindow(
+      session: session, window: window, control: control, reader: &reader)
+  }
+  let isCheck = mode == .check
   guard case .surfacePool(let offer) = try await reader.next(), offer.id.window == window,
     let producer = control.peer
   else { fatalError("No offer") }

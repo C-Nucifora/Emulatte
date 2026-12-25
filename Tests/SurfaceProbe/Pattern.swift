@@ -1,4 +1,5 @@
 import EngineClient
+import FrameDisplay
 import IOSurface
 import Metal
 
@@ -10,9 +11,11 @@ struct Pattern {
   let convert: any MTLComputePipelineState
 
   init() throws {
-    let device = MTLCreateSystemDefaultDevice()!
+    guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+      throw FrameDisplayError.metalUnavailable
+    }
     self.device = device
-    queue = device.makeCommandQueue()!
+    self.queue = queue
     let library = try device.makeLibrary(
       source: """
         #include <metal_stdlib>
@@ -38,12 +41,14 @@ struct Pattern {
     let source: any MTLTexture
     let slots: [any MTLTexture]
 
-    init(device: any MTLDevice, window: UInt64) {
-      let width = 2560
-      let height = 1440
+    init(
+      device: any MTLDevice, window: UInt64, generation: UInt32 = 1,
+      width: Int = 2560, height: Int = 1440
+    ) {
       let stride = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4)
       offer = EngineSurfacePool(
-        id: SurfaceGeneration(window: window, generation: 1, pool: UUID()), producer: getpid(),
+        id: SurfaceGeneration(window: window, generation: generation, pool: UUID()),
+        producer: getpid(),
         width: width, height: height, bytesPerRow: stride)
       let descriptor = MTLTextureDescriptor.texture2DDescriptor(
         pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)

@@ -13,6 +13,7 @@ on:
       - 'Tools/build-macos.sh'
       - 'Tests/UISmoke/**'
       - 'Tests/VirtualWindowProbe/**'
+      - 'Tests/SurfaceProbe/**'
       - 'Tests/Acceptance/**'
       - '.github/workflows/ui-smoke.yml'
   pull_request:
@@ -66,6 +67,11 @@ jobs:
         run: |
           bin=$(swift build --configuration release --scratch-path "${SWIFT_BUILD_PATH:-$PWD/.build}" --show-bin-path)
           python3 -Bu Tests/UISmoke/virtual_windows.py "$RUNNER_TEMP/windows" "$bin/VirtualWindowProbe"
+
+      - name: Present and resize a shared IOSurface in an AppKit window
+        run: |
+          bin=$(swift build --configuration release --scratch-path "${SWIFT_BUILD_PATH:-$PWD/.build}" --show-bin-path)
+          "$bin/SurfaceProbe" window-check
 
       - name: Exercise app windows
         run: python3 -Bu Tests/UISmoke/run.py "$RUNNER_TEMP/windows" "$RUNNER_TEMP/ui-smoke" --input

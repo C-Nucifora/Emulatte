@@ -160,8 +160,9 @@ class DependencyTests(unittest.TestCase):
         self.assertTrue(ci_gate.depends_on("engine", "Tools/Engine/patches/a.patch"))
         self.assertTrue(ci_gate.depends_on("engine", "ThirdParty/AvoEngine/NOTICE"))
 
-    def test_virtual_window_probe_inputs(self):
-        for path in ("Tests/VirtualWindowProbe/Probe.swift", "Tests/Acceptance/window_probe_guest.py"):
+    def test_window_probe_inputs(self):
+        for path in ("Tests/VirtualWindowProbe/Probe.swift", "Tests/Acceptance/window_probe_guest.py",
+                     "Tests/SurfaceProbe/WindowCheck.swift"):
             self.assertTrue(ci_gate.depends_on("ui-smoke", path), path)
 
     def test_push_paths_match_gate(self):
