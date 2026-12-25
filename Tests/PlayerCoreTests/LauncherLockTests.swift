@@ -1,5 +1,6 @@
 #if os(macOS)
   import Darwin
+  import FileLocks
   import Foundation
   import Testing
 
@@ -13,7 +14,7 @@
         #expect(first != nil)
         #expect(LauncherLock(support: support) == nil)
         first = nil
-        _ = try afterRelease { try #require(LauncherLock(support: support)) }
+        #expect(LauncherLock(support: support) != nil)
       }
     }
 
@@ -44,15 +45,13 @@
       try await withTemporaryFolder { support in
         #expect(!SessionLock.isTaken(support: support))
         let path = support.appending(path: "Manager.lock").path
-        let manager = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        let manager = LockFile.open(path, O_CREAT | O_RDWR, 0o600)
         try #require(manager >= 0)
         #expect(!SessionLock.isTaken(support: support))
         try #require(flock(manager, LOCK_EX | LOCK_NB) == 0)
         #expect(SessionLock.isTaken(support: support))
         close(manager)
-        try afterRelease {
-          if SessionLock.isTaken(support: support) { throw PlayerError("Still locked.") }
-        }
+        #expect(!SessionLock.isTaken(support: support))
       }
     }
   }

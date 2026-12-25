@@ -1,5 +1,6 @@
 #if os(macOS)
   import Darwin
+  import FileLocks
   import Foundation
   import Testing
 
@@ -25,7 +26,7 @@
           try String(contentsOfFile: path, encoding: .utf8) == "\(session.uuidString):\(getpid())")
         let mode = try files.attributesOfItem(atPath: path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
-        #expect(!canLock(path))
+        #expect(isLocked(path))
 
         // Launchers never take display 0, and the manager never unplugs it.
         #expect(DisplayLease.system(session: UUID(), support: support) == nil)
@@ -33,15 +34,15 @@
         #expect(window.index == 1)
         window.markDisconnected()
       }
-      #expect(canLock(path))
+      #expect(!isLocked(path))
       #expect(DisplayLease.abandoned(session: session, pid: getpid(), support: support).isEmpty)
       #expect(DisplayLease.system(session: UUID(), support: support)?.index == 0)
     }
 
-    private func canLock(_ path: String) -> Bool {
-      let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+    private func isLocked(_ path: String) -> Bool {
+      let descriptor = LockFile.open(path, O_RDONLY)
       defer { close(descriptor) }
-      return flock(descriptor, LOCK_SH | LOCK_NB) == 0
+      return LockFile.isLocked(descriptor)
     }
   }
 #endif

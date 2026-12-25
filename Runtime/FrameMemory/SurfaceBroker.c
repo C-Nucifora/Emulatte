@@ -19,6 +19,10 @@
 // identifies one pool. The kernel supplies the sender's audit trailer.
 enum { request_v1 = 0x415601, reply_v1 };
 
+// O_CLOFORK, as in Runtime/FileLocks/LockFile.swift. A new process must not keep
+// a copy of the shared lock below.
+enum { close_on_fork = 0x08000000 };
+
 typedef struct {
     mach_msg_header_t header;
     mach_msg_body_t body;
@@ -120,7 +124,7 @@ static bool owns_lease(const char *support, const char *session, uint64_t window
     int count = snprintf(owner, sizeof(owner), "%s:%d", session, pid);
     if (length < 0 || (size_t)length >= sizeof(path) || count < 0 || (size_t)count >= sizeof(owner))
         return false;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | close_on_fork);
     if (fd < 0) return false;
     struct stat st;
     // Only another holder's exclusive lock makes the shared attempt fail.

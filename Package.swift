@@ -9,7 +9,10 @@ let package = Package(
     .target(name: "WindowCapture", path: "Runtime/Capture", exclude: ["README.md"]),
     .target(name: "APKInspector", path: "Shared/APKInspector"),
     .target(name: "EngineClient", path: "Runtime/Engine"),
-    .target(name: "ImageStore", path: "Runtime/ImageStore", exclude: ["README.md"]),
+    .target(name: "FileLocks", path: "Runtime/FileLocks"),
+    .target(
+      name: "ImageStore", dependencies: ["FileLocks"], path: "Runtime/ImageStore",
+      exclude: ["README.md"]),
     .target(
       name: "FrameMemory", path: "Runtime/FrameMemory",
       linkerSettings: [.linkedLibrary("bsm"), .linkedFramework("IOSurface")]),
@@ -20,10 +23,10 @@ let package = Package(
       name: "AccessibilityBridge", dependencies: ["PlayerCore", "PlayerInput"],
       path: "Runtime/Accessibility", exclude: ["README.md"]),
     .target(name: "PlayerWindows", path: "Runtime/Windows"),
-    .target(name: "AppLaunchers", path: "Runtime/Launchers"),
+    .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
-      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "ImageStore"],
+      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
@@ -33,10 +36,16 @@ let package = Package(
       ], path: "macOS/Player"),
     .executableTarget(
       name: "SurfaceProbe",
-      dependencies: ["EngineClient", "FrameDisplay", "FrameMemory", "FrameMemoryTestSupport"],
+      dependencies: [
+        "EngineClient", "FileLocks", "FrameDisplay", "FrameMemory", "FrameMemoryTestSupport",
+      ],
       path: "Tests/SurfaceProbe"),
-    .target(name: "GameControls", path: "Runtime/GameControls", exclude: ["README.md"]),
+    .target(
+      name: "GameControls", dependencies: ["FileLocks"], path: "Runtime/GameControls",
+      exclude: ["README.md"]),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
+    .target(name: "FileLocksTestSupport", path: "Tests/FileLocksTestSupport"),
+    .testTarget(name: "FileLocksTests", dependencies: ["FileLocks", "FileLocksTestSupport"]),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
     .testTarget(name: "ImageStoreTests", dependencies: ["ImageStore", "PlayerCore"]),
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
@@ -50,7 +59,7 @@ let package = Package(
     .testTarget(
       name: "FrameDisplayTests",
       dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),
-    .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore", "APKInspector"]),
+    .testTarget(name: "PlayerCoreTests", dependencies: ["PlayerCore", "APKInspector", "FileLocks"]),
     .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
 
@@ -84,6 +93,7 @@ let package = Package(
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]
     case "AppLaunchers":
+      target.dependencies = []
       target.exclude = [
         "AppLauncher.swift", "LauncherBundle.swift", "LauncherIcon.swift", "LauncherTools.swift",
         "MacAppNames.swift",
@@ -96,6 +106,7 @@ let package = Package(
     case "CaptureTests":
       target.exclude = ["MovieSupport.swift", "RecorderTests.swift"]
     case "GameControls":
+      target.dependencies = []
       target.exclude += ["ProfileStore.swift"]
     case "PlayerInput":
       target.exclude = [

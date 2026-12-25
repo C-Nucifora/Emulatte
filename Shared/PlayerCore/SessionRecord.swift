@@ -1,4 +1,5 @@
 import Darwin
+import FileLocks
 import Foundation
 import Synchronization
 
@@ -14,7 +15,7 @@ public final class SessionLock: Sendable {
   init(support: URL) throws {
     try PlayerPaths.privateDirectory(support)
     let path = support.appending(path: "Manager.lock").path
-    let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+    let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
     guard fd >= 0 else { throw PlayerError("Could not open the session lock.") }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
       close(fd)
@@ -157,7 +158,7 @@ public final class DisplayLease: Sendable {
     // Scanout 0 is the guest's system and permission display.
     for candidate in displays where !occupiedPorts.contains(candidate) {
       let path = locks.appending(path: "\(candidate).lock").path
-      let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+      let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
       guard fd >= 0 else {
         throw PlayerError("Could not open a display lock. \(String(cString: strerror(errno)))")
       }
@@ -211,6 +212,11 @@ public final class DisplayLease: Sendable {
     return count == expected.utf8.count && bytes.prefix(count).elementsEqual(expected.utf8)
   }
 
+  /// How long to wait for a lock whose owner has exited. The engine takes a
+  /// shared lock for a moment to see who has a window, and this is only asked
+  /// once, so a refusal then would keep the display plugged in until Android stops.
+  static let reclaimPatience = Duration.milliseconds(50)
+
   /// Reclaim only locks that belong to this exact session and the exited
   /// launcher. A new owner or an external engine's own display is left alone.
   public static func abandoned(session: UUID, pid: pid_t) -> [DisplayLease] {
@@ -221,17 +227,26 @@ public final class DisplayLease: Sendable {
     let owner = Array(Self.owner(session, pid).utf8)
     return (1..<16).compactMap { index in
       let path = support.appending(path: "Displays/\(index).lock").path
-      let fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+      let fd = LockFile.open(path, O_RDWR | O_NOFOLLOW)
       guard fd >= 0 else { return nil }
-      var bytes = [UInt8](repeating: 0, count: owner.count + 1)
-      guard flock(fd, LOCK_EX | LOCK_NB) == 0,
-        bytes.withUnsafeMutableBytes({ read(fd, $0.baseAddress, $0.count) }) == owner.count,
-        bytes.dropLast().elementsEqual(owner)
-      else {
-        close(fd)
-        return nil
+      func isRecorded() -> Bool {
+        var bytes = [UInt8](repeating: 0, count: owner.count + 1)
+        return bytes.withUnsafeMutableBytes({ pread(fd, $0.baseAddress, $0.count, 0) })
+          == owner.count && bytes.dropLast().elementsEqual(owner)
       }
-      return DisplayLease(index: index, descriptor: fd)
+      let deadline = ContinuousClock.now + reclaimPatience
+      // A display with another owner is not worth waiting for. Look again under
+      // the lock, because a new owner can write its name until then.
+      while isRecorded() {
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+          if isRecorded() { return DisplayLease(index: index, descriptor: fd) }
+          break
+        }
+        guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else { break }
+        usleep(1_000)
+      }
+      close(fd)
+      return nil
     }
   }
 

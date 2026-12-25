@@ -2,6 +2,11 @@ import CoreServices
 import Darwin
 import Foundation
 
+// The window smoke test compiles these files and FileLocks as one module.
+#if canImport(FileLocks)
+  import FileLocks
+#endif
+
 /// Generates, checks and removes the macOS app bundles that stand for Android
 /// activities.
 ///
@@ -244,7 +249,7 @@ private struct LockedFolder {
       if create, mkdir(url.path, 0o755) != 0, errno != EEXIST {
         throw AppLauncherError.system("mkdir", errno)
       }
-      let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      let descriptor = LockFile.open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
       guard descriptor >= 0 else {
         if errno == ENOENT {
           if create { continue }

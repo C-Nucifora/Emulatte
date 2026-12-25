@@ -1,4 +1,5 @@
 import Darwin
+import FileLocks
 import Foundation
 
 /// Why the store refused a request. Problems inside a file are `ProfileError`.
@@ -176,7 +177,7 @@ public struct ProfileStore: Sendable {
     guard Self.isPackageName(package) else { throw ProfileStoreError.badPackage(package) }
     let files = FileManager.default
     if create { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
-    let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    let fd = LockFile.open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
     let original = package + ".json"
     if fd < 0 {
       guard !create, errno == ENOENT else { throw Self.systemError() }

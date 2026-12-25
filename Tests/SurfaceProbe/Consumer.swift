@@ -1,4 +1,5 @@
 import EngineClient
+import FileLocks
 import FrameDisplay
 import FrameMemory
 import Metal
@@ -44,7 +45,7 @@ private func makeTargets(
 
 @MainActor
 func consume(session: UUID, window: UInt64, isCheck: Bool) async throws {
-  let lock = open("Displays/\(window).lock", O_CREAT | O_RDWR | O_EXLOCK, 0o600)
+  let lock = LockFile.open("Displays/\(window).lock", O_CREAT | O_RDWR | O_EXLOCK, 0o600)
   precondition(lock >= 0)
   defer { close(lock) }
   let owner = Array("\(session.uuidString):\(getpid())".utf8)

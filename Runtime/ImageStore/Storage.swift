@@ -1,5 +1,6 @@
 import CryptoKit
 import Darwin
+import FileLocks
 import Foundation
 
 func openPartial(_ url: URL) throws -> FileHandle {
@@ -59,7 +60,7 @@ struct Storage {
   func lock() throws -> Int32 {
     try FileManager.default.createDirectory(
       at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let fd = open(root.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    let fd = LockFile.open(root.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW)
     guard fd >= 0 else { throw ImageStoreError.storage }
     while flock(fd, LOCK_EX | LOCK_NB) != 0 {
       let code = errno
@@ -71,8 +72,8 @@ struct Storage {
   }
 
   func unlock(_ fd: Int32) {
-    // A duplicate can outlive close(), including during a concurrent process
-    // launch. Release the lock on the open file description before returning.
+    // A new process never gets this descriptor, but a duplicate made here would
+    // outlive close(). This releases the lock whoever else has the file open.
     while flock(fd, LOCK_UN) != 0 && errno == EINTR {}
     close(fd)
   }

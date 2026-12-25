@@ -1,5 +1,6 @@
 #if os(macOS)
   import Darwin
+  import FileLocks
   import Foundation
   import Testing
 
@@ -52,7 +53,7 @@
 
         leases.remove(at: 6).markDisconnected()
         try withExtendedLifetime(leases) {
-          let replacement = try afterRelease { try locks.lease() }
+          let replacement = try locks.lease()
           #expect(replacement.index == 7)
         }
       }
@@ -81,6 +82,19 @@
       }
     }
 
+    @Test func recoveryOutlastsALookFromTheEngine() throws {
+      try withDisplayLocks { locks in
+        let index = try locks.lease().index
+        let path = locks.support.appending(path: "Displays/\(index).lock").path
+        // The engine takes a shared lock for a moment to see who has the window.
+        let engine = LockFile.open(path, O_RDONLY)
+        try #require(engine >= 0)
+        #expect(flock(engine, LOCK_SH | LOCK_NB) == 0)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { close(engine) }
+        #expect(locks.abandoned().map(\.index) == [index])
+      }
+    }
+
     @Test func aLateExitFromTheOldSessionCannotReclaimAReusedPort() throws {
       try withDisplayLocks { old in
         let occupied = Set(1..<15)
@@ -105,20 +119,6 @@
         #expect(SessionRecord.current(at: url)?.id == current.id)
         current.withdraw(at: url)
         #expect(!FileManager.default.fileExists(atPath: url.path))
-      }
-    }
-  }
-
-  /// Takes a lock that was just released. A parallel test can start a program at
-  /// that moment. The new process holds a copy of the lock until its program runs,
-  /// which a busy Mac can put off. Only the suite's time limit ends the attempts.
-  func afterRelease<Lock>(_ attempt: () throws -> Lock) throws -> Lock {
-    while true {
-      do {
-        return try attempt()
-      } catch {
-        guard !Task.isCancelled else { throw error }
-        usleep(10_000)
       }
     }
   }

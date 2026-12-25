@@ -57,7 +57,7 @@ jobs:
         run: |
           Tools/build-macos.sh
           swiftc -target arm64-apple-macos15.0 -D DEBUG -D SWIFT_PACKAGE \
-            "$PWD"/Runtime/Launchers/*.swift Tests/UISmoke/main.swift -o "$RUNNER_TEMP/windows"
+            "$PWD"/Runtime/{FileLocks,Launchers}/*.swift Tests/UISmoke/main.swift -o "$RUNNER_TEMP/windows"
 
       - name: Exercise app windows
         run: python3 -Bu Tests/UISmoke/run.py "$RUNNER_TEMP/windows" "$RUNNER_TEMP/ui-smoke" --input
