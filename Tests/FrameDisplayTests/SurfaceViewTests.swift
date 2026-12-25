@@ -271,8 +271,10 @@ struct SurfaceViewTests {
     let queue = try #require(device.makeCommandQueue())
     let commands = try #require(queue.makeCommandBuffer())
     #expect(frames.encode(to: destination, commands: commands) == 1)
-    commands.commit()
-    commands.waitUntilCompleted()
+    await withCheckedContinuation { continuation in
+      commands.addCompletedHandler { _ in continuation.resume() }
+      commands.commit()
+    }
     func hasPicture() async -> Bool {
       await withCheckedContinuation { continuation in
         view.lendStill { continuation.resume(returning: $0 != nil) }

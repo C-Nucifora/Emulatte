@@ -1217,7 +1217,8 @@
     }
 
     @Test func aHeldGameModifierDoesNotChangeAPassword() throws {
-      view.passwordLayout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
       let held: Set<UInt16> = [UInt16(kVK_Control), UInt16(kVK_Shift), UInt16(kVK_Option)]
       let key = try press(kVK_ANSI_C, "x", [.control, .shift, .option])
       let filtered = try #require(KeyMap.keyPress(key, excluding: held))
