@@ -117,7 +117,7 @@ An update replaces the system images under an existing instance and keeps the pe
 3. `sequence` is higher than that of the release the instance runs.
 4. That release's `sequence` is not below `minimumReplaceableSequence`.
 5. The [facts](#android-facts) don't contradict it. The rollback index and the patch levels are not lower, and the fingerprint is another one.
-6. The engine lists the feature word for updates in place.
+6. `avo-vmm --features` lists `updates-in-place`.
 
 "The release the instance runs" is not always the newest one the app downloaded. So the app keeps the `sequence` and the facts of that release with each instance.
 
@@ -135,7 +135,9 @@ If a condition fails, the package can only become a new instance, which starts w
 
 `minimumReplaceableSequence` is a whole number from 1 to the package's own `sequence`. Its own `sequence` means that it replaces nothing in place. A release that breaks the chain on purpose, with a new key or a lower patch level, says so that way. Pass it as `--replaces-from`. There is no default, because a wrong value costs people their data. `compare.py OLD NEW` checks whether one release may replace another. Run it for every published release from that number on.
 
-`ImageRelease.replacement(of:engineUpdatesInPlace:)` in `Runtime/ImageStore` applies 2 to 6, and `ImageStore` applies 1 and the first half of 2. **Not built yet.** The app doesn't replace images, doesn't keep a release's facts with an instance, and the engine has no feature word for it.
+`ImageRelease.replacement(of:engineUpdatesInPlace:)` in `Runtime/ImageStore` applies 2 to 6, and `ImageStore` applies 1 and the first half of 2. **Not built yet.** The app doesn't replace images and doesn't keep a release's facts with an instance, and the engine in this checkout has no update commands.
+
+An engine that lists `updates-in-place` has `update`, `update --revert` and `update-confirm`. It refuses another key, a lower rollback index and a lower Android version or patch level itself. It doesn't know `sequence` and doesn't compare fingerprints, so conditions 1, 3 and 4 and that part of 5 are up to the app. A pending update can go back only if `--avb-min-rollback` is not above the `rollbackIndex` of the release from before. [The release guide](../../Android/Image/release/README.md#with-the-engines-update-commands) has the steps.
 
 ## Downloader
 
