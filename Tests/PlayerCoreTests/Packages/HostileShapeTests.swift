@@ -81,7 +81,8 @@
           var values = [UInt64(manifest.count), UInt64(manifest.count), 0]
           let truth = values[position]
           values[position] = number
-          shapes.append(Shape("ZIP64 value \(position) = \(number)", number == truth, zip64(values)))
+          shapes.append(
+            Shape("ZIP64 value \(position) = \(number)", number == truth, zip64(values)))
         }
       }
 
