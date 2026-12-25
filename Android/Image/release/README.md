@@ -20,28 +20,35 @@ Never use the same keys for tests and releases. Delete test keys when you finish
 
 ## Build
 
-Use the machine and packages from the [repacker's guide](../remix/README.md#build-on-linux), plus grep. Allow 30 GB free.
+Use the machine and packages from the [repacker's guide](../remix/README.md#build-on-linux), plus grep. Allow 40 GB free.
 
 ```sh
 Android/Image/release/release.py "$HOME/emulatte-release" \
   --keys /path/to/private/keys --version 1
 ```
 
-Raise `--version` for every release. It ends up in the build fingerprint, which Android compares to notice an update. Add `--composer FILE` to replace the stock Ranchu composer APEX with one that carries [our resize patch](../goldfish-hwc3.patch). The tool signs it again with our keys. [The composer build](../composer/README.md#run-it-alone) writes that file with `--apex`. Without the option the release keeps the stock composer, and the first lines of output say so. `ro.emulatte.composer_sha256` holds the hash of FILE, or `stock`. The revision ends in `-dirty` if [the composer's pins](../composer/README.md#the-expected-result) do not list FILE, because the commit then does not lead back to its source.
+Raise `--version` for every release. It ends up in the build fingerprint, which Android compares to notice an update.
+
+A release carries the composer of the development image. The tool runs [the repacker's composer build](../composer/README.md) with the patches that [payload.json](../remix/payload.json) names, [our resize patch](../goldfish-hwc3.patch) today. The pins, the control builds, the check of a cached build and [the expected result](../composer/README.md#the-expected-result) are the repacker's. The tool then signs the APEX again with our keys, like every other APEX. The first run downloads about 2.7 GB more into `cache/composer` below the work directory and takes about seven minutes longer.
+
+Two options choose another composer. `--composer FILE` installs an APEX you built elsewhere and builds nothing. Nothing here checks how that file was made. `--stock-composer` keeps Google's composer, which cannot resize a display. The first lines of output say which composer the release gets.
+
+`ro.emulatte.composer_sha256` holds the hash of the composer APEX before our signature, or `stock`. A development image from the same checkout reports the same value, and the signed file in the image hashes to another. The revision ends in `-dirty` if [the composer's pins](../composer/README.md#the-expected-result) do not list FILE, because the commit then does not lead back to its source.
 
 The result is a `player-*` folder with the nine images, a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
 
 ## What it does
 
 1. Checks every input against [the repacker's pins](../remix/inputs.ini).
-2. Installs [the repacker's payload](../remix/payload.json) into the target files. The guest service, overlays, properties, allowlist and SELinux rules are the ones in the development image.
-3. Sets the properties a `user` build sets, names the product `aosp_player_cf_arm64` and the device `player_arm64`, and drops the files in [removed.txt](removed.txt).
-4. Makes the `su` domain enforcing, compiles the policy with its neverallow checks and installs the result as the precompiled policy. Init then has no reason to compile it at boot.
-5. Signs with `sign_target_files_apks` and a mapping for every key in [keys.txt](keys.txt).
-6. Builds the images with `img_from_target_files` and adds the stock empty `userdata.img`.
-7. Unpacks the finished images and stops if a check fails.
+2. Builds the composer from its own pinned sources, unless an option chose another one.
+3. Installs [the repacker's payload](../remix/payload.json) into the target files. The guest service, overlays, properties, allowlist, SELinux rules and composer are the ones in the development image.
+4. Sets the properties a `user` build sets, names the product `aosp_player_cf_arm64` and the device `player_arm64`, and drops the files in [removed.txt](removed.txt).
+5. Makes the `su` domain enforcing, compiles the policy with its neverallow checks and installs the result as the precompiled policy. Init then has no reason to compile it at boot.
+6. Signs with `sign_target_files_apks` and a mapping for every key in [keys.txt](keys.txt).
+7. Builds the images with `img_from_target_files` and adds the stock empty `userdata.img`.
+8. Unpacks the finished images and stops if a check fails.
 
-The checks cover AVB hashes, signatures and chains with our key, [verify-images.sh](../verify-images.md) against the signed archive, the signer of every APK and APEX including nested APKs, the policy, the removed files and a search for published test keys.
+The checks cover AVB hashes, signatures and chains with our key, [verify-images.sh](../verify-images.md) against the signed archive, the signer of every APK and APEX including nested APKs, the policy, the removed files and a search for published test keys. Signing changes the composer APEX, so the tool unpacks the signed one and compares every file in it with the APEX that went in.
 
 ## Traps in the standard signing flow
 
@@ -89,7 +96,7 @@ KeyMint ties its keys to the boot key and the locked state. An instance created 
 
 ## Licences
 
-Google built every binary in the image except our own APKs and an optional composer. Redistribution still carries duties. Get legal advice before the first release.
+Google built every binary in the image except our own APKs and the composer service. Redistribution still carries duties. Get legal advice before the first release.
 
 - **Kernel, GPL-2.0.** `boot.img` and all 169 modules come from [kernel build 16041044](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/latest), `kernel/common` at `7db742ad9d16a7d148b90d8d776f0dcf046bd2c0`. That build's `manifest_16041044.xml` pins the module sources and toolchain. The NOTICE files in the image do not mention the kernel or its modules, so the release must.
 - **GPL and LGPL userspace.** Examples are iptables, iproute2, dnsmasq, e2fsprogs, f2fs-tools, exfatprogs, bpftool, sgdisk, libexif, libnl and v4l-utils. The [CI manifest](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/latest) pins each project.

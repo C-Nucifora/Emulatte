@@ -2,7 +2,7 @@
 
 The development image carries a patched display composer. This folder compiles `android.hardware.graphics.composer3-service.ranchu` from pinned AOSP sources on x86-64 Linux. It puts the binary into the stock `com.android.hardware.graphics.composer.ranchu` APEX and signs the result with the AOSP test key the CI build used. It needs no AOSP checkout and no Soong.
 
-[The repacker](../remix/README.md) runs this build and installs the APEX by default, so the images we test in the lab carry it. The first run on a device began in December 2026. This page covers what the files prove and does not record how that run went. Go through [the device checklist](#what-a-device-still-has-to-show) before relying on an image.
+[The repacker](../remix/README.md) runs this build and installs the APEX by default, so the images we test in the lab carry it. [The release flow](../release/README.md) runs the same build and signs the APEX again with private keys. The first run on a device began in December 2026. This page covers what the files prove and does not record how that run went. Go through [the device checklist](#what-a-device-still-has-to-show) before relying on an image.
 
 ## Run it alone
 

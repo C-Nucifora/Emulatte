@@ -9,6 +9,7 @@ sys.path.append(str(BUILD.parent))
 import inputs
 
 APEX = "vendor/apex/com.android.hardware.graphics.composer.ranchu.apex"
+SERVICE = "bin/hw/android.hardware.graphics.composer3-service.ranchu"
 
 
 def pinned(apex):

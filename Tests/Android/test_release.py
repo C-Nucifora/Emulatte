@@ -12,9 +12,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOL = ROOT / "Android/Image/release"
-sys.path[:0] = [str(TOOL), str(ROOT / "Android/Image/remix")]
+IMAGE = ROOT / "Android/Image"
+TOOL = IMAGE / "release"
+sys.path[:0] = [str(TOOL), str(IMAGE / "remix")]
 import audit
+import composer
 import keys
 import release
 import target
@@ -118,29 +120,132 @@ class Command(Scratch):
                     release.arguments(wrong)
         self.assertEqual(release.arguments(base + ["--version", "3"]).version, 3)
 
-    def test_composer_option_of_the_repacker_does_not_reach_install(self):
-        self.addCleanup(os.chdir, Path.cwd())
-        self.addCleanup(os.umask, os.umask(0o022))
-        (self.work / "new.apex").touch()
+
+class Composer(Scratch):
+    STAMP = "ro.emulatte.composer_sha256"
+
+    def run_until_install(self, options):
+        """Run main up to the point where prepare_tree would install the payload."""
+        before, mask = Path.cwd(), os.umask(0o022)
+        built = self.work / "built.apex"
+        built.write_bytes(b"built")
         seen = []
 
-        def stop(archive, args, manifest, directory):
-            seen.append((args.composer, manifest["properties"]["system_ext"]["ro.emulatte.composer_sha256"]))
-            # payload.install would take the APEX from this option.
-            self.assertIsNone(manifest["composer"])
+        def install(archive, args, manifest, directory):
+            # The stamp of the composer comes after the build. Before it, nothing knows the APEX.
+            self.assertNotIn(self.STAMP, manifest["properties"]["system_ext"])
+            with patch("composer.build", return_value=built) as build, \
+                    patch("release.apex_name", return_value="composer"):
+                release.obtain_composer(manifest, args.work / "cache/composer")
+            seen.append((manifest["composer"], build.call_args, manifest["properties"]["system_ext"][self.STAMP]))
             raise ValueError("stop")
 
+        def stamp(manifest, build, path, apex):
+            # Stands in for remix.stamp, which reads Git.
+            manifest["properties"].setdefault("system_ext", {})
+            seen.append(apex)
+
         base = [str(self.work / "out"), "--keys", str(self.work), "--version", "1"]
-        for options, note in (([], "Composer: stock, without the resize patch"),
-                              (["--composer", str(self.work / "new.apex")], f"Composer: {self.work}/new.apex")):
-            with patch.dict(os.environ), patch("keys.check"), patch("remix.stamp") as stamp, \
-                    patch("remix.prepare"), patch("packages.build"), patch("release.prepare_tree", side_effect=stop), \
+        try:
+            with patch.dict(os.environ), patch("keys.check"), patch("remix.stamp", side_effect=stamp), \
+                    patch("remix.prepare"), patch("packages.build"), \
+                    patch("release.prepare_tree", side_effect=install), \
                     contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaisesRegex(ValueError, "stop"):
                 release.main(base + options)
-            self.assertIn(note, out.getvalue())
-            # A composer the checkout does not pin marks the revision.
-            self.assertEqual(stamp.call_args.args[-1], seen[-1][0])
-        self.assertEqual(seen, [(None, "stock"), (self.work / "new.apex", hashlib.sha256(b"").hexdigest())])
+        finally:
+            # main works in a folder that is gone by now.
+            os.chdir(before)
+            os.umask(mask)
+        unpinned, (option, build, stamped) = seen
+        return option, build, stamped, unpinned, out.getvalue()
+
+    def test_default_is_the_composer_of_the_development_image(self):
+        patches = [IMAGE / "goldfish-hwc3.patch"]
+        option, build, stamped, unpinned, output = self.run_until_install([])
+        # The repacker's own build, with its cache below the work directory as the repacker has it.
+        self.assertEqual(build.args, ({"patches": patches, "apex": self.work / "built.apex"},
+                                      self.work / "out/cache/composer"))
+        # payload.install takes the APEX from here, as it does in the repacker.
+        self.assertEqual(option, {"patches": patches, "apex": self.work / "built.apex"})
+        # The stamp is the hash of what was built, which a development image reports too. The
+        # build has compared it with the checkout's pin, so it cannot mark the revision.
+        self.assertEqual(stamped, hashlib.sha256(b"built").hexdigest())
+        self.assertIsNone(unpinned)
+        self.assertIn("Composer: built here from the pinned source with goldfish-hwc3.patch", output)
+        self.assertIn("\nBuild the composer\n", output)
+        self.assertIn(f"{self.STAMP}={stamped}\n", output)
+
+    def test_given_and_stock_composers_build_nothing(self):
+        given = self.work / "new.apex"
+        given.write_bytes(b"given")
+        option, build, stamped, unpinned, output = self.run_until_install(["--composer", str(given)])
+        self.assertEqual((option, build), ({"apex": given}, None))
+        self.assertEqual(stamped, hashlib.sha256(b"given").hexdigest())
+        # A composer the checkout does not pin marks the revision.
+        self.assertEqual(unpinned, given)
+        self.assertIn(f"Composer: {given}, as --composer asks", output)
+        option, build, stamped, unpinned, output = self.run_until_install(["--stock-composer"])
+        self.assertEqual((option, build, stamped, unpinned), (None, None, "stock", None))
+        self.assertIn("Composer: stock, as --stock-composer asks", output)
+        self.assertNotIn("Build the composer", output)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            release.arguments([str(self.work), "--keys", str(self.work), "--version", "1",
+                               "--composer", str(given), "--stock-composer"])
+
+    def test_payload_without_a_composer_patch_keeps_stock(self):
+        loaded = release.payload.load(release.PAYLOAD)
+        loaded["composer"] = None
+        with patch("payload.load", return_value=loaded):
+            option, build, stamped, unpinned, output = self.run_until_install([])
+        self.assertEqual((option, build, stamped, unpinned), (None, None, "stock", None))
+        self.assertIn("Composer: stock. The payload names no composer patch.", output)
+
+    def test_given_composer_must_be_the_ranchu_apex(self):
+        given = self.work / "new.apex"
+        names = {given: "com.android.hardware.other",
+                 Path("fs") / composer.APEX: "com.android.hardware.graphics.composer"}
+        manifest = {"composer": {"apex": given}, "properties": {}}
+        with patch("release.apex_name", side_effect=names.get), \
+                self.assertRaisesRegex(ValueError, "another APEX name"):
+            release.obtain_composer(manifest, self.work / "cache")
+        self.assertEqual(manifest["properties"], {})
+
+    def test_signing_must_leave_the_composer_files_alone(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        given = self.work / "built.apex"
+        files = {composer.SERVICE: "service", "lib64/libdrm.so": "library", "etc/hwc3.rc": "init"}
+
+        def extract(*command):
+            self.assertEqual(command[0], "deapexer")
+            self.assertEqual(command[-3:-1], ("extract", given))
+            for name, data in files.items():
+                self.write(f"{command[-1]}/{name}", data)
+
+        def signed(**changes):
+            folder = Path("audit/apex") / (composer.APEX + "!")
+            release.shutil.rmtree("audit", ignore_errors=True)
+            for name, data in {**files, **changes}.items():
+                if data is not None:
+                    self.write(f"{folder}/{name}", data)
+
+        with patch("images.call", side_effect=extract) as call, contextlib.redirect_stdout(io.StringIO()) as out:
+            signed()
+            release.verify_composer({"apex": given})
+            self.assertIn(f"has the files of {given}", out.getvalue())
+            for changes in ({composer.SERVICE: "stock"}, {"lib64/libdrm.so": None}, {"bin/extra": "tool"}):
+                signed(**changes)
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "does not carry the files"):
+                    release.verify_composer({"apex": given})
+            # An APEX without the service is no composer, even if signing kept it as it was.
+            del files[composer.SERVICE]
+            signed()
+            with self.assertRaisesRegex(ValueError, "does not carry the files"):
+                release.verify_composer({"apex": given})
+            # A stock release has nothing to compare.
+            call.reset_mock()
+            release.verify_composer(None)
+            call.assert_not_called()
 
 
 class Tree(Scratch):

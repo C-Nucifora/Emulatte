@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from subprocess import DEVNULL, check_output, run
@@ -145,6 +146,12 @@ def signers(fs, keys):
     return result
 
 
+def payload_files(directory):
+    """Every file and link below an unpacked APEX payload."""
+    return {str(p.relative_to(directory)): os.readlink(p) if p.is_symlink() else p.read_bytes()
+            for p in sorted(directory.rglob("*")) if p.is_symlink() or p.is_file()}
+
+
 def verify_avb(key):
     """Check hashes, signatures and chains of the images as they will ship."""
     images.call("avbtool", "extract_public_key", "--key", key, "--output", "release.avbpubkey")
@@ -171,7 +178,8 @@ def verify(archive, keys, manifest, patterns, removed):
     images.extract("result/super.img", Path("audit"))
     fingerprint = verify_avb(keys / "avb.pem")
     fs = Path("audit/fs")
-    images.verify_settings(fs, manifest)
+    # The signer changed the composer APEX. release.verify_composer compares what is inside.
+    images.verify_settings(fs, {**manifest, "composer": None})
     for name in removed:
         part, _, rest = name.partition("/")
         if part in target.LAYOUT and (fs / Path(target.LAYOUT[part]).relative_to("fs") / rest).exists():

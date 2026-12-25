@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "remix")]
 
 import audit
+import composer
 import images
 import keys
 import packages
@@ -27,7 +28,6 @@ import remix
 import target
 
 PAYLOAD = HERE.parent / "remix/payload.json"
-COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
 # The signer takes these by option. target.set_misc_info names the rest.
 AVB_OPTIONS = ("vbmeta", "boot", "init_boot", "vbmeta_system", "system_other")
 
@@ -38,6 +38,8 @@ def arguments(argv):
     parser.add_argument("--keys", type=Path, required=True, help="private key folder, see keys.py")
     parser.add_argument("--version", type=int, required=True, help="release number, raised for every release")
     parser.add_argument("--composer", type=Path, help="replacement Ranchu composer APEX")
+    parser.add_argument("--stock-composer", action="store_true",
+                        help="keep Google's composer, which cannot resize a display")
     parser.add_argument("--build", default=remix.DEFAULT_BUILD, help="Android CI build ID")
     parser.add_argument("--target", default=remix.DEFAULT_TARGET, help="Android CI target including variant")
     args = parser.parse_args(argv)
@@ -49,6 +51,8 @@ def arguments(argv):
         parser.error("the release number starts at 1")
     if args.composer:
         args.composer = args.composer.resolve(strict=True)
+    if args.composer and args.stock_composer:
+        parser.error("choose --composer or --stock-composer")
     return args
 
 
@@ -70,21 +74,60 @@ def apex_name(path):
     return json.loads(subprocess.check_output(["deapexer", "info", path], text=True))["name"]
 
 
-def replace_composer(tree, apex):
-    place = tree / "VENDOR/apex" / COMPOSER
-    if apex_name(apex) != apex_name(place):
+def choose_composer(args, manifest):
+    """Decide which composer the release carries. By default it is the development image's."""
+    if args.stock_composer:
+        manifest["composer"] = None
+        print("Composer: stock, as --stock-composer asks. It cannot resize a display.")
+    elif args.composer:
+        manifest["composer"] = {"apex": args.composer}
+        print(f"Composer: {args.composer}, as --composer asks. Nothing here checks how it was built.")
+    elif manifest["composer"]:
+        patches = ", ".join(p.name for p in manifest["composer"]["patches"])
+        print(f"Composer: built here from the pinned source with {patches}, as in the development image.")
+    else:
+        print("Composer: stock. The payload names no composer patch.")
+
+
+def obtain_composer(manifest, cache):
+    """Leave the APEX to install in the composer option, as the repacker does, and stamp it.
+
+    Run inside target.image_layout. The repacker's build reads the stock APEX, the system
+    libraries and the OTA tools from there, and applies the same checks.
+    """
+    option = manifest["composer"]
+    if option and "patches" in option:
+        with remix.step("Build the composer"):
+            option["apex"] = composer.build(option, cache)
+    elif option and apex_name(option["apex"]) != apex_name(Path("fs") / composer.APEX):
         raise ValueError("the replacement composer has another APEX name")
-    shutil.copyfile(apex, place)
+    # The stamp names the APEX before signing changes it, which is the file the pins name.
+    remix.stamp_composer(manifest, option and option["apex"])
+
+
+def verify_composer(option):
+    """Signing gives the composer APEX our keys. Its files must be the ones that went in.
+
+    Run after audit.verify, which unpacks every signed APEX.
+    """
+    if not option:
+        return
+    unsigned, signed = Path("audit/composer"), Path("audit/apex") / (composer.APEX + "!")
+    images.call("deapexer", "--debugfs_path", "ota/bin/debugfs_static",
+                "--fsckerofs_path", "ota/bin/fsck.erofs", "extract", option["apex"], unsigned)
+    expected = audit.payload_files(unsigned)
+    if composer.SERVICE not in expected or audit.payload_files(signed) != expected:
+        raise ValueError(f"the image does not carry the files of {option['apex']}")
+    print(f"The composer in the image has the files of {option['apex']}")
 
 
 def prepare_tree(archive, args, manifest, directory):
     tree = Path("tree")
     subprocess.run(["unzip", "-q", archive, "-x", "IMAGES/*", "-d", tree], check=True)
     patterns = audit.published(Path("ota"), tree)
-    if args.composer:
-        replace_composer(tree, args.composer)
     with target.image_layout(tree) as fs:
         target.enforce_su(fs)
+        obtain_composer(manifest, args.work / "cache/composer")
         payload.install(manifest)
         target.precompile(fs, "policy")
     removed = target.removed()
@@ -133,12 +176,9 @@ def main(argv):
     inputs, _, stock = remix.pins(args)
     inputs.pop(next(n for n in inputs if "-img-" in n))
     manifest = payload.load(PAYLOAD)
-    # replace_composer installs --composer before signing. The repacker's option names patches to
-    # build, and payload.install would look for an APEX that nothing here builds.
-    manifest["composer"] = None
-    print(f"Composer: {args.composer or 'stock, without the resize patch. See --composer.'}")
+    choose_composer(args, manifest)
+    # A given composer that the checkout does not pin marks the revision. One built here is pinned.
     remix.stamp(manifest, args.build, PAYLOAD, args.composer)
-    remix.stamp_composer(manifest, args.composer)
     variant = args.target.rsplit("-", 1)[1]
     manifest["properties"]["system_ext"]["ro.emulatte.stock_variant"] = variant
     print(f"Release {args.version} of stock {args.target} build {args.build}. Compiled code stays {variant}.")
@@ -163,6 +203,7 @@ def main(argv):
             signed = audit.verify("signed.zip", directory, manifest, patterns, removed)
             sums = [f"{remix.sha256(p)}  {p.name}" for p in sorted(Path("result").glob("*.img"))]
             print("\n".join(sums))
+            verify_composer(manifest["composer"])
         name = re.sub(r"[^\w.-]", "", f"player-{args.build}.{args.version}-{Path(tmp).name[8:]}")
         output = args.work / name
         Path("result").rename(output)
