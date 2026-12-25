@@ -1,6 +1,14 @@
-/// Maps ANSI key positions to Android KeyEvent codes for `vdm.key`.
+/// Maps Mac key positions to Android KeyEvent codes for `vdm.key`.
 /// Android's keyboard layout determines the text. This does no IME composition.
 package enum VirtualKeyboard {
+  /// AppKit reports these codes for Fn with the arrows or Delete on a compact keyboard.
+  package static func navigationRemap(_ code: UInt16) -> Bool {
+    switch code {
+    case 0x73, 0x77, 0x74, 0x79, 0x75: true
+    default: false
+    }
+  }
+
   /// Leave Command combinations and system shortcuts to AppKit before calling.
   /// Send each modifier as its own press and release.
   package static func androidKeyCode(for macKeyCode: UInt16) -> Int? {
@@ -21,6 +29,8 @@ package enum VirtualKeyboard {
     // Grave, minus, equals, brackets, backslash, semicolon, quote, comma, period, slash
     0x32: 68, 0x1B: 69, 0x18: 70, 0x21: 71, 0x1E: 72, 0x2A: 73,
     0x29: 74, 0x27: 75, 0x2B: 55, 0x2F: 56, 0x2C: 76,
+    // JIS Yen, underscore (Ro), keypad comma, Eisu and Kana
+    0x5D: 216, 0x5E: 217, 0x5F: 159, 0x66: 212, 0x68: 218,
 
     0x31: 62,  // Space
     0x24: AndroidText.enter, 0x30: AndroidText.tab, 0x35: AndroidText.escape,
@@ -35,9 +45,9 @@ package enum VirtualKeyboard {
     0x3B: 113, 0x3E: 114,  // Control
     0x3A: 57, 0x3D: 58,  // Option maps to Alt.
     0x39: 115,  // Caps Lock
-    // F1 through F12
+    // F1 through F13
     0x7A: 131, 0x78: 132, 0x63: 133, 0x76: 134, 0x60: 135, 0x61: 136,
-    0x62: 137, 0x64: 138, 0x65: 139, 0x6D: 140, 0x67: 141, 0x6F: 142,
+    0x62: 137, 0x64: 138, 0x65: 139, 0x6D: 140, 0x67: 141, 0x6F: 142, 0x69: 326,
 
     0x47: 143,  // Keypad Clear occupies the Num Lock position.
     // Keypad 0 through 9

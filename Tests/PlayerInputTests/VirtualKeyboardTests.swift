@@ -30,8 +30,13 @@ struct VirtualKeyboardTests {
 
   @Test func mapsFunctionKeys() {
     #expect(
-      codes([122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111])
-        == [131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142])
+      codes([122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105])
+        == [131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 326])
+  }
+
+  @Test func mapsJISKeys() {
+    // Yen, underscore (Ro), keypad comma, Eisu and Kana.
+    #expect(codes([93, 94, 95, 102, 104]) == [216, 217, 159, 212, 218])
   }
 
   @Test func keepsKeypadDigitsOperatorsAndEnterDistinct() {
@@ -44,7 +49,7 @@ struct VirtualKeyboardTests {
     arguments: [
       54, 55, 63,  // Command and Fn
       72, 73, 74, 127,  // Volume, mute and power
-      10, 93, 105, 110, UInt16.max,  // ISO, JIS, F13, context menu and unknown
+      10, 107, 110, UInt16.max,  // ISO, F14, context menu and unknown
     ] as [UInt16])
   func leavesSystemAndUnsupportedKeysUnmapped(macKey: UInt16) {
     #expect(VirtualKeyboard.androidKeyCode(for: macKey) == nil)

@@ -11,15 +11,37 @@ struct VirtualKeyPressesTests {
     keys.handle(event, keyCode: code, command: command, function: function)
   }
 
-  @Test mutating func repeatsOnlyWhileThisViewHoldsTheKey() {
+  @Test mutating func leavesRepeatsToAndroidAndReleasesOnce() {
     #expect(send(.keyDown(isRepeat: true), 0) == [])
     #expect(send(.keyDown(isRepeat: false), 0) == [.down(29)])
     #expect(send(.keyDown(isRepeat: false), 0) == [])
-    #expect(send(.keyDown(isRepeat: true), 0) == [.down(29)])
+    #expect(send(.keyDown(isRepeat: true), 0) == [])
     #expect(send(.keyDown(isRepeat: true), 1) == [])
     #expect(send(.keyUp, 0) == [.up(29)])
     #expect(send(.keyUp, 0) == [])
     #expect(send(.keyDown(isRepeat: true), 0) == [])
+  }
+
+  @Test(arguments: [(115, 122), (119, 123), (116, 92), (121, 93), (117, 112)] as [(UInt16, Int)])
+  mutating func compactKeyboardNavigation(mac: UInt16, android: Int) {
+    #expect(send(.flagsChanged(isDown: true), 63, function: true) == [])
+    #expect(send(.keyDown(isRepeat: false), mac, function: true) == [.down(android)])
+    #expect(send(.keyDown(isRepeat: true), mac, function: true) == [])
+    #expect(send(.keyUp, mac, function: true) == [.up(android)])
+    #expect(send(.keyDown(isRepeat: false), mac, function: true) == [.down(android)])
+    #expect(send(.flagsChanged(isDown: false), 63) == [])
+    #expect(send(.keyUp, mac) == [.up(android)])
+    #expect(send(.keyUp, mac) == [])
+  }
+
+  @Test mutating func commandTakesPriorityOverFnNavigation() {
+    #expect(send(.keyDown(isRepeat: false), 115, command: true, function: true) == [])
+    #expect(send(.keyUp, 115, function: true) == [])
+  }
+
+  @Test mutating func plainEscapeStaysEscape() {
+    #expect(send(.keyDown(isRepeat: false), 53) == [.down(111)])
+    #expect(send(.keyUp, 53) == [.up(111)])
   }
 
   @Test mutating func resetForgetsBothKeysAndModifiers() {

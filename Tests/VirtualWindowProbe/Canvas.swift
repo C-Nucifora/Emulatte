@@ -58,7 +58,11 @@ final class Canvas: NSView {
 
   override func keyDown(with event: NSEvent) {
     key(.keyDown(isRepeat: event.isARepeat), event)
-    if event.modifierFlags.contains(.command) || functionDown { super.keyDown(with: event) }
+    if event.modifierFlags.contains(.command)
+      || (functionDown && !VirtualKeyboard.navigationRemap(event.keyCode))
+    {
+      super.keyDown(with: event)
+    }
   }
 
   override func keyUp(with event: NSEvent) { key(.keyUp, event) }

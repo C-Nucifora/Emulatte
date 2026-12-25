@@ -1,4 +1,4 @@
-/// One per virtual window. Only the view that saw a press can repeat or release it.
+/// One per virtual window. Only the view that saw a press can release it.
 package struct VirtualKeyPresses {
   package enum Event {
     case keyDown(isRepeat: Bool)
@@ -27,7 +27,7 @@ package struct VirtualKeyPresses {
     _ event: Event, keyCode: UInt16, command: Bool, function: Bool
   ) -> [Key] {
     // AppKit can swallow key ups during a shortcut. Finish earlier presses now.
-    if command || function {
+    if command || (function && !VirtualKeyboard.navigationRemap(keyCode)) {
       defer { held.removeAll() }
       return held.sorted().map(Key.up)
     }
@@ -36,8 +36,8 @@ package struct VirtualKeyPresses {
     let down: Bool
     switch event {
     case .keyDown(let isRepeat):
-      guard !modifier else { return [] }
-      if isRepeat { return held.contains(code) ? [.down(code)] : [] }
+      // Android repeats held keys itself.
+      guard !modifier, !isRepeat else { return [] }
       down = true
     case .keyUp:
       guard !modifier else { return [] }
