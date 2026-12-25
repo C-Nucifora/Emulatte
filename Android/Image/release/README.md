@@ -27,7 +27,9 @@ Android/Image/release/release.py "$HOME/emulatte-release" \
   --keys /path/to/private/keys --version 1
 ```
 
-Raise `--version` for every release. It ends up in the build fingerprint, which Android compares to notice an update, and in the [rollback indexes](#rollback-indexes).
+Raise `--version` for every release, also if only the patch level changed. It ends up in the build fingerprint, which Android compares to notice an update, and in the [rollback indexes](#rollback-indexes). The fingerprint does not hold the patch level. Two releases with one number look the same to Android, so it skips its update steps.
+
+The tool refuses a number that a `*.facts.json` in the work directory already has. Name the facts file or `manifest.json` of each release published from elsewhere with `--earlier FILE`. The tool cannot know of others.
 
 A release carries the composer of the development image. The tool runs [the repacker's composer build](../composer/README.md) with the patches that [payload.json](../remix/payload.json) names, [our resize patch](../goldfish-hwc3.patch) today. The pins, the control builds, the check of a cached build and [the expected result](../composer/README.md#the-expected-result) are the repacker's. The tool then signs the APEX again with our keys, like every other APEX. The first run downloads about 2.7 GB more into `cache/composer` below the work directory and takes about seven minutes longer.
 
@@ -210,6 +212,17 @@ The tool reads both from the finished images. It prints one line for each check 
 | Not debuggable, and no [service that reports to the host](#services-that-report-to-the-host) regained | The data survives, but others can read it |
 
 A failed line gives the reason with its place in the Android source, and the fix.
+
+### Swap two files in one step
+
+An instance has its own `super.img` and `vbmeta.img`. The engine reads the other seven from the release folder. An update must replace both or neither, and start the engine with the new folder.
+
+| Half done | What the engine's check at the start says |
+| --- | --- |
+| `vbmeta.img` is old, or the folder is | Exit 78, `vendor_boot: hash` |
+| `super.img` is old | **It passes.** Of `super` it checks only `system_other`, which is signed on its own |
+
+In the second case dm-verity should stop Android when it reads the first block, with exit 78 and `super: hash`. Once the new release has run, the old `system_other` gives exit 78 and `rollback` at the start. So write both files under other names, sync them, and record that a swap is under way before you rename the first. After a crash, finish the swap or undo it before the next start.
 
 The tool compares two releases. It cannot see what an app does to its own data, or whether NEW boots.
 
