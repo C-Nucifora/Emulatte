@@ -49,7 +49,39 @@ struct RuntimeGatesTests {
     ).arguments.isEmpty)
   }
 
-  @Test func eachFlagNeedsBothWordsAndConsent() throws {
+  @Test func olderInstancesKeepTheirSettingsAndStartWithLocalAccessOff() throws {
+    try withInstance { instance, store in
+      let old = #"{"image":["virtio-balloon"],"returnFreeMemory":true}"#
+      let features = try JSONDecoder().decode(JSONValue.self, from: Data(old.utf8))
+      store.save(features, as: "features", of: instance)
+      let saved = InstanceFeatures.load(instance, store: store)
+      #expect(saved.image == ["virtio-balloon"])
+      #expect(saved.returnFreeMemory)
+      #expect(!saved.allowLocalNetwork)
+    }
+  }
+
+  @Test func localAccessNeedsEngineSupportAndConsentForThisInstance() throws {
+    try withInstance { instance, store in
+      let other = try store.create(release: nil).id
+      var state = InstanceFeatures.load(instance, store: store)
+      #expect(!state.allowLocalNetwork)
+      for allowed in [false, true, false] {
+        state.allowLocalNetwork = allowed
+        state.save(instance, store: store)
+        #expect(InstanceFeatures.load(instance, store: store) == state)
+        #expect(!InstanceFeatures.load(other, store: store).allowLocalNetwork)
+        for supported in [false, true] {
+          let words: Set<String> = supported ? ["local-network-guard"] : ["loopback-guard"]
+          let options = RuntimeGates.bootOptions(
+            for: instance, engine: words, cameraAuthorized: false, store: store)
+          #expect(options.arguments == (supported && allowed ? ["--allow-local-network"] : []))
+        }
+      }
+    }
+  }
+
+  @Test func cameraAndMemoryNeedBothWordsAndConsent() throws {
     try withInstance { instance, store in try needsBoth(instance, store) }
   }
 
