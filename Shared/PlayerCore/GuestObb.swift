@@ -6,54 +6,6 @@ public struct GuestObbFile: Decodable, Hashable, Sendable {
   public let size: UInt64
 }
 
-/// Android has confirmed the APK install. A lost reply can leave the last rename unconfirmed.
-public struct GameDataFailure: LocalizedError, Sendable {
-  public enum Reason: Equatable, Sendable {
-    case unsupported
-    case needsPermission
-    case needsRestart
-    case cancelled
-    case failed(String)
-  }
-
-  public let reason: Reason
-  public let confirmed: Int
-  public let total: Int
-  public let file: String?
-  /// Names that this archive has copied. Only these can be skipped by a retry.
-  let copied: Set<String>
-
-  public var errorDescription: String? {
-    let detail: String
-    switch reason {
-    case .unsupported:
-      detail = "This Android image cannot copy game data. Update the image."
-    case .needsPermission:
-      detail = """
-        Android needs permission to copy game data. In Emulatte Guest Service settings, \
-        open Install unknown apps and allow this source. Then restart Android.
-        """
-    case .needsRestart:
-      detail = "Android was not ready to copy game data when it started. Restart Android."
-    case .cancelled:
-      detail = "You cancelled the game data transfer."
-    case .failed(let message):
-      detail = message
-    }
-    let state: String
-    if let file {
-      let count = total > 1 ? "Android confirmed \(confirmed) of \(total) game data files. " : ""
-      state = "\(count)Could not confirm \(file)."
-    } else {
-      state = "No game data was copied."
-    }
-    return """
-      The app is installed. \(state) \(detail) \
-      Click Install again to retry. Files that were already copied will be skipped.
-      """
-  }
-}
-
 extension GuestClient {
   func installGameData(
     _ archive: PackageArchive, resuming earlier: GameDataFailure?,
@@ -110,7 +62,7 @@ extension GuestClient {
       {
         reason = .needsPermission
       } else {
-        reason = .failed(error.localizedDescription)
+        reason = error as? GameDataFailure.Reason ?? .failed
       }
       throw GameDataFailure(
         reason: reason, confirmed: confirmed, total: summary.obbFiles.count, file: current,
@@ -127,11 +79,7 @@ extension GuestClient {
     for file in files {
       guard file.size <= room else {
         let needed = files.reduce(UInt64(0)) { $0 + $1.size }
-        let sizes = [free, needed].map {
-          ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file)
-        }
-        throw PlayerError(
-          "Android has \(sizes[0]) free for game data, and this needs \(sizes[1]).")
+        throw GameDataFailure.Reason.insufficientSpace(free: free, needed: needed)
       }
       room -= file.size
       // The file it replaces goes away once the copy is complete.
