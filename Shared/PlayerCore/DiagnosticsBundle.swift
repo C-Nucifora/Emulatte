@@ -35,6 +35,7 @@ public struct DiagnosticsBundle: Sendable {
   private let settings: RuntimeConfiguration
   var support = PlayerPaths.support
   var bundled = BundledRuntime.current
+  var wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   var reports = URL.libraryDirectory.appending(path: "Logs/DiagnosticReports")
 
   public init(settings: RuntimeConfiguration) {
@@ -480,8 +481,8 @@ extension DiagnosticsBundle {
     _ read: @escaping @Sendable (AsyncStream<Value>.Continuation) async -> Void
   ) async -> Value? {
     let (stream, output) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    let timer = Task {
-      try await Task.sleep(for: Self.requestTimeout)
+    let timer = Task { [wait] in
+      try await wait(Self.requestTimeout)
       output.finish()
     }
     let reader = Task.detached {

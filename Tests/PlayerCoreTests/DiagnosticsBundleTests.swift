@@ -337,6 +337,26 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  /// Lets the deadlines pass together, once this many have started. Requests that
+  /// took turns would wait here for good.
+  private actor Deadlines {
+    private(set) var started: [Duration] = []
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private let count: Int
+
+    init(_ count: Int) { self.count = count }
+
+    func wait(_ duration: Duration) async {
+      started.append(duration)
+      if started.count < count {
+        await withCheckedContinuation { held.append($0) }
+      } else {
+        for one in held { one.resume() }
+        held = []
+      }
+    }
+  }
+
   @Test func silentControlSocket() async throws {
     try await withTemporaryFolder { root in
       let server = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -354,17 +374,20 @@ struct DiagnosticsBundleTests {
         }
       }
       try #require(result == 0)
-      try #require(listen(server, 1) == 0)
-      // The connection queues successfully, but nobody accepts it or answers subscribe.
+      try #require(listen(server, 8) == 0)
+      // The connections queue successfully, but nobody accepts them or answers.
       var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
       bundle.runtime = root
       let folder = root.appending(path: "diagnostics")
-      let start = ContinuousClock.now
+      let deadlines = Deadlines(2)
+      bundle.wait = { await deadlines.wait($0) }
+      // Only a deadline can end this, since the socket never answers.
       try await bundle.collect(in: folder)
-      let elapsed = start.duration(to: .now)
-      #expect(elapsed >= DiagnosticsBundle.requestTimeout)
-      #expect(elapsed < .seconds(5))
-      #expect(try contents(folder, "manifest.json").contains("Control socket"))
+      let timeout = DiagnosticsBundle.requestTimeout
+      #expect(await deadlines.started == [timeout, timeout])
+      let manifest = try contents(folder, "manifest.json")
+      #expect(manifest.contains("Control socket"))
+      #expect(manifest.contains("Engine counters unavailable"))
     }
   }
 }

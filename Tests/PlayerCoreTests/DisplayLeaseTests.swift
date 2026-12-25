@@ -5,7 +5,7 @@
 
   @testable import PlayerCore
 
-  @Suite("Display leases")
+  @Suite("Display leases", .timeLimit(.minutes(1)))
   struct DisplayLeaseTests {
     @Test func disconnectClearsTheOwnerButKeepsThePortLockedUntilRelease() throws {
       try withDisplayLocks { locks in
@@ -109,16 +109,15 @@
     }
   }
 
-  /// Takes a lock that was just released, trying for two seconds. A parallel test
-  /// can start a program at that moment. The new process holds a copy of the lock
-  /// until its program runs.
+  /// Takes a lock that was just released. A parallel test can start a program at
+  /// that moment. The new process holds a copy of the lock until its program runs,
+  /// which a busy Mac can put off. Only the suite's time limit ends the attempts.
   func afterRelease<Lock>(_ attempt: () throws -> Lock) throws -> Lock {
-    let deadline = ContinuousClock.now + .seconds(2)
     while true {
       do {
         return try attempt()
       } catch {
-        guard ContinuousClock.now < deadline else { throw error }
+        guard !Task.isCancelled else { throw error }
         usleep(10_000)
       }
     }

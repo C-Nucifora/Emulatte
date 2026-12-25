@@ -82,7 +82,7 @@
       }
     }
 
-    @Test func rotatesWhileTheEngineWrites() async throws {
+    @Test(.timeLimit(.minutes(1))) func rotatesWhileTheEngineWrites() async throws {
       let folder = try makeFolder()
       defer { try? FileManager.default.removeItem(at: folder) }
       let url = folder.appending(path: "engine.log")
@@ -91,10 +91,8 @@
       let output = try log.handle()
       try output.write(contentsOf: Data(repeating: 97, count: 8192))
       // The copy appears before the log is emptied.
-      var waits = 0
-      while try Data(contentsOf: url).count >= 4096, waits < 500 {
+      while try Data(contentsOf: url).count >= 4096 {
         try await Task.sleep(for: .milliseconds(10))
-        waits += 1
       }
       #expect(try Data(contentsOf: old).count > 8192)
       // The same handle carries on at the start of the emptied file.
