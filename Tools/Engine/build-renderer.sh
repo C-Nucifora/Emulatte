@@ -146,7 +146,8 @@ LC_ALL=C awk '
 tests=gfxstream/host/tests
 compile=(xcrun clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=15.0 -isysroot "$sdk")
 if [[ -z ${RENDERER_SKIP_TESTS:-} ]]; then
-    "${compile[@]}" -isystem headers/include "$root/Tests/Renderer/bc_3d_test.cpp" -o "$work/bc_3d_test"
+    "${compile[@]}" -isystem headers/include -x objective-c++ "$root/Tests/Renderer/bc_3d_test.cpp" \
+        -framework Metal -framework Foundation -o "$work/bc_3d_test"
     "$work/bc_3d_test" "$out" 2> "$work/bc_3d_test.log" ||
         { tail -n 30 "$work/bc_3d_test.log" >&2; exit 1; }
 fi

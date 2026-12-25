@@ -1,10 +1,12 @@
 // Compare stdout from bc_3d_test <renderer dir> on the same Mac with each build.
 // The pinned Vulkan-Headers include the C++ bindings. Load only this renderer's Vulkan.
 #define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_METAL_EXT
 #define VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL 0
 #include <vulkan/vulkan_raii.hpp>
 #include <vulkan/vulkan_format_traits.hpp>
 
+#import <Metal/MTLDevice.h>
 #include <dlfcn.h>
 
 #include <array>
@@ -196,17 +198,30 @@ void test(const Physical& gpu) {
 
     const float priority = 1;
     const DeviceQueueCreateInfo queue{{}, family, 1, &priority};
-    const char* subset = "VK_KHR_portability_subset";
+    const char* extensions[] = {"VK_KHR_portability_subset", VK_EXT_METAL_OBJECTS_EXTENSION_NAME};
     for (bool enable : {false, true}) {
-        if (enable && !features.textureCompressionBC) {
-            std::cout << "BC unavailable, skipped enabled device and copies\n";
-            continue;
-        }
         PhysicalDeviceFeatures request;
         request.textureCompressionBC = enable;
-        raii::Device device(gpu, {{}, 1, &queue, 0, nullptr, 1, &subset, &request});
+        raii::Device device(gpu, {{}, 1, &queue, 0, nullptr, 2, extensions, &request});
         std::cout << "created device BC=" << enable << '\n';
-        if (enable) {
+        if (!enable) {
+            // Check the same GPU even if MoltenVK has stopped advertising BC.
+            ExportMetalDeviceInfoEXT metal;
+            ExportMetalObjectsInfoEXT objects{&metal};
+            device.exportMetalObjectsEXT(objects);
+            if (!metal.mtlDevice) throw std::runtime_error("missing Metal device");
+            const bool metalBC = metal.mtlDevice.supportsBCTextureCompression;
+            if (metalBC != features.textureCompressionBC) {
+                throw std::runtime_error("Metal and Vulkan disagree on BC support");
+            }
+            if (!metalBC) {
+                std::cout << "BC unsupported by Metal, skipped enabled device and 3D copies\n";
+                return;
+            }
+            if (copies.empty()) {
+                throw std::runtime_error("BC supported but no 3D BC1, BC2 or BC3 copies to test");
+            }
+        } else {
             for (auto format : copies) roundTrip(gpu, device, family, format);
             std::cout << "3D copies passed=" << copies.size() << '\n';
         }
@@ -229,8 +244,9 @@ int main(int argc, char** argv) try {
     const vk::raii::Context context(getProc);
     const vk::ApplicationInfo app{"bc_3d_test", 0, nullptr, 0, VK_API_VERSION_1_3};
     const char* ext = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    const vk::ExportMetalObjectCreateInfoEXT metal{vk::ExportMetalObjectTypeFlagBitsEXT::eMetalDevice};
     const vk::raii::Instance instance(context, {vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR,
-                                                &app, 0, nullptr, 1, &ext});
+                                                &app, 0, nullptr, 1, &ext, &metal});
     const auto devices = instance.enumeratePhysicalDevices();
     if (devices.empty()) throw std::runtime_error("no physical devices");
     std::cout << "physical devices=" << devices.size() << '\n';
