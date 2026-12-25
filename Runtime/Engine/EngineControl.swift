@@ -17,6 +17,10 @@ import Synchronization
 public final class EngineControl: Sendable {
   public typealias Completion = @Sendable (Result<Void, EngineError>) -> Void
 
+  /// How long `perform` waits for an answer. The engine answers at once, so this
+  /// only ends the wait for one that hangs.
+  public static let replyTimeout = Duration.seconds(30)
+
   private let replies: ReplyQueue
   private let socket: LineSocket
 
@@ -43,20 +47,25 @@ public final class EngineControl: Sendable {
   /// Sends a command and waits for the engine's answer.
   ///
   /// Throws `EngineError`, or `CancellationError` if the task is cancelled.
-  /// Cancelling stops the wait but does not recall a command already sent.
-  public func perform(_ command: EngineCommand) async throws {
-    _ = try await reply(to: command.encoded())
+  /// Cancelling stops the wait but does not recall a command already sent. Once
+  /// `cancel()` returns, a command not sent yet never will be, so whatever the
+  /// caller sends next is the engine's last word.
+  public func perform(_ command: EngineCommand, timeout: Duration = replyTimeout) async throws {
+    _ = try await reply(to: command.encoded(), timeout: timeout)
   }
 
-  func reply(to line: String) async throws -> String {
+  func reply(to line: String, timeout: Duration = replyTimeout) async throws -> String {
     let wait = ReplyWait()
+    let deadline = Task {
+      // Time the Mac spends asleep doesn't count.
+      try await Task.sleep(for: timeout, clock: .suspending)
+      wait.finish(.failure(EngineError.noReply(command: line)))
+    }
+    defer { deadline.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        guard wait.start(continuation) else { return }
-        do {
+        wait.start(continuation) { () throws(EngineError) in
           try replies.expect(line, { wait.finish($0.mapError { $0 }) }) { socket.send(line) }
-        } catch {
-          wait.finish(.failure(error))
         }
       }
     } onCancel: {
@@ -136,32 +145,41 @@ final class ReplyQueue: Sendable {
   }
 }
 
-/// Resumes a continuation once, with the answer or a cancellation, whichever
-/// comes first.
+/// Resumes a continuation once, with the answer, a cancellation or the deadline,
+/// whichever comes first.
 private final class ReplyWait: Sendable {
   private enum State {
     case idle
     case waiting(CheckedContinuation<String, any Error>)
-    case finished
+    case finished(Result<String, any Error>)
   }
 
   private let state = Mutex(State.idle)
 
-  /// False if the task was cancelled before it began to wait.
-  func start(_ continuation: CheckedContinuation<String, any Error>) -> Bool {
-    let started = state.withLock { state in
-      guard case .idle = state else { return false }
-      state = .waiting(continuation)
-      return true
+  /// Sends under the lock that `finish` takes. A cancellation then comes either
+  /// before the command, which is never sent, or after it.
+  func start(
+    _ continuation: CheckedContinuation<String, any Error>, send: () throws(EngineError) -> Void
+  ) {
+    let early = state.withLock { state -> Result<String, any Error>? in
+      if case .finished(let result) = state { return result }
+      do throws(EngineError) {
+        try send()
+        state = .waiting(continuation)
+        return nil
+      } catch {
+        state = .finished(.failure(error))
+        return .failure(error)
+      }
     }
-    if !started { continuation.resume(throwing: CancellationError()) }
-    return started
+    if let early { continuation.resume(with: early) }
   }
 
   func finish(_ result: Result<String, any Error>) {
     let previous = state.withLock { state in
-      defer { state = .finished }
-      return state
+      let previous = state
+      if case .finished = state {} else { state = .finished(result) }
+      return previous
     }
     if case .waiting(let continuation) = previous { continuation.resume(with: result) }
   }

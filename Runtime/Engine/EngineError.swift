@@ -22,6 +22,8 @@ public enum EngineError: Error, Equatable, Sendable {
   case disconnected
   /// Reading or writing failed with this `errno`.
   case transport(code: Int32)
+  /// The engine is still connected but did not answer this command in time.
+  case noReply(command: String)
   /// `close()` was called on this side.
   case closed
 }
@@ -43,6 +45,8 @@ extension EngineError: LocalizedError {
       "The engine closed the connection."
     case .transport(let code):
       "The engine connection failed: \(String(cString: strerror(code)))"
+    case .noReply(let command):
+      "The engine did not answer \"\(command)\"."
     case .closed:
       "The engine connection is closed."
     }

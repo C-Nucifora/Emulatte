@@ -54,6 +54,78 @@
       let lines = try await received.value
       #expect(lines == ["microphone on", "microphone off", "microphone on"])
     }
+
+    /// An answer that comes after the deadline still belongs to its own command.
+    @Test func aSilentEngineEndsTheWaitButNotTheConnection() async throws {
+      let path = FileManager.default.temporaryDirectory
+        .appending(path: "mic-\(UUID().uuidString.prefix(8)).sock").path
+      defer { unlink(path) }
+      let listener = try openControlSocket(at: path)
+      defer { close(listener) }
+      let (gaveUp, signal) = AsyncStream.makeStream(of: Void.self)
+      let engine = Task.detached {
+        let accepted = accept(listener, nil, nil)
+        guard accepted >= 0 else { throw POSIXError(.EIO) }
+        defer { close(accepted) }
+        _ = try readLine(from: accepted)
+        for await _ in gaveUp { break }
+        try writeAll(Data("ok late\n".utf8), to: accepted)
+        _ = try readLine(from: accepted)
+        try writeAll(Data("ok stats\n".utf8), to: accepted)
+      }
+      let control = try EngineControl(socketPath: path)
+      defer { control.close() }
+      await #expect(throws: EngineError.noReply(command: "resume")) {
+        try await control.perform(.resume, timeout: .milliseconds(50))
+      }
+      signal.yield()
+      #expect(try await control.features() == ["stats"])
+      try await engine.value
+    }
+
+    /// The way a pause turns the microphone off while a request to turn it on is
+    /// on its way. The engine must hear off last, or it goes on recording.
+    @Test func aCancelledCommandNeverOvertakesTheNextOne() async throws {
+      let path = FileManager.default.temporaryDirectory
+        .appending(path: "mic-\(UUID().uuidString.prefix(8)).sock").path
+      defer { unlink(path) }
+      let listener = try openControlSocket(at: path)
+      defer { close(listener) }
+      let rounds = 20_000
+      let received: Task<Int, Error> = Task.detached {
+        let accepted = accept(listener, nil, nil)
+        guard accepted >= 0 else { throw POSIXError(.EIO) }
+        defer { close(accepted) }
+        var recording = false
+        var left = 0
+        var round = 0
+        while round < rounds {
+          let line = try readLine(from: accepted)
+          try writeAll(Data("ok\n".utf8), to: accepted)
+          switch line {
+          case "microphone on": recording = true
+          case "microphone off": recording = false
+          default:
+            // A round is over once both of its commands had their chance.
+            if recording { left += 1 }
+            round += 1
+          }
+        }
+        return left
+      }
+      let control = try EngineControl(socketPath: path)
+      defer { control.close() }
+      for round in 0..<rounds {
+        let turnOn = Task.detached { try await control.perform(.microphone(true)) }
+        for _ in 0..<(round % 400) { _ = Task.isCancelled }
+        turnOn.cancel()
+        control.post(.microphone(false))
+        _ = await turnOn.result
+        control.post(.motionOff)
+      }
+      let left = try await received.value
+      #expect(left == 0)
+    }
   }
 
   func openControlSocket(at path: String) throws -> Int32 {
