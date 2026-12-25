@@ -38,6 +38,10 @@ public enum AndroidLocationSetting: Equatable, Sendable {
 public struct LocationFeedMachine: Sendable {
   private enum Session { case detached, active, suspended }
 
+  /// Counts the times Android came up or resumed. A command's failure counts only
+  /// for the run that sent it.
+  public private(set) var run = 0
+
   /// What Off sends. The engine cannot say "no fix": once it stops answering,
   /// Android repeats the last position it read, which may be the Mac's. This
   /// replaces that with the guest's own built-in place (Mountain View) and a
@@ -63,6 +67,7 @@ public struct LocationFeedMachine: Sendable {
   ) -> [LocationEffect] {
     guard session == .detached else { return [] }
     session = .active
+    run += 1
     choice = stored
     return apply(byUser: false, authorization)
   }
@@ -114,6 +119,7 @@ public struct LocationFeedMachine: Sendable {
   {
     guard session == .suspended else { return [] }
     session = .active
+    run += 1
     return apply(byUser: false, authorization)
   }
 
@@ -154,8 +160,8 @@ public struct LocationFeedMachine: Sendable {
     return [.send(.location(fix))]
   }
 
-  public mutating func sendFailed() {
-    if session == .active { status = .sendFailed }
+  public mutating func sendFailed(in run: Int) {
+    if session == .active, run == self.run { status = .sendFailed }
   }
 
   public mutating func androidAnswered(enabled: Bool, _ answer: AndroidLocationSetting) {

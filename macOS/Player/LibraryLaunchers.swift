@@ -31,10 +31,10 @@ extension LibraryModel {
   /// A finished task keeps its icon until the app changes.
   func icon(for app: GuestApp) async -> LauncherIconCache.Rendered? {
     let package = app.package
-    if let task = iconTasks[package] { return await task.value }
-    guard let record = session.record, session.ready else { return nil }
-    let task = Task { () -> LauncherIconCache.Rendered? in
-      guard
+    return await iconResults.value(
+      for: package, version: app.versionCode, keep: { icons[package] = $0.preview }
+    ) { [self] in
+      guard let record = session.record, session.ready,
         let icon = try? await record.guest.icon(
           package: package, size: AndroidIcon.requestedPixels),
         let rendered = try? await iconCache.render(
@@ -42,13 +42,8 @@ extension LibraryModel {
           version: app.versionCode),
         record.id == session.record?.id
       else { return nil }
-      icons[package] = rendered.preview
       return rendered
     }
-    iconTasks[package] = task
-    let rendered = await task.value
-    if rendered == nil, iconTasks[package] == task { iconTasks[package] = nil }
-    return rendered
   }
 
   /// Launcher work waits for locks, `codesign` and Security's own threads. On

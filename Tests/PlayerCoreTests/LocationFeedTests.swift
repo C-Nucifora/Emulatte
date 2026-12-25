@@ -46,6 +46,26 @@ struct LocationFeedTests {
     #expect(machine.status == .fixed)
   }
 
+  @Test func aLateFailureBelongsToTheRunThatSentIt() {
+    var machine = running()
+    let first = machine.run
+    machine.sendFailed(in: first)
+    #expect(machine.status == .sendFailed)
+    _ = machine.suspend()
+    machine.sendFailed(in: first)
+    #expect(machine.status == .paused)
+    _ = machine.resume(authorization: unread())
+    machine.sendFailed(in: first)
+    #expect(machine.status == .off)
+
+    _ = machine.detach()
+    _ = machine.attach(LocationChoice(), authorization: unread())
+    machine.sendFailed(in: first)
+    #expect(machine.status == .off)
+    machine.sendFailed(in: machine.run)
+    #expect(machine.status == .sendFailed)
+  }
+
   @Test func fixedWithoutAPlaceBehavesLikeOff() {
     var machine = running()
     let choice = LocationChoice(mode: .fixed)
@@ -228,7 +248,7 @@ struct LocationFeedTests {
     #expect(machine.status == .paused)
     #expect(machine.android == .unknown)
     machine.androidAnswered(enabled: true, .failed)
-    machine.sendFailed()
+    machine.sendFailed(in: machine.run)
     #expect(machine.android == .unknown)
     #expect(machine.status == .paused)
     #expect(machine.suspend() == [])
@@ -272,7 +292,7 @@ struct LocationFeedTests {
     var machine = running(choice)
     #expect(machine.attach(LocationChoice(), authorization: unread()) == [])
     #expect(machine.choice == choice)
-    machine.sendFailed()
+    machine.sendFailed(in: machine.run)
     #expect(machine.status == .sendFailed)
     #expect(machine.detach() == [])
   }

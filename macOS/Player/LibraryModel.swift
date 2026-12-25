@@ -65,7 +65,7 @@ final class LibraryModel: ObservableObject {
   private var launchTasks: [String: Task<Void, Never>] = [:]
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
-  var iconTasks: [String: Task<LauncherIconCache.Rendered?, Never>] = [:]
+  let iconResults = NewestResults<String, LauncherIconCache.Rendered>()
   /// Launchers rebuilt after a failed check, until one there passes.
   var rebuilt: Set<String> = []
   var launcherLock: LauncherLock?
@@ -139,7 +139,7 @@ final class LibraryModel: ObservableObject {
       self?.launchTasks.removeAll()
       self?.syncTask?.cancel()
       self?.syncTask = nil
-      self?.iconTasks.removeAll()
+      self?.iconResults.removeAll()
       self?.settled = SettledLaunchers()
       self?.opening.removeAll()
       self?.icons.removeAll()
@@ -348,7 +348,7 @@ final class LibraryModel: ObservableObject {
         }
         // Ask Android again for the icons of the apps that changed.
         for app in settled.changed(in: session.library.map({ launcherApp($0) })) {
-          iconTasks[app.package] = nil
+          iconResults.forget(app.package)
         }
         syncLaunchers()
       } catch is CancellationError {

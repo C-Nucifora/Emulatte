@@ -87,9 +87,10 @@ final class LocationFeed: ObservableObject {
     for effect in effects {
       switch effect {
       case .send(let command):
+        let current = machine.run
         control?.post(command) { [weak self] result in
           guard case .failure = result else { return }
-          Task { @MainActor in self?.machine.sendFailed() }
+          Task { @MainActor in self?.machine.sendFailed(in: current) }
         }
       case .setAndroidLocation(let enabled):
         switchAndroidLocation([enabled])
