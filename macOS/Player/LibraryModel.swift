@@ -313,8 +313,7 @@ final class LibraryModel: ObservableObject {
       }
       guard record.id == session.record?.id else { return }
       if let package = packages.recordInstall(result, for: item.id) {
-        // An earlier click used the previous label, version and icon.
-        cancelLaunches { $0.package == package }
+        cancelLauncherWork(for: package)
         settled.installed(package)
         iconResults.forget(package)
         icons[package] = nil
@@ -403,7 +402,15 @@ final class LibraryModel: ObservableObject {
     }
   }
 
-  func cancelLaunches(where obsolete: (GuestApp) -> Bool) {
+  /// The old list can no longer supply an icon or a label. Don't wait for a
+  /// successful refresh to stop a publish that's still waiting on the lock.
+  func cancelLauncherWork(for package: String) {
+    syncTask?.cancel()
+    syncTask = nil
+    cancelLaunches { $0.package == package }
+  }
+
+  private func cancelLaunches(where obsolete: (GuestApp) -> Bool) {
     for (app, task) in launchTasks where obsolete(app) {
       task.cancel()
       launchTasks[app] = nil
