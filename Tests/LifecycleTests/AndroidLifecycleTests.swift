@@ -69,6 +69,18 @@ struct AndroidLifecycleTests {
     #expect(policy.handle(.activityChanged, in: state) == .none)
   }
 
+  @Test mutating func disablingAutomaticPauseForgetsTheLastAppClose() {
+    state.phase = .running
+    state.pauseAfterLastApp = true
+    #expect(AndroidLifecycle.idleGrace == .seconds(10))
+    #expect(policy.handle(.appClosed, in: state) == .schedulePause)
+    state.pauseAfterLastApp = false
+    #expect(policy.handle(.activityChanged, in: state) == .cancelPause)
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    state.pauseAfterLastApp = true
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+  }
+
   @Test mutating func rechecksWindowsWorkAndPreferences() {
     state.phase = .running
     state.keepReady = true
