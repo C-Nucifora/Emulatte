@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(TESTS / "UISmoke"), str(TESTS / "Fixtures")]
@@ -56,8 +57,9 @@ class InstanceLayoutTests(unittest.TestCase):
         return self.engine("update", images, "--instance", self.instance, "--avb-key", self.key,
                            "--label", label, **environment)
 
-    def revert(self):
-        return self.engine("update", "--revert", "--instance", self.instance, "--avb-key", self.key)
+    def revert(self, *options):
+        return self.engine("update", "--revert", "--instance", self.instance, "--avb-key", self.key,
+                           *options)
 
     def test_first_start_makes_a_confirmed_instance(self):
         self.assertEqual(self.state(), dict(state="none", clone="yes"))
@@ -70,6 +72,7 @@ class InstanceLayoutTests(unittest.TestCase):
         self.assertEqual(state["data-size"], str(1 << 30))
         self.assertEqual(state["patch-boot"], "2026-11-05")
         self.assertNotIn("attempts", state)
+        self.assertNotIn("started", state)
         folder = instances.disks(self.instance, int(state["current"]))
         self.assertEqual(sorted(path.name for path in folder.iterdir()),
                          sorted(instances.SYSTEM + instances.DATA + ("started",)))
@@ -110,6 +113,8 @@ class InstanceLayoutTests(unittest.TestCase):
         pending = self.state()
         self.assertEqual((pending["state"], pending["rollback"]), ("pending", "1001"))
         code, _, error = self.engine("update", "--revert", *checks, 1002)
+        self.assertEqual((code, error), (78, "error: verified boot: vbmeta: rollback: simulated"))
+        code, _, error = self.revert("--avb-min-rollback", 1002, "--if-unstarted", pending["current"])
         self.assertEqual((code, error), (78, "error: verified boot: vbmeta: rollback: simulated"))
         self.assertEqual(self.state(), pending)
         self.assertEqual(len(list(self.instance.glob("disks-*"))), 2)
@@ -155,6 +160,104 @@ class InstanceLayoutTests(unittest.TestCase):
         instances.asked_to_stop(self.instance)
         self.assertEqual(self.state()["attempts"], "1")
 
+    def assert_guard_refused(self, number):
+        before = self.state()
+        code, _, error = self.revert("--if-unstarted", number)
+        self.assertEqual(code, 80, error)
+        self.assertTrue(error.startswith("error: update: not-unused: "), error)
+        self.assertEqual(self.state(), before)
+        for name in ("current", "previous"):
+            self.assertTrue(instances.disks(self.instance, int(before[name])).is_dir())
+
+    def test_a_normal_stop_does_not_make_used_disks_safe_to_discard(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        self.start(self.images(1002))
+        instances.asked_to_stop(self.instance)
+        state = self.state()
+        self.assertEqual((state["attempts"], state["started"]), ("0", "yes"))
+        self.assert_guard_refused(state["current"])
+        with open(instances.disks(self.instance, int(state["current"])) / "userdata.img", "rb") as disk:
+            self.assertEqual(disk.readline(), b"opened by second\n")
+        self.assertEqual(self.revert()[0], 0)
+
+    def test_automatic_revert_requires_the_same_unused_disks_under_lock(self):
+        self.start(self.images(1001))
+        before = self.state()
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        self.assertEqual(pending["started"], "no")
+        current = pending["current"]
+        self.assert_guard_refused(pending["previous"])
+        with instances.lock(self.instance):
+            code, _, error = self.revert("--if-unstarted", current)
+            self.assertEqual(code, 81)
+            self.assertIn("instance: busy", error)
+        self.assertEqual(self.state(), pending)
+        self.assertEqual(self.revert("--avb-min-rollback", 1001, "--if-unstarted", current)[0], 0)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.update(self.images(1003))[0], 0)
+        self.assert_guard_refused(current)
+
+    def test_an_interrupted_start_counts_even_without_a_marker(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        kind, manifest, _ = instances.read(self.instance)
+        self.assertEqual(kind, "pending")
+        manifest["attempts"] = 1
+        instances.save(self.instance, manifest)
+        self.assertEqual(self.state()["started"], "yes")
+        self.assert_guard_refused(manifest["current"])
+
+    def test_an_uncertain_marker_does_not_permit_automatic_revert(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        current = int(self.state()["current"])
+        with patch.object(Path, "lstat", side_effect=PermissionError):
+            with self.assertRaisesRegex(instances.Refusal, "update: not-unused"):
+                instances.revert(self.instance, self.key, if_unstarted=current)
+        folder = instances.disks(self.instance, current)
+        (folder / "started").symlink_to("missing")
+        self.assert_guard_refused(current)
+
+    def test_automatic_revert_keeps_both_releases_if_a_disk_is_missing_or_truncated(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        state = self.state()
+        current = state["current"]
+        manifest = self.instance / instances.MANIFEST
+        before = manifest.read_bytes()
+        folders = [instances.disks(self.instance, int(state[field])) for field in ("current", "previous")]
+        for folder in folders:
+            for name in ("userdata.img", "metadata.img", "super.img"):
+                with self.subTest(folder=folder, name=name):
+                    disk = folder / name
+                    saved = self.root / name
+                    disk.rename(saved)
+                    if name != "super.img":
+                        disk.write_bytes(b"short")
+                    code, _, error = self.revert("--if-unstarted", current)
+                    self.assertEqual(code, 80, error)
+                    self.assertTrue(error.startswith("error: update: not-unused: "), error)
+                    self.assertEqual(manifest.read_bytes(), before)
+                    self.assertTrue(all(path.is_dir() for path in folders))
+                    if name == "userdata.img":
+                        self.assertEqual(self.revert()[0], 81)
+                    saved.replace(disk)
+        self.assertEqual(self.state(), state)
+
+    def test_guard_is_only_valid_for_revert(self):
+        self.start(self.images(1001))
+        before = self.state()
+        base = ("--instance", self.instance, "--avb-key", self.key)
+        for args in [("state", "--instance", self.instance, "--if-unstarted", 1),
+                     ("update", self.images(1002), *base, "--if-unstarted", 1),
+                     ("update", "--revert", *base, "--if-unstarted", "bad")]:
+            self.assertNotEqual(self.engine(*args)[0], 0)
+        for bad in ["0", "-1", "+1", "1.0", "4294967296"]:
+            self.assertIn("expected a positive disk number", self.revert("--if-unstarted", bad)[2])
+        self.assertEqual(self.state(), before)
+
     def test_going_back_restores_the_old_release_and_its_data(self):
         self.start(self.images(1001))
         before = self.state()
@@ -178,8 +281,9 @@ class InstanceLayoutTests(unittest.TestCase):
         self.assertEqual(refused.exception.code, 78)
         self.assertEqual(refused.exception.line, "error: verified boot: vbmeta: hash: simulated")
         # The checks come before the count.
-        self.assertEqual(self.state()["attempts"], "0")
-        self.assertEqual(self.revert()[0], 0)
+        pending = self.state()
+        self.assertEqual((pending["attempts"], pending["started"]), ("0", "no"))
+        self.assertEqual(self.revert("--if-unstarted", pending["current"])[0], 0)
 
     def test_failures_while_an_update_waits_have_their_own_codes(self):
         self.start(self.images(1001))

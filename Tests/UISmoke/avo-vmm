@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
@@ -253,9 +253,15 @@ def check_smoke_settings(parser, args):
             parser.error("A development build passed a rollback limit")
 
 
+def disk_number(text):
+    if not text.isascii() or not text.isdecimal() or not 0 < int(text) < 2**32:
+        raise argparse.ArgumentTypeError("expected a positive disk number")
+    return int(text)
+
+
 def change(argv):
     """`state`, `update` and `update --revert`, which start nothing."""
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("mode", choices=["state", "update"])
     parser.add_argument("images", type=Path, nargs="?")
     parser.add_argument("--instance", required=True, type=Path)
@@ -263,7 +269,10 @@ def change(argv):
     parser.add_argument("--avb-min-rollback", type=int, default=0)
     parser.add_argument("--label")
     parser.add_argument("--revert", action="store_true")
+    parser.add_argument("--if-unstarted", type=disk_number)
     args = parser.parse_args(argv)
+    if args.if_unstarted is not None and (args.mode != "update" or not args.revert):
+        parser.error("--if-unstarted requires update --revert")
     instances.check_folder(args.instance)
     if args.mode == "update":
         if not args.avb_key or bool(args.images) == args.revert:
@@ -271,7 +280,10 @@ def change(argv):
         check_smoke_settings(parser, args)
         try:
             if args.revert:
-                instances.revert(args.instance, args.avb_key, args.avb_min_rollback)
+                instances.revert(args.instance, args.avb_key, args.avb_min_rollback, args.if_unstarted)
+                if path := os.environ.get("SMOKE_TRACE"):
+                    with open(path, "a") as trace:
+                        print(json.dumps(dict(ifUnstarted=args.if_unstarted)), file=trace)
             else:
                 instances.update(args.instance, args.images, args.avb_key, args.label,
                                  args.avb_min_rollback)

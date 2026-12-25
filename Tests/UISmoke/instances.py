@@ -63,7 +63,21 @@ def disks(instance, number):
     return instance / ("disks-%d" % number)
 
 
-def read(instance):
+def started(folder, attempts):
+    """A recorded attempt counts even if the engine stopped before writing its marker."""
+    if attempts != 0:
+        return True
+    try:
+        (folder / "started").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # If the marker cannot be checked, keep both releases.
+        pass
+    return True
+
+
+def read(instance, *, guarded=False):
     """The state word, the manifest if it is readable, and the reason for damage."""
     if (instance / "disks.manifest").exists() or (instance / "userdata.img").exists():
         return "old-layout", None, None
@@ -86,6 +100,12 @@ def read(instance):
             return "damaged", None, "disks"
         if (folder / "userdata.img").stat().st_size != size:
             return "damaged", None, "disks"
+        if guarded:
+            # The other simulated data disks have a fixed size.
+            if folder.is_symlink() or any((folder / name).is_symlink() for name in SYSTEM + DATA):
+                return "damaged", None, "disks"
+            if any((folder / name).stat().st_size != 1 << 20 for name in DATA if name != "userdata.img"):
+                return "damaged", None, "disks"
     if set(folders) != {"disks-%d" % number for number in named}:
         return "damaged", None, "unknown-disks"
     if current is None:
@@ -94,7 +114,7 @@ def read(instance):
 
 
 def state_line(instance):
-    kind, manifest, reason = read(instance)
+    kind, manifest, reason = read(instance, guarded=True)
     clone = os.environ.get("SMOKE_CLONE", "yes")
     if kind == "none":
         return "state=none clone=" + clone
@@ -105,6 +125,8 @@ def state_line(instance):
     fields = ["state=" + kind]
     if previous:
         fields.append("attempts=%d" % manifest["attempts"])
+        used = started(disks(instance, current), manifest["attempts"])
+        fields.append("started=" + ("yes" if used else "no"))
     fields += ["current=%d" % current, "label=" + labels[str(current)], "vbmeta=" + "5b" * 32]
     release = facts(disks(instance, current))
     if manifest["boot"] == "green":
@@ -326,14 +348,21 @@ def make_update(instance, images, key, label, minimum):
     os.replace(partial, disks(instance, number))
 
 
-def revert(instance, key, minimum=0):
+def revert(instance, key, minimum=0, if_unstarted=None):
     """`update --revert`. The old folder is current again and the new one goes."""
     with lock(instance):
-        go_back(instance, key, minimum)
+        go_back(instance, key, minimum, if_unstarted)
 
 
-def go_back(instance, key, minimum):
-    kind, manifest, _ = read(instance)
+def go_back(instance, key, minimum, if_unstarted):
+    try:
+        kind, manifest, _ = read(instance, guarded=if_unstarted is not None)
+    except OSError as error:
+        if if_unstarted is None:
+            raise
+        raise Refusal(80, "update", "not-unused", "cannot check the disks") from error
+    if if_unstarted is not None and kind == "damaged":
+        raise Refusal(80, "update", "not-unused", "cannot verify the pending disks")
     unusable(kind)
     if kind == "none":
         raise Refusal(81, "instance", "none")
@@ -341,6 +370,9 @@ def go_back(instance, key, minimum):
         raise Refusal(80, "update", "not-pending", "nothing to go back from")
     key_matches(instance, manifest, key)
     new, old = manifest["current"], manifest["previous"]
+    if if_unstarted is not None and (new != if_unstarted
+                                     or started(disks(instance, new), manifest["attempts"])):
+        raise Refusal(80, "update", "not-unused", "the current disks changed or may have been used")
     print("checking the previous images")
     previous = facts(disks(instance, old))
     if previous["rollback"] < minimum:
