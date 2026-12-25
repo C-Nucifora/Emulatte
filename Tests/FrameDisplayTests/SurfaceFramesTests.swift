@@ -255,6 +255,67 @@ struct SurfaceFramesTests {
     #expect(view.presenter == nil)
   }
 
+  /// Rule 22. The layout line may have been on its way before the accept, so the
+  /// producer has to hear that the view left the pool.
+  @MainActor @Test func aRingLayoutOverAPoolTellsTheProducer() throws {
+    let view = FrameDisplayView(frame: .zero)
+    let log = SurfaceLog()
+    let frames = try pool(surfaceOffer(), log)
+    let waiting = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 0)
+    view.install(frames)
+    view.signalNewFrame(waiting)
+    try withFrameMemory(frames.layout) { name, _ in
+      try view.map(sharedMemoryName: name, layout: frames.layout)
+    }
+    guard case .ring = view.presenter?.source else {
+      Issue.record("The ring should have replaced the pool")
+      return
+    }
+    // The frame that waited goes back first, then the pool itself.
+    #expect(log.commands == [.release(waiting), .fallback(frames.id)])
+    // Whatever the pool is still sent is not this view's any more.
+    view.signalNewFrame(EngineSurfaceFrame(id: frames.id, sequence: 2, slot: 1))
+    #expect(log.commands.count == 2)
+  }
+
+  /// A newer pool retires the older one by its accept alone, and a ring layout
+  /// with no pool under it has nobody to tell.
+  @MainActor @Test func onlyLeavingAPoolForARingIsAFallback() throws {
+    let view = FrameDisplayView(frame: .zero)
+    let log = SurfaceLog()
+    let first = try pool(surfaceOffer(), log)
+    let second = try pool(surfaceOffer(generation: 2), log)
+    try withFrameMemory(first.layout) { name, _ in
+      try view.map(sharedMemoryName: name, layout: first.layout)
+    }
+    view.install(first)
+    view.install(second)
+    #expect(log.commands.isEmpty)
+  }
+
+  /// Rule 21. A new stream repeats the event of every lent slot.
+  @Test func aRepeatedLeaseIsIgnoredWhileItWaitsAndWhileItIsRead() throws {
+    let log = SurfaceLog()
+    let frames = try pool(surfaceOffer(), log)
+    let read = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 1)
+    let waiting = EngineSurfaceFrame(id: frames.id, sequence: 2, slot: 0)
+    #expect(frames.publish(read))
+    let queue = try #require(device.makeCommandQueue())
+    let commands = try #require(queue.makeCommandBuffer())
+    #expect(frames.encode(to: try target(), commands: commands) == 1)
+    #expect(frames.publish(waiting))
+
+    // Metal still reads the first and the second waits. Both are the same leases again.
+    #expect(!frames.publish(read))
+    #expect(!frames.publish(waiting))
+    #expect(frames.hasFrame)
+    #expect(log.commands.isEmpty)
+
+    commands.commit()
+    commands.waitUntilCompleted()
+    #expect(log.commands == [.release(read)])
+  }
+
   @MainActor @Test func fallbackKeepsTheMappedRing() throws {
     let view = FrameDisplayView(frame: .zero)
     let frames = try pool(surfaceOffer(), SurfaceLog())

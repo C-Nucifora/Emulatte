@@ -146,6 +146,39 @@ struct SurfacePresenterTests {
     #expect(!presenter.countUnreported(0))
   }
 
+  /// Rule 16. A frame that arrives is drawn, never answered with a refresh. Only a
+  /// forced draw with nothing to draw asks, as when a window is uncovered.
+  @Test func aNewFrameIsNeverAnsweredWithARefresh() throws {
+    let frames = try pool()
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+    descriptor.usage = [.renderTarget, .shaderRead]
+    let target = try #require(queue.device.makeTexture(descriptor: descriptor))
+    let commands = try #require(queue.makeCommandBuffer())
+    #expect(frames.encode(to: target, commands: commands) == 1)
+    commands.commit()
+    commands.waitUntilCompleted()
+    // The frame was drawn off screen, so the pool has not heard that it was shown.
+    let presenter = FramePresenter(
+      source: .surfaces(frames), commandQueue: queue, drawables: { nil })
+    presenter.setVisible(true)
+    func refreshes() -> Int { log.commands.filter { $0 == .refresh(frames.id) }.count }
+
+    // What `signalNewFrame` does after a frame arrives: an unforced draw.
+    presenter.render(force: false)
+    #expect(refreshes() == 0)
+    // Taking the frame as shown tells the pool and asks nothing.
+    for _ in 1..<FramePresenter.unreportedLimit { _ = presenter.settle(0, sequence: 1) }
+    #expect(refreshes() == 0)
+
+    presenter.render(force: true)
+    #expect(refreshes() == 1)
+    // Hidden, even a forced draw asks nothing.
+    presenter.setVisible(false)
+    presenter.render(force: true)
+    #expect(refreshes() == 1)
+  }
+
   /// A recording reads each frame here, while its slot is still lent to the pool.
   @Test func aDrawnSurfaceFrameIsLentToTheTap() throws {
     let frames = try pool()

@@ -200,12 +200,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     visible = visibleDisplay != nil
     if WindowEvents.shared.update(self), wasVisible && !visible {
       input.releaseInput()
-      // Open rule in SurfaceProtocol: what the producer does for a display that
-      // has an accepted pool and no subscriber. Until the engine's author settles
-      // it, a pool stays mapped while its window is hidden. The view goes on
-      // taking each frame it is lent and giving the slot back. The input size
-      // stays too, because the pool has shown its first frame and no later one
-      // would set the size again.
+      // Rules 20 to 22 of SurfaceProtocol: a hidden window keeps its accepted
+      // pool. The producer publishes nothing meanwhile and gives a current frame
+      // when this window is seen again, in the same pool. So the pool stays
+      // mapped, and so does the input size, because the pool has shown its first
+      // frame and no later one would set the size again.
       guard !frames.hasSurfaces else { return }
       // The window can still be seen, in Mission Control or as it is uncovered,
       // so it keeps its last picture. The layout may change while nobody

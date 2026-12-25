@@ -77,6 +77,11 @@ public final class FrameDisplayView: NSView {
   public func map(sharedMemoryName: String, layout: FrameLayout) throws {
     guard let commandQueue else { throw FrameDisplayError.metalUnavailable }
     let ring = try SharedFrameRing(name: sharedMemoryName, layout: layout)
+    // Rule 22 of SurfaceProtocol: a ring layout for a display with an accepted
+    // pool means the pool ended, unless the line was on its way before the
+    // accept. The producer cannot tell which the view saw, so a view that
+    // leaves a pool for a ring always says so. For an ended pool it changes nothing.
+    presenter?.source.pool?.fail()
     connecting = nil
     fallbackRing = ring
     fallbackFirstFrame = nil
