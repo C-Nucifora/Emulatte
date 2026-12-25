@@ -78,19 +78,17 @@ public final class TextInputSession {
           self?.connection = connection
           while true {
             let event = try await connection.next()
-            guard let self else { return connection.close() }
+            guard !Task.isCancelled, let self else { return connection.close() }
             self.receive(event)
           }
-        } catch is CancellationError {
-          return
-        } catch GuestError.rejected {
-          // An older guest service does not know the operation. Asking again cannot help.
-          self?.disconnected()
-          return
         } catch {
-          // The guest service may be starting or restarting.
+          // The watchdog cancels only the socket. If stop() cancelled this task,
+          // a new session may already be using the same delegate.
+          guard !Task.isCancelled else { return }
+          self?.disconnected()
+          // An older guest service does not know the operation. Asking again cannot help.
+          if case GuestError.rejected = error { return }
         }
-        self?.disconnected()
         guard let delay = self?.retryDelay else { return }
         do { try await Task.sleep(for: delay) } catch { return }
       }

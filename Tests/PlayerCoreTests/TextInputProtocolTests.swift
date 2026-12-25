@@ -1,6 +1,7 @@
 #if os(macOS)
   import CoreGraphics
   import Foundation
+  import Synchronization
   import Testing
 
   @testable import PlayerCore
@@ -243,6 +244,47 @@
         })
     }
 
+    @Test func stoppingAndStartingAgainKeepsTheNewEditor() async throws {
+      try await withTemporaryFolder { runtime in
+        let count = Mutex(0)
+        try await withGuest(
+          in: runtime, connections: 2,
+          script: { guest in
+            let sequence = count.withLock {
+              $0 += 1
+              return $0
+            }
+            try guest.expectRequest(["v": 1, "op": "text.attach", "port": 1])
+            try guest.reply(Self.ready)
+            try guest.reply(
+              #"{"v":1,"ok":true,"event":"editor","display":1,"package":"com.example.notes","#
+                + #""inputType":1,"imeOptions":4,"password":false,"restart":false}"#)
+            try guest.expectRequest(["v": 1, "op": "commit", "seq": sequence, "text": "a"])
+            try guest.reply(#"{"v":1,"ok":true,"event":"applied","seq":\#(sequence)}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let probe = await SessionProbe(client: client, port: 1)
+            await probe.start()
+            for sequence in 1...2 {
+              if sequence == 2 {
+                await MainActor.run {
+                  probe.session.stop()
+                  probe.session.start()
+                }
+                #expect(await probe.next() == .lost)
+              }
+              #expect(
+                await probe.next()
+                  == .editor(package: "com.example.notes", inputType: 1, imeOptions: 4, action: nil))
+              #expect(await probe.session.commit("a", replacing: 0) == UInt64(sequence))
+              #expect(await probe.next() == .applied(UInt64(sequence)))
+            }
+            await probe.session.stop()
+          })
+      }
+    }
+
     @Test func aGuestThatStopsAnsweringIsDroppedAndNumbersKeepGrowing() async throws {
       try await withGuest(
         script: { guest in
@@ -319,8 +361,7 @@
     }
 
     let session: TextInputSession
-    private var calls: [Call] = []
-    private var waiter: CheckedContinuation<Call, Never>?
+    private let calls = AsyncStream.makeStream(of: Call.self)
 
     init(client: GuestClient, port: Int) {
       session = TextInputSession(guest: client, port: port)
@@ -329,16 +370,14 @@
 
     func start() { session.start() }
 
-    /// The next thing the session told its delegate, in order.
-    func next() async -> Call {
-      if !calls.isEmpty { return calls.removeFirst() }
-      return await withCheckedContinuation { waiter = $0 }
+    /// Let the suite's time limit interrupt a wait for a missing callback.
+    func next() async -> Call? {
+      var iterator = calls.stream.makeAsyncIterator()
+      return await iterator.next()
     }
 
     private func record(_ call: Call) {
-      guard let waiter else { return calls.append(call) }
-      self.waiter = nil
-      waiter.resume(returning: call)
+      calls.continuation.yield(call)
     }
 
     func textInputEditorChanged(
