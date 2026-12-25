@@ -42,13 +42,34 @@ The result is a `player-*` folder with the nine images. Beside it are the engine
 1. Checks every input against [the repacker's pins](../remix/inputs.ini).
 2. Builds the composer from its own pinned sources, unless an option chose another one.
 3. Installs [the repacker's payload](../remix/payload.json) into the target files. The guest service, overlays, properties, allowlist, SELinux rules and composer are the ones in the development image.
-4. Sets the properties a `user` build sets, names the product `aosp_player_cf_arm64` and the device `player_arm64`, and drops the files in [removed.txt](removed.txt).
+4. Sets the properties a `user` build sets, names the product `aosp_player_cf_arm64` and the device `player_arm64`, drops the files in [removed.txt](removed.txt) and takes out [three services](#services-that-report-to-the-host).
 5. Makes the `su` domain enforcing, compiles the policy with its neverallow checks and installs the result as the precompiled policy. Init then has no reason to compile it at boot.
 6. Signs with `sign_target_files_apks` and a mapping for every key in [keys.txt](keys.txt).
 7. Builds the images with `img_from_target_files` and adds the stock empty `userdata.img`.
 8. Unpacks the finished images and stops if a check fails.
 
 The checks cover AVB hashes, signatures and chains with our key, the engine's own rules, [verify-images.sh](../verify-images.md) against the signed archive, the signer of every APK and APEX including nested APKs, the policy, the removed files and a search for published test keys. Signing changes the composer APEX, so the tool unpacks the signed one and compares every file in it with the APEX that went in.
+
+## Services that report to the host
+
+Three services come with Cuttlefish and send Android's inside to the machine it runs on. No phone has them. The tool removes them from the init scripts before it signs, with their programs. [services.py](services.py) holds the list.
+
+| Service | What it does | On a phone's `user` build | In a release |
+| --- | --- | --- | --- |
+| `seriallogging` | Copies the whole log to a console that the engine writes to `logcat.log` | No | Removed |
+| `socket_vsock_proxy` | Forwards vsock port 6520 to TCP port 5555, adb's | No | Removed |
+| `tombstone_transmit` | Sends crash dumps, with memory of the app, to the host. Sleeps if the engine names no port | No | Removed |
+| `traced`, `traced_probes` | Collect traces when somebody asks for one | Yes | Stays |
+| `perfetto_upload_after_reboot` | Runs once after boot and hands over a trace that a reboot cut short | Yes | Stays |
+| `profcollectctl_set_property` | Runs once after boot and copies settings for the profile collector | Yes | Stays |
+| `incidentd` | Collects the state of system services for incident reports | Yes | Stays |
+| `vendor.dumpstate-default` | Adds the vendor's part to a bug report. Starts on demand | Yes, its maker's own | Stays |
+
+The six that stay are AOSP's. `base_system.mk` lists the first five for every build variant.
+
+**The engine must stop relying on the log before a release ships.** It takes the first output of `seriallogging` as the sign that Android is up. Without it the engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. Until the engine has another sign, test updates with `--keep-log-stream`, which keeps `seriallogging`. Never publish such a release, because app logs hold private data.
+
+The tool stops if one of the three is in the finished images. `compare.py` fails if a new release regains one.
 
 ## Traps in the standard signing flow
 
@@ -119,6 +140,24 @@ By default an instance that ran a release cannot go back to an older one. To all
 
 KeyMint ties its keys to the boot key and the locked state. That is why an instance made with the developer engine cannot open its data under the release engine. Start release instances fresh.
 
+### When the kernel repairs a block
+
+The partitions carry error correction, so dm-verity repairs small damage and Android goes on. Exit code 78 follows only if a block is beyond repair. The 6.18 kernel prints these lines.
+
+| Line | Meaning |
+| --- | --- |
+| `device-mapper: verity-fec: 254:3: FEC 1234: corrected 5 errors` | The kernel worked out a repair for block 1234 of that device. 5 counts the wrong bytes in all blocks it used for that, not only in this one |
+| `device-mapper: verity-fec: 254:3: FEC 1234: failed to correct`, then a reason | The repair did not give the right hash |
+| `device-mapper: verity: 254:3: data block 1234 is corrupted` | Beyond repair. The kernel restarts Android. `metadata block` means a block of the hash tree |
+
+To count repairs, count different pairs of device and block with a `corrected` line and no `is corrupted` line. Three things make that a rough number.
+
+- One repair can print several `corrected` lines. The kernel prints them before it checks the hash, so a failed repair can have one too.
+- The kernel drops lines when many come at once.
+- It repairs what it hands to Android, not the file. The same block shows up again each time it is read from the disk.
+
+The kernel's own count, also of successful repairs only, is in the device's status from `dmctl status`, which needs root. The messages come from `drivers/md/dm-verity-fec.c` and `dm-verity-target.c`.
+
 ### What nothing checks
 
 - The partition table in `super` is unsigned, as on any Android device. It can point a partition at other blocks, but dm-verity and the engine then refuse their contents.
@@ -146,6 +185,7 @@ The tool reads both from the finished images. It prints one line for each check 
 | No lower app or APEX version | The app meets data from its own future |
 | Same `userdata` and `metadata` lines in the fstab, same encryption settings, same page size | Android hangs without the data disk, or init asks for a wipe |
 | Same Keystore namespaces | Stored keys, the lock screen's among them, belong to nobody |
+| Not debuggable, and no [service that reports to the host](#services-that-report-to-the-host) regained | The data survives, but others can read it |
 
 A failed line gives the reason with its place in the Android source, and the fix.
 
@@ -153,7 +193,20 @@ The tool compares two releases. It cannot see what an app does to its own data, 
 
 ### Facts for the packaging step
 
-`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. It holds the SHA-256 of the AVB public key, the fingerprint, the release number, the SDK level and OS version, three patch levels, every rollback index with the lowest, a digest over all signers and the SHA-256 of the display composer's program. `virtualization_module` is the version of `com.android.virt.apex`, or `null` in a release without it. A release that has it owes the source of [two more kernels and U-Boot](#licences).
+`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. All of it is read from the finished images.
+
+| Field | Content |
+| --- | --- |
+| `kind`, `format` | `emulatte-image-facts` and `1` |
+| `identity` | A digest over the names and hashes of the nine images |
+| `android` | `avbKeySha256`, `fingerprint`, `rollbackIndex` and the three dates in `securityPatch`. The packaging step copies this part |
+| `release`, `sdk`, `osVersion` | The release number, the SDK level and the Android version |
+| `rollbackIndexes` | The index of each signed struct |
+| `signersSha256` | A digest over all packages and APEXes with their signers |
+| `composerSha256` | The hash of the display composer's program |
+| `virtualizationModule` | The version of `com.android.virt.apex`, or `null` without it. A release that has it owes the source of [two more kernels and U-Boot](#licences) |
+| `debuggable`, `secure` | From `ro.debuggable` and `ro.secure`. The tool stops unless they are `false` and `true` |
+| `watchedServices` | Which services of the [table above](#services-that-report-to-the-host) the release has |
 
 Equal signer digests mean the same packages and APEXes with the same signers. Different ones can also mean that a package came or went, so run the comparison then.
 
@@ -179,11 +232,11 @@ Use a fresh instance, the release engine and the key file from the same run.
 2. `ro.boot.verifiedbootstate` is `green`, `ro.boot.vbmeta.device_state` is `locked` and `ro.boot.veritymode` is `enforcing`.
 3. `kernel.log` has no `Compiling SELinux policy` line, no AVB error and no APEX activation failure. That line means init rejected the precompiled policy.
 4. Install an app and save a file. After a clean shutdown and a second start both are still there.
-5. `avb.rollback` in the instance folder holds seven lines with the index the tool printed.
+5. `avb.rollback` in the instance folder holds seven lines with the index the tool printed. This needs an engine that [does not rely on the log](#services-that-report-to-the-host), or a release built with `--keep-log-stream`.
 6. The guest service answers the app. Open two apps, resize them, type and touch in both.
 7. The composer, KeyMint, Gatekeeper and camera APEXes are active.
 8. Fingerprint, `ro.build.type`, `ro.debuggable`, `ro.adb.secure` and `ro.emulatte.*` have the released values.
-9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running.
+9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running. `getprop` shows no `init.svc.seriallogging`, `init.svc.socket_vsock_proxy` or `init.svc.tombstone_transmit`.
 10. An APK signed with the public AOSP platform key installs as an ordinary app. It gets no signature permission and cannot join `android.uid.system`.
 11. WebView, networking, sound, camera, clipboard, file sharing and clean shutdown work.
 12. Release 2 with the same keys opens release 1's data, once the app can update an instance. Today it treats a new image as a new instance.
