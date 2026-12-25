@@ -1,17 +1,24 @@
-import AppKit
-import CoreVideo
-import IOSurface
+#if canImport(AppKit)
+  import AppKit
+  import CoreVideo
+  import IOSurface
+#else
+  import Foundation
+#endif
 import Testing
 
 @testable import WindowCapture
 
 @Suite("Screenshots")
 struct ScreenshotTests {
-  private let pixels = Pixels.quarters(width: 64, height: 48)
+  #if canImport(AppKit)
+    private let pixels = Pixels.quarters(width: 64, height: 48)
+  #endif
   private let utc = TimeZone(identifier: "UTC")!
   // 2026-03-01 14:05:09 UTC
   private let date = Date(timeIntervalSince1970: 1_772_373_909)
 
+  #if canImport(AppKit)
   @Test func encodesPaddedRowsAsAnOpaqueSRGBImage() throws {
     let picture = try Picture(png: try pixels.withFrame(Screenshot.pngData))
     #expect(picture.width == 64)
@@ -84,6 +91,8 @@ struct ScreenshotTests {
       }
     }
   }
+
+  #endif
 
   @Test func keepsAppNamesUsableAsFileNames() {
     func name(_ app: String) -> String {

@@ -60,7 +60,7 @@ let package = Package(
   package.targets.removeAll { target in
     switch target.name {
     case "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
-      "GameControlsTests", "EngineClient", "PlayerInputTests":
+      "GameControlsTests", "EngineClient", "PlayerInputTests", "LauncherTests":
       break
     case "APKInspector":
       target.dependencies = ["zlib"]
@@ -83,6 +83,17 @@ let package = Package(
       target.exclude = ["DiagnosticsBundleTests.swift", "VerifiedBootTests.swift"]
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]
+    case "AppLaunchers":
+      target.exclude = [
+        "AppLauncher.swift", "LauncherBundle.swift", "LauncherIcon.swift", "LauncherTools.swift",
+      ]
+    case "WindowCapture":
+      target.exclude += [
+        "CaptureFrame.swift", "FrameBuffers.swift", "MovieFile.swift", "RecordingEnding.swift",
+        "Screenshot.swift", "WindowRecorder.swift",
+      ]
+    case "CaptureTests":
+      target.exclude = ["MovieSupport.swift", "RecorderTests.swift"]
     case "GameControls":
       target.exclude += ["ProfileStore.swift"]
     case "PlayerInput":

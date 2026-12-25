@@ -1,4 +1,4 @@
-#if os(macOS)
+#if canImport(AppLaunchers)
   import Foundation
   import Testing
 
@@ -6,6 +6,7 @@
 
   @Suite("Per-app launcher identity")
   struct LauncherIdentityTests {
+    #if canImport(CryptoKit)
     @Test(arguments: ["MainActivity", ".MainActivity", "com.example.notes.MainActivity"])
     func activitySpellingsKeepTheExistingLauncher(activity: String) throws {
       let identity = try LauncherIdentity(package: "com.example.notes", activity: activity)
@@ -41,6 +42,8 @@
         try LauncherIdentity(package: "com.example.notes", activity: activity)
       }
     }
+
+    #endif
 
     @Test(arguments: [
       ("../Work:\n\u{202E}Notes", "-Work- Notes.app"),

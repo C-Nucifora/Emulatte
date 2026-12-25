@@ -1,5 +1,6 @@
-import CryptoKit
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
 
 /// A validated package and activity pair.
 struct LauncherIdentity {
@@ -44,6 +45,7 @@ struct LauncherIdentity {
     }
   }
 }
+#endif
 
 /// One Android activity to make a launcher for, as the guest describes it.
 public struct LauncherApp: Hashable, Sendable {

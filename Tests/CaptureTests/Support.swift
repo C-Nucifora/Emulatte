@@ -1,6 +1,7 @@
+import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
 import CoreVideo
-import Foundation
 import ImageIO
 import IOSurface
 import Testing
@@ -157,6 +158,7 @@ struct Picture {
     }
   }
 }
+#endif
 
 final class TestFolder: Sendable {
   let url: URL
