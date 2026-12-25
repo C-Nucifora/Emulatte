@@ -324,20 +324,29 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       }
       let content = alert.latest
       let quiet = alert.shown != nil || responses.wasCleared(id)
+      let run = run
       do {
         try await Self.add(content, identifier: alert.identifier, isUpdate: quiet)
       } catch {
-        guard alerts[id] === alert else { return }
-        if alert.latest != content { continue }
-        // Forget the failed version so that Android can post it again.
-        if let shown = alert.shown {
-          alert.latest = shown
-        } else {
+        switch NotificationFailure.action(
+          attempted: content, latest: alerts[id] === alert ? alert.latest : nil,
+          denied: (error as? UNError)?.code == .notificationsNotAllowed, sameRun: run == self.run)
+        {
+        case .ignore: return
+        case .turnOff:
+          turnOff(Self.macAccess)
+          return
+        case .retryLatest: continue
+        case .withdraw:
+          // The old text no longer describes the Android notification.
+          Self.withdraw([alert.identifier])
           alerts[id] = nil
           gate.remove(id)
+          // A later update to the same Android alert should still arrive quietly.
+          if quiet { responses.clear(id) }
+          status = "macOS could not show an Android notification."
+          return
         }
-        status = "macOS could not show an Android notification."
-        return
       }
       // A removal can overtake an add that is still on its way to macOS.
       guard alerts[id] === alert else {
