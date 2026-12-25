@@ -9,7 +9,7 @@
   @Suite("System display lease")
   struct SystemDisplayLeaseTests {
     /// The surface broker in FrameMemory reads exactly this file.
-    @Test func managerHoldsDisplayZeroInTheRecordTheBrokerReads() throws {
+    @Test func managerHoldsDisplayZeroInTheRecordTheBrokerReads() async throws {
       let files = FileManager.default
       let support = files.temporaryDirectory.appending(path: "Emulatte-\(UUID().uuidString)")
       try files.createDirectory(
@@ -35,11 +35,9 @@
         window.markDisconnected()
       }
       #expect(!isLocked(path))
-      let abandoned = (0..<16).filter {
-        let found = DisplayLease.reclaim($0, session: session, pid: getpid(), support: support)
-        if case .notAbandoned = found { return false } else { return true }
-      }
-      #expect(abandoned == [])
+      let abandoned = await DisplayLease.abandoned(
+        session: session, pid: getpid(), support: support)
+      #expect(abandoned.isEmpty)
       #expect(DisplayLease.system(session: UUID(), support: support)?.index == 0)
     }
 
