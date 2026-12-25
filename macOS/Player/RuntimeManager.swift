@@ -993,8 +993,9 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// For every Stop, Disconnect and Cancel in the app and its menus.
   func requestStop() {
+    let boot = phase == .starting || phase == .waitingForAndroid ? plan?.process : nil
     guard confirm(.stop) else { return }
-    stop()
+    stop(confirmedBoot: boot)
   }
 
   /// Ends Android so that the app can go back from an update. The person has
@@ -1008,7 +1009,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     onShowLibrary?()
   }
 
-  private func stop() {
+  private func stop(confirmedBoot: Process? = nil) {
     guard phase != .stopped, phase != .stopping else { return }
     phase = .stopping
     failWaitingLaunchers()
@@ -1036,18 +1037,20 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     guard let client else {
       engine?.close()
-      // The user stopped a boot before the service was ready.
-      process.terminate()
+      // A connection failure or automatic recovery can also end a boot. Only
+      // the user who confirmed stopping this engine can authorize escalation.
+      if process === confirmedBoot {
+        EngineExit.request(process)
+      } else {
+        process.terminate()
+      }
       return
     }
     let token = identifier
     stopping = Task {
       defer { engine?.close() }
-      // Also queues behind an in-flight pause. Resume is idempotent.
-      try? await engine?.perform(.resume)
       do {
-        try Task.checkCancellation()
-        try await client.shutdown()
+        try await client.shutdown(resuming: engine)
       } catch {
         guard identifier == token, process.isRunning, !Task.isCancelled else { return }
         self.error =
@@ -1068,10 +1071,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.addButton(withTitle: "Keep Waiting")
     alert.addButton(withTitle: "Force Stop").hasDestructiveAction = true
     let result = alert.runModal()
-    guard process.isRunning else { return }
+    guard phase == .stopping, plan?.process === process, process.isRunning else { return }
     if result == .alertSecondButtonReturn {
       stopping?.cancel()
-      process.terminate()
+      EngineExit.request(process)
     } else {
       replyToQuit(false)
     }

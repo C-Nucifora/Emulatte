@@ -1,14 +1,26 @@
 #if canImport(Darwin)
   import Darwin
+#else
+  import Glibc
 #endif
 import EngineClient
 import Foundation
 
 enum EngineBinary {
+  /// macOS can check a new program for a while before it lets it run. After that
+  /// the engine prints one line and exits.
+  static let answerTimeout = Duration.seconds(30)
+  /// Both probes answer with a single line. Never accept a partial capability list.
+  private static let answerBytes = 64 << 10
+
   /// Run only during managed startup after validation, off the main thread.
-  private static func output(from binary: URL, argument: String) -> String? {
+  private static func output(from binary: URL, argument: String, timeout: Duration) throws
+    -> String?
+  {
     let process = Process()
     let output = Pipe()
+    let reader = output.fileHandleForReading.fileDescriptor
+    guard fcntl(reader, F_SETFL, O_NONBLOCK) == 0 else { return nil }
     let exited = DispatchSemaphore(value: 0)
     process.terminationHandler = { _ in exited.signal() }
     process.executableURL = binary
@@ -16,30 +28,101 @@ enum EngineBinary {
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
+    try Task.checkCancellation()
+    do { try process.run() } catch { return nil }
+    let deadline = SuspendingClock.now + timeout
+    var bytes = [UInt8](repeating: 0, count: answerBytes + 1)
+    var count = 0
     do {
-      try process.run()
-      // An engine that never answers must not hold up Cancel. The answer is one
-      // line, which fits in the pipe.
-      while exited.wait(timeout: .now() + .milliseconds(100)) == .timedOut {
-        guard Task.isCancelled else { continue }
-        kill(process.processIdentifier, SIGKILL)
-        exited.wait()
-        return nil
+      while true {
+        let finished = exited.wait(timeout: .now() + .milliseconds(100)) == .success
+        try Task.checkCancellation()
+        // A pipe can be smaller than the reply, and another program can keep
+        // it open after the engine exits. Read what's there without waiting for EOF.
+        while true {
+          let received = bytes.withUnsafeMutableBytes {
+            read(reader, $0.baseAddress! + count, $0.count - count)
+          }
+          if received < 0, errno == EINTR { continue }
+          if received < 0, errno != EAGAIN { throw POSIXError(.EIO) }
+          guard received > 0 else { break }
+          count += received
+          guard count <= answerBytes else {
+            throw PlayerError("The engine's response to \(argument) exceeds 64 KiB.")
+          }
+        }
+        if finished { break }
+        guard SuspendingClock.now < deadline else {
+          throw PlayerError(
+            "The engine did not answer. Open Emulatte again, or choose another engine in Runtime.")
+        }
       }
-      let data = try output.fileHandleForReading.readToEnd() ?? Data()
-      guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
-      return String(decoding: data, as: UTF8.self)
-    } catch { return nil }
+    } catch {
+      // The probe has no guest disks open. Never wait for a stuck probe to exit.
+      EngineExit.endChild(process)
+      throw error
+    }
+    guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
+    return String(decoding: bytes.prefix(count), as: UTF8.self)
   }
 
-  static func identity(from binary: URL) -> EngineIdentity? {
-    guard let line = output(from: binary, argument: "--version") else { return nil }
-    return EngineIdentity(line: line)
+  static func identity(from binary: URL, timeout: Duration = answerTimeout) throws
+    -> EngineIdentity?
+  {
+    try output(from: binary, argument: "--version", timeout: timeout)
+      .flatMap(EngineIdentity.init(line:))
   }
 
-  static func features(from binary: URL) -> Set<String> {
-    guard let line = output(from: binary, argument: "--features") else { return [] }
-    return EngineQuery.capabilities(line)
+  static func features(from binary: URL, timeout: Duration = answerTimeout) throws -> Set<String> {
+    try output(from: binary, argument: "--features", timeout: timeout)
+      .map(EngineQuery.capabilities) ?? []
+  }
+}
+
+/// Ends an engine that may not listen.
+public enum EngineExit {
+  /// On SIGTERM the engine asks Android to shut down and exits within 10 seconds.
+  /// One that is still there after this is stuck.
+  public static let grace = Duration.seconds(15)
+
+  /// Only after the user has confirmed that this managed engine may be forced to stop.
+  public static func request(_ process: Process, grace: Duration = grace) {
+    guard process.isRunning else { return }
+    process.terminate()
+    _ = Task.detached {
+      try await Task.sleep(for: grace, clock: .suspending)
+      endChild(process)
+    }
+  }
+
+  /// Keep the Process, not a saved PID. On macOS the kernel also checks the
+  /// PID version at signal delivery, even if the child exits under this call.
+  fileprivate static func endChild(_ process: Process) {
+    guard process.isRunning else { return }
+    let pid = process.processIdentifier
+    guard pid > 1 else { return }
+    #if canImport(Darwin)
+      var task = mach_port_t()
+      guard task_name_for_pid(mach_task_self_, pid, &task) == KERN_SUCCESS else { return }
+      defer { mach_port_deallocate(mach_task_self_, task) }
+      var token = audit_token_t()
+      let words = MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size
+      var count = mach_msg_type_number_t(words)
+      let result = withUnsafeMutablePointer(to: &token) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: words) {
+          task_info(task, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+        }
+      }
+      guard result == KERN_SUCCESS, count == words, pid_t(bitPattern: token.val.5) == pid,
+        process.isRunning else { return }
+      _ = proc_signal_with_audittoken(&token, SIGKILL)
+    #else
+      // Linux runs the portable tests only. Check that this is still our live child.
+      var status = siginfo_t()
+      guard waitid(P_PID, id_t(pid), &status, WEXITED | WNOHANG | WNOWAIT) == 0,
+        status.si_signo == 0, process.isRunning else { return }
+      kill(pid, SIGKILL)
+    #endif
   }
 }
 

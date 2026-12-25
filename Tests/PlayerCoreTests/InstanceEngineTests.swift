@@ -111,7 +111,7 @@ struct InstanceEngineTests {
       defer { try? FileManager.default.removeItem(at: folder) }
       let store = InstanceStore(support: folder.appending(path: "Support"))
       let record = try store.create(release: nil)
-      let tools = InstanceTools(
+      let tools = try InstanceTools(
         binary: engine.binary, boot: .release(Data([1]), minimumRollback: 1002), store: store)
       let result = try tools.revert(record.id, automatic: true, current: 2)
       #expect(result.refusal?.word(of: "update") == "not-unused")
@@ -222,7 +222,7 @@ struct InstanceEngineTests {
     let folder = store.directory(record.id)
     let engine = try prepareEngine(in: root, instance: folder)
     let key = try Data(contentsOf: root.appending(path: "key"))
-    let tools = InstanceTools(binary: engine.binary, boot: .release(key), store: store)
+    let tools = try InstanceTools(binary: engine.binary, boot: .release(key), store: store)
     struct Facts: Decodable {
       let identity: String
       let android: AndroidFacts
@@ -342,15 +342,15 @@ struct InstanceEngineTests {
   @Test func anInstanceBelowTheMinimumCanUpdateButCannotGoBack() throws {
     try withInstance { tools, first, images, release in
       let key = try Data(contentsOf: tools.store.support.appending(path: "key"))
-      func signed(_ minimum: Int) -> InstanceTools {
-        InstanceTools(
+      func signed(_ minimum: Int) throws -> InstanceTools {
+        try InstanceTools(
           binary: tools.engine.binary, boot: .release(key, minimumRollback: minimum),
           store: tools.store)
       }
       let rejected = try signed(1003).update(first.id, images: images, release: release)
       #expect(rejected.refusal?.status == 78 && rejected.refusal?.word == "rollback")
       #expect(rejected.after.state.kind == .confirmed && rejected.after.record == first)
-      let app = signed(1002)
+      let app = try signed(1002)
       let before = try app.snapshot(of: first.id)
       #expect(before.confirmedBelowMinimum)
       #expect(UpdateText.beforeUpdate(confirmedBelowMinimum: before.confirmedBelowMinimum).contains("can't go back"))

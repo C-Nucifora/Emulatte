@@ -140,19 +140,93 @@ struct RuntimeGatesTests {
       let script = """
         #!/bin/sh
         : > "$0.started"
-        sleep 50
-        echo camera-facing
+        exec sleep 50
         """
       try Data(script.utf8).write(to: binary)
       try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
-      let query = Task.detached { EngineBinary.features(from: binary) }
+      let query = Task.detached { try EngineBinary.features(from: binary) }
       while !FileManager.default.fileExists(atPath: binary.path + ".started") {
         try await Task.sleep(for: .milliseconds(10))
       }
       query.cancel()
-      // Without the cancel, this waits for the engine and gets its word.
-      #expect(await query.value.isEmpty)
+      // Without the cancel this would wait for the probe deadline.
+      await #expect(throws: CancellationError.self) { try await query.value }
     }
+  }
+
+  /// The engine neither prints a reply nor exits before the deadline.
+  @Test(.timeLimit(.minutes(2))) func anEngineThatIsTooSlowIsAnErrorAndNotAnOldEngine() async throws {
+    try await withTemporaryFolder { folder in
+      let binary = folder.appending(path: "avo-vmm")
+      try Data("#!/bin/sh\nexec sleep 50\n".utf8).write(to: binary)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      #expect(throws: PlayerError.self) {
+        try EngineBinary.features(from: binary, timeout: .milliseconds(200))
+      }
+      #expect(throws: PlayerError.self) {
+        try EngineBinary.identity(from: binary, timeout: .milliseconds(200))
+      }
+    }
+  }
+
+  @Test func aFullProbeReplyCannotBlockTheEngineOrBeCutShort() async throws {
+    try await withTemporaryFolder { folder in
+      let binary = folder.appending(path: "avo-vmm")
+      try Data("#!/bin/sh\nexec cat \"$0.reply\"\n".utf8).write(to: binary)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      let file = binary.appendingPathExtension("reply")
+      let word = Data("camera-facing".utf8)
+      let answer = Data(repeating: 32, count: (64 << 10) - word.count) + word
+      try answer.write(to: file)
+      #expect(try EngineBinary.features(from: binary) == ["camera-facing"])
+      try (answer + Data([32])).write(to: file)
+      let error = #expect(throws: PlayerError.self) {
+        try EngineBinary.features(from: binary)
+      }
+      #expect(error?.message.contains("64 KiB") == true)
+    }
+  }
+
+  // Foundation on Linux doesn't call a process finished until its children are.
+  #if canImport(Darwin)
+  @Test(.timeLimit(.minutes(2))) func aProgramTheEngineLeftBehindDoesNotHoldUpTheAnswer() async throws {
+    try await withTemporaryFolder { folder in
+      let binary = folder.appending(path: "avo-vmm")
+      let script = """
+        #!/bin/sh
+        end=50
+        while [ -e "$0" ] && [ "$end" -gt 0 ]; do
+          end=$((end - 1))
+          sleep 1
+        done &
+        echo $! > "$0.child"
+        echo camera-facing
+        """
+      try Data(script.utf8).write(to: binary)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+      #expect(try EngineBinary.features(from: binary) == ["camera-facing"])
+      // It still runs, so nothing waited for the pipe to close.
+      let child = try #require(
+        pid_t(
+          String(contentsOfFile: binary.path + ".child", encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+      // Removing the temporary folder ends the child without signalling a saved PID.
+      #expect(kill(child, 0) == 0)
+    }
+  }
+  #endif
+
+  @Test(.timeLimit(.minutes(1))) func forceStopEndsAnEngineThatIgnoresTheRequest() async throws {
+    let engine = Process()
+    engine.executableURL = URL(filePath: "/bin/sh")
+    engine.arguments = ["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"]
+    let output = Pipe()
+    engine.standardOutput = output
+    try engine.run()
+    #expect(try output.fileHandleForReading.read(upToCount: 6) == Data("ready\n".utf8))
+    EngineExit.request(engine, grace: .milliseconds(200))
+    while engine.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(engine.terminationReason == .uncaughtSignal && engine.terminationStatus == SIGKILL)
   }
 
   @Test func queryUsesOnlySuccessfulFeatureOutput() async throws {
@@ -167,7 +241,7 @@ struct RuntimeGatesTests {
           """
         try Data(script.utf8).write(to: binary)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
-        let words = EngineBinary.features(from: binary)
+        let words = try EngineBinary.features(from: binary)
         #expect(words == (status == 0 ? engine : []))
       }
     }
@@ -183,7 +257,7 @@ struct RuntimeGatesTests {
         """
       try Data(script.utf8).write(to: binary)
       try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
-      #expect(EngineBinary.identity(from: binary)?.line == "avo-vmm 1.2.3 developer")
+      #expect(try EngineBinary.identity(from: binary)?.line == "avo-vmm 1.2.3 developer")
     }
   }
 }

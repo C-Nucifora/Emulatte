@@ -365,7 +365,7 @@ struct ImageSourceTests {
     let files = RuntimeConfiguration.Files(
       engine: tests.appending(path: "UISmoke/avo-vmm"), boot: .release(try Data(contentsOf: key)),
       canChooseKey: true, renderer: nil, layers: nil)
-    return InstanceTools(files: files, store: store)
+    return try InstanceTools(files: files, store: store)
   }
 
   @Test func anUpdateRunsTheEngineAndGoingBackIsRemembered() async throws {

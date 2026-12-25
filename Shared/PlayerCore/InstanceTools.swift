@@ -12,12 +12,12 @@ public struct InstanceTools: Sendable {
   public let features: Set<String>
   public let identity: EngineIdentity?
 
-  init(binary: URL, boot: BootMode, store: InstanceStore) {
+  init(binary: URL, boot: BootMode, store: InstanceStore) throws {
     engine = InstanceEngine(binary: binary)
     self.boot = boot
     self.store = store
-    identity = EngineBinary.identity(from: binary)
-    features = EngineBinary.features(from: binary)
+    identity = try EngineBinary.identity(from: binary)
+    features = try EngineBinary.features(from: binary)
   }
 
   public var developerEngine: Bool {
@@ -228,8 +228,8 @@ public struct InstanceTools: Sendable {
 
 #if canImport(Darwin)
 extension InstanceTools {
-  init(files: RuntimeConfiguration.Files, store: InstanceStore = InstanceStore()) {
-    self.init(binary: files.engine, boot: files.boot, store: store)
+  init(files: RuntimeConfiguration.Files, store: InstanceStore = InstanceStore()) throws {
+    try self.init(binary: files.engine, boot: files.boot, store: store)
   }
 }
 
@@ -239,7 +239,7 @@ extension RuntimeConfiguration {
     bundled: BundledRuntime? = BundledRuntime.current,
     signing: any SignatureChecking = SystemSignatures()
   ) throws -> InstanceTools? {
-    try checkedFiles(bundled: bundled, signing: signing).map { InstanceTools(files: $0) }
+    try checkedFiles(bundled: bundled, signing: signing).map { try InstanceTools(files: $0) }
   }
 
   /// What the engine says about one instance, with the app's record brought in

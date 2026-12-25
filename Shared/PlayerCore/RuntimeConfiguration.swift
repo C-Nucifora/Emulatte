@@ -223,7 +223,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         snapshot: nil, lock: nil)
     }
     guard let files else { throw PlayerError("The engine is not configured.") }
-    let tools = InstanceTools(files: files)
+    let tools = try InstanceTools(files: files)
     let features = tools.features
     try files.boot.checkEngine(identity: tools.identity, features: features)
     guard features.contains(EngineWord.instanceState) else {
