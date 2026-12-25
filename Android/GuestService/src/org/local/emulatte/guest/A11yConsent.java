@@ -4,6 +4,16 @@ import java.util.UUID;
 
 /** A grant for an older revision cannot restart the bridge after a Settings change. */
 record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked) {
+    /** What {@link #close} needs from Android. */
+    interface Device {
+        boolean listed();
+
+        void save(A11yConsent consent);
+
+        /** Returns false, and changes nothing, if the entry has already gone. */
+        boolean remove();
+    }
+
     static A11yConsent fresh() {
         return new A11yConsent(UUID.randomUUID(), UUID.randomUUID(), false, false);
     }
@@ -22,5 +32,21 @@ record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked
         }
         return listed ? new A11yConsent(instance, revision, false, false)
                 : new A11yConsent(instance, UUID.randomUUID(), false, true);
+    }
+
+    /**
+     * Saves before removing our own entry, so a crash in between does not look like a revocation.
+     * Someone can turn the service off while the save waits for the disk, so the removal checks
+     * again.
+     */
+    A11yConsent close(Device device) {
+        boolean listed = device.listed();
+        A11yConsent closed = finish(listed);
+        device.save(closed);
+        if (listed && !device.remove()) {
+            closed = finish(false);
+            device.save(closed);
+        }
+        return closed;
     }
 }

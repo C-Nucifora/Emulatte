@@ -88,8 +88,7 @@ public final class A11yBridge extends AccessibilityService {
     protected void onServiceConnected() {
         // Someone can turn the service on in Android's settings, and Android can connect it after a
         // session has given up. It must not stay on without a session.
-        if (!A11ySession.isOpen()) {
-            disableSelf();
+        if (A11ySession.refuse(this::disableSelf)) {
             return;
         }
         synchronized (LOCK) {

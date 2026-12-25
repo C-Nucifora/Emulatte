@@ -48,11 +48,7 @@ final class A11ySession {
                             UUID.fromString(prefs.getString("revision", null)),
                             prefs.getBoolean("active", false), prefs.getBoolean("revoked", false))
                     : A11yConsent.fresh();
-            boolean listed = listed(context);
-            save(context, consent.finish(listed));
-            if (listed) {
-                disable(context, true);
-            }
+            close(context, consent, true);
         } catch (RuntimeException e) {
             sConsent = null;
             Log.e(TAG, "accessibility recovery failed: " + e.getClass().getSimpleName());
@@ -77,6 +73,25 @@ final class A11ySession {
         sConsent = consent;
     }
 
+    private static A11yConsent close(Context context, A11yConsent consent, boolean wasOff) {
+        return consent.close(new A11yConsent.Device() {
+            @Override
+            public boolean listed() {
+                return A11ySession.listed(context);
+            }
+
+            @Override
+            public void save(A11yConsent closed) {
+                A11ySession.save(context, closed);
+            }
+
+            @Override
+            public boolean remove() {
+                return disable(context, wasOff);
+            }
+        });
+    }
+
     static void status(JSONObject reply) throws JSONException, RequestException {
         synchronized (LOCK) {
             if (sConsent == null) {
@@ -90,6 +105,21 @@ final class A11ySession {
 
     static boolean isOpen() {
         return sState == State.ON;
+    }
+
+    /**
+     * Runs {@code disableSelf} and returns true unless a session is open. It edits the same list
+     * as Android's settings. The lock keeps it out of {@link #end} and the next session, which
+     * would take it for the user's choice.
+     */
+    static boolean refuse(Runnable disableSelf) {
+        synchronized (LOCK) {
+            if (sState == State.ON) {
+                return false;
+            }
+            disableSelf.run();
+            return true;
+        }
     }
 
     static boolean allows(Context context, String grant) {
@@ -179,19 +209,19 @@ final class A11ySession {
 
     private static boolean end(Context context, boolean wasOff, boolean enabled)
             throws InterruptedException {
-        synchronized (LOCK) {
-            sGrant = null;
-            sState = State.CLOSING;
-        }
         boolean gone = false;
         boolean removed = false;
         try {
             synchronized (LOCK) {
-                removed = enabled && !listed(context);
-                save(context, sConsent.finish(!removed));
-            }
-            if (!removed) {
-                disable(context, wasOff);
+                sGrant = null;
+                sState = State.CLOSING;
+                if (enabled) {
+                    removed = close(context, sConsent, wasOff).revoked();
+                } else {
+                    // Our entry may never have been listed, so its absence means nothing.
+                    save(context, sConsent.finish(true));
+                    disable(context, wasOff);
+                }
             }
             gone = A11yBridge.await(false, DISCONNECT_TIMEOUT_MS);
         } catch (RuntimeException e) {
@@ -234,16 +264,23 @@ final class A11ySession {
         return wasOff;
     }
 
-    private static void disable(Context context, boolean wasOff) {
+    /** Returns false, and changes nothing, if our entry has already gone. */
+    private static boolean disable(Context context, boolean wasOff) {
         ContentResolver resolver = context.getContentResolver();
-        // Read the list again. Another service can have been turned on or off in the meantime.
-        String others = A11yServiceList.remove(services(context), context.getPackageName(),
-                A11yBridge.class.getName());
+        // Read the list again. Any service can have been turned on or off in the meantime.
+        String services = services(context);
+        String packageName = context.getPackageName();
+        String className = A11yBridge.class.getName();
+        if (!A11yServiceList.contains(services, packageName, className)) {
+            return false;
+        }
+        String others = A11yServiceList.remove(services, packageName, className);
         Settings.Secure.putString(
                 resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others);
         if (wasOff && others == null) {
             Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0);
         }
+        return true;
     }
 
     private static String services(Context context) {

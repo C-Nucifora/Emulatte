@@ -187,10 +187,85 @@ final class A11yStreamTest {
             A11yConsent allowed = revoked.begin(revoked.revision().toString());
             check(allowed.active() && !allowed.revoked());
         });
+        test("consent: a normal close saves, then removes the entry, and keeps the revision", () -> {
+            A11yConsent original = A11yConsent.fresh();
+            FakeDevice device = new FakeDevice(false);
+            A11yConsent closed = original.begin(original.revision().toString()).close(device);
+            equal(original, closed);
+            equal(List.of("save", "remove"), device.steps);
+            check(!device.listed);
+        });
+        test("consent: turning the service off while a close is saving revokes it", () -> {
+            A11yConsent original = A11yConsent.fresh();
+            String previous = original.revision().toString();
+            FakeDevice device = new FakeDevice(true);
+            A11yConsent closed = original.begin(previous).close(device);
+            check(closed.revoked() && !closed.active());
+            equal(closed, device.saved);
+            // The Mac still holds the old revision when it reconnects or Android restarts.
+            try {
+                device.saved.finish(false).begin(previous);
+                throw new AssertionError("turned the service on again");
+            } catch (RequestException e) {
+                equal("revoked", e.getCode());
+            }
+        });
+        test("consent: an entry that is gone before the close is revoked once", () -> {
+            A11yConsent original = A11yConsent.fresh();
+            FakeDevice device = new FakeDevice(false);
+            device.listed = false;
+            A11yConsent closed = original.begin(original.revision().toString()).close(device);
+            check(closed.revoked());
+            equal(List.of("save"), device.steps);
+            equal(closed, closed.close(device));
+        });
+        test("consent: cleanup without a session never changes the revision", () -> {
+            for (boolean turnedOff : new boolean[] {false, true}) {
+                A11yConsent idle = A11yConsent.fresh();
+                FakeDevice device = new FakeDevice(turnedOff);
+                equal(idle, idle.close(device));
+                equal(idle, device.saved);
+                check(!device.listed);
+            }
+        });
 
         System.out.println((sRun - sFailed) + "/" + sRun + " passed");
         if (sFailed > 0) {
             System.exit(1);
+        }
+    }
+
+    /** Android's list and the saved consent. The user can turn the service off during a save. */
+    private static final class FakeDevice implements A11yConsent.Device {
+        final List<String> steps = new java.util.ArrayList<>();
+        boolean listed = true;
+        A11yConsent saved;
+        private final boolean mOffDuringSave;
+
+        FakeDevice(boolean offDuringSave) {
+            mOffDuringSave = offDuringSave;
+        }
+
+        @Override
+        public boolean listed() {
+            return listed;
+        }
+
+        @Override
+        public void save(A11yConsent consent) {
+            steps.add("save");
+            saved = consent;
+            if (mOffDuringSave) {
+                listed = false;
+            }
+        }
+
+        @Override
+        public boolean remove() {
+            steps.add("remove");
+            boolean removed = listed;
+            listed = false;
+            return removed;
         }
     }
 
