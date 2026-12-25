@@ -3,30 +3,6 @@ import FileLocks
 import Foundation
 import Synchronization
 
-/// Lock before creating a disk or starting the VM, even when two copies of
-/// the application launch at the same time.
-public final class SessionLock: Sendable {
-  private let descriptor: Int32
-
-  public convenience init() throws {
-    try self.init(support: PlayerPaths.support)
-  }
-
-  init(support: URL) throws {
-    try PlayerPaths.privateDirectory(support)
-    let path = support.appending(path: "Manager.lock").path
-    let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { throw PlayerError("Could not open the session lock.") }
-    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-      close(fd)
-      throw PlayerError("Another copy of Emulatte is managing this session.")
-    }
-    descriptor = fd
-  }
-
-  deinit { close(descriptor) }
-}
-
 /// The manager advertises a session only after Android answers its first request.
 /// The record contains no executable paths, APKs or credentials.
 public struct SessionRecord: Codable, Sendable {

@@ -241,8 +241,9 @@ public struct InstanceStore: Sendable {
     let target = root.appending(
       path: name + Self.setAsideMark + date.string(from: now), directoryHint: .isDirectory)
     guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+    let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: folder)
-    defer { withExtendedLifetime(lock) {} }
+    defer { withExtendedLifetime((manager, lock)) {} }
     #if canImport(Darwin)
       // RENAME_EXCL protects a folder that has the new name anyway.
       let renamed = renamex_np(folder.path, target.path, UInt32(RENAME_EXCL)) == 0
@@ -265,8 +266,9 @@ public struct InstanceStore: Sendable {
     guard isEntry(folder) else {
       throw PlayerError("\(folder.lastPathComponent) is not an Android instance.")
     }
+    let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: folder)
-    defer { withExtendedLifetime(lock) {} }
+    defer { withExtendedLifetime((manager, lock)) {} }
     #if canImport(Darwin)
       var place: NSURL?
       do {

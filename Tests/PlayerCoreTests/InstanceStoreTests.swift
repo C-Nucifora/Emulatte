@@ -116,6 +116,25 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func aManagerWithoutInstanceLocksStillProtectsItsDisks() throws {
+    try withStore { store in
+      let folder = store.directory(try store.create(release: nil).id)
+      do {
+        let older = try SessionLock(support: store.support)
+        defer { withExtendedLifetime(older) {} }
+        let busy = #expect(throws: PlayerError.self) { try store.setAside(folder) }
+        #expect(busy?.message == "Another copy of Emulatte is managing this session.")
+        let trash = #expect(throws: PlayerError.self) { try store.remove(folder) }
+        #expect(trash?.message == busy?.message)
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "Instance.lock").path))
+      }
+      let moving = try SessionLock(support: store.support, shared: true)
+      defer { withExtendedLifetime(moving) {} }
+      #expect(throws: PlayerError.self) { try SessionLock(support: store.support) }
+      #expect(try store.setAside(folder) != nil)
+    }
+  }
+
   @Test func anInstanceInUseIsNeitherMovedNorRemoved() throws {
     try withStore { store in
       let first = store.directory(try store.create(release: nil).id)

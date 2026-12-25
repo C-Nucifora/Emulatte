@@ -84,11 +84,11 @@ let allowed = try InstanceRecord.read(in: selection.folder)?.setting("localNetwo
 
 | Lock | Scope | Held |
 | --- | --- | --- |
-| `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, and during a download into the image store, which every instance shares |
+| `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, during a download into the shared image store, and in shared mode when moving an instance folder |
 | `Instance.lock` in the instance's folder | One instance | While Android runs from the instance, and during `update`, `update --revert`, setting aside and removal |
 | `vm.lock` | One instance | By the engine. The app never touches it |
 
-A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Maintenance on a stopped instance takes only its own instance lock. The shared store has a separate folder lock while a package is installed or handed to the engine.
+A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Setting aside or trashing a folder also takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. The shared store has a separate folder lock while a package is installed or handed to the engine.
 
 State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
