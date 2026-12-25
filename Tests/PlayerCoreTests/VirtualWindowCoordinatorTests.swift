@@ -104,6 +104,8 @@ private final class Lab {
   let control = WindowPeer()
   let original = WindowPeer()
   let replacement = WindowPeer()
+  let other = WindowPeer()
+  let otherAddress = #""window":18,"generation":2,"display":6"#
   let session = UUID()
   let events = AsyncStream.makeStream(of: VirtualWindowCoordinator.Event.self)
   let coordinator: VirtualWindowCoordinator
@@ -115,8 +117,9 @@ private final class Lab {
     let client = VirtualDeviceControl(
       path: path, features: { ["vdm"] }, makeSocket: { [control] in control })
     coordinator = VirtualWindowCoordinator(control: client, path: path) {
-      [original, replacement] id in
+      [original, replacement, other] id in
       onAttach(id)
+      if id.window == 18 { return other }
       return id.generation == 1 ? original : replacement
     }
   }
@@ -220,6 +223,23 @@ private final class Lab {
     try await expect(.top(first, package: "app", activity: "A"))
     try await original.draw(1)
     try await expectPicture(first)
+  }
+
+  func placeOther() async throws -> VirtualWindowID {
+    let id = VirtualWindowID(session: session, window: 18, generation: 2)
+    try coordinator.open(
+      window: id.window, package: "other", activity: "B", geometry: initialSize, ime: .hide)
+    try await control.expect("open")
+    control.reply(#""request":3,\#(otherAddress)"#)
+    try await bind(id, peer: other, display: 6)
+    try await control.expect("launch")
+    control.reply(#""request":4,\#(otherAddress)"#)
+    control.reply(#""event":"top",\#(otherAddress),"package":"other","activity":"B""#)
+    try await expect(.launched(id))
+    try await expect(.top(id, package: "other", activity: "B"))
+    try await other.draw(1, window: id.window, generation: 2)
+    try await expectPicture(id)
+    return id
   }
 
   func resize() async throws {
@@ -357,20 +377,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.place()
     let windows = lab.coordinator
     let a = lab.first
-    let b = VirtualWindowID(session: lab.session, window: 18, generation: 2)
-    let address = #""window":18,"generation":2,"display":6"#
-    try windows.open(
-      window: b.window, package: "other", activity: "B", geometry: initialSize, ime: .hide)
-    try await lab.control.expect("open")
-    lab.control.reply(#""request":3,\#(address)"#)
-    try await lab.bind(b, peer: lab.replacement, display: 6)
-    try await lab.control.expect("launch")
-    lab.control.reply(#""request":4,\#(address)"#)
-    lab.control.reply(#""event":"top",\#(address),"package":"other","activity":"B""#)
-    try await lab.expect(.launched(b))
-    try await lab.expect(.top(b, package: "other", activity: "B"))
-    try await lab.replacement.draw(1, window: b.window, generation: 2)
-    try await lab.expectPicture(b)
+    let b = try await lab.placeOther()
 
     func expectInput(_ id: VirtualWindowID, _ op: String, _ action: String) async throws {
       let message = try await lab.control.expect(op)
@@ -434,7 +441,7 @@ struct VirtualWindowCoordinatorTests {
     try await expectInput(a, "touch", "cancel")
     try await expectInput(a, "touch", "down")
 
-    lab.control.reply(#""event":"stopped",\#(address)"#)
+    lab.control.reply(#""event":"stopped",\#(lab.otherAddress)"#)
     try await lab.expectBlank(b)
     try await lab.expect(.retire(b))
     try await lab.expect(.stopped(b))
@@ -824,6 +831,81 @@ struct VirtualWindowCoordinatorTests {
     }
     try lab.coordinator.send(.close, to: lab.first)
     try await lab.control.expect("close")
+  }
+
+  enum SessionEnd: CaseIterable {
+    case locked, controlEOF, disconnect
+  }
+
+  @Test(arguments: SessionEnd.allCases)
+  func sessionEndClearsBothDisplaysDuringResize(_ end: SessionEnd) async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let other = try await lab.placeOther()
+    let windows = lab.coordinator
+    let resized = VirtualWindowID(session: lab.session, window: 17, generation: 3)
+
+    // The old picture stays visible while both generations wait for pixels.
+    lab.original.header(2)
+    try await lab.original.waitForRead(16)
+    try windows.send(.resize(initialSize), to: lab.first)
+    try await lab.control.expect("resize")
+    lab.reply(5, generation: 3)
+    try await lab.expect(.retire(lab.first))
+    try await lab.bind(resized, peer: lab.replacement)
+    lab.replacement.header(1, generation: 3)
+    try await lab.replacement.waitForRead(16)
+
+    try windows.send(touch, to: other)
+    try windows.send(key, to: other)
+    for op in ["touch", "key"] {
+      let down = try await lab.control.expect(op)
+      #expect(down["window"] as? Int64 == other.window)
+      #expect(down["generation"] as? Int64 == other.generation)
+      #expect(down["action"] as? String == "down")
+    }
+    lab.other.header(2, window: other.window, generation: 2)
+    try await lab.other.waitForRead(16)
+    #expect(!lab.original.isCancelled)
+    #expect(windows.acceptsInput(for: other))
+
+    switch end {
+    case .locked:
+      lab.control.reply(#""error":"locked""#, ok: false)
+      await #expect(throws: VirtualDeviceError.locked) { try await task.value }
+    case .controlEOF:
+      lab.control.cancel()
+      await #expect(throws: VirtualDeviceError.disconnected) { try await task.value }
+    case .disconnect:
+      windows.disconnect()
+      try await task.value
+    }
+
+    // Window order is unspecified. Only the two displayed copies should be blanked.
+    var blanks = Set([lab.first, other])
+    var retirements = Set([resized, other])
+    while !blanks.isEmpty || !retirements.isEmpty {
+      switch try await lab.next() {
+      case .blank(let id): try #require(blanks.remove(id) != nil)
+      case .control(.retire(let id)): try #require(retirements.remove(id) != nil)
+      default:
+        Issue.record("Expected both pictures to clear and both active generations to retire")
+        return
+      }
+    }
+    try await lab.expect(.disconnected)
+    for await event in lab.events.stream {
+      Issue.record("Unexpected event after disconnect: \(event)")
+    }
+    for peer in [lab.control, lab.original, lab.replacement, lab.other] {
+      #expect(peer.isCancelled)
+    }
+    for id in [lab.first, resized, other] {
+      #expect(!windows.acceptsInput(for: id))
+      #expect(throws: VirtualDeviceError.staleWindow) { try windows.send(key, to: id) }
+    }
   }
 
   @Test(arguments: [false, true])
