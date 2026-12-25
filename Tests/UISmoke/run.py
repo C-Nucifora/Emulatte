@@ -224,6 +224,19 @@ def exercise(driver, output, home, stack, send_input):
         quit("manager")
     del env["EMULATTE_IMAGE_MANIFEST_URL"], env["EMULATTE_IMAGE_PUBLIC_KEY"]
 
+    # Two copies that start at the same moment agree on which one stays.
+    twins = {name: start(name, PROGRAM, "--wake") for name in ("one", "two")}
+    deadline = time.monotonic() + 20
+    while not (left := [name for name in twins if running[name].poll() is not None]):
+        check(time.monotonic() < deadline, "Two copies stayed open")
+        time.sleep(0.1)
+    check(len(left) == 1, "Both copies quit")
+    gone(left[0], 5)
+    stays, = set(twins) - set(left)
+    wait("Status item of the copy that stays", lambda: tool("status", twins[stays]))
+    tool("quit", twins[stays])
+    gone(stays, 20)
+
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
                     "-pauseAfterLastApp", "YES")
     wait("Manager status item", lambda: inspect("manager") and tool("status", manager))

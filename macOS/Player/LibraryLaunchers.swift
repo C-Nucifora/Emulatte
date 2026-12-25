@@ -16,10 +16,9 @@ extension LibraryModel {
   /// ones pinned to the Dock, so look at them all once. Only one open copy of
   /// Emulatte may do this. Another build would replace them with its own.
   func claimLaunchers() {
-    guard !repairedLaunchers, session.phase != .stopped || !SessionLock.isTaken,
-      let lock = launcherLock ?? LauncherLock()
-    else { return }
-    launcherLock = lock
+    guard !repairedLaunchers, session.phase != .stopped || !SessionLock.isTaken else { return }
+    if launcherLock == nil, case .mine(let lock) = LauncherLock.claim() { launcherLock = lock }
+    guard launcherLock != nil else { return }
     repairedLaunchers = true
     DispatchQueue.global(qos: .utility).async {
       guard let program = try? AppLauncher.program else { return }

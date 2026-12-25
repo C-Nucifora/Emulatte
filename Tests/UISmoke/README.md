@@ -75,6 +75,7 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * With Keep Android ready on and the library open, Android stays awake for
   13 seconds after the last app closes. The grace period is ten seconds.
   Closing the library then pauses it.
+* Of two copies started at the same moment, one stays and the other quits.
 * A second copy started while the first manages Android quits at once. The first
   opens its library, unless a launcher asked for the copy. The session stays.
 * The manager is a regular app with a Dock icon while Android System is open,

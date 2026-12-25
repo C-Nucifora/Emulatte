@@ -8,13 +8,41 @@
 
   @Suite("Launcher lock", .timeLimit(.minutes(1)))
   struct LauncherLockTests {
-    @Test func onlyOneCopyLooksAfterTheLaunchers() async throws {
+    @Test func theLockIsFreeOnceTheCopyThatHadItIsGone() async throws {
       try await withTemporaryFolder { support in
-        var first = LauncherLock(support: support)
-        #expect(first != nil)
-        #expect(LauncherLock(support: support) == nil)
-        first = nil
-        #expect(LauncherLock(support: support) != nil)
+        for _ in 0..<3 {
+          guard case .mine(let lock) = LauncherLock.claim(support: support) else {
+            Issue.record("The previous claim still holds the lock.")
+            return
+          }
+          withExtendedLifetime(lock) {
+            guard case .taken = LauncherLock.claim(support: support) else {
+              Issue.record("Two copies claimed the lock.")
+              return
+            }
+          }
+        }
+      }
+    }
+
+    /// Copies that open and quit at the same moment. One that lost must never
+    /// take the changeover for a problem with the folder, because it would then
+    /// open without the lock and answer launchers as well.
+    @Test func aCopyThatLosesTheRaceAlwaysKnowsIt() async throws {
+      try await withTemporaryFolder { support in
+        let unsure = await withTaskGroup(of: Int.self) { group in
+          for _ in 0..<8 {
+            group.addTask {
+              var unsure = 0
+              for _ in 0..<4000 {
+                if case .unavailable = LauncherLock.claim(support: support) { unsure += 1 }
+              }
+              return unsure
+            }
+          }
+          return await group.reduce(0, +)
+        }
+        #expect(unsure == 0)
       }
     }
 

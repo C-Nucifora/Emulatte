@@ -11,20 +11,7 @@ import Foundation
 public final class LauncherLock: Sendable {
   private let descriptor: Int32
 
-  /// Returns nil if another copy has the lock.
-  public convenience init?() { self.init(support: PlayerPaths.support) }
-
-  init?(support: URL) {
-    guard (try? PlayerPaths.privateDirectory(support)) != nil else { return nil }
-    let path = support.appending(path: "Launchers.lock").path
-    let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { return nil }
-    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-      close(fd)
-      return nil
-    }
-    descriptor = fd
-  }
+  private init(descriptor: Int32) { self.descriptor = descriptor }
 
   deinit { close(descriptor) }
 
@@ -35,13 +22,20 @@ public final class LauncherLock: Sendable {
     case unavailable
   }
 
-  public static func claim() -> Claim { claim(support: PlayerPaths.support) }
-
-  static func claim(support: URL) -> Claim {
-    if let lock = LauncherLock(support: support) { return .mine(lock) }
-    if isLocked("Launchers.lock", in: support) { return .taken }
-    // The other copy can have quit between the two.
-    return LauncherLock(support: support).map(Claim.mine) ?? .unavailable
+  /// One attempt gives the whole answer. Looking again after a refusal could find
+  /// that one copy had quit and another had taken its place.
+  public static func claim(support: URL = PlayerPaths.support) -> Claim {
+    guard (try? PlayerPaths.privateDirectory(support)) != nil else { return .unavailable }
+    let path = support.appending(path: "Launchers.lock").path
+    let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return .unavailable }
+    while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+      let code = errno
+      if code == EINTR { continue }
+      close(fd)
+      return code == EWOULDBLOCK ? .taken : .unavailable
+    }
+    return .mine(LauncherLock(descriptor: fd))
   }
 }
 
