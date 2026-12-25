@@ -427,24 +427,27 @@ case "items":
   let items = readStatusMenu(pid_t(args[2])!)
   print(String(decoding: try JSONEncoder().encode(items), as: UTF8.self))
 case "open-package":
-  // Address the running manager directly. Never ask Launch Services to pick or start an app.
   requireHostedRunner()
   let pid = pid_t(args[2])!
-  guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "org.local.emulatte"
+  guard let manager = NSRunningApplication(processIdentifier: pid), !manager.isTerminated,
+    manager.bundleIdentifier == "org.local.emulatte", let bundle = manager.bundleURL
   else { fail("Expected the Emulatte manager at pid \(pid)") }
-  let target = NSAppleEventDescriptor(processIdentifier: pid)
-  let event = NSAppleEventDescriptor(
-    eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenDocuments),
-    targetDescriptor: target, returnID: AEReturnID(kAutoGenerateReturnID),
-    transactionID: AETransactionID(kAnyTransactionID))
-  let permission = AEDeterminePermissionToAutomateTarget(
-    target.aeDesc, event.eventClass, event.eventID, false)
-  guard permission == noErr else { fail("Open Documents denied: \(permission)") }
-  let files = NSAppleEventDescriptor.list()
-  files.insert(NSAppleEventDescriptor(fileURL: URL(filePath: args[3])), at: 1)
-  event.setParam(files, forKeyword: AEKeyword(keyDirectObject))
-  _ = try event.sendEvent(
-    options: [.waitForReply, .neverInteract], timeout: TimeInterval(kAEDefaultTimeout))
+  // Use the same document handoff as a second copy of the app. Only the
+  // manager that owns the simulated session should see these files.
+  let settings = NSWorkspace.OpenConfiguration()
+  settings.environment = ProcessInfo.processInfo.environment.filter {
+    ["HOME", "CFFIXED_USER_HOME"].contains($0.key)
+  }
+  settings.arguments = ["--wake"]
+  NSWorkspace.shared.open(
+    [URL(filePath: args[3])], withApplicationAt: bundle, configuration: settings
+  ) {
+    app, error in
+    if let error { fail("Could not open package: \(error.localizedDescription)") }
+    guard app == manager else { fail("Package opened in a different process") }
+    exit(0)
+  }
+  RunLoop.main.run()
 case "open":
   // The library opens apps this way. Launch Services gives the new process its
   // own environment, so the temporary home has to be passed along.

@@ -14,15 +14,17 @@ def review(manager, tool, wait, texts):
     def ready(blocked):
         details = texts("manager")
         # The simulated API 37 guest selects the API 32 variant of both archives.
-        expected = {PACKAGE, "Unknown (1)", "32", "35"}
+        expected = {PACKAGE, "Unknown (1)", "32", "35", "base.apk"}
         if not expected.issubset(details) or not any(t.startswith("APKS ") for t in details):
             return False
         if blocked:
             names = buttons()
-            return ("Selected APKs (1)" in details and "Installation unavailable" in details
+            return ("Selected APKs (1)" in details and "split_tea.apk" not in details
+                    and "Installation unavailable" in details
                     and any("cannot be installed from this file: tea." in t for t in details)
                     and "Open Another…" in names and "Install…" not in names)
-        return ("Selected APKs (2)" in details and "2 APKs selected" in details
+        return ("Selected APKs (2)" in details and "split_tea.apk" in details
+                and "2 APKs selected" in details
                 and tool("enabled-button", manager, "Install…"))
 
     def empty():
