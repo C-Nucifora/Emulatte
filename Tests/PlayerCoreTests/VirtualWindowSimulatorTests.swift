@@ -6,8 +6,10 @@
 
   @Suite("Virtual windows with the acceptance simulator", .timeLimit(.minutes(1)))
   struct VirtualWindowSimulatorTests {
-    @Test(arguments: [false, true])
-    func launchInputResizeAndCloseAcrossRealGuestSockets(endBeforeReply: Bool) async throws {
+    @Test(arguments: [false, true], [nil, "com.android.settings.Settings"] as [String?])
+    func launchInputResizeAndCloseAcrossRealGuestSockets(
+      endBeforeReply: Bool, activityOverride: String?
+    ) async throws {
       try await withTemporaryFolder { runtime in
         let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let simulator = Process()
@@ -20,15 +22,18 @@
           """
           import sys
           sys.path.insert(0, sys.argv[1])
-          from sim import Simulator
+          from sim import Simulator, vdm
           with Simulator(".", vdm=True) as sim:
               sim.vdm.faults["end_before_ack"] = sys.argv[2] == "1"
+              if sys.argv[3]:
+                  sim.vdm.launchers[vdm.SETTINGS] = sys.argv[3]
               print(".", end="", flush=True)
               sys.stdin.readline()
-          assert sim.operations == ["image.info", "vdm.session", "vdm.frames", "vdm.frames"]
+          assert sim.operations == ["list", "image.info", "vdm.session", "vdm.frames", "vdm.frames"]
           assert not sim.vdm.session.windows
           """,
           tests.appending(path: "Acceptance").path, endBeforeReply ? "1" : "0",
+          activityOverride ?? "",
         ]
         simulator.standardInput = input
         simulator.standardOutput = output
@@ -40,7 +45,11 @@
             #expect(simulator.terminationStatus == 0)
           }
           try #require(output.fileHandleForReading.availableData == Data(".".utf8))
-          try await exercise(GuestClient(runtime: runtime))
+          let guest = GuestClient(runtime: runtime)
+          let listed = try await guest.list()
+          let settings = try #require(listed.apps.first { $0.package == "com.android.settings" })
+          if let activityOverride { #expect(settings.activity == activityOverride) }
+          try await exercise(guest, app: settings)
         } onCancel: {
           if simulator.isRunning { simulator.terminate() }
         }
@@ -48,7 +57,7 @@
     }
 
     @MainActor
-    private func exercise(_ guest: GuestClient) async throws {
+    private func exercise(_ guest: GuestClient, app: GuestApp) async throws {
       let control = guest.virtualDeviceControl()
       let (events, sink) = AsyncStream.makeStream(of: VirtualDeviceEvent.self)
       var replies = events.makeAsyncIterator()
@@ -59,12 +68,11 @@
         Issue.record("The simulator did not open a virtual device.")
         return
       }
-      let package = "com.android.settings"
       let portrait = VirtualWindowGeometry(width: 3, height: 5, density: 240)
       let landscape = VirtualWindowGeometry(width: 5, height: 3, density: 240)
       let first = VirtualWindowID(session: uuid, window: 17, generation: 1)
       let second = VirtualWindowID(session: uuid, window: 17, generation: 2)
-      try control.open(window: first.window, package: package, geometry: portrait, ime: .hide)
+      try control.open(window: first.window, package: app.package, geometry: portrait, ime: .hide)
       try #require(await replies.next() == .bind(first, geometry: portrait, display: 101))
 
       let original = try VirtualWindowFrames(
@@ -77,14 +85,14 @@
       let blank = try #require(await frames.next())
       try #require(blank.id == first && blank.sequence == 1)
       #expect(Array(blank.bgra.prefix(4)) == [0, 0, 0, 255])
-      try control.send(.launch(activity: package + ".Main"), to: first)
+      try control.send(.launch(activity: app.activity), to: first)
       try #require(await replies.next() == .launched(first))
       try #require(
-        await replies.next() == .top(first, package: package, activity: package + ".Main"))
-      let app = try #require(await frames.next())
-      #expect(app.id == first && app.sequence == 2)
-      #expect(Array(app.bgra.prefix(4)) == [215, 90, 40, 255])
-      #expect(Array(app.bgra.suffix(4)) == [213, 94, 42, 255])
+        await replies.next() == .top(first, package: app.package, activity: app.activity))
+      let launched = try #require(await frames.next())
+      #expect(launched.id == first && launched.sequence == 2)
+      #expect(Array(launched.bgra.prefix(4)) == [215, 90, 40, 255])
+      #expect(Array(launched.bgra.suffix(4)) == [213, 94, 42, 255])
 
       try control.send(.key(.down, keyCode: 29), to: first)
       try control.send(.key(.up, keyCode: 29), to: first)
