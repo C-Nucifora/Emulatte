@@ -121,7 +121,12 @@ final class ProbeSession {
         selected = panel?.number
         if let id = panel?.id { try coordinator.setFocused(true, for: id) }
       }
-      focus.active = panel?.id.flatMap { coordinator.acceptsInput(for: $0) ? $0 : nil }
+      // The previous generation can still be visible until AppKit draws the new picture.
+      if let panel, let id = panel.id, panel.drawn == id, coordinator.acceptsInput(for: id) {
+        focus.active = id
+      } else {
+        focus.active = nil
+      }
       advance()
     } catch { fail(error) }
   }

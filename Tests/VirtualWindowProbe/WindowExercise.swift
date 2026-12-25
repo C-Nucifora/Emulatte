@@ -4,7 +4,7 @@ import PlayerCore
 /// Simulated runs advance on guest events, focus changes and draws. Never send a global event.
 @MainActor
 final class WindowExercise {
-  private enum Phase { case opening, first, second, resizing, closing, done }
+  private enum Phase { case opening, first, second, resizing, resized, returning, closing, done }
   private var phase = Phase.opening
   private var first: VirtualWindowID?
   private var second: VirtualWindowID?
@@ -62,10 +62,7 @@ final class WindowExercise {
       try typeA(in: lime, down: true)
       try typeA(in: lime, down: false)
       try click(lime)
-      try typeA(in: lime, down: true)
-      expected.append(Input(lime, "down", keyCode: 29))
-      // Hold A while leaving. The coordinator must release it on the old display.
-      expected.append(Input(lime, "up", keyCode: 29))
+      try holdAUntilFocusLoss(lime)
       phase = .second
       activate(plum)
     case .second:
@@ -97,11 +94,27 @@ final class WindowExercise {
       guard lime.picture?.id == first else { throw ProbeError("Resize lost the last picture.") }
     case .resizing:
       guard let lime, let plum, let id = lime.id, id != first, try ready(lime) else { return }
-      guard id.generation > (first?.generation ?? 0), lime.geometry.width > lime.geometry.height,
+      guard id.generation > (first?.generation ?? 0), lime.geometry == lime.desired,
+        lime.geometry.width > lime.geometry.height,
         plum.picture?.id == second, session.focused(plum)
       else { throw ProbeError("Resize disturbed the other window or rebound the wrong size.") }
       replacement = id
       try tapA(plum)
+      phase = .resized
+      activate(lime)
+    case .resized:
+      guard let lime, let plum, session.focused(lime) else { return }
+      // The old click cannot enable typing on the replacement generation.
+      try typeA(in: lime, down: true)
+      try typeA(in: lime, down: false)
+      try click(lime, x: 0.75, y: 0.125)
+      try holdAUntilFocusLoss(lime)
+      phase = .returning
+      activate(plum)
+    case .returning:
+      guard let lime, let plum, session.focused(plum) else { return }
+      try typeA(in: plum, down: false)
+      try click(plum)
       phase = .closing
       close(lime)
     case .closing:
@@ -129,6 +142,12 @@ final class WindowExercise {
   private func ready(_ panel: ProbePanel) throws -> Bool {
     guard let id = panel.id, panel.picture?.id == id else { return false }
     if panel.window == nil {
+      if phase == .opening, panel.drawn != id {
+        panel.session.select(panel)
+        guard !panel.session.focused(panel) else {
+          throw ProbeError("Input was enabled before the first draw.")
+        }
+      }
       let size = panel.geometry
       guard
         let bitmap = CGContext(
@@ -165,8 +184,11 @@ final class WindowExercise {
     }
   }
 
-  private func click(_ panel: ProbePanel) throws {
-    let point = CGPoint(x: panel.content.midX, y: panel.content.midY)
+  private func click(_ panel: ProbePanel, x: CGFloat = 0.5, y: CGFloat = 0.5) throws {
+    let rect = panel.content
+    let point = CGPoint(x: rect.minX + x * rect.width, y: rect.maxY - y * rect.height)
+    let pixelX = Int(x * CGFloat(panel.geometry.width))
+    let pixelY = Int(y * CGFloat(panel.geometry.height))
     for action in [VirtualTouchAction.down, .up] {
       if let window = panel.window {
         guard let canvas = window.contentView as? Canvas,
@@ -180,9 +202,15 @@ final class WindowExercise {
       } else {
         panel.session.touch(action, at: point, in: panel)
       }
-      expected.append(
-        Input(panel, action.rawValue, x: panel.geometry.width / 2, y: panel.geometry.height / 2))
+      expected.append(Input(panel, action.rawValue, x: pixelX, y: pixelY))
     }
+  }
+
+  private func holdAUntilFocusLoss(_ panel: ProbePanel) throws {
+    try typeA(in: panel, down: true)
+    expected.append(Input(panel, "down", keyCode: 29))
+    // Switching windows must release A on the generation that received the down.
+    expected.append(Input(panel, "up", keyCode: 29))
   }
 
   private func tapA(_ panel: ProbePanel) throws {

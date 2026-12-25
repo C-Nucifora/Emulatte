@@ -97,7 +97,7 @@ final class ProbePanel: NSObject, NSWindowDelegate {
     context.draw(picture.image, in: content)
     if drawn != picture.id {
       drawn = picture.id
-      session.advance()
+      session.updateFocus()
     }
   }
 
