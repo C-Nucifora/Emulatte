@@ -8,9 +8,9 @@ import Darwin
 /// asks in that moment hears that something is in use when nobody uses it.
 public enum LockFile {
   /// `O_CLOFORK`, which never gives a new process the copy. Apple's SDK declares
-  /// it only for the kernel. macOS 15 and later take it from `open`, but ignore
-  /// it in `fcntl`. It belongs to the process and not the file, so it works on
-  /// every file system.
+  /// it only for the kernel. macOS 15 takes it from `open` and ignores it in
+  /// `fcntl`. It belongs to the process and not the file, so it works on every
+  /// file system.
   public static let closeOnFork: Int32 = 0x0800_0000
 
   /// Like `open(2)`. Use it for every file or folder that is going to be locked.
