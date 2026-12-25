@@ -10,9 +10,14 @@ public struct AndroidLifecycle {
   /// How far the install that Emulatte is running has got.
   public enum Install { case app, gameData }
 
-  public struct QuitWarning: Equatable {
+  /// Stopping an attached Android only disconnects from it.
+  public enum Ending: CaseIterable, Sendable { case stop, quit }
+
+  public struct Warning: Equatable {
     public let title: String
     public let detail: String
+    public let cancel: String
+    public let proceed: String
   }
 
   public struct State {
@@ -27,13 +32,18 @@ public struct AndroidLifecycle {
     /// An install, a transfer or other work that a pause or a stop would cut off.
     public var busy: Bool
     public var installing: Install?
+    /// A file is on its way between the Mac and Android.
+    public var transferring: Bool
+    /// Emulatte's own engine process runs, so a start can no longer be dropped for free.
+    public var engineRunning: Bool
     /// Notifications appear on the Mac, which only a running Android can send.
     public var mirrorsNotifications: Bool
 
     public init(
       phase: Phase, local: Bool, configured: Bool, keepReady: Bool, pauseAfterLastApp: Bool,
       hasApps: Bool, hasSystemWindow: Bool, hasLibraryWindow: Bool, busy: Bool,
-      mirrorsNotifications: Bool, installing: Install? = nil
+      mirrorsNotifications: Bool, installing: Install? = nil, transferring: Bool = false,
+      engineRunning: Bool = false
     ) {
       self.phase = phase
       self.local = local
@@ -46,30 +56,49 @@ public struct AndroidLifecycle {
       self.busy = busy
       self.mirrorsNotifications = mirrorsNotifications
       self.installing = installing
+      self.transferring = transferring
+      self.engineRunning = engineRunning
     }
 
-    /// What to ask before quitting, or nil if quitting costs nothing. An attached Android keeps
-    /// running, but it loses an install all the same.
-    public var quitWarning: QuitWarning? {
+    /// What to ask before Android stops, the Mac disconnects from it or Emulatte quits. Nil if
+    /// that costs nothing. An attached Android keeps running, but its app windows belong to this
+    /// Mac and close with the connection, and Android then removes the apps' tasks.
+    public func warning(before ending: Ending) -> Warning? {
+      if phase == .starting || phase == .waitingForAndroid {
+        guard engineRunning else { return nil }
+        return Warning(
+          title: "Stop Android while it starts?",
+          detail:
+            "Android is still starting and may be writing to its disk. If it cannot shut down cleanly, unsaved changes could be lost.",
+          cancel: "Keep Starting", proceed: "Stop Android")
+      }
       guard phase == .running || phase == .paused else { return nil }
       var losses: [String] = []
       switch installing {
       case .app:
-        losses.append(
-          "An app is still being installed. If you quit now, you will need to install it again.")
+        losses.append("An app is still being installed. You will need to install it again.")
       case .gameData:
         losses.append(
-          "Game data is still being copied. If you quit now, the app stays installed without all of its data. You will need to install it again, and the copy starts from the beginning."
+          "Game data is still being copied. The app stays installed without all of its data. You will need to install it again, and the copy starts from the beginning."
         )
       case nil: break
       }
-      if local && hasApps {
+      if transferring {
+        losses.append("A file is still being copied. You will need to send or receive it again.")
+      }
+      if hasApps {
         losses.append("Your Android apps will close. You may lose unsaved changes.")
       }
       guard !losses.isEmpty else { return nil }
-      return QuitWarning(
-        title: local ? "Quit Emulatte and stop Android?" : "Quit Emulatte?",
-        detail: losses.joined(separator: "\n\n"))
+      let (title, proceed) =
+        switch (ending, local) {
+        case (.quit, true): ("Quit Emulatte and stop Android?", "Quit Emulatte")
+        case (.quit, false): ("Quit Emulatte?", "Quit Emulatte")
+        case (.stop, true): ("Stop Android?", "Stop Android")
+        case (.stop, false): ("Disconnect from Android?", "Disconnect")
+        }
+      return Warning(
+        title: title, detail: losses.joined(separator: "\n\n"), cancel: "Cancel", proceed: proceed)
     }
 
     /// A running Android counts too. Mirrored notifications can keep an idle

@@ -1,3 +1,4 @@
+import Foundation
 import Lifecycle
 import Testing
 
@@ -159,39 +160,118 @@ struct AndroidLifecycleTests {
     #expect(policy.handle(.freeMemory(underPressure: true), in: state) == .none)
   }
 
-  @Test mutating func quitAsksAboutOpenAppsOnlyOnALocalGuest() {
-    state.phase = .running
-    #expect(state.quitWarning == nil)
+  @Test mutating func endingAnIdleAndroidNeverAsks() {
+    // Refreshing the app list or choosing a file is busy, but nothing is lost with it.
     state.busy = true
-    #expect(state.quitWarning == nil)
-    state.hasApps = true
-    #expect(state.quitWarning?.title == "Quit Emulatte and stop Android?")
-    #expect(state.quitWarning?.detail.contains("unsaved changes") == true)
-    state.phase = .paused
-    #expect(state.quitWarning != nil)
-    state.local = false
-    #expect(state.quitWarning == nil)
+    state.hasSystemWindow = true
+    state.hasLibraryWindow = true
+    state.mirrorsNotifications = true
+    for phase in [AndroidLifecycle.Phase.running, .paused] {
+      state.phase = phase
+      for local in [true, false] {
+        state.local = local
+        #expect(state.warning(before: .stop) == nil)
+        #expect(state.warning(before: .quit) == nil)
+      }
+    }
   }
 
-  @Test mutating func quitSaysWhatAnInstallLoses() throws {
+  @Test mutating func openAppsAskWithoutOtherWork() throws {
+    state.phase = .running
+    state.hasApps = true
+    let stop = try #require(state.warning(before: .stop))
+    #expect(stop.title == "Stop Android?")
+    #expect(stop.detail == "Your Android apps will close. You may lose unsaved changes.")
+    #expect(stop.cancel == "Cancel" && stop.proceed == "Stop Android")
+    let quit = try #require(state.warning(before: .quit))
+    #expect(quit.title == "Quit Emulatte and stop Android?")
+    #expect(quit.detail == stop.detail)
+    #expect(quit.cancel == "Cancel" && quit.proceed == "Quit Emulatte")
+    state.phase = .paused
+    #expect(state.warning(before: .stop) == stop)
+    #expect(state.warning(before: .quit) == quit)
+  }
+
+  @Test(arguments: AndroidLifecycle.Ending.allCases)
+  mutating func workAsksWithoutWindowsAndSaysWhatIsLost(_ ending: AndroidLifecycle.Ending) throws {
     state.phase = .running
     state.installing = .app
-    #expect(try #require(state.quitWarning).detail.contains("still being installed"))
+    #expect(try #require(state.warning(before: ending)).detail.contains("still being installed"))
     state.installing = .gameData
-    let copying = try #require(state.quitWarning)
-    #expect(copying.title == "Quit Emulatte and stop Android?")
-    #expect(copying.detail.contains("without all of its data"))
-    #expect(!copying.detail.contains("unsaved changes"))
+    let copying = try #require(state.warning(before: ending)).detail
+    #expect(copying.contains("without all of its data"))
+    #expect(!copying.contains("unsaved changes"))
+    state.installing = nil
+    state.transferring = true
+    let sending = try #require(state.warning(before: ending)).detail
+    #expect(sending.contains("A file is still being copied"))
+    #expect(!sending.contains("unsaved changes"))
+    state.installing = .app
     state.hasApps = true
-    #expect(try #require(state.quitWarning).detail.contains("without all of its data"))
-    #expect(try #require(state.quitWarning).detail.contains("unsaved changes"))
-    // The Mac sends the files, so an attached Android loses the install too.
+    let all = try #require(state.warning(before: ending)).detail
+    #expect(all.components(separatedBy: "\n\n").count == 3)
+  }
+
+  /// The engine survives, but the app windows and the copies are this Mac's.
+  @Test mutating func detachingAsksAboutWhatThisMacOwns() throws {
+    state.phase = .running
     state.local = false
-    let attached = try #require(state.quitWarning)
-    #expect(attached.title == "Quit Emulatte?")
-    #expect(!attached.detail.contains("unsaved changes"))
-    // Stopping has already cancelled it.
-    state.phase = .stopping
-    #expect(state.quitWarning == nil)
+    state.hasApps = true
+    let detach = try #require(state.warning(before: .stop))
+    #expect(detach.title == "Disconnect from Android?" && detach.proceed == "Disconnect")
+    let quit = try #require(state.warning(before: .quit))
+    #expect(quit.title == "Quit Emulatte?" && quit.proceed == "Quit Emulatte")
+    for warning in [detach, quit] {
+      #expect(!warning.title.contains("stop Android"))
+      #expect(warning.detail.contains("apps will close"))
+    }
+  }
+
+  @Test(arguments: AndroidLifecycle.Ending.allCases)
+  mutating func onlyAStartedEngineAsksDuringAStart(_ ending: AndroidLifecycle.Ending) throws {
+    for phase in [AndroidLifecycle.Phase.starting, .waitingForAndroid] {
+      state.phase = phase
+      state.engineRunning = false
+      // Images still being prepared, or an engine that somebody else started.
+      #expect(state.warning(before: ending) == nil)
+      state.engineRunning = true
+      let warning = try #require(state.warning(before: ending))
+      #expect(warning.title == "Stop Android while it starts?")
+      #expect(warning.cancel == "Keep Starting" && warning.proceed == "Stop Android")
+    }
+  }
+
+  @Test mutating func everyCombinationAsksExactlyWhenSomethingIsLost() {
+    for phase in [
+      AndroidLifecycle.Phase.stopped, .starting, .waitingForAndroid, .running, .paused, .stopping,
+    ] {
+      for bits in 0..<128 {
+        func on(_ bit: Int) -> Bool { bits & (1 << bit) != 0 }
+        state.phase = phase
+        state.local = on(0)
+        state.hasApps = on(1)
+        state.transferring = on(2)
+        state.engineRunning = on(3)
+        state.busy = on(4)
+        state.pauseAfterLastApp = on(5)
+        state.hasSystemWindow = on(6)
+        for installing in [nil, AndroidLifecycle.Install.app, .gameData] {
+          state.installing = installing
+          let expected =
+            switch phase {
+            case .starting, .waitingForAndroid: state.engineRunning
+            case .running, .paused: state.hasApps || state.transferring || installing != nil
+            // Nothing runs, or stopping has already cancelled it. Force Stop has its own question.
+            case .stopped, .stopping: false
+            }
+          for ending in AndroidLifecycle.Ending.allCases {
+            for ready in [false, true] {
+              state.keepReady = ready
+              #expect((state.warning(before: ending) != nil) == expected)
+            }
+          }
+        }
+      }
+    }
   }
 }

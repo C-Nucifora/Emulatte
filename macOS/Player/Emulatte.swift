@@ -182,23 +182,17 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       sender.reply(toApplicationShouldTerminate: allowed)
     }
     // A stop that is already under way only needs time.
-    if session.phase != .stopping { Task { session.requestStop() } }
+    if session.phase != .stopping { Task { session.stopToQuit() } }
     return .terminateLater
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
     guard session.phase != .stopped else { return .terminateNow }
-    if let warning = session.backgroundState().quitWarning {
-      let alert = NSAlert()
-      alert.messageText = warning.title
-      alert.informativeText = warning.detail
-      alert.addButton(withTitle: "Cancel")
-      alert.addButton(withTitle: "Quit Emulatte").hasDestructiveAction = true
-      NSApp.activate()
-      guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-      if session.phase == .stopped { return .terminateNow }
-    }
+    // Read the event before the alert, which handles events of its own.
+    let isSystemQuit = isSystemQuit
+    guard session.confirm(.quit) else { return .terminateCancel }
+    if session.phase == .stopped { return .terminateNow }
     if isSystemQuit { return waitForAndroid(sender) }
     // Keep the regular event loop running. If a shutdown stalls the user
     // can still reach the status menu and the explicit force-stop warning.
@@ -206,7 +200,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       if allowed { Task { @MainActor in sender.terminate(nil) } }
     }
     Task {
-      if session.phase == .stopping { session.forceStop() } else { session.requestStop() }
+      if session.phase == .stopping { session.forceStop() } else { session.stopToQuit() }
     }
     return .terminateCancel
   }

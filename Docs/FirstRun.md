@@ -124,7 +124,7 @@ In SuperTuxKart, choose **Game > Edit Game Controls…**. Check that the blank c
 
 With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
 
-Change a control in the editor without saving, then click **Stop** in **Android Runtime**. The app's window closes without a question. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.
+Change a control in the editor without saving, then click **Stop** in **Android Runtime**. Check that Emulatte warns you about closing apps. Click **Cancel** and check that the editor stays open. Click **Stop** again and confirm with **Stop Android**. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.
 
 In a game that steers by tilting, open the editor and choose **Presets > Tilt with A, D and the arrow keys**, then **Save**. Hold A and D and check that the game leans left and right, and that it returns upright when you let go. Choose **Game > Shake** and check that the game notices one shake. Both need an engine that lists `motion`. Without it **Shake** stays disabled.
 
@@ -138,7 +138,9 @@ Follow the checks at the end of the [accessibility guide](../Runtime/Accessibili
 
 ## Check a local instance after restart
 
-Click **Stop** and wait for **Offline**. Click **Start Android** without reselecting the images. Emulatte reuses the private snapshot and data disk even if the original folder has changed. Unlock Android and check that Markor still has your note.
+Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running.
+
+For a local engine, confirm with **Stop Android** if asked and wait for **Offline**. Click **Start Android** without reselecting the images. Emulatte reuses the private snapshot and data disk even if the original folder has changed. Unlock Android and check that Markor still has your note.
 
 To import an updated build, stop Android and click **Choose…** beside **Android images**. Select the folder again, even if its path is unchanged, then click **Start Android**. A new build gets its own data disk. Selecting identical images reopens the existing instance at its original capacity, even if you entered a different size.
 

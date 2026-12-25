@@ -91,6 +91,7 @@ final class LibraryModel: ObservableObject {
       guard let self, self.installing != nil else { return nil }
       return self.gameDataBytes == nil ? .app : .gameData
     }
+    session.transferring = { [weak self] in self?.transfers.copying == true }
     session.mirrorsNotifications = { [weak self] in self?.notifications.enabled == true }
     notificationWatch = notifications.$enabled.removeDuplicates().sink { [weak self] _ in
       // Published sends the new value before the property changes.

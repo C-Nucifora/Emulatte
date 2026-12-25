@@ -108,6 +108,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   var canPauseWhenIdle: (() -> Bool)?
   var mirrorsNotifications: (() -> Bool)?
   var installing: (() -> AndroidLifecycle.Install?)?
+  var transferring: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
   var onPause: ((Bool) -> Void)?
   var onRejectedLauncher: ((NSRunningApplication, URL) -> Void)?
@@ -306,7 +307,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       keepReady: background.keepReady, pauseAfterLastApp: pauseAfterLastApp, hasApps: hasApps,
       hasSystemWindow: hasSystemWindow?() == true, hasLibraryWindow: hasLibraryWindow?() == true,
       busy: pauseRequested || canPauseWhenIdle?() != true,
-      mirrorsNotifications: mirrorsNotifications?() == true, installing: installing?())
+      mirrorsNotifications: mirrorsNotifications?() == true, installing: installing?(),
+      transferring: transferring?() == true, engineRunning: plan?.process?.isRunning == true)
   }
 
   func pauseIfIdle() { background.handle(.activityChanged, session: self) }
@@ -860,25 +862,29 @@ final class RuntimeManager: NSObject, ObservableObject {
       name, object: record.id.uuidString, userInfo: nil, deliverImmediately: true)
   }
 
-  /// Ask before interrupting a boot. Until the guest service replies we
-  /// cannot use the ordinary Android power-off request.
+  /// Asks only if ending now would cost something. False when the user keeps Android.
+  func confirm(_ ending: AndroidLifecycle.Ending) -> Bool {
+    guard let warning = backgroundState().warning(before: ending) else { return true }
+    let token = identifier
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = warning.title
+    alert.informativeText = warning.detail
+    alert.addButton(withTitle: warning.cancel)
+    alert.addButton(withTitle: warning.proceed).hasDestructiveAction = true
+    // The request can come from the menu bar while another app is in front.
+    NSApp.activate()
+    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+    // Android can end or restart under the question. A quit covers the new session too.
+    return ending == .quit || identifier == token
+  }
+
+  /// For a quit that `confirm` has allowed.
+  func stopToQuit() { stop() }
+
+  /// For every Stop, Disconnect and Cancel in the app and its menus.
   func requestStop() {
-    if record == nil, let process = plan?.process, process.isRunning, phase != .stopping {
-      let alert = NSAlert()
-      alert.alertStyle = .warning
-      alert.messageText = "Stop Android while it starts?"
-      alert.informativeText =
-        "Android is still starting and may be writing to its disk. If it cannot shut down cleanly, unsaved changes could be lost."
-      alert.addButton(withTitle: "Keep Starting")
-      alert.addButton(withTitle: "Stop Android").hasDestructiveAction = true
-      let token = identifier
-      let choice = alert.runModal()
-      guard identifier == token else { return }
-      guard choice == .alertSecondButtonReturn else {
-        replyToQuit(false)
-        return
-      }
-    }
+    guard confirm(.stop) else { return }
     stop()
   }
 
