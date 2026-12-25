@@ -45,7 +45,7 @@ def arguments(argv):
     parser.add_argument("--earlier", type=Path, action="append", default=[], metavar="FILE",
                         help="facts file or package manifest of an earlier release, whose number is taken. Repeat it")
     parser.add_argument("--drop-log-stream", dest="keep", action="store_const", const=(), default=services.WAITING,
-                        help="stop sending Android's log to the engine, which still needs it. See services.py")
+                        help="stop sending Android's log to the engine, which older engines need. See services.py")
     parser.add_argument("--without-system-other", dest="other", action="store_false",
                         help="leave out the compiled app code that Android copies on its first boot")
     parser.add_argument("--composer", type=Path, help="replacement Ranchu composer APEX")
