@@ -1,13 +1,12 @@
 """Run the scripted Gate 2 mode against a simulated guest and a simulated adb."""
 
+import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-import zlib
 
 from vdm_guest import Guest, SETTINGS
 
@@ -17,23 +16,12 @@ NEEDS_ADB = {"routing.displays", "routing.devices", "blocked.event", "replay.ope
              "replay.source", "disconnect.displays", "disconnect.devices", "lock.session",
              "lock.streams", "lock.displays", "unlock.session", "policy.node", "policy.denials"}
 
-
-def picture(path):
-    """Decode a PNG written by the driver. Returns its size and distinct RGB colours."""
-    data = path.read_bytes()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n"
-    offset, chunks = 8, {}
-    while offset < len(data):
-        size, kind = struct.unpack(">I4s", data[offset:offset + 8])
-        body = data[offset + 8:offset + 8 + size]
-        assert zlib.crc32(kind + body) == struct.unpack(">I", data[offset + 8 + size:][:4])[0]
-        chunks[kind] = chunks.get(kind, b"") + body
-        offset += 12 + size
-    width, height, depth, colour = struct.unpack(">IIBB", chunks[b"IHDR"][:10])
-    assert (depth, colour) == (8, 2)
-    rows = zlib.decompress(chunks[b"IDAT"])
-    assert len(rows) == height * (1 + width * 3)
-    return (width, height), {rows[i:i + 3] for i in range(1, 1 + width * 3, 3)}
+REPORTS = {"report.txt", "messages.jsonl"}
+ADB_REPORTS = {"getprop.txt", "dumpsys-display.txt", "dumpsys-input.txt",
+               "dumpsys-virtualdevice.txt", "dumpsys-window-displays.txt", "dumpsys-package.txt",
+               "associations.txt", "am-start.txt", "dumpsys-display-after.txt",
+               "dumpsys-input-after.txt", "dumpsys-power.txt", "dumpsys-display-locked.txt",
+               "logcat.txt", "logcat-vdm.txt"}
 
 
 class ScriptTest(unittest.TestCase):
@@ -50,6 +38,13 @@ class ScriptTest(unittest.TestCase):
             command += ["--adb", guest.adb] if adb else ["--no-adb"]
         done = subprocess.run(command, capture_output=True, text=True, timeout=180,
                               env=dict(os.environ, FAKE_ADB=str(Path(runtime.name) / "adb.sock")))
+        if "--script" in command:
+            allowed = REPORTS | ADB_REPORTS if adb else REPORTS
+            files = {path.name for path in self.folder.iterdir()}
+            self.assertLessEqual(files, allowed)
+            self.assertGreaterEqual(files, REPORTS)
+            for name in files:
+                self.assertNotIn(".png", (self.folder / name).read_text(), name)
         rows = {}
         for line in done.stdout.splitlines():
             status, _, rest = line.partition(" ")
@@ -78,24 +73,28 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.guest.drags, [(17, SETTINGS), (42, SETTINGS)])
         for window in (17, 42):
             self.assertEqual(rows[f"scroll.close.{window}.stream"][0], "PASS")
-            before = self.folder / f"{window}-settings.png"
-            self.assertNotEqual(before.read_bytes(), (self.folder / f"{window}-touched.png").read_bytes())
+            self.assertIn("486000 of 486000 pixels changed", rows[f"touch.{window}"][1])
         self.assertIn("display 101", rows["open.displays"][1])
         self.assertIn("display 102", rows["open.displays"][1])
         self.assertIn("association 12 then 12", rows["session.association"][1])
         self.assertRegex(rows["gpu.frame.17"][1], "resource 700[12]")
-        # The first frame is usually the empty display. The judged frame is the launched app.
-        self.assertEqual(picture(self.folder / "17-first.png")[0], (540, 900))
-        for name in ("17-launched.png", "42-launched.png", "17-touched.png", "42-typed.png",
-                     "42-ime-local.png", "42-ime-hide.png", "43-launched.png"):
-            size, colours = picture(self.folder / name)
-            self.assertEqual(size, (540, 900), name)
-            self.assertGreater(len(colours), 100, name)
-        self.assertEqual(picture(self.folder / "17-resized.png")[0], (720, 1000))
+        # An empty first frame is valid. The synthetic apps draw all 256 x 256 colour pairs.
+        self.assertRegex(rows["frame.17"][1], r"540x900 sequence [1-9]\d*")
+        for name in ("pixels.17", "pixels.42", "touch.17", "touch.42", "keys.42", "ime.local",
+                     "ime.hide", "back.key", "pixels.43"):
+            self.assertRegex(rows[name][1], r"540x900 sequence [1-9]\d*, 65536 colours", name)
+        self.assertRegex(rows["resize.17.frame"][1], r"720x1000 sequence [1-9]\d*, 65536 colours")
         report = (self.folder / "report.txt").read_text()
         self.assertEqual(report.count("PASS "), len(rows))
         self.assertIn("0 failed, 0 skipped", report)
-        self.assertIn('"event": "blocked"', (self.folder / "messages.jsonl").read_text())
+        messages = (self.folder / "messages.jsonl").read_text()
+        self.assertIn('"event": "blocked"', messages)
+        frames = [entry["message"] for entry in map(json.loads, messages.splitlines())
+                  if entry["kind"] == "frame" and entry["message"]["event"] == "FRAME"]
+        self.assertTrue(frames)
+        for header in frames:
+            self.assertEqual(set(header), {"v", "ok", "event", "window", "generation", "sequence",
+                                           "width", "height", "format", "resource", "bytes"})
         self.assertIn("EmulatteVDM", (self.folder / "logcat-vdm.txt").read_text())
         self.assertIn("CREATE_VIRTUAL_DEVICE: granted=true",
                       (self.folder / "dumpsys-package.txt").read_text())

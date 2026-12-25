@@ -64,21 +64,23 @@ The role grants device creation. The platform signature supplies the signature p
 
 ### What the scripted mode checks
 
-`--script` opens no window. It opens logical windows 17 and 42 at 540 by 900, launches Markor and Cromite, sends touches and keys, and saves frames as PNG files. It prints one line per check, `PASS`, `FAIL` or `SKIP`, each with its evidence. It exits 0 when nothing failed. The folder gets `report.txt`, `messages.jsonl` with every control message and frame header, the PNG files, `logcat-vdm.txt` and adb dumps of the displays, input devices, virtual devices, windows, package grants and associations. Keep the whole folder with the build and renderer details.
+`--script` runs without a GUI. It opens logical windows 17 and 42 at 540 by 900, launches Markor and Cromite, then sends touches and keys. Gate 2 cannot establish whether Android has redacted these displays. It measures frames in memory and never saves images. The report gives dimensions, sequence numbers, distinct colour counts and pixel changes. A nonblank frame or a change alone cannot prove which app drew it or what appeared.
+
+Each check prints `PASS`, `FAIL` or `SKIP` with its evidence. The script exits 0 when nothing failed. Use a fresh output folder for each run. It contains `report.txt` and `messages.jsonl` with control messages and frame headers. With adb, it also contains logs and dumps of the displays, input devices, virtual devices, windows, package grants and associations. Keep these diagnostics private.
 
 The revised gate has only run against the simulator. Checks that need adb are skipped with `--no-adb`. `--timeout` sets the longest wait for one reply, event or frame, 20 seconds by default. `--settle` sets how long a window must stay still before its picture is judged, 1 second by default. Raise both on a slow renderer.
 
 | Row | Scripted checks | What a person still judges |
 | --- | --- | --- |
-| Connect and launch | `apps`, `session`, `open.17`, `open.42`, `open.displays`, `open.*.stream`, `launch.*`, `top.*`, `frame.*`, `pixels.*`. The control `ready` names one association and device. The two windows get different Android displays. Each frame stream answers `ready` and delivers a frame. Each launch produces a `top` for its package. The settled picture has more than one colour. | Open `17-launched.png` and `42-launched.png`. Each shows the right app, upright, with correct colours. |
-| Confirm routing | `routing.displays` and `routing.devices` find both displays and all four input devices by name in `dumpsys display` and `dumpsys input`. `keys.42` taps the top of the browser and types `emulatte`. `keys.isolated` needs window 17 unchanged meanwhile. | `42-typed.png` shows the word in the address bar. In the preview, type different letters into an editor in each window. Only the selected editor changes. |
-| Scroll | In the second session, `touch.17` and `touch.42` open Settings in turn. Each waits for Settings on its display and a settled picture, then drags up the list. The `scroll.open.*` and `scroll.close.*` rows check the windows and frame streams. | Compare `17-settings.png` with `17-touched.png` and the matching pair for 42. Check that the list moved. |
-| IME | `ime.local` and `ime.hide` check that Android accepts each policy and save a picture after a tap on the address bar. | The keyboard shows in `42-ime-local.png` and is gone in `42-ime-hide.png`. |
-| Back | `back.key` presses Back in the browser up to eight times and needs an `empty` event, a new top activity or a visible change. `back.empty` needs the `empty` event. `close.42` and `close.42.stream` need the close reply and frame EOF. | When `back.empty` fails, see in `42-after-back.png` whether the app only put its task in the background. Record that separately. |
-| Cross-app launch | adb starts a Cromite page on Markor's display. `blocked.event` needs a `blocked` event for Cromite with a ticket. `replay.open.43`, `replay.43`, `top.43`, `frame.43` and `pixels.43` open window 43 and replay the ticket into it. `replay.source` needs Markor to stay in 17. | In the preview, open a note containing `https://example.org/` and tap the link. A chooser or a reused task is a different result. |
+| Connect and launch | `apps`, `session`, `open.17`, `open.42`, `open.displays`, `open.*.stream`, `launch.*`, `top.*`, `frame.*`, `pixels.*`. The control `ready` names one association and device. The two windows get different Android displays. Each frame stream answers `ready` and delivers a frame. Each launch produces a `top` for its package. The settled picture has more than one colour. | In `--view`, check that each window shows the right app, upright, with correct colours. |
+| Confirm routing | `routing.displays` and `routing.devices` find both displays and all four input devices by name in `dumpsys display` and `dumpsys input`. `keys.42` taps the top of the browser and types `emulatte`. `keys.isolated` needs window 17 unchanged meanwhile. | Type in the live browser address bar and in Markor. Check that only the selected field changes. |
+| Scroll | In the second session, `touch.17` and `touch.42` open Settings in turn. Each waits for Settings on its display and a settled picture, then drags up the list. The `scroll.open.*` and `scroll.close.*` rows check the windows and frame streams. | A pixel change cannot prove the list moved. Checking that needs a live Settings window, which `--view` does not open. |
+| IME | `ime.local` and `ime.hide` check that Android accepts each policy and report frame measurements after a tap on the address bar. | Tap the live address bar. Check that F2 shows the keyboard and F3 hides it. |
+| Back | `back.key` presses Back in the browser up to eight times and needs an `empty` event, a new top activity or a visible change. `back.empty` needs the `empty` event. `close.42` and `close.42.stream` need the close reply and frame EOF. | If `back.empty` fails, repeat Back in the live browser. Record whether the app only put its task in the background. |
+| Cross-app launch | adb starts a Cromite page on Markor's display. `blocked.event` needs a `blocked` event for Cromite with a ticket. `replay.open.43`, `replay.43`, `top.43`, `frame.43` and `pixels.43` open window 43 and replay the ticket into it. `replay.source` needs Markor to stay in 17. | In the live Markor window, open a note containing `https://example.org/` and tap the link. A chooser or a reused task is a different result. |
 | Result-bearing picker | None. | Open Markor's system document picker and choose a harmless test document. Expect DocumentsUI in 17 and a return to Markor with the selection. A `blocked` without a ticket cannot be replayed. |
-| Resize | `resize.17` resizes window 17 to 720 by 1000. `resize.17.stream` and `resize.17.frame` need a frame of that size on the new generation. `resize.17.touch` sends a touch at the new corner. | `17-resized.png` shows Markor laid out for the new size. |
-| Lock and disconnect | `disconnect.streams`, `disconnect.displays` and `disconnect.devices` end the first session and need frame EOF and no Emulatte display or input device. `session.again` and `session.association` need a new session on the same association. `lock.session`, `lock.streams` and `lock.displays` send KEYCODE_SLEEP and need the guest to end the session. `unlock.session` and `unlock.association` wake display 0 and connect again. | On a guest with a PIN, lock it and confirm that the previews stop. |
+| Resize | `resize.17` resizes window 17 to 720 by 1000. `resize.17.stream` and `resize.17.frame` need a frame of that size on the new generation. `resize.17.touch` sends a touch at the new corner. | Check the layout in a live client that supports resizing. The fixed-size Tk windows cannot show this step. |
+| Lock and disconnect | `disconnect.streams`, `disconnect.displays` and `disconnect.devices` end the first session and need frame EOF and no Emulatte display or input device. `session.again` and `session.association` need a new session on the same association. `lock.session`, `lock.streams` and `lock.displays` send KEYCODE_SLEEP and need the guest to end the session. `unlock.session` and `unlock.association` wake display 0 and connect again. | On a guest with a PIN, lock it and confirm that the live windows close. |
 | GPU mode | `gpu.open.17`, `gpu.launch.17` and `gpu.frame.17` open a GPU window in the second session and need a frame with a nonzero resource and no payload. | The driver releases those frames without reading a ColorBuffer. Only an engine copy and a visual check can prove the handle. |
 | Policy | `policy.node` needs a `gpu_device` label on `/dev/dri/renderD128`. `policy.denials` needs no `avc: denied` line for `player_guest_app` since the run began. | Read `logcat-vdm.txt` for other errors from `EmulatteVDM`, `VirtualDevice` and `CDM_`. |
 
@@ -90,17 +92,17 @@ A successful Gate 2 needs the scripted checks and the rows below, under enforcin
 
 ## Rows that need a person
 
-Use Python 3 with Tk 8.6 or newer for live, clickable CPU previews. Check with `python3 -c 'import tkinter; print(tkinter.TkVersion)'`. The previews load each frame from memory, which the Tk 8.5 that ships with macOS may not support.
+Use Python 3 with Tk 8.6 or newer for live, clickable app windows. Check with `python3 -c 'import tkinter; print(tkinter.TkVersion)'`. The windows load each CPU frame from memory, which the Tk 8.5 that ships with macOS may not support.
 
 ```sh
 Android/GuestService/vdm/gate2.sh --image "$RUNTIME" --view
 ```
 
-Click to touch and type to send keys. F2 requests the local IME and F3 hides it. Escape is Back. Closing a preview closes its window. End session closes the control stream. Work through the last column of the table. The pictures from the scripted run answer most of it. The typing, link and picker rows need the preview.
+Click to touch and type to send keys. F2 requests the local IME and F3 hides it. Escape is Back. Closing a Tk window closes its Android display. End session closes the control stream. Use the last column of the table for visual checks. Record any checks you could not observe as unverified.
 
 Omit every mode option to print events and drain CPU frames without Tk. `--gpu` does the same with GPU windows.
 
-Run the [redaction check](../../../Tests/VdmRedaction/README.md) separately with the previews closed. It needs only the colour fixture and a CPU frame stream. Repeat lock and wake in the previews with a PIN and without a lock screen. The previews must close in both cases.
+Run the [redaction check](../../../Tests/VdmRedaction/README.md) separately with the live windows closed. It needs only the colour fixture and a CPU frame stream. Repeat lock and wake in `--view` with a PIN and without a lock screen. The windows must close in both cases.
 
 ## After the gate
 
@@ -114,4 +116,4 @@ CXX=clang++ sh Tests/GuestService/run-vdm.sh
 python3 -B -m unittest discover -s Tests/Android
 ```
 
-These require JDK 17 or later, a C++17 compiler and Python 3. They cover the original guest logic, padded pixel rows, coordinates, touch pressure, lease retirement, replay tickets, frame stream teardown, manifest grants, the setup script against a simulated adb, and the driver's plain, GPU and scripted modes against a simulated guest. They do not exercise Android, graphics hardware or the interactive Tk previews.
+These require JDK 17 or later, a C++17 compiler and Python 3. They cover the original guest logic, padded pixel rows, coordinates, touch pressure, lease retirement, replay tickets, frame stream teardown, manifest grants, the setup script against a simulated adb, and the driver's plain, GPU and scripted modes against a simulated guest. They do not exercise Android, graphics hardware or the interactive Tk windows.

@@ -14,7 +14,6 @@ import subprocess
 import sys
 import threading
 import time
-import zlib
 
 MARKOR = "net.gsantner.markor"
 CROMITE = "org.cromite.cromite"
@@ -271,27 +270,18 @@ BACK_PRESSES = 8
 SETTLE_LIMIT, REACTION = 6.0, 4.0
 
 
-def write_png(path, width, height, rgba):
-    """Save RGBA bytes as an opaque PNG with the standard library only."""
-    def chunk(kind, data):
-        return (struct.pack(">I", len(data)) + kind + data
-                + struct.pack(">I", zlib.crc32(kind + data)))
-
-    rows = bytearray()
-    for y in range(height):
-        row = rgba[y * width * 4:(y + 1) * width * 4]
-        rgb = bytearray(width * 3)
-        for channel in range(3):
-            rgb[channel::3] = row[channel::4]
-        rows.append(0)
-        rows += rgb
-    path.write_bytes(b"\x89PNG\r\n\x1a\n"
-                     + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-                     + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
-
-
 def colours(rgba):
     return len(set(memoryview(rgba).cast("I")))
+
+
+def describe(frame):
+    """Report measurements only. The gate cannot establish Android redaction."""
+    if frame is None:
+        return "no frame"
+    size = f"{frame.width}x{frame.height} sequence {frame.sequence}"
+    if frame.pixels is None:
+        return f"{size} resource {frame.resource}"
+    return f"{size}, {colours(frame.pixels)} colours"
 
 
 def changed(before, after):
@@ -316,7 +306,7 @@ class Stream:
         self.log, self.quiet, self.changed = log, quiet, threading.Condition()
         self.ready = self.ended = False
         self.count, self.frame, self.error, self.note = 0, None, None, ""
-        self.base, self.most, self.shown = None, 0, None
+        self.base, self.most = None, 0
         self.sock = connect(runtime, "vdm.frames", session=session, **self.identity)
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -348,7 +338,7 @@ class Stream:
                 with self.changed:
                     self.frame, self.count = frame, self.count + 1
                     if delta is not None and delta > self.most:
-                        self.most, self.shown = delta, frame
+                        self.most = delta
                     self.changed.notify_all()
         except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error) as error:
             self.note = f"{type(error).__name__}: {error}"
@@ -374,13 +364,14 @@ class Stream:
     def watch(self, base):
         """Measure every later frame against this one. A reaction can come and go."""
         with self.changed:
-            self.base, self.most, self.shown = base, 0, None
+            self.base, self.most = base, 0
 
     def watched(self, timeout):
-        """Wait for a noticeable change. Returns the largest change and the frame showing it."""
+        """Return the largest pixel change observed since watch()."""
         with self.changed:
             self.changed.wait_for(lambda: self.most > NOTICEABLE or self.ended, timeout)
-            return self.most, self.shown
+            self.base = None
+            return self.most
 
     def settle(self):
         """Return the newest frame once the window has been quiet for a moment."""
@@ -528,17 +519,6 @@ class Script:
     def skip(self, name, reason):
         self.row("SKIP", name, reason)
 
-    def save(self, name, frame):
-        """Save a CPU frame as a PNG and describe it."""
-        if frame is None:
-            return "no frame"
-        if frame.pixels is None:
-            return (f"{frame.width}x{frame.height} sequence {frame.sequence} "
-                    f"resource {frame.resource}")
-        write_png(self.folder / name, frame.width, frame.height, frame.pixels)
-        return (f"{frame.width}x{frame.height} sequence {frame.sequence}, "
-                f"{colours(frame.pixels)} colours, saved {name}")
-
     # Building blocks
 
     def session(self, name):
@@ -606,13 +586,13 @@ class Script:
         first = stream.wait_frame(0, self.args.timeout)
         self.check(f"frame.{window}", bool(first and (first.width, first.height)
                                            == (WIDTH, HEIGHT)),
-                   self.save(f"{window}-first.png", first) if first else stream.state())
+                   describe(first) if first else stream.state())
         if first is None:
             self.skip(f"pixels.{window}", "no frame arrived")
         else:
             frame = stream.picture(self.args.timeout)
             self.check(f"pixels.{window}", bool(frame.pixels) and colours(frame.pixels) > 1,
-                       self.save(f"{window}-launched.png", frame))
+                       describe(frame))
         # Input, Back and replay still say something when the picture is missing or blank.
         return bool(reply and reply.get("ok"))
 
@@ -637,17 +617,12 @@ class Script:
             time.sleep(0.05)
         return failed
 
-    def acted(self, name, window, failed, picture, final=False):
-        """Pass when the commands were accepted and the watched window visibly reacted.
-
-        The saved picture is the frame that changed most, or the settled one when the
-        end state is what a person needs to see.
-        """
+    def acted(self, name, window, failed, final=False):
+        """Pass when the commands were accepted and the watched window visibly reacted."""
         stream = self.streams[window]
-        most, shown = stream.watched(REACTION)
-        frame = stream.settle() if final else shown or stream.frame
-        evidence = (f"at most {most} of {WIDTH * HEIGHT} pixels changed, "
-                    + self.save(picture, frame))
+        most = stream.watched(REACTION)
+        frame = stream.settle() if final else stream.frame
+        evidence = f"at most {most} of {WIDTH * HEIGHT} pixels changed, {describe(frame)}"
         if failed:
             evidence = f"{len(failed)} commands failed, first {failed[0]}. " + evidence
         return self.check(name, not failed and most > NOTICEABLE, evidence)
@@ -805,11 +780,10 @@ class Script:
             if not before or not before.pixels or colours(before.pixels) <= 1:
                 self.check(name, False, "No Settings picture. " + stream.state())
                 return
-            self.save(f"{window}-settings.png", before)
             stream.watch(before)
             x = WIDTH // 2
             failed = self.taps(control, window, [(x, y) for y in range(650, 240, -40)])
-            self.acted(name, window, failed, f"{window}-touched.png")
+            self.acted(name, window, failed)
         finally:
             # Release this package binding before another app reuses the ID.
             if window in self.generations:
@@ -826,7 +800,7 @@ class Script:
         self.streams[42].watch(self.streams[42].settle())
         other = self.streams[17].frame if editor else None
         failed += self.keys(control, 42, [29 + ord(c) - ord("a") for c in "emulatte"])
-        self.acted("keys.42", 42, failed, "42-typed.png", final=True)
+        self.acted("keys.42", 42, failed, final=True)
         if not editor:
             return self.skip("keys.isolated", "window 17 did not launch")
         delta = changed(other, self.streams[17].settle())
@@ -839,8 +813,7 @@ class Script:
             self.taps(control, 42, [(WIDTH // 2, 42)])
             frame = self.streams[42].settle()
             self.check(f"ime.{policy}", bool(reply and reply.get("ok")),
-                       f"{brief(reply)}. Look for the keyboard in "
-                       + self.save(f"42-ime-{policy}.png", frame))
+                       f"{brief(reply)}. After tap: {describe(frame)}")
 
     def back(self, control):
         """Press Back in the browser until its display is empty, then close the window."""
@@ -852,12 +825,11 @@ class Script:
             failed += self.keys(control, 42, [BACK])
             empty = control.wait(lambda m: m.get("event") == "empty" and m.get("window") == 42,
                                  1.5 * self.args.settle, mark)
-        most, _ = stream.watched(0)
+        most = stream.watched(0)
         top = control.find(lambda m: m.get("event") == "top" and m.get("window") == 42, mark)
         self.check("back.key", not failed and bool(empty or top or most > NOTICEABLE),
                    f"{presses} presses, {len(failed)} failed, {most} pixels changed, "
-                   f"top change {brief(top) if top else 'none'}, "
-                   + self.save("42-after-back.png", stream.frame))
+                   f"top change {brief(top) if top else 'none'}, {describe(stream.frame)}")
         self.check("back.empty", empty is not None, brief(empty) if empty else
                    f"no empty event after {presses} presses. The app may keep its task in the "
                    "background. Gate2.md says to record that separately.")
@@ -919,7 +891,7 @@ class Script:
         frame = stream.picture(self.args.timeout) if frame else None
         self.check("resize.17.frame", bool(frame and (frame.width, frame.height) == (width, height)
                                            and frame.pixels and colours(frame.pixels) > 1),
-                   (self.save("17-resized.png", frame) if frame else stream.state())
+                   (describe(frame) if frame else stream.state())
                    + f". Old generation stream: {old.state()}")
         reply = self.send(control, "touch", 17, action="down", pointer=0, x=width - 1,
                           y=height - 1)
@@ -965,7 +937,7 @@ class Script:
                                self.args.timeout, mark)
             frame = self.streams[17].wait_frame(0, self.args.timeout)
             self.check("gpu.frame.17", bool(frame and frame.resource and frame.pixels is None),
-                       (self.save("", frame) if frame else self.streams[17].state())
+                       (describe(frame) if frame else self.streams[17].state())
                        + f". Top activity: {brief(top) if top else 'none'}. The driver does "
                        "not read the resource, so only the engine can prove the handle.")
         return control, again
@@ -1028,12 +1000,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runtime", type=Path)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--view", action="store_true", help="click and type in Tk CPU previews")
+    modes.add_argument("--view", action="store_true", help="click and type in live Tk windows")
     modes.add_argument("--gpu", action="store_true", help="print first resource IDs, no readback")
     modes.add_argument("--probe", action="store_true",
                        help="report whether the running service has the VDM streams, then exit")
     modes.add_argument("--script", type=Path, metavar="FOLDER",
-                       help="run the scripted gate without a window and save evidence here")
+                       help="save test results and diagnostics without displaying or saving frames")
     parser.add_argument("--adb", help="adb for the scripted checks that need it. "
                         "Defaults to adb on PATH. Select the guest with ANDROID_SERIAL.")
     parser.add_argument("--no-adb", action="store_true",
