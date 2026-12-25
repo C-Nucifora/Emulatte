@@ -192,8 +192,9 @@ struct RecorderTests {
     movie.expectColors([.green, .green])
   }
 
-  /// Runs `body` on a thread of its own, so that a hang fails one test.
-  private func returnsSoon(_ body: @escaping @Sendable () -> Void) async -> Bool {
+  /// Runs `body` on a thread of its own, so that a hang fails one test. The
+  /// caller keeps the encoder stuck meanwhile, so `body` cannot have waited for it.
+  private func returns(_ body: @escaping @Sendable () -> Void) async -> Bool {
     let done = DispatchSemaphore(value: 0)
     Thread.detachNewThread {
       body()
@@ -201,7 +202,7 @@ struct RecorderTests {
     }
     return await withCheckedContinuation { continuation in
       Thread.detachNewThread {
-        continuation.resume(returning: done.wait(timeout: .now() + 5) == .success)
+        continuation.resume(returning: done.wait(timeout: .now() + hangGuard) == .success)
       }
     }
   }
@@ -213,11 +214,10 @@ struct RecorderTests {
     gate.value = false
     try solid(.green).withFrame { try recorder.append($0, at: 1) }
     let stopping = Task { try await recorder.stop(at: 2) }
-    try await Task.sleep(for: .milliseconds(200))
     // The render queue still delivers frames and the menu asks for the state.
     let late = solid(.blue)
-    let returned = await returnsSoon {
-      _ = recorder.isRecording
+    let returned = await returns {
+      while recorder.isRecording { Thread.sleep(forTimeInterval: 0.005) }
       try? late.withFrame { try recorder.append($0, at: 3) }
     }
     gate.value = true
@@ -237,7 +237,7 @@ struct RecorderTests {
     gate.value = false
     try solid(.green).withFrame { try owner.recorder?.append($0, at: 1) }
     let ending = try #require(owner.recorder?.ending)
-    let returned = await returnsSoon { owner.recorder = nil }
+    let returned = await returns { owner.recorder = nil }
     gate.value = true
     #expect(returned)
     #expect(try await ending.value().frameCount == 3)
@@ -357,7 +357,8 @@ struct RecorderTests {
   // AppKit posts the notification on the main thread, and the handler blocks it.
   @Test @MainActor func finishesTheFileWhenTheAppQuits() async throws {
     let notifications = NotificationCenter()
-    let recorder = try makeRecorder(url, now: { 52 }, notifications: notifications)
+    let recorder = try makeRecorder(
+      url, now: { 52 }, notifications: notifications, quitLimit: hangGuard)
     try await recorder.appendAndSettle(solid(.red), at: 50)
     notifications.post(name: NSApplication.willTerminateNotification, object: nil)
 
@@ -387,17 +388,25 @@ struct RecorderTests {
     // on disk in the background. Record until one is there.
     try await recorder.appendAndSettle(solid(.red), at: 0)
     var seconds = 0
-    let limit = ContinuousClock.now + .seconds(30)
+    let limit = ContinuousClock.now + .seconds(hangGuard)
     while try await !hasFragment(), seconds < 900, ContinuousClock.now < limit {
       seconds += 1
       try await recorder.appendAndSettle(solid(.green), at: Double(seconds))
     }
     gate.value = false
     try solid(.black).withFrame { try recorder.append($0, at: Double(seconds + 1)) }
+    // Without a limit only a working encoder could end the wait.
+    let returned = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      if returned.wait(timeout: .now() + hangGuard) != .success { gate.value = true }
+    }
     let start = ContinuousClock.now
     notifications.post(name: NSApplication.willTerminateNotification, object: nil)
     let waited = start.duration(to: .now)
-    #expect(waited > .milliseconds(900) && waited < .seconds(5), "\(waited)")
+    let stillStuck = !gate.value
+    returned.signal()
+    #expect(stillStuck)
+    #expect(waited > .milliseconds(900), "\(waited)")
 
     // The process would exit here and leave the file like this.
     let left = folder.file("left.mp4")

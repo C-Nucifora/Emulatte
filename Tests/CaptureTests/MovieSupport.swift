@@ -152,6 +152,10 @@ struct Movie {
   }
 }
 
+/// Ends a test that hangs. Nothing is measured against it, so a slow machine
+/// cannot fail a test that would have finished.
+let hangGuard: TimeInterval = 300
+
 final class Flag: Sendable {
   private let storage: Mutex<Bool>
   init(_ value: Bool) { storage = Mutex(value) }
@@ -195,7 +199,7 @@ extension WindowRecorder {
   }
 
   func waitForFrames(_ count: Int) async throws {
-    let limit = ContinuousClock.now + .seconds(30)
+    let limit = ContinuousClock.now + .seconds(hangGuard)
     while frameCount < count, isRecording, ContinuousClock.now < limit {
       try await Task.sleep(for: .milliseconds(5))
     }
