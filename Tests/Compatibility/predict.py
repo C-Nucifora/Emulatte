@@ -5,8 +5,7 @@ Reads Tests/Compatibility/apps.json and a schema 1 or 2 JSON report from Tests/P
 compares each app's APK-declared requirements against the exact probe fields that
 answer them, and prints one line per app plus a summary by reason.
 
-Standard library only. Always exits 0 on valid inputs (this is a prediction, not
-a pass/fail test).
+Uses the standard library and exits 0 on valid inputs.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ DEFAULT_MANIFEST = COMPAT_DIR / "apps.json"
 
 STATUS_RUN = "expected_to_run"
 STATUS_FAIL = "expected_to_fail"
+STATUS_MAY = "may_not_work"
 STATUS_UNKNOWN = "unknown"
 
 # Android PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL requirements (AOSP android-17.0.0_r2).
@@ -208,7 +208,7 @@ def _check_sdk(app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, Di
             if sdk > max_sdk:
                 out.append(
                     _finding(
-                        STATUS_FAIL,
+                        STATUS_MAY,
                         f"max_sdk:{max_sdk}",
                         "build.sdk",
                         f"SDK {sdk} exceeds max_sdk {max_sdk}",
@@ -282,10 +282,10 @@ def _check_gles(app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, D
     if declared is not None and declared < req:
         return [
             _finding(
-                STATUS_FAIL,
+                STATUS_MAY,
                 f"required_gles_version:{req_str}",
                 declared_field,
-                f"OpenGL ES {declared[0]}.{declared[1]} is below required {req_str}",
+                f"declares OpenGL ES {req_str}, guest reports {declared[0]}.{declared[1]}",
             )
         ]
 
@@ -296,10 +296,10 @@ def _check_gles(app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, D
             if es3_ver < req:
                 return [
                     _finding(
-                        STATUS_FAIL,
+                        STATUS_MAY,
                         f"required_gles_version:{req_str}",
                         "graphics.es3.version",
-                        f"OpenGL ES driver {es3_ver[0]}.{es3_ver[1]} is below required {req_str}",
+                        f"declares OpenGL ES {req_str}, driver reports {es3_ver[0]}.{es3_ver[1]}",
                     )
                 ]
             return []
@@ -307,7 +307,7 @@ def _check_gles(app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, D
         if err:
             return [
                 _finding(
-                    STATUS_FAIL,
+                    STATUS_MAY,
                     f"required_gles_version:{req_str}",
                     "graphics.es3",
                     f"OpenGL ES 3 context failed ({err}); app requires {req_str}",
@@ -333,10 +333,10 @@ def _check_gles(app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, D
             if driver_ver < req:
                 return [
                     _finding(
-                        STATUS_FAIL,
+                        STATUS_MAY,
                         f"required_gles_version:{req_str}",
                         "graphics.es2.version",
-                        f"OpenGL ES driver {driver_ver[0]}.{driver_ver[1]} is below required {req_str}",
+                        f"declares OpenGL ES {req_str}, driver reports {driver_ver[0]}.{driver_ver[1]}",
                     )
                 ]
             return []
@@ -396,7 +396,7 @@ def _check_gl_textures(
 
     return [
         _finding(
-            STATUS_FAIL,
+            STATUS_MAY,
             "required_gl_textures",
             "graphics.es3.compressedTextureFormats",
             f"missing required GL texture compression format ({', '.join(textures)})",
@@ -411,14 +411,14 @@ def _check_aep(report: Dict[str, Any], errors: Dict[str, Dict[str, Any]]) -> Opt
     ext_pack = graphics.get("extensionPack")
     if ext_pack is False:
         return _finding(
-            STATUS_FAIL,
+            STATUS_MAY,
             "required_features:android.hardware.opengles.aep",
             "graphics.extensionPack",
-            "missing Android Extension Pack (graphics.extensionPack is false)",
+            "missing Android Extension Pack (android.hardware.opengles.aep)",
         )
     if features is not None and "android.hardware.opengles.aep" not in features:
         return _finding(
-            STATUS_FAIL,
+            STATUS_MAY,
             "required_features:android.hardware.opengles.aep",
             "features",
             "missing feature android.hardware.opengles.aep",
@@ -429,7 +429,7 @@ def _check_aep(report: Dict[str, Any], errors: Dict[str, Dict[str, Any]]) -> Opt
     if isinstance(es3_exts, list):
         if "GL_ANDROID_extension_pack_es31a" not in es3_exts:
             return _finding(
-                STATUS_FAIL,
+                STATUS_MAY,
                 "required_features:android.hardware.opengles.aep",
                 "graphics.es3.extensions",
                 "missing GL_ANDROID_extension_pack_es31a in graphics.es3.extensions",
@@ -446,7 +446,7 @@ def _check_aep(report: Dict[str, Any], errors: Dict[str, Dict[str, Any]]) -> Opt
     err = _section_error(errors, "graphics.es3")
     if err:
         return _finding(
-            STATUS_FAIL,
+            STATUS_MAY,
             "required_features:android.hardware.opengles.aep",
             "graphics.es3",
             f"OpenGL ES 3 context failed ({err}); cannot verify GL_ANDROID_extension_pack_es31a",
@@ -494,7 +494,7 @@ def _check_vulkan_details(
         for field, supported, requirement in checks:
             path = f"graphics.vulkan.devices[].{field}"
             if supported is False:
-                failure = _finding(STATUS_FAIL, f"required_features:{fname}", path,
+                failure = _finding(STATUS_MAY, f"required_features:{fname}", path,
                                    f"Vulkan device lacks {requirement} for {fname}")
                 break
             if supported is None:
@@ -520,7 +520,7 @@ def _check_vulkan_feature(
     if features is not None:
         if fname not in features:
             return _finding(
-                STATUS_FAIL,
+                STATUS_MAY,
                 f"required_features:{fname}",
                 "features",
                 f"missing feature {fname}",
@@ -531,13 +531,13 @@ def _check_vulkan_feature(
                 have_disp = format_vulkan_version(unpack_vulkan_version(have_ver))
                 req_disp = format_vulkan_version(unpack_vulkan_version(req_version))
                 return _finding(
-                    STATUS_FAIL,
+                    STATUS_MAY,
                     f"required_features:{fname}",
                     f"features.{fname}",
                     f"Vulkan feature version {have_disp} is below required {req_disp}",
                 )
             return _finding(
-                STATUS_FAIL,
+                STATUS_MAY,
                 f"required_features:{fname}",
                 f"features.{fname}",
                 f"feature {fname} version {have_ver} is below required {req_version}",
@@ -564,7 +564,7 @@ def _check_vulkan_feature(
                 f"probe error reading graphics.vulkan ({err})",
             )
         return _finding(
-            STATUS_FAIL,
+            STATUS_MAY,
             f"required_features:{fname}",
             "graphics.vulkan.devices",
             f"no Vulkan physical devices found for {fname}",
@@ -578,7 +578,7 @@ def _check_vulkan_feature(
         if len(valid_versions) == len(devices) and max(valid_versions) < req_tuple:
             best = max(valid_versions)
             return _finding(
-                STATUS_FAIL,
+                STATUS_MAY,
                 f"required_features:{fname}",
                 "graphics.vulkan.devices[].apiVersion",
                 f"Vulkan device apiVersion {format_vulkan_version(best)} is below required {format_vulkan_version(req_tuple)}",
@@ -594,7 +594,7 @@ def _check_vulkan_feature(
                     k for k in needed if not any(d["features"].get(k) is True for d in devices_with_feats)
                 )
                 return _finding(
-                    STATUS_FAIL,
+                    STATUS_MAY,
                     f"required_features:{fname}",
                     "graphics.vulkan.devices[].features",
                     f"Vulkan device lacks level {level} features ({', '.join(missing)})",
@@ -613,7 +613,7 @@ def _check_vulkan_feature(
             "VK_KHR_variable_pointers" in d["extensions"] for d in devices_with_exts
         ):
             return _finding(
-                STATUS_FAIL,
+                STATUS_MAY,
                 f"required_features:{fname}",
                 "graphics.vulkan.devices[].extensions",
                 "Vulkan device lacks VK_KHR_variable_pointers for android.hardware.vulkan.compute",
@@ -675,7 +675,7 @@ def _check_features(
         if fname not in features:
             out.append(
                 _finding(
-                    STATUS_FAIL,
+                    STATUS_MAY,
                     f"required_features:{fname}",
                     "features",
                     f"missing feature {fname}",
@@ -687,7 +687,7 @@ def _check_features(
         if req_ver is not None and isinstance(have_ver, int) and have_ver < req_ver:
             out.append(
                 _finding(
-                    STATUS_FAIL,
+                    STATUS_MAY,
                     f"required_features:{fname}",
                     f"features.{fname}",
                     f"feature {fname} version {have_ver} is below required {req_ver}",
@@ -705,7 +705,7 @@ def _check_features(
                     if not cameras:
                         out.append(
                             _finding(
-                                STATUS_FAIL,
+                                STATUS_MAY,
                                 f"required_features:{fname}",
                                 "cameras",
                                 f"no camera device present for {fname}",
@@ -714,7 +714,7 @@ def _check_features(
                 elif not any(isinstance(c, dict) and c.get("facing") == want_facing for c in cameras):
                     out.append(
                         _finding(
-                            STATUS_FAIL,
+                            STATUS_MAY,
                             f"required_features:{fname}",
                             "cameras[].facing",
                             f"no camera with facing={want_facing} present for {fname}",
@@ -728,7 +728,7 @@ def _check_features(
                 if not any(isinstance(d, dict) and d.get("input") is True for d in devices):
                     out.append(
                         _finding(
-                            STATUS_FAIL,
+                            STATUS_MAY,
                             f"required_features:{fname}",
                             "audio.devices[].input",
                             "no audio input device present for android.hardware.microphone",
@@ -742,7 +742,7 @@ def _check_features(
                 if not any(isinstance(d, dict) and d.get("output") is True for d in devices):
                     out.append(
                         _finding(
-                            STATUS_FAIL,
+                            STATUS_MAY,
                             f"required_features:{fname}",
                             "audio.devices[].output",
                             "no audio output device present for android.hardware.audio.output",
@@ -753,7 +753,7 @@ def _check_features(
             if audio is not None and audio.get("lowLatency") is False:
                 out.append(
                     _finding(
-                        STATUS_FAIL,
+                        STATUS_MAY,
                         f"required_features:{fname}",
                         "audio.lowLatency",
                         "audio.lowLatency is false",
@@ -764,7 +764,7 @@ def _check_features(
             if audio is not None and audio.get("pro") is False:
                 out.append(
                     _finding(
-                        STATUS_FAIL,
+                        STATUS_MAY,
                         f"required_features:{fname}",
                         "audio.pro",
                         "audio.pro is false",
@@ -782,7 +782,7 @@ def _check_features(
                 ):
                     out.append(
                         _finding(
-                            STATUS_FAIL,
+                            STATUS_MAY,
                             f"required_features:{fname}",
                             "sensors",
                             f"no {want_str} sensor present for {fname}",
@@ -878,7 +878,7 @@ def _check_screens(
 
     return [
         _finding(
-            STATUS_FAIL,
+            STATUS_MAY,
             "screen_requirements",
             "displays",
             reasons[0] if reasons else "no display satisfies screen_requirements",
@@ -923,20 +923,17 @@ def predict_app(app: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     findings.extend(_check_screens(app, report, errors))
     findings.extend(_check_libraries(app, report, errors))
 
-    fails = [f for f in findings if f["status"] == STATUS_FAIL]
-    unknowns = [f for f in findings if f["status"] == STATUS_UNKNOWN]
+    # Sideloading bypasses store filters. Keep the evidence for every unmet declaration.
+    status = STATUS_RUN
+    primary = None
+    for verdict in (STATUS_FAIL, STATUS_MAY, STATUS_UNKNOWN):
+        first = next((f for f in findings if f["status"] == verdict), None)
+        if first:
+            status = verdict
+            primary = first["reason"]
+            break
 
-    if fails:
-        status = STATUS_FAIL
-        primary = fails[0]["reason"]
-    elif unknowns:
-        status = STATUS_UNKNOWN
-        primary = unknowns[0]["reason"]
-    else:
-        status = STATUS_RUN
-        primary = None
-
-    return {
+    result = {
         "id": app["id"],
         "name": app.get("name", app["id"]),
         "package_name": app.get("package_name", ""),
@@ -944,6 +941,9 @@ def predict_app(app: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
         "reason": primary,
         "reasons": findings,
     }
+    if status == STATUS_MAY:
+        result["note"] = "Android allows sideloading despite these store filters."
+    return result
 
 
 def predict_all(apps: Sequence[Dict[str, Any]], report: Dict[str, Any]) -> Dict[str, Any]:
@@ -953,8 +953,10 @@ def predict_all(apps: Sequence[Dict[str, Any]], report: Dict[str, Any]) -> Dict[
 
     results = [predict_app(app, report) for app in apps]
     counts = Counter(r["status"] for r in results)
-    fail_reasons = Counter(r["reason"] for r in results if r["status"] == STATUS_FAIL and r["reason"])
-    unknown_reasons = Counter(r["reason"] for r in results if r["status"] == STATUS_UNKNOWN and r["reason"])
+    by_reason = {}
+    for status in (STATUS_FAIL, STATUS_MAY, STATUS_UNKNOWN):
+        reasons = Counter(r["reason"] for r in results if r["status"] == status)
+        by_reason[status] = dict(reasons.most_common())
 
     return {
         "schema_version": 1,
@@ -963,11 +965,9 @@ def predict_all(apps: Sequence[Dict[str, Any]], report: Dict[str, Any]) -> Dict[
             "total": len(results),
             "expected_to_run": counts[STATUS_RUN],
             "expected_to_fail": counts[STATUS_FAIL],
+            "may_not_work": counts[STATUS_MAY],
             "unknown": counts[STATUS_UNKNOWN],
-            "by_reason": {
-                STATUS_FAIL: dict(fail_reasons.most_common()),
-                STATUS_UNKNOWN: dict(unknown_reasons.most_common()),
-            },
+            "by_reason": by_reason,
         },
         "apps": results,
     }
@@ -981,8 +981,12 @@ def format_text(prediction: Dict[str, Any]) -> str:
     status_width = max(len(STATUS_RUN), len(STATUS_FAIL), len(STATUS_UNKNOWN))
 
     for row in apps:
-        prefix = f"{row['status']:<{status_width}}  {row['id']:<{id_width}}"
-        if row["reason"]:
+        label = "may not work" if row["status"] == STATUS_MAY else row["status"]
+        prefix = f"{label:<{status_width}}  {row['id']:<{id_width}}"
+        if row["status"] == STATUS_MAY:
+            details = " | ".join(f["reason"] for f in row["reasons"])
+            lines.append(f"{prefix}  {details}. {row['note']}")
+        elif row["reason"]:
             extra = len(row["reasons"]) - 1
             suffix = f" (+{extra} more)" if extra > 0 else ""
             lines.append(f"{prefix}  {row['reason']}{suffix}")
@@ -994,20 +998,20 @@ def format_text(prediction: Dict[str, Any]) -> str:
     lines.append(
         f"Summary: {summary['expected_to_run']} expected to run, "
         f"{summary['expected_to_fail']} expected to fail, "
+        f"{summary['may_not_work']} may not work, "
         f"{summary['unknown']} unknown ({summary['total']} total)"
     )
 
-    fail_by_reason = summary["by_reason"][STATUS_FAIL]
-    if fail_by_reason:
-        lines.append("Expected to fail by reason:")
-        for reason, count in fail_by_reason.items():
-            lines.append(f"  {count:3d}  {reason}")
-
-    unknown_by_reason = summary["by_reason"][STATUS_UNKNOWN]
-    if unknown_by_reason:
-        lines.append("Unknown by reason:")
-        for reason, count in unknown_by_reason.items():
-            lines.append(f"  {count:3d}  {reason}")
+    for status, heading in (
+        (STATUS_FAIL, "Expected to fail"),
+        (STATUS_MAY, "May not work"),
+        (STATUS_UNKNOWN, "Unknown"),
+    ):
+        grouped = summary["by_reason"][status]
+        if grouped:
+            lines.append(f"{heading} by reason:")
+            for reason, count in grouped.items():
+                lines.append(f"  {count:3d}  {reason}")
 
     return "\n".join(lines)
 

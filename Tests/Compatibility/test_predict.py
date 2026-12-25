@@ -242,26 +242,28 @@ class TestPredictCorpus(unittest.TestCase):
         result = predict.predict_all(self.apps, make_no_aep_no_vulkan_report())
         by_id = {row["id"]: row for row in result["apps"]}
 
-        self.assertEqual(by_id["azahar"]["status"], predict.STATUS_FAIL)
+        self.assertEqual(by_id["azahar"]["status"], predict.STATUS_MAY)
         self.assertIn("Extension Pack", by_id["azahar"]["reason"])
 
         for vk_id in ("vita3k", "jslide2", "collective-club-maze"):
-            self.assertEqual(by_id[vk_id]["status"], predict.STATUS_FAIL)
+            self.assertEqual(by_id[vk_id]["status"], predict.STATUS_MAY)
             self.assertIn("android.hardware.vulkan.version", by_id[vk_id]["reason"])
 
-        self.assertEqual(result["summary"]["expected_to_fail"], 4)
+        self.assertEqual(result["summary"]["expected_to_fail"], 0)
+        self.assertEqual(result["summary"]["may_not_work"], 4)
         self.assertEqual(result["summary"]["unknown"], 1)
         self.assertEqual(result["summary"]["expected_to_run"], len(self.apps) - 5)
 
     def test_schema_two_resolves_runner_in_both_reports(self):
-        for report, status, failures in (
-            (make_full_report(2), predict.STATUS_RUN, 0),
-            (make_no_aep_no_vulkan_report(2), predict.STATUS_FAIL, 5),
+        for report, status, failures, warnings in (
+            (make_full_report(2), predict.STATUS_RUN, 0, 0),
+            (make_no_aep_no_vulkan_report(2), predict.STATUS_FAIL, 1, 4),
         ):
             with self.subTest(status=status):
                 result = predict.predict_all(self.apps, report)
                 self.assertEqual(result["report_schema"], 2)
                 self.assertEqual(result["summary"]["expected_to_fail"], failures)
+                self.assertEqual(result["summary"]["may_not_work"], warnings)
                 self.assertEqual(result["summary"]["unknown"], 0)
                 aat = next(row for row in result["apps"] if row["id"] == "aat")
                 self.assertEqual(aat["status"], status)
@@ -285,7 +287,11 @@ class TestPredictCorpus(unittest.TestCase):
         result = predict.predict_all(self.apps, report)
         self.assertEqual(result["summary"]["expected_to_run"], len(self.apps) - 2)
         self.assertEqual({r["id"]: r["status"] for r in result["apps"] if r["status"] != predict.STATUS_RUN},
-                         {"azahar": predict.STATUS_FAIL, "aat": predict.STATUS_UNKNOWN})
+                         {"azahar": predict.STATUS_MAY, "aat": predict.STATUS_UNKNOWN})
+        line = next(line for line in predict.format_text(result).splitlines() if "azahar" in line)
+        for text in ("may not work", "OpenGL ES 3.2", "3.1", "android.hardware.opengles.aep", "store filter"):
+            self.assertIn(text, line)
+        self.assertNotIn("expected_to_fail", line)
 
     def test_rejects_unsupported_report_schema(self):
         for schema in (None, True, 0, 3, "2"):
@@ -304,9 +310,9 @@ class TestPredictCorpus(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(text_proc.returncode, 0, text_proc.stderr)
-            self.assertIn("expected_to_fail", text_proc.stdout)
+            self.assertIn("may not work", text_proc.stdout)
             self.assertIn("azahar", text_proc.stdout)
-            self.assertIn("Expected to fail by reason:", text_proc.stdout)
+            self.assertIn("May not work by reason:", text_proc.stdout)
 
             json_proc = subprocess.run(
                 [sys.executable, "-B", str(COMPAT_DIR / "predict.py"), str(report_path), "--json"],
@@ -316,7 +322,12 @@ class TestPredictCorpus(unittest.TestCase):
             )
             self.assertEqual(json_proc.returncode, 0, json_proc.stderr)
             payload = json.loads(json_proc.stdout)
-            self.assertEqual(payload["summary"]["expected_to_fail"], 4)
+            azahar = next(row for row in payload["apps"] if row["id"] == "azahar")
+            self.assertEqual(azahar["status"], "may_not_work")
+            self.assertIn("store filter", azahar["note"])
+            self.assertEqual(payload["summary"]["expected_to_fail"], 0)
+            self.assertEqual(payload["summary"]["may_not_work"], 4)
+            self.assertEqual(sum(payload["summary"]["by_reason"]["may_not_work"].values()), 4)
             self.assertEqual(payload["summary"]["total"], len(self.apps))
 
 
@@ -368,7 +379,7 @@ class TestPredictRules(unittest.TestCase):
         report["graphics"]["es3"]["extensions"] = ["GL_KHR_texture_compression_astc_ldr"]
         app = self._base_app(required_features=["android.hardware.opengles.aep"])
         res = predict.predict_app(app, report)
-        self.assertEqual(res["status"], predict.STATUS_FAIL)
+        self.assertEqual(res["status"], predict.STATUS_MAY)
         self.assertIn("GL_ANDROID_extension_pack_es31a", res["reason"])
 
     def test_sdk_and_abi_checks(self):
@@ -387,11 +398,24 @@ class TestPredictRules(unittest.TestCase):
         res_pure = predict.predict_app(self._base_app(min_sdk=24, abis=[]), report)
         self.assertEqual(res_pure["status"], predict.STATUS_RUN)
 
+    def test_max_sdk_is_a_store_filter(self):
+        result = predict.predict_app(self._base_app(max_sdk=36), make_full_report())
+        self.assertEqual(result["status"], predict.STATUS_MAY)
+        self.assertIn("max_sdk 36", result["reason"])
+
+    def test_install_blocker_takes_priority_over_a_store_filter(self):
+        report = make_full_report(2)
+        app = self._base_app(required_libraries=["missing"], required_features=["android.hardware.fake"])
+        result = predict.predict_app(app, report)
+        self.assertEqual(result["status"], predict.STATUS_FAIL)
+        self.assertIn("missing shared library", result["reason"])
+        self.assertEqual({r["status"] for r in result["reasons"]}, {predict.STATUS_FAIL, predict.STATUS_MAY})
+
     def test_gles_version_and_textures(self):
         report = make_full_report()
         report["graphics"]["es3"]["version"] = "OpenGL ES 3.1"
         res = predict.predict_app(self._base_app(required_gles_version="3.2"), report)
-        self.assertEqual(res["status"], predict.STATUS_FAIL)
+        self.assertEqual(res["status"], predict.STATUS_MAY)
         self.assertIn("3.1", res["reason"])
 
         # Texture compression matched by enum or rejected when absent.
@@ -405,7 +429,7 @@ class TestPredictRules(unittest.TestCase):
             self._base_app(required_gl_textures=["GL_IMG_texture_compression_pvrtc"]),
             report,
         )
-        self.assertEqual(res_bad["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_bad["status"], predict.STATUS_MAY)
         self.assertIn("pvrtc", res_bad["reason"])
 
     def test_vulkan_version_level_and_compute_checks(self):
@@ -416,7 +440,7 @@ class TestPredictRules(unittest.TestCase):
             required_feature_versions={"android.hardware.vulkan.version": 0x00400003},
         )
         res_v = predict.predict_app(app_v, report)
-        self.assertEqual(res_v["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_v["status"], predict.STATUS_MAY)
         self.assertIn("1.0.2", res_v["reason"])
 
         report2 = make_full_report()
@@ -426,14 +450,14 @@ class TestPredictRules(unittest.TestCase):
             required_feature_versions={"android.hardware.vulkan.level": 1},
         )
         res_l = predict.predict_app(app_l, report2)
-        self.assertEqual(res_l["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_l["status"], predict.STATUS_MAY)
         self.assertIn("geometryShader", res_l["reason"])
 
         report3 = make_full_report()
         report3["graphics"]["vulkan"]["devices"][0]["extensions"] = ["VK_KHR_swapchain"]
         app_c = self._base_app(required_features=["android.hardware.vulkan.compute"])
         res_c = predict.predict_app(app_c, report3)
-        self.assertEqual(res_c["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_c["status"], predict.STATUS_MAY)
         self.assertIn("VK_KHR_variable_pointers", res_c["reason"])
 
     def test_schema_two_vulkan_compute_needs_one_capable_device(self):
@@ -451,11 +475,11 @@ class TestPredictRules(unittest.TestCase):
             with self.subTest(field=field):
                 devices[:] = [dict(gpu, **{field: value})]
                 result = predict.predict_app(app, report)
-                self.assertEqual(result["status"], predict.STATUS_FAIL)
+                self.assertEqual(result["status"], predict.STATUS_MAY)
                 self.assertIn(reason, result["reason"])
 
         devices[:] = [dict(gpu, queueFamilies=[]), dict(gpu, extensions=[])]
-        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_FAIL)
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_MAY)
         del devices[0]["queueFamilies"]
         self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_UNKNOWN)
         devices.append(gpu)
@@ -470,12 +494,12 @@ class TestPredictRules(unittest.TestCase):
         self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
         devices[:] = [dict(gpu, apiVersion="1.0.3"), dict(gpu, features={"samplerYcbcrConversion": False})]
         result = predict.predict_app(app, report)
-        self.assertEqual(result["status"], predict.STATUS_FAIL)
+        self.assertEqual(result["status"], predict.STATUS_MAY)
         self.assertIn("samplerYcbcrConversion", result["reason"])
         devices[1]["features"].clear()
         self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_UNKNOWN)
         devices[:] = [dict(gpu, extensions=[])]
-        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_FAIL)
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_MAY)
         app["required_feature_versions"][feature] = 0x00400003
         self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
 
@@ -485,19 +509,19 @@ class TestPredictRules(unittest.TestCase):
         res_cam = predict.predict_app(
             self._base_app(required_features=["android.hardware.camera.any"]), report
         )
-        self.assertEqual(res_cam["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_cam["status"], predict.STATUS_MAY)
 
         report["audio"]["devices"] = [d for d in report["audio"]["devices"] if not d["input"]]
         res_mic = predict.predict_app(
             self._base_app(required_features=["android.hardware.microphone"]), report
         )
-        self.assertEqual(res_mic["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_mic["status"], predict.STATUS_MAY)
 
         report["sensors"] = []
         res_sen = predict.predict_app(
             self._base_app(required_features=["android.hardware.sensor.gyroscope"]), report
         )
-        self.assertEqual(res_sen["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_sen["status"], predict.STATUS_MAY)
 
         # Tablet-only xlarge display fails an app that sets xlarge_screens=False.
         tablet_report = copy.deepcopy(make_full_report())
@@ -508,7 +532,7 @@ class TestPredictRules(unittest.TestCase):
             self._base_app(screen_requirements={"xlarge_screens": False, "normal_screens": True}),
             tablet_report,
         )
-        self.assertEqual(res_scr["status"], predict.STATUS_FAIL)
+        self.assertEqual(res_scr["status"], predict.STATUS_MAY)
         self.assertIn("xlarge", res_scr["reason"])
 
     def test_missing_probe_section_or_error_is_unknown_not_fail(self):

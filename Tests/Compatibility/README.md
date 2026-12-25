@@ -47,9 +47,26 @@ python3 -B Tests/Compatibility/predict.py report.json --json
 python3 -B Tests/Compatibility/predict.py report.json --exercise vulkan
 ```
 
-`predict.py` compares each app's APK-declared requirements (`min_sdk`, `abis`, `required_gles_version`, `required_gl_textures`, `required_features`, `required_feature_versions`, `screen_requirements`, and required shared or native libraries) against the probe report fields that answer them. It prints one line per app (`expected_to_run`, `expected_to_fail`, or `unknown` when the probe lacks a field needed to decide) followed by a summary grouped by reason. It always exits 0 on valid inputs.
+The predictor compares each APK's manifest with the probe report. It prints
+one line per app and groups the results by the first reason for each verdict.
+It exits 0 on valid input.
 
-Entries marked with `expected_failure` in [apps.json](apps.json) (such as `azahar`, which requires the Android Extension Pack) stay in the set so `predict.py` automatically reports them as `expected_to_run` once a guest report confirms the capability.
+| JSON status | Meaning for a sideloaded APK |
+| --- | --- |
+| `expected_to_fail` | The guest lacks a matching ABI or a required shared or native library, or the app needs a newer SDK. |
+| `may_not_work` | The guest misses a declared feature, OpenGL ES version, texture format, screen size or maximum SDK constraint. These declarations are store filters. Android allows sideloading despite a mismatch. |
+| `unknown` | The report lacks evidence needed to decide. |
+| `expected_to_run` | The checks found no unmet requirement. Run the app to confirm. |
+
+An installation blocker takes priority over a store filter, then missing
+evidence. JSON keeps every finding in `reasons`. A `may_not_work` entry includes
+a `note` about sideloading. The `summary` includes the new count and reason group.
+
+For example, Azahar declares OpenGL ES 3.2 and the Android Extension Pack.
+A guest reporting OpenGL ES 3.1 without that pack gets a "may not work"
+warning. Only a device run can establish which graphics path the app uses.
+The predictor applies the same rules to every app, including entries marked
+`expected_failure` in [apps.json](apps.json).
 
 ## Run against Android
 
