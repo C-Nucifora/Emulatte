@@ -225,8 +225,9 @@ struct VirtualDeviceSession {
         try issue(.touch, for: window.id) {
           $0.action = "cancel"
           $0.pointer = pointer
-          $0.x = point.x
-          $0.y = point.y
+          // A surviving contact can lie outside the display after a shrink.
+          $0.x = min(point.x, window.geometry.width - 1)
+          $0.y = min(point.y, window.geometry.height - 1)
         })
     }
     return frames
@@ -337,7 +338,7 @@ struct VirtualDeviceSession {
       if operation == .resize {
         guard let geometry = window.resizing else { throw VirtualDeviceError.invalidReply }
         let closing = window.close == .requested
-        var events: [VirtualDeviceEvent] = []
+        var effects = Effects()
         if success {
           guard let header, header.window == id.window, header.display == window.display,
             header.generation > lastGeneration
@@ -347,16 +348,22 @@ struct VirtualDeviceSession {
           lastGeneration = header.generation
           window = Window(
             id: next, geometry: geometry, display: header.display,
-            binding: closing ? .skipped : .waiting)
-          events.append(.retire(id))
-          if !closing { events.append(.bind(next, geometry: geometry, display: header.display)) }
+            binding: closing ? .skipped : .waiting, keys: window.keys, contacts: window.contacts)
+          // Android keeps both input devices. Ordered replies leave only rejected
+          // releases here. Retry them once, even if focus loss prevents more input.
+          effects.frames = try releaseInput(&window)
+          effects.events.append(.retire(id))
+          if !closing {
+            effects.events.append(.bind(next, geometry: geometry, display: header.display))
+          }
         } else {
           window.resizing = nil
           window.close = .open
-          events.append(.rejected(id, .resize))
+          effects.events.append(.rejected(id, .resize))
         }
         windows[id.window] = window
-        return Effects(events: events, frames: closing ? try send(.close, to: window.id) : [])
+        if closing { effects.frames += try send(.close, to: window.id) }
+        return effects
       }
       if success {
         guard let header, current(header)?.id == id else { throw VirtualDeviceError.invalidReply }

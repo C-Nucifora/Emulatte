@@ -230,12 +230,96 @@ struct VirtualDeviceSessionTests {
     let next = VirtualWindowID(session: session, window: 42, generation: 13)
     let resized = try control.receive(.success(request: 9, window: replacement))
     #expect(resized.events == [.retire(id), .bind(next, geometry: larger, display: 19)])
+    #expect(resized.frames.isEmpty)
     #expect(throws: VirtualDeviceError.staleWindow) { try control.send(down, to: id) }
     #expect(throws: VirtualDeviceError.notBound) { try control.send(down, to: next) }
     _ = try control.send(.bound, to: next)
     _ = try control.send(.touch(.down, pointer: 0, x: 1919, y: 1079), to: next)
     #expect(try control.send(.releaseInput, to: next).count == 1)
     #expect(try control.send(.releaseInput, to: next).isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func resizeRetriesOnlyRejectedReleasesBeforeRebinding(reuseInput: Bool) throws {
+    var control = try opened()
+    let smaller = VirtualWindowGeometry(width: 320, height: 180, density: 240)
+    let replacement = Header(window: 42, generation: 13, display: 19)
+    let next = VirtualWindowID(session: session, window: 42, generation: 13)
+    let key = VirtualWindowCommand.key(.down, keyCode: 29)
+    _ = try control.send(key, to: id)
+    _ = try control.send(.key(.down, keyCode: 30), to: id)
+    _ = try control.send(.touch(.down, pointer: 3, x: 799, y: 599), to: id)
+    for request: Int64 in 2...4 {
+      _ = try control.receive(.success(request: request, window: header))
+    }
+    #expect(try control.send(.resize(smaller), to: id).count == 4)
+    #expect(try control.receive(.rejected(request: 5)).events == [.rejected(id, .key)])
+    _ = try control.receive(.success(request: 6, window: header))
+    #expect(try control.receive(.rejected(request: 7)).events == [.rejected(id, .touch)])
+
+    // Focus loss or a pause during resize need not produce another input command.
+    let resized = try control.receive(.success(request: 8, window: replacement))
+    #expect(resized.events == [.retire(id), .bind(next, geometry: smaller, display: 19)])
+    try #require(resized.frames.count == 2)
+    try checkFrame(
+      resized.frames[0],
+      [
+        "v": 1, "op": "vdm.key", "request": 9, "window": 42, "generation": 13,
+        "action": "up", "keyCode": 29,
+      ])
+    try checkFrame(
+      resized.frames[1],
+      [
+        "v": 1, "op": "vdm.touch", "request": 10, "window": 42, "generation": 13,
+        "action": "cancel", "pointer": 3, "x": 319, "y": 179,
+      ])
+    #expect(try control.send(.releaseInput, to: next).isEmpty)
+    if reuseInput {
+      _ = try control.send(.bound, to: next)
+      _ = try control.send(key, to: next)
+      _ = try control.send(.touch(.down, pointer: 3, x: 11, y: 12), to: next)
+      _ = try control.receive(.success(request: 9, window: replacement))
+      _ = try control.receive(.success(request: 10, window: replacement))
+    } else {
+      for request: Int64 in 9...10 {
+        let rejected = try control.receive(.rejected(request: request))
+        #expect(rejected.frames.isEmpty)
+        #expect(rejected.events == [.rejected(next, request == 9 ? .key : .touch)])
+      }
+    }
+    let releases = try control.send(.releaseInput, to: next)
+    try #require(releases.count == 2)
+    try checkFrame(
+      releases[1],
+      [
+        "v": 1, "op": "vdm.touch", "request": reuseInput ? 14 : 12, "window": 42,
+        "generation": 13, "action": "cancel", "pointer": 3,
+        "x": reuseInput ? 11 : 319, "y": reuseInput ? 12 : 179,
+      ])
+    #expect(try control.send(.releaseInput, to: next).isEmpty)
+  }
+
+  @Test func resizeRecoversAnEarlierRejectedKeyUpBeforeAQueuedClose() throws {
+    var control = try opened()
+    _ = try control.send(.key(.down, keyCode: 29), to: id)
+    _ = try control.send(.key(.up, keyCode: 29), to: id)
+    #expect(try control.send(.resize(larger), to: id).count == 1)
+    #expect(try control.send(.close, to: id).isEmpty)
+    _ = try control.receive(.success(request: 2, window: header))
+    _ = try control.receive(.rejected(request: 3))
+    let replacement = Header(window: 42, generation: 13, display: 19)
+    let resized = try control.receive(.success(request: 4, window: replacement))
+    #expect(resized.events == [.retire(id)])
+    try #require(resized.frames.count == 2)
+    try checkFrame(
+      resized.frames[0],
+      [
+        "v": 1, "op": "vdm.key", "request": 5, "window": 42, "generation": 13,
+        "action": "up", "keyCode": 29,
+      ])
+    try checkFrame(
+      resized.frames[1],
+      ["v": 1, "op": "vdm.close", "request": 6, "window": 42, "generation": 13])
   }
 
   @Test func rejectedResizeRetainsTheOldBindingAndGeometry() throws {
