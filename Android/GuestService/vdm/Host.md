@@ -13,7 +13,7 @@ swift run VirtualWindowProbe --check
 swift run VirtualWindowProbe --simulate
 ```
 
-Both commands start a private synthetic guest. The first draws offscreen and checks pixel order and orientation. The second brings two AppKit windows forward. Watch Lime resize and close while Plum keeps keyboard focus. Both check the commands the guest received, including the release of a held key when focus changes. The synthetic test fails after 60 seconds.
+Both commands start a private synthetic guest. The first draws offscreen and checks pixel order and orientation. The second brings two AppKit windows forward. Lime resizes while Plum keeps keyboard focus. The probe then clicks off-centre in Lime, holds a key and returns to Plum before closing Lime. Both commands check the coordinates and the release of the held key on the correct display. The synthetic test fails after 60 seconds.
 
 For a supervised test, start a disposable [VDM lab image](Gate2.md#lab-image-with-virtual-windows) and finish the other controller's session. Set RUNTIME to the absolute path of your private engine socket directory. Install the two example apps or substitute launcher packages from this guest.
 
@@ -90,6 +90,10 @@ All window events carry `v`, `ok:true`, `event`, `window`, `generation` and `dis
 ```
 
 No ticket means no replay. A caller waiting for a result already got cancellation. The permission controller, Android intent resolver and system document pickers are exempt so they can return results in place. The policy allows the window package across tasks. It cannot force a separate window for each task of that same package.
+
+After the Mac probe presents the requested app, it can show Android 17's permission prompt, chooser, resolver or document picker. It checks the [exact components](../../../Shared/PlayerCore/VirtualWindowCoordinator.swift). Switching to or from a helper releases held input and clears the picture. Wait for the next frame to draw and click inside it before typing. A prompt that arrives before the app's first picture, or an unexpected package, leaves the window blank until the app returns and draws again.
+
+Activity events and frames arrive on separate sockets. A frame carries a window and generation but no activity identity. Keep the probe in the lab and leave capture disabled.
 
 ## Engine frame stream
 

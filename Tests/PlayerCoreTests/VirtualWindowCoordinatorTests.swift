@@ -179,11 +179,11 @@ private final class Lab {
     control.reply(#""request":\#(request),"error":"rejected""#, ok: false)
   }
 
-  func top(_ package: String = "app", generation: Int = 1) {
+  func top(_ package: String = "app", activity: String = "A", generation: Int = 1) {
     control.reply(
       """
       "event":"top","window":17,"generation":\(generation),"display":5,
-      "package":"\(package)","activity":"A"
+      "package":"\(package)","activity":"\(activity)"
       """)
   }
 
@@ -286,6 +286,129 @@ struct VirtualWindowCoordinatorTests {
     window.disconnect()
     try await lab.expectBlank(lab.first)
     try await task.value
+  }
+
+  @Test func systemHelpersAndReturnRequireFreshPixelsAndClick() async throws {
+    let lab = Lab()
+    var focus = VirtualWindowFocus()
+    let task = lab.start { event in
+      switch event {
+      case .blank: focus.active = nil
+      case .present(let frame): focus.active = frame.id
+      default: break
+      }
+    }
+    defer { task.cancel() }
+    try await lab.place()
+    let id = lab.first
+    let transitions = [
+      ("android", "com.android.internal.app.ResolverActivity"),
+      ("com.android.intentresolver", "com.android.intentresolver.ChooserActivity"),
+      ("com.android.intentresolver", "com.android.intentresolver.ChooserActivityLauncher"),
+      ("com.android.documentsui", "com.android.documentsui.picker.PickActivity"),
+      (
+        "com.android.permissioncontroller",
+        "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity"
+      ),
+      ("app", "Editor"),
+    ]
+    for (index, (target, name)) in transitions.enumerated() {
+      let sequence = index + 2
+      try lab.coordinator.send(touch, to: id)
+      focus.click(in: id, insideContent: true)
+      try #require(focus.canType(in: id))
+      try lab.coordinator.send(key, to: id)
+      lab.top(target, activity: name)
+      try await lab.expectBlank(id)
+      try await lab.expect(.top(id, package: target, activity: name))
+      #expect(throws: VirtualDeviceError.notBound) { try lab.coordinator.send(touch, to: id) }
+      try await lab.control.expect("touch")
+      try await lab.control.expect("key")
+      #expect(try await lab.control.expect("key")["action"] as? String == "up")
+      #expect(try await lab.control.expect("touch")["action"] as? String == "cancel")
+      try await lab.original.draw(sequence)
+      try #require(lab.coordinator.acceptsInput(for: id))
+      try await lab.expectPicture(id, sequence: Int64(sequence))
+      #expect(!focus.canType(in: id))
+    }
+  }
+
+  @Test func unexpectedTopRevokesHelperAccess() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let resolver = "com.android.internal.app.ResolverActivity"
+    let unexpected = [
+      ("android", "com.android.internal.app.NfcResolverActivity"),
+      ("other", resolver),
+      ("com.android.intentresolver", "com.android.intentresolver.ChooserActivityExtra"),
+      ("com.android.documentsui", "com.android.documentsui.files.FilesActivity"),
+      ("com.android.permissioncontroller", "com.android.permissioncontroller.Other"),
+    ]
+    for (index, (package, activity)) in unexpected.enumerated() {
+      let sequence = index * 3 + 2
+      lab.top(package, activity: activity)
+      try await lab.expectBlank(lab.first)
+      try await lab.expect(.top(lab.first, package: package, activity: activity))
+      try await lab.original.draw(sequence)
+      #expect(!lab.coordinator.acceptsInput(for: lab.first))
+      lab.top("android", activity: resolver)
+      try await lab.expect(.top(lab.first, package: "android", activity: resolver))
+      try await lab.original.draw(sequence + 1)
+      #expect(!lab.coordinator.acceptsInput(for: lab.first))
+      lab.top()
+      try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+      try await lab.original.draw(sequence + 2)
+      try await lab.expectPicture(lab.first, sequence: Int64(sequence + 2))
+    }
+  }
+
+  @Test func switchingHelpersDiscardsQueuedResizePixels() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let resolver = "com.android.internal.app.ResolverActivity"
+    lab.top("android", activity: resolver)
+    try await lab.expectBlank(lab.first)
+    try await lab.expect(.top(lab.first, package: "android", activity: resolver))
+    try lab.coordinator.send(.resize(initialSize), to: lab.first)
+    try await lab.control.expect("resize")
+    try await lab.original.draw(2)
+    let picker = "com.android.documentsui.picker.PickActivity"
+    lab.top("com.android.documentsui", activity: picker)
+    try await lab.expect(.top(lab.first, package: "com.android.documentsui", activity: picker))
+    lab.reject(3)
+    try await lab.expect(.rejected(lab.first, .resize))
+    #expect(!lab.coordinator.acceptsInput(for: lab.first))
+    try await lab.original.draw(3)
+    try await lab.expectPicture(lab.first, sequence: 3)
+  }
+
+  @Test(arguments: [false, true])
+  func helperCannotConfirmLaunch(appTopFirst: Bool) async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.launch()
+    lab.reply(2)
+    try await lab.expect(.launched(lab.first))
+    if appTopFirst {
+      lab.top()
+      try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    } else {
+      try await lab.original.draw(1)
+    }
+    let resolver = "com.android.internal.app.ResolverActivity"
+    lab.top("android", activity: resolver)
+    try await lab.expect(.top(lab.first, package: "android", activity: resolver))
+    try await lab.original.draw(2)
+    lab.top()
+    try await lab.expect(.top(lab.first, package: "app", activity: "A"))
+    #expect(!lab.coordinator.acceptsInput(for: lab.first))
+    try await lab.original.draw(3)
+    try await lab.expectPicture(lab.first, sequence: 3)
   }
 
   @Test func frameAndTopCanPrecedeLaunchReply() async throws {

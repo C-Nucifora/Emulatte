@@ -21,6 +21,12 @@ public final class VirtualWindowCoordinator {
 
   private final class Window {
     enum Launch { case waiting, sent, accepted, failed }
+    enum Top: Equatable {
+      case unknown, unexpected, app
+      case helper(String, String)
+
+      var allowed: Bool { self != .unknown && self != .unexpected }
+    }
     enum Phase {
       case opening
       case active(VirtualWindowID)
@@ -32,7 +38,7 @@ public final class VirtualWindowCoordinator {
     var launch = Launch.waiting
     // Before the first top event, pixels may arrive on the other socket. A known
     // mismatch discards them until Android reports the target package again.
-    var onTop: Bool?
+    var top = Top.unknown
     var focused = true
     var resizing = false
     var closing = false
@@ -55,6 +61,27 @@ public final class VirtualWindowCoordinator {
       self.package = package
       self.activity = activity
       self.geometry = geometry
+    }
+
+    func classify(package: String, activity: String) -> Top {
+      if package == self.package { return .app }
+      // A helper can continue an already presented app, never establish placement.
+      if displayed == nil {
+        guard case .helper = top else { return .unexpected }
+      }
+      // Android 17 lab components only. Their packages also contain unrelated activities.
+      switch (package, activity) {
+      case ("android", "com.android.internal.app.ResolverActivity"),
+        ("com.android.intentresolver", "com.android.intentresolver.ChooserActivity"),
+        ("com.android.intentresolver", "com.android.intentresolver.ChooserActivityLauncher"),
+        ("com.android.documentsui", "com.android.documentsui.picker.PickActivity"),
+        (
+          "com.android.permissioncontroller",
+          "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity"
+        ):
+        return .helper(package, activity)
+      default: return .unexpected
+      }
     }
   }
 
@@ -203,30 +230,33 @@ public final class VirtualWindowCoordinator {
       guard let window = current(id), window.launch == .sent else { return }
       window.launch = .accepted
       updated = window
-    case .top(let id, let package, _):
+    case .top(let id, let package, let activity):
       guard let window = current(id), window.launch != .waiting else { return }
-      window.onTop = window.package == package
-      if window.onTop == true {
-        updated = window
-      } else {
+      let previous = window.top
+      window.top = window.classify(package: package, activity: activity)
+      if !window.top.allowed || (previous.allowed && previous != window.top) {
+        // Release held input and discard both queued and visible pixels before switching.
         losePlacement(window, id)
       }
+      if window.top.allowed { updated = window }
     case .blocked(let id, let package, _):
       guard let window = current(id), package == window.package else { return }
       window.launch = .failed
+      window.top = .unexpected
       losePlacement(window, id)
       notify?(.failed(id, .blocked))
     case .empty(let id):
       // The session has already issued close, possibly behind a resize.
       guard let window = current(id) else { return }
       window.closing = true
-      window.onTop = false
+      window.top = .unexpected
       blank(window)
     case .rejected(let id, let operation):
       guard let window = windows[id.window] else { return }
       switch operation {
       case .launch:
         window.launch = .failed
+        window.top = .unexpected
         losePlacement(window, id)
       case .resize, .close:
         if operation == .close {
@@ -376,7 +406,7 @@ public final class VirtualWindowCoordinator {
   }
 
   private func picture(_ frame: VirtualWindowFrame) {
-    guard let window = current(frame.id), window.ready, window.onTop != false,
+    guard let window = current(frame.id), window.ready, window.top != .unexpected,
       window.launch == .sent || window.launch == .accepted
     else { return }
     // Like Gate 2, require more than one colour on the tightly packed startup image.
@@ -396,7 +426,7 @@ public final class VirtualWindowCoordinator {
   }
 
   private func present(_ window: Window) {
-    guard window.launch == .accepted, window.onTop == true, !window.resizing, !window.closing,
+    guard window.launch == .accepted, window.top.allowed, !window.resizing, !window.closing,
       let frame = window.candidate, frame.id == window.id
     else { return }
     window.candidate = nil
