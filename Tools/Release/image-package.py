@@ -5,7 +5,8 @@ The format is described in image-package.md. Needs Python 3.9 or later and an
 openssl command for signatures. The one in macOS is enough.
 
     image-package.py keygen --private image-key.pem --public image-key.pub.pem
-    image-package.py build IMAGE_DIR PACKAGE_DIR --key image-key.pem --version 2026.12.1 --sequence 1
+    image-package.py build IMAGE_DIR PACKAGE_DIR --key image-key.pem --avb-key IMAGE_DIR.avbpubkey \
+        --version 2026.12.1 --sequence 1
     image-package.py verify PACKAGE_DIR --public-key image-key.pub.pem [--extract IMAGE_DIR]
 """
 
@@ -13,6 +14,7 @@ import argparse
 import codecs
 import collections
 import hashlib
+import importlib.util
 import json
 import lzma
 import os
@@ -49,6 +51,35 @@ WRONG = "The signed package itself is wrong, so downloading it again won't help.
 
 class PackageError(Exception):
     pass
+
+
+def load_avb_key():
+    spec = importlib.util.spec_from_file_location("avb_key", Path(__file__).resolve().parent / "avb-key.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+avb = load_avb_key()
+
+
+def avb_digest(path):
+    try:
+        return avb.file_digest(path)
+    except avb.KeyProblem as error:
+        raise PackageError(str(error)) from error
+
+
+def check_signer(images, wanted):
+    """Fail unless the images say that this key signed them. release.py checks the signatures."""
+    try:
+        found = avb.signer_digest(images / "vbmeta.img")
+    except avb.KeyProblem as error:
+        raise PackageError(str(error)) from error
+    if found != wanted:
+        raise PackageError(
+            "vbmeta.img is signed with the Android key %s, but --avb-key is %s. "
+            "Pass the .avbpubkey file from the same release.py run." % (found, wanted))
 
 
 def compressed_limit(size):
@@ -189,7 +220,7 @@ def pack_image(path, chunks, chunk_size, pool, jobs):
 
 
 def build(images, output, key, version, sequence, minimum_app_version,
-          chunk_size=DEFAULT_CHUNK, jobs=None, passphrase_file=None, openssl="openssl"):
+          chunk_size=DEFAULT_CHUNK, jobs=None, passphrase_file=None, openssl="openssl", avb_key=None):
     images, output = Path(images), Path(output)
     jobs = jobs or os.cpu_count() or 1
     # Look before compressing for minutes. validate() holds the same rules.
@@ -207,6 +238,9 @@ def build(images, output, key, version, sequence, minimum_app_version,
     missing = [name for name in IMAGE_NAMES if not (images / name).is_file()]
     if missing:
         raise PackageError("%s is missing %s." % (images, ", ".join(missing)))
+    android_key = avb_digest(avb_key) if avb_key else None
+    if android_key:
+        check_signer(images, android_key)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".image-package.", dir=output.parent))
@@ -228,6 +262,8 @@ def build(images, output, key, version, sequence, minimum_app_version,
             "chunkSize": chunk_size,
             "files": files,
         }
+        if android_key:
+            manifest["avbKeySha256"] = android_key
         path = staging / "manifest.json"
         path.write_bytes((json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode())
         if path.stat().st_size > MAX_MANIFEST:
@@ -302,6 +338,8 @@ def validate(manifest):
             integer(chunk.get("compressedSize"), 1, compressed_limit(expected), name + " compressedSize")
             hex_digest(chunk.get("compressedSha256"), name + " compressedSha256")
     require(manifest.get("identity") == identity(files), "identity does not match the files")
+    if "avbKeySha256" in manifest:
+        hex_digest(manifest["avbKeySha256"], "avbKeySha256")
     return manifest
 
 
@@ -366,7 +404,8 @@ def load(package, public_key, openssl="openssl"):
     return validate(parse(data))
 
 
-def verify(package, public_key, extract=None, app_version=None, openssl="openssl", installed_sequence=None):
+def verify(package, public_key, extract=None, app_version=None, openssl="openssl", installed_sequence=None,
+           avb_key=None):
     package = Path(package)
     manifest = load(package, public_key, openssl)
     # An old package keeps its valid signature, so only the sequence shows that it is old.
@@ -375,6 +414,15 @@ def verify(package, public_key, extract=None, app_version=None, openssl="openssl
             manifest["sequence"], installed_sequence))
     if app_version and version_tuple(app_version) < version_tuple(manifest["minimumAppVersion"]):
         raise PackageError("These images need app version %s or later. Update Emulatte first." % manifest["minimumAppVersion"])
+    if avb_key:
+        # Before any chunk, so that nobody fetches gigabytes the engine would refuse.
+        wanted, found = avb_digest(avb_key), manifest.get("avbKeySha256")
+        if found is None:
+            raise PackageError("This package does not name the Android key that signed its images. Build it again with --avb-key.")
+        if found != wanted:
+            raise PackageError(
+                "The images are signed with the Android key %s, but this app has %s. The engine would refuse them. "
+                "Get the package and the app from the same release." % (found, wanted))
     staging = None
     if extract:
         extract = Path(extract)
@@ -435,6 +483,8 @@ def main(arguments=None):
     pack.add_argument("images")
     pack.add_argument("output")
     pack.add_argument("--key", required=True)
+    pack.add_argument(
+        "--avb-key", help="the .avbpubkey file that release.py wrote with these images. Needed for a release")
     pack.add_argument("--passphrase-file", help="passphrase of an encrypted key")
     pack.add_argument("--version", required=True, help="name of this image build")
     pack.add_argument("--sequence", type=int, required=True, help="higher for every newer image")
@@ -446,6 +496,7 @@ def main(arguments=None):
     check.add_argument("--public-key", required=True)
     check.add_argument("--extract", help="write the images into this new folder")
     check.add_argument("--app-version", help="fail if this app version is too old")
+    check.add_argument("--avb-key", help="fail if another Android key than this public one signed the images")
     check.add_argument("--installed-sequence", type=int, help="fail if the package is older than this sequence")
     args = parser.parse_args(arguments)
     try:
@@ -456,15 +507,20 @@ def main(arguments=None):
             manifest = build(
                 args.images, args.output, args.key, args.version, args.sequence,
                 args.min_app_version or release_version(), args.chunk_mib << 20, args.jobs,
-                args.passphrase_file, args.openssl)
+                args.passphrase_file, args.openssl, args.avb_key)
             packed = {c["compressedSha256"]: c["compressedSize"]
                       for f in manifest["files"] for c in f["chunks"] if not c.get("zero")}
             print("Wrote %s: identity %s, %d bytes of images in %d chunk files, %d bytes compressed" % (
                 args.output, manifest["identity"], sum(f["size"] for f in manifest["files"]),
                 len(packed), sum(packed.values())))
+            if args.avb_key:
+                print("Signed for the Android key %s" % manifest["avbKeySha256"])
+            else:
+                print("This package names no Android key. Pass --avb-key for a release.")
         else:
             manifest = verify(
-                args.package, args.public_key, args.extract, args.app_version, args.openssl, args.installed_sequence)
+                args.package, args.public_key, args.extract, args.app_version, args.openssl, args.installed_sequence,
+                args.avb_key)
             print("Signature, chunks and all nine images match. Version %s, sequence %d, identity %s" % (
                 manifest["version"], manifest["sequence"], manifest["identity"]))
     except (PackageError, OSError) as error:

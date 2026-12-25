@@ -7,6 +7,7 @@ import lzma
 import os
 import re
 import shutil
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -273,6 +274,64 @@ class ImagePackageTests(unittest.TestCase):
         image_package.verify(self.package, self.public, app_version="0.1.0")
         image_package.verify(self.package, self.public, app_version="1.0")
         self.rejects("app version 0.1.0", app_version="0.0.9")
+
+    def android_key(self, name, seed):
+        """The arithmetic of an RSA key, which is all these files carry."""
+        number = b"".join(hashlib.sha256(seed + bytes([n])).digest() for n in range(8))
+        modulus = int.from_bytes(number, "big") | 1 << 2047 | 1
+        path = self.folder / name
+        path.write_bytes(
+            struct.pack(">II", 2048, (1 << 32) - pow(modulus, -1, 1 << 32)) + modulus.to_bytes(256, "big")
+            + pow(2, 4096, modulus).to_bytes(256, "big"))
+        return path
+
+    def signed_images(self, key):
+        """The test images, with a vbmeta header that names the key after 64 bytes of hash and signature."""
+        images = self.folder / "signed"
+        shutil.copytree(self.images, images)
+        data = key.read_bytes()
+        header = bytearray(256)
+        header[:4] = b"AVB0"
+        struct.pack_into(">QQI", header, 12, 64, 576, 1)
+        struct.pack_into(">QQ", header, 64, 8, len(data))
+        (images / "vbmeta.img").write_bytes(bytes(header) + bytes(64) + bytes(8) + data + bytes(100))
+        return images
+
+    def test_names_the_android_key_and_refuses_another(self):
+        key, other = self.android_key("a.avbpubkey", b"a"), self.android_key("b.avbpubkey", b"b")
+        images, package = self.signed_images(key), self.folder / "named"
+        with self.assertRaisesRegex(image_package.PackageError, "vbmeta.img is signed with the Android key"):
+            image_package.build(images, package, self.key, "v", 1, "0.1.0", chunk_size=CHUNK, avb_key=other)
+        self.assertFalse(package.exists())
+        manifest = image_package.build(images, package, self.key, "v", 1, "0.1.0", chunk_size=CHUNK, avb_key=key)
+        self.assertEqual(manifest["avbKeySha256"], hashlib.sha256(key.read_bytes()).hexdigest())
+        image_package.verify(package, self.public, avb_key=key)
+        # An app that doesn't know the field still reads the package.
+        image_package.verify(package, self.public)
+        # The refusal comes from the manifest. No chunk has to be there.
+        shutil.rmtree(package / "chunks")
+        with self.assertRaisesRegex(image_package.PackageError, "The engine would refuse them"):
+            image_package.verify(package, self.public, avb_key=other)
+
+    def test_a_package_without_an_android_key_stays_readable(self):
+        self.assertNotIn("avbKeySha256", self.manifest())
+        image_package.verify(self.package, self.public)
+        self.rejects("does not name the Android key", avb_key=self.android_key("a.avbpubkey", b"a"))
+        manifest = self.manifest()
+        manifest["avbKeySha256"] = "ABC"
+        self.resign(manifest)
+        self.rejects("avbKeySha256 must be a SHA-256")
+
+    def test_build_refuses_unsigned_images_for_a_key(self):
+        key = self.android_key("a.avbpubkey", b"a")
+        for name, data in (("no data", b"vbmeta"), ("no signature", b"AVB0" + bytes(400))):
+            with self.subTest(name):
+                images = self.signed_images(key)
+                (images / "vbmeta.img").write_bytes(data)
+                with self.assertRaisesRegex(image_package.PackageError, "not signed for verified boot"):
+                    image_package.build(
+                        images, self.folder / "out", self.key, "v", 1, "0.1.0", chunk_size=CHUNK, avb_key=key)
+                shutil.rmtree(images)
 
     def test_refuses_an_older_package_than_the_installed_one(self):
         output = self.folder / "out"
