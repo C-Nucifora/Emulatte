@@ -151,6 +151,26 @@ class Android:
                 else:
                     peer.reply(dict(event="idle"))
 
+    @property
+    def locked(self):
+        return self._locked
+
+    @locked.setter
+    def locked(self, value):
+        with self.lock:
+            self._locked = value
+            if not value:
+                return
+            # Notification IDs belong to one watch and expire on lock.
+            peers = self.watchers.get("notifications.watch", set())
+            for peer in list(peers):
+                posts, peer.posts = peer.posts, {}
+                try:
+                    for token in posts:
+                        peer.reply(dict(event="removed", id=token))
+                except OSError:
+                    peers.discard(peer)
+
     def revoke_notifications(self):
         with self.lock:
             self.notifications = False

@@ -69,6 +69,36 @@ class DeviceTests(unittest.TestCase):
         self.assertIsNone(self.sim.paused)
         self.assertTrue(all(value == "off" for value in self.sim.inputs.values()))
 
+    def test_watch_check_accepts_revoked_access_without_requesting_it(self):
+        self.start()
+        self.sim.notifications = False
+        suite = Suite(parse_args(["--runtime", str(self.root)]), self.sim)
+        suite.notifications()
+        self.assertEqual(self.sim.operations, ["notifications.status", "notifications.watch"])
+
+    def test_lock_withdraws_posts_and_expires_their_ids_before_unlock(self):
+        self.start()
+        guest = Guest(self.root, timeout=1)
+        with guest.request("notifications.watch") as (_, stream):
+            self.assertEqual(receive(stream)["event"], "ready")
+            self.sim.post_notification()
+            token = receive(stream)["id"]
+            guest.call("test.lock", locked=True)
+            removal = receive(stream)
+            self.assertEqual((removal["event"], removal["id"]), ("removed", token))
+            self.sim.post_notification()
+            guest.call("test.lock", locked=False)
+            with self.assertRaises(Rejected) as expired:
+                guest.call("notifications.dismiss", id=token)
+            self.assertEqual(expired.exception.code, "stale")
+            self.sim.post_notification()
+            current = receive(stream)
+            self.assertEqual(current["event"], "posted")
+            self.assertNotEqual(current["id"], token)
+            guest.call("notifications.dismiss", id=current["id"])
+            removal = receive(stream)
+            self.assertEqual((removal["event"], removal["id"]), ("removed", current["id"]))
+
     def test_revoking_notification_access_ends_the_watch_and_expires_its_ids(self):
         self.start()
         args = parse_args(["--runtime", str(self.root), "--output", str(self.report)])

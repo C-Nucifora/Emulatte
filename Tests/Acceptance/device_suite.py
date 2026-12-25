@@ -239,7 +239,7 @@ class Suite(StateChecks, AccessibilityChecks):
 
     def notifications(self, locked=False):
         if not self.notifications_status()["allowed"]:
-            result = self.reject("notifications.watch")
+            result = self.reject("notifications.watch", "revoked")
             if locked:
                 raise Unavailable("notification access off")
             return result
