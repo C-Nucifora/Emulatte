@@ -55,6 +55,22 @@ struct Movie {
       frames: frames)
   }
 
+  static func probe(_ url: URL) async throws -> Int {
+    let asset = AVURLAsset(url: url)
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(
+      track: track,
+      outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+    reader.add(output)
+    let decoder = Decoder(reader: reader, output: output)
+    return try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue(label: "CaptureTests.probe").async {
+        continuation.resume(with: Result { try decoder.frames().count })
+      }
+    }
+  }
+
   static func diagnose(_ url: URL) async {
     if let folder = ProcessInfo.processInfo.environment["FLAKE_FOLDER"] {
       let copy = URL(filePath: folder).appending(path: "\(UUID().uuidString).mp4")

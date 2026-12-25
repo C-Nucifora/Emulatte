@@ -21,23 +21,9 @@ jobs:
         run: |
           export FLAKE_FOLDER="$RUNNER_TEMP/flake"
           mkdir -p "$FLAKE_FOLDER"
-          one() {
-            log="$FLAKE_FOLDER/$1.log"
-            if swift test --skip-build --ignore-lock -Xswiftc -warnings-as-errors --filter "$2" > "$log" 2>&1
-            then rm "$log"; echo "pass $1"
-            else echo "fail $1"; grep -E "FLAKE|✘|↳|error" "$log" | cut -c1-900 || tail -20 "$log"
-            fi
-          }
-          sysctl -n hw.ncpu hw.memsize
-          for copies in 2 4 8; do
-            for round in $(seq 1 12); do
-              for copy in $(seq 1 "$copies"); do one "suite-$copies-$round-$copy" CaptureTests & done
-              wait
-            done
-          done
-          for round in $(seq 1 12); do
-            for copy in $(seq 1 8); do one "alone-$round-$copy" keepsAStillStretchOfManyHours & done
-            wait
+          for round in 1 2 3; do
+            swift test --skip-build -Xswiftc -warnings-as-errors --filter FlakeProbe 2>&1 \
+              | grep -E "PROBE|✘|Test run with|uses the hard" | cut -c1-900
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
