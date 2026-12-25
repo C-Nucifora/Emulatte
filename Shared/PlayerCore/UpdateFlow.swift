@@ -390,7 +390,7 @@ public enum UpdateText {
 
   /// Shown before going back, and beside the command.
   public static let goBackWarning =
-    "If the previous version passes its checks, Emulatte restores it. You lose everything you did in Android since the update, including new apps, messages, photos and settings."
+    "If the previous version passes its checks, Emulatte restores it. You lose everything you did in Android since the update, including new apps, messages, photos and settings. Going back turns off accessibility sharing for this instance. You can allow it again in Emulatte Settings."
 
   public static func stage(_ stage: UpdateFlow.Stage) -> String {
     switch stage {

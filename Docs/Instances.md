@@ -182,6 +182,8 @@ A clean shutdown can also leave `attempts=0` after days of use. For an automatic
 
 The default button keeps both versions. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
 
+Choosing **Go Back** turns off accessibility sharing for this instance. An older disk can still hold permission that you withdrew in Android. If the engine refuses and confirms that the same disks are still in place, Emulatte keeps your existing choice. If it cannot confirm the outcome, sharing stays off. To allow it again, open **Emulatte > Settings > Android accessibility**. An automatic return from an update that never started leaves your choice alone.
+
 The engine's `rollback` still describes the confirmed release until the update finishes. If that index is below the app's minimum, the app warns before installation and disables the command while the update waits. When the index is unknown, the engine checks the previous release on revert. If it refuses the revert, both versions stay on disk. Try the new version again or restore the whole instance from a backup with a supported version.
 
 The Runtime page also says what the update waits for, from the image's milestones.

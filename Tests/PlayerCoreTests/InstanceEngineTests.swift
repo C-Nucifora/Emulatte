@@ -381,6 +381,54 @@ struct InstanceEngineTests {
     }
   }
 
+  @MainActor
+  @Test func goingBackCannotRestoreAccessibilityAfterAnUnseenRevocation() throws {
+    for automatic in [true, false] {
+      try withInstance { tools, first, images, release in
+        let id = first.id
+        let old = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
+        let key = "accessibilitySharing.\(id.uuidString).\(old.instance.uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let permission = AccessibilityConsent(managedInstance: id)
+        let attempt = permission.begin()
+        try #require(permission.check(old, attempt: attempt) == .ask)
+        permission.answer(true, attempt: attempt)
+        try #require(permission.ready(attempt: attempt))
+        permission.invalidate()
+
+        let installed = try tools.update(id, images: images, release: release)
+        let current = try #require(installed.after.state.current?.number)
+        if !automatic {
+          // The guest ran and turned the service off, but the Mac lost the connection.
+          let marker = tools.store.directory(id).appending(path: "disks-\(current)/started")
+          try Data().write(to: marker)
+          let guarded = try tools.revert(id, automatic: true, current: current)
+          #expect(guarded.refusal?.word == "not-unused")
+          #expect(permission.canTurnOff)
+          #expect(throws: PlayerError.self) {
+            try tools.revert(id, automatic: false, current: current + 1)
+          }
+          #expect(permission.canTurnOff)
+          // A rejected rollback with the original disks still pending preserves the choice.
+          let keyData = try Data(contentsOf: tools.store.support.appending(path: "key"))
+          let restricted = try InstanceTools(
+            binary: tools.engine.binary, boot: .release(keyData, minimumRollback: 1002),
+            store: tools.store)
+          let refused = try restricted.revert(id, automatic: false, current: current)
+          #expect(refused.refusal?.word == "rollback")
+          #expect(refused.after.state.current == installed.after.state.current)
+          #expect(permission.canTurnOff)
+        }
+        let back = try tools.revert(id, automatic: automatic, current: current)
+        try #require(back.refusal == nil && back.after.state.kind == .confirmed)
+        let restored = AccessibilityConsent(managedInstance: id)
+        let expected: AccessibilityConsent.Decision = automatic ? .allowed : .denied
+        #expect(restored.check(old, attempt: restored.begin()) == expected)
+        #expect(restored.grant == nil)
+      }
+    }
+  }
+
   @Test func aVerifiedPackageRecoversThePendingReleaseAfterRecordLoss() throws {
     try withInstance { tools, first, images, release in
       let folder = tools.store.directory(first.id)

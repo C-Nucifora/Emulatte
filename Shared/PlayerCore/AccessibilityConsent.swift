@@ -32,7 +32,7 @@ package final class AccessibilityConsent {
     self.managedInstance = managedInstance
   }
 
-  private static func prefix(_ instance: UUID?) -> String {
+  private nonisolated static func prefix(_ instance: UUID?) -> String {
     "accessibilitySharing.\(instance?.uuidString ?? "attached")."
   }
 
@@ -40,20 +40,37 @@ package final class AccessibilityConsent {
     Self.prefix(managedInstance) + status.instance.uuidString
   }
 
-  private static func allowances(_ instance: UUID?, in defaults: UserDefaults) -> [String] {
+  private nonisolated static func allowances(
+    _ instance: UUID?, in defaults: UserDefaults
+  ) -> [(key: String, revision: String)] {
     let prefix = prefix(instance)
     return defaults.dictionaryRepresentation().compactMap { key, value in
       guard key.hasPrefix(prefix), UUID(uuidString: String(key.dropFirst(prefix.count))) != nil,
         let saved = value as? String, UUID(uuidString: saved) != nil
       else { return nil }
-      return key
+      return (key, saved)
     }
   }
 
   /// Withdraw stored allowances for one managed instance. Stop any live session separately.
   package static func withdraw(managedInstance: UUID, defaults: UserDefaults = .standard) {
-    for key in allowances(managedInstance, in: defaults) {
+    for (key, _) in allowances(managedInstance, in: defaults) {
       defaults.set("denied", forKey: key)
+    }
+  }
+
+  /// The previous disk can still hold a revision that Android has since revoked.
+  /// Save no grant on disk during the revert. Only a confirmed refusal can undo this.
+  nonisolated static func suspendForRevert(
+    _ instance: UUID, defaults: UserDefaults = .standard
+  ) -> () -> Void {
+    let marker = "reverting-\(UUID().uuidString)"
+    let previous = allowances(instance, in: defaults)
+    for (key, _) in previous { defaults.set(marker, forKey: key) }
+    return {
+      for (key, saved) in previous where defaults.string(forKey: key) == marker {
+        defaults.set(saved, forKey: key)
+      }
     }
   }
 

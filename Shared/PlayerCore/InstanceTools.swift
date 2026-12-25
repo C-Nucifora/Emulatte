@@ -209,9 +209,14 @@ public struct InstanceTools: Sendable {
     }
     let left = before.record.waiting
     let refusal: EngineRefusal?
+    var restoreSharing: (() -> Void)?
     do {
       refusal = try withKey { key in
-        try engine.revert(
+        // An unused disk cannot contain a later revocation. The engine proves that
+        // under its own lock only for an automatic revert.
+        try Task.checkCancellation()
+        if !automatic { restoreSharing = AccessibilityConsent.suspendForRevert(id) }
+        return try engine.revert(
           instance: folder, key: key, minimumRollback: boot.minimumRollback,
           ifUnstarted: automatic ? current : nil)
       }
@@ -225,7 +230,13 @@ public struct InstanceTools: Sendable {
           identity: left.identity, version: left.version, date: .now, automatic: automatic)
       }
     }
-    return (refusal, try snapshot(of: id, holding: lock))
+    let after = try snapshot(of: id, holding: lock)
+    if refusal != nil, after.state.kind == .pending, after.state.current == before.state.current,
+      after.state.previous == before.state.previous
+    {
+      restoreSharing?()
+    }
+    return (refusal, after)
   }
 }
 

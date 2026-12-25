@@ -252,6 +252,52 @@ struct AccessibilityConsentTests {
     }
   }
 
+  @Test func anInterruptedRevertLeavesSharingOffOnlyForTheSelectedInstance() throws {
+    try withDefaults { defaults in
+      let managed = UUID()
+      let other = UUID()
+      for instance in [managed, other, nil] {
+        let permission = AccessibilityConsent(managedInstance: instance, defaults: defaults)
+        let attempt = permission.begin()
+        try #require(permission.check(first, attempt: attempt) == .ask)
+        permission.answer(true, attempt: attempt)
+        try #require(permission.ready(attempt: attempt))
+        permission.invalidate()
+      }
+      // The process can exit after the engine changes disks and before it returns.
+      _ = AccessibilityConsent.suspendForRevert(managed, defaults: defaults)
+      let restored = AccessibilityConsent(managedInstance: managed, defaults: defaults)
+      #expect(restored.check(first, attempt: restored.begin()) == .denied)
+      #expect(!restored.canTurnOff)
+      for instance in [other, nil] {
+        let separate = AccessibilityConsent(managedInstance: instance, defaults: defaults)
+        #expect(separate.check(first, attempt: separate.begin()) == .allowed)
+      }
+      restored.requestPermission()
+      let attempt = restored.begin()
+      #expect(restored.check(first, attempt: attempt) == .ask)
+      restored.answer(true, attempt: attempt)
+      #expect(restored.ready(attempt: attempt))
+    }
+  }
+
+  @Test func aLateRefusalCannotRestoreWithdrawnPermission() throws {
+    try withDefaults { defaults in
+      let managed = UUID()
+      let permission = AccessibilityConsent(managedInstance: managed, defaults: defaults)
+      let attempt = permission.begin()
+      try #require(permission.check(first, attempt: attempt) == .ask)
+      permission.answer(true, attempt: attempt)
+      try #require(permission.ready(attempt: attempt))
+      permission.invalidate()
+      let restore = AccessibilityConsent.suspendForRevert(managed, defaults: defaults)
+      permission.turnOff()
+      restore()
+      let fresh = AccessibilityConsent(managedInstance: managed, defaults: defaults)
+      #expect(fresh.check(first, attempt: fresh.begin()) == .denied)
+    }
+  }
+
   @Test func attachedSettingsReadOnlyWhenNeededAndNeverGrantAccess() async throws {
     let name = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: name))

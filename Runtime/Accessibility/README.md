@@ -61,6 +61,14 @@ Use Emulatte Settings to allow sharing again. An older guest, an unrecognized
 rejection or a malformed reply leaves sharing off. Only a confirmed unsupported
 operation prompts advice to update the guest. There is no legacy fallback.
 
+When you choose **Go Back**, the manager suspends saved allowances for
+that instance before the engine can switch disks. It restores them only
+if the engine refuses and reports the same pending and previous disks.
+An automatic return from an unused disk keeps the existing choice.
+Before restoring a backup or changing disks outside Emulatte, stop sharing
+in Emulatte Settings. The manager cannot see a revocation that happened
+on a disk you replaced while it was disconnected.
+
 ## Wiring
 
 `LibraryModel.swift` creates the manager’s session in `session.onReady`

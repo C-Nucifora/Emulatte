@@ -146,7 +146,8 @@ before sharing text and controls with macOS. This can include protected
 windows and private notifications in the open notification shade while
 Android is unlocked. Capture stays off. To change your choice or restore
 sharing after turning the service off in Android, open **Emulatte > Settings
-> Android accessibility**.
+> Android accessibility**. After you use **Go Back** to restore an older
+Android version, check that sharing stays off until you allow it again.
 
 Follow the checks at the end of the [accessibility guide](../Runtime/Accessibility/README.md) with VoiceOver on, and the typing checks in the [guest service guide](../Android/GuestService/README.md). With VoiceOver on, also cover an app's window with another window and check that VoiceOver still finds the app's controls.
 
