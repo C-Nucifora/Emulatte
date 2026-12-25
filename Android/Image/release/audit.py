@@ -9,6 +9,7 @@ from pathlib import Path
 from subprocess import DEVNULL, check_output, run
 from zipfile import ZipFile
 
+import engine
 import images
 import packages
 import target
@@ -173,10 +174,15 @@ def verify_avb(key):
     return hashlib.sha256(Path("release.avbpubkey").read_bytes()).hexdigest()
 
 
-def verify(archive, keys, manifest, patterns, removed):
+def verify(archive, keys, manifest, patterns, removed, index):
     images.call(images.VERIFY, "result", archive)
     images.extract("result/super.img", Path("audit"))
     fingerprint = verify_avb(keys / "avb.pem")
+    # The engine reads the unpacked super image.
+    images.call("simg2img", "result/super.img", "super.raw")
+    size, digest = engine.verify(Path("release.avbpubkey").read_bytes(), Path("result"), Path("super.raw"), index)
+    Path("super.raw").unlink()
+    print(f"The engine's checks pass. vbmeta {size} bytes, digest {digest}, rollback index {index}")
     fs = Path("audit/fs")
     # The signer changed the composer APEX. release.verify_composer compares what is inside.
     images.verify_settings(fs, {**manifest, "composer": None})

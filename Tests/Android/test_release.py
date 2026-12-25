@@ -115,10 +115,13 @@ class Command(Scratch):
     def test_arguments(self):
         base = [str(self.work), "--keys", str(self.work)]
         with contextlib.redirect_stderr(io.StringIO()):
-            for wrong in (base, base + ["--version", "0"], [str(ROOT / "x"), *base[1:], "--version", "1"]):
+            for wrong in (base, base + ["--version", "0"], [str(ROOT / "x"), *base[1:], "--version", "1"],
+                          base + ["--version", "3", "--rollback", "4"], base + ["--version", "3", "--rollback", "0"]):
                 with self.assertRaises(SystemExit):
                     release.arguments(wrong)
-        self.assertEqual(release.arguments(base + ["--version", "3"]).version, 3)
+        args = release.arguments(base + ["--version", "3"])
+        self.assertEqual((args.version, args.rollback), (3, 3))
+        self.assertEqual(release.arguments(base + ["--version", "3", "--rollback", "2"]).rollback, 2)
 
 
 class Composer(Scratch):
@@ -290,17 +293,20 @@ class Tree(Scratch):
         path = self.write("misc_info.txt", "avb_vbmeta_system_dlkm_key_path=test.pem\n"
                           "avb_vbmeta_vendor_dlkm_key_path=test.pem\nhas_pvmfw=true\npvmfw_size=1\n"
                           "avb_pvmfw_add_hash_footer_args=x\nbuild_type=userdebug\n"
-                          f"avb_boot_add_hash_footer_args=--prop com.android.build.boot.fingerprint:{FINGERPRINT}\n")
-        target.set_misc_info(path, Path("/k/avb.pem"), "17174557", 1)
+                          f"avb_boot_add_hash_footer_args=--prop com.android.build.boot.fingerprint:{FINGERPRINT}"
+                          " --rollback_index 100\n" +
+                          "".join(f"{name}=--rollback_index 100\n" for name in
+                                  sorted(target.ROLLBACK - {"avb_boot_add_hash_footer_args"})))
+        self.assertEqual(target.set_misc_info(path, Path("/k/avb.pem"), "17174557", 1, 1), 101)
         text = path.read_text()
         self.assertEqual(text.count("_key_path=/k/avb.pem"), 3)
         self.assertIn("avb_system_other_key_path=/k/avb.pem\n", text)
         self.assertNotIn("pvmfw", text)
         self.assertIn("build_type=user\n", text)
         self.assertIn("aosp_player_cf_arm64/player_arm64:17/CP4A.261205.010/17174557.1:user/", text)
-        path.write_text("a=b\n")
+        path.write_text("".join(f"{name}=--rollback_index 100\n" for name in sorted(target.ROLLBACK)))
         with self.assertRaisesRegex(ValueError, "DLKM"):
-            target.set_misc_info(path, Path("/k/avb.pem"), "17174557", 1)
+            target.set_misc_info(path, Path("/k/avb.pem"), "17174557", 1, 1)
 
     def test_su_leaves_permissive_mode(self):
         base = "fs/system/system/etc/selinux/"

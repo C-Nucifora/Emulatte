@@ -37,6 +37,8 @@ def arguments(argv):
     parser.add_argument("work", type=Path, help="private work directory outside the checkout")
     parser.add_argument("--keys", type=Path, required=True, help="private key folder, see keys.py")
     parser.add_argument("--version", type=int, required=True, help="release number, raised for every release")
+    parser.add_argument("--rollback", type=int, metavar="RELEASE",
+                        help="oldest release an instance may go back to, by default this one")
     parser.add_argument("--composer", type=Path, help="replacement Ranchu composer APEX")
     parser.add_argument("--stock-composer", action="store_true",
                         help="keep Google's composer, which cannot resize a display")
@@ -49,6 +51,10 @@ def arguments(argv):
         parser.error("choose a work directory outside the repository")
     if args.version < 1:
         parser.error("the release number starts at 1")
+    if args.rollback is None:
+        args.rollback = args.version
+    if not 1 <= args.rollback <= args.version:
+        parser.error("--rollback names this release or an earlier one")
     if args.composer:
         args.composer = args.composer.resolve(strict=True)
     if args.composer and args.stock_composer:
@@ -133,7 +139,8 @@ def prepare_tree(archive, args, manifest, directory):
     removed = target.removed()
     target.remove(tree, removed)
     target.set_properties(tree, args.build, args.version, manifest)
-    target.set_misc_info(tree / "META/misc_info.txt", directory / keys.AVB, args.build, args.version)
+    index = target.set_misc_info(tree / "META/misc_info.txt", directory / keys.AVB,
+                                 args.build, args.version, args.rollback)
     target.register(tree / "META/apkcerts.txt", manifest)
     certificates, payloads = keys.table()
     plan = target.signing_plan(tree, certificates, payloads)
@@ -141,7 +148,7 @@ def prepare_tree(archive, args, manifest, directory):
     target.same_name_same_key(plan, names)
     subprocess.run(["zip", "-q", "-1", "-y", "-r", "../unsigned.zip", "."], cwd=tree, check=True)
     shutil.rmtree(tree)
-    return plan, patterns, removed
+    return plan, patterns, removed, index
 
 
 def sign(directory, plan, log):
@@ -193,22 +200,25 @@ def main(argv):
         with remix.step("Build APKs"):
             packages.build(manifest)
         with remix.step("Edit target files"):
-            plan, patterns, removed = prepare_tree(cache / stock, args, manifest, directory)
+            plan, patterns, removed, index = prepare_tree(cache / stock, args, manifest, directory)
         with remix.step("Sign everything"):
             log = args.work / "sign.log"
             sign(directory, plan, log)
         with remix.step("Assemble images"):
             assemble(cache / stock)
         with remix.step("Read the images back"):
-            signed = audit.verify("signed.zip", directory, manifest, patterns, removed)
+            signed = audit.verify("signed.zip", directory, manifest, patterns, removed, index)
             sums = [f"{remix.sha256(p)}  {p.name}" for p in sorted(Path("result").glob("*.img"))]
             print("\n".join(sums))
             verify_composer(manifest["composer"])
         name = re.sub(r"[^\w.-]", "", f"player-{args.build}.{args.version}-{Path(tmp).name[8:]}")
         output = args.work / name
         Path("result").rename(output)
+        # Beside the folder. An image must not bring the key that vouches for it.
+        shutil.copyfile("release.avbpubkey", args.work / f"{name}.avbpubkey")
         (args.work / f"{name}.signers.json").write_text(json.dumps(signed, indent=1, sort_keys=True) + "\n")
         print(f"Images in {output}")
+        print(f"Key for the engine's --avb-key in {output}.avbpubkey")
         print("Nothing booted. Check the image on a Mac before release.")
 
 

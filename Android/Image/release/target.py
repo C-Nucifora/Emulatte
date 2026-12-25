@@ -26,6 +26,10 @@ USER = {
 # cuttlefish.patch removes this from the product partition.
 ADB = {"persist.adb.tcp.port": None}
 DLKM = ("vbmeta_system_dlkm", "vbmeta_vendor_dlkm")
+# Every signed vbmeta struct in the image. The engine keeps an index for each.
+ROLLBACK = {"avb_boot_add_hash_footer_args", "avb_init_boot_add_hash_footer_args",
+            "avb_system_other_add_hashtree_footer_args", "avb_vbmeta_args", "avb_vbmeta_system_args",
+            *(f"avb_{name}_args" for name in DLKM)}
 PLATFORM = "build/make/target/product/security/platform"
 PERMISSIVE = "(typepermissive su)\n"
 
@@ -116,10 +120,20 @@ def set_properties(tree, build, version, manifest):
         path.write_text(payload.properties(text, updates))
 
 
-def set_misc_info(path, avb_key, build, version):
-    """Name our AVB key where the signer cannot, and drop pvmfw."""
+def set_misc_info(path, avb_key, build, version, rollback):
+    """Name our AVB key where the signer cannot, drop pvmfw and raise the rollback indexes.
+
+    Google's index is the time of the security patch level. Adding a release
+    number keeps that order and tells releases with one patch level apart.
+    Return the new index.
+    """
     text = identify(path.read_text(), build, version)
     lines, replaced = [], set()
+    indexes = dict(re.findall(r"^(\w+)=.*--rollback_index (\d+)", text, re.M))
+    if indexes.keys() != ROLLBACK or len(set(indexes.values())) != 1:
+        raise ValueError("misc_info.txt does not set one rollback index everywhere")
+    index = int(indexes["avb_vbmeta_args"]) + rollback
+    text = re.sub(r"--rollback_index \d+", f"--rollback_index {index}", text)
     for line in text.splitlines():
         key = line.partition("=")[0]
         if key in ("has_pvmfw", "pvmfw_size") or key.startswith("avb_pvmfw_"):
@@ -136,6 +150,7 @@ def set_misc_info(path, avb_key, build, version):
         raise ValueError("misc_info.txt already names a system_other key")
     lines.append(f"avb_system_other_key_path={avb_key}")
     path.write_text("\n".join(lines) + "\n")
+    return index
 
 
 def register(path, manifest):
