@@ -864,5 +864,48 @@ class Cache(Scratch):
             build.tree(self.work / "other", aosp, {"trees": {"device/google/other": ()}, "files": {}})
 
 
+class ResizePatch(unittest.TestCase):
+    """Lock rules of the resize patch. The pinned compiler checks them in every composer build."""
+
+    def patched(self, name):
+        """The patched side of one file's hunks."""
+        text = (IMAGE / "goldfish-hwc3.patch").read_text()
+        section = re.search(rf"(?ms)^diff --git a/hals/hwc3/{re.escape(name)} .*?^\+\+\+ [^\n]*\n(.*?)"
+                            r"(?=^diff --git |\Z)", text)[1]
+        return "".join(line[1:] + "\n" for line in section.splitlines() if line[:1] in (" ", "+"))
+
+    def test_a_broken_lock_rule_stops_the_build(self):
+        # Stock only warns, and a warning fails neither Soong nor the standalone build.
+        flags = re.search(r"(?s)cflags: \[(.*?)\]", self.patched("Android.bp"))[1].split()
+        self.assertEqual(flags, ['"-Wall",', '"-Werror=conversion",', '"-Werror=thread-safety",'])
+
+    def test_a_composer_client_ends_outside_the_event_lock(self):
+        # Composer::createClient holds the service's client lock while the new client registers
+        # with the DRM client, which takes the event lock. ~ComposerClient takes the client lock.
+        # So no client may end while the event lock is held. That reading is of stock Composer.cpp.
+        self.assertNotIn("a/hals/hwc3/Composer.cpp ", (IMAGE / "goldfish-hwc3.patch").read_text())
+        header, source = self.patched("DrmClient.h"), self.patched("DrmClient.cpp")
+        for declaration in ("void releaseOwner(std::shared_ptr<void>* owner) EXCLUDES(mEventMutex);",
+                            "bool reportHotplugs(std::shared_ptr<void>* owner) REQUIRES(mEventMutex);",
+                            "bool handleHotplug() EXCLUDES(mEventMutex);",
+                            "std::optional<HotplugCallback> mHotplugCallback GUARDED_BY(mEventMutex);",
+                            "std::weak_ptr<void> owner;"):
+            self.assertIn(declaration, header)
+        body = source[source.index("bool DrmClient::handleHotplug() {"):source.index("bool DrmClient::reportHotplugs(")]
+        self.assertRegex(body, r"(?s)\n    \{\n        std::lock_guard<std::mutex> eventLock\(mEventMutex\);\n"
+                               r"        handled = reportHotplugs\(&owner\);\n    \}\n    releaseOwner\(&owner\);\n")
+        self.assertEqual(body.count("mEventMutex"), 1)
+        # libc++ annotates lock_guard. The analysis does not see a unique_lock.
+        self.assertNotIn("unique_lock<std::mutex> lock(mEventMutex)", source)
+        self.assertIn("*owner = mHotplugCallback->owner.lock();", source)
+        self.assertIn("const bool delivered = *owner &&", source)
+        # The DRM client holds the only reference a report needs. One taken inside the callback
+        # would end inside the event lock.
+        client = self.patched("ComposerClient.cpp")
+        self.assertIn(".owner = ref<ComposerClient>(),", client)
+        self.assertNotIn(".lock()", client)
+        self.assertNotIn("weak_ptr", client)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,19 @@
 Android Open Source Project, device/generic/goldfish, Apache-2.0
 Modified by Emulatte contributors, 2026
 
+diff --git a/hals/hwc3/Android.bp b/hals/hwc3/Android.bp
+index 249d512cefdc..4ca08a5c57d4 100644
+--- a/hals/hwc3/Android.bp
++++ b/hals/hwc3/Android.bp
+@@ -96,7 +96,7 @@ cc_binary {
+     cflags: [
+         "-Wall",
+         "-Werror=conversion",
+-        "-Wthread-safety",
++        "-Werror=thread-safety",
+     ],
+ 
+     vintf_fragments: ["hwc3.xml"],
 diff --git a/hals/hwc3/ClientFrameComposer.cpp b/hals/hwc3/ClientFrameComposer.cpp
 index 10c6ce89221c..6af5d14b7e33 100644
 --- a/hals/hwc3/ClientFrameComposer.cpp
@@ -75,10 +88,10 @@ index 186035051e29..57f2a51ecd7b 100644
  
      DrmClient mDrmClient;
 diff --git a/hals/hwc3/ComposerClient.cpp b/hals/hwc3/ComposerClient.cpp
-index 588cf2bd6efb..f48c761f3317 100644
+index 588cf2bd6efb..b3466e38cd9f 100644
 --- a/hals/hwc3/ComposerClient.cpp
 +++ b/hals/hwc3/ComposerClient.cpp
-@@ -117,34 +117,41 @@ HWC3::Error ComposerClient::init() {
+@@ -117,47 +117,51 @@ HWC3::Error ComposerClient::init() {
  
      HWC3::Error error = HWC3::Error::None;
  
@@ -131,18 +144,23 @@ index 588cf2bd6efb..f48c761f3317 100644
 -                                        uint32_t height,  //
 -                                        uint32_t dpiX,    //
 -                                        uint32_t dpiY,    //
-+    std::weak_ptr<ComposerClient> weak = ref<ComposerClient>();
-+    const auto HotplugCallback = [weak](bool connected, uint32_t id, uint32_t width,
-+                                        uint32_t height, uint32_t dpiX, uint32_t dpiY,
-                                         uint32_t refreshRate) {
+-                                        uint32_t refreshRate) {
 -        handleHotplug(connected, id, width, height, dpiX, dpiY, refreshRate);
-+        auto client = weak.lock();
-+        return client && client->handleHotplug(connected, id, width, height, dpiX, dpiY,
-+                                                refreshRate) == HWC3::Error::None;
++    // The DRM client holds the reference during a report. One taken here would end inside its
++    // event lock and could run the destructor there.
++    const FrameComposer::HotplugCallback hotplugCallback = {
++        .owner = ref<ComposerClient>(),
++        .report =
++            [this](bool connected, uint32_t id, uint32_t width, uint32_t height, uint32_t dpiX,
++                   uint32_t dpiY, uint32_t refreshRate) {
++                return handleHotplug(connected, id, width, height, dpiX, dpiY, refreshRate) ==
++                       HWC3::Error::None;
++            },
      };
-     error = mComposer->registerOnHotplugCallback(HotplugCallback);
+-    error = mComposer->registerOnHotplugCallback(HotplugCallback);
++    error = mComposer->registerOnHotplugCallback(hotplugCallback);
      if (error != HWC3::Error::None) {
-@@ -152,12 +159,6 @@ HWC3::Error ComposerClient::init() {
+         ALOGE("%s failed to register hotplug callback", __FUNCTION__);
          return error;
      }
  
@@ -155,7 +173,7 @@ index 588cf2bd6efb..f48c761f3317 100644
      DEBUG_LOG("%s initialized!", __FUNCTION__);
      return HWC3::Error::None;
  }
-@@ -445,12 +446,12 @@ ndk::ScopedAStatus ComposerClient::registerCallback(
+@@ -445,12 +449,12 @@ ndk::ScopedAStatus ComposerClient::registerCallback(
      const std::shared_ptr<IComposerCallback>& callback) {
      DEBUG_LOG("%s", __FUNCTION__);
  
@@ -170,7 +188,7 @@ index 588cf2bd6efb..f48c761f3317 100644
          for (auto& [_, display] : mDisplays) {
              display->registerCallback(callback);
          }
-@@ -698,7 +699,12 @@ ndk::ScopedAStatus ComposerClient::startHdcpNegotiation(int64_t displayId,
+@@ -698,7 +702,12 @@ ndk::ScopedAStatus ComposerClient::startHdcpNegotiation(int64_t displayId,
      // async call must report error via callback
      constexpr drm::HdcpLevels kErrorHdcp = {.connectedLevel = drm::HdcpLevel::HDCP_UNKNOWN,
                                              .maxLevel = drm::HdcpLevel::HDCP_UNKNOWN};
@@ -184,7 +202,7 @@ index 588cf2bd6efb..f48c761f3317 100644
      return status;
  }
  
-@@ -1324,6 +1330,8 @@ HWC3::Error ComposerClient::createDisplayLocked(int64_t displayId, int32_t activ
+@@ -1324,6 +1333,8 @@ HWC3::Error ComposerClient::createDisplayLocked(int64_t displayId, int32_t activ
      error = mResources->addPhysicalDisplay(displayId);
      if (error != HWC3::Error::None) {
          ALOGE("%s failed to initialize display:%" PRIu64 " resources", __FUNCTION__, displayId);
@@ -193,7 +211,7 @@ index 588cf2bd6efb..f48c761f3317 100644
          return error;
      }
  
-@@ -1376,9 +1384,9 @@ HWC3::Error ComposerClient::destroyDisplayLocked(int64_t displayId) {
+@@ -1376,9 +1387,9 @@ HWC3::Error ComposerClient::destroyDisplayLocked(int64_t displayId) {
  HWC3::Error ComposerClient::handleHotplug(bool connected, uint32_t id, uint32_t width,
                                            uint32_t height, uint32_t dpiX, uint32_t dpiY,
                                            uint32_t refreshRateHz) {
@@ -206,7 +224,7 @@ index 588cf2bd6efb..f48c761f3317 100644
  
      const int64_t displayId = static_cast<int64_t>(id);
  
-@@ -1388,18 +1396,41 @@ HWC3::Error ComposerClient::handleHotplug(bool connected, uint32_t id, uint32_t
+@@ -1388,18 +1399,41 @@ HWC3::Error ComposerClient::handleHotplug(bool connected, uint32_t id, uint32_t
          const std::vector<DisplayConfig> configs = {
              DisplayConfig(configId, static_cast<int>(width), static_cast<int>(height),
                            static_cast<int>(dpiX), static_cast<int>(dpiY), vsyncPeriodNanos)};
@@ -438,7 +456,7 @@ index 1abd992ca2d0..adaff2c4dc96 100644
  
  }  // namespace aidl::android::hardware::graphics::composer3::impl
 diff --git a/hals/hwc3/DrmClient.cpp b/hals/hwc3/DrmClient.cpp
-index a55e94bd2188..0313d5095645 100644
+index a55e94bd2188..81d01271b71b 100644
 --- a/hals/hwc3/DrmClient.cpp
 +++ b/hals/hwc3/DrmClient.cpp
 @@ -136,11 +136,17 @@ HWC3::Error DrmClient::getDisplayConfigs(std::vector<DisplayConfig>* configs) co
@@ -460,7 +478,7 @@ index a55e94bd2188..0313d5095645 100644
      mHotplugCallback.reset();
      return HWC3::Error::None;
  }
-@@ -290,7 +296,19 @@ HWC3::Error DrmClient::destroyDrmFramebuffer(DrmBuffer* buffer) {
+@@ -290,7 +296,32 @@ HWC3::Error DrmClient::destroyDrmFramebuffer(DrmBuffer* buffer) {
      return HWC3::Error::None;
  }
  
@@ -475,12 +493,25 @@ index a55e94bd2188..0313d5095645 100644
 +}
 +
  bool DrmClient::handleHotplug() {
-+    std::lock_guard<std::mutex> eventLock(mEventMutex);
++    std::shared_ptr<void> owner;
++    bool handled;
++    {
++        std::lock_guard<std::mutex> eventLock(mEventMutex);
++        handled = reportHotplugs(&owner);
++    }
++    releaseOwner(&owner);
++    return handled;
++}
++
++void DrmClient::releaseOwner(std::shared_ptr<void>* owner) { owner->reset(); }
++
++bool DrmClient::reportHotplugs(std::shared_ptr<void>* owner) {
 +    if (!mHotplugCallback) return false;
++    *owner = mHotplugCallback->owner.lock();
      DEBUG_LOG("%s", __FUNCTION__);
  
      struct HotplugToReport {
-@@ -314,27 +332,29 @@ bool DrmClient::handleHotplug() {
+@@ -314,27 +345,29 @@ bool DrmClient::handleHotplug() {
                  continue;
              }
  
@@ -514,10 +545,10 @@ index a55e94bd2188..0313d5095645 100644
 -                                hotplug.rr);
 +        // The callback can allocate a new swapchain. Do not hold the DRM
 +        // display lock while calling the composer.
-+        const bool delivered = mHotplugCallback &&
-+                               (*mHotplugCallback)(hotplug.connected, hotplug.id, hotplug.width,
-+                                                   hotplug.height, hotplug.dpiX, hotplug.dpiY,
-+                                                   hotplug.rr);
++        const bool delivered = *owner &&
++                               mHotplugCallback->report(hotplug.connected, hotplug.id, hotplug.width,
++                                                        hotplug.height, hotplug.dpiX, hotplug.dpiY,
++                                                        hotplug.rr);
 +        if (hotplug.connected) {
 +            AutoWriteLock lock(mDisplaysMutex);
 +            mDisplays[hotplug.id]->setPendingHotplug(!delivered);
@@ -525,10 +556,15 @@ index a55e94bd2188..0313d5095645 100644
      }
  
 diff --git a/hals/hwc3/DrmClient.h b/hals/hwc3/DrmClient.h
-index 3c8fd41b3300..829b76a5084f 100644
+index 3c8fd41b3300..52296dae1137 100644
 --- a/hals/hwc3/DrmClient.h
 +++ b/hals/hwc3/DrmClient.h
-@@ -20,6 +20,7 @@
+@@ -16,10 +16,12 @@
+ 
+ #pragma once
+ 
++#include <android-base/thread_annotations.h>
+ #include <android-base/unique_fd.h>
  #include <cutils/native_handle.h>
  
  #include <memory>
@@ -536,19 +572,36 @@ index 3c8fd41b3300..829b76a5084f 100644
  #include <tuple>
  #include <vector>
  
-@@ -64,7 +65,8 @@ class DrmClient {
+@@ -64,18 +66,26 @@ class DrmClient {
  
      HWC3::Error getDisplayConfigs(std::vector<DisplayConfig>* configs) const;
  
 -    using HotplugCallback = std::function<void(bool /*connected*/,   //
-+    // False means the composer could not apply the connector change.
-+    using HotplugCallback = std::function<bool(bool /*connected*/,   //
-                                                uint32_t /*id*/,      //
-                                                uint32_t /*width*/,   //
-                                                uint32_t /*height*/,  //
-@@ -75,7 +77,8 @@ class DrmClient {
-     HWC3::Error registerOnHotplugCallback(const HotplugCallback& cb);
-     HWC3::Error unregisterOnHotplugCallback();
+-                                               uint32_t /*id*/,      //
+-                                               uint32_t /*width*/,   //
+-                                               uint32_t /*height*/,  //
+-                                               uint32_t /*dpiX*/,    //
+-                                               uint32_t /*dpiY*/,    //
+-                                               uint32_t /*refreshRate*/)>;
++    // The DRM client keeps `owner` alive while `report` runs, and lets go of it only after
++    // its event lock. `report` may therefore use the owner without a reference of its own.
++    struct HotplugCallback {
++        std::weak_ptr<void> owner;
++        // False means the composer could not apply the connector change.
++        std::function<bool(bool /*connected*/,   //
++                           uint32_t /*id*/,      //
++                           uint32_t /*width*/,   //
++                           uint32_t /*height*/,  //
++                           uint32_t /*dpiX*/,    //
++                           uint32_t /*dpiY*/,    //
++                           uint32_t /*refreshRate*/)>
++            report;
++    };
+ 
+-    HWC3::Error registerOnHotplugCallback(const HotplugCallback& cb);
+-    HWC3::Error unregisterOnHotplugCallback();
++    HWC3::Error registerOnHotplugCallback(const HotplugCallback& cb) EXCLUDES(mEventMutex);
++    HWC3::Error unregisterOnHotplugCallback() EXCLUDES(mEventMutex);
  
 -    uint32_t refreshRate() const { return mDisplays[0]->getRefreshRateUint(); }
 +    bool commitMode(uint32_t displayId);
@@ -556,14 +609,34 @@ index 3c8fd41b3300..829b76a5084f 100644
  
      std::tuple<HWC3::Error, std::shared_ptr<DrmBuffer>> create(const native_handle_t* handle);
  
-@@ -103,6 +106,7 @@ class DrmClient {
+@@ -93,7 +103,16 @@ class DrmClient {
+     HWC3::Error destroyDrmFramebuffer(DrmBuffer* buffer);
+ 
+     // Grant visibility for handleHotplug to DrmEventListener.
+-    bool handleHotplug();
++    bool handleHotplug() EXCLUDES(mEventMutex);
++
++    // Reports connector changes to the registered callback. `owner` receives the reference
++    // that kept its owner alive.
++    bool reportHotplugs(std::shared_ptr<void>* owner) REQUIRES(mEventMutex);
++
++    // The last reference to a composer client can end here, and its destructor takes the
++    // service's client lock. A starting client holds that lock while it registers with this
++    // DRM client, so the event lock must be free.
++    void releaseOwner(std::shared_ptr<void>* owner) EXCLUDES(mEventMutex);
+ 
+     bool loadDrmDisplays();
+ 
+@@ -103,7 +122,8 @@ class DrmClient {
      mutable ::gfxstream::guest::ReadWriteLock mDisplaysMutex;
      std::vector<std::unique_ptr<DrmDisplay>> mDisplays;
  
+-    std::optional<HotplugCallback> mHotplugCallback;
 +    std::mutex mEventMutex;
-     std::optional<HotplugCallback> mHotplugCallback;
++    std::optional<HotplugCallback> mHotplugCallback GUARDED_BY(mEventMutex);
  
      std::unique_ptr<DrmEventListener> mDrmEventListener;
+ };
 diff --git a/hals/hwc3/DrmConnector.cpp b/hals/hwc3/DrmConnector.cpp
 index a7b67299a285..5684c167d7b6 100644
 --- a/hals/hwc3/DrmConnector.cpp
@@ -862,19 +935,24 @@ index 053e8c58d862..6273c5d383ab 100644
                  return nullptr;
              }
 diff --git a/hals/hwc3/FrameComposer.h b/hals/hwc3/FrameComposer.h
-index 5e54561b29fc..5269acbbb773 100644
+index 5e54561b29fc..e9f00579ee3e 100644
 --- a/hals/hwc3/FrameComposer.h
 +++ b/hals/hwc3/FrameComposer.h
-@@ -38,7 +38,8 @@ class FrameComposer {
+@@ -38,13 +38,7 @@ class FrameComposer {
  
      virtual HWC3::Error init() = 0;
  
 -    using HotplugCallback = std::function<void(bool /*connected*/,   //
-+    // False means the composer could not apply the connector change.
-+    using HotplugCallback = std::function<bool(bool /*connected*/,   //
-                                                uint32_t /*id*/,      //
-                                                uint32_t /*width*/,   //
-                                                uint32_t /*height*/,  //
+-                                               uint32_t /*id*/,      //
+-                                               uint32_t /*width*/,   //
+-                                               uint32_t /*height*/,  //
+-                                               uint32_t /*dpiX*/,    //
+-                                               uint32_t /*dpiY*/,    //
+-                                               uint32_t /*refreshRate*/)>;
++    using HotplugCallback = DrmClient::HotplugCallback;
+ 
+     virtual HWC3::Error registerOnHotplugCallback(const HotplugCallback& cb) = 0;
+ 
 diff --git a/hals/hwc3/GuestFrameComposer.cpp b/hals/hwc3/GuestFrameComposer.cpp
 index b74140b2dd98..a4694393cea0 100644
 --- a/hals/hwc3/GuestFrameComposer.cpp

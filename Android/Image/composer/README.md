@@ -119,6 +119,8 @@ The output does not depend on where the cache is or on the caller's environment.
 
 Soong adds no blanket `-Werror` under `device/`, and neither do the scripts. Warnings from the service's own sources go to `warnings.txt` beside the result. The unpatched source already warns three times about the deprecated `onHotplug` in ComposerClient.cpp. The resize patch adds no warning.
 
+The resize patch does make one class of warning fatal. It changes the module's `-Wthread-safety` to `-Werror=thread-safety` and annotates the DRM client's event lock. The compiler then refuses a hotplug callback that is read without that lock, and a composer client that is released while the lock is held. The second rule prevents a deadlock. `Composer::createClient` holds the service's client lock while the new client registers with the DRM client, which takes the event lock. `~ComposerClient` takes the client lock. A client that ended inside the event lock would wait for a starting client that waits for it. Stock has neither the event lock nor a reference that can end there.
+
 ## Where a plain NDK build goes wrong
 
 Each of these showed up as a difference from the stock binary. The scripts handle all five.
@@ -168,4 +170,5 @@ Everything above is a statement about files. Check these points on a booted gues
 - apexd activates the APEX and init starts `vendor.hwcomposer-3` in the `hal_graphics_composer_default` domain.
 - The service registers `android.hardware.graphics.composer3.IComposer/default` and SurfaceFlinger composes through it.
 - The patch works. A resize keeps the display attached, a failed resize keeps the old mode and hotplug callbacks do not race.
+- The composer survives SurfaceFlinger dying during a resize. Open several app windows, resize one without pause and kill SurfaceFlinger. Android must come back each time. A stuck composer shows one thread inside `ComposerClient::~ComposerClient` below `DrmClient::handleHotplug` and another inside `DrmClient::registerOnHotplugCallback` below `Composer::createClient`.
 - [External displays](../README.md#install-the-product-and-both-patches) stay off until someone sets `ro.vendor.emulatte.external_displays`. The stock SELinux policy lets the composer read it. Check that it does.
