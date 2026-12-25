@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -14,6 +15,8 @@ import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -56,6 +59,23 @@ final class ObbFiles {
             throw new RequestException("name must be a single .obb file name of at most 255 UTF-8 bytes");
         }
         return directory.resolve(name);
+    }
+
+    /**
+     * Refuses a package if the root already has its directory under another spelling. The root also
+     * shows the directories of apps that Android hides from this service.
+     */
+    static void refuseSharedDirectory(Path root, String packageName)
+            throws IOException, RequestException {
+        List<String> names = new ArrayList<>();
+        try (DirectoryStream<Path> directories = Files.newDirectoryStream(root)) {
+            for (Path directory : directories) {
+                names.add(directory.getFileName().toString());
+            }
+        } catch (DirectoryIteratorException e) {
+            throw e.getCause();
+        }
+        ManageRules.refuseSharedStorage(packageName, names);
     }
 
     // The installer mount supplies the OBB root. Open the package beneath it without

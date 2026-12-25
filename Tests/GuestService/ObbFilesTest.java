@@ -139,6 +139,17 @@ final class ObbFilesTest {
         check(list(directory.resolveSibling("missing")).isEmpty());
         System.out.println("ok   OBB directory and temporary file replacements");
 
+        // An app that Android hides from the service still has a directory in the root.
+        Path root = Files.createDirectory(directory.resolveSibling("obb-root"));
+        ObbFiles.refuseSharedDirectory(root, "org.example.Game");
+        Files.createDirectory(root.resolve("org.example.game"));
+        ObbFiles.refuseSharedDirectory(root, "org.example.game");
+        ObbFiles.refuseSharedDirectory(root, "org.example.game2");
+        expect(RequestException.class, () -> ObbFiles.refuseSharedDirectory(root, "org.example.Game"));
+        expect(IOException.class, () ->
+                ObbFiles.refuseSharedDirectory(root.resolve("missing"), "org.example.game"));
+        System.out.println("ok   a directory spelled in another case belongs to another app");
+
         ObbFiles.Owner owner = new ObbFiles.Owner(10020, 100);
         owner.requireSame(new ObbFiles.Owner(10020, 100));
         for (ObbFiles.Owner replacement : List.of(

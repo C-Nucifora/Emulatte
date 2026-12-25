@@ -65,7 +65,7 @@ final class Installer {
         String packageName = RequestHandler.requireString(request, "package");
         Arguments.packageName(packageName);
         List<Part> parts = parseParts(request);
-        AppPackages.refuseSharedStorage(mContext, packageName);
+        Obb.refuseSharedStorage(mContext, packageName);
 
         int sessionId = mPackageInstaller.createSession(sessionParams(packageName, parts));
         boolean installed = false;

@@ -127,12 +127,26 @@ final class Obb {
         return context.getSystemService(StorageManager.class).getStorageLowBytes(path.toFile());
     }
 
-    private static Folder directory(Context context, JSONObject request) throws RequestException {
+    /**
+     * Run this before Android installs a package too, because the install itself hands over the
+     * directory. Without access to the root, only the packages that Android shows can be compared.
+     */
+    static void refuseSharedStorage(Context context, String packageName)
+            throws RequestException, IOException {
+        AppPackages.refuseSharedStorage(context, packageName);
+        File[] roots = Environment.buildExternalStorageAndroidObbDirs();
+        if (roots.length > 0 && roots[0].canWrite()) {
+            ObbFiles.refuseSharedDirectory(roots[0].toPath(), packageName);
+        }
+    }
+
+    private static Folder directory(Context context, JSONObject request)
+            throws RequestException, IOException {
         AppPackages.requireUnlocked(context);
         String packageName = RequestHandler.requireString(request, "package");
         Arguments.packageName(packageName);
         ObbFiles.Owner owner = requireInstalled(context, packageName);
-        AppPackages.refuseSharedStorage(context, packageName);
+        refuseSharedStorage(context, packageName);
         File[] roots = Environment.buildExternalStorageAndroidObbDirs();
         // A one-session install grant does not give this process the installer mount.
         if (roots.length == 0 || !roots[0].canWrite()) {
