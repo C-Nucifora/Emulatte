@@ -146,6 +146,60 @@ struct SurfacePresenterTests {
     #expect(!presenter.countUnreported(0))
   }
 
+  /// A recording reads each frame here, while its slot is still lent to the pool.
+  @Test func aDrawnSurfaceFrameIsLentToTheTap() throws {
+    let frames = try pool()
+    let layer = DetachedLayer(queue.device, size: 64)
+    try layer.requireDrawables()
+    let presenter = FramePresenter(
+      source: .surfaces(frames), commandQueue: queue, drawables: { layer.next() })
+    presenter.setVisible(true)
+    let taps = Mutex<[[Int]]>([])
+    let log = log
+    let tap: @Sendable (LentFrame) -> Void = { frame in
+      // Nothing was released yet, so the producer cannot have the slot back.
+      let lent = log.commands.isEmpty ? 1 : 0
+      taps.withLock { $0.append([frame.width, frame.height, frame.bytesPerRow, lent]) }
+    }
+    autoreleasepool { presenter.render(force: true, tap: tap) }
+    #expect(taps.withLock { $0 } == [[64, 64, 256, 1]])
+    #expect(!frames.hasFrame)
+    // Nothing new arrived, so a second draw has nothing to lend.
+    autoreleasepool { presenter.render(force: true, tap: tap) }
+    #expect(taps.withLock { $0 }.count == 1)
+  }
+
+  @Test func aDrawnRingFrameIsLentToTheTap() throws {
+    let layout = FrameLayout(
+      generation: 3, width: 64, height: 64, bytesPerRow: 256, pixelFormat: .bgra)
+    let layer = DetachedLayer(queue.device, size: 64)
+    try layer.requireDrawables()
+    try withFrameMemory(layout) { name, base in
+      let ring = try SharedFrameRing(name: name, layout: layout)
+      let presenter = FramePresenter(
+        source: .ring(ring), commandQueue: queue, drawables: { layer.next() })
+      presenter.setVisible(true)
+      let taps = Mutex<[[UInt8]]>([])
+      let tap: @Sendable (LentFrame) -> Void = { frame in
+        let first = UnsafeRawBufferPointer(start: frame.pixels, count: 4)
+        taps.withLock { $0.append([UInt8](first)) }
+      }
+      // Nothing is published, so nothing is drawn or lent.
+      autoreleasepool { presenter.render(force: true, tap: tap) }
+      #expect(taps.withLock { $0 }.isEmpty)
+
+      // Frame 1 lives in the second buffer. Its fourth byte comes out opaque.
+      let pixel: [UInt8] = [10, 20, 30, 0]
+      UnsafeMutableRawBufferPointer(start: base + 2 * 16_384, count: 4).copyBytes(from: pixel)
+      base.storeBytes(of: UInt64(1).littleEndian, toByteOffset: 48, as: UInt64.self)
+      autoreleasepool { presenter.render(force: true, tap: tap) }
+      #expect(taps.withLock { $0 } == [[10, 20, 30, 255]])
+      // A still window draws the same frame again when asked, and lends it again.
+      autoreleasepool { presenter.render(force: true, tap: tap) }
+      #expect(taps.withLock { $0 }.count == 2)
+    }
+  }
+
   /// What the drawable's handler calls. A time that arrives must reach the count.
   @Test func aRealTimeBetweenMissesStartsTheCountAfresh() throws {
     let presenter = FramePresenter(source: .surfaces(try pool()), commandQueue: queue)

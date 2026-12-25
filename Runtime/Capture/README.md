@@ -1,6 +1,6 @@
 # Window capture
 
-`WindowCapture` saves screenshots of a window and records it to an `.mp4` file. Nothing in the player calls it yet.
+`WindowCapture` saves screenshots of a window and records it to an `.mp4` file. Each app window uses it through `WindowCaptures` in `macOS/Player`.
 
 ## Frames
 
@@ -70,35 +70,29 @@ If the file is not finished after those 10 s, the app quits and the file stays a
 
 The movie is written in fragments, the first after 1 s and then every 10 s. After a writer error, such as a full disk, or a crash, the file plays up to the last fragment on disk. A fragment is written only as new samples arrive. After a writer error `onFailure` runs once, later frames are ignored, and `stop` throws the error.
 
-## Wiring the window
+## How a window uses it
 
-### Where to tap frames
+`DisplayWindow` owns one `WindowCaptures`. Each app's File menu has Save Screenshot, Copy Screenshot and Start Recording, which reads Stop Recording while one runs. They are enabled while a frame is showing. The Android System window has none of them. Files go to the Desktop.
 
-The taps belong in `Runtime/Graphics`, where both paths already hold a complete BGRA frame.
+### Where the frames come from
 
-- Ring: `FramePresenter.encode(_:to:commands:)`, after `copyFrame` succeeds. `staging[slot].buffer.contents()` is opaque BGRA with `layout.bytesPerRow`.
-- Surfaces: `SurfaceFrames.encode(to:commands:)`, after the slot is claimed and before `complete` can release it. The surface is `textures[frame.slot].iosurface`.
+`Runtime/Graphics` lends whole BGRA frames on its render queue, and knows nothing of this library.
 
-Both run on the render queue. Three cases need care.
+- `FrameDisplayView.onFrame` gets each frame as it is drawn. On the ring path that is the presenter's staging buffer after the copy. On the surface path it is the slot just handed to Metal, which stays lent to the pool until that command completes. A recording appends every one.
+- `FrameDisplayView.lendNewestFrame` lends the newest frame once. A screenshot reads it, and a recording starts with it, so a still window is captured too. On the ring path it is a checked copy. On the surface path it is the slot that waits for a draw, or else the last one drawn.
 
-- A still window sends nothing new, yet a screenshot or a new recording needs its picture. On the ring path, `render(force: true)` draws the last frame again and passes the tap. On the surface path it does not, because `SurfaceFrames.refresh` only asks the engine to resend a frame that never reached the screen. The window code has to keep a copy of the last surface frame it drew, or add a way to ask for that frame again.
-- A hidden or covered window is not drawn, so these taps see nothing and the movie holds the last picture. To keep recording such a window, the frame has to be read when it is signalled, not when it is drawn.
-- A new layout, `blank` or `releaseLayout` needs no call. The recorder keeps the last picture and fits the next size.
+A slot that was drawn and released has gone back to the producer. If the producer writes to it during the read, a screenshot or the first picture of a recording can mix two frames. Frames taken through `onFrame` cannot. A still window is safe in practice, because a producer with nothing new to show writes nothing.
 
-Stop the recorder in `DisplayWindow.windowWillClose`.
+### What a recording holds
 
-### Menu items
+- The movie has the display's size at the start. `WindowCaptures` passes `InputView.sourceSize`.
+- A window that is covered, minimized or hidden is not drawn, so `onFrame` sends nothing. The movie holds the last picture until the window is drawn again. That is true on both frame paths.
+- While Android is paused the recorder is paused, so that time is left out.
+- The window's title shows `Recording 0:12` on the line below it.
 
-Add these to the File menu in `installMenus` (`macOS/Player/Emulatte.swift`), in the launcher branch where `library == nil`, and route them through `LauncherDelegate` to `DisplayWindow`.
+### How a recording ends
 
-| Item | Action | Enabled |
-| --- | --- | --- |
-| Save Screenshot | `Screenshot.save` to the chosen folder | A frame is showing |
-| Copy Screenshot | `Screenshot.copy` | A frame is showing |
-| Start Recording | `WindowRecorder.init` with `window.guestPixels` | A frame is showing and `isRecording` is not true |
-| Stop Recording | `await recorder.stop()` | `isRecording` is true |
-
-The window code chooses the folder. The Desktop matches the macOS default.
+Stop Recording finishes the file and shows it in the Finder. A writer error stops the recording and shows an alert. Closing the window, Android stopping and quitting all stop the recording without a word. The launcher quits right after, and the recorder's own `willTerminate` handler then holds the quit until the file is written, for 10 s at most.
 
 ## Limits and defaults
 

@@ -58,9 +58,13 @@ final class FramePresenter: @unchecked Sendable {
   /// `onPresented` gets false when this call drew nothing or the drawable never
   /// reached the screen. A surface frame that was not drawn stays pending, so
   /// the caller only has to render again.
+  ///
+  /// `tap` gets each frame this call draws, before it is committed. A surface
+  /// frame is still lent to the pool then, so the tap reads whole pictures.
   func render(
     force: Bool, onPresented: (@Sendable (Bool) -> Void)? = nil,
-    reportTime: (@Sendable (TimeInterval) -> Void)? = nil
+    reportTime: (@Sendable (TimeInterval) -> Void)? = nil,
+    tap: (@Sendable (LentFrame) -> Void)? = nil
   ) {
     guard visible.withLock({ $0 }) else { return }
     switch source {
@@ -100,7 +104,7 @@ final class FramePresenter: @unchecked Sendable {
     switch source {
     case .ring(let ring):
       sequence = nil
-      guard encode(ring, to: drawable.texture, commands: commands) else {
+      guard encode(ring, to: drawable.texture, commands: commands, tap: tap) else {
         onPresented?(false)
         return
       }
@@ -110,6 +114,7 @@ final class FramePresenter: @unchecked Sendable {
         onPresented?(false)
         return
       }
+      if let tap, let slot = pool.drawnSlot { _ = pool.lend(slot: slot, tap) }
     }
     if onPresented != nil || reportTime != nil || sequence != nil {
       let pool = source.pool
@@ -152,7 +157,8 @@ final class FramePresenter: @unchecked Sendable {
   }
 
   private func encode(
-    _ ring: SharedFrameRing, to target: any MTLTexture, commands: any MTLCommandBuffer
+    _ ring: SharedFrameRing, to target: any MTLTexture, commands: any MTLCommandBuffer,
+    tap: (@Sendable (LentFrame) -> Void)?
   ) -> Bool {
     guard let slot = freeStagingSlot() else { return false }
     let source = staging[slot].buffer
@@ -170,6 +176,11 @@ final class FramePresenter: @unchecked Sendable {
       to: target, destinationSlice: 0, destinationLevel: 0,
       destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
     blit.endEncoding()
+    // The staging buffer holds the whole frame as opaque BGRA until the GPU is done with it.
+    tap?(
+      LentFrame(
+        pixels: source.contents(), width: layout.width, height: layout.height,
+        bytesPerRow: layout.bytesPerRow, time: CACurrentMediaTime()))
     staging[slot].commands = commands
     presented = sequence
     return true

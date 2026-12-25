@@ -41,13 +41,19 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   /// Accessibility: mirrors this window's Android display for VoiceOver and
   /// Switch Control. It connects only while one of them is on.
   private var accessibilityWatch: AccessibilityWatch?
-  private var metricsTask: Task<Void, Never>?
+  /// Screenshots and recordings. See WindowCaptures.swift.
+  private let captures: WindowCaptures
+  /// The line under the title: a recording that runs, and the frame rate.
+  private let status: WindowStatus
   var usesGameControls: Bool { controls.isOn }
   var canEditGameControls: Bool {
     launched && !closing && !paused && input.sourceSize != .zero
   }
   var canToggleGameControls: Bool { canEditGameControls && controls.hasControls }
-  var showsMetrics: Bool { metricsTask != nil }
+  var showsMetrics: Bool { status.showsRates }
+  /// A frame is showing, so there is a picture to capture.
+  var canCapture: Bool { !closing && hasFrame && input.sourceSize != .zero }
+  var isRecording: Bool { captures.isRecording }
   private var needsKeyboardFocus = false
   private var waitingForPort = false
   private var waitingForUnlock = false
@@ -83,11 +89,18 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     frames = FrameDisplayView(frame: box)
     controls = WindowControls(input: input, frames: frames)
     surfaces = WindowSurfaces(window: index, frames: frames, control: control)
+    captures = WindowCaptures(frames: frames)
     window = WindowHost(
       contentRect: box, styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false)
+    status = WindowStatus(window: window, frames: frames)
     super.init()
     window.title = title
+    captures.appName = title
+    captures.onChange = { [weak self] in
+      self?.status.recordingSince = self?.captures.recordingSince
+    }
+    captures.onError = { [weak self] in self?.showError($0, title: $1) }
     window.isReleasedWhenClosed = false
     window.collectionBehavior = [.managed, .fullScreenPrimary, .fullScreenAllowsTiling]
     window.backgroundColor = .black
@@ -214,32 +227,19 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   /// False when the user cancels, to keep unsaved game controls.
   func confirmQuit() -> Bool { controls.confirmClose() }
 
-  func toggleMetrics() {
-    if showsMetrics {
-      stopMetrics()
-      return
-    }
-    guard !closing else { return }
-    let meter = PresentationMeter()
-    frames.onPresentation = { meter.record($0) }
-    window.subtitle = "Measuring presentations…"
-    metricsTask = Task { [weak self] in
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(1)) } catch { return }
-        guard let self, !self.closing, !Task.isCancelled else { return }
-        let sample = meter.sample()
-        var text = String(format: "%.0f fps", sample.fps)
-        if let p95 = sample.p95Milliseconds { text += String(format: " · %.1f ms p95", p95) }
-        self.window.subtitle = text
-      }
-    }
+  func toggleMetrics() { status.toggleRates() }
+
+  func screenshot(to destination: WindowCaptures.Destination) {
+    if canCapture { captures.screenshot(to: destination) }
   }
 
-  private func stopMetrics() {
-    metricsTask?.cancel()
-    metricsTask = nil
-    frames.onPresentation = nil
-    window.subtitle = ""
+  /// Starts a recording at the display's size, or stops the one that runs.
+  func toggleRecording() {
+    if captures.isRecording {
+      captures.stopRecording()
+    } else if canCapture {
+      captures.startRecording(size: input.sourceSize)
+    }
   }
 
   func open(_ app: GuestApp, guest: GuestClient) {
@@ -436,6 +436,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func setPaused(_ value: Bool) {
     paused = value
+    captures.setPaused(value)
     accessibilityWatch?.setPaused(value)
     if value { drops.cancel() }
     updateMessage()
@@ -680,7 +681,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     accessibilityWatch?.stop()
     accessibilityWatch = nil
     drops.cancel()
-    stopMetrics()
+    captures.close()
+    status.stop()
     controls.close()
     launchTask?.cancel()
     displayTask?.cancel()

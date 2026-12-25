@@ -35,6 +35,8 @@ boots and the simulator checks no image signatures.
   ports. Core Graphics reports one on-screen layer-zero window per launcher.
   Each title matches its app label. The frame width matches the guest width
   in backing pixels. The height allows 20 to 40 points for the title bar.
+* Each launcher's File menu has Save Screenshot, Copy Screenshot and Start
+  Recording. The test chooses none of them.
 * Each launcher's Game menu has Edit Game Controls… and Enable Game Controls.
   Neither app has a controls profile, and the run ends without a `Controls`
   folder in Application Support.

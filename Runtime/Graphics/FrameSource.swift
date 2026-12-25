@@ -128,6 +128,10 @@ package final class SurfaceFrames: @unchecked Sendable {
     state.withLock { $0.retired ? nil : ($0.pending?.slot ?? $0.drawn) }
   }
 
+  /// The slot of the last frame handed to Metal. Until that command completes,
+  /// the slot is lent to this pool and cannot change.
+  var drawnSlot: Int? { state.withLock { $0.drawn } }
+
   func surface(in slot: Int) -> IOSurfaceRef? {
     textures.indices.contains(slot) ? textures[slot].iosurface : nil
   }

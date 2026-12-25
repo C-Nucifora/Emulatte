@@ -33,9 +33,9 @@ struct FrameSnapshotTests {
     try withFrameMemory(layout) { name, base in
       let ring = try SharedFrameRing(name: name, layout: layout)
       // Nothing is published yet.
-      #expect(ring.snapshot() == nil)
+      #expect(FrameSource.ring(ring).snapshot() == nil)
       publish(at: base)
-      let image = try #require(ring.snapshot())
+      let image = try #require(FrameSource.ring(ring).snapshot())
       #expect(image.width == 2)
       #expect(image.height == 2)
       #expect(image.alphaInfo == .noneSkipFirst)
@@ -63,9 +63,9 @@ struct FrameSnapshotTests {
     let frames = try SurfaceFrames(
       surfaceOffer(), handles: slots as CFArray, device: device, send: log.append)
     // No frame has arrived.
-    #expect(frames.snapshot() == nil)
+    #expect(FrameSource.surfaces(frames).snapshot() == nil)
     #expect(frames.publish(EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 1)))
-    let waiting = try #require(frames.snapshot())
+    let waiting = try #require(FrameSource.surfaces(frames).snapshot())
     #expect(waiting.alphaInfo == .noneSkipFirst)
     #expect(try pixels(of: waiting) == expected)
     // A snapshot neither draws the frame nor gives its slot back.
@@ -83,11 +83,66 @@ struct FrameSnapshotTests {
     commands.commit()
     commands.waitUntilCompleted()
     #expect(!frames.hasFrame)
-    let drawn = try #require(frames.snapshot())
+    let drawn = try #require(FrameSource.surfaces(frames).snapshot())
     #expect(try pixels(of: drawn) == expected)
 
     frames.fail()
-    #expect(frames.snapshot() == nil)
+    #expect(FrameSource.surfaces(frames).snapshot() == nil)
+  }
+
+  /// What a screenshot and the first picture of a recording read.
+  @MainActor @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "This Mac has no Metal device"))
+  func aViewLendsItsNewestFrameOffTheMainThread() async throws {
+    struct Copy: Equatable, Sendable {
+      var pixels: [UInt8]
+      var width: Int
+      var height: Int
+      var onMainThread: Bool
+    }
+    let view = FrameDisplayView(frame: .zero)
+    func lent() async -> Copy? {
+      await withCheckedContinuation { continuation in
+        view.lendNewestFrame { frame in
+          continuation.resume(
+            returning: frame.map {
+              Copy(
+                pixels: [UInt8](
+                  UnsafeRawBufferPointer(start: $0.pixels, count: $0.bytesPerRow * $0.height)),
+                width: $0.width, height: $0.height, onMainThread: Thread.isMainThread)
+            })
+        }
+      }
+    }
+    // No layout is mapped, and then nothing is published.
+    #expect(await lent() == nil)
+    try withFrameMemory(layout) { name, _ in
+      try view.map(sharedMemoryName: name, layout: layout)
+    }
+    #expect(await lent() == nil)
+
+    // The view keeps its own mapping after the test's side is gone.
+    try withFrameMemory(layout) { name, base in
+      try view.map(sharedMemoryName: name, layout: layout)
+      publish(at: base)
+    }
+    let copy = try #require(await lent())
+    #expect(copy.pixels == [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255])
+    #expect(copy.width == 2 && copy.height == 2)
+    #expect(!copy.onMainThread)
+  }
+
+  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "This Mac has no Metal device"))
+  func aPoolLendsASlotInPlace() throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let frames = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: device) { _ in }
+    // There is no fourth slot.
+    var sizes: [[Int]] = []
+    let missing = frames.lend(slot: 3) { sizes.append([$0.width]) }
+    #expect(!missing)
+    let found = frames.lend(slot: 2) { sizes.append([$0.width, $0.height, $0.bytesPerRow]) }
+    #expect(found)
+    #expect(sizes == [[64, 64, 256]])
   }
 
   @MainActor @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "This Mac has no Metal device"))

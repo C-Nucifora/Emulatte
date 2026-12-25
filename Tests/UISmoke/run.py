@@ -272,9 +272,12 @@ def exercise(driver, output, home, stack):
 
     # Each app has the game controls items. No profile exists, so nothing is saved for them.
     controls = {"Edit Game Controls\u2026", "Enable Game Controls"}
+    captures = {"Save Screenshot", "Copy Screenshot", "Start Recording"}
     for label in bundles:
         wait(f"{label} game menu",
              lambda: controls <= set(json.loads(tool("bar", running[label].pid, "Game"))))
+        wait(f"{label} capture items",
+             lambda: captures <= set(json.loads(tool("bar", running[label].pid, "File"))))
 
     port = launches["Plum"]["port"]
     check([row["corner"] for row in rows] == list(places.values()), rows)

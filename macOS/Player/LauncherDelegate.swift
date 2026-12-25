@@ -221,6 +221,9 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
   @objc func toggleGameControls(_ sender: Any?) { controller?.toggleGameControls() }
   @objc func toggleMetrics(_ sender: Any?) { controller?.toggleMetrics() }
+  @objc func saveScreenshot(_ sender: Any?) { controller?.screenshot(to: .file) }
+  @objc func copyScreenshot(_ sender: Any?) { controller?.screenshot(to: .pasteboard) }
+  @objc func toggleRecording(_ sender: Any?) { controller?.toggleRecording() }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
@@ -232,6 +235,12 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     case #selector(toggleMetrics(_:)):
       item.state = controller?.showsMetrics == true ? .on : .off
       return controller != nil
+    case #selector(saveScreenshot(_:)), #selector(copyScreenshot(_:)):
+      return controller?.canCapture == true
+    case #selector(toggleRecording(_:)):
+      let isRecording = controller?.isRecording == true
+      item.title = isRecording ? "Stop Recording" : "Start Recording"
+      return isRecording || controller?.canCapture == true
     default: return true
     }
   }

@@ -192,6 +192,22 @@ public final class FrameDisplayView: NSView {
     if case .surfaces(let pool) = presenter?.source, pool.publish(frame) { render() }
   }
 
+  /// Gets each frame as it is drawn, on the render queue, for a recording. The
+  /// frame is lent for the call only. A window that is not drawn, because it is
+  /// covered or hidden, sends none. Nil stops it and costs nothing.
+  public var onFrame: (@Sendable (LentFrame) -> Void)?
+
+  /// Lends the newest frame once, on the render queue, or nil if there is none.
+  /// It runs in order with `onFrame`, off the main thread. On the surface path
+  /// the frame may come from a slot that has gone back to the producer. See
+  /// `SurfaceFrames.lend`.
+  public func lendNewestFrame(_ body: @escaping @Sendable (LentFrame?) -> Void) {
+    let source = presenter?.source
+    renderQueue.async {
+      if source?.lendNewest({ body($0) }) != true { body(nil) }
+    }
+  }
+
   /// The newest frame as a still picture in the display's own pixels, or nil
   /// while there is none. The game controls editor draws over it.
   public func snapshot() -> NSImage? {
@@ -330,10 +346,11 @@ public final class FrameDisplayView: NSView {
       }
     }
     let report = observation?.report
+    let tap = onFrame
     // The view owns the presenter. A draw still queued when it is replaced
     // must not wait for a drawable or copy a frame nobody will see.
     renderQueue.async { [weak presenter] in
-      presenter?.render(force: force, onPresented: outcome, reportTime: report)
+      presenter?.render(force: force, onPresented: outcome, reportTime: report, tap: tap)
     }
   }
 

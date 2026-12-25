@@ -29,7 +29,7 @@ let package = Package(
       name: "Emulatte",
       dependencies: [
         "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
-        "PlayerWindows", "Lifecycle", "GameControls", "AccessibilityBridge",
+        "PlayerWindows", "Lifecycle", "GameControls", "AccessibilityBridge", "WindowCapture",
       ], path: "macOS/Player"),
     .executableTarget(
       name: "SurfaceProbe",
