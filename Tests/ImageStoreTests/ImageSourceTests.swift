@@ -19,7 +19,9 @@ private struct Signing: SignatureChecking {
 @Suite("Android image setup")
 @MainActor
 struct ImageSourceTests {
-  private func source(_ fixture: Fixture, _ server: Server, minimum: Int = 1) throws -> ImageSource {
+  private func source(
+    _ fixture: Fixture, _ server: Server, minimum: Int = 1, androidKey: String? = nil
+  ) throws -> ImageSource {
     let info: [String: Any] = [
       "CFBundleShortVersionString": "1.2.0",
       "EmulatteImageManifestURL": base.appending(path: "manifest.json").absoluteString,
@@ -29,7 +31,7 @@ struct ImageSourceTests {
     ]
     return try #require(ImageSource(
       info: info, environment: [:], support: fixture.root.appending(path: "Support"),
-      transport: server, minimum: minimum))
+      transport: server, minimum: minimum, androidKey: androidKey))
   }
 
   @Test func noSourceWithoutBothSettings() {
@@ -61,6 +63,8 @@ struct ImageSourceTests {
       #expect(source.base.host() == "publisher.invalid")
       #expect(source.keys.map(\.rawRepresentation) == [own.rawRepresentation])
       #expect(ImageSourceModel(source: source).testHost == nil)
+      // Without its Android key, a signed app takes no images.
+      #expect(source.androidKey == "")
       #expect(
         ImageSource(
           info: ["CFBundleShortVersionString": "1.2"], environment: environment, signing: signing)
@@ -70,6 +74,7 @@ struct ImageSourceTests {
       ImageSource(info: info, environment: environment, signing: Signing()))
     #expect(ImageSourceModel(source: test).testHost == base.host())
     #expect(test.root.lastPathComponent == "TestImageStore")
+    #expect(test.androidKey == nil)
   }
 
   @Test func aTestSourceLeavesTheUsualSettingsAlone() throws {
@@ -213,8 +218,12 @@ struct ImageSourceTests {
     var server = try fixture.make()
     let model = ImageSourceModel(source: try source(fixture, server, minimum: 2))
     await model.check(selection: nil)
-    #expect(model.message == ImageSourceModel.explain(ImageStoreError.downgrade))
+    #expect(model.message == ImageSourceModel.explain(ImageStoreError.belowMinimum(2)))
     #expect(model.offer == nil)
+    let other = ImageSourceModel(source: try source(fixture, server, androidKey: "another key"))
+    await other.check(selection: nil)
+    #expect(other.message == ImageSourceModel.explain(ImageStoreError.otherAndroidKey))
+    #expect(other.offer == nil)
     server.files["manifest.json.sig"] = Data()
     let invalid = ImageSourceModel(source: try source(fixture, server))
     await invalid.check(selection: nil)
@@ -318,6 +327,11 @@ struct ImageSourceTests {
     #expect(expected == settings.selection?.digest)
     // The engine checks a folder that the user chose.
     #expect(try ImageSource.identity(of: fixture.root, source: source, support: support) == nil)
+    // The app has another Android key than when it downloaded them.
+    let rekeyed = try self.source(fixture, try fixture.make(2), androidKey: "another key")
+    #expect(throws: PlayerError.self) {
+      try ImageSource.identity(of: source.images, source: rekeyed, support: support)
+    }
     // Without the source that installed them, nothing vouches for these files.
     #expect(throws: PlayerError.self) {
       try ImageSource.identity(of: source.images, source: nil, support: support)
@@ -384,7 +398,8 @@ struct ImageSourceTests {
       (.insecureURL, "HTTPS"), (.download, "Check your connection"),
       (.tooLarge, "Check for a newer release"), (.badSignature, "Update Emulatte"),
       (.badManifest, "Check for a newer release"), (.updateRequired("2.1"), "version 2.1"),
-      (.downgrade, "Check for a newer release"), (.releaseChanged, "Check the new download size"),
+      (.downgrade, "Check for a newer release"), (.otherAndroidKey, "Update Emulatte"),
+      (.belowMinimum(7), "Check for a newer release"), (.releaseChanged, "Check the new download size"),
       (.sequenceConflict(41), "Release 41"), (.damagedChunk, "Try the download again"),
       (.invalidXZ, "Check for a newer release"), (.decoderMemory, "Check for a newer release"),
       (.imageMismatch("boot.img"), "boot.img"), (.insufficientSpace(required: 50, available: 25),

@@ -1,3 +1,4 @@
+import CryptoKit
 import EngineClient
 import Foundation
 import Testing
@@ -7,6 +8,25 @@ import Testing
 @Suite("Verified boot")
 struct VerifiedBootTests {
   private let key = Data("public key".utf8)
+
+  @Test func theBundledKeyHasTheDigestThatPackagesName() async throws {
+    try await withTemporaryFolder { app in
+      for folder in ["Contents/Resources/Renderer", "Contents/Helpers"] {
+        try FileManager.default.createDirectory(
+          at: app.appending(path: folder), withIntermediateDirectories: true)
+      }
+      try Data().write(to: app.appending(path: "Contents/Helpers/avo-vmm"))
+      let bundled = try #require(BundledRuntime(app: app))
+      #expect(bundled.avbKeyDigest == nil)
+      let file = app.appending(path: "Contents/Resources/Emulatte.avbpubkey")
+      try key.write(to: file)
+      let digest = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+      #expect(bundled.avbKeyDigest == digest)
+      // A key that can't be read must not look like a build without one.
+      try Data().write(to: file)
+      #expect(bundled.avbKeyDigest == "")
+    }
+  }
 
   @Test func onlyReleaseTakesTheKeyAndRequiresTheFeature() async throws {
     try await withTemporaryFolder { folder in

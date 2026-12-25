@@ -10,14 +10,18 @@ and explains each error.
 
 Any other caller passes a dedicated private folder on the destination volume, the
 app version and the public keys shipped with the app. Never download the keys
-with the package.
+with the package. `androidKey` is the SHA-256 of the Android public key in the
+app. A release signed for another one throws `otherAndroidKey` before any chunk.
+Pass nil only in a development build without a key. `minimumSequence` is the
+oldest release the app takes. It also holds with `allowDowngrade`.
 
 ```swift
 import CryptoKit
 import ImageStore
 
 let key = try P256.Signing.PublicKey(pemRepresentation: bundledPEM)
-let store = ImageStore(root: folder, keys: [key], appVersion: appVersion)
+let store = ImageStore(
+  root: folder, keys: [key], appVersion: appVersion, androidKey: digest, minimumSequence: 1)
 let (events, sink) = AsyncStream.makeStream(
   of: ImageProgress.self, bufferingPolicy: .bufferingNewest(1))
 let install = Task { try await store.install(from: packageURL, progress: sink) }
@@ -67,6 +71,20 @@ Compare the identity with the active instance to skip an import. Call
 `install` to record a newer sequence even when the image files are unchanged.
 Pass the published folder to the instance importer. Keep it read-only while
 in use and finish the import before installing another release.
+
+## Update or new instance
+
+```swift
+switch offer.replacement(of: running, engineUpdatesInPlace: supported) {
+case .same: break
+case .inPlace: break  // Keep the data and replace the images.
+case .newInstance(let reason): break  // Say why Android would start empty.
+}
+```
+
+`running` is the release that the instance was made with or last updated to. It
+can be older than `installed()`. The [spec](../../Tools/Release/image-package.md#updates-in-place)
+has the rules. Nothing in the app calls this yet.
 
 ## Files and recovery
 

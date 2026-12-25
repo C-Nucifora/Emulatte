@@ -7,6 +7,8 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
   case badSignature
   case badManifest
   case updateRequired(String)
+  case otherAndroidKey
+  case belowMinimum(Int)
   case downgrade
   case releaseChanged
   case sequenceConflict(Int)
@@ -29,6 +31,10 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
     case .badSignature: "The image signature could not be verified."
     case .badManifest: "This image package is invalid or unsupported."
     case .updateRequired(let version): "Update the app to version \(version) or later to use these images."
+    case .otherAndroidKey:
+      "These Android images are for another version of the app. Update the app and try again."
+    case .belowMinimum(let sequence):
+      "This release is too old for the app, which needs sequence \(sequence) or later."
     case .downgrade: "The installed Android images are newer than this release."
     case .releaseChanged: "The server now offers different Android images. Check the release and try again."
     case .sequenceConflict(let sequence):

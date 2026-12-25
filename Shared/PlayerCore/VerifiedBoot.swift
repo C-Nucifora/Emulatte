@@ -33,6 +33,16 @@ extension RuntimeConfiguration {
   }
 }
 
+extension BundledRuntime {
+  /// The SHA-256 of the key in the app, or nil in a build that carries none.
+  /// Empty if the key can't be read, which matches no image package.
+  var avbKeyDigest: String? {
+    avbKey.map { key in
+      (try? RuntimeChecks.publicKey(key, bundled: self)).map(BootMode.digest(of:)) ?? ""
+    }
+  }
+}
+
 enum BootMode: Sendable {
   case developer
   case release(Data)
@@ -41,8 +51,12 @@ enum BootMode: Sendable {
     switch self {
     case .developer: .developer
     case .release(let key):
-      .release(keyDigest: SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined())
+      .release(keyDigest: Self.digest(of: key))
     }
+  }
+
+  static func digest(of key: Data) -> String {
+    SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
   }
 
   func checkEngine(identity: EngineIdentity?, features: Set<String>) throws {

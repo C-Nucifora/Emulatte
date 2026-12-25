@@ -20,7 +20,8 @@ public final class ImageSourceModel {
 
   public static func configured() -> ImageSourceModel? {
     ImageSource(
-      info: Bundle.main.infoDictionary ?? [:], environment: ProcessInfo.processInfo.environment
+      info: Bundle.main.infoDictionary ?? [:], environment: ProcessInfo.processInfo.environment,
+      androidKey: BundledRuntime.current?.avbKeyDigest
     ).map(ImageSourceModel.init)
   }
 
@@ -142,6 +143,10 @@ public final class ImageSourceModel {
       return "The image package is invalid. Check for a newer release."
     case .updateRequired(let version):
       return "Update Emulatte to version \(version) or later to use these images."
+    case .otherAndroidKey:
+      return "These Android images are for another version of Emulatte. Update Emulatte and try again."
+    case .belowMinimum:
+      return "This Android release is too old for this version of Emulatte. Check for a newer release."
     case .downgrade:
       return "This Android release is too old. Check for a newer release."
     case .releaseChanged:

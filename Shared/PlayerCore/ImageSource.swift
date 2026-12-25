@@ -12,6 +12,9 @@ public struct ImageSource: Sendable {
   let support: URL
   let transport: any ImageTransport
   let minimum: Int
+  /// The SHA-256 of the Android public key that images must be signed for. Nil
+  /// checks nothing. Empty accepts no images.
+  let androidKey: String?
   let root: URL
   /// The address and key came from the environment, not from the signed app.
   let testing: Bool
@@ -24,7 +27,7 @@ public struct ImageSource: Sendable {
   init?(
     info: [String: Any], environment: [String: String], support: URL = PlayerPaths.support,
     transport: any ImageTransport = ImageSession(), minimum: Int = minimumSequence,
-    signing: any SignatureChecking = SystemSignatures()
+    androidKey: String? = nil, signing: any SignatureChecking = SystemSignatures()
   ) {
     let url: String
     let pins: [String]
@@ -56,10 +59,14 @@ public struct ImageSource: Sendable {
     self.support = support
     self.transport = transport
     self.minimum = minimum
+    // A signed app always carries a key. If it doesn't, no package can be right.
+    self.androidKey = androidKey ?? (signing.isDevelopmentBuild ? nil : "")
   }
 
   private func store(using transport: any ImageTransport) -> ImageStore {
-    ImageStore(root: root, keys: keys, appVersion: appVersion, transport: transport)
+    ImageStore(
+      root: root, keys: keys, appVersion: appVersion, androidKey: androidKey, minimumSequence: minimum,
+      transport: transport)
   }
 
   var images: URL { root.appending(path: "Images") }
@@ -85,7 +92,8 @@ public struct ImageSource: Sendable {
       support.appending(path: "\($0)/Images").standardizedFileURL.path == path
     }) else { return nil }
     guard let source, source.images.standardizedFileURL.path == path,
-      let release = try source.installed(), release.sequence >= source.minimum
+      let release = try source.installed(), release.sequence >= source.minimum,
+      source.androidKey == nil || source.androidKey == release.android.avbKeySha256
     else {
       throw PlayerError(
         "Emulatte can't confirm the downloaded images. Download Android again, or choose another image folder in Runtime.")
@@ -98,7 +106,6 @@ public struct ImageSource: Sendable {
     let store = store(using: preview)
     let installed = try installed()
     let release = try await store.release(at: base)
-    guard release.sequence >= minimum else { throw ImageStoreError.downgrade }
     if let selection, let installed, release.sequence == installed.sequence,
       installed.identity == selection.digest
     {
@@ -117,7 +124,7 @@ public struct ImageSource: Sendable {
   ) async throws -> InstanceSelection {
     // Finish the stream even if the session lock fails before install starts.
     defer { progress.finish() }
-    guard offer.canInstall, offer.release.sequence >= minimum else { throw ImageStoreError.downgrade }
+    guard offer.canInstall else { throw ImageStoreError.downgrade }
     // Don't download a gigabyte first and then refuse the disk.
     if offer.selection == nil { try InstanceStore.validateDataSize(dataSizeGiB) }
     let lock = try SessionLock(support: support)

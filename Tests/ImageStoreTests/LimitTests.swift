@@ -54,6 +54,29 @@ struct LimitTests {
     ] as [(String, Any)] {
       try rejects { $0[key] = value }
     }
+    try rejects { $0["minimumReplaceableSequence"] = 2 }
+    try rejects { $0["minimumReplaceableSequence"] = nil }
+    try rejects { $0["android"] = nil }
+    let android = try #require(json["android"] as? Object)
+    let patch = try #require(android["securityPatch"] as? Object)
+    let long = String(repeating: "1", count: 255)
+    for (key, value) in [
+      ("avbKeySha256", "ABC"), ("rollbackIndex", 0), ("rollbackIndex", "1000"), ("securityPatch", "2026-12-05"),
+      ("fingerprint", "a/b/c:17/T/1:user/release keys"), ("fingerprint", "a/b/c:17/T/\(long):user/k"),
+      ("fingerprint", "a/b/c:17/T:user/k"), ("fingerprint", "a//c:17/T/1:user/k"),
+      ("fingerprint", "a/b/c:17/T/1:user/k:x"),
+    ] as [(String, Any)] {
+      var changed = android
+      changed[key] = value
+      try rejects { $0["android"] = changed }
+    }
+    for (key, value) in [("system", "2026-13-05"), ("vendor", ""), ("boot", "2026-12-05\n")] {
+      var dates = patch
+      dates[key] = value
+      var changed = android
+      changed["securityPatch"] = dates
+      try rejects { $0["android"] = changed }
+    }
     let files = try #require(json["files"] as? [Object])
     try rejects { $0["files"] = Array(files.dropFirst()) }
     let chunks = try #require(files[0]["chunks"] as? [Object])

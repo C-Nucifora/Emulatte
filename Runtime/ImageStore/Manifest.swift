@@ -6,6 +6,9 @@ public struct ImageRelease: Codable, Equatable, Sendable {
   public let sequence: Int
   public let identity: String
   public let hashes: [String: String]
+  public let android: AndroidFacts
+  /// The lowest installed sequence that this release can replace in place.
+  public let minimumReplaceableSequence: Int
 }
 
 /// The signed bytes themselves, so a later run can check them against the pinned keys.
@@ -83,6 +86,20 @@ struct Manifest: Sendable {
       let files = json["files"] as? [Object], files.count == Self.names.count
     else { throw invalid }
     let sequence = try integer(json["sequence"], upTo: 1 << 53)
+    let replaceable = try integer(json["minimumReplaceableSequence"], upTo: sequence)
+    guard let facts = json["android"] as? Object, let patch = facts["securityPatch"] as? Object
+    else { throw invalid }
+    func date(_ name: String) throws -> String {
+      guard let text = patch[name] as? String,
+        text.wholeMatch(of: /[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])/) != nil
+      else { throw invalid }
+      return text
+    }
+    let android = AndroidFacts(
+      avbKeySha256: try digest(facts["avbKeySha256"]),
+      fingerprint: try Self.fingerprint(facts["fingerprint"]),
+      rollbackIndex: try integer(facts["rollbackIndex"], upTo: 1 << 53),
+      securityPatch: .init(system: try date("system"), vendor: try date("vendor"), boot: try date("boot")))
     let stride = try integer(json["chunkSize"], upTo: 256 << 20)
     let required = try Self.components(minimum)
     let current = try appVersion.map(Self.components)
@@ -133,7 +150,9 @@ struct Manifest: Sendable {
       throw ImageStoreError.updateRequired(minimum)
     }
     record = InstalledRecord(manifest: bytes, signature: signature)
-    release = ImageRelease(version: version, sequence: sequence, identity: identity, hashes: hashes)
+    release = ImageRelease(
+      version: version, sequence: sequence, identity: identity, hashes: hashes, android: android,
+      minimumReplaceableSequence: replaceable)
     self.images = images
   }
 
@@ -179,6 +198,18 @@ struct Manifest: Sendable {
       }
     }
     return true
+  }
+
+  /// brand/product/device:release/id/incremental:type/tags, in ASCII without spaces.
+  private static func fingerprint(_ value: Any?) throws -> String {
+    guard let text = value as? String, text.utf8.count <= 255,
+      text.utf8.allSatisfy({ (33...126).contains($0) })
+    else { throw ImageStoreError.badManifest }
+    let groups = text.split(separator: ":", omittingEmptySubsequences: false)
+      .map { $0.split(separator: "/", omittingEmptySubsequences: false) }
+    guard groups.map(\.count) == [3, 3, 2], groups.joined().allSatisfy({ !$0.isEmpty })
+    else { throw ImageStoreError.badManifest }
+    return text
   }
 
   private static func printable(_ scalar: Unicode.Scalar) -> Bool {

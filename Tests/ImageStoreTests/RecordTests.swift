@@ -16,7 +16,12 @@ struct RecordTests {
     let highest = try #require(fixture.renumber(first, to: 1 << 53).files["manifest.json"])
     let other = P256.Signing.PrivateKey()
     let sign: (Data) throws -> P256.Signing.ECDSASignature = other.signature(for:)
-    let unsigned = ImageRelease(version: "\u{202e}1", sequence: .max, identity: "x", hashes: [:])
+    let unsigned = ImageRelease(
+      version: "\u{202e}1", sequence: .max, identity: "x", hashes: [:],
+      android: AndroidFacts(
+        avbKeySha256: "x", fingerprint: "x", rollbackIndex: 1,
+        securityPatch: .init(system: "x", vendor: "x", boot: "x")),
+      minimumReplaceableSequence: 1)
     for record in [
       try JSONEncoder().encode(unsigned),
       try JSONEncoder().encode(
