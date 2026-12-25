@@ -48,6 +48,7 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
     private final String mId = UUID.randomUUID().toString();
     private final Map<Long, AppWindow> mWindows = new HashMap<>();
     private final LaunchTokens<IntentSender> mTokens = new LaunchTokens<>();
+    private final FrameConnections<VdmChannel> mFrames = new FrameConnections<>();
     private final ExecutorService mCallbacks = Executors.newSingleThreadExecutor();
     private final Executor mExecutor = this::schedule;
     private VirtualDevice mDevice;
@@ -75,7 +76,15 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
                     channel.send(new JSONObject().put("error", "unknown window"));
                     return;
                 }
-                frames.serve(channel, number(request, "generation"));
+                if (!owner.mFrames.add(channel)) {
+                    channel.send(new JSONObject().put("error", "no matching session"));
+                    return;
+                }
+                try {
+                    frames.serve(channel, number(request, "generation"));
+                } finally {
+                    owner.mFrames.remove(channel);
+                }
                 return;
             }
             VdmSession session = new VdmSession(context, channel);
@@ -283,6 +292,8 @@ public final class VdmSession implements VirtualDeviceManager.ActivityListener {
     private synchronized void close() {
         mClosed = true;
         mCallbacks.shutdown();
+        // A stream waiting for a release would otherwise outlive the device and its lock check.
+        for (VdmChannel frames : mFrames.close()) frames.stop();
         for (AppWindow window : mWindows.values()) window.close();
         mWindows.clear();
         if (mDevice != null) {

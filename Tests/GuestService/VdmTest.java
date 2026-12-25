@@ -78,6 +78,15 @@ final class VdmTest {
         check(!resized.detach());
         check(resized.retire());
         System.out.println("pass: resize, stale releases, disconnect, reattach and disposal");
+
+        FrameConnections<String> streams = new FrameConnections<>();
+        check(streams.add("first") && streams.add("second"));
+        check(!streams.add("first"));
+        streams.remove("first");
+        check(streams.close().equals(java.util.List.of("second")));
+        check(streams.close().isEmpty());
+        check(!streams.add("late"));
+        System.out.println("pass: a closed session ends its frame streams and refuses new ones");
     }
 
     private static void reject(Runnable operation) {
