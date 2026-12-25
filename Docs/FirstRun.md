@@ -54,7 +54,7 @@ Choose the private **Socket folder** containing `control.sock` and `vsock.sock`.
 
 **Running** means the guest service returned the app list. Android may still show its lock screen. If you launch an app while Android is locked, Emulatte opens **Android System** and keeps the app window waiting. Unlock Android to continue or close the waiting window to cancel. This also works when you start an app from the Dock.
 
-Before sharing data, dismiss even a swipe-only lock screen. Choose **Window > Show Android System** from an app window, or **Show Android System** in **Android Runtime**. Use the same command to check for prompts if **Waiting for Android** persists.
+To unlock Android, choose **Window > Show Android System** from an app window, or **Show Android System** in **Android Runtime**. Use the same command to check for prompts if **Waiting for Android** persists.
 
 ## Install an app
 
