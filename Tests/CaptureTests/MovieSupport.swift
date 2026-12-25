@@ -48,13 +48,27 @@ struct Movie {
       frames: frames)
   }
 
+  /// Says why a movie could not be read to its end.
+  struct ReadFailure: Error, CustomStringConvertible {
+    let status: AVAssetReader.Status
+    let frameCount: Int
+    let cause: NSError?
+
+    var description: String {
+      let underlying = cause?.userInfo[NSUnderlyingErrorKey].map { " because of \($0)" } ?? ""
+      let reason = cause.map { "\($0.domain) \($0.code) \($0.localizedDescription)" } ?? "no error"
+      return "The reader stopped with status \(status.rawValue) after \(frameCount) frames: "
+        + reason + underlying
+    }
+  }
+
   private struct Decoder: @unchecked Sendable {
     let reader: AVAssetReader
     let output: AVAssetReaderTrackOutput
 
     func frames() throws -> [Frame] {
-      #expect(reader.startReading())
       var frames: [Frame] = []
+      guard reader.startReading() else { throw failure(frames) }
       while let sample = output.copyNextSampleBuffer() {
         guard let image = CMSampleBufferGetImageBuffer(sample) else { continue }
         CVPixelBufferLockBaseAddress(image, .readOnly)
@@ -68,8 +82,13 @@ struct Movie {
             width: CVPixelBufferGetWidth(image), height: height, bytesPerRow: stride,
             bytes: [UInt8](UnsafeRawBufferPointer(start: base, count: stride * height))))
       }
-      #expect(reader.status == .completed)
+      guard reader.status == .completed else { throw failure(frames) }
       return frames
+    }
+
+    private func failure(_ frames: [Frame]) -> ReadFailure {
+      ReadFailure(
+        status: reader.status, frameCount: frames.count, cause: reader.error as NSError?)
     }
   }
 
