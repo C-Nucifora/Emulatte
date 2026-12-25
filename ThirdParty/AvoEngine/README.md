@@ -39,7 +39,7 @@ update it with a way back and report which variant runs. Apps hear how far Andro
 New control commands return counters, list the engine's features and set the
 motion sensors. Input ends with the connection that set it, and every stop asks
 Android once it runs. Cameras tell Android which way they look. With a flag, memory
-the guest has free goes back to the Mac. A window can get its frames in
+or disk space that the guest has free goes back to the Mac. A window can get its frames in
 IOSurfaces that the renderer fills.
 
 The last patches, named `harden`, set SELinux to enforcing, disable the serial
@@ -47,7 +47,7 @@ console, remove debug ramdisk overrides, name the variant and start only images
 signed with a given key. `avo-vmm` has every patch. `avo-vmm-dev` leaves out the
 `harden` patches.
 
-Under `engine/hvf/vmm/src` the patches add `avb.rs`, `avb/`, `features.rs`,
+Under `engine/hvf/vmm/src` the patches add `avb.rs`, `avb/`, `disk/`, `features.rs`,
 `instance.rs`, `instance/`, `milestones.rs`, `net/`, `stats.rs`,
 `virtio/balloon.rs`,
 `virtio/gpu/surfaces.rs` and `virtio/gpu/surfaces/`, and change these files.

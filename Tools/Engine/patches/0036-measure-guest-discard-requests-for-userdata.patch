@@ -1,0 +1,470 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 12:19:25 +1000
+Subject: [PATCH] measure guest discard requests for userdata
+
+---
+ engine/hvf/vmm/src/disk.rs         |  23 +++-
+ engine/hvf/vmm/src/disk/discard.rs |  56 +++++++++
+ engine/hvf/vmm/src/stats.rs        |  19 +++-
+ engine/hvf/vmm/src/virtio/block.rs | 176 +++++++++++++++++++++++++++--
+ 4 files changed, 263 insertions(+), 11 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/disk/discard.rs
+
+diff --git a/engine/hvf/vmm/src/disk.rs b/engine/hvf/vmm/src/disk.rs
+index 0b04cafa3059f33fcefad16da85d2093a81d4335..97a0e9e2e951a937ab3737b726aaedc7a5eb0510 100644
+--- a/engine/hvf/vmm/src/disk.rs
++++ b/engine/hvf/vmm/src/disk.rs
+@@ -8,9 +8,14 @@ use std::io;
+ use std::os::unix::fs::FileExt;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ 
++pub mod discard;
++
+ pub const SECTOR: u64 = 512;
+ 
+ pub trait Disk: Send + Sync {
++    fn userdata(&self) -> Option<&Partition> {
++        None
++    }
+     fn size(&self) -> u64;
+     fn read_only(&self) -> bool;
+     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
+@@ -40,7 +45,9 @@ pub struct PartitionSpec {
+     pub read_only: bool,
+ }
+ 
+-struct Partition {
++pub struct Partition {
++    /// Only writable userdata accepts discards.
++    pub discard_block: u32,
+     name: String,
+     file: File,
+     start: u64,
+@@ -102,7 +109,15 @@ impl CompositeDisk {
+                 .open(&spec.path)
+                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", spec.path.display())))?;
+             let size = file.metadata()?.len().next_multiple_of(4096).max(4096);
+-            partitions.push(Partition { name: spec.name.clone(), file, start: offset, size, read_only: spec.read_only, unsynced: AtomicBool::new(true) });
++            let discard_block = if spec.name == "userdata" && !spec.read_only {
++                discard::block_size(&file).unwrap_or_else(|error| {
++                    eprintln!("[vmm] userdata discard unavailable: {error}");
++                    0
++                })
++            } else {
++                0
++            };
++            partitions.push(Partition { discard_block, name: spec.name.clone(), file, start: offset, size, read_only: spec.read_only, unsynced: AtomicBool::new(true) });
+             offset = (offset + size).next_multiple_of(ALIGN);
+         }
+         let size = offset + ALIGN;
+@@ -196,6 +211,10 @@ enum Backing {
+ }
+ 
+ impl Disk for CompositeDisk {
++    fn userdata(&self) -> Option<&Partition> {
++        self.partitions.iter().find(|p| p.discard_block != 0)
++    }
++
+     fn size(&self) -> u64 {
+         self.size
+     }
+diff --git a/engine/hvf/vmm/src/disk/discard.rs b/engine/hvf/vmm/src/disk/discard.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ecb4afcee2c45202816fcd135fbe8a5c264630d
+--- /dev/null
++++ b/engine/hvf/vmm/src/disk/discard.rs
+@@ -0,0 +1,56 @@
++//! A virtio discard names sectors of the whole GPT disk. Translate them
++//! once, against the open userdata file, before touching any of them.
++
++use super::{Partition, SECTOR};
++use std::io;
++use std::ops::Range;
++use std::os::fd::AsRawFd;
++
++pub const RANGE_SIZE: usize = 16;
++pub const MAX_SECTORS: u32 = u32::MAX;
++
++/// The filesystem's allocation unit, not the preferred I/O size in stat.
++pub(super) fn block_size(file: &std::fs::File) -> io::Result<u32> {
++    let mut fs = std::mem::MaybeUninit::zeroed();
++    // SAFETY: fstatfs fills the structure on success. The file stays open.
++    if unsafe { libc::fstatfs(file.as_raw_fd(), fs.as_mut_ptr()) } != 0 {
++        return Err(io::Error::last_os_error());
++    }
++    let bytes = unsafe { fs.assume_init() }.f_bsize as u64;
++    if bytes < SECTOR || !bytes.is_power_of_two() || bytes > u32::MAX as u64 {
++        return Err(io::Error::other("invalid filesystem block size for userdata"));
++    }
++    Ok(bytes as u32)
++}
++
++pub struct Request {
++    pub bytes: u64,
++    pub rejected: u64,
++    pub unsupported: bool,
++    ranges: Vec<Range<u64>>,
++}
++
++impl Partition {
++    /// The GPT rounds the file's size up. Its padding is never userdata.
++    pub fn check_discard(&self, data: &[[u8; RANGE_SIZE]]) -> io::Result<Request> {
++        let size = self.size.min(self.file.metadata()?.len());
++        let mut request = Request { bytes: 0, rejected: 0, unsupported: false, ranges: Vec::new() };
++        for entry in data {
++            let sector = u64::from_le_bytes(entry[..8].try_into().unwrap());
++            let count = u32::from_le_bytes(entry[8..12].try_into().unwrap());
++            let flags = u32::from_le_bytes(entry[12..].try_into().unwrap());
++            let len = u64::from(count) * SECTOR;
++            request.bytes += len;
++            // Even UNMAP is reserved for WRITE_ZEROES.
++            request.unsupported |= flags != 0;
++            let offset = sector.checked_mul(SECTOR).and_then(|at| at.checked_sub(self.start));
++            match offset {
++                Some(at) if flags == 0 && len != 0 && at.checked_add(len).is_some_and(|end| end <= size) => {
++                    request.ranges.push(at..at + len);
++                }
++                _ => request.rejected += 1,
++            }
++        }
++        Ok(request)
++    }
++}
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 6c9b3c34e5bc12d83ccac1b179d310f18542d951..4c59132fd37c06a0b828d1b8998cbb559c70b331 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -27,6 +27,10 @@
+ //! disk.flushes          flushes the guest asked for
+ //! disk.flush_us         microseconds all of them took together
+ //! disk.syncs            partitions they synced
++//! disk.discards         negotiated discard requests
++//! disk.discard_bytes    bytes requested in well-formed lists, even rejected ranges
++//! disk.discard_rejected ranges outside userdata, empty or with unsupported flags
++//! disk.discard_errors   discard requests returned with an error
+ //! net.tcp, net.udp      flows open now
+ //! net.udp_unsent        datagrams of the guest that the Mac did not take
+ //! memory.reports        times the guest named memory it has free, with
+@@ -106,6 +110,10 @@ pub struct Stats {
+     pub flushes: AtomicU64,
+     pub flush_us: AtomicU64,
+     pub syncs: AtomicU64,
++    pub discards: AtomicU64,
++    pub discard_bytes: AtomicU64,
++    pub discard_rejected: AtomicU64,
++    pub discard_errors: AtomicU64,
+     pub tcp_flows: AtomicU64,
+     pub udp_flows: AtomicU64,
+     pub udp_unsent: AtomicU64,
+@@ -129,6 +137,10 @@ impl Stats {
+             flushes: ZERO,
+             flush_us: ZERO,
+             syncs: ZERO,
++            discards: ZERO,
++            discard_bytes: ZERO,
++            discard_rejected: ZERO,
++            discard_errors: ZERO,
+             tcp_flows: ZERO,
+             udp_flows: ZERO,
+             udp_unsent: ZERO,
+@@ -189,6 +201,10 @@ impl Stats {
+             ("disk.flushes", &self.flushes),
+             ("disk.flush_us", &self.flush_us),
+             ("disk.syncs", &self.syncs),
++            ("disk.discards", &self.discards),
++            ("disk.discard_bytes", &self.discard_bytes),
++            ("disk.discard_rejected", &self.discard_rejected),
++            ("disk.discard_errors", &self.discard_errors),
+             ("net.tcp", &self.tcp_flows),
+             ("net.udp", &self.udp_flows),
+             ("net.udp_unsent", &self.udp_unsent),
+@@ -225,7 +241,8 @@ mod tests {
+              cpu1.mmio=0 cpu1.hvc=0 cpu1.wfi=2 cpu1.vtimer=0 cpu1.sysreg=0 cpu1.canceled=0 cpu1.smc=0 cpu1.skipped=0 \
+              mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 display3.unchanged=0 \
+              display3.surfaces=0 display3.held=0 \
+-             disk.flushes=0 disk.flush_us=250 disk.syncs=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
++             disk.flushes=0 disk.flush_us=250 disk.syncs=0 \
++             disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 disk.discard_errors=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
+              memory.reports=0 memory.returned_mib=6"
+         );
+     }
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index 2771198d7a8183fe5af30d1a77aa06f244eddaa9..92558dca1c69e9530ef9b8e994b7f7a474fe66ae 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -14,7 +14,7 @@
+ 
+ use super::queue::{Chain, Queue};
+ use super::{Active, Interrupt, TYPE_BLOCK, VirtioDevice};
+-use crate::disk::{Disk, SECTOR};
++use crate::disk::{Disk, SECTOR, discard};
+ use crate::memory::GuestMemory;
+ use crate::pause::Gate;
+ use crate::stats::{self, STATS};
+@@ -28,11 +28,13 @@ const F_SEG_MAX: u64 = 1 << 2;
+ const F_RO: u64 = 1 << 5;
+ const F_BLK_SIZE: u64 = 1 << 6;
+ const F_FLUSH: u64 = 1 << 9;
++const F_DISCARD: u64 = 1 << 13;
+ 
+ const T_IN: u32 = 0;
+ const T_OUT: u32 = 1;
+ const T_FLUSH: u32 = 4;
+ const T_GET_ID: u32 = 8;
++const T_DISCARD: u32 = 11;
+ 
+ const S_OK: u8 = 0;
+ const S_IOERR: u8 = 1;
+@@ -73,6 +75,7 @@ struct Shared {
+ #[derive(Default)]
+ struct State {
+     active: Option<Active>,
++    discard: bool,
+     /// Requests that wait for room on the Mac's disk, oldest first.
+     waiting: VecDeque<Chain>,
+     /// A retrier runs for this start of the device.
+@@ -165,7 +168,7 @@ impl Shared {
+                 state.waiting.push_back(chain);
+                 continue;
+             }
+-            match self.handle(&active.memory, &chain) {
++            match self.handle(&active.memory, &chain, state.discard) {
+                 Outcome::Done(len) => active.complete(0, chain.head, len),
+                 Outcome::NoRoom(error) => {
+                     eprintln!("[vmm] disk: no room for a write ({error}); Android's I/O waits until there is");
+@@ -214,7 +217,7 @@ impl Shared {
+             // behind a long pass.
+             loop {
+                 let step = if let Some(chain) = state.waiting.front() {
+-                    match self.handle(&active.memory, chain) {
++                    match self.handle(&active.memory, chain, state.discard) {
+                         Outcome::Done(len) => {
+                             let chain = state.waiting.pop_front().unwrap();
+                             active.complete(0, chain.head, len);
+@@ -309,7 +312,7 @@ impl Shared {
+         self.report(&state, false);
+     }
+ 
+-    fn handle(&self, memory: &GuestMemory, chain: &Chain) -> Outcome {
++    fn handle(&self, memory: &GuestMemory, chain: &Chain, discard_enabled: bool) -> Outcome {
+         // Layout: 16-byte header (readable), data, 1-byte status (writable, last).
+         let Some(status) = chain.descriptors.last().filter(|d| d.write && d.len >= 1).copied() else {
+             return Outcome::Done(0);
+@@ -391,6 +394,14 @@ impl Shared {
+                     _ => (S_IOERR, 0),
+                 }
+             }
++            T_DISCARD if discard_enabled => {
++                stats::count(&STATS.discards);
++                let code = self.discard(memory, chain, &readable, sector, status_address);
++                if code != S_OK {
++                    stats::count(&STATS.discard_errors);
++                }
++                (code, 0)
++            }
+             T_FLUSH => {
+                 let started = Instant::now();
+                 let result = self.disk.flush();
+@@ -427,6 +438,44 @@ impl Shared {
+         memory.write(status_address, &[code]);
+         Outcome::Done(written + 1)
+     }
++
++    fn discard(&self, memory: &GuestMemory, chain: &Chain, readable: &[super::queue::Descriptor], sector: u64, status: u64) -> u8 {
++        let Some(userdata) = self.disk.userdata() else { return S_UNSUPP };
++        // Exactly one writable byte, last, separate from the header and
++        // ranges. The header sector is unused. Each range has its own.
++        if sector != 0 || chain.descriptors.len() != readable.len() + 1 || chain.writable_len() != 1
++            || memory.host_ptr(status, 1).is_none()
++            || readable.iter().any(|d| d.len == 0 || memory.host_ptr(d.address, d.len as usize).is_none()
++                || (status >= d.address && status - d.address < u64::from(d.len)))
++        {
++            return S_IOERR;
++        }
++        let Some(len) = chain.readable_len().checked_sub(16) else { return S_IOERR };
++        if len == 0 || len % discard::RANGE_SIZE != 0 || len / discard::RANGE_SIZE > SEG_MAX as usize {
++            return S_IOERR;
++        }
++        // Snapshot the bounded list. A guest can change its RAM at any time.
++        let mut data = vec![[0; discard::RANGE_SIZE]; len / discard::RANGE_SIZE];
++        if !read_bytes(memory, readable, 16, data.as_flattened_mut()) {
++            return S_IOERR;
++        }
++        let request = match userdata.check_discard(&data) {
++            Ok(request) => request,
++            Err(error) => {
++                self.failed("checking userdata for discard", 0, &error);
++                return S_IOERR;
++            }
++        };
++        STATS.discard_bytes.fetch_add(request.bytes, Ordering::Relaxed);
++        STATS.discard_rejected.fetch_add(request.rejected, Ordering::Relaxed);
++        if request.unsupported {
++            return S_UNSUPP;
++        }
++        if request.rejected != 0 || request.bytes > u64::from(discard::MAX_SECTORS) * SECTOR {
++            return S_IOERR;
++        }
++        S_OK
++    }
+ }
+ 
+ /// Copies bytes starting `skip` bytes into the readable buffers.
+@@ -480,7 +529,13 @@ impl VirtioDevice for Block {
+     }
+ 
+     fn features(&self) -> u64 {
+-        F_SEG_MAX | F_BLK_SIZE | F_FLUSH | if self.shared.disk.read_only() { F_RO } else { 0 }
++        let mut features = F_SEG_MAX | F_BLK_SIZE | F_FLUSH;
++        if self.shared.disk.read_only() {
++            features |= F_RO;
++        } else if self.shared.disk.userdata().is_some() {
++            features |= F_DISCARD;
++        }
++        features
+     }
+ 
+     fn queue_sizes(&self) -> Vec<u16> {
+@@ -492,11 +547,18 @@ impl VirtioDevice for Block {
+         config[0..8].copy_from_slice(&(self.shared.disk.size() / SECTOR).to_le_bytes());
+         config[12..16].copy_from_slice(&SEG_MAX.to_le_bytes());
+         config[20..24].copy_from_slice(&(SECTOR as u32).to_le_bytes());
++        if let Some(userdata) = self.shared.disk.userdata() {
++            config[36..40].copy_from_slice(&discard::MAX_SECTORS.to_le_bytes());
++            config[40..44].copy_from_slice(&SEG_MAX.to_le_bytes());
++            config[44..48].copy_from_slice(&(userdata.discard_block / SECTOR as u32).to_le_bytes());
++        }
+         config
+     }
+ 
+-    fn activate(&mut self, memory: Arc<GuestMemory>, queues: Vec<Queue>, interrupt: Interrupt, _features: u64) {
+-        self.shared.state.lock().unwrap().active = Some(Active { memory, queues, interrupt });
++    fn activate(&mut self, memory: Arc<GuestMemory>, queues: Vec<Queue>, interrupt: Interrupt, features: u64) {
++        let mut state = self.shared.state.lock().unwrap();
++        state.discard = features & self.features() & F_DISCARD != 0;
++        state.active = Some(Active { memory, queues, interrupt });
+     }
+ 
+     /// On the vCPU that notified: no write is half done once every vCPU
+@@ -525,6 +587,7 @@ impl VirtioDevice for Block {
+     fn reset(&mut self) {
+         let mut state = self.shared.state.lock().unwrap();
+         state.active = None;
++        state.discard = false;
+         let waited = !state.waiting.is_empty();
+         state.waiting.clear();
+         state.retrying = false;
+@@ -630,7 +693,8 @@ mod tests {
+         let mut descriptors = vec![readable(RAM, 16)];
+         descriptors.extend(data);
+         descriptors.push(writable(RAM + 16, 1));
+-        let Outcome::Done(len) = block.shared.handle(memory, &Chain { head: 0, descriptors }) else {
++        let discard = block.shared.state.lock().unwrap().discard;
++        let Outcome::Done(len) = block.shared.handle(memory, &Chain { head: 0, descriptors }, discard) else {
+             panic!("the request waits for room");
+         };
+         let mut status = [0xff];
+@@ -638,6 +702,102 @@ mod tests {
+         (status[0], len)
+     }
+ 
++    const LIST: u64 = RAM + 0x1000;
++
++    fn range(sector: u64, count: u32, flags: u32) -> [u8; 16] {
++        let mut range = [0; 16];
++        range[..8].copy_from_slice(&sector.to_le_bytes());
++        range[8..12].copy_from_slice(&count.to_le_bytes());
++        range[12..].copy_from_slice(&flags.to_le_bytes());
++        range
++    }
++
++    fn userdata_disk(path: &std::path::Path, read_only: bool) -> (crate::disk::CompositeDisk, u64) {
++        use crate::disk::{CompositeDisk, PartitionSpec};
++        let specs = [
++            PartitionSpec { name: "metadata".into(), path: path.with_file_name("metadata"), read_only: false },
++            PartitionSpec { name: "userdata".into(), path: path.into(), read_only },
++        ];
++        let disk = CompositeDisk::new(&specs, "test").unwrap();
++        let start = disk.layout()[1].1 / SECTOR;
++        (disk, start)
++    }
++
++    #[test]
++    fn discard_measures_only_negotiated_userdata_ranges() {
++        use std::fs;
++        let dir = std::env::temp_dir().join(format!("avo-measure-{}", std::process::id()));
++        fs::create_dir(&dir).unwrap();
++        let path = dir.join("data");
++        let bytes = vec![0xab; 65537];
++        fs::write(&path, &bytes).unwrap();
++        fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++        let (ro, _) = userdata_disk(&path, true);
++        assert_eq!(Block::new(Box::new(ro), "test").features() & F_DISCARD, 0);
++        let (disk, start) = userdata_disk(&path, false);
++        let alignment = disk.userdata().unwrap().discard_block / SECTOR as u32;
++        let mut block = Block::new(Box::new(disk), "test");
++        assert_eq!(block.features() & (F_DISCARD | (1 << 14)), F_DISCARD);
++        let config = block.config();
++        assert_eq!(&config[36..40], &discard::MAX_SECTORS.to_le_bytes());
++        assert_eq!(&config[40..44], &SEG_MAX.to_le_bytes());
++        assert_eq!(&config[44..48], &alignment.to_le_bytes());
++        assert_eq!(&config[48..], &[0; 12]);
++
++        let memory = Arc::new(GuestMemory::new(GuestRegion::new(RAM, 1 << 20).unwrap()));
++        let send = |block: &Block, len| run(block, &memory, T_DISCARD, 0, vec![readable(LIST, len)]);
++        memory.write(LIST, &range(start, 128, 0));
++        assert_eq!(send(&block, 16), (S_UNSUPP, 1));
++        block.activate(memory.clone(), vec![Ring::queue()], Interrupt::new(|_| {}), F_DISCARD);
++        let requests = STATS.discards.load(Ordering::Relaxed);
++        let asked = STATS.discard_bytes.load(Ordering::Relaxed);
++        assert_eq!(run(&block, &memory, T_DISCARD, 0, vec![readable(LIST, 7), readable(LIST + 7, 9)]), (S_OK, 1));
++        assert!(STATS.discards.load(Ordering::Relaxed) > requests);
++        assert!(STATS.discard_bytes.load(Ordering::Relaxed) >= asked + 65536);
++        assert_eq!(fs::read(&path).unwrap(), bytes);
++        assert_eq!(run(&block, &memory, 13, 0, vec![readable(LIST, 16)]), (S_UNSUPP, 1));
++
++        let rejected = STATS.discard_rejected.load(Ordering::Relaxed);
++        for bad in [
++            range(0, 1, 0), range(start / 2, 1, 0), range(start - 1, 2, 0),
++            range(start, 0, 0), range(start + 127, 2, 0), range(start + 128, 1, 0),
++            range(u64::MAX / SECTOR + 1, 1, 0), range(u64::MAX / SECTOR, u32::MAX, 0),
++        ] {
++            memory.write(LIST + 16, &bad);
++            assert_eq!(send(&block, 32), (S_IOERR, 1));
++        }
++        for flags in [1, 2, u32::MAX] {
++            memory.write(LIST + 16, &range(start, 1, flags));
++            assert_eq!(send(&block, 32), (S_UNSUPP, 1));
++        }
++        assert!(STATS.discard_rejected.load(Ordering::Relaxed) >= rejected + 11);
++        for len in [0, 15, 17, (SEG_MAX + 1) * 16, u32::MAX] {
++            assert_eq!(send(&block, len), (S_IOERR, 1));
++        }
++        for data in [
++            vec![readable(LIST, 16), writable(LIST + 32, 1)],
++            vec![writable(LIST, 1), readable(LIST, 16)],
++            vec![readable(LIST, 16), readable(u64::MAX, 16)],
++            vec![readable(RAM + 16, 16)],
++        ] {
++            assert_eq!(run(&block, &memory, T_DISCARD, 0, data), (S_IOERR, 1));
++        }
++        assert_eq!(run(&block, &memory, T_DISCARD, 1, vec![readable(LIST, 16)]), (S_IOERR, 1));
++        // Even an otherwise valid request must have a status byte in RAM.
++        let chain = Chain { head: 0, descriptors: vec![readable(RAM, 16), readable(LIST, 16), writable(u64::MAX, 1)] };
++        memory.write(RAM + 8, &[0; 8]);
++        let errors = STATS.discard_errors.load(Ordering::Relaxed);
++        block.shared.handle(&memory, &chain, true);
++        assert!(STATS.discard_errors.load(Ordering::Relaxed) > errors);
++        assert_eq!(fs::read(dir.join("metadata")).unwrap(), [9; 4096]);
++        assert_eq!(fs::read(&path).unwrap(), bytes);
++        fs::File::options().write(true).open(&path).unwrap().set_len(4096).unwrap();
++        assert_eq!(send(&block, 16), (S_IOERR, 1), "recheck the open file's length");
++        block.reset();
++        assert_eq!(send(&block, 16), (S_UNSUPP, 1));
++        fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[test]
+     fn reads_and_writes_on_the_disk_take_one_call_each() {
+         let (block, disk, memory) = device(64 << 10, (0..64 << 10).map(|i| (i / 512) as u8).collect());

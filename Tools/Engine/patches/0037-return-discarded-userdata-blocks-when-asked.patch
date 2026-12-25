@@ -1,0 +1,435 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Fri, 25 Dec 2026 12:19:25 +1000
+Subject: [PATCH] return discarded userdata blocks when asked
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs   |   3 +
+ engine/hvf/vmm/src/disk/discard.rs |  52 +++++++++++-
+ engine/hvf/vmm/src/features.rs     |   4 +-
+ engine/hvf/vmm/src/main.rs         |  20 ++++-
+ engine/hvf/vmm/src/stats.rs        |  11 ++-
+ engine/hvf/vmm/src/virtio/block.rs | 128 ++++++++++++++++++++++++++++-
+ 6 files changed, 206 insertions(+), 12 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index c98c45dd1aea41852c719df493a4f01c4e26f076..2ab69de720a449743f658b2a85634ce754237925 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -94,6 +94,8 @@ pub struct Options {
+     pub support: PathBuf,
+     /// Memory Android has free goes back to the Mac (virtio/balloon.rs).
+     pub return_free_memory: bool,
++    /// Punch holes in userdata when Android discards sectors.
++    pub return_free_space: bool,
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+     /// building a new machine: the daemon starts Android again its own way.
+     pub exit_on_reboot: bool,
+@@ -898,6 +900,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     let disk_events = frame_handle.clone();
+     let block = Block::new(Box::new(disk), "avo-os")
+         .on_full(Box::new(move |full| disk_events.emit_sticky(format!("disk full {}", if full { "on" } else { "off" }))));
++    let block = if options.return_free_space { block.on_discard(crate::disk::discard::punch) } else { block };
+     machine.add_virtio(Box::new(block));
+ 
+     // hvc0..hvc19 in Cuttlefish order (crosvm_manager.cpp), eight per PCI device.
+diff --git a/engine/hvf/vmm/src/disk/discard.rs b/engine/hvf/vmm/src/disk/discard.rs
+index 7ecb4afcee2c45202816fcd135fbe8a5c264630d..4a770f3367072a085997fc633fe3efc1f51b4dc9 100644
+--- a/engine/hvf/vmm/src/disk/discard.rs
++++ b/engine/hvf/vmm/src/disk/discard.rs
+@@ -2,15 +2,18 @@
+ //! once, against the open userdata file, before touching any of them.
+ 
+ use super::{Partition, SECTOR};
++use crate::stats::STATS;
++use std::fs::File;
+ use std::io;
+ use std::ops::Range;
+ use std::os::fd::AsRawFd;
++use std::sync::atomic::Ordering;
+ 
+ pub const RANGE_SIZE: usize = 16;
+ pub const MAX_SECTORS: u32 = u32::MAX;
+ 
+ /// The filesystem's allocation unit, not the preferred I/O size in stat.
+-pub(super) fn block_size(file: &std::fs::File) -> io::Result<u32> {
++pub(super) fn block_size(file: &File) -> io::Result<u32> {
+     let mut fs = std::mem::MaybeUninit::zeroed();
+     // SAFETY: fstatfs fills the structure on success. The file stays open.
+     if unsafe { libc::fstatfs(file.as_raw_fd(), fs.as_mut_ptr()) } != 0 {
+@@ -23,7 +26,8 @@ pub(super) fn block_size(file: &std::fs::File) -> io::Result<u32> {
+     Ok(bytes as u32)
+ }
+ 
+-pub struct Request {
++pub struct Request<'a> {
++    userdata: &'a Partition,
+     pub bytes: u64,
+     pub rejected: u64,
+     pub unsupported: bool,
+@@ -32,9 +36,9 @@ pub struct Request {
+ 
+ impl Partition {
+     /// The GPT rounds the file's size up. Its padding is never userdata.
+-    pub fn check_discard(&self, data: &[[u8; RANGE_SIZE]]) -> io::Result<Request> {
++    pub fn check_discard(&self, data: &[[u8; RANGE_SIZE]]) -> io::Result<Request<'_>> {
+         let size = self.size.min(self.file.metadata()?.len());
+-        let mut request = Request { bytes: 0, rejected: 0, unsupported: false, ranges: Vec::new() };
++        let mut request = Request { userdata: self, bytes: 0, rejected: 0, unsupported: false, ranges: Vec::new() };
+         for entry in data {
+             let sector = u64::from_le_bytes(entry[..8].try_into().unwrap());
+             let count = u32::from_le_bytes(entry[8..12].try_into().unwrap());
+@@ -54,3 +58,43 @@ impl Partition {
+         Ok(request)
+     }
+ }
++
++pub type Punch = fn(&File, i64, i64) -> io::Result<()>;
++
++impl Request<'_> {
++    pub fn valid(&self) -> bool {
++        self.rejected == 0 && self.bytes <= u64::from(MAX_SECTORS) * SECTOR
++    }
++
++    /// Only whole filesystem blocks inside a single validated range.
++    /// The file offset and end fit off_t because both are within the file.
++    pub fn apply(self, punch: Punch) -> io::Result<()> {
++        if !self.valid() {
++            return Err(io::Error::other("invalid userdata discard"));
++        }
++        let block = u64::from(self.userdata.discard_block);
++        for range in self.ranges {
++            let start = range.start.next_multiple_of(block);
++            let end = range.end / block * block;
++            if start >= end {
++                continue;
++            }
++            let result = punch(&self.userdata.file, start as i64, (end - start) as i64);
++            // Even a failed call may have changed the file.
++            self.userdata.unsynced.store(true, Ordering::Release);
++            result?;
++            STATS.punched_bytes.fetch_add(end - start, Ordering::Relaxed);
++        }
++        Ok(())
++    }
++}
++
++#[cfg(target_os = "macos")]
++pub fn punch(file: &File, offset: i64, length: i64) -> io::Result<()> {
++    let hole = libc::fpunchhole_t { fp_flags: 0, reserved: 0, fp_offset: offset, fp_length: length };
++    // SAFETY: the fd and the initialized fpunchhole_t live through fcntl.
++    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &raw const hole) } == -1 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index c427be40f68432a9fcb71e0aee73bbd7aeb4ea43..3f52bf22bb3ffa6a60afed33d61152bfa09a4338 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 16] = [
++pub const FEATURES: [&str; 17] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -30,6 +30,8 @@ pub const FEATURES: [&str; 16] = [
+     "private-folders",
+     // `--return-free-memory` (virtio/balloon.rs).
+     "return-free-memory",
++    // `--return-free-space` (disk/discard.rs).
++    "return-free-space",
+     // `stats` (stats.rs).
+     "stats",
+     // `subscribe` takes the displays to watch, or `none` (control.rs).
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 3e30d132a0951d1e94cef62c9881f43268be0ffe..673be76fc0b955c653a9e5df02b7831cde63c7c6 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -10,7 +10,7 @@
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+-//!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--support-dir DIR]
++//!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+ //!   avo-vmm state --instance DIR
+ //!   avo-vmm update <image dir> | --revert --instance DIR [--label TEXT]
+ //!   avo-vmm --version
+@@ -91,6 +91,10 @@
+ //! while it holds the lock on Displays/<window>.lock there
+ //! (virtio/gpu/surfaces.rs).
+ //!
++//! --return-free-space lets Android punch holes in userdata.img when it
++//! discards sectors. Without it the engine counts discards but leaves the
++//! file alone. A clone or snapshot can keep the blocks on the Mac.
++//!
+ //! --return-free-memory gives memory Android has free back to the Mac, and
+ //! Android takes it again as it needs it (virtio/balloon.rs). The image has
+ //! to load the kernel's virtio_balloon module. Without it the engine keeps
+@@ -172,7 +176,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--support-dir DIR]
++[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+@@ -220,6 +224,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut host_loopback = false;
+     let mut local_network = false;
+     let mut return_free_memory = false;
++    let mut return_free_space = false;
+     let mut support = None;
+     let mut refresh_rate = virtio::gpu::edid::DEFAULT_RATE;
+     let (mut gpu, mut gfxstream_dir, mut hwc) = (None, None, None);
+@@ -297,6 +302,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 i += 1;
+                 continue;
+             }
++            "--return-free-space" => {
++                return_free_space = true;
++                i += 1;
++                continue;
++            }
+             "--return-free-memory" => {
+                 return_free_memory = true;
+                 i += 1;
+@@ -334,7 +344,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, support, exit_on_reboot, refresh_rate,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate,
+     })
+ }
+ 
+@@ -501,7 +511,9 @@ mod tests {
+         // The app's own folder unless told otherwise.
+         assert!(options.support.ends_with("Library/Application Support/Emulatte") && options.support.is_absolute());
+         assert_eq!(parse(&args(&["--support-dir", "/s"])).unwrap().support, PathBuf::from("/s"));
+-        // Android keeps its memory unless told otherwise.
++        // Returning memory and disk space are separate choices.
++        assert!(!options.return_free_space);
++        assert!(parse(&args(&["--return-free-space"])).unwrap().return_free_space);
+         assert!(!options.return_free_memory);
+         assert!(parse(&args(&["--return-free-memory"])).unwrap().return_free_memory);
+         assert_eq!(options.cameras, None);
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 4c59132fd37c06a0b828d1b8998cbb559c70b331..5b1d3c579736d42ff20f1ad5a77455d415f95383 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -31,6 +31,8 @@
+ //! disk.discard_bytes    bytes requested in well-formed lists, even rejected ranges
+ //! disk.discard_rejected ranges outside userdata, empty or with unsupported flags
+ //! disk.discard_errors   discard requests returned with an error
++//! disk.punched_bytes    bytes in successful hole punches, including shared blocks
++//! disk.punch_errors     failed hole punches
+ //! net.tcp, net.udp      flows open now
+ //! net.udp_unsent        datagrams of the guest that the Mac did not take
+ //! memory.reports        times the guest named memory it has free, with
+@@ -114,6 +116,8 @@ pub struct Stats {
+     pub discard_bytes: AtomicU64,
+     pub discard_rejected: AtomicU64,
+     pub discard_errors: AtomicU64,
++    pub punched_bytes: AtomicU64,
++    pub punch_errors: AtomicU64,
+     pub tcp_flows: AtomicU64,
+     pub udp_flows: AtomicU64,
+     pub udp_unsent: AtomicU64,
+@@ -141,6 +145,8 @@ impl Stats {
+             discard_bytes: ZERO,
+             discard_rejected: ZERO,
+             discard_errors: ZERO,
++            punched_bytes: ZERO,
++            punch_errors: ZERO,
+             tcp_flows: ZERO,
+             udp_flows: ZERO,
+             udp_unsent: ZERO,
+@@ -205,6 +211,8 @@ impl Stats {
+             ("disk.discard_bytes", &self.discard_bytes),
+             ("disk.discard_rejected", &self.discard_rejected),
+             ("disk.discard_errors", &self.discard_errors),
++            ("disk.punched_bytes", &self.punched_bytes),
++            ("disk.punch_errors", &self.punch_errors),
+             ("net.tcp", &self.tcp_flows),
+             ("net.udp", &self.udp_flows),
+             ("net.udp_unsent", &self.udp_unsent),
+@@ -242,7 +250,8 @@ mod tests {
+              mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 display3.unchanged=0 \
+              display3.surfaces=0 display3.held=0 \
+              disk.flushes=0 disk.flush_us=250 disk.syncs=0 \
+-             disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 disk.discard_errors=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
++             disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 disk.discard_errors=0 \
++             disk.punched_bytes=0 disk.punch_errors=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
+              memory.reports=0 memory.returned_mib=6"
+         );
+     }
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index 92558dca1c69e9530ef9b8e994b7f7a474fe66ae..528bbcc61d9b2ef0802eacfb454ed5fdaed94f52 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -61,6 +61,7 @@ pub struct Block {
+ /// The device, as the vCPU that notifies it and the retrier both use it.
+ struct Shared {
+     disk: Box<dyn Disk>,
++    punch: Option<discard::Punch>,
+     id: String,
+     state: Mutex<State>,
+     /// Ends the retrier's pause early: the driver reset the device.
+@@ -108,10 +109,16 @@ fn no_room(error: &io::Error) -> bool {
+ 
+ impl Block {
+     pub fn new(disk: Box<dyn Disk>, id: &str) -> Block {
+-        Block { shared: Arc::new(Shared { disk, id: id.to_string(), state: Mutex::default(), wake: Condvar::new(), full: None,
++        Block { shared: Arc::new(Shared { disk, punch: None, id: id.to_string(), state: Mutex::default(), wake: Condvar::new(), full: None,
+                                           failures: Mutex::default(), gate: &crate::pause::GATE }) }
+     }
+ 
++    /// Without this the device measures discards but leaves the disk alone.
++    pub fn on_discard(mut self, punch: discard::Punch) -> Block {
++        Arc::get_mut(&mut self.shared).expect("set before the device runs").punch = Some(punch);
++        self
++    }
++
+     /// `report(true)` once requests wait for room, `report(false)` once none does.
+     pub fn on_full(mut self, report: Box<dyn Fn(bool) + Send + Sync>) -> Block {
+         Arc::get_mut(&mut self.shared).expect("set before the device runs").full = Some(report);
+@@ -471,9 +478,18 @@ impl Shared {
+         if request.unsupported {
+             return S_UNSUPP;
+         }
+-        if request.rejected != 0 || request.bytes > u64::from(discard::MAX_SECTORS) * SECTOR {
++        if !request.valid() {
+             return S_IOERR;
+         }
++        if let Some(punch) = self.punch {
++            // Stay on the queue under the same lock as writes and flushes.
++            // Never hold a discard for retry, even on ENOSPC.
++            if let Err(error) = request.apply(punch) {
++                stats::count(&STATS.punch_errors);
++                self.failed("discarding userdata", 0, &error);
++                return S_IOERR;
++            }
++        }
+         S_OK
+     }
+ }
+@@ -798,6 +814,114 @@ mod tests {
+         fs::remove_dir_all(dir).unwrap();
+     }
+ 
++    #[test]
++    fn discard_checks_the_whole_list_and_never_retries_a_failed_punch() {
++        use std::fs;
++        use std::os::unix::fs::FileExt;
++        let dir = std::env::temp_dir().join(format!("avo-discard-{}", std::process::id()));
++        fs::create_dir(&dir).unwrap();
++        let path = dir.join("data");
++        let mut bytes = vec![0xab; 1 << 20];
++        fs::write(&path, &bytes).unwrap();
++        fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++        let (disk, start) = userdata_disk(&path, false);
++        let unit = disk.userdata().unwrap().discard_block;
++        let sectors = unit / SECTOR as u32;
++        let mut block = Block::new(Box::new(disk), "test").on_discard(|file, offset, length| {
++            if offset == 0 {
++                return Err(io::Error::from_raw_os_error(libc::ENOSPC));
++            }
++            file.write_all_at(&vec![0; length as usize], offset as u64)
++        });
++        let memory = Arc::new(GuestMemory::new(GuestRegion::new(RAM, 1 << 20).unwrap()));
++        block.activate(memory.clone(), vec![Ring::queue()], Interrupt::new(|_| {}), F_DISCARD);
++        let send = |len| run(&block, &memory, T_DISCARD, 0, vec![readable(LIST, len)]);
++        let next = start + u64::from(sectors);
++        memory.write(LIST, &range(next, sectors, 0));
++        memory.write(LIST + 16, &range(start - 1, 2, 0));
++        assert_eq!(send(32), (S_IOERR, 1));
++        memory.write(LIST + 16, &range(start, sectors, 1));
++        assert_eq!(send(32), (S_UNSUPP, 1));
++        assert_eq!(fs::read(&path).unwrap(), bytes, "did not apply the first valid range");
++
++        // A failure in the second call leaves the first one dirty. Even
++        // ENOSPC comes straight back to the guest, never Outcome::NoRoom.
++        memory.write(LIST + 16, &range(start, sectors, 0));
++        assert_eq!(run(&block, &memory, T_FLUSH, 0, vec![]), (S_OK, 1));
++        let errors = STATS.punch_errors.load(Ordering::Relaxed);
++        assert_eq!(send(32), (S_IOERR, 1));
++        assert!(STATS.punch_errors.load(Ordering::Relaxed) > errors);
++        let syncs = STATS.syncs.load(Ordering::Relaxed);
++        assert_eq!(run(&block, &memory, T_FLUSH, 0, vec![]), (S_OK, 1));
++        assert!(STATS.syncs.load(Ordering::Relaxed) > syncs);
++        let n = unit as usize;
++        bytes[n..2 * n].fill(0);
++        assert_eq!(fs::read(&path).unwrap(), bytes);
++
++        // An interior block, with less than a block discarded on either side.
++        memory.write(LIST, &range(start + 1, 3 * sectors - 2, 0));
++        memory.write(LIST + 16, &range(start + 1, 1, 0));
++        assert_eq!(send(32), (S_OK, 1));
++        assert_eq!(fs::read(&path).unwrap(), bytes);
++
++        // A later write wins, including when all three arrive on one kick.
++        let mut ring = Ring { next_descriptor: 0, next_available: 0 };
++        memory.write(RAM + 0x40000, &vec![3; n]);
++        memory.write(RAM + 0x60000, &[4; 512]);
++        let a = ring.publish(&memory, RAM + 0x30000, T_OUT, next, readable(RAM + 0x40000, unit));
++        let b = ring.publish(&memory, RAM + 0x31000, T_DISCARD, 0, readable(LIST, 16));
++        let c = ring.publish(&memory, RAM + 0x32000, T_OUT, next, readable(RAM + 0x60000, 512));
++        block.notify(0);
++        assert_eq!(Ring::used(&memory), [a, b, c]);
++        assert_eq!(Ring::status(&memory, RAM + 0x31000), S_OK);
++        bytes[n..n + 512].fill(4);
++        assert_eq!(fs::read(&path).unwrap(), bytes);
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn punching_the_active_clone_leaves_the_rollback_disk_intact() {
++        use std::ffi::CString;
++        use std::fs;
++        use std::os::unix::ffi::OsStrExt;
++        use std::os::unix::fs::MetadataExt;
++
++        let dir = std::env::temp_dir().join(format!("avo-clone-{}", std::process::id()));
++        fs::create_dir(&dir).unwrap();
++        let old = dir.join("old");
++        let new = dir.join("new");
++        let mut bytes: Vec<_> = (0..4 << 20).map(|i| (i % 251 + 1) as u8).collect();
++        fs::write(&old, &bytes).unwrap();
++        fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++        let src = CString::new(old.as_os_str().as_bytes()).unwrap();
++        let dst = CString::new(new.as_os_str().as_bytes()).unwrap();
++        // SAFETY: both NUL-terminated paths live through clonefile.
++        let result = unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) };
++        assert_eq!(result, 0, "clonefile: {}", io::Error::last_os_error());
++        let allocated = fs::metadata(&new).unwrap().blocks();
++        let (disk, start) = userdata_disk(&new, false);
++        let unit = disk.userdata().unwrap().discard_block as usize;
++        let mut block = Block::new(Box::new(disk), "test").on_discard(discard::punch);
++        let memory = Arc::new(GuestMemory::new(GuestRegion::new(RAM, 1 << 20).unwrap()));
++        block.activate(memory.clone(), vec![Ring::queue()], Interrupt::new(|_| {}), F_DISCARD);
++        // Leave a sector at each end. Both partial blocks must survive.
++        memory.write(LIST, &range(start + 1, (bytes.len() / 512 - 2) as u32, 0));
++        let punched = STATS.punched_bytes.load(Ordering::Relaxed);
++        assert_eq!(run(&block, &memory, T_DISCARD, 0, vec![readable(LIST, 16)]), (S_OK, 1));
++        assert_eq!(run(&block, &memory, T_FLUSH, 0, vec![]), (S_OK, 1));
++        assert!(STATS.punched_bytes.load(Ordering::Relaxed) >= punched + (bytes.len() - 2 * unit) as u64);
++        assert_eq!(fs::read(&old).unwrap(), bytes);
++        let end = bytes.len() - unit;
++        bytes[unit..end].fill(0);
++        assert_eq!(fs::read(&new).unwrap(), bytes);
++        assert!(fs::metadata(&new).unwrap().blocks() < allocated);
++        fs::remove_file(old).unwrap();
++        assert_eq!(fs::read(&new).unwrap(), bytes);
++        assert_eq!(fs::read(dir.join("metadata")).unwrap(), [9; 4096]);
++        fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[test]
+     fn reads_and_writes_on_the_disk_take_one_call_each() {
+         let (block, disk, memory) = device(64 << 10, (0..64 << 10).map(|i| (i / 512) as u8).collect());

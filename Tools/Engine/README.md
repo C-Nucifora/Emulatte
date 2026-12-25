@@ -388,6 +388,7 @@ Both engines have these changes.
 - A display change that arrives while the guest acknowledges an earlier one is signalled again.
 - Android can't reach the Mac's `127.0.0.1`, the Mac's network addresses or other devices on its local networks. See [Access to the Mac's own servers](#access-to-the-macs-own-servers).
 - A guest flush syncs only the partitions written since the last one. Before, it synced all seven writable partitions. Each sync is still an `F_FULLFSYNC` that finishes before the guest gets its answer.
+- Android can tell the engine which parts of its data disk are free. The engine counts that, and gives the space back to the Mac only with `--return-free-space`. See [Free disk space](#free-disk-space).
 - The engine skips the frames of a display that nobody watches. When a subscriber comes, it publishes the current picture at once.
 - It publishes a ring frame only if its pixels changed. Android presents every display when any of them draws, so an idle window would otherwise get as many frames as the busiest one. The engine still reads each of them back to compare.
 - With a GPU renderer, a window can get its frames in IOSurfaces instead of the shared memory ring. See [Frames in IOSurfaces](#frames-in-iosurfaces).
@@ -532,6 +533,7 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `--allow-local-network` | Off | Lets Android reach local devices and the Mac's network addresses. See [Access to the Mac's own servers](#access-to-the-macs-own-servers) |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
+| `--return-free-space` | Off | Gives disk space that Android has freed back to the Mac. See [Free disk space](#free-disk-space) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `--version` | | Prints the version and the variant, then exits |
 | `--features` | | Prints what the engine supports, then exits. See [Ask what the engine supports](#ask-what-the-engine-supports) |
@@ -574,6 +576,9 @@ The engine reads back every display while a plain `subscribe` is open. The app u
 | `display1.held` | Times a frame waited because the window still had all three surfaces |
 | `disk.flushes`, `disk.flush_us` | Flushes the guest asked for and their total time in microseconds |
 | `disk.syncs` | Partitions those flushes synced |
+| `disk.discards`, `disk.discard_bytes` | Requests that name free parts of the data disk, and the bytes they named, also in parts that the engine refused |
+| `disk.discard_rejected`, `disk.discard_errors` | Parts outside the data disk, empty or with unknown flags, and requests that got an error |
+| `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. Both stay 0 without `--return-free-space` |
 | `net.tcp`, `net.udp` | Network flows open now |
 | `net.udp_unsent` | UDP datagrams from Android that the Mac did not take, such as one that is too large or for an address without a route. The log gives each reason at most once a minute, and never the address |
 | `memory.reports` | Times the guest named free memory, up to 32 blocks each. Stays 0 without `--return-free-memory`, or if the guest has not loaded its balloon driver |
@@ -600,6 +605,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `motion` | The `motion` command |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `return-free-memory` | `--return-free-memory` |
+| `return-free-space` | `--return-free-space` |
 | `stats` | The `stats` command |
 | `subscribe-displays` | `subscribe` takes display numbers or `none` |
 | `surface-subscriptions` | Rules 20 to 22 of the surface protocol. An app can leave a display out of `subscribe` while its window is hidden and keep the pool. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
@@ -716,6 +722,19 @@ This is a 2 GiB test guest with the Android 17 kernel on an M3 Pro. It uses 1,20
 The last row is the price. Memory that went back has to come from the Mac again, and this Mac was short of memory at the time. Memory that Android holds as file cache is not free, and stays. Android 17 has not run with the flag yet.
 
 The footprint of the engine, which Activity Monitor shows as its memory, can be larger than what it uses. macOS counts a page twice when both the guest and the engine have touched it, as with data read from the disk. In a test, 512 MiB of guest memory that the process then read counted as 1,026 MiB.
+
+### Free disk space
+
+`userdata.img` starts as a sparse file and grows as Android writes. Without `--return-free-space` it never shrinks, also after Android deletes something. Android can still tell the engine which parts are free. The engine counts them in `stats`, answers `ok` and leaves the file alone. So you can measure what the flag would give back.
+
+With the flag, the engine punches holes in `userdata.img` where Android says that nothing is left. Android reads zeros from a hole until it writes there again. These are the rules.
+
+- Only the data disk takes part. The engine checks every range of a request first, and changes nothing if one is wrong.
+- It gives back whole blocks of the Mac's file system, which are 4 KiB on APFS, and leaves smaller ends alone.
+- If the Mac can't punch a hole, Android gets an error for that request. The engine doesn't try again.
+- Space comes back only when nothing else shares it. While an [update](#update-an-instance) is pending, the disks from before it still use theirs and stay as they are. APFS snapshots and other clones of the file do the same.
+
+This is not a way to erase data safely. No Android image has run with it yet.
 
 ### Instance storage
 
@@ -841,6 +860,8 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | Top block read to check a partition against its image set | Up to 1 MiB on supported hash trees. The test images use 4 KiB. |
 | Android version in the release facts | Up to 32 ASCII digits and dots |
 | Signed part of `system_other` | Up to 2 GiB. It stays in memory. |
+| Parts in one request for free disk space | 126, like the segments of any other disk request |
+| Size of one request for free disk space | 2^32 - 1 sectors of 512 bytes together, just under 2 TiB. This is the largest number the device can state |
 | Free space for an update | 2 GiB, and the size of the images that can't be cloned. The 2 GiB are an estimate of what the first boot of a new release writes |
 
 Display 0 belongs to Android System. Displays 1 to 15 each support ten touch contacts, with one keyboard and one gamepad across the VM. Android's multi-file EGL cache is 128 MiB. The engine's Mac GPU cache uses up to 2 GiB, a 512 MiB file limit and a 30-day retention period. Console logs rotate at 16 MiB. The hybrid vsock transport accepts up to 256 guest-initiated connections and uses a 256 KiB host receive buffer per connection. Darwin's Unix socket paths leave 103 bytes for the complete path before the terminating NUL.
@@ -859,7 +880,7 @@ To keep local paths out of the binaries, the engine script remaps the Cargo home
 
 ## Test status
 
-Patches 0033 to 0035 have not run with Android, and their tests are not in the numbers below.
+Patches 0033 to 0037 have not run with Android, and their tests are not in the numbers below.
 
 The engine's own tests pass for both engines, with 299 passed and 5 ignored for `avo-vmm`, and 278 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release. Both engines booted stock and remixed Android 17 images on an M3 Pro, and device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. The rules for hidden windows, and patches 0024 to 0026, have not run with Android yet. `avo-vmm` with the layout of [Instance storage](#instance-storage) booted a remixed image twice from one instance, with software rendering, and shut down when asked. The second start had no image folder and opened the first one's data. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending [milestones](#milestones). No guest has run after an [update](#update-an-instance). An earlier version of verified boot started signed releases on an M3 Pro and refused changed ones. This version has not run with a guest.
 
