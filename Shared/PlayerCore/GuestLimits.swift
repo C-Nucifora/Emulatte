@@ -3,6 +3,11 @@ import Darwin
 /// What the guest can make this Mac hold, store or show. The guest service has matching limits
 /// in GuestLimits.java, so these normally only matter if it misbehaves.
 enum GuestLimits {
+  // MARK: Replies
+
+  /// Ordinary requests only. Prompts, transfers and streams can stay open longer.
+  static let reply = Duration.seconds(60)
+
   // MARK: Shared folder
 
   /// Files Android can have open at once. The rest of the app needs descriptors too, so this is

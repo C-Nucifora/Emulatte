@@ -111,37 +111,6 @@ public struct AlertResponses {
   public mutating func removeAll() { self = Self() }
 }
 
-enum AlertText {
-  /// Removes characters that can reorder or hide text, then cuts it to `limit` UTF-16 units
-  /// without splitting a character. Line breaks become spaces unless `lines` is set.
-  static func clean(_ text: String, limit: Int, lines: Bool = false) -> String {
-    var scalars = String.UnicodeScalarView()
-    var previous: Unicode.Scalar?
-    for scalar in text.unicodeScalars {
-      defer { previous = scalar }
-      switch scalar.properties.generalCategory {
-      case .lineSeparator, .paragraphSeparator: scalars.append(lines ? "\n" : " ")
-      case .control where scalar == "\n" && previous == "\r": continue
-      case .control where scalar == "\n" || scalar == "\r": scalars.append(lines ? "\n" : " ")
-      case .control where scalar == "\t": scalars.append(" ")
-      // The two joiners are part of ordinary spelling and emoji.
-      case .format where scalar == "\u{200C}" || scalar == "\u{200D}": scalars.append(scalar)
-      // Apple's logo is a private-use character.
-      case .control, .format, .privateUse, .surrogate: continue
-      default: scalars.append(scalar)
-      }
-    }
-    var result = ""
-    var length = 0
-    for character in String(scalars).trimmingCharacters(in: .whitespacesAndNewlines) {
-      length += character.utf16.count
-      if length > limit { break }
-      result.append(character)
-    }
-    return result
-  }
-}
-
 extension GuestClient {
   public func notificationAccess(request: Bool) async throws -> Bool {
     let op = request ? "notifications.request" : "notifications.status"

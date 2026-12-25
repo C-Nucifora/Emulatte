@@ -3,7 +3,8 @@ import Foundation
 import Synchronization
 
 /// One Firecracker-style connection to an Android vsock port. Only the worker
-/// thread does I/O. Cancellation can interrupt a pending read or a blocked send.
+/// thread does I/O. Cancellation and the time limit can interrupt a pending read
+/// or a blocked send.
 final class GuestSocket: Sendable {
   private let descriptor: Int32
   private enum End { case cancelled, expired }
@@ -33,10 +34,10 @@ final class GuestSocket: Sendable {
   /// over. Pass nil where Android waits for a person, or for the next event.
   func expire(after timeout: Duration?) -> Task<Void, any Error>? {
     timeout.map { timeout in
-      Task {
+      Task { [weak self] in
         // Time the Mac spends asleep doesn't count.
         try await Task.sleep(for: timeout, clock: .suspending)
-        finish(.expired)
+        self?.finish(.expired)
       }
     }
   }
@@ -64,7 +65,11 @@ final class GuestSocket: Sendable {
         Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
       }
     }
-    guard result == 0 else { throw GuestError.transport(errno) }
+    guard result == 0 else {
+      let code = errno
+      try checkCancellation()
+      throw GuestError.transport(code)
+    }
 
     try write(Data("CONNECT 5701\n".utf8))
     var line = Data()
@@ -90,7 +95,11 @@ final class GuestSocket: Sendable {
         try checkCancellation()
         let count = send(descriptor, bytes.baseAddress! + sent, bytes.count - sent, 0)
         if count < 0, errno == EINTR { continue }
-        guard count > 0 else { throw failure(count == 0 ? EPIPE : errno) }
+        if count <= 0 {
+          let code = count == 0 ? EPIPE : errno
+          try checkCancellation()
+          throw GuestError.transport(code)
+        }
         sent += count
       }
     }
@@ -104,18 +113,18 @@ final class GuestSocket: Sendable {
         try checkCancellation()
         let count = recv(descriptor, bytes.baseAddress! + received, bytes.count - received, 0)
         if count < 0, errno == EINTR { continue }
-        guard count > 0 else { throw failure(count == 0 ? ECONNRESET : errno) }
+        if count <= 0 {
+          let code = count == 0 ? ECONNRESET : errno
+          try checkCancellation()
+          throw GuestError.transport(code)
+        }
         received += count
       }
     }
     return data
   }
 
-  var isCancelled: Bool { end.withLock { $0 } == .cancelled }
-
-  private func failure(_ code: Int32) -> GuestError {
-    .transport(end.withLock { $0 } == .expired ? ETIMEDOUT : code)
-  }
+  var isCancelled: Bool { end.withLock { $0 == .cancelled } }
 
   var replyAvailable: Bool {
     var byte: UInt8 = 0

@@ -130,7 +130,7 @@ final class HostStateMatcher: NSObject, ObservableObject {
       failures = 0
       following.received(result, resumed: resume)
       isSupported = result != .unsupported
-      if case .rejected(let reason) = result { failure = reason } else { failure = nil }
+      if case .rejected(let reason) = result { failure = AndroidMessage.quoted(reason) } else { failure = nil }
     }
     // Once cancelled, `task` may already belong to a newer request.
     guard !Task.isCancelled else { return }

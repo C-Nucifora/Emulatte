@@ -123,6 +123,38 @@
         })
     }
 
+    @Test func aGuestThatNeverFinishesItsReplyIsGivenUp() async throws {
+      try await withGuest(
+        script: { guest in
+          try expectList(guest)
+          // One byte at a time, so no single read ever waits long.
+          let reply = Data([0, 0, 1, 0]) + Data(repeating: 0x20, count: 256)
+          for byte in reply {
+            guard (try? guest.write(Data([byte]))) != nil else { return }
+            usleep(50_000)
+          }
+        },
+        test: { client in
+          await expectError(GuestError.transport(ETIMEDOUT)) {
+            _ = try await client.exchange(
+              Data(#"{"v":1,"op":"list"}"#.utf8), timeout: .milliseconds(300))
+          }
+        })
+    }
+
+    @Test func aQuickReplyIsNotAffectedByTheTimeLimit() async throws {
+      try await withGuest(
+        script: { guest in
+          try expectList(guest)
+          try guest.reply("{}")
+        },
+        test: { client in
+          let body = try await client.exchange(
+            Data(#"{"v":1,"op":"list"}"#.utf8), timeout: client.replyTimeout)
+          #expect(body == Data("{}".utf8))
+        })
+    }
+
     @Test func anAlreadyCancelledCallThrowsCancellationError() async {
       // No socket exists here, so an uncancelled call would fail with a transport error.
       let client = GuestClient(runtime: URL(filePath: "/nonexistent-\(UUID().uuidString)"))

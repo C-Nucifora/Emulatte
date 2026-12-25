@@ -46,7 +46,7 @@ public enum GuestAppError: LocalizedError, Sendable {
   public var errorDescription: String? {
     switch self {
     case .notInstalled: "Android could not find this app. Refresh the library and try again."
-    case .refused(let reason): reason
+    case .refused(let reason): AndroidMessage.quoted(reason)
     case .cancelled: "You cancelled the uninstall in Android."
     case .uninstallUnconfirmed:
       "The connection closed before Android reported the result. Reconnect and refresh the library before trying to uninstall again."

@@ -17,13 +17,14 @@ public enum GuestError: LocalizedError, Sendable {
   public var errorDescription: String? {
     switch self {
     case .unavailable: "Android hasn't opened the guest service on port 5701."
+    case .transport(ETIMEDOUT): "Android didn't answer in time. Try again, or restart Android."
     case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
     case .invalidReply: "Android sent an invalid response. Check the guest service version."
     case .locked: "Unlock Android in the Android System window, then try again."
     case .gameDataRefused:
       "Allow Emulatte Guest Service to install unknown apps, then restart Android."
     case .gameDataNeedsRestart: "Restart Android so that it can copy game data."
-    case .rejected(let reason): reason
+    case .rejected(let reason): AndroidMessage.quoted(reason)
     }
   }
 
@@ -108,7 +109,7 @@ public struct GuestClient: Sendable {
   public let socketPath: String
   /// How long Android may take to answer a request that needs nobody's consent.
   /// A busy phone can take many seconds, so this only ends the wait for a dead one.
-  var replyTimeout = Duration.seconds(60)
+  var replyTimeout = GuestLimits.reply
 
   public init(runtime: URL) {
     socketPath = runtime.appending(path: "vsock.sock").path
