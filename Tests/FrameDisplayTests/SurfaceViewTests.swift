@@ -429,6 +429,10 @@ struct SurfaceViewTests {
       try await eventually { drawing.withLock { $0 } }
       view.onFrame = nil
       view.blank()
+      // Give a detach posted straight to the main queue a chance to run.
+      await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+      }
       #expect(old.isHidden && old.superlayer === view.layer)
       #expect(log.commands.isEmpty)
     }
