@@ -33,7 +33,8 @@ struct SurfaceProtocolTests {
     "surfaces", "surfaces x 0 1 ID 123 64 64 256", "surfaces -1", "surfaces 1 1 1 bad 123 64 64 256",
     "surfaces 1 0 1 ID 1 64 64 256", "surfaces 1 0 1 ID 123 0 64 256",
     "surfaces 1 0 1 ID 123 64 0 256", "surfaces 1 0 1 ID 123 64 64 255",
-    "surfaces 1 0 1 ID 123 64 64 256 0", "surface", "surface 1 -1 1 ID 1 1",
+    "surfaces 1 0 1 ID 123 64 64", "surfaces 1 0 1 ID 123 64 64 256 0",
+    "surface", "surface 1 -1 1 ID 1 1",
     "surface 1 18446744073709551616 1 ID 1 1", "surface 1 0 4294967296 ID 1 1",
     "surface 1 0 1 ID 0 0", "surface 1 0 1 ID 1 3", "surface 1 0 1 ID 1 -1",
     "surface 1 0 1 ID 1 1 ", "surface 1 0 1 ID 1", "surface 1 0 1 ID 1  1",
@@ -74,6 +75,14 @@ struct SurfaceProtocolTests {
     for line in ["surfaces 1 0 1 \(text) 123 64 64 256", "surface 1 0 1 \(text) 1 1"] {
       #expect(throws: EngineError.protocolViolation(line: line)) { try EngineEvent(line: line) }
     }
+  }
+
+  @Test func theFirstFrameCanUseAndReleaseSlotZero() throws {
+    let id = SurfaceGeneration(window: 1, generation: 1, pool: uuid)
+    let frame = EngineSurfaceFrame(id: id, sequence: 1, slot: 0)
+    let fields = "1 1 1 \(uuid.uuidString) 1 0"
+    #expect(try EngineEvent(line: "surface \(fields)") == .surfaceFrame(frame))
+    #expect(try SurfaceCommand.release(frame).encoded() == "surface-release \(fields)")
   }
 
   @Test(arguments: [(0, 0), (1, -1), (1, 3)])

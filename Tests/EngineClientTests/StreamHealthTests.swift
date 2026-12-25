@@ -39,4 +39,12 @@ struct StreamHealthTests {
     let afterRecovery = health.fail(at: start + .seconds(30))
     #expect(!afterRecovery)
   }
+
+  @Test func failedReconnectsDoNotExtendTheLastConnection() {
+    var health = StreamHealth()
+    health.open(at: start)
+    let drop = start + .milliseconds(100)
+    #expect(health.fail(at: drop) == false)
+    #expect(health.fail(at: drop + StreamHealth.patience) == true)
+  }
 }

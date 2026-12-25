@@ -36,6 +36,18 @@ struct EngineQueryTests {
     try queue.receive("ok x=1")
   }
 
+  @Test func disconnectFailsPendingCommandsOnceAndRefusesNewOnes() throws {
+    let queue = ReplyQueue()
+    let replies = Mutex<[Result<String, EngineError>]>([])
+    try queue.expect("stats", { result in replies.withLock { $0.append(result) } }) {}
+    queue.end(.disconnected)
+    queue.end(.disconnected)
+    #expect(replies.withLock { $0 } == [.failure(.disconnected)])
+    #expect(throws: EngineError.disconnected) {
+      try queue.expect("features", { _ in }) { Issue.record("Sent after disconnect") }
+    }
+  }
+
   // The engine's stats.rs test after patch 0013.
   private let body = """
     cpu0.mmio=0 cpu0.hvc=0 cpu0.wfi=0 cpu0.vtimer=0 cpu0.sysreg=0 cpu0.canceled=0 cpu0.smc=0 cpu0.skipped=0 \
@@ -66,16 +78,20 @@ struct EngineQueryTests {
   @Test func sparseCountersAndFutureFields() throws {
     let stats = try EngineStats(body: """
       mmio.rtc=1 mmio.console2.notify=17 display15.published=8 display15.read=9 display15.skipped=3 \
-      disk.flushes=4 disk.flush_us=18446744073709551615 disk.syncs=5 net.tcp=6 net.udp=7 future=1
+      display0.unchanged=1 disk.flushes=4 disk.flush_us=18446744073709551615 disk.syncs=5 net.tcp=6 net.udp=7 future=1
       """)
     #expect(stats.exits.isEmpty)
     #expect(stats.mmio == ["rtc": 1, "console2.notify": 17])
     #expect(stats.displays[15]?.unchanged == 0)
     #expect(stats.displays[15]?.read == 9)
+    let sparse = try #require(stats.displays[0])
+    #expect(sparse.published == 0)
+    #expect(sparse.read == 0)
+    #expect(sparse.skipped == 0)
     #expect(stats.flushMicroseconds == .max)
   }
 
-  @Test(arguments: ["no-value", "net.tcp=2", "x=-1", "x=18446744073709551616", "display16.read=0"])
+  @Test(arguments: ["no-value", "=1", "net.tcp=2", "x=-1", "x=18446744073709551616", "display16.read=0"])
   func rejectsInvalidCounters(field: String) {
     #expect(throws: EngineError.self) { try EngineStats(body: body + " " + field) }
     #expect(throws: EngineError.self) { try EngineStats(body: "") }

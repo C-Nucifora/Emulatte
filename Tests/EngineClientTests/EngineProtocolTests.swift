@@ -138,6 +138,16 @@ struct GamepadEncodingTests {
     report.hatY = .max
 
     #expect(report.encoded == "gamepad 0 32767 -32768 -32768 32767 0 1023 -1 1")
+    report.hatX = .max
+    report.hatY = .min
+    #expect(report.encoded == "gamepad 0 32767 -32768 -32768 32767 0 1023 1 -1")
+  }
+
+  @Test func eachStickDirectionUsesItsOwnScale() {
+    var report = GamepadReport()
+    report.leftX = 0.75
+    report.leftY = -0.75
+    #expect(report.encoded == "gamepad 0 24575 -24576 0 0 0 0 0 0")
   }
 
   @Test(arguments: [Float.nan, .infinity, -Float.infinity])

@@ -5,6 +5,24 @@ import Testing
 
 @Suite("Surface events under backlog", .timeLimit(.minutes(1)))
 struct SurfaceBacklogTests {
+  @Test func closingDropsQueuedEventsAndEndsNormally() async throws {
+    let mailbox = EventMailbox(command: "subscribe")
+    try mailbox.receive("ok")
+    try mailbox.receive("paused")
+    mailbox.end(.closed)
+    let next = await withCheckedContinuation { mailbox.take($0) }
+    #expect(next == .success(nil))
+  }
+
+  @Test func aWaitingReaderReceivesTheDisconnectError() async {
+    let mailbox = EventMailbox(command: "subscribe")
+    let next = await withCheckedContinuation { reader in
+      mailbox.take(reader)
+      mailbox.end(.disconnected)
+    }
+    #expect(next == .failure(.disconnected))
+  }
+
   @Test func everyLeaseSurvivesWhileRingWakeupsCoalesce() async throws {
     let id = SurfaceGeneration(window: 1, generation: 1, pool: UUID())
     let offer = EngineSurfacePool(id: id, producer: 123, width: 64, height: 64, bytesPerRow: 256)
