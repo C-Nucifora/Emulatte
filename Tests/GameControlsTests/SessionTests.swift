@@ -301,6 +301,19 @@ struct SessionTests {
     #expect(captures == [true, false])
   }
 
+  @Test func losingFocusReleasesThePointerWithoutAnotherDisplayTick() throws {
+    let session = try makeSession()
+    var held = false
+    session.onChange = { [weak session] in held = session?.isPointerCaptured == true }
+    _ = press(session, 48)
+    #expect(held)
+    session.focusLost()
+    #expect(!held)
+    // Losing the Space and then the key window must not recapture it.
+    session.focusLost()
+    #expect(!held && !session.needsTicks && session.heldKeys.isEmpty)
+  }
+
   @Test func ticksWhileSomethingMoves() throws {
     let session = try makeSession([joystick(travelTime: 0.1, stick: nil)])
     _ = press(session, Keys.d)

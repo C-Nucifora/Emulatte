@@ -33,6 +33,8 @@ at a time access to the folder while it chooses and updates the file.
 
 The backtick key does nothing special while the profile has no controls, so it can still be typed. Command shortcuts always go to the Mac.
 
+Mouse look releases the pointer when the window loses focus or becomes covered, when the app hides or deactivates, and when macOS changes Spaces, switches users or sleeps. A hidden view may stop getting display ticks, so the window listens for these changes directly. Opening Mission Control without changing Spaces may leave the window active. AppKit has no documented notification for that gesture alone.
+
 ## Key order
 
 A key press is offered in this order.

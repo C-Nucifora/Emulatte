@@ -59,18 +59,33 @@ final class ControlsEvents: NSObject {
       return self.filter(event)
     }
     let center = NotificationCenter.default
+    for name in [
+      NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification,
+      NSWindow.willMiniaturizeNotification,
+    ] {
+      center.addObserver(self, selector: #selector(windowTookOver(_:)), name: name, object: nil)
+    }
     center.addObserver(
-      self, selector: #selector(windowTookOver(_:)), name: NSWindow.didResignKeyNotification,
-      object: nil)
-    center.addObserver(
-      self, selector: #selector(windowTookOver(_:)), name: NSWindow.willBeginSheetNotification,
-      object: nil)
+      self, selector: #selector(visibilityChanged(_:)),
+      name: NSWindow.didChangeOcclusionStateNotification, object: nil)
     center.addObserver(
       self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification,
       object: nil)
-    center.addObserver(
-      self, selector: #selector(appTookOver(_:)),
-      name: NSApplication.didResignActiveNotification, object: nil)
+    for name in [
+      NSApplication.willResignActiveNotification, NSApplication.didResignActiveNotification,
+      NSApplication.willHideNotification,
+    ] {
+      center.addObserver(self, selector: #selector(appTookOver(_:)), name: name, object: nil)
+    }
+    // A hidden view's display link can stop before the next focus check.
+    // Spaces and session changes arrive on the workspace center.
+    for name in [
+      NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.sessionDidResignActiveNotification,
+      NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
+    ] {
+      NSWorkspace.shared.notificationCenter.addObserver(
+        self, selector: #selector(appTookOver(_:)), name: name, object: nil)
+    }
     // AppKit drops key ups while a menu is open.
     center.addObserver(
       self, selector: #selector(menuTracking(_:)), name: NSMenu.didBeginTrackingNotification,
@@ -87,6 +102,7 @@ final class ControlsEvents: NSObject {
     if let monitor { NSEvent.removeMonitor(monitor) }
     self.monitor = nil
     NotificationCenter.default.removeObserver(self)
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
     trackingMenus = []
     watchedKeys = []
     order.reset()
@@ -118,6 +134,16 @@ final class ControlsEvents: NSObject {
 
   @objc private func windowTookOver(_ note: Notification) {
     if let window = view?.window, note.object as? NSWindow === window { releaseAll() }
+  }
+
+  private func canHoldCursor(in window: NSWindow) -> Bool {
+    window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+      && window.isOnActiveSpace
+  }
+
+  @objc private func visibilityChanged(_ note: Notification) {
+    guard let window = view?.window, note.object as? NSWindow === window else { return }
+    if !canHoldCursor(in: window) { releaseAll() }
   }
 
   @objc private func windowWillClose(_ note: Notification) {
@@ -299,7 +325,7 @@ final class ControlsEvents: NSObject {
       return
     }
     // Never hold the cursor for a window the user is not in.
-    guard isListening, let view, let window = view.window,
+    guard isListening, let view, let window = view.window, canHoldCursor(in: window),
       let primary = NSScreen.screens.first
     else { return session.releasePointerCapture() }
     // Clicks go to the window under the cursor, so park it on the picture.
