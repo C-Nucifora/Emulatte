@@ -2,6 +2,7 @@ package org.local.emulatte.guest;
 
 import java.text.BreakIterator;
 import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -45,6 +46,14 @@ final class NotificationMirror {
             }
         }
         return null;
+    }
+
+    /**
+     * True if the Mac was sent everything that Android would cancel. Cancelling a group summary
+     * takes the rest of its group too, and those can be private.
+     */
+    synchronized boolean mayCancel(Collection<String> keys) {
+        return !keys.isEmpty() && mSent.keySet().containsAll(keys);
     }
 
     /** What one app may still send at once. Refills over time. */

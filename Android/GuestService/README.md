@@ -526,13 +526,13 @@ Use the posted `id` as an opaque token on a separate connection. It is a random 
 
 The guest opts in for this send with `MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS`. [Android 17 checks the sender's existing background start permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/wm/BackgroundActivityStartController.java#1576) in this mode.
 
-`notifications.dismiss` asks Android to cancel a clearable notification. Ongoing notifications stay. Both operations require an unlocked guest. A lock invalidates the token, so the Mac never retries a click after unlock.
+`notifications.dismiss` asks Android to cancel a clearable notification. Ongoing notifications stay. Cancelling a group summary also [cancels the rest of its group](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/notification/NotificationManagerService.java#11152). The guest refuses if the group holds a notification that this watch has not sent, because the person would lose one they never saw. The same rule covers auto-cancel after a click. Both operations require an unlocked guest. A lock invalidates the token, so the Mac never retries a click after unlock.
 
 | `code` | Meaning |
 | --- | --- |
 | `locked` | The device or keyguard is locked. |
 | `stale` | No live watch has that ID, or the public post is gone. |
-| `refused` | The ID is malformed, the package differs or Android refuses the action. |
+| `refused` | The ID is malformed, the package differs, the post is ongoing, its group holds a notification the Mac was not sent, or Android refuses the action. |
 
 The guest removes control characters, direction overrides and other invisible formatting, apart from the two joiners. It then cuts the label to 128 UTF-16 units, the title to 256 and the text to 1,024. Only the text can have line breaks.
 

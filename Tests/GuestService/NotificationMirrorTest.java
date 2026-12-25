@@ -80,6 +80,20 @@ final class NotificationMirrorTest {
             check(mirror.find(id) == null);
         });
 
+        test("actions: a summary stays while its group holds alerts the Mac never saw", () -> {
+            NotificationMirror mirror = unlocked();
+            send(mirror, "summary", "id-s");
+            check(mirror.mayCancel(java.util.List.of("summary")));
+            check(!mirror.mayCancel(java.util.List.of("summary", "private child")));
+            send(mirror, "public child", "id-c");
+            check(mirror.mayCancel(java.util.List.of("summary", "public child")));
+            check(!mirror.mayCancel(java.util.List.of("summary", "public child", "private child")));
+            // Android could not list the group.
+            check(!mirror.mayCancel(java.util.List.of()));
+            mirror.reset(false);
+            check(!mirror.mayCancel(java.util.List.of("summary")));
+        });
+
         test("remove: a sent alert is retracted once, before new posts", () -> {
             NotificationMirror mirror = unlocked();
             send(mirror, "a", "id-a");

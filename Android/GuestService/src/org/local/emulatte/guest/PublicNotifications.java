@@ -29,6 +29,8 @@ import org.json.JSONObject;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -123,8 +125,27 @@ public final class PublicNotifications extends NotificationListenerService {
             if (!notification.isClearable() || notification.isNonDismissable()) {
                 throw refused();
             }
+            List<String> keys = cancelledKeys();
             check();
+            if (!watch.mMirror.mayCancel(keys)) {
+                throw refused();
+            }
             listener.cancelNotification(target.key());
+        }
+
+        private List<String> cancelledKeys() {
+            if ((notification.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
+                return List.of(target.key());
+            }
+            List<String> keys = new ArrayList<>();
+            // Only the keys matter. TRIM_LIGHT keeps large content out of this process.
+            for (StatusBarNotification other : listener.getActiveNotifications(TRIM_LIGHT)) {
+                if (target.packageName().equals(other.getPackageName())
+                        && notification.getGroupKey().equals(other.getGroupKey())) {
+                    keys.add(other.getKey());
+                }
+            }
+            return keys;
         }
     }
 
