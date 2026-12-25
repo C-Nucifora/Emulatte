@@ -21,7 +21,7 @@ from inspect_apk import LANDSCAPE_ORIENTATIONS, PORTRAIT_ORIENTATIONS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from emulatte_acceptance import dimensions, elapsed, field
-from frames import save_png, Unavailable
+from frames import Unavailable
 from launch import LaunchLog, activity_state, adb, baseline, observe as observe_frames, oriented_size
 from protocol import Engine, Guest, Rejected, require
 
@@ -253,7 +253,8 @@ def run_app(args, guest, port, app):
                 row["launch_ms"] = elapsed(start)
 
         stage = "observation"
-        layout, rgb = observe(engine, start, before, row)
+        # Android does not guarantee redaction on these displays. Keep only measurements.
+        observe(engine, start, before, row)
         log.finish(package, row)
         if log.error:
             row["errors"].append("Displayed: " + log.error)
@@ -263,17 +264,8 @@ def run_app(args, guest, port, app):
             if state is not None:
                 row["permission_prompt"] = state == "permission_prompt"
                 row["foreground"] = state != "other"
-        if rgb is not None:
-            image = Path("frames") / (row["id"] + ".png")
-            target = args.output / image
-            temporary = target.with_suffix(".png.tmp")
-            try:
-                save_png(temporary, layout, rgb)
-                temporary.replace(target)
-            finally:
-                temporary.unlink(missing_ok=True)
-            row["png"] = str(image)
-            # A frames-off event clears the layout but leaves the last picture in the sample.
+        if row["frames"] is not None:
+            # A frames-off event clears the layout but leaves the last frame classification.
             require(engine.layout is not None, f"Engine reported frames-off for port {port}")
         row["outcome"] = ("permission_prompt" if row["permission_prompt"]
                           else "not_foreground" if row["foreground"] is False
@@ -351,7 +343,6 @@ def run(args):
                         "Use --redo for this app or choose a new output folder.")
     pending = [app for app in apps if args.redo or app["id"] not in results]
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (args.output / "frames").mkdir(exist_ok=True)
     if not pending:
         save(args.output, results)
         return
@@ -362,13 +353,10 @@ def run(args):
     require(len(ports) >= workers, f"Need {workers} free app ports, found {len(ports)}")
 
     if args.redo:
-        # Retire the old rows before any worker can replace a picture. A normal
-        # resume can now distinguish unfinished apps from completed ones.
+        # Remove old rows first so a normal resume retries interrupted apps.
         for app in pending:
             results.pop(app["id"], None)
         save(args.output, results)
-        for app in pending:
-            (args.output / "frames" / (app["id"] + ".png")).unlink(missing_ok=True)
 
     def record(row):
         results[row["id"]] = row

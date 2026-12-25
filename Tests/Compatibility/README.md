@@ -83,9 +83,9 @@ For a managed session, use the folder in the `runtime` file URL in Emulatte's
 Use the directory path, without the `file://` prefix. macOS allows 103 bytes
 per socket path.
 
-Set `CACHE` and `OUT` to private directories outside the checkout. Keep the
-reports private. The pictures and logs can contain personal data. Set
-`SERIAL` to the entry for this same disposable guest in `adb devices`.
+Set `CACHE` and `OUT` to private directories outside the checkout.
+Logs and any screenshots saved by older versions can contain personal data.
+Set `SERIAL` to the entry for this same disposable guest in `adb devices`.
 
 ### Try five apps
 
@@ -116,8 +116,9 @@ python3 -B Tests/Compatibility/run.py --runtime "$RUNTIME" --cache-dir "$CACHE" 
 
 The runner saves each completed app. A repeat skips every recorded ID,
 including failures. After checking for free ports, `--redo` removes the selected
-records and pictures before testing those apps again. If interrupted, repeat
-the selection without `--redo` to finish the missing rows.
+records before testing those apps again. It leaves any existing screenshot
+files untouched. If interrupted, repeat the selection without `--redo` to
+finish the missing rows.
 Resume checks the package, version and pinned SHA-256 for each selected record.
 Use a fresh output folder for another build or guest, or if an older report
 lacks the hash and you want to keep it.
@@ -150,9 +151,13 @@ force-stops the package and uninstalls it after a confirmed install.
 ### Read the reports
 
 Open `results.md` for totals and a table sorted by outcome and app ID.
-Follow the PNG links to inspect the last frames. A stable nonblank app with
-a resumed activity on its display is `healthy_stable`. It can be waiting at
-a menu or a first-run dialog. A resumed Android permission activity gives
+The runner measures frame changes in memory. Android cannot guarantee
+redaction on these displays, so the runner saves no screenshots. Only
+records from older runs can link to a PNG.
+
+A stable nonblank app with a resumed activity on its display is
+`healthy_stable`. It can be waiting at a menu or a first-run dialog.
+A resumed Android permission activity gives
 `permission_prompt` when its caller or task ties it to the tested app on
 that display. The runner never answers it. The current manifest has no
 permission response instructions. Other dialogs and responsiveness still
@@ -160,7 +165,7 @@ need a person. Without foreground evidence, the runner reports a stable
 picture as `stable`.
 
 If the engine reports `frames-off` after a readable frame and the display
-stays disconnected, the runner keeps the last picture and reports
+stays disconnected, the runner keeps the frame classification and reports
 `observation_failed`. Check `errors` for the cause of a failed stage.
 When an exception has no message, the runner records its type, such as
 `ConnectionResetError` or `TimeoutError`.
@@ -192,7 +197,7 @@ means the measurement was unavailable or the step did not run.
 | `frame_draw_ms`, `displayed_ms`, `draw_ms` | Sustained picture estimate, Android duration from the package's `Displayed` log, and the preferred duration. A transition alone produces no frame estimate. |
 | `foreground`, `permission_prompt` | Whether the package or its permission prompt is foreground on the requested display, and whether that was a prompt. Missing or unreadable activity details leave both unknown. |
 | `frames` | `blank` for one solid colour, `transition` for no sustained content, `changing` for content that changes in the final window, otherwise `stable`. |
-| `png` | Relative path `frames/<id>.png` for the last readable post-launch frame. |
+| `png` | `null` for new runs. Older records can contain a relative path such as `frames/<id>.png`. |
 | `logcat` | Array of `am_crash` and `am_anr` event lines for the package and its subprocesses since install began. An empty array means no matches in the available log. |
 | `closed` | Whether the engine accepted unplugging the display and Android stopped listing it. If the attach reply was lost, the runner sends the unplug request on a fresh connection. |
 | `removal` | `not_attempted` without a confirmed install, `left_installed` without adb, `removed` on success or `failed` if removal could not be confirmed. |

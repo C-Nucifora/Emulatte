@@ -181,9 +181,10 @@ class RunnerTests(unittest.TestCase):
             self.assertIsNone(row["logcat"])
             self.assertEqual(row["removal"], "left_installed")
             self.assertEqual(row["errors"], [])
-            image = (self.output / row["png"]).read_bytes()
-            self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIsNone(row["png"])
+        self.assertCountEqual((p.name for p in self.output.iterdir()), ["results.json", "results.md"])
         md = (self.output / "results.md").read_text()
+        self.assertNotIn("[PNG]", md)
         self.assertIn("Total apps | 3", md)
         self.assertLess(md.index("blank | empty"), md.index("changing | moving"))
         self.assertEqual(self.invoke("--all"), rows)
@@ -193,6 +194,29 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(self.sim.launches), 4)
         self.assertEqual(updated["empty"]["outcome"], "stable")
         self.assertEqual(updated["moving"], rows["moving"])
+
+    def test_resume_and_redo_leave_historical_frame_files_untouched(self):
+        self.need_ring()
+        self.add("legacy")
+        rows = self.invoke("--all")
+        frames = self.output / "frames"
+        frames.mkdir(exist_ok=True)
+        image = frames / "legacy.png"
+        temporary = frames / "legacy.png.tmp"
+        image.write_bytes(b"old picture")
+        temporary.write_bytes(b"old partial picture")
+        rows["legacy"]["png"] = "frames/legacy.png"
+        run.save(self.output, rows)
+
+        self.assertEqual(self.invoke("--all"), rows)
+        report = self.output / "results.md"
+        self.assertIn("[PNG](frames/legacy.png)", report.read_text())
+        updated = self.invoke("--all", "--redo")["legacy"]
+        self.assertEqual(updated["outcome"], "stable")
+        self.assertIsNone(updated["png"])
+        self.assertNotIn("[PNG]", report.read_text())
+        self.assertEqual(image.read_bytes(), b"old picture")
+        self.assertEqual(temporary.read_bytes(), b"old partial picture")
 
     def test_manifest_orientation_and_transition_only(self):
         self.need_ring()
@@ -429,7 +453,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(row["outcome"], "observation_failed")
         self.assertIn("frames-off", row["errors"][0])
         self.assertEqual(row["frames"], "stable")
-        self.assertTrue((self.output / row["png"]).is_file())
+        self.assertIsNone(row["png"])
+        self.assertFalse((self.output / "frames").exists())
 
     def test_adb_foreground_exit_logs_and_removal(self):
         self.need_ring()
