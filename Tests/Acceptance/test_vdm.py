@@ -1,8 +1,12 @@
 """Exercise the optional streams over the same socket as the base service."""
 
+from contextlib import contextmanager
 from pathlib import Path
+import select
+import socket
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
 from protocol import Guest, Rejected, read_exact, receive, send_json
@@ -94,6 +98,114 @@ class VirtualWindows(unittest.TestCase):
                 self.assertEqual(receive(frames)["event"], "ready")
                 # The lease sequence restarts, but the picture advances to version 3.
                 frame(1, 5, 3, (120, 14, 135, 255), (124, 16, 131, 255))
+
+    def open_window(self, sock, control):
+        self.assertEqual(receive(control)["event"], "pending")
+        session = receive(control)["session"]
+        send_json(sock, "vdm.open", window=17, request=1, package=vdm.SETTINGS,
+                  width=3, height=5, density=240, mode="cpu", ime="hide")
+        return session, dict(window=17, generation=receive(control)["generation"])
+
+    @contextmanager
+    def attach(self, guest, session, identity):
+        with guest.request("vdm.frames", session=session, **identity) as (client, frames):
+            self.assertEqual(receive(frames), dict(v=1, ok=True, event="ready", **identity))
+            yield client, frames
+
+    def picture(self, frames, identity, sequence, version):
+        header = receive(frames)
+        self.assertEqual(header, dict(v=1, ok=True, event="FRAME", format="RGBA8888",
+                                      resource=0, sequence=sequence, width=3, height=5,
+                                      bytes=60, **identity))
+        self.assertEqual(read_exact(frames, 60), vdm.VirtualWindows().picture(version, 3, 5))
+
+    def test_idle_disconnect_and_static_reattach(self):
+        _, guest = self.guest(True)
+        with guest.request("vdm.session") as (sock, control):
+            session, identity = self.open_window(sock, control)
+            with self.attach(guest, session, identity) as (client, frames):
+                self.picture(frames, identity, 1, 0)
+                send_json(client, "vdm.release", sequence=1, **identity)
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(frames.read(1), b"")
+
+            # A second idle disconnect must work even without a FRAME or release.
+            with self.attach(guest, session, identity) as (client, frames):
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(frames.read(1), b"")
+
+            with self.attach(guest, session, identity) as (client, frames):
+                send_json(sock, "vdm.ime", request=2, ime="local", **identity)
+                self.assertEqual(receive(control)["request"], 2)
+                self.picture(frames, identity, 2, 1)
+                send_json(client, "vdm.release", sequence=2, **identity)
+
+    @contextmanager
+    def idle_order(self, sim, client, end_first):
+        with sim.vdm.changed:
+            owner = sim.vdm.session
+            window = owner.windows[17]
+            self.assertTrue(sim.vdm.changed.wait_for(lambda: window.peer.idle, client.gettimeout()))
+
+        # Check at the write itself. By the time the client runs, both sockets
+        # could be readable regardless of which one the guest wrote first.
+        write = owner.write
+        ended = []
+
+        def observe(**reply):
+            ended.append(bool(select.select([client], [], [], 0)[0]))
+            write(**reply)
+
+        with patch.object(owner, "write", observe):
+            yield
+        self.assertEqual(ended, [end_first])
+
+    def test_idle_resize_and_close_in_either_order(self):
+        for end_first in (False, True):
+            with self.subTest(end_first=end_first):
+                sim, guest = self.guest(True)
+                sim.vdm.faults["end_before_ack"] = end_first
+                with guest.request("vdm.session") as (sock, control):
+                    session, identity = self.open_window(sock, control)
+                    with self.attach(guest, session, identity) as (client, frames):
+                        self.picture(frames, identity, 1, 0)
+                        send_json(client, "vdm.release", sequence=1, **identity)
+                        with self.idle_order(sim, client, end_first):
+                            send_json(sock, "vdm.resize", request=2, width=3, height=5,
+                                      density=240, **identity)
+                            resized = receive(control)
+                        self.assertEqual(frames.read(1), b"")
+                    self.assertGreater(resized["generation"], identity["generation"])
+                    identity["generation"] = resized["generation"]
+                    with self.attach(guest, session, identity) as (client, frames):
+                        self.picture(frames, identity, 1, 1)
+                        send_json(client, "vdm.release", sequence=1, **identity)
+                        with self.idle_order(sim, client, end_first):
+                            send_json(sock, "vdm.close", request=3, **identity)
+                            self.assertEqual(receive(control)["request"], 3)
+                        self.assertEqual(frames.read(1), b"")
+
+    def test_retired_streams_keep_their_leases_until_release_or_teardown(self):
+        sim, guest = self.guest(True)
+        sim.vdm.faults["end_before_ack"] = True
+        with guest.request("vdm.session") as (sock, control):
+            session, old = self.open_window(sock, control)
+            with self.attach(guest, session, old) as (client, frames):
+                self.picture(frames, old, 1, 0)
+                send_json(sock, "vdm.resize", request=2, width=3, height=5, density=240, **old)
+                new = dict(window=17, generation=receive(control)["generation"])
+                with self.attach(guest, session, new) as (other, replacement):
+                    self.picture(replacement, new, 1, 1)
+                    send_json(client, "vdm.release", sequence=1, **new)
+                    send_json(client, "vdm.release", sequence=1, **old)
+                    self.assertEqual(frames.read(1), b"")
+                    with self.assertRaisesRegex(Rejected, "busy"):
+                        guest.call("vdm.frames", session=session, **new)
+                    send_json(sock, "vdm.close", request=3, **new)
+                    self.assertEqual(receive(control)["request"], 3)
+                    self.assertFalse(select.select([other], [], [], 0)[0])
+                    sock.shutdown(socket.SHUT_WR)
+                    self.assertEqual(replacement.read(1), b"")
 
     def test_lock_closes_idle_session_and_outstanding_frame(self):
         _, guest = self.guest(True)

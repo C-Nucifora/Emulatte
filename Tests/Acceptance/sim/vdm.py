@@ -1,6 +1,7 @@
 """Virtual window streams shared by the acceptance simulator and the gate fixture."""
 
 import json
+import select
 import socket
 import struct
 import threading
@@ -21,9 +22,16 @@ class Window:
         self.width, self.height = command["width"], command["height"]
         self.generation, self.display = generation, 100 + generation
         # Version 0 is the empty display. Each later version is a new picture.
-        self.version, self.backs, self.closed = 0, 0, False
+        self.version, self.sent = 0, -1
+        self.backs = 0
         self.dragging = False
         self.peer, self.sequence = None, 0
+
+    def retire(self):
+        # An outstanding frame keeps its connection until release or disconnect.
+        peer, self.peer = self.peer, None
+        if peer and peer.idle:
+            return peer
 
 
 class Session:
@@ -32,6 +40,13 @@ class Session:
         self.windows, self.tickets, self.alive = {}, {}, True
         self.frames = set()
         self.writing = threading.Lock()
+        self.idle = False
+
+    def stop(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def write(self, **fields):
         payload = json.dumps(dict(v=1, ok="error" not in fields, **fields)).encode()
@@ -40,7 +55,6 @@ class Session:
                 self.connection.sendall(struct.pack(">I", len(payload)) + payload)
             except (OSError, ValueError):
                 pass
-
 
 
 class VirtualWindows:
@@ -61,10 +75,7 @@ class VirtualWindows:
     def disconnect(self, session):
         session.alive = False
         for peer in [session, *session.frames]:
-            try:
-                peer.connection.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+            peer.stop()
         self.changed.notify_all()
 
     def serve(self, peer, request):
@@ -123,6 +134,7 @@ class VirtualWindows:
             if not window or window.generation != command["generation"]:
                 return session.write(request=request, error="IllegalArgumentException")
         events = []
+        idle = None
         if op in ("vdm.launch", "vdm.replay"):
             if op == "vdm.replay" and session.tickets.pop(command["ticket"], None) != window.package:
                 return session.write(request=request, error="IllegalArgumentException")
@@ -150,15 +162,25 @@ class VirtualWindows:
         elif op == "vdm.ime":
             window.version += 1
         elif op == "vdm.resize":
+            idle = window.retire()
             self.generation += 1
-            window.peer, window.sequence = None, 0
+            window.sequence = 0
             window.generation, window.version = self.generation, window.version + 1
             window.width, window.height = command["width"], command["height"]
         elif op == "vdm.close":
-            window.closed = True
+            idle = window.retire()
             del session.windows[window.id]
+        if window.peer and window.peer.idle and window.sent != window.version:
+            # Queue one wakeup. The reader takes the latest version when it runs.
+            window.peer.idle = False
+            window.peer.wake_write.sendall(b"x")
         header = dict(window=window.id, generation=window.generation, display=window.display)
+        if idle and self.faults.get("end_before_ack"):
+            idle.stop()
+            idle = None
         session.write(request=request, **header)
+        if idle:
+            idle.stop()
         for event in events:
             session.write(**event, **header)
 
@@ -174,6 +196,7 @@ class VirtualWindows:
                 return peer.write(error="unknown window")
             if window.peer or window.generation != request["generation"]:
                 return peer.write(error="stale or busy frame stream")
+            peer.wake_read, peer.wake_write = socket.socketpair()
             window.peer = peer
             session.frames.add(peer)
         try:
@@ -183,20 +206,35 @@ class VirtualWindows:
                 session.frames.discard(peer)
                 if window.peer is peer:
                     window.peer = None
+                peer.wake_read.close()
+                peer.wake_write.close()
+                self.changed.notify_all()
 
     def publish(self, session, window, peer, generation):
         identity = dict(window=window.id, generation=generation)
         peer.write(event="ready", **identity)
-        sent = -1
+        # Like the native reader, wait for a picture or for the client to leave.
+        ready = select.poll()
+        ready.register(peer.connection, select.POLLIN)
+        ready.register(peer.wake_read, select.POLLIN)
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: window.version != sent or window.closed
-                                      or window.generation != generation or not session.alive)
-                if window.closed or window.generation != generation or not session.alive:
+                if window.peer is not peer or not session.alive:
                     return
-                sent, size = window.version, (window.width, window.height)
-                window.sequence += 1
-                sequence = window.sequence
+                idle = window.sent == window.version
+                if idle:
+                    peer.idle = True
+                    self.changed.notify_all()
+                else:
+                    window.sent = sent = window.version
+                    size = window.width, window.height
+                    window.sequence += 1
+                    sequence = window.sequence
+            if idle:
+                if any(fd == peer.connection.fileno() for fd, _ in ready.poll()):
+                    return
+                peer.wake_read.recv(1)
+                continue
             header = dict(event="FRAME", sequence=sequence, width=size[0], height=size[1],
                           format="RGBA8888", **identity)
             if window.mode == "gpu":
