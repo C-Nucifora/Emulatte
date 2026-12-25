@@ -64,12 +64,23 @@ let package = Package(
       break
     case "APKInspector":
       target.dependencies = ["zlib"]
-    case "PlayerCoreTests":
-      target.dependencies = ["APKInspector", "zlib"]
+    case "PlayerCore":
+      target.dependencies = ["EngineClient"]
       target.exclude = [
-        "CameraSharingTests.swift", "DiagnosticsBundleTests.swift", "LocationFeedTests.swift",
-        "RuntimeGatesTests.swift",
+        "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
+        "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
+        "GuestAccessibility.swift", "GuestApps.swift", "GuestClient.swift", "GuestClipboard.swift",
+        "GuestClipboardTransport.swift", "GuestClock.swift", "GuestDisplays.swift",
+        "GuestFiles.swift", "GuestFolder.swift", "GuestHostState.swift", "GuestLimits.swift",
+        "GuestNotifications.swift", "GuestObb.swift", "GuestOffer.swift", "GuestSocket.swift",
+        "ImageSource.swift", "ImageSourceModel.swift", "ImageSourcePreview.swift",
+        "InstanceStore.swift", "LauncherLock.swift", "LocationGuest.swift",
+        "RuntimeConfiguration.swift", "SessionRecord.swift", "TextInputSession.swift",
+        "TextInputWire.swift", "VerifiedBoot.swift",
       ]
+    case "PlayerCoreTests":
+      target.dependencies = ["APKInspector", "EngineClient", "PlayerCore", "zlib"]
+      target.exclude = ["DiagnosticsBundleTests.swift", "VerifiedBootTests.swift"]
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]
     case "GameControls":

@@ -167,6 +167,7 @@ struct LocationFeedTests {
     #expect(machine.statusText.contains("Mountain View"))
   }
 
+  #if canImport(Darwin)
   @Test @MainActor func switchesAndroidInOrderAndStopsAtTheFirstRefusal() async {
     var answers: [String] = []
     await LocationSwitcher.run([false, true]) { _ in .applied } answered: {
@@ -208,6 +209,8 @@ struct LocationFeedTests {
         "true applied",
       ])
   }
+
+  #endif
 
   @Test func pausingStopsTheMacAndResumingRestartsIt() {
     var machine = running(LocationChoice(mode: .mac))

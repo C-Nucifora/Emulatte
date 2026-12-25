@@ -1,4 +1,6 @@
-import Darwin
+#if canImport(Darwin)
+  import Darwin
+#endif
 import EngineClient
 import Foundation
 
@@ -32,6 +34,7 @@ enum EngineBinary {
   }
 }
 
+#if canImport(Darwin)
 extension RuntimePlan {
   /// A start with an older binary invalidates the previous build's identity.
   public func recordEngineVersion() {
@@ -44,3 +47,4 @@ extension RuntimePlan {
     }
   }
 }
+#endif

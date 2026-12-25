@@ -49,6 +49,11 @@
     }
   }
 
+#else
+  import Foundation
+  import Testing
+#endif
+
   func withTemporaryFolder(_ test: (URL) async throws -> Void) async throws {
     let files = FileManager.default
     // A full UUID would push the guest's socket path past macOS's 103-byte limit.
@@ -62,6 +67,7 @@
     try await test(folder)
   }
 
+#if os(macOS)
   /// GuestError isn't Equatable, so compare the case names and associated values.
   func expectError(
     _ expected: any Error, sourceLocation: SourceLocation = #_sourceLocation,

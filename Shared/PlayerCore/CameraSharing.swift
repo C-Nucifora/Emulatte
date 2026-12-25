@@ -1,4 +1,6 @@
-import Combine
+#if canImport(Combine)
+  import Combine
+#endif
 import EngineClient
 import Foundation
 
@@ -55,11 +57,23 @@ public protocol CameraCaptureSource: AnyObject {
 }
 
 @MainActor
-public final class CameraSharing: ObservableObject {
-  @Published public private(set) var settings = CameraSettings()
-  @Published public private(set) var devices: [CameraDevice] = []
-  @Published public private(set) var status = "Start Android to share a camera."
-  @Published public private(set) var requesting = false
+public final class CameraSharing {
+  #if canImport(Combine)
+    @Published
+  #endif
+  public private(set) var settings = CameraSettings()
+  #if canImport(Combine)
+    @Published
+  #endif
+  public private(set) var devices: [CameraDevice] = []
+  #if canImport(Combine)
+    @Published
+  #endif
+  public private(set) var status = "Start Android to share a camera."
+  #if canImport(Combine)
+    @Published
+  #endif
+  public private(set) var requesting = false
 
   private let source: any CameraCaptureSource
   private let defaults: UserDefaults
@@ -261,3 +275,7 @@ public struct CameraFrameRate {
     return true
   }
 }
+
+#if canImport(Combine)
+  extension CameraSharing: ObservableObject {}
+#endif
