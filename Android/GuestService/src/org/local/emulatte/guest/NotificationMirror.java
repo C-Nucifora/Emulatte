@@ -4,6 +4,7 @@ import java.text.BreakIterator;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -21,6 +22,8 @@ final class NotificationMirror {
 
     /** A removal if post is null. Otherwise a post, with the ID of the version it replaces. */
     record Next(String key, Post post, String id) {}
+
+    record Review(String key, Post pending) {}
 
     private record Sent(String id, String packageName, long time) {}
 
@@ -221,11 +224,19 @@ final class NotificationMirror {
         return total < GuestLimits.ALERTS && own < GuestLimits.ALERTS_PER_APP;
     }
 
-    synchronized void retract(String key) {
+    private void retract(String key) {
         Sent sent = mSent.remove(key);
         if (sent != null) {
             mRemoved.add(sent.id());
         }
+    }
+
+    synchronized void retract(Review review) {
+        // A new public post may have arrived while Android's ranking was being checked.
+        if (mPending.get(review.key()) == review.pending()) {
+            mPending.remove(review.key());
+        }
+        retract(review.key());
     }
 
     synchronized void rankingChanged() {
@@ -235,16 +246,18 @@ final class NotificationMirror {
         }
     }
 
-    /** Resumes after an unlock and returns the sent keys whose ranking needs another check. */
-    synchronized String[] refresh() {
+    /** Recheck queued posts too, so restoring visibility cannot replay a hidden update. */
+    synchronized Review[] refresh() {
         if (mSince == Long.MAX_VALUE) {
             mSince = System.currentTimeMillis();
         }
         if (!mRankingChanged) {
-            return new String[0];
+            return new Review[0];
         }
         mRankingChanged = false;
-        return mSent.keySet().toArray(new String[0]);
+        var keys = new HashSet<>(mSent.keySet());
+        keys.addAll(mPending.keySet());
+        return keys.stream().map(key -> new Review(key, mPending.get(key))).toArray(Review[]::new);
     }
 
     /** Waits once if idle, then returns null so the caller can recheck access. */

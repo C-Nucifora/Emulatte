@@ -150,10 +150,35 @@ final class NotificationMirrorTest {
             send(mirror, "a", "id-a");
             check(mirror.refresh().length == 0);
             mirror.rankingChanged();
-            check(String.join(",", mirror.refresh()).equals("a"));
+            var reviews = mirror.refresh();
+            check(reviews.length == 1 && reviews[0].key().equals("a"));
             check(mirror.refresh().length == 0);
-            mirror.retract("a");
+            mirror.retract(reviews[0]);
             removed(mirror, "id-a");
+        });
+        test("ranking: restoring visibility cannot replay a hidden queued post", () -> {
+            NotificationMirror mirror = unlocked();
+            send(mirror, "a", "id-a");
+            mirror.update("a", post(FRESH));
+            mirror.update("b", post(FRESH));
+            mirror.rankingChanged();
+            for (var review : mirror.refresh()) {
+                mirror.retract(review);
+            }
+            removed(mirror, "id-a");
+            mirror.rankingChanged();
+            mirror.refresh();
+            idle(mirror);
+        });
+        test("ranking: a new public post survives an older visibility check", () -> {
+            NotificationMirror mirror = unlocked();
+            mirror.update("a", post(FRESH));
+            mirror.rankingChanged();
+            var review = mirror.refresh()[0];
+            NotificationMirror.Post fresh = post(FRESH);
+            mirror.update("a", fresh);
+            mirror.retract(review);
+            check(mirror.next(1).post() == fresh);
         });
         test("lock: sent alerts are retracted and nothing is accepted until unlock", () -> {
             NotificationMirror mirror = unlocked();

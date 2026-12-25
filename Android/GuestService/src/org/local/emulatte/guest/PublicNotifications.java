@@ -373,14 +373,14 @@ public final class PublicNotifications extends NotificationListenerService {
         }
 
         private void refresh(PublicNotifications listener) {
-            String[] keys = mMirror.refresh();
-            if (keys.length == 0) {
+            NotificationMirror.Review[] reviews = mMirror.refresh();
+            if (reviews.length == 0) {
                 return;
             }
             RankingMap rankings = listener.getCurrentRanking();
-            for (String key : keys) {
-                if (!visible(key, rankings)) {
-                    mMirror.retract(key);
+            for (NotificationMirror.Review review : reviews) {
+                if (!visible(review.key(), rankings)) {
+                    mMirror.retract(review);
                 }
             }
         }
