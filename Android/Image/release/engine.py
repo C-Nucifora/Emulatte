@@ -107,6 +107,9 @@ def vbmeta(partition, data, key):
             raise Refused(partition, "malformed", "unknown signature algorithm")
         name, bits = "sha256" if algorithm <= 3 else "sha512", 2048 << (algorithm - 1) % 3
         public = part(rest, be(data, 64, 8), be(data, 72, 8))
+        part(rest, be(data, 80, 8), be(data, 88, 8))
+        if data[175]:  # The release string needs an end, as libavb wants it.
+            raise IndexError("its header has no end")
         if public != key:
             raise Refused(partition, "key", "another key signed it")
         if be(read_key(public), 0) != bits:

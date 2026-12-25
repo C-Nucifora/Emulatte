@@ -65,13 +65,15 @@ def chain(name, location, key):
     return descriptor(4, be(location) + be(len(name)) + be(len(key)) + bytes(64), name, key)
 
 
-def struct(signer, descriptors=b"", index=INDEX, flags=0, algorithm=1):
+def struct(signer, descriptors=b"", index=INDEX, flags=0, algorithm=1, header_bytes=()):
     descriptors = pad(descriptors, 8)
     rest = pad(descriptors + signer.public, 64)
     header = b"AVB0" + be(1) + be(0) + be(320, 8) + be(len(rest), 8) + be(algorithm)
     for at, size in ((0, 32), (32, 256), (len(descriptors), len(signer.public)), (0, 0), (0, len(descriptors))):
         header += be(at, 8) + be(size, 8)
     header = (header + be(index, 8) + be(flags) + be(0)).ljust(256, b"\0")
+    for at, value in header_bytes:
+        header = header[:at] + bytes([value]) + header[at + 1:]
     message = header + rest
     return header + pad(hashlib.sha256(message).digest() + signer.sign(message), 64) + rest
 
@@ -219,6 +221,14 @@ class EngineRules(unittest.TestCase):
         self.refused("vbmeta_system", "flags")
         self.build(vbmeta_system=struct(self.ours, algorithm=0))
         self.refused("vbmeta_system", "unsigned")
+
+    def test_header_rules_of_libavb(self):
+        # Key metadata inside its block and a release string of 47 bytes are fine.
+        for good in ((95, 8), (174, 120)):
+            engine.vbmeta("vbmeta", struct(self.ours, header_bytes=[good]), self.ours.public)
+        for bad in ((94, 0x10), (175, 120)):
+            self.build(vbmeta_system=struct(self.ours, header_bytes=[bad]))
+            self.refused("vbmeta_system", "malformed")
 
     def test_chain_rules(self):
         self.build(vbmeta_system=struct(self.ours, chain("boot", 9, self.ours.public)))
