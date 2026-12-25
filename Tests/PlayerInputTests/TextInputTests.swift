@@ -1811,6 +1811,41 @@
       #expect(view.pictureRect == .zero)
     }
 
+    /// A game that holds the mouse uses every click itself, so nobody can click first to type.
+    @Test func aFingerOfTheGameControlsLetsTheWindowType() {
+      let window = KeyWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 100, height: 200), styleMask: [.borderless],
+        backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      #expect(window.makeFirstResponder(view))
+      let clicks = Recorder<Void>()
+      view.onContentClick = { clicks.values.append(()) }
+      let finger = TouchContact(id: 2, x: 0.5, y: 0.5)
+
+      #expect(!view.isFocusedForTyping)
+      view.setGameContacts([])
+      #expect(!view.isFocusedForTyping)
+      view.setGameContacts([finger])
+      #expect(view.isFocusedForTyping)
+      view.setGameContacts([finger])
+      #expect(clicks.values.count == 1)
+
+      // Each switch to the window needs a new one, as with a click.
+      view.releaseInput()
+      view.setGameContacts([])
+      #expect(!view.isFocusedForTyping)
+      window.isKey = false
+      view.setGameContacts([finger])
+      window.isKey = true
+      #expect(!view.isFocusedForTyping)
+      view.isInputEnabled = false
+      view.setGameContacts([finger])
+      view.isInputEnabled = true
+      #expect(!view.isFocusedForTyping)
+      view.removeFromSuperview()
+    }
+
     /// The engine replaces a display's whole set of contacts with each command.
     @Test func theFingersOfTheGameControlsGoOutAsOneSet() async throws {
       let stick = TouchContact(id: 2, x: 0.5, y: 0.25)
@@ -1833,6 +1868,12 @@
       let kind = Unmanaged<CFString>.fromOpaque(type).takeUnretainedValue()
       return kind == kTISTypeKeyboardLayout
     }
+  }
+
+  /// Says that it is the key window. A test process may not get one.
+  private final class KeyWindow: NSWindow {
+    var isKey = true
+    override var isKeyWindow: Bool { isKey }
   }
 
   private final class Recorder<Value> {

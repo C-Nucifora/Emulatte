@@ -148,8 +148,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   /// The engine has one keyboard. Making a Mac window key does not select
-  /// Android's focused display. Require a click or confirmed field focus on each
-  /// switch. An Android editor that still has input here does not stand in for either.
+  /// Android's focused display. Require a click, a finger of the game controls or
+  /// confirmed field focus on each switch. An Android editor that still has input here does not stand in for either.
   private func canType() -> Bool {
     guard isInputEnabled, window?.isKeyWindow == true else { return false }
     guard hasTypingFocus else {
@@ -537,6 +537,18 @@ public final class InputView: NSView, NSMenuItemValidation {
   public func setGameContacts(_ contacts: [TouchContact]) {
     gameContacts = contacts
     postTouches()
+    if !contacts.isEmpty { gameTouchedContent() }
+  }
+
+  /// A finger of the game controls moves Android's keyboard to this display, as the finger of
+  /// a click does, so it counts as one. A game that has the mouse uses every click itself. Its
+  /// chat box could not be typed into otherwise, and a controller would stay silent.
+  private func gameTouchedContent() {
+    guard !clickedContent, isInputEnabled, window?.isKeyWindow == true else { return }
+    // First, because the controller may answer at once with a finger of its own.
+    clickedContent = true
+    gamepad.setActive(true)
+    onContentClick?()
   }
 
   private func liftAllTouches() {

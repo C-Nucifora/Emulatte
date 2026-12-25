@@ -58,7 +58,7 @@ The mouse, the trackpad and a controller are not part of this rule. They keep dr
 
 The guest names an editor only when it takes text. An editor of input type `TYPE_NULL`, which games and terminals use for raw keys, does not count, and neither do the lock screen and Settings password fields, which get raw keys. A game that keeps a text field focused all the time therefore gets no mapped keys until the field loses input.
 
-`KeyOrder` in this library holds the rule, and `ControlsEvents` asks it for every key. It only decides whether the controls see a key. A key they do not use goes on to `InputView.keyDown`, and from there through `KeyGate` in `Runtime/Input`, which is the one place that puts keys and text in order. The controls send touches and never a key or a text operation, so nothing of theirs goes around the gate. Typing still needs a click in the window first, as without controls.
+`KeyOrder` in this library holds the rule, and `ControlsEvents` asks it for every key. It only decides whether the controls see a key. A key they do not use goes on to `InputView.keyDown`, and from there through `KeyGate` in `Runtime/Input`, which is the one place that puts keys and text in order. The controls send touches and never a key or a text operation, so nothing of theirs goes around the gate. Typing still needs a click in the window first, or a finger that the controls put down. Both move Android's keyboard to that display. Without the second a game that has the mouse could never be typed into, because it uses every click itself.
 
 ## How a window uses it
 
