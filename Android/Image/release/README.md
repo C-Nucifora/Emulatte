@@ -2,7 +2,7 @@
 
 This tool turns Google's published `userdebug` build into a player image signed only with our keys. It needs no AOSP checkout. It edits the target-files archive first and signs once, the way device makers do.
 
-No image from this tool has booted yet. Finish the [checks on a Mac](#check-on-a-mac) before you publish one. The release engine [verifies the image](#verified-boot) before it starts, and the tool makes the same checks.
+Test releases from this tool have booted. Finish the [checks on a Mac](#check-on-a-mac) before you publish one. The release engine is to [verify the image](#verified-boot) before it starts, and the tool makes the same checks.
 
 Google publishes no `user` build of this target. The tool turns debugging off by property, removes debug files and takes `su` out of permissive mode. [Some debug behaviour is compiled in](#what-stays-different-from-a-source-build) and stays.
 
@@ -116,7 +116,7 @@ Three published keys still appear in two packages. Two sit in files for nested V
 
 ## Verified boot
 
-The release engine, `avo-vmm`, starts an image only if everything leads back to our AVB key. [Its guide](../../../Tools/Engine/README.md#verified-boot) has the details. One test release has booted under it, from before [Android checked `system_other`](#compiled-app-code-in-system_other). The app does not pass it the key yet. The developer engine checks nothing and reports orange.
+This section describes a release engine, `avo-vmm`, that starts an image only if everything leads back to our AVB key. **That engine patch is not in this checkout yet.** One test release has booted under a build that has it, from before [Android checked `system_other`](#compiled-app-code-in-system_other). The app refuses a release engine that does not report `verified-boot`, and passes the key to one that does. The developer engine checks nothing and reports orange.
 
 `release.py` runs the same checks on the finished images, in [engine.py](engine.py), and stops if one fails.
 
