@@ -25,8 +25,7 @@ struct ChunkReuseTests {
 
   @Test func changingTheTailReusesBothMatchingChunksWhenCloningWorks() async throws {
     let server = try fixture.make(2, superImage: update)
-    let probe = fixture.root.appending(path: "probe.img")
-    let canClone = clonefile(image.path, probe.path, 0) == 0
+    let canClone = try fixture.canCloneImages()
     let shared = server.files.keys.filter { $0.hasSuffix(".xz") && first.files[$0] != nil }
     try #require(shared.count == 1)
     try await checkInstall(server, skipping: canClone ? shared[0] : nil)
@@ -118,8 +117,7 @@ struct ChunkReuseTests {
   @Test(arguments: [false, true])
   func spaceCheckCountsOnlyTheWritesStillNeeded(damaged: Bool) async throws {
     let server = try fixture.make(2, superImage: update)
-    let probe = fixture.root.appending(path: "probe.img")
-    let canClone = clonefile(image.path, probe.path, 0) == 0
+    let canClone = try fixture.canCloneImages()
     if damaged {
       let file = try FileHandle(forWritingTo: image)
       try file.write(contentsOf: Data([update[0] ^ 1]))

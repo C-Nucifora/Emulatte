@@ -27,37 +27,40 @@ struct InstallTests {
     let values = try zero.resourceValues(forKeys: [.fileAllocatedSizeKey])
     let allocated = try #require(values.fileAllocatedSize)
     #expect(allocated < 2 << 20)
+    let again = try fixture.canCloneImages() ? 0 : chunks.count
     _ = try await store.install(from: base)
-    #expect(await server.requests.chunks.count == chunks.count)
+    #expect(await server.requests.chunks.count == chunks.count + again)
     for name in ["Chunks", "Staging"] {
       #expect(!FileManager.default.fileExists(atPath: fixture.storeRoot.appending(path: name).path))
     }
   }
 
-  @Test func reinstallRepairsOnlyMissingAndDamagedImages() async throws {
+  @Test func reinstallReusesIntactImagesWhenCloningWorks() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()
     let store = fixture.store(server)
     _ = try await store.install(from: base)
     let requests = await server.requests.chunks.count
+    let repair = try fixture.canCloneImages() ? 2 : requests
     let boot = store.images.appending(path: "boot.img")
     try Data(count: Data(contentsOf: boot).count).write(to: boot)
     try FileManager.default.removeItem(at: store.images.appending(path: "init_boot.img"))
     _ = try await store.install(from: base)
-    #expect(await server.requests.chunks.count == requests + 2)
+    #expect(await server.requests.chunks.count == requests + repair)
     try fixture.check(store, sequence: 1)
   }
 
-  @Test func sequenceAdvancesEvenWhenAllImagesAreReused() async throws {
+  @Test func sequenceAdvancesWhenAllImagesAreUnchanged() async throws {
     let fixture = try Fixture()
     let original = try fixture.make()
     let first = try await fixture.store(original).install(from: base)
     let latest = try fixture.renumber(original, to: 1 << 53)
+    let downloads = try fixture.canCloneImages() ? 0 : latest.files.count - 2
     let update = try await fixture.store(latest).install(from: base)
     #expect(update.identity == first.identity)
     #expect(update.version == first.version)
     #expect(update.sequence == 1 << 53)
-    #expect(await latest.requests.chunks.isEmpty)
+    #expect(await latest.requests.chunks.count == downloads)
 
     let reopened = fixture.store(original)
     #expect(try reopened.installed() == update)

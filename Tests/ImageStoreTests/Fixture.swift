@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -17,6 +18,15 @@ final class Fixture: Sendable {
   }
 
   deinit { try? FileManager.default.removeItem(at: root) }
+
+  func canCloneImages() throws -> Bool {
+    let source = storeRoot.appending(path: "Images/super.img")
+    let probe = root.appending(path: UUID().uuidString)
+    try #require(FileManager.default.fileExists(atPath: source.path))
+    guard clonefile(source.path, probe.path, 0) == 0 else { return false }
+    try FileManager.default.removeItem(at: probe)
+    return true
+  }
 
   func signature(_ bytes: Data) throws -> Data {
     let sign: (Data) throws -> P256.Signing.ECDSASignature = key.signature(for:)

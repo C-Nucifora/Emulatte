@@ -67,12 +67,14 @@ struct RecordTests {
     try fixture.check(next, sequence: 2)
   }
 
-  @Test func damagedRecordIsRepairedWithoutADownload() async throws {
+  @Test func repairingTheRecordReusesImagesWhenCloningWorks() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()
     let store = fixture.store(server)
     let release = try await store.install(from: base)
     let requests = await server.requests.chunks.count
+    let repair = try fixture.canCloneImages() ? 0 : requests
+    var expected = requests
     let url = store.images.appending(path: "installed.json")
     let outside = fixture.root.appending(path: "outside.json")
     try FileManager.default.copyItem(at: url, to: outside)
@@ -85,9 +87,10 @@ struct RecordTests {
       }
       #expect(throws: ImageStoreError.untrustedRecord) { try store.installed() }
       #expect(try await store.install(from: base) == release)
+      expected += repair
+      #expect(await server.requests.chunks.count == expected)
       try fixture.check(store, sequence: 1)
     }
-    #expect(await server.requests.chunks.count == requests)
   }
 
   @Test func recordNeedsAPinnedKeyButNoAppVersion() async throws {
