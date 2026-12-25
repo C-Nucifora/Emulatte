@@ -6,7 +6,8 @@
 
   @Suite("Virtual windows with the acceptance simulator", .timeLimit(.minutes(1)))
   struct VirtualWindowSimulatorTests {
-    @Test func launchInputResizeAndCloseAcrossRealGuestSockets() async throws {
+    @Test(arguments: [false, true])
+    func launchInputResizeAndCloseAcrossRealGuestSockets(endBeforeReply: Bool) async throws {
       try await withTemporaryFolder { runtime in
         let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let simulator = Process()
@@ -21,12 +22,13 @@
           sys.path.insert(0, sys.argv[1])
           from sim import Simulator
           with Simulator(".", vdm=True) as sim:
+              sim.vdm.faults["end_before_ack"] = sys.argv[2] == "1"
               print(".", end="", flush=True)
               sys.stdin.readline()
           assert sim.operations == ["image.info", "vdm.session", "vdm.frames", "vdm.frames"]
           assert not sim.vdm.session.windows
           """,
-          tests.appending(path: "Acceptance").path,
+          tests.appending(path: "Acceptance").path, endBeforeReply ? "1" : "0",
         ]
         simulator.standardInput = input
         simulator.standardOutput = output
