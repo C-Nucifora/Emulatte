@@ -94,8 +94,9 @@ case .newInstance(let reason): break  // Say why Android would start empty.
 ```
 
 `running` is the release that the instance was made with or last updated to. It
-can be older than `installed()`. The [spec](../../Tools/Release/image-package.md#updates-in-place)
-has the rules. Nothing in the app calls this yet.
+can be older than `installed()`. The app checks the
+[replacement rules](../../Tools/Release/image-package.md#updates-in-place)
+when it [decides whether to offer an update](../../Shared/PlayerCore/UpdateDecision.swift).
 
 ## Files and recovery
 
@@ -118,10 +119,20 @@ If the rename fails, the current set stays in place. If the rename succeeds
 but flushing the parent folder fails, `publicationUnconfirmed` means the new
 set is visible and may not survive a power loss. Check the volume and retry.
 
-Space estimates count disk blocks for missing chunks, nonzero extents and
-the record. They exclude filesystem metadata. Reinstalling the same image set
-checks each file in staging through a hard link. The installer rebuilds only
-missing or damaged images. It also rebuilds an image that has another hard link.
+When a whole image stays the same, the installer checks its hash in staging
+through a hard link. It rebuilds missing or damaged files and files with
+another hard link.
+
+On APFS an update can also reuse parts of an image. The installer clones the
+old image into staging and checks its entire hash against the old signed
+manifest. It keeps chunks with matching sizes, offsets and compressed hashes
+in both signed manifests, downloads the rest and checks the complete new
+image before publishing. Writes to the clone leave the installed image intact.
+If cloning fails, the old hash differs, or a new hole would leave old data in
+place, the installer rebuilds that image from the package.
+
+Space estimates count disk blocks for missing chunks, the extents that need
+writing and the record. They exclude filesystem metadata.
 
 ## Transfer and decoding
 
