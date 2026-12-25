@@ -105,7 +105,7 @@ The image is Google's CI build with our additions. The development repack and th
 Each partition carries its notices in `etc/NOTICE.xml.gz` and each APEX module in `assets/NOTICE.html.gz`. They are incomplete.
 
 - They have no entry for the kernel or its modules.
-- They label the second kernel, inside the virtualisation module, with the Apache text only.
+- In the virtualisation module they give the second kernel and U-Boot the Apache 2.0 entry. That is wrong for both.
 - 47 files in the program, library and app folders of the partitions have no entry. `webview.apk` is one.
 - The repacker and the release tool add no entry for the guest service or our other additions.
 - Inside APEX modules they list licence texts without saying which file each belongs to.
@@ -114,7 +114,8 @@ Each partition carries its notices in `etc/NOTICE.xml.gz` and each APEX module i
 | --- | --- | --- | --- | --- | --- |
 | **GPL** Linux kernel in `boot.img` | `kernel/common` | `6.18.32-android17-5-g7db742ad9d16-ab16041044-4k` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
 | **GPL** 169 kernel modules | `kernel/common` and two module projects, below | Same build | GPL. Module tags are below. | None | Source, Text, Notice |
-| **GPL** Second kernel, in `com.android.virt` | `kernel/common` | `6.12.63-android16-6-g9d9c7472ef9e-ab14882719` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
+| **GPL** Second kernel, in `com.android.virt` | `kernel/common` | `6.12.77-android16-6-g6302a0abb9ea-ab15373265` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
+| **GPL** Crash dump kernel, in the Microdroid image | `kernel/common` | `6.12.63-android16-6-g9d9c7472ef9e-ab14882719` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
 | **GPL** U-Boot, in `com.android.virt` | `external/u-boot` | `2025.01-g9d63f7b17f69-ab16106771` | GPL-2.0 | None | Source, Text, Notice |
 | **GPL** and **LGPL** userspace | AOSP projects, below | `manifest_17174557.xml` | Below | The release tool drops debug files. | Source, Text, Notice, Relink |
 | Other AOSP userspace | [android.googlesource.com](https://android.googlesource.com/platform/manifest) | `manifest_17174557.xml` | Mostly Apache-2.0, with many others in the notice files | Properties, configuration, SELinux policy, removed files. Re-signed for release. | Text, Notice, Mark |
@@ -146,13 +147,25 @@ A distributor has to provide the complete source for this exact build.
 
 The source also needs the configuration that the build used. The target-files archive holds `META/kernel_configs.txt`. We have not checked that file against the build, or rebuilt the kernel from these commits.
 
-### Second kernel and bootloader
+### The virtualisation module
 
-`/system/apex/com.android.virt.apex` is AOSP's virtualisation module. It holds `etc/fs/microdroid_kernel`, `etc/u-boot.bin` and the microdroid system image.
+`com.android.virt.apex` is AOSP's virtualisation module. It is 67,112,960 bytes in `system`. A second module, `com.android.compos.apex` of 5,083,136 bytes, sits in `system_ext`.
 
-- The second kernel's source is `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`, from CI build 14882719. Its `manifest_14882719.xml` pins that commit. Its SHA-256 is `518b48dc0e706f0e4801957ef8356261144f599971be44fbe56d814041d2a0ed`.
-- U-Boot comes from the prebuilt in `device/google/cuttlefish_prebuilts`, which AOSP declares as GPL-2.0-only. The version string was read from that prebuilt at the manifest's commit, not from inside the module. Its source is `external/u-boot` at the commit starting `9d63f7b17f69`.
-- What else the microdroid image and ramdisks hold is **not established**.
+| Inside `com.android.virt.apex` | Version | Bytes |
+| --- | --- | --- |
+| `etc/fs/microdroid_kernel`, **GPL** | `6.12.77-android16-6-g6302a0abb9ea-ab15373265` | 12,857,344 |
+| `etc/u-boot.bin`, **GPL** | `2025.01-g9d63f7b17f69-ab16106771` | 769,192 |
+| `etc/fs/microdroid.img`, the Microdroid system image | From the platform build | 29,949,952 |
+| Two initrds and a vbmeta | From the platform build | |
+
+Our images carry the module as Google built it, so anyone who distributes one owes the source for its GPL contents. Its own notice file gives the kernel and U-Boot the Apache 2.0 entry, which is wrong for both.
+
+- The second kernel's source is `kernel/common` at `6302a0abb9ea64263f0297145ba7c13819e4313e`, from CI build 15373265. Its `manifest_15373265.xml` pins that commit. The SHA-256 of that manifest is `de02909db92e73f919d38f970d1eacacb1b01fa91aafac2f3906dd927a9afcc2`.
+- U-Boot comes from the prebuilt in `device/google/cuttlefish_prebuilts`, which AOSP declares as GPL-2.0-only. Its source is `external/u-boot` at the commit starting `9d63f7b17f69`.
+- The Microdroid image holds a third kernel, `system/etc/microdroid_crashdump_kernel`, of 4,509,704 bytes. Its source is `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`, from CI build 14882719. Its `manifest_14882719.xml` pins that commit. The SHA-256 of that manifest is `518b48dc0e706f0e4801957ef8356261144f599971be44fbe56d814041d2a0ed`.
+- The Microdroid image also holds programs from e2fsprogs, which the userspace table covers, and its own `com.android.runtime` APEX.
+
+The module cannot simply be removed. `android.app.SystemServiceRegistry` initialises it unconditionally, and Android would not boot. Android has its own reduced form of the module without the kernel, U-Boot and Microdroid. Whether our images can carry that form is an open question.
 
 ### GPL and LGPL userspace
 
@@ -163,7 +176,7 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | `iptables`, `ip6tables` | `external/iptables` | `4ee0f9eb2d10` | **GPL-2.0** | None | Source, Text, Notice |
 | `ip`, `ss`, `tc` | `external/iproute2` | `98d58311c223`, v4.14.1 | **GPL-2.0** | The release tool drops `ss`. | Source, Text, Notice |
 | `dnsmasq` | `external/dnsmasq` | `73d55b872aa3`, 2.51 | **GPL-2.0** or 3.0 | None | Source, Text, Notice |
-| `e2fsck`, `mke2fs` and libraries, also in the `vendor_boot` ramdisk | `external/e2fsprogs` | `41ffd36afa6e` | **GPL-2.0** tools, **LGPL-2.0** `libext2fs` and `libe2p`, BSD and MIT for others | None | Source, Text, Notice |
+| `e2fsck`, `mke2fs` and libraries, also in the `vendor_boot` ramdisk and the Microdroid image | `external/e2fsprogs` | `41ffd36afa6e` | **GPL-2.0** tools, **LGPL-2.0** `libext2fs` and `libe2p`, BSD and MIT for others | None | Source, Text, Notice |
 | F2FS tools, also in the ramdisk | `external/f2fs-tools` | `d2790e0e582d` | **GPL-2.0**, some files also **LGPL-2.1** | None | Source, Text, Notice |
 | `mkfs.exfat`, `fsck.exfat` | `external/exfatprogs` | `4dcfc0a35805` | **GPL-2.0** | None | Source, Text, Notice |
 | `sgdisk` | `external/gptfdisk` | `2be101052c17` | **GPL-2.0** | None | Source, Text, Notice |
@@ -188,7 +201,7 @@ Some LGPL code is linked into a program instead of shipping as a shared library,
 
 ### What a binary distribution of the image has to provide
 
-1. The kernel source in the table above, for both kernels, with build scripts and configuration.
+1. The source of all three kernels and the modules, with build scripts and configuration.
 2. The U-Boot source for the commit above.
 3. The source of each GPL and LGPL project in the userspace table at the pinned commit, with its build files. For WebView that means the Chromium source for the tag and its dependencies.
 4. The source from the same download place as the image, or a written offer that lasts at least three years.
@@ -234,7 +247,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - Which files in APEX modules hold LGPL code. MediaProvider's use of libfuse, whose library is LGPL, is one place to look. We did not check it.
 - Licences of the eBPF programs in two APEX modules and of `/vendor/etc/bpf/filterPowerSupplyEvents.o`.
 - WebView's full third-party list.
-- Contents of the microdroid image and ramdisks.
+- Licences of the rest of the userspace in the Microdroid image.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.
 - That rebuilding from the listed commits gives the shipped kernel.
 - Native library licences in the microG variant.
@@ -242,7 +255,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 ## Open decisions
 
 1. **Where to host source.** Next to the image download, or behind a written offer. Someone has to keep it available.
-2. **The virtualisation module.** Removing it from release images would drop the second kernel and U-Boot. Nobody has tried booting without it.
+2. **The virtualisation module.** It cannot simply be removed. Its reduced form would drop both kernels inside it and U-Boot, if our images can carry it. That is being checked.
 3. **WebView.** Ship Google's prebuilt APK or build it from Chromium source, which would also give a third-party list.
 4. **Google's build or our own.** Redistributing the CI build depends on its terms and on the SDK agreement question.
 5. **Avo's BSD text.** Ask Avo to add the licence file and an engine copyright line.
