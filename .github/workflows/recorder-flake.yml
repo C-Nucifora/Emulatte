@@ -21,19 +21,24 @@ jobs:
         run: |
           export FLAKE_FOLDER="$RUNNER_TEMP/flake"
           mkdir -p "$FLAKE_FOLDER"
-          loop() {
-            good=0
-            for i in $(seq 1 "$2"); do
-              log="$FLAKE_FOLDER/$1-$i.log"
-              if swift test --skip-build -Xswiftc -warnings-as-errors --filter "$3" > "$log" 2>&1
-              then good=$((good + 1)); rm "$log"
-              else echo "$1 $i failed"; grep -E "FLAKE|✘|↳" "$log" | cut -c1-600 || tail -20 "$log"
-              fi
-            done
-            echo "RESULT $1 $good of $2 passed"
+          one() {
+            log="$FLAKE_FOLDER/$1.log"
+            if swift test --skip-build --ignore-lock -Xswiftc -warnings-as-errors --filter "$2" > "$log" 2>&1
+            then rm "$log"; echo "pass $1"
+            else echo "fail $1"; grep -E "FLAKE|✘|↳|error" "$log" | cut -c1-900 || tail -20 "$log"
+            fi
           }
-          loop suite 50 CaptureTests
-          loop alone 40 keepsAStillStretchOfManyHours
+          sysctl -n hw.ncpu hw.memsize
+          for copies in 2 4 8; do
+            for round in $(seq 1 12); do
+              for copy in $(seq 1 "$copies"); do one "suite-$copies-$round-$copy" CaptureTests & done
+              wait
+            done
+          done
+          for round in $(seq 1 12); do
+            for copy in $(seq 1 8); do one "alone-$round-$copy" keepsAStillStretchOfManyHours & done
+            wait
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
