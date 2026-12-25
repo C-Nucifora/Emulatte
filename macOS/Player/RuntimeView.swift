@@ -59,6 +59,10 @@ struct RuntimeView: View {
         if session.instanceFolder != nil, session.hasControl || session.phase == .stopped {
           Button("Show in Finder", action: session.showInstanceInFinder)
             .help("Show the folder that holds this Android instance")
+          Text(
+            "Development images continuously save Android system and app messages in logcat.log, which you can delete along with logcat.1.log after stopping Android."
+          )
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if let identity = session.engineIdentity {
           LabeledContent("Engine version", value: identity.line)

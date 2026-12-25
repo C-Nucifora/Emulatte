@@ -8,6 +8,9 @@ public struct DiagnosticsBundle: Sendable {
   public static let logBytes = 512 * 1024
   public static let requestTimeout: Duration = .seconds(1)
   static let androidLogTimeout: Duration = .seconds(60)
+  public static let androidLogNotice = """
+    The zip skips the continuous logs in the instance folder (logcat.log and logcat.1.log) because they can contain private app data. It includes up to five minutes of Android logs only if you tick the box and approve Android's prompt. Android remembers your answer for one minute.
+    """
   public static let crashCount = 5
   public static let crashBytes = 4 * 1024 * 1024
 
@@ -133,6 +136,7 @@ public struct DiagnosticsBundle: Sendable {
       "Images, disks and Android user data are private. Only recorded image hashes and sizes are included.",
       "Clipboard, notifications and shared folders are private.",
       "Emulatte does not keep a log of the Mac app.",
+      DiagnosticsBundle.androidLogNotice,
       "Logs omit partial first lines, paths and likely secrets. Review for personal data before sharing.",
     ]
   }

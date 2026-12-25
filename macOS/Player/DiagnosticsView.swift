@@ -11,7 +11,9 @@ extension LibraryDelegate {
     sheet.informativeText = """
       Save a zip with Mac and display details, runtime settings, engine and session state, image hashes, and up to \(DiagnosticsBundle.logBytes / 1024) KiB per log.
 
-      Emulatte filters Mac names, addresses, paths and likely secrets. The Android log covers up to five minutes. Android may ask for permission. Review the filtered log before saving. Nothing is uploaded.
+      \(DiagnosticsBundle.androidLogNotice)
+
+      Emulatte filters Mac names, addresses, paths and likely secrets. Review the zip before sharing. Nothing is uploaded.
       """
     let apps = NSButton(
       checkboxWithTitle: "Include Android package names, and log lines that name apps, websites or files",
@@ -67,16 +69,17 @@ extension LibraryDelegate {
     if let log {
       sheet.messageText = "Review android.log (\(log.count.formatted()) bytes)"
       sheet.informativeText = """
-        The filter can miss names, messages and secrets that apps print. Review the log before sharing. Cancel to leave it out and start again.
+        Scroll through the full log before saving. The filter can miss names, messages, split secrets and encoded text.
         """
       let scroll = NSTextView.scrollableTextView()
       scroll.setFrameSize(NSSize(width: 540, height: 240))
-      if let text = scroll.documentView as? NSTextView {
-        text.isEditable = false
-        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        text.string = String(decoding: log, as: UTF8.self)
-        text.scrollRangeToVisible(NSRange(location: 0, length: 0))
-      }
+      scroll.hasVerticalScroller = true
+      guard let text = scroll.documentView as? NSTextView else { return false }
+      text.isEditable = false
+      text.isRichText = false
+      text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+      text.string = String(decoding: log, as: UTF8.self)
+      text.scrollRangeToVisible(NSRange(location: 0, length: 0))
       sheet.accessoryView = scroll
       sheet.addButton(withTitle: "Save…")
     } else {

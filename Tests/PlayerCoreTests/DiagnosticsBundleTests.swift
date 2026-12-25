@@ -125,6 +125,7 @@ struct DiagnosticsBundleTests {
 
   @Test func androidLogIsFilteredOnceBeforeSaving() async throws {
     try await withTemporaryFolder { root in
+      let middle = String(repeating: "frame delivered\n", count: 300)
       let input = """
         2026-01-01T00:00:00Z system 12 34 W Test: café 192.0.2.3
         Account {name=private}
@@ -134,7 +135,7 @@ struct DiagnosticsBundleTests {
         Authorization: private
         /data/user/0/private
         net.example.private
-        last line
+        \(middle)last line
 
         """
       let data = Data(input.utf8)
@@ -155,7 +156,7 @@ struct DiagnosticsBundleTests {
           bundle.runtime = root
           let snapshot = await bundle.collectingAndroidLog()
           let preview = try #require(snapshot.androidLog)
-          let expected = "2026-01-01T00:00:00Z system 12 34 W Test: café <address>\nlast line"
+          let expected = "2026-01-01T00:00:00Z system 12 34 W Test: café <address>\n\(middle)last line"
           #expect(String(decoding: preview, as: UTF8.self) == expected)
           let folder = root.appending(path: "preview")
           try await snapshot.collect(in: folder)
@@ -163,6 +164,7 @@ struct DiagnosticsBundleTests {
           let manifest = try JSONDecoder().decode(
             Manifest.self, from: Data(contentsOf: folder.appending(path: "manifest.json")))
           #expect(manifest.files["android.log"] == preview.count)
+          #expect(manifest.omitted.contains(DiagnosticsBundle.androidLogNotice))
         })
     }
   }
@@ -383,6 +385,7 @@ struct DiagnosticsBundleTests {
       var bytes = Data("Authorization: ".utf8) + Data(repeating: 97, count: size)
       bytes.append(Data("\nlast complete line\n".utf8))
       try bytes.write(to: instance.appending(path: "kernel.log"))
+      try Data("continuous log".utf8).write(to: instance.appending(path: "logcat.log"))
       try Data("rotated\nnet.example.reader".utf8).write(to: instance.appending(path: "logcat.1.log"))
 
       var bundle = DiagnosticsBundle(settings: settings)
@@ -406,6 +409,10 @@ struct DiagnosticsBundleTests {
       #expect(manifest.logTailBytes == size)
       let omissions = manifest.omitted.joined(separator: "\n")
       #expect(omissions.contains("Android log not requested"))
+      #expect(omissions.contains("continuous logs in the instance folder"))
+      #expect(omissions.contains("logcat.log and logcat.1.log"))
+      #expect(omissions.contains("private app data"))
+      #expect(omissions.contains("tick the box and approve Android's prompt"))
       #expect(omissions.contains("Crash reports"))
       #expect(omissions.contains("name apps, websites or files are left out"))
       #expect(!names.contains("packages.json"))
@@ -419,6 +426,7 @@ struct DiagnosticsBundleTests {
         #expect(!text.contains("unrelated"))
       }
       #expect(try contents(folder, "kernel.log") == "last complete line")
+      #expect(!names.contains("logcat.log"))
       #expect(!names.contains("logcat.1.log"))
       #expect(!names.contains("android.log"))
       #expect(try contents(folder, "engine.json").contains("developer"))
