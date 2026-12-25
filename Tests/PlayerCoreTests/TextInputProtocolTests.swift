@@ -226,7 +226,8 @@
           await probe.start()
           #expect(
             await probe.next()
-              == .editor(package: "com.example.chat", inputType: 1, imeOptions: 4, action: nil))
+              == .editor(
+                display: 9, package: "com.example.chat", inputType: 1, imeOptions: 4, action: nil))
           #expect(await probe.session.compose("요", selection: 1..<1, replacing: 0) == 1)
           #expect(await probe.session.commit("요", replacing: 0) == 2)
           #expect(await probe.next() == .applied(2))
@@ -276,7 +277,9 @@
               }
               #expect(
                 await probe.next()
-                  == .editor(package: "com.example.notes", inputType: 1, imeOptions: 4, action: nil))
+                  == .editor(
+                    display: 1, package: "com.example.notes", inputType: 1, imeOptions: 4,
+                    action: nil))
               #expect(await probe.session.commit("a", replacing: 0) == UInt64(sequence))
               #expect(await probe.next() == .applied(UInt64(sequence)))
             }
@@ -306,6 +309,44 @@
           #expect(await probe.session.commit("b", replacing: 0) == 0)
           await probe.session.stop()
         })
+    }
+
+    @Test func reattachingTheSamePortUsesTheReplacementEditor() async throws {
+      let displays = Mutex([9, 17])
+      try await withTemporaryFolder { runtime in
+        try await withGuest(
+          in: runtime, connections: 2,
+          script: { guest in
+            let display = displays.withLock { $0.removeFirst() }
+            try guest.expectRequest(["v": 1, "op": "text.attach", "port": 3])
+            try guest.reply(Self.ready)
+            try guest.reply(
+              """
+              {"v":1,"ok":true,"event":"editor","display":\(display),"package":"notes",
+               "inputType":1,"imeOptions":6,"password":false}
+              """)
+            if display == 17 {
+              try guest.expectRequest(["v": 1, "op": "commit", "seq": 1, "text": "new"])
+              try guest.reply(#"{"v":1,"ok":true,"event":"applied","seq":1}"#)
+            }
+            try guest.waitForClose()
+          },
+          test: { client in
+            let probe = await SessionProbe(client: client, port: 3)
+            await probe.start()
+            #expect(
+              await probe.next()
+                == .editor(display: 9, package: "notes", inputType: 1, imeOptions: 6, action: nil))
+            await probe.reattach()
+            #expect(await probe.next() == .lost)
+            #expect(
+              await probe.next()
+                == .editor(display: 17, package: "notes", inputType: 1, imeOptions: 6, action: nil))
+            #expect(await probe.session.commit("new", replacing: 0) == 1)
+            #expect(await probe.next() == .applied(1))
+            await probe.session.stop()
+          })
+      }
     }
   }
 
@@ -353,7 +394,7 @@
   @MainActor
   private final class SessionProbe: TextInputSessionDelegate {
     enum Call: Equatable, Sendable {
-      case editor(package: String, inputType: Int, imeOptions: Int, action: Int?)
+      case editor(display: Int, package: String, inputType: Int, imeOptions: Int, action: Int?)
       case lost
       case caret(CGRect?, CGSize)
       case applied(UInt64)
@@ -369,6 +410,10 @@
     }
 
     func start() { session.start() }
+    func reattach() {
+      session.stop()
+      session.start()
+    }
 
     /// Let the suite's time limit interrupt a wait for a missing callback.
     func next() async -> Call? {
@@ -381,11 +426,14 @@
     }
 
     func textInputEditorChanged(
-      package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
+      display: Int, package: String, inputType: Int, imeOptions: Int, action: Int?,
+      isPassword: Bool,
       restarted: Bool
     ) {
       record(
-        .editor(package: package, inputType: inputType, imeOptions: imeOptions, action: action))
+        .editor(
+          display: display, package: package, inputType: inputType, imeOptions: imeOptions,
+          action: action))
     }
     func textInputEditorLost() { record(.lost) }
     func textInputTakesRawPassword(_ takes: Bool) { rawPasswords.append(takes) }

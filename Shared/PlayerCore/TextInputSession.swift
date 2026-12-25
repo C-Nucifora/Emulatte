@@ -9,7 +9,7 @@ public protocol TextInputSessionDelegate: AnyObject {
   /// over because the app changed its text. `action` is set only for an editor that names its
   /// own Return action.
   func textInputEditorChanged(
-    package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
+    display: Int, package: String, inputType: Int, imeOptions: Int, action: Int?, isPassword: Bool,
     restarted: Bool)
   /// No editor on the display has input, or the guest is not connected.
   func textInputEditorLost()
@@ -173,8 +173,9 @@ public final class TextInputSession {
     switch event {
     case .editor(let editor, let restarted):
       delegate?.textInputEditorChanged(
-        package: editor.package, inputType: editor.inputType, imeOptions: editor.imeOptions,
-        action: editor.action, isPassword: editor.isPassword, restarted: restarted)
+        display: editor.display, package: editor.package, inputType: editor.inputType,
+        imeOptions: editor.imeOptions, action: editor.action, isPassword: editor.isPassword,
+        restarted: restarted)
     case .idle(let password):
       delegate?.textInputEditorLost()
       delegate?.textInputTakesRawPassword(password)

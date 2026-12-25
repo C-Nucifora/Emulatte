@@ -1,17 +1,5 @@
 import Foundation
 
-/// The last two fields are absent on guests that predate display watches.
-package struct GuestDisplayState: Decodable, Sendable, Equatable {
-  package let id: Int
-  package let port: Int
-  package let width: Int
-  package let height: Int
-  package let rotation: Int?
-  package let density: Int?
-
-  package var supportsChanges: Bool { rotation != nil && density != nil }
-}
-
 extension GuestClient {
   package func displayStates() async throws -> [GuestDisplayState] {
     try await displayRequest(DisplayRequest(op: "displays"), timeout: replyTimeout) { socket in
