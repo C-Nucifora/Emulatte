@@ -15,9 +15,6 @@ import QuartzCore
 final class WindowStatus {
   /// How often the line is written, and how often the engine is asked.
   private static let interval = Duration.seconds(1)
-  /// Whether the rates are on. Each launcher has its own defaults, so the
-  /// choice is remembered for each app. Off until someone switches it on.
-  private static let ratesKey = "showsFrameRates"
 
   private let window: NSWindow
   private let frames: FrameDisplayView
@@ -51,7 +48,9 @@ final class WindowStatus {
 
   /// Switches the rates on if they were on when this app last ran.
   func restore() {
-    guard !isStopped, !showsRates, defaults.bool(forKey: Self.ratesKey) else { return }
+    guard !isStopped, !showsRates, defaults.bool(forKey: WindowStateKeys.showsFrameRates) else {
+      return
+    }
     showsRates = true
     sync()
   }
@@ -59,7 +58,7 @@ final class WindowStatus {
   func toggleRates() {
     guard !isStopped else { return }
     showsRates.toggle()
-    defaults.set(showsRates, forKey: Self.ratesKey)
+    defaults.set(showsRates, forKey: WindowStateKeys.showsFrameRates)
     sync()
   }
 

@@ -3,6 +3,7 @@ import EngineClient
 import GameControls
 import PlayerCore
 import PlayerInput
+import PlayerWindows
 
 /// The game controls of one app window.
 ///
@@ -16,23 +17,16 @@ import PlayerInput
 /// would without this type.
 @MainActor
 final class WindowControls {
-  /// Whether the mapping is switched on. Each launcher has its own defaults.
-  private static let enabledKey = "usesGameControls"
-  /// The layout the earlier editor saved: a JSON array of keys and positions.
-  private static let earlierLayoutKey = "touchBindings"
-
   private let input: InputView
   private let control: EngineControl
   private let defaults = UserDefaults.standard
   /// One file per Android package, in Application Support.
-  private let store = ProfileStore(
-    folder: PlayerPaths.support.appending(path: "Controls", directoryHint: .isDirectory))
+  private let store = ProfileStore(folder: WindowStateKeys.controls(in: PlayerPaths.support))
   /// Changes that a forced close left unsaved, one file per package. Android
   /// stopping must not wait for an answer, so the editor's changes are kept
   /// here and come back when the editor next opens.
   private let drafts = ProfileStore(
-    folder: PlayerPaths.support.appending(path: "Controls/Drafts", directoryHint: .isDirectory),
-    bundled: [:])
+    folder: WindowStateKeys.drafts(in: PlayerPaths.support), bundled: [:])
   /// The person was asked about unsaved changes and chose to save or discard them.
   private var isSettled = false
   private var session: ControlsSession?
@@ -76,7 +70,7 @@ final class WindowControls {
         profile: profile, width: input.sourceSize.width, height: input.sourceSize.height,
         sink: self, toggleKey: ControlsEvents.toggleKey)
     else { return }
-    session.setEnabled(defaults.object(forKey: Self.enabledKey) as? Bool ?? true)
+    session.setEnabled(defaults.object(forKey: WindowStateKeys.usesGameControls) as? Bool ?? true)
     let events = ControlsEvents(session: session, view: input)
     // The monitor sees keys before InputView can ask for a click.
     events.isAllowed = { [weak input] in input?.isFocusedForTyping == true }
@@ -98,7 +92,7 @@ final class WindowControls {
   /// one. The old defaults entry stays where it is.
   private func adoptEarlierLayout() throws {
     guard try store.userProfile(for: package) == nil,
-      let data = defaults.data(forKey: Self.earlierLayoutKey)
+      let data = defaults.data(forKey: WindowStateKeys.legacyBindings)
     else { return }
     let earlier = try ControlProfile(name: title, legacyData: data)
     if !earlier.controls.isEmpty { try store.save(earlier, for: package) }
@@ -130,9 +124,9 @@ final class WindowControls {
 
   private func remember() {
     guard let session, hasControls,
-      (defaults.object(forKey: Self.enabledKey) as? Bool) != session.isEnabled
+      (defaults.object(forKey: WindowStateKeys.usesGameControls) as? Bool) != session.isEnabled
     else { return }
-    defaults.set(session.isEnabled, forKey: Self.enabledKey)
+    defaults.set(session.isEnabled, forKey: WindowStateKeys.usesGameControls)
   }
 
   func toggle() {

@@ -43,7 +43,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   private var titleHeight: CGFloat { frame.height - contentRect(forFrameRect: frame).height }
 
   func prepare(for appID: String) {
-    let key = "Display." + appID
+    let key = WindowStateKeys.placement(for: appID)
     identifier = NSUserInterfaceItemIdentifier(key)
     isRestorable = true
     restorationClass = WindowHost.self
@@ -60,7 +60,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
       applyAspect()
     } else if let bundleID = Bundle.main.bundleIdentifier {
       // Pick up the previous launcher's AppKit autosave on the first run.
-      setFrameUsingName("Display-" + bundleID)
+      setFrameUsingName(WindowStateKeys.legacyFrame(for: bundleID))
     }
     if let visible = (screen ?? NSScreen.main)?.visibleFrame {
       setFrame(
@@ -123,7 +123,8 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     let info = Bundle.main.infoDictionary
     guard let package = info?["PlayerPackage"] as? String,
       let activity = info?["PlayerActivity"] as? String,
-      identifier.rawValue == "Display." + package + "/" + activity, pendingRestore == nil
+      identifier.rawValue == WindowStateKeys.placement(for: package + "/" + activity),
+      pendingRestore == nil
     else {
       completionHandler(nil, nil)
       return
