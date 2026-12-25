@@ -92,6 +92,10 @@ class Screen:
         return f"frame {self.port} {self.sequence}"
 
 
+class DropReply(Exception):
+    """Close this control connection after handling a command, before sending its reply."""
+
+
 class Control(socketserver.StreamRequestHandler):
     def handle(self):
         sim = self.server.sim
@@ -116,6 +120,8 @@ class Control(socketserver.StreamRequestHandler):
                         self.wfile.write(b"error simulator lacks shared memory\n")
                     except (ValueError, KeyError, OSError) as error:
                         self.wfile.write(f"error {error}\n".encode())
+        except DropReply:
+            return
         except ConnectionError:
             # A window can close its subscription with frames still in flight.
             return

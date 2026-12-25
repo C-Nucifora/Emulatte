@@ -160,6 +160,11 @@ class WindowSimulator(Simulator):
                 raise OSError("not saved: No space left on device")
             instances.confirm(self.instance, int(line.split()[1]))
             self.log(confirmed=instances.state_line(self.instance))
+            drop = Path(self.trace.name + ".drop-confirm")
+            if drop.exists():
+                drop.unlink()
+                self.log(droppedConfirm=line)
+                raise sim.DropReply
             return
         if line == "stats":
             fields = [f"display{s.port}.published={s.sequence} display{s.port}.read=0 "

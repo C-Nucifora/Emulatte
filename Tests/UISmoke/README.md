@@ -125,7 +125,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * **An interrupted update.** Another manager holds the session lock and installs
   release 5 on the first instance. Its waiting note and local package record are
   missing. A failed start refreshes the state, and the signed manifest restores
-  the note. Both disk sets stay until the guest confirms the update.
+  the note. Both disk sets stay until the guest confirms the update. The
+  simulator deletes the old disks and closes the connection before replying.
+  Go Back disappears from the library and the menu while Android is running.
+  The manager can still send the resume command that precedes shutdown.
 * **Withdrawing permission while Android is stopped.** After the update checks,
   the driver gives a temporary copy of the development app a unique bundle
   ID and signs the copy ad hoc. It uses macOS `defaults` to save the runtime

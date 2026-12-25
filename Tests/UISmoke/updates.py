@@ -211,9 +211,9 @@ def walk(driver, program, output, home, stack):
                                         folder], text=True, timeout=30).strip()
         return dict(pair.split("=", 1) for pair in line.split(" "))
 
-    def runs(sequence):
+    def runs(sequence, folder=None):
         """The engine and the app's record both name this release, and nothing waits."""
-        found, note = state(), record()
+        found, note = state(folder), record(folder)
         return (found["state"] == "confirmed" and found["label"] == releases.identities[sequence]
                 and note["release"]["sequence"] == sequence and "waiting" not in note)
 
@@ -351,12 +351,27 @@ def walk(driver, program, output, home, stack):
              lambda: record(instance).get("waiting", {}).get("identity") == releases.identities[5])
         check(not session.exists(), "Android started despite the other manager")
         check(len(list(instance.glob("disks-*"))) == 2, "Recovery confirmed without a guest")
+    wait("The recovered update offers Go Back", lambda: GO_BACK in buttons())
+    check(GO_BACK in json.loads(tool("items", manager)), "No way back in the menu")
+
+    # Lose the reply after the engine deletes the old disks. Check before Stop,
+    # since the manager also reads the state when the engine exits.
+    Path(f"{trace}.drop-confirm").touch()
     tool("menu", manager, "Start Android")
     wait("The restored note allows guest confirmation",
-         lambda: session.exists() and state(instance)["state"] == "confirmed"
-         and record(instance)["release"]["sequence"] == 5)
+         lambda: any("droppedConfirm" in event for event in events()))
+    check(not disk.parent.exists(), "The previous disks survived confirmation")
+    wait("The manager recognised the update despite the lost reply",
+         lambda: session.exists() and runs(5, instance))
+    wait("The library no longer offers Go Back",
+         lambda: "Stop" in (names := buttons()) and GO_BACK not in names)
+    items = json.loads(tool("items", manager))
+    check("Stop Android" in items and GO_BACK not in items, items)
     check(record(second)["id"] == second.name and "waiting" not in record(second), record(second))
+    before_stop = len(events())
     stop()
+    check(any(e.get("command") == "resume" for e in events()[before_stop:]),
+          "Losing the confirmation reply disconnected the manager")
 
     quit_manager()
     starts = [event for event in events() if "pid" in event]
