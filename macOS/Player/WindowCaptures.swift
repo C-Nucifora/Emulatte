@@ -68,7 +68,7 @@ final class WindowCaptures {
   func screenshot(to destination: Destination) {
     let name = appName
     let folder = Self.folder
-    frames.lendNewestFrame { [weak self] frame in
+    frames.lendStill { [weak self] frame in
       // On the render queue. Copy the frame and encode it elsewhere.
       let still = frame.map(Still.init)
       DispatchQueue.global(qos: .userInitiated).async {

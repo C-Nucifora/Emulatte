@@ -31,7 +31,7 @@ func surfaceSlots(width: Int = 64, height: Int = 64) -> [IOSurface] {
 }
 
 /// A layer in no window. It vends drawables that never reach a screen.
-private struct DetachedLayer: @unchecked Sendable {
+struct DetachedLayer: @unchecked Sendable {
   private let layer = CAMetalLayer()
 
   init(_ device: any MTLDevice, size: Int) {

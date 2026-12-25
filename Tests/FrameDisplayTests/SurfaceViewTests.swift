@@ -1,6 +1,9 @@
 import AppKit
 import EngineClient
+import Foundation
+import IOSurface
 import Metal
+import Synchronization
 import Testing
 
 @testable import FrameDisplay
@@ -148,6 +151,66 @@ struct SurfaceViewTests {
     connect(offer, answer: { _ in .failure(.disconnected) })
     try await eventually { log.commands.contains(.fallback(offer.id)) }
     #expect(view.presenter == nil)
+  }
+
+  /// The slot of the last frame may be the one the producer writes next.
+  @Test func aScreenshotTakesAFrameThatIsStillLent() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    try DetachedLayer(device, size: 64).requireDrawables()
+    let slots = surfaceSlots()
+    for (index, slot) in slots.enumerated() {
+      #expect(slot.lock(options: [], seed: nil) == KERN_SUCCESS)
+      memset(slot.baseAddress, Int32(10 * (index + 1)), slot.allocationSize)
+      #expect(slot.unlock(options: [], seed: nil) == KERN_SUCCESS)
+    }
+    let handles = slots as CFArray
+    let offer = surfaceOffer()
+    let frames = try SurfaceFrames(offer, handles: handles, device: device, send: log.append)
+    view.install(frames)
+    view.visibility = { true }
+    view.stillPatience = .seconds(3600)
+    view.signalNewFrame(EngineSurfaceFrame(id: offer.id, sequence: 1, slot: 0))
+    let shown = EngineSurfaceFrame(id: offer.id, sequence: 1, slot: 0)
+    try await eventually { log.commands.contains(.release(shown)) }
+
+    // The last frame has gone back, so the picture is asked for again.
+    let taken = Mutex<[UInt8]>([])
+    let log = log
+    let next = EngineSurfaceFrame(id: offer.id, sequence: 2, slot: 2)
+    view.lendStill { frame in
+      let isLent = !log.commands.contains(.release(next))
+      let pixel = frame?.pixels.load(as: UInt8.self) ?? 0
+      taken.withLock { $0.append(isLent ? pixel : 1) }
+    }
+    #expect(log.commands.contains(.refresh(offer.id)))
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(taken.withLock { $0 }.isEmpty)
+    view.signalNewFrame(next)
+    try await eventually { !taken.withLock { $0 }.isEmpty }
+    // Once, with the pixels of the third slot.
+    view.signalNewFrame(EngineSurfaceFrame(id: offer.id, sequence: 3, slot: 1))
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(taken.withLock { $0 } == [30])
+  }
+
+  @Test func aScreenshotDoesNotWaitForASilentProducer() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let offer = surfaceOffer()
+    view.install(
+      try SurfaceFrames(
+        offer, handles: surfaceSlots() as CFArray, device: device, send: log.append))
+    let answers = Mutex<[Bool]>([])
+    let note: @Sendable (LentFrame?) -> Void = { frame in
+      answers.withLock { $0.append(frame != nil) }
+    }
+    // Hidden, nothing is asked. No frame has come yet, so there is none to lend.
+    view.lendStill(note)
+    try await eventually { answers.withLock { $0 } == [false] }
+    #expect(log.commands.isEmpty)
+    view.visibility = { true }
+    view.stillPatience = .milliseconds(10)
+    view.lendStill(note)
+    try await eventually { answers.withLock { $0 } == [false, false] }
   }
 
   @Test func layoutNeverWritesTheDrawableSize() throws {

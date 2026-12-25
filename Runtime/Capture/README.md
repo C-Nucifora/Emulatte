@@ -79,9 +79,10 @@ The movie is written in fragments, the first after 1 s and then every 10 s. Afte
 `Runtime/Graphics` lends whole BGRA frames on its render queue, and knows nothing of this library.
 
 - `FrameDisplayView.onFrame` gets each frame as it is drawn. On the ring path that is the presenter's staging buffer after the copy. On the surface path it is the slot just handed to Metal, which stays lent to the pool until that command completes. A recording appends every one.
-- `FrameDisplayView.lendNewestFrame` lends the newest frame once. A screenshot reads it, and a recording starts with it, so a still window is captured too. On the ring path it is a checked copy. On the surface path it is the slot that waits for a draw, or else the last one drawn.
+- `FrameDisplayView.lendStill` lends one whole frame for a screenshot. On the ring path it is a checked copy. On the surface path it asks the producer for the picture again and lends that frame as it is drawn. If none comes within 250 ms, or nobody can see the window, it lends the last slot drawn.
+- `FrameDisplayView.lendNewestFrame` lends the newest frame at once. A recording starts with it, so a still window is recorded too. On the surface path it is the slot that waits for a draw, or else the last one drawn.
 
-A slot that was drawn and released has gone back to the producer. If the producer writes to it during the read, a screenshot or the first picture of a recording can mix two frames. Frames taken through `onFrame` cannot. A still window is safe in practice, because a producer with nothing new to show writes nothing.
+A slot that was drawn and released has gone back to the producer, which takes the first free slot for its next frame. That is often the same one. So the first picture of a recording, and the still under the controls editor, can mix two frames while an app draws. Screenshots of a window that can be seen and frames taken through `onFrame` cannot.
 
 ### What a recording holds
 

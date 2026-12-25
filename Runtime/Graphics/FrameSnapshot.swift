@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import IOSurface
 import QuartzCore
+import Synchronization
 
 /// One whole frame, lent for the length of a call. The rows are BGRA with the
 /// top row first, and the fourth byte of a pixel means nothing. The memory is
@@ -13,6 +14,26 @@ public struct LentFrame {
   public let bytesPerRow: Int
   /// When the frame was read, in seconds on the `CACurrentMediaTime` clock.
   public let time: TimeInterval
+}
+
+/// One request for a picture. The first answer is passed on and later ones do
+/// nothing, so a drawn frame and a deadline can both try.
+final class StillRequest: Sendable {
+  private let body: Mutex<(@Sendable (LentFrame?) -> Void)?>
+
+  init(_ body: @escaping @Sendable (LentFrame?) -> Void) {
+    self.body = Mutex(body)
+  }
+
+  var isOpen: Bool { body.withLock { $0 != nil } }
+
+  func answer(_ frame: LentFrame?) {
+    let body = body.withLock { body in
+      defer { body = nil }
+      return body
+    }
+    body?(frame)
+  }
 }
 
 extension FrameSource {
@@ -56,9 +77,9 @@ extension SharedFrameRing {
 extension SurfaceFrames {
   /// Lends one slot's pixels in place. Nothing here writes to a surface.
   ///
-  /// A slot that waits for a draw, or that Metal still reads, is lent to this
-  /// pool and cannot change. Any other slot has gone back to the producer. It
-  /// can change during the call, and the picture may then mix two frames.
+  /// The slot of a command that is not committed yet is lent to this pool and
+  /// cannot change. Any other slot has gone back to the producer, or can go
+  /// back during the call. The picture may then mix two frames.
   func lend(slot: Int, _ body: (LentFrame) -> Void) -> Bool {
     guard let surface = surface(in: slot), IOSurfaceLock(surface, .readOnly, nil) == 0 else {
       return false

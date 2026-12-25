@@ -204,12 +204,39 @@ public final class FrameDisplayView: NSView {
 
   /// Lends the newest frame once, on the render queue, or nil if there is none.
   /// It runs in order with `onFrame`, off the main thread. On the surface path
-  /// the frame may come from a slot that has gone back to the producer. See
-  /// `SurfaceFrames.lend`.
+  /// the frame may come from a slot that has gone back to the producer, and mix
+  /// two pictures. `lendStill` never does that for a window that can be seen.
   public func lendNewestFrame(_ body: @escaping @Sendable (LentFrame?) -> Void) {
     let source = presenter?.source
     renderQueue.async {
       if source?.lendNewest({ body($0) }) != true { body(nil) }
+    }
+  }
+
+  /// How long `lendStill` waits for a frame. The producer answers a refresh
+  /// within a refresh or two of the display.
+  var stillPatience = Duration.milliseconds(250)
+  private var stills: [StillRequest] = []
+
+  /// Lends one whole frame, for a screenshot. It runs once, off the main thread,
+  /// with nil if there is no frame.
+  ///
+  /// The producer reuses the slot of a shown frame first, so reading that slot
+  /// while an app draws often finds two frames in it. This asks for the picture
+  /// again and lends the frame as it is drawn, while the slot is still lent to
+  /// this view. A window nobody sees is not written to, and neither is one whose
+  /// producer stays silent, so there the newest frame will do.
+  public func lendStill(_ body: @escaping @Sendable (LentFrame?) -> Void) {
+    guard let pool = presenter?.source.pool, isOnScreen else { return lendNewestFrame(body) }
+    let request = StillRequest(body)
+    stills.append(request)
+    pool.requestPicture()
+    render()
+    Task { [weak self, stillPatience] in
+      try? await Task.sleep(for: stillPatience)
+      guard let self else { return request.answer(nil) }
+      self.stills.removeAll { $0 === request }
+      if request.isOpen { self.lendNewestFrame { request.answer($0) } }
     }
   }
 
@@ -331,9 +358,16 @@ public final class FrameDisplayView: NSView {
     CATransaction.commit()
   }
 
+  /// Whether anybody can see this view. Tests replace it.
+  var visibility: (() -> Bool)?
+  private var isOnScreen: Bool {
+    visibility?()
+      ?? (window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor)
+  }
+
   private func render(force: Bool = false) {
     guard let presenter else { return }
-    let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+    let visible = isOnScreen
     presenter.setVisible(visible)
     guard visible else { return }
     let isShown = visibleLayer === presenter.layer
@@ -351,15 +385,22 @@ public final class FrameDisplayView: NSView {
       }
     }
     let report = observation?.report
-    let tap = onFrame
+    var tap = onFrame
+    let open = stills.filter(\.isOpen)
+    if !open.isEmpty {
+      tap = { [onFrame] frame in
+        onFrame?(frame)
+        for still in open { still.answer(frame) }
+      }
+    }
     // The view owns the presenter. A draw still queued when it is replaced
     // must not wait for a drawable or copy a frame nobody will see.
-    renderQueue.async { [weak presenter] in
+    renderQueue.async { [weak presenter, tap] in
       presenter?.render(force: force, onPresented: outcome, reportTime: report, tap: tap)
     }
   }
 
-  private func presentation(of source: FramePresenter, displayed: Bool) {
+  func presentation(of source: FramePresenter, displayed: Bool) {
     guard source === presenter else { return }
     let isFirst = visibleLayer !== source.layer
     guard displayed else {

@@ -194,6 +194,12 @@ package final class SurfaceFrames: @unchecked Sendable {
     if isNeeded { send(.refresh(id)) }
   }
 
+  /// Asks for the current picture again, on screen or not. Only for something a
+  /// person asked for, such as a screenshot. See rule 16 of `SurfaceProtocol`.
+  func requestPicture() {
+    if state.withLock({ !$0.retired && !$0.blanked }) { send(.refresh(id)) }
+  }
+
   func accepts(_ destination: any MTLTexture) -> Bool {
     destination.width == layout.width && destination.height == layout.height
       && destination.pixelFormat == .bgra8Unorm && destination.textureType == .type2D
