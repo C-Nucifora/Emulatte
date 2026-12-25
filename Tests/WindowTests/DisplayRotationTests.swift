@@ -67,6 +67,21 @@ struct DisplayRotationTests {
     #expect(rotation.takeTurn(mode: mode(wider), resize: resize) == true)
   }
 
+  @Test func anUnusableFrameDoesNotConsumeTheTurn() {
+    var rotation = DisplayRotation()
+    let resize = DisplayResize()
+    rotation.observe(degrees: 90, pixels: portrait, requested: mode(portrait))
+    #expect(
+      rotation.takeTurn(mode: mode(portrait), resize: resize, canFitWindow: { false }) == false)
+    #expect(rotation.takeTurn(mode: mode(portrait), resize: resize) == true)
+    rotation.observe(degrees: 0, pixels: landscape, requested: mode(landscape))
+    rotation.observe(degrees: 270, pixels: landscape, requested: mode(landscape))
+    #expect(
+      rotation.takeTurn(mode: mode(landscape), resize: resize, canFitWindow: { false }) == false)
+    rotation.observe(degrees: 270, pixels: portrait, requested: mode(portrait))
+    #expect(rotation.takeTurn(mode: mode(portrait), resize: resize) == true)
+  }
+
   @Test func halfTurnsKeepTheAxesAndCancelDeferredTurns() {
     var rotation = DisplayRotation()
     rotation.observe(degrees: 270, pixels: portrait, requested: mode(portrait))
@@ -84,7 +99,8 @@ struct DisplayRotationTests {
     rotation.observe(degrees: 270, pixels: landscape, requested: mode(landscape))
     #expect(rotation.takeTurn(mode: mode(landscape), resize: resize) == false)
     resize.phase = .fullScreen
-    #expect(rotation.takeTurn(mode: mode(landscape), resize: resize) == true)
+    #expect(
+      rotation.takeTurn(mode: mode(landscape), resize: resize, canFitWindow: { false }) == true)
     let tile = CGRect(x: 50, y: 20, width: 1200, height: 800)
     let fitted = WindowGeometry.orientedContent(tile, landscape: rotation.fullScreenLandscape)
     #expect(fitted == CGRect(x: 384, y: 20, width: 533, height: 800))

@@ -92,7 +92,9 @@ package struct DisplayRotation {
 
   /// A live resize or Space transition can finish after the report arrives.
   /// If the mode changed, wait for Android to report the new one.
-  package mutating func takeTurn(mode: DisplayMode, resize: DisplayResize) -> Bool {
+  package mutating func takeTurn(
+    mode: DisplayMode, resize: DisplayResize, canFitWindow: () -> Bool = { true }
+  ) -> Bool {
     guard !resize.live, resize.phase == .windowed || resize.phase == .fullScreen,
       let pending
     else { return false }
@@ -100,6 +102,12 @@ package struct DisplayRotation {
     guard mode.width != mode.height, pending.width == CGFloat(mode.width),
       pending.height == CGFloat(mode.height)
     else { return false }
+    // A screen change can temporarily leave no room for the turned frame.
+    // Only wait for Android to turn back if we followed it in the first place.
+    guard resize.phase == .fullScreen || canFitWindow() else {
+      self.pending = pending
+      return false
+    }
     awaitingReset = true
     if resize.phase == .fullScreen { fullScreenLandscape = mode.width < mode.height }
     return true

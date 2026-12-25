@@ -166,16 +166,23 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     onInterfaceSizeChange()
   }
 
-  func turnWindow() {
-    guard let screen, resizeState.canSaveFrame,
-      let target = WindowGeometry.turnedFrame(
+  func followRotation(mode: DisplayMode) -> Bool {
+    guard let screen else { return false }
+    var target: CGRect?
+    let turned = rotation.takeTurn(mode: mode, resize: resizeState) {
+      target = WindowGeometry.turnedFrame(
         frame, in: screen.visibleFrame, titleHeight: titleHeight, lockedAspect: lockedAspect)
-    else { return }
+      return target != nil
+    }
+    // Full screen changes the content inside the tile without moving the window.
+    guard turned, let target else { return turned }
     if let aspect = lockedAspect {
       lockedAspect = CGSize(width: aspect.height, height: aspect.width)
       applyAspect()
     }
     setFrame(target, display: true)
+    resizeState.stopSettling()
+    return true
   }
 
   @objc func toggleAspectLock(_ sender: Any?) {

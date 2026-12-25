@@ -629,13 +629,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     window.updateLiveResize()
     input.frame = window.displayRect
-    if currentDisplay != nil, launched, !paused, !window.inLiveResize, window.screen != nil,
-      window.rotation.takeTurn(mode: mode(), resize: window.resizeState)
+    if currentDisplay != nil, launched, !paused, !window.inLiveResize,
+      window.followRotation(mode: mode())
     {
-      if window.resizeState.phase == .windowed {
-        window.turnWindow()
-        window.resizeState.stopSettling()
-      }
       input.frame = window.displayRect
     }
     window.rememberFrame()
