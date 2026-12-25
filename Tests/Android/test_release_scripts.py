@@ -4,10 +4,15 @@ This shows what the scripts do with an answer. It doesn't show that codesign,
 spctl and the rest give that answer. Only a Mac can.
 """
 
+import hashlib
 import importlib.util
 import os
 import plistlib
+import re
+import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,9 +23,14 @@ SOURCES = ROOT / "Tools/Engine/renderer.sources"
 SPEC = importlib.util.spec_from_file_location("check_licenses", RELEASE / "check-licenses.py")
 check_licenses = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_licenses)
+SPEC = importlib.util.spec_from_file_location("avb_key", RELEASE / "avb-key.py")
+avb_key = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(avb_key)
 
 LIBRARIES = ("libgfxstream_backend", "libvulkan", "libMoltenVK", "libVkLayer_avo_native_astc")
-TOOLS = ("codesign", "ditto", "hdiutil", "lipo", "otool", "plutil", "spctl", "stat", "uname", "xattr", "xcrun", "xmllint", "xxd")
+TOOLS = (
+    "codesign", "ditto", "hdiutil", "install_name_tool", "lipo", "otool", "plutil", "spctl", "stat", "strip", "uname",
+    "xattr", "xcrun", "xmllint", "xxd")
 # Answers come from files in $STUBS.
 STUB = r"""#!/bin/sh
 for last; do :; done
@@ -29,7 +39,9 @@ case ${0##*/} in
     xxd) od -An -tx1 | tr -d ' \n' ;;
     stat) echo 600 ;;
     uname) echo Darwin arm64 ;;
-    ditto) cp -R "$1" "$2" ;;
+    ditto)
+        while [ $# -gt 2 ]; do shift; done
+        cp -R "$1" "$2" ;;
     hdiutil)
         if [ "$1" = create ]; then echo image > "$last"; fi
         if [ "$1" = verify ] && [ -e "$STUBS/race" ]; then echo other > "$(cat "$STUBS/race")"; fi ;;
@@ -41,6 +53,8 @@ case ${0##*/} in
     codesign)
         if [ -e "$STUBS/$file.unsigned" ]; then echo 'code object is not signed at all' >&2; exit 1; fi
         case "$*" in
+            --force*.app) python3 -I "$STUBS/seal.py" "$last" ;;
+            --force*) ;;
             *--entitlements*) if [ -e "$STUBS/$file.entitlements" ]; then cat "$STUBS/$file.entitlements"; fi ;;
             -dvv*) echo "Identifier=$file" >&2; cat "$STUBS/signature" >&2 ;;
         esac ;;
@@ -52,6 +66,16 @@ case ${0##*/} in
             -L) while read -r path; do printf '\t%s (compatibility version 1.0.0)\n' "$path"; done < "$STUBS/libraries" ;;
         esac ;;
     plutil)
+        if [ "$1" = -replace ]; then
+            python3 -I -c '
+import plistlib, sys
+key, kind, value, path = sys.argv[1:]
+info = plistlib.load(open(path, "rb"))
+info[key] = value == "true" if kind == "-bool" else value
+plistlib.dump(info, open(path, "wb"))' "$2" "$3" "$4" "$last"
+            exit
+        fi
+        if [ "$1" = -lint ]; then exit; fi
         # plutil reports a missing key on standard output.
         python3 -I -c '
 import plistlib, sys
@@ -62,14 +86,41 @@ esac
 """
 
 
+# codesign lists every file that is there when it signs an app.
+SEAL = """
+import hashlib, pathlib, plistlib, sys
+contents = pathlib.Path(sys.argv[1], "Contents")
+files = {str(p.relative_to(contents)): {"hash2": hashlib.sha256(p.read_bytes()).digest()}
+         for p in contents.rglob("*") if p.is_file() and not p.is_symlink() and "_CodeSignature" not in p.parts}
+target = contents / "_CodeSignature/CodeResources"
+target.parent.mkdir(exist_ok=True)
+target.write_bytes(plistlib.dumps({"files2": files}))
+"""
+
+
+def make_key(bits=4096, seed=b"release"):
+    """A file with the arithmetic of a real key. Nobody has a private half."""
+    size = bits // 8
+    number = b"".join(hashlib.sha256(seed + bytes([n])).digest() for n in range(size // 32))
+    modulus = int.from_bytes(number, "big") | 1 << bits - 1 | 1
+    return b"".join([
+        struct.pack(">II", bits, -pow(modulus, -1, 1 << 32) % (1 << 32)), modulus.to_bytes(size, "big"),
+        pow(2, 2 * bits, modulus).to_bytes(size, "big")])
+
+
+KEY = make_key()
+DIGEST = hashlib.sha256(KEY).hexdigest()
+
+
 def write(path, data="text"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
 
 
-def write_engine(path, answer="avo-vmm 0.1.0 release"):
+def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-boot", data=b""):
     """Starts like a Mach-O file. The system can't load it, so the shell runs the rest."""
-    write(path, bytes.fromhex("cffaedfe") + b"\necho $0 >> \"$STUBS/ran\"\n[ \"$1\" = --version ] && echo " + answer.encode())
+    script = '\necho $0 >> "$STUBS/ran"\ncase $1 in --version) echo %s ;; --features) echo %s ;; esac\nexit\n' % (answer, features)
+    write(path, bytes.fromhex("cffaedfe") + script.encode() + data)
     path.chmod(0o755)
 
 
@@ -111,6 +162,7 @@ class ScriptCase(unittest.TestCase):
         self.answer("gatekeeper", "assessments enabled\n")
         self.answer("rpaths", "/usr/lib/swift\n@loader_path\n@executable_path/../Frameworks\n")
         self.answer("libraries", "/usr/lib/libSystem.B.dylib\n")
+        self.answer("seal.py", SEAL)
 
     def answer(self, name, text):
         write(self.stubs / name, text)
@@ -145,8 +197,13 @@ class ScriptCase(unittest.TestCase):
         for name in ("LICENSE", "NOTICE", "AvoPackages/LICENSE", "AvoPackages/NOTICE", "AvoPackages/README.md"):
             write(contents / "Resources" / name)
         make_licences(contents / "Resources/Licenses")
+        write(contents / avb_key.BUNDLED, KEY)
+        self.seal()
         self.answer("Emulatte.entitlements", (RELEASE / "app.entitlements").read_text())
         self.answer("avo-vmm.entitlements", (RELEASE / "adhoc-engine.entitlements").read_text())
+
+    def seal(self):
+        subprocess.run([sys.executable, "-I", "-c", SEAL, str(self.app)], check=True)
 
     def make_notarized(self):
         self.answer("signature", "\n".join([
@@ -172,7 +229,7 @@ class VerifyTests(ScriptCase):
         result = self.run_script("verify.sh", self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.make_notarized()
-        result = self.run_script("verify.sh", "--notarized", self.app)
+        result = self.run_script("verify.sh", "--notarized", "--avb-digest", DIGEST, self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_entitlements_are_these_and_no_more(self):
@@ -250,16 +307,72 @@ class VerifyTests(ScriptCase):
         (self.app / "Contents/MacOS/Emulatte").chmod(0o755)
         engine = self.folder / "Engine"
         write(engine / "licenses/INDEX.txt")
-        for answer, pattern in (
-            ("avo-vmm 0.1.0 developer", "is not a release engine"), ("avo-vmm 0.1.0 release", "The renderer is missing"),
+        write(self.folder / "key.avbpubkey", KEY)
+        for answer, features, pattern in (
+            ("avo-vmm 0.1.0 developer", "stats", "is not a release engine"),
+            ("avo-vmm 0.1.0 release", "stats unverified-boot", "does not verify images"),
+            ("avo-vmm 0.1.0 release", "verified-boot", "The renderer is missing"),
         ):
             with self.subTest(answer):
-                write_engine(engine / "avo-vmm", answer)
+                write_engine(engine / "avo-vmm", answer, features)
                 result = self.run_script(
-                    "package.sh", "--app", self.app, "--engine", engine, "--renderer", self.folder / "none",
+                    "package.sh", "--avb-key", self.folder / "key.avbpubkey", "--app", self.app, "--engine", engine, "--renderer", self.folder / "none",
                     "--output", self.folder / "out/Emulatte.app")
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(pattern, result.stdout)
+
+    def test_the_android_key_must_be_the_one_on_record(self):
+        result = self.run_script("verify.sh", "--avb-digest", DIGEST, self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Android public key %s, covered" % DIGEST, result.stdout)
+        self.assertIn("nobody said which Android public key", self.run_script("verify.sh", self.app).stdout)
+        self.fails("public key has SHA-256 %s, expected %s" % (DIGEST, "0" * 64), "--avb-digest", "0" * 64)
+        for wrong in ("", "abc", DIGEST.upper()):
+            result = self.run_script("verify.sh", "--avb-digest", wrong, self.app)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("needs the SHA-256", result.stdout)
+        self.make_notarized()
+        self.fails("a release needs --avb-digest")
+
+    def test_the_android_key_must_be_there_and_signed(self):
+        key = self.app / "Contents" / avb_key.BUNDLED
+        resources = self.app / "Contents/_CodeSignature/CodeResources"
+        sealed = plistlib.loads(resources.read_bytes())
+        entry = sealed["files2"].pop(avb_key.BUNDLED)
+        for name, change in {
+            "not listed": {}, "optional": {avb_key.BUNDLED: {**entry, "optional": True}},
+            "another file": {avb_key.BUNDLED: {"hash2": bytes(32)}},
+        }.items():
+            with self.subTest(name):
+                resources.write_bytes(plistlib.dumps({"files2": {**sealed["files2"], **change}}))
+                self.fails("signature does not cover Contents/Resources/Emulatte.avbpubkey", "--avb-digest", DIGEST)
+        resources.unlink()
+        self.fails("Cannot read the list of files", "--avb-digest", DIGEST)
+        self.seal()
+        key.write_bytes(KEY[:-1] + bytes([KEY[-1] ^ 1]))
+        self.fails("is damaged", "--avb-digest", DIGEST)
+        key.unlink()
+        self.fails("has no Android public key", "--avb-digest", DIGEST)
+        self.fails("has no Android public key")
+        self.make_notarized()
+        self.fails("has no Android public key", "--notarized", "--avb-digest", DIGEST)
+        self.fails("has no Android public key", "--notarized")
+        write(self.folder / "elsewhere", KEY)
+        key.symlink_to(self.folder / "elsewhere")
+        self.fails("Cannot read Contents/Resources/Emulatte.avbpubkey", "--avb-digest", DIGEST)
+
+    def test_a_release_carries_one_engine(self):
+        contents = self.app / "Contents"
+        for name, data, pattern in (
+            ("Helpers/avo-vmm-dev", b"text", "Helpers/avo-vmm-dev: a release must not carry the developer engine"),
+            ("Resources/Avo-VMM-dev.xz", b"text", "Avo-VMM-dev.xz: a release must not carry"),
+            ("Frameworks/Sparkle.framework/Versions/B/helper", b"usage: avo-vmm cuttlefish <image dir>", "helper: a second engine"),
+        ):
+            with self.subTest(name):
+                write(contents / name, data)
+                self.fails(pattern)
+                (contents / name).unlink()
+                shutil.rmtree(contents / "Frameworks/Sparkle.framework", ignore_errors=True)
 
     def test_a_missing_usage_text_fails(self):
         for key in (
@@ -297,6 +410,109 @@ class VerifyTests(ScriptCase):
             with self.subTest(key):
                 self.info(**{**safe, key: value})
                 self.fails(pattern)
+
+
+class PackageTests(ScriptCase):
+    """The whole of package.sh, which ends with verify.sh."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_app()
+        contents = self.app / "Contents"
+        for name in ("Helpers", "Frameworks", "Resources/Renderer", "Resources/Licenses", "_CodeSignature"):
+            shutil.rmtree(contents / name)
+        (contents / avb_key.BUNDLED).unlink()
+        (contents / "MacOS/Emulatte").chmod(0o755)
+        self.engine, self.renderer = self.folder / "Engine", self.folder / "Renderer"
+        licences = self.folder / "licences"
+        make_licences(licences)
+        (licences / "Engine").rename(self.folder / "engine-licences")
+        write_engine(self.engine / "avo-vmm", data=self.layer())
+        (self.folder / "engine-licences").rename(self.engine / "licenses")
+        for name in LIBRARIES[:3]:
+            folder = "lib64" if name == "libgfxstream_backend" else "lib64/vulkan"
+            write(self.renderer / folder / (name + ".dylib"), bytes.fromhex("cffaedfe"))
+        write(self.renderer / "lib64/vulkan/MoltenVK_icd.json")
+        write(self.renderer / "source.properties")
+        (licences / "Renderer").rename(self.renderer / "licenses")
+        self.key = self.folder / "player.avbpubkey"
+        write(self.key, KEY)
+        self.output = self.folder / "out/Emulatte.app"
+
+    @staticmethod
+    def layer():
+        """The least that extract-layer.py takes for the engine's embedded library."""
+        name = b"libVkLayer_avo_native_astc.dylib".ljust(40, b"\0")
+        commands = struct.pack("<IIIIII", 0xD, 24 + len(name), 24, 0, 0, 0) + name
+        size = 32 + len(commands) + 72
+        commands += struct.pack("<II16sQQQQIIII", 0x19, 72, b"__TEXT", 0, size, 0, size, 0, 0, 0, 0)
+        header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 2, len(commands), 0, 0)
+        manifest = (RELEASE / "VkLayer_avo_native_astc.json").read_bytes()
+        return header + commands + manifest[manifest.index(b'"api_version"'):].rstrip()
+
+    def package(self, *arguments):
+        return self.run_script(
+            "package.sh", "--app", self.app, "--engine", self.engine, "--renderer", self.renderer,
+            "--output", self.output, *arguments)
+
+    def test_the_key_is_in_place_before_signing(self):
+        # A link here must not send the key to another file.
+        write(self.folder / "victim")
+        (self.app / "Contents" / avb_key.BUNDLED).symlink_to(self.folder / "victim")
+        result = self.package("--avb-key", self.key)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Android public key SHA-256 " + DIGEST, result.stdout)
+        self.assertEqual((self.output / "Contents" / avb_key.BUNDLED).read_bytes(), KEY)
+        self.assertEqual((self.folder / "victim").read_text(), "text")
+        self.assertEqual(avb_key.app_digest(self.output), DIGEST)
+
+    def test_there_is_no_package_without_a_good_key(self):
+        pem = self.folder / "avb.pem"
+        write(pem, "-----BEGIN PRIVATE KEY-----\n")
+        short = self.folder / "short"
+        write(short, KEY[:-1])
+        for arguments, pattern in (
+            ((), "--avb-key is missing"), (("--avb-key", self.folder / "none"), "No such file"),
+            (("--avb-key", pem), "should not be on this Mac"), (("--avb-key", short), "is not a public key"),
+        ):
+            with self.subTest(pattern):
+                result = self.package(*arguments)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(pattern, result.stdout)
+                self.assertFalse(self.output.exists())
+
+
+class KeyTests(unittest.TestCase):
+    def test_the_sizes_the_engine_takes(self):
+        for bits in (2048, 4096, 8192):
+            data = make_key(bits)
+            self.assertEqual(avb_key.digest(data, "key"), hashlib.sha256(data).hexdigest())
+        for data in (b"", KEY[:8], KEY[:-1], KEY + b"\0", make_key(1024), make_key(3072)):
+            with self.subTest(len(data)), self.assertRaisesRegex(avb_key.KeyProblem, "2048, 4096 or 8192 bits"):
+                avb_key.digest(data, "key")
+
+    def test_a_changed_byte_is_found(self):
+        for at in (4, 8, 100, 519, 520, len(KEY) - 1):
+            data = bytearray(KEY)
+            data[at] ^= 1
+            with self.subTest(at), self.assertRaisesRegex(avb_key.KeyProblem, "damaged"):
+                avb_key.digest(bytes(data), "key")
+
+    def test_a_key_that_openssl_made(self):
+        # Checks the arithmetic above against a real RSA key.
+        text = subprocess.run(
+            ["openssl", "genrsa", "2048"], capture_output=True, check=True).stdout
+        text = subprocess.run(
+            ["openssl", "rsa", "-noout", "-modulus"], input=text, capture_output=True, check=True).stdout
+        modulus = int(text.decode().strip().partition("=")[2], 16)
+        data = b"".join([
+            struct.pack(">II", 2048, (1 << 32) - pow(modulus, -1, 1 << 32)), modulus.to_bytes(256, "big"),
+            pow(2, 4096, modulus).to_bytes(256, "big")])
+        avb_key.digest(data, "key")
+
+    def test_the_app_reads_the_key_where_it_is_put(self):
+        source = (ROOT / "Shared/PlayerCore/BundledRuntime.swift").read_text()
+        self.assertEqual(re.search(r'"Contents/([^"]+\.avbpubkey)"', source)[1], avb_key.BUNDLED)
 
 
 class LicenceTests(unittest.TestCase):

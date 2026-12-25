@@ -12,7 +12,9 @@ source "$here/version"
 
 usage() {
     cat >&2 <<EOF
-Usage: $0 [options]
+Usage: $0 --avb-key FILE [options]
+  --avb-key FILE           public key the Android images are signed with, the player-*.avbpubkey
+                           file from Android/Image/release/release.py
   --identity NAME          "Developer ID Application: ..." (default: ad hoc, for testing)
   --app PATH               development app (default: build/Emulatte.app)
   --engine DIR             holds avo-vmm and licenses (default: build/Engine)
@@ -31,10 +33,11 @@ app="$root/build/Emulatte.app"
 engine="$root/build/Engine"
 renderer="$root/build/Renderer"
 out="$root/build/release/Emulatte.app"
-sparkle='' sparkle_license='' feed='' public_key=''
+sparkle='' sparkle_license='' feed='' public_key='' avb_key=''
 while (( $# )); do
     (( $# >= 2 )) || usage
     case $1 in
+        --avb-key) avb_key=$2 ;;
         --identity) identity=$2 ;;
         --app) app=$2 ;;
         --engine) engine=$2 ;;
@@ -51,6 +54,9 @@ done
 [[ -n $identity ]] || die "--identity is empty. Name a Developer ID identity, or leave the option out."
 # Without the key Sparkle can't check that an update came from us.
 [[ -z $feed || -n $public_key ]] || die '--feed-url needs --update-public-key.'
+# The release engine starts nothing without this key.
+[[ -n $avb_key ]] || die '--avb-key is missing. Pass the player-*.avbpubkey file that Android/Image/release/release.py wrote beside the images.'
+avb_digest=$(python3 -I "$here/avb-key.py" "$avb_key")
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || die 'Run this on an Apple silicon Mac.'
 [[ -f $app/Contents/Info.plist && -x $app/Contents/MacOS/Emulatte ]] ||
@@ -88,6 +94,11 @@ ditto --norsrc --noextattr --noqtn "$app" "$stage"
 rm -rf "$contents/_CodeSignature" "$contents/Frameworks/Sparkle.framework"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$contents/Info.plist"
+
+# Remove first, so that a link in the development app can't send the copy elsewhere.
+rm -f "$contents/Resources/Emulatte.avbpubkey"
+cp "$avb_key" "$contents/Resources/Emulatte.avbpubkey"
+chmod 644 "$contents/Resources/Emulatte.avbpubkey"
 
 # Code goes in Helpers and Frameworks. Data and licences go in Resources.
 mkdir -p "$contents/Helpers" "$contents/Frameworks" "$contents/Resources/Licenses"
@@ -180,7 +191,7 @@ codesign "${flags[@]}" --entitlements "$app_entitlements" "$stage"
 if [[ $identity != - && $(signing_kind "$stage") != developerid ]]; then
     die "The identity \"$identity\" is not a Developer ID Application certificate."
 fi
-"$here/verify.sh" "$stage"
+"$here/verify.sh" --avb-digest "$avb_digest" "$stage"
 
 check_replaceable_app "$out"
 if [[ -d $out ]]; then mv "$out" "$work/previous.app"; fi
@@ -189,3 +200,4 @@ if ! mv "$stage" "$out"; then
     exit 1
 fi
 echo "Packaged $out ($VERSION, build $BUILD)"
+echo "Android public key SHA-256 $avb_digest"

@@ -9,12 +9,20 @@ here="$root/Tools/Release"
 # shellcheck source=Tools/Release/common.sh
 source "$here/common.sh"
 
-notarized=
-if [[ ${1-} == --notarized ]]; then
-    notarized=yes
-    shift
-fi
-(( $# == 1 )) || die "Usage: $0 [--notarized] Emulatte.app"
+usage="Usage: $0 [--notarized] [--avb-digest SHA256] Emulatte.app"
+notarized='' avb_digest=''
+while [[ ${1-} == -* ]]; do
+    case $1 in
+        --notarized) notarized=yes; shift ;;
+        --avb-digest)
+            [[ ${2-} =~ ^[0-9a-f]{64}$ ]] || die '--avb-digest needs the SHA-256 of the Android public key, as 64 lower-case hex digits.'
+            avb_digest=$2
+            shift 2
+            ;;
+        *) die "$usage" ;;
+    esac
+done
+(( $# == 1 )) || die "$usage"
 [[ -d $1/Contents ]] || die "No app bundle at $1"
 app=$(cd "$1" && pwd -P)
 contents="$app/Contents"
@@ -176,6 +184,26 @@ elif answer=$(check_release_engine "$contents/Helpers/avo-vmm"); then
 else
     fail "$answer"
 fi
+if ! found=$(python3 -I "$here/avb-key.py" --app "$app" 2>&1); then
+    fail "$found"
+elif [[ -n $avb_digest && $found != "$avb_digest" ]]; then
+    fail "the Android public key has SHA-256 $found, expected $avb_digest"
+elif [[ -n $avb_digest ]]; then
+    ok "Android public key $found, covered by the app's signature"
+elif [[ $kind == developerid ]]; then
+    fail "a release needs --avb-digest with the SHA-256 on record. This bundle has $found"
+else
+    warn "nobody said which Android public key to expect. This bundle has $found"
+fi
+# A developer engine starts any image. The usage text finds one under another
+# name, also inside Sparkle.
+while IFS= read -r -d '' file; do
+    fail "${file#"$app/"}: a release must not carry the developer engine"
+done < <(find "$app" -iname 'avo-vmm-dev*' -print0)
+while IFS= read -r -d '' file; do
+    [[ $file != "$contents/Helpers/avo-vmm" ]] || continue
+    if grep -qaF 'usage: avo-vmm cuttlefish' "$file"; then fail "${file#"$app/"}: a second engine"; fi
+done < <(find "$app" -type f -print0)
 
 echo
 echo 'Layout'

@@ -46,12 +46,19 @@ plist_value() {
 
 # Asks an engine what it is and fails unless it is a release one, such as
 # "avo-vmm 0.1.0 release". The file name proves nothing. A developer engine keeps
-# the serial console and obeys the debug ramdisk. This runs the engine.
+# the serial console, obeys the debug ramdisk and starts unsigned images. A
+# release engine from before verified boot doesn't check images either, so ask
+# for that feature too. This runs the engine.
 check_release_engine() {
-    local answer
+    local answer features
     answer=$("$1" --version </dev/null 2>/dev/null) || answer=
     if [[ $answer =~ ^avo-vmm\ [^[:space:]]+\ release$ ]]; then
-        echo "$answer"
+        features=$("$1" --features </dev/null 2>/dev/null) || features=
+        if [[ " $features " != *' verified-boot '* ]]; then
+            echo "$1 does not verify images before it starts them. Build the engine from the current patches with Tools/Engine/build-avo-vmm.sh."
+            return 1
+        fi
+        echo "$answer, verifies images"
     else
         echo "$1 is not a release engine. It answers \"${answer:-nothing}\" to --version. Run Tools/Engine/build-avo-vmm.sh without --dev."
         return 1
