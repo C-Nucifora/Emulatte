@@ -517,6 +517,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     } catch {
       self.error = error.localizedDescription
       finish()
+      updates.refresh()
       return
     }
     // Initial image import can cross volumes. Keep the UI responsive and

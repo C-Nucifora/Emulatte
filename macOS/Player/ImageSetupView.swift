@@ -134,7 +134,12 @@ struct ImageSetupView: View {
   private func install() {
     guard session.canChangeInstance else { return }
     let requested = session.settings
-    setup.install(settings: requested) { images, selection, updated in
+    setup.install(settings: requested, onFailure: {
+      guard session.settings.mode == .managed, session.settings.selection == requested.selection else {
+        return
+      }
+      updates.refresh()
+    }) { images, selection, updated in
       // The download can outlive this page. Leave a later selection alone.
       guard session.settings.mode == .managed, session.settings.selection == requested.selection,
         session.settings.images == requested.images else { return }
@@ -148,6 +153,8 @@ struct ImageSetupView: View {
           guard session.settings.mode == .managed, session.settings.selection == selection else { return }
           session.start()
         }
+      } else if requested.selection == selection {
+        updates.refresh()
       }
     }
   }

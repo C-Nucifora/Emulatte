@@ -144,7 +144,7 @@ The app decides before it downloads anything. `UpdateDecision.decide` takes the 
 4. With Android stopped, it runs `avo-vmm update IMAGES --instance DIR --avb-key FILE --label IDENTITY`. It asks for `state` again, even after a refusal, and reconciles the record.
 5. The app releases the instance and store locks. If the same instance is still selected, it starts Android to finish the update.
 
-Cancel ends the engine's command with SIGTERM, and kills it after 5 seconds. The app then runs `state` to learn what is there.
+Cancel ends the engine's command with SIGTERM, and kills it after 5 seconds. An error or cancellation can come after the engine has switched disks. The app discards the old update offer and asks for `state` again after setup ends, even if the Runtime page has closed. A failed start, including a busy manager lock, also refreshes the selected instance.
 
 Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.explain(update:)`. The messages go by the word alone. The engine's reason is never shown, because it can name a folder under the person's account. When `no-space` includes the bytes needed and the bytes free, the app shows both in GiB. If the volume filled during the copy, the engine may have no counts to report.
 

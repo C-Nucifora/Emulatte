@@ -65,6 +65,7 @@ public final class ImageSourceModel {
   /// for its first start.
   public func install(
     settings: RuntimeConfiguration,
+    onFailure: @escaping @MainActor () -> Void = {},
     use: @escaping @MainActor (URL, InstanceSelection, Bool) -> Void
   ) -> Task<Void, Never>? {
     guard !installing, !checking, let offer, offer.canInstall,
@@ -76,10 +77,12 @@ public final class ImageSourceModel {
     bytesDone = 0
     bytesTotal = 0
     let task = Task {
+      var failed = false
       defer {
         step = nil
         cancelling = false
         installation = nil
+        if failed { onFailure() }
       }
       let (events, sink) = AsyncStream.makeStream(
         of: ImageProgress.self, bufferingPolicy: .bufferingNewest(1))
@@ -96,13 +99,21 @@ public final class ImageSourceModel {
       }
       do {
         let selection = try await result
+        if offer.isUpdate { try Task.checkCancellation() }
         self.offer = nil
         use(source.images, selection, offer.isUpdate)
       } catch {
-        message = Self.explain(error)
-        if let failure = error as? ImageStoreError, failure != .cancelled {
+        failed = true
+        // Cancellation or a failed state query can come after the engine
+        // switched disks. A retry needs a fresh offer for this instance.
+        if offer.instance != nil {
+          self.offer = nil
+        } else if let failure = error as? ImageStoreError, failure != .cancelled {
           self.offer = nil
         }
+        message = offer.isUpdate && Task.isCancelled
+          ? "Setup stopped. If the update is waiting, start Android to finish it. Otherwise, check for updates again."
+          : Self.explain(error)
       }
     }
     installation = task

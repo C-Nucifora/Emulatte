@@ -185,7 +185,11 @@ struct ImageSourceTests {
     let first = try source(fixture, server)
     let model = ImageSourceModel(source: first)
     await model.check(instance: nil)
-    let task = model.install(settings: RuntimeConfiguration()) { _, _, _ in
+    var refreshed = false
+    let task = model.install(settings: RuntimeConfiguration(), onFailure: {
+      #expect(!model.installing && !model.cancelling)
+      refreshed = true
+    }) { _, _, _ in
       Issue.record("Cancelled setup selected an instance")
     }
     let download = try #require(task)
@@ -193,6 +197,7 @@ struct ImageSourceTests {
     model.cancel()
     #expect(model.cancelling)
     await download.value
+    #expect(refreshed)
     #expect(!model.cancelling)
     #expect(model.message == ImageSourceModel.explain(ImageStoreError.cancelled))
     #expect(!FileManager.default.fileExists(atPath: first.images.path))
@@ -297,6 +302,14 @@ struct ImageSourceTests {
       Issue.record("An offer installed into a different Android instance")
     }
     #expect(stale == nil)
+    var invalid = settings
+    invalid.dataSizeGiB = Int.max
+    var refreshed = false
+    await notice.install(settings: invalid, onFailure: {
+      #expect(!notice.installing && notice.offer == nil)
+      refreshed = true
+    }) { _, _, _ in Issue.record("Started Android after a failed update") }?.value
+    #expect(refreshed && notice.message != nil)
     // Nothing is downloaded for the decision.
     #expect(await changed.requests.chunks.isEmpty)
 
@@ -574,10 +587,15 @@ struct ImageSourceTests {
     #expect(model.message?.contains("whole number of GiB") == true)
 
     let lock = try SessionLock(support: source.support)
-    await model.install(settings: RuntimeConfiguration()) { _, _, _ in
+    var refreshed = false
+    await model.install(settings: RuntimeConfiguration(), onFailure: {
+      #expect(!model.installing)
+      refreshed = true
+    }) { _, _, _ in
       Issue.record("Ignored the lock")
     }?.value
     withExtendedLifetime(lock) {}
+    #expect(refreshed)
     #expect(model.message == "Another copy of Emulatte is managing this session.")
     #expect(await server.requests.chunks.isEmpty)
     #expect(model.offer?.canInstall == true)
