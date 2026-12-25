@@ -95,13 +95,20 @@ def read(instance, *, guarded=False):
     if manifest.get("layout") != 1:
         return "new-layout", None, None
     named = [number for number in (current, previous) if number]
+    dropping = manifest.get("dropping")
+    if dropping is not None:
+        numbers = named + [dropping]
+        if (not current or type(manifest.get("next")) is not int
+                or any(type(n) is not int or not 0 < n < manifest["next"] for n in numbers)
+                or len(set(numbers)) != len(numbers)):
+            return "damaged", None, "manifest"
     for number in named:
         folder = disks(instance, number)
         if not all((folder / name).is_file() for name in SYSTEM + DATA):
             return "damaged", None, "disks"
         if (folder / "userdata.img").stat().st_size != size:
             return "damaged", None, "disks"
-        if guarded:
+        if guarded or dropping is not None:
             # The other simulated data disks have a fixed size.
             if folder.is_symlink() or any((folder / name).is_symlink() for name in SYSTEM + DATA):
                 return "damaged", None, "disks"
@@ -109,9 +116,7 @@ def read(instance, *, guarded=False):
                 return "damaged", None, "disks"
     # During cleanup the retired folder can still exist. The manifest names
     # exactly which one may go away while a reader is inspecting the others.
-    if (dropping := manifest.get("dropping")) is not None:
-        if type(dropping) is not int or dropping <= 0 or dropping in named:
-            return "damaged", None, "manifest"
+    if dropping is not None:
         retired = disks(instance, dropping)
         try:
             if not stat.S_ISDIR(retired.lstat().st_mode):
@@ -281,6 +286,7 @@ def prepare(instance, images, key, label, size_gib, minimum):
         save(instance, manifest)
         os.replace(partial, disks(instance, number))
     key_matches(instance, manifest, key)
+    clear_retired(instance, manifest)
     folder = disks(instance, manifest["current"])
     release = facts(folder)
     if release["rollback"] < minimum:
@@ -313,12 +319,30 @@ def asked_to_stop(instance):
         save(instance, manifest)
 
 
+def clear_retired(instance, manifest):
+    """Finish an interrupted removal before another change can replace its marker."""
+    if (number := manifest.get("dropping")) is None:
+        return
+    folder = disks(instance, number)
+    try:
+        entries = list(folder.iterdir())
+    except FileNotFoundError:
+        pass
+    else:
+        for path in entries:
+            if path.name not in SYSTEM + DATA + ("started",) or not stat.S_ISREG(path.lstat().st_mode):
+                raise Refusal(81, "instance", "damaged")
+        shutil.rmtree(folder)
+    del manifest["dropping"]
+    save(instance, manifest)
+
+
 def retire(instance, manifest, number):
     """Publish the change before removing any files from the old release."""
     del manifest["labels"][str(number)]
-    save(instance, dict(manifest, dropping=number))
-    shutil.rmtree(disks(instance, number))
+    manifest["dropping"] = number
     save(instance, manifest)
+    clear_retired(instance, manifest)
 
 
 def confirm(instance, number):
@@ -330,6 +354,7 @@ def confirm(instance, number):
         return
     old = manifest["previous"]
     release = facts(disks(instance, number))
+    clear_retired(instance, manifest)
     manifest.update(previous=None, attempts=0, rollback=max(manifest["rollback"], release["rollback"]))
     retire(instance, manifest, old)
 
@@ -352,6 +377,7 @@ def make_update(instance, images, key, label, minimum):
     if os.environ.get("SMOKE_CLONE", "yes") == "no":
         raise Refusal(80, "update", "no-clone", "the volume can't clone files")
     key_matches(instance, manifest, key)
+    clear_retired(instance, manifest)
     current = manifest["current"]
     old = facts(disks(instance, current))
     number = reserve(instance, manifest)
@@ -416,5 +442,6 @@ def go_back(instance, key, minimum, if_unstarted):
         raise Refusal(78, "verified boot: vbmeta", "rollback")
     if previous["behaviour"] in ("refuse", "unsigned"):
         raise Refusal(78, "verified boot: vbmeta", "hash")
+    clear_retired(instance, manifest)
     manifest.update(current=old, previous=None, attempts=0)
     retire(instance, manifest, new)

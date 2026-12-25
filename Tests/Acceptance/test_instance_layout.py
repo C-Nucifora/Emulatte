@@ -204,6 +204,56 @@ class InstanceLayoutTests(unittest.TestCase):
                 self.assertTrue(final.startswith("state=confirmed "), final)
                 self.assertEqual(seen, [final, final])
 
+    def test_next_update_finishes_interrupted_cleanup(self):
+        for revert in (True, False):
+            with self.subTest(revert=revert):
+                self.instance = self.root / ("revert" if revert else "confirm")
+                self.instance.mkdir(mode=0o700)
+                self.start(self.images(1001))
+                self.assertEqual(self.update(self.images(1002))[0], 0)
+                pending = self.state()
+                number = int(pending["current" if revert else "previous"])
+                retired = instances.disks(self.instance, number)
+                with patch.object(shutil, "rmtree", side_effect=PermissionError) as remove:
+                    with self.assertRaises(PermissionError):
+                        if revert:
+                            instances.revert(self.instance, self.key)
+                        else:
+                            instances.confirm(self.instance, int(pending["current"]))
+                    before = (self.instance / instances.MANIFEST).read_bytes()
+                    with self.assertRaises(PermissionError):
+                        instances.update(self.instance, self.images(1003), self.key, "third")
+                    remove.assert_called_with(retired)
+                    self.assertEqual((self.instance / instances.MANIFEST).read_bytes(), before)
+                self.assertEqual(self.state()["state"], "confirmed")
+                (retired / "boot.img").unlink()
+                self.assertEqual(self.update(self.images(1003))[0], 0)
+                self.assertFalse(retired.exists())
+                instances.confirm(self.instance, int(self.state()["current"]))
+                self.assertEqual(self.state()["state"], "confirmed")
+
+    def test_interrupted_cleanup_preserves_unknown_files_and_active_disks(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        old = instances.disks(self.instance, int(pending["previous"]))
+        extra = old / "unexpected"
+        extra.write_bytes(b"keep")
+        with self.assertRaises(instances.Refusal):
+            instances.confirm(self.instance, int(pending["current"]))
+        self.assertEqual(self.update(self.images(1003))[0], 81)
+        self.assertEqual(extra.read_bytes(), b"keep")
+        extra.unlink()
+        _, manifest, _ = instances.read(self.instance)
+        active = instances.disks(self.instance, manifest["current"])
+        for number in (manifest["current"], manifest["next"], True):
+            with self.subTest(number=number):
+                instances.save(self.instance, dict(manifest, dropping=number))
+                self.assertEqual(self.state(), dict(state="damaged", reason="manifest"))
+                self.assertEqual(self.update(self.images(1003))[0], 81)
+                self.assertTrue((active / "userdata.img").is_file())
+                self.assertTrue((old / "userdata.img").is_file())
+
     def test_a_failed_manifest_save_keeps_both_folders(self):
         self.start(self.images(1001))
         self.assertEqual(self.update(self.images(1002))[0], 0)
