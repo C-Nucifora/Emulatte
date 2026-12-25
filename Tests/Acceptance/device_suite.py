@@ -17,7 +17,7 @@ import tempfile
 import time
 import uuid
 
-from accessibility import AccessibilityChecks, check_text
+from accessibility import AccessibilityChecks, accessibility_option, check_text
 from frames import Unavailable, save_png
 from launch import LaunchLog, app_picture, baseline, check_pause, oriented_size
 from protocol import (Engine, Guest, Rejected, Unsupported, command, connect, read_exact, receive,
@@ -748,6 +748,7 @@ def parse_args(argv=None):
     parser.add_argument("--package")
     parser.add_argument("--receiver")
     parser.add_argument("--rotate-package")
+    accessibility_option(parser)
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--install-package")

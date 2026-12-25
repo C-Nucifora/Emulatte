@@ -2,9 +2,16 @@
 
 from contextlib import ExitStack
 import time
+import uuid
 
 from device_common import RESTORE, SAFE, need
 from protocol import receive, require, send_json
+
+
+def accessibility_option(parser):
+    parser.add_argument("--allow-accessibility", action="store_true",
+                        help="confirm permission to read and control this test guest while "
+                             "VoiceOver or Switch Control is active")
 
 
 def event(stream, name):
@@ -13,8 +20,10 @@ def event(stream, name):
     return reply
 
 
-def session(stack, guest):
-    sock, stream = stack.enter_context(guest.request("a11y.session"))
+def session(stack, guest, grant, status):
+    need(status["revoked"] is False, "Android accessibility sharing was turned off")
+    sock, stream = stack.enter_context(guest.request(
+        "a11y.connect", revision=status["revision"], grant=grant))
     # The preceding session can still be unbinding when the new one arrives.
     sock.settimeout(guest.timeout + 5 + 10)
     event(stream, "ready")
@@ -22,8 +31,8 @@ def session(stack, guest):
     return "ready"
 
 
-def watch(stack, guest, display):
-    pair = stack.enter_context(guest.request("a11y.watch", display=display))
+def watch(stack, guest, display, grant):
+    pair = stack.enter_context(guest.request("a11y.watch", display=display, grant=grant))
     event(pair[1], "ready")
     return pair
 
@@ -92,12 +101,13 @@ def check_text(guest, port, locked):
 
 def verify_typing(guest, port, display, package, expected, send_keys):
     with ExitStack() as stack:
-        session(stack, guest)
+        grant = str(uuid.uuid4())
+        session(stack, guest, grant, guest.call("a11y.status"))
         _, _, editor = text_session(stack, guest, port)
         need(editor["event"] == "editor" and editor["display"] == display
              and editor["package"] == package and not editor["password"],
              "Focus a non-password editor in the tested app")
-        pair = watch(stack, guest, display)
+        pair = watch(stack, guest, display, grant)
         seq, nodes, focus, cut = snapshot(pair, time.monotonic() + guest.timeout)
         node = nodes.get(focus, {})
         need(not cut and node.get("role") in ("textField", "textArea")
@@ -122,25 +132,40 @@ class AccessibilityChecks:
     def accessibility(self, group=RESTORE, locked=False, confirmed=True):
         prefix = "locked." if locked else ""
         display = self.display["id"] if self.display else 0
-        args = dict(display=display, node=1, action="focus")
-        if not locked:
+        grant = str(uuid.uuid4())
+        args = dict(display=display, node=1, action="focus", grant=grant)
+        status = {}
+
+        def read_status():
+            need(self.sim is not None or self.args.allow_accessibility, "requires --allow-accessibility")
+            need(confirmed, "lock not confirmed")
+            status.update(self.guest.call("a11y.status"))
+            uuid.UUID(status["instance"])
+            uuid.UUID(status["revision"])
+            require(type(status["revoked"]) is bool, "Missing revocation state")
+            return "permission state received"
+
+        checked = self.check(prefix + "a11y.status", group, "permission state", read_status)
+        original = None
+        if checked and not locked and not status["revoked"]:
             for op in ("a11y.watch", "a11y.action"):
                 self.check(op + ".disabled", SAFE, "disabled", self.reject, op, "disabled", **args)
-        original = None
-        if self.args.adb and not locked:
-            original = self.check("a11y.settings.before", SAFE, "original settings", self.bridge_settings)
+            if self.args.adb:
+                original = self.check("a11y.settings.before", SAFE, "original settings",
+                                      self.bridge_settings)
 
         with ExitStack() as stack:
             def start():
                 need(confirmed, "lock not confirmed")
                 need(self.display or locked, "no test display")
-                return session(stack, self.guest)
+                need(checked, "no permission state")
+                return session(stack, self.guest, grant, status)
 
-            opened = self.check(prefix + "a11y.session", group, "ready", start)
+            opened = self.check(prefix + "a11y.connect", group, "ready", start)
 
             def tree():
                 need(opened, "no accessibility session")
-                pair = watch(stack, self.guest, display)
+                pair = watch(stack, self.guest, display, grant)
                 if locked:
                     event(pair[1], "locked")
                     return self.quiet(pair)
@@ -166,17 +191,25 @@ class AccessibilityChecks:
                                       if "a11yFocus" in view.get("actions", [])), None),
                                 "no view offers a11yFocus")
                 if code:
-                    return self.reject("a11y.action", code, display=display, node=node, action="focus")
-                self.call("a11y.action", display=display, node=node, action="a11yFocus")
+                    return self.reject("a11y.action", code, display=display, node=node,
+                                       action="focus", grant=grant)
+                self.call("a11y.action", display=display, node=node, action="a11yFocus", grant=grant)
                 return dict(display=display, node=node, action="a11yFocus")
 
             def second_session():
                 need(opened, "no accessibility session")
-                return self.reject("a11y.session", "busy")
+                return self.reject("a11y.connect", "busy", revision=str(uuid.uuid4()),
+                                   grant=str(uuid.uuid4()))
+
+            def stale_grant(op):
+                need(opened, "no accessibility session")
+                return self.reject(op, "disabled", **dict(args, grant=str(uuid.uuid4())))
 
             nodes = {}
+            for op in ("a11y.watch", "a11y.action"):
+                self.check(prefix + op + ".oldGrant", group, "disabled", stale_grant, op)
             if not locked:
-                self.check("a11y.session.busy", group, "busy", second_session)
+                self.check("a11y.connect.busy", group, "busy", second_session)
             self.check(prefix + "a11y.watch", group, "locked and quiet" if locked else "tree", tree)
             self.check(prefix + "a11y.action", group, "locked" if locked else "show a view", act)
             if not locked:

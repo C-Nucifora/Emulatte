@@ -39,6 +39,8 @@ def icon(size):
 class Android:
     def __init__(self):
         self.watchers = {}
+        self.accessibility_instance = str(uuid.uuid4())
+        self.accessibility_revision = str(uuid.uuid4())
         self.notifications = True
         self.downloads = {}
         self.obb = {}
@@ -106,13 +108,16 @@ class Android:
     def watch(self, req, peer):
         op = req["op"]
         peers = self.watchers.setdefault(op, set())
-        if op == "a11y.session":
+        if op == "a11y.connect":
             if "unavailable" in self.faults:
                 return error("Bridge unavailable", "unavailable")
             if peers:
                 return error("Already open", "busy")
+            if req.get("revision") != self.accessibility_revision:
+                return error("Sharing turned off", "revoked")
+            peer.grant = req["grant"]
         if op == "a11y.watch":
-            if not self.watchers.get("a11y.session"):
+            if not any(p.grant == req.get("grant") for p in self.watchers.get("a11y.connect", ())):
                 return error("Bridge off", "disabled")
             peer.display = req["display"]
             if not any(d["id"] == peer.display for d in self.displays()):
@@ -256,8 +261,11 @@ class Android:
 
     def operation(self, op, req):
         package = req.get("package")
+        if op == "a11y.status":
+            return dict(instance=self.accessibility_instance, revision=self.accessibility_revision,
+                        revoked="revoked" in self.faults)
         if op == "a11y.action":
-            if not self.watchers.get("a11y.session"):
+            if not any(p.grant == req.get("grant") for p in self.watchers.get("a11y.connect", ())):
                 return error("Bridge off", "disabled")
             if self.locked:
                 return error("Unlock Android", "locked")

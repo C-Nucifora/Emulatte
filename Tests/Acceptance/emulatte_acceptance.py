@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from accessibility import verify_typing
+from accessibility import accessibility_option, verify_typing
 from frames import Unavailable, save_png
 from launch import LaunchLog, app_picture, baseline, check_pause, has_content, oriented_size
 from protocol import Engine, Guest, Rejected, receive, require
@@ -320,6 +320,8 @@ class Run:
         return f"RGB changed after touch at {x}, {y}"
 
     def check_type(self):
+        if not self.args.allow_accessibility:
+            raise Unavailable("Requires --allow-accessibility")
         return verify_typing(self.guest, self.port, self.resolve(self.size),
                              self.component()["package"], self.args.text, self.send_keys)
 
@@ -484,6 +486,7 @@ def parse_args(argv=None):
     parser.add_argument("--timeout", type=float, default=10, help="socket and event wait in seconds")
     parser.add_argument("--startup-timeout", type=float, default=60, help="list retry window")
     parser.add_argument("--pid", type=int, help="engine PID if peer lookup is unavailable")
+    accessibility_option(parser)
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--install-package")

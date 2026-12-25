@@ -235,11 +235,27 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(rows["launch"]["status"], "skipped")
         self.assert_restored()
 
+    def test_live_default_sends_no_accessibility_request(self):
+        self.start()
+        args = parse_args(["--runtime", str(self.root), "--output", str(self.report)])
+        suite = Suite(args)
+        with redirect_stdout(self.output):
+            suite.accessibility()
+        self.assertFalse(any(op.startswith("a11y.") for op in self.sim.operations))
+        self.assertTrue(all(row["status"] == "skipped" for row in suite.rows))
+
+    def test_bridge_checks_leave_a_revoked_service_off(self):
+        self.start(faults={"revoked"})
+        rows = self.run_suite()
+        self.assertEqual(rows["a11y.connect"]["status"], "skipped")
+        self.assertNotIn("a11y.connect", self.sim.operations)
+        self.assert_restored()
+
     def test_bridge_timeout_is_reported_and_no_other_session_started(self):
         self.start(faults={"unavailable"})
         rows = self.run_suite(expected=1)
-        self.assertIn("unavailable", rows["a11y.session"]["evidence"])
-        self.assertEqual(rows["a11y.session.busy"]["status"], "skipped")
+        self.assertIn("unavailable", rows["a11y.connect"]["evidence"])
+        self.assertEqual(rows["a11y.connect.busy"]["status"], "skipped")
         self.assertEqual(rows["a11y.watch"]["status"], "skipped")
         self.assertEqual(rows["a11y.action"]["status"], "skipped")
         self.assert_restored()

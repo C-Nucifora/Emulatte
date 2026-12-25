@@ -158,7 +158,16 @@ expired IDs and checks that an ongoing alert stays.
 
 ### Accessibility and text
 
-The suite checks `disabled` without a session, then opens `a11y.session`.
+Both runners skip opening the bridge on a live guest by default. Pass
+`--allow-accessibility` only to confirm permission to read and control this
+disposable guest while VoiceOver or Switch Control is active. This includes
+protected windows and the open notification shade. The test client speaks
+directly to the guest and relies on your confirmation. The device suite’s
+private simulator needs no flag.
+
+The suite checks `disabled` without a session and with a stale grant.
+It reads `a11y.status` and skips a revoked bridge. Otherwise it opens
+`a11y.connect` with the reported revision and a fresh grant.
 It checks the `ready` event, `busy` on a second session, a display-local
 snapshot and node references. It asks to show a view with `a11yFocus` and
 checks `refused` on a window and `stale` on an absent node. Under keyguard,
@@ -295,7 +304,7 @@ A failure skips dependent checks and leaves independent ones running.
 | `frame` | The app met the shared visible-content rule. The flat Linux diagnostic only checks frame transport. |
 | `picture` | The saved picture has interior contrast after the transition. |
 | `tap` | The engine accepted a press and release and a subsequent picture differed. Animation alone can cause a change. Choose a still screen. |
-| `type` | The same focused field contains exactly the requested text after the raw US key events. The runner skips typing without a matching editor and an empty, non-password field. |
+| `type` | The same focused field contains exactly the requested text after the raw US key events. The runner skips typing without `--allow-accessibility`, a matching editor and an empty, non-password field. |
 | `fps` | The runner counted the selected port's frame events over `--seconds`. A static display can produce zero. |
 | `usage` | `ps` reported CPU percent and resident KiB for the engine socket peer. Supply `--pid` if peer lookup fails. |
 | `resize` | The guest reported the new mode and a new layout event, validated ring header and fresh frame agreed with it. |

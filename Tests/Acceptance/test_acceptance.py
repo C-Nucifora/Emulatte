@@ -41,9 +41,16 @@ class AcceptanceTests(unittest.TestCase):
         except Unavailable as error:
             self.skipTest(str(error))
 
+    def test_typing_needs_permission_before_reading_the_guest(self):
+        self.need_ring()
+        result = self.run_cli("type")
+        self.assertEqual(result["checks"]["type"]["status"], "skip")
+        self.assertFalse(any(op.startswith("a11y.") for op in self.sim.operations))
+
     def test_all_and_measurements(self):
         self.need_ring()
-        report = self.run_cli("--all", "--png", "--port", "3", "--hz", "75", "--tap", "0", "1",
+        report = self.run_cli("--all", "--allow-accessibility", "--png", "--port", "3",
+                              "--hz", "75", "--tap", "0", "1",
                               "--activity", "local.emulatte.lime/local.emulatte.lime.DisplayActivity",
                               "--text", "A")
         cases = report["checks"]
@@ -222,7 +229,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_transition_alone_never_reaches_input(self):
         self.need_ring()
         self.sim.faults.add("frozen")
-        report = self.run_cli("--timeout", "0.25", "type", expected=1)
+        report = self.run_cli("--allow-accessibility", "--timeout", "0.25", "type", expected=1)
         self.assertEqual(report["checks"]["frame"]["status"], "fail")
         for name in ("picture", "tap", "type"):
             self.assertEqual(report["checks"][name]["status"], "skip")
@@ -231,7 +238,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_acknowledged_keys_without_visible_text_fail(self):
         self.need_ring()
         self.sim.faults.add("ignore_keys")
-        report = self.run_cli("--timeout", "0.25", "type", expected=1)
+        report = self.run_cli("--allow-accessibility", "--timeout", "0.25", "type", expected=1)
         self.assertEqual(report["checks"]["type"]["status"], "fail")
         self.assertIn("key 18 0", self.sim.commands)
 

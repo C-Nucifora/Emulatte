@@ -190,7 +190,7 @@ class Service(socketserver.StreamRequestHandler):
                 self.reply(denial)
                 return
             if op in ("clipboard.watch", "displays.watch", "notifications.watch",
-                      "folder.attach", "text.attach", "a11y.session", "a11y.watch"):
+                      "folder.attach", "text.attach", "a11y.connect", "a11y.watch"):
                 self.stream(req)
                 return
             if op == "install":
