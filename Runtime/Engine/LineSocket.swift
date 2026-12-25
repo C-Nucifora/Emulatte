@@ -139,7 +139,9 @@ final class LineSocket: Sendable {
     #endif
   }
 
-  private static func connect(to path: String) throws(EngineError) -> Int32 {
+  static func connect(
+    to path: String, makeSocket: (Int32, Int32, Int32) -> Int32 = socket
+  ) throws(EngineError) -> Int32 {
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
     let bytes = Array(path.utf8)
@@ -151,7 +153,7 @@ final class LineSocket: Sendable {
     // Child processes must not inherit the connection, and a write after
     // the engine exits must fail instead of raising SIGPIPE.
     #if canImport(Darwin)
-      let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+      let descriptor = makeSocket(AF_UNIX, SOCK_STREAM, 0)
       guard descriptor >= 0 else { throw .cannotConnect(path: path, code: errno) }
       var enabled: Int32 = 1
       let connected =
@@ -164,7 +166,7 @@ final class LineSocket: Sendable {
           }
         } == 0
     #else
-      let descriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
+      let descriptor = makeSocket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
       guard descriptor >= 0 else { throw .cannotConnect(path: path, code: errno) }
       let connected = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {

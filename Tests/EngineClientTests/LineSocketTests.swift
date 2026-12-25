@@ -137,20 +137,25 @@ struct LineSocketTests {
     #expect(!connected(fd))
   }
 
-  #if compiler(>=6.2)
-    @Test func aFailedConnectionReleasesItsDescriptor() async {
-      // Check the next free descriptor in isolation from the other tests.
-      await #expect(processExitsWith: .success) {
-        let path = LineSocketTests().path
-        let fd = open("/dev/null", O_RDONLY)
-        guard fd >= 0 else { throw POSIXError(.EBADF) }
-        close(fd)
-        do {
-          _ = try EngineControl(socketPath: path)
-          throw POSIXError(.EISCONN)
-        } catch EngineError.cannotConnect {}
-        guard fcntl(fd, F_GETFD) == -1, errno == EBADF else { throw POSIXError(.EBUSY) }
-      }
+  @Test func aFailedConnectionReleasesItsDescriptor() throws {
+    #expect(throws: EngineError.cannotConnect(path: path, code: ENOENT)) {
+      try EngineControl(socketPath: path)
     }
-  #endif
+
+    // A second connect on a socket pair fails. Its peer sees EOF on close
+    // even if another thread immediately reuses the descriptor.
+    var pair: [Int32] = [-1, -1]
+    do {
+      let descriptor = try LineSocket.connect(to: path) { domain, type, protocolNumber in
+        guard socketpair(domain, type, protocolNumber, &pair) == 0 else { return -1 }
+        return pair[0]
+      }
+      close(descriptor)
+      Issue.record("Connected an already connected socket")
+    } catch EngineError.cannotConnect {}
+    try #require(pair[1] >= 0)
+    defer { close(pair[1]) }
+    var byte: UInt8 = 0
+    #expect(recv(pair[1], &byte, 1, Int32(MSG_DONTWAIT)) == 0)
+  }
 }
