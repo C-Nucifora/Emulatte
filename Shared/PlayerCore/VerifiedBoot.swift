@@ -72,9 +72,13 @@ enum BootMode: Sendable {
       guard identity?.variant != "release", !features.contains("verified-boot") else {
         throw PlayerError("Choose the developer engine named avo-vmm-dev in Runtime.")
       }
-    case .release:
+    case .release(_, let minimum):
       guard identity?.variant != "developer", features.contains("verified-boot") else {
         throw PlayerError("Choose a release engine that supports verified boot, or update Emulatte.")
+      }
+      // Leaving the limit out would start images that this app must refuse.
+      guard minimum == nil || features.contains("min-rollback") else {
+        throw PlayerError("This engine can't refuse Android images that are too old. Use the built-in engine, or update Emulatte.")
       }
     }
   }

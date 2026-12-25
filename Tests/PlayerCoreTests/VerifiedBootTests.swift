@@ -51,6 +51,10 @@ struct VerifiedBootTests {
       let limited = BootMode.release(key, minimumRollback: 1_796_428_801)
       #expect(
         try limited.arguments(in: folder) == ["--avb-key", file.path, "--avb-min-rollback", "1796428801"])
+      try limited.checkEngine(identity: standard, features: ["verified-boot", "min-rollback"])
+      #expect(throws: PlayerError.self) {
+        try limited.checkEngine(identity: standard, features: ["verified-boot"])
+      }
       // Raising the limit must not make an instance look foreign.
       #expect(limited.state == release.state)
     }

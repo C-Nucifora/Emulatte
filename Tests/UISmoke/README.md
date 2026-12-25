@@ -23,8 +23,9 @@ frame rings for the app displays. It also keeps the display watch open for each
 window and accepts density changes, like a current guest. It reports a release
 engine with verified boot and checks that `--avb-key` supplies the test bytes.
 The driver checks the public key digest in the instance's boot record. No VM
-boots and the simulator checks no image signatures. It knows
-`--avb-min-rollback` and fails if this development build passes it.
+boots and the simulator checks no image signatures. It lists
+`min-rollback`, knows `--avb-min-rollback` and fails if this development build
+passes it.
 
 ## What a pass means
 
