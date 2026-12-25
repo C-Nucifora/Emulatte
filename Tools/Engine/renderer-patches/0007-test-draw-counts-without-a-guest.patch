@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: C-Nucifora <cgnucifora@proton.me>
-Date: Fri, 25 Dec 2026 08:56:03 +1000
+Date: Fri, 25 Dec 2026 11:05:53 +1000
 Subject: [PATCH] test draw counts without a guest
 
 surface_copy_test now checks what a VMM does itself. A
@@ -17,11 +17,15 @@ passes, dynamic renderings, copies, blits, clears and resolves through
 both of the decoder's command readers, presents a swapchain image and
 has the host compose. After each of these it compares the counts and
 reads the color buffer's pixels from a surface copy.
+
+For one submission it takes the driver's place in the queue's dispatch
+table, to see that the count moves once before the driver gets the
+commands and once after.
 ---
  host/CMakeLists.txt              |   21 +
- host/tests/draw_count_test.cpp   | 1373 ++++++++++++++++++++++++++++++
- host/tests/surface_copy_test.cpp |  147 +++-
- 3 files changed, 1534 insertions(+), 7 deletions(-)
+ host/tests/draw_count_test.cpp   | 1462 ++++++++++++++++++++++++++++++
+ host/tests/surface_copy_test.cpp |  147 ++-
+ 3 files changed, 1623 insertions(+), 7 deletions(-)
  create mode 100644 host/tests/draw_count_test.cpp
 
 diff --git a/host/CMakeLists.txt b/host/CMakeLists.txt
@@ -58,10 +62,10 @@ index 10ccd28d85bd4180a40e116e574ab8504e5b3712..8d5424b3507ab1a77e076cfcd12f329d
  
 diff --git a/host/tests/draw_count_test.cpp b/host/tests/draw_count_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c573933058f
+index 0000000000000000000000000000000000000000..4a34a0584f630aae55a33505891680558df85ce7
 --- /dev/null
 +++ b/host/tests/draw_count_test.cpp
-@@ -0,0 +1,1373 @@
+@@ -0,0 +1,1462 @@
 +// Copyright 2026 Emulatte contributors
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -132,6 +136,7 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +
 +// From host/virtio_gpu_format_utils.h and the gallium texture targets.
 +constexpr uint32_t kBgra = 1;
++constexpr uint32_t kDepth16 = 16;
 +constexpr uint32_t kTexture2d = 2;
 +constexpr uint32_t kBindRenderTargetAndSampler = (1u << 1) | (1u << 3);
 +// Every color buffer and every image here has this size and VkFormat.
@@ -205,11 +210,12 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +    uint32_t id;
 +    std::vector<uint8_t> memory;
 +
-+    explicit Resource(uint32_t id) : id(id), memory(size_t{kWidth} * kHeight * 4) {
++    explicit Resource(uint32_t id, uint32_t format = kBgra)
++        : id(id), memory(size_t{kWidth} * kHeight * 4) {
 +        struct stream_renderer_resource_create_args arguments = {};
 +        arguments.handle = id;
 +        arguments.target = kTexture2d;
-+        arguments.format = kBgra;
++        arguments.format = format;
 +        arguments.bind = kBindRenderTargetAndSampler;
 +        arguments.width = kWidth;
 +        arguments.height = kHeight;
@@ -372,6 +378,7 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +    // color buffer's own image.
 +    VkImageCreateFlags flags = 0;
 +    VkImageUsageFlags usage = 0;
++    VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
 +};
 +
 +// The forms of a command: the first one, the one that takes a structure, and
@@ -539,7 +546,8 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +
 +    // What a guest does with a hardware buffer it wants to draw to: an image
 +    // for external memory, the buffer's color buffer as that memory, a view.
-+    Target bind(const Resource& resource) {
++    // A depth buffer gets no view, because nothing here renders to one.
++    Target bind(const Resource& resource, bool depth = false) {
 +        Target target;
 +        target.resource = &resource;
 +        VkExternalMemoryImageCreateInfo external = {
@@ -548,6 +556,13 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +        };
 +        VkImageCreateInfo imageInfo = imageCreateInfo(VK_SAMPLE_COUNT_1_BIT);
 +        imageInfo.pNext = &external;
++        if (depth) {
++            imageInfo.format = VK_FORMAT_D16_UNORM;
++            imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
++                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++            target.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
++        }
 +        // The stream reader runs these on every image a guest creates. They
 +        // turn the guest's kind of external memory into the host's.
 +        mState->transformImpl_VkImageCreateInfo_tohost(&imageInfo, 1);
@@ -570,7 +585,7 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +        CHECK_VK(mState->on_vkBindImageMemory(&mPool, kNoSnapshot, mDevice,
 +                                              unbox_VkImage(target.image),
 +                                              unbox_VkDeviceMemory(target.memory), 0));
-+        target.view = view(target.image);
++        if (!depth) target.view = view(target.image);
 +        return target;
 +    }
 +
@@ -730,6 +745,25 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +        CHECK_VK(mState->on_vkQueueSubmit(&mPool, kNoSnapshot, mQueue, 1, &info, VK_NULL_HANDLE));
 +    }
 +
++    // Submits as above and returns what the resource's count was at the moment
++    // the driver was handed the commands. The test takes the driver's place in
++    // the queue's dispatch table for that one call.
++    uint64_t submitAndLook(VkCommandBuffer commands, const Resource& resource) {
++        VulkanDispatch* driver = dispatch_VkQueue(mQueue);
++        sDriverSubmit = driver->vkQueueSubmit;
++        sLookAt = resource.id;
++        sSeen = 0;
++        driver->vkQueueSubmit = [](VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
++                                   VkFence fence) {
++            sSeen = Count::read(sLookAt);
++            return sDriverSubmit(queue, count, submits, fence);
++        };
++        submit(commands);
++        driver->vkQueueSubmit = sDriverSubmit;
++        CHECK(sSeen, "the submission did not reach the driver");
++        return sSeen;
++    }
++
 +    void endAndSubmit(VkCommandBuffer commands) {
 +        end(commands);
 +        submit(commands);
@@ -753,7 +787,7 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +                                   : theirs ? VK_QUEUE_FAMILY_FOREIGN_EXT
 +                                            : VK_QUEUE_FAMILY_IGNORED,
 +            .image = unbox_VkImage(target.image),
-+            .subresourceRange = kWholeImage,
++            .subresourceRange = {target.aspect, 0, 1, 0, 1},
 +        };
 +        mState->on_vkCmdPipelineBarrier(
 +            &mPool, kNoSnapshot, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -950,6 +984,18 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +        send(commands, stream);
 +    }
 +
++    void clearDepth(VkCommandBuffer commands, const Target& target, float depth) {
++        Commands stream;
++        open(stream, OP_vkCmdClearDepthStencilImage, commands);
++        stream.handle(target.image);
++        stream.word(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++        stream.put(VkClearDepthStencilValue{depth, 0});
++        stream.word(1);
++        stream.put(VkImageSubresourceRange{target.aspect, 0, 1, 0, 1});
++        stream.end();
++        send(commands, stream);
++    }
++
 +    void blit(VkCommandBuffer commands, const Target& from, const Target& to, Form form) {
 +        const VkOffset3D corner = {static_cast<int32_t>(kWidth), static_cast<int32_t>(kHeight), 1};
 +        const VkImageBlit region = {
@@ -1040,6 +1086,11 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +
 +   private:
 +    static constexpr VkSnapshotApiCallHandle kNoSnapshot = kInvalidSnapshotApiCallHandle;
++
++    // For submitAndLook(), whose stand-in is a plain function.
++    static inline PFN_vkQueueSubmit sDriverSubmit = nullptr;
++    static inline uint32_t sLookAt = 0;
++    static inline uint64_t sSeen = 0;
 +
 +    static VkImageCreateInfo imageCreateInfo(VkSampleCountFlagBits samples) {
 +        return {
@@ -1192,6 +1243,21 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +    surfaces.expect(first, kRed, "vkCmdBeginRenderPass");
 +    a.same("showing the buffer");
 +    printf("ok   a render pass counts when it is submitted, and only for its attachment\n");
++
++    // A submission moves the count twice, and the driver gets the commands in
++    // between. So the count has moved before anyone can see the drawing
++    // finish, and a count read after the call was not also read on the way.
++    commands = guest.record();
++    guest.pass(commands, framebuffer, kRed);
++    guest.end(commands);
++    const uint64_t handed = guest.submitAndLook(commands, first);
++    CHECK(handed > a.last, "the count still stood at %llu when the driver got the commands",
++          static_cast<unsigned long long>(handed));
++    a.last = handed;
++    a.moved("the driver's return from the submission");
++    b.same("a render pass on another image");
++    guest.finish();
++    printf("ok   a submission counts before the driver gets it and again after\n");
 +
 +    // The guest shows the buffer again and again without drawing to it, as on
 +    // an idle display, while it goes on drawing elsewhere.
@@ -1366,6 +1432,33 @@ index 0000000000000000000000000000000000000000..acf78ee69686130411a222d815e90c57
 +    surfaces.expect(first, drawn, "the copies");
 +    printf("ok   copies, clears, blits and resolves count for their target only, in %zu forms\n",
 +           guest.forms.size());
++
++    // A depth buffer is a color buffer to the renderer, with a clear of its own.
++    // Only its count is checked. With MoltenVK 1.4.0 the renderer's read back of
++    // a depth buffer did not show what this image of it was cleared to.
++    const Resource depths(304, kDepth16);
++    Count z(depths);
++    const Target depth = guest.bind(depths, /*depth=*/true);
++    commands = guest.record();
++    guest.barrier(commands, depth, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                  /*mine=*/true);
++    guest.endAndSubmit(commands);
++    z.moved("a barrier from the undefined layout");
++    for (const bool apart : {false, true}) {
++        guest.apart = apart;
++        const std::string what = guest.sent("vkCmdClearDepthStencilImage");
++        commands = guest.record();
++        guest.clearDepth(commands, depth, apart ? 0.0f : 1.0f);
++        guest.end(commands);
++        z.same("recording a clear");
++        guest.submit(commands);
++        z.moved(what.c_str());
++        a.same(what.c_str());
++        b.same(what.c_str());
++        guest.finish();
++    }
++    guest.apart = false;
++    printf("ok   a clear of a depth buffer counts\n");
 +
 +    // A secondary command buffer draws when the primary that runs it is
 +    // submitted.
