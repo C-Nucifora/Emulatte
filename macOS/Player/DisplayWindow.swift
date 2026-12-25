@@ -203,8 +203,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       status.isVisible = visible
       surfaces.visibilityChanged(visible)
     }
-    if WindowEvents.shared.update(self), wasVisible && !visible {
+    if let subscriptions = WindowEvents.shared.update(self), wasVisible && !visible {
       input.releaseInput()
+      if !subscriptions.contains(index) { frames.didUnsubscribe() }
       // Rules 20 to 22 of SurfaceProtocol: a hidden window keeps its accepted
       // pool. The producer publishes nothing meanwhile and gives a current frame
       // when this window is seen again, in the same pool. So the pool stays

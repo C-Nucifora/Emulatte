@@ -277,8 +277,7 @@ public final class FrameDisplayView: NSView {
   private func lendHiddenFrame(
     of pool: SurfaceFrames, _ body: @escaping @Sendable (LentFrame?) -> Void
   ) {
-    let interval = hiddenInterval ?? Hidden()
-    hiddenInterval = interval
+    guard let interval = hiddenInterval else { return renderQueue.async { body(nil) } }
     renderQueue.async { [weak interval] in
       guard interval != nil, let slot = pool.drawnSlot else { return body(nil) }
       var copy: FrameSnapshot?
@@ -287,6 +286,11 @@ public final class FrameDisplayView: NSView {
       copy.lend(body)
     }
   }
+
+  /// A hidden view can still have a live stream, for example on an engine
+  /// without display filtering. Only the host knows when it dropped the last
+  /// subscription for this display.
+  package func didUnsubscribe() { hiddenInterval = Hidden() }
 
   /// Called before the host reopens the event stream for this display.
   package func willSubscribe() { hiddenInterval = nil }
@@ -383,6 +387,11 @@ public final class FrameDisplayView: NSView {
 
   private func show(_ next: FramePresenter?, keepPicture: Bool = false) {
     hiddenInterval = nil
+    if !stills.isEmpty {
+      let outstanding = stills
+      stills.removeAll()
+      renderQueue.async { for request in outstanding { request.answer(nil) } }
+    }
     cancelRetry()
     CATransaction.begin()
     CATransaction.setDisableActions(true)

@@ -41,13 +41,15 @@ final class WindowEvents {
     }
   }
 
-  func update(_ window: DisplayWindow) -> Bool {
+  /// Displays that the process still subscribes to, or nil on an unfiltered
+  /// stream. A covered view alone does not establish surface rule 20.
+  func update(_ window: DisplayWindow) -> Set<Int>? {
     let id = ObjectIdentifier(window)
-    guard windows[id] != nil else { return false }
+    guard windows[id] != nil else { return nil }
     if subscriptions.update(id, showing: window.visibleDisplay) {
       updateFrames(path: window.controlPath)
     }
-    return filtered
+    return filtered ? subscriptions.displays : nil
   }
 
   func close(_ window: DisplayWindow) {

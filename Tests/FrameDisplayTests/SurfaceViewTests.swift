@@ -257,7 +257,7 @@ struct SurfaceViewTests {
     try await eventually { log.commands == [.release(waiting)] }
   }
 
-  @Test func aReleasedSlotIsOnlySafeWhileHidden() async throws {
+  @Test func aReleasedSlotIsOnlySafeWhileUnsubscribed() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let frames = try SurfaceFrames(
       surfaceOffer(), handles: surfaceSlots() as CFArray, device: device, send: log.append)
@@ -278,13 +278,32 @@ struct SurfaceViewTests {
         view.lendStill { continuation.resume(returning: $0 != nil) }
       }
     }
+    // The view is off screen, but its event stream still names the display.
+    #expect(await !hasPicture())
+    view.didUnsubscribe()
     #expect(await hasPicture())
     #expect(log.commands == [.release(frame)])
+    view.willSubscribe()
+    #expect(await !hasPicture())
     view.visibility = { true }
     view.stillPatience = .zero
     let visiblePicture = await hasPicture()
     #expect(!visiblePicture)
     #expect(log.commands == [.release(frame), .refresh(frames.id)])
+  }
+
+  @Test func aStillDoesNotFollowTheWindowToAnotherLayout() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let frames = try SurfaceFrames(
+      surfaceOffer(), handles: surfaceSlots() as CFArray, device: device, send: log.append)
+    view.install(frames)
+    view.visibility = { true }
+    view.stillPatience = .seconds(3600)
+    let answers = Mutex<[Bool]>([])
+    view.lendStill { frame in answers.withLock { $0.append(frame != nil) } }
+    #expect(log.commands == [.refresh(frames.id)])
+    try mapRing()
+    try await eventually { answers.withLock { $0 } == [false] }
   }
 
   /// The slot of the last frame may be the one the producer writes next.

@@ -134,15 +134,17 @@ struct SurfaceFramesTests {
     let first = EngineSurfaceFrame(id: frames.id, sequence: 1, slot: 1)
     let second = EngineSurfaceFrame(id: frames.id, sequence: 2, slot: 2)
     #expect(frames.publish(first))
-    let lent = FrameSource.surfaces(frames).lendNewest { _ in
-      let other = FrameSource.surfaces(frames).lendNewest { _ in
+    do {
+      let firstPin = try #require(frames.pinNewest())
+      let read = FrameSource.surfaces(frames).lendNewest { _ in
         #expect(frames.publish(second))
         #expect(log.commands.isEmpty)
       }
-      #expect(other)
+      #expect(read)
+      #expect(firstPin.lend { _ in })
       #expect(log.commands.isEmpty)
+      withExtendedLifetime(firstPin) {}
     }
-    #expect(lent)
     #expect(log.commands == [.release(first)])
     #expect(frames.hasFrame)
     frames.discardPending(retiring: true)
