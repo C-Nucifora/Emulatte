@@ -2329,7 +2329,7 @@ index 0000000000000000000000000000000000000000..0709418548b21f3806a3102c9a5e083a
 +    }
 +}
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04ca8f69c8 100644
+index 0cc7979fb37488ea8329b4d2b55a906cbba9a1ea..b67d8aae3c98ee9f8f7c4c12287fbc5d409d6f56 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -8,6 +8,7 @@ use crate::gnss::Gnss;
@@ -2348,7 +2348,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      /// The modem's SIM and network at the start (`--cellular`; none: no SIM),
      /// until the control socket's `cellular` changes them (modem.rs).
      pub cellular: Option<modem::Service>,
-@@ -92,6 +92,10 @@ pub struct Options {
+@@ -93,6 +93,10 @@ pub struct Options {
      pub local_network: bool,
      /// Emulatte's folder with the windows' leases (virtio/gpu/surfaces.rs).
      pub support: PathBuf,
@@ -2359,7 +2359,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      /// Memory Android has free goes back to the Mac (virtio/balloon.rs).
      pub return_free_memory: bool,
      /// Punch holes in userdata when Android discards sectors.
-@@ -109,17 +113,46 @@ fn keep_bootconfig(instance: &Path, bootconfig: &str) -> io::Result<()> {
+@@ -110,17 +114,46 @@ fn keep_bootconfig(instance: &Path, bootconfig: &str) -> io::Result<()> {
      fs::rename(&partial, instance.join("bootconfig.txt"))
  }
  
@@ -2415,7 +2415,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
  }
  
  /// The instance this process holds, once it does.
-@@ -138,12 +171,15 @@ pub struct UpdateOptions {
+@@ -139,12 +172,15 @@ pub struct UpdateOptions {
      pub label: String,
      /// Go back only if these are the current disks and nothing ran from them.
      pub if_unstarted: Option<u32>,
@@ -2433,7 +2433,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      let done = match images {
          Some(images) => instance::update(&instance::Update { instance, images, label, boot, check }),
          None => instance::revert(instance, &boot, check, *if_unstarted),
-@@ -180,7 +216,8 @@ fn instance_problem(instance: &Path, problem: instance::Problem) -> String {
+@@ -181,7 +217,8 @@ fn instance_problem(instance: &Path, problem: instance::Problem) -> String {
  }
  
  /// Cuttlefish's os_composite disk: A/B boot partitions, vbmeta, super and data.
@@ -2443,7 +2443,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      let image = |name: &str| options.images.join(format!("{name}.img"));
      let local = |name: &str| options.disks.join(format!("{name}.img"));
      let mut specs = Vec::new();
-@@ -194,24 +231,23 @@ fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
+@@ -195,24 +232,23 @@ fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
      specs.push(PartitionSpec { name: "frp".into(), path: local("frp"), read_only: false });
      specs.push(PartitionSpec { name: "metadata".into(), path: local("metadata"), read_only: false });
      specs.push(PartitionSpec { name: "misc".into(), path: local("misc"), read_only: false });
@@ -2475,7 +2475,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      let mut entries = android::parse_bootconfig(vendor);
      let mut set = |k: &str, v: &str| entries.push((k.to_string(), v.to_string()));
      // What Cuttlefish's bootloader and launcher pass (bootconfig_args.cpp).
-@@ -219,12 +255,16 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+@@ -220,12 +256,16 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
      set("androidboot.slot_suffix", "_a");
      set("androidboot.force_normal_boot", "1");
      set("androidboot.serialno", "AVO00001");
@@ -2496,7 +2496,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      set("androidboot.vbmeta.invalidate_on_error", "yes");
      set("androidboot.selinux", "enforcing");
      set("androidboot.serialconsole", "0");
-@@ -369,6 +409,91 @@ impl Write for Tee {
+@@ -370,6 +410,91 @@ impl Write for Tee {
      }
  }
  
@@ -2588,7 +2588,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
  /// EmulatteGuestService accepts shutdown only from the host CID.
  static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
  static WATCH: std::sync::Once = std::sync::Once::new();
-@@ -545,8 +670,10 @@ pub const EXIT_GUEST_REBOOT: i32 = 77;
+@@ -546,8 +671,10 @@ pub const EXIT_GUEST_REBOOT: i32 = 77;
  /// off; it simply ends the process so the daemon can start Android again.
  pub const EXIT_VCPU_FAULT: i32 = 70;
  
@@ -2601,7 +2601,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
  pub const EXIT_NOT_VERIFIED: i32 = 78;
  
  /// Exit code for an instance whose disks were made in another boot state
-@@ -698,13 +825,14 @@ pub fn run(mut options: Options) -> Result<(), String> {
+@@ -699,13 +826,14 @@ pub fn run(mut options: Options) -> Result<(), String> {
      }
      // Before a first start copies gigabytes.
      instance::private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
@@ -2618,7 +2618,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      };
      let prepared = instance::prepare(&request).map_err(|problem| instance_problem(&options.instance, problem))?;
      let instance = INSTANCE.get_or_init(|| prepared);
-@@ -747,7 +875,14 @@ pub fn run(mut options: Options) -> Result<(), String> {
+@@ -748,7 +876,14 @@ pub fn run(mut options: Options) -> Result<(), String> {
      let misc = options.disks.join("misc.img");
      loop {
          clear_recovery_request(&misc)?;
@@ -2634,7 +2634,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
          if read_bcb(&misc).is_some_and(|bcb| bcb_wipes_data(&bcb)) {
              if instance.is_pending() {
                  eprintln!("error: android: wipe: it wants to erase its data after an update. The data from before is untouched");
-@@ -779,11 +914,12 @@ pub fn run(mut options: Options) -> Result<(), String> {
+@@ -780,11 +915,12 @@ pub fn run(mut options: Options) -> Result<(), String> {
      }
  }
  
@@ -2652,7 +2652,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      keep_bootconfig(&options.instance, &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
      let mut initrd = images.ramdisk;
      // Player images carry their own EGL settings. Preserve the signed initramfs.
-@@ -800,7 +936,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -801,7 +937,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
      let milestones = Arc::new(Milestones::default());
      let kernel_log = || -> Box<dyn Write + Send> {
          let log = Tee { log: kernel_file.clone(), clients: Arc::new(Mutex::new(Vec::new())), echo: options.verbose };
@@ -2661,7 +2661,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      };
      let mut machine = Machine::new(options.cpus, options.memory_mib, options.return_free_memory, kernel_log())?;
      if let Some(clusters) = &options.cpu {
-@@ -816,7 +952,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -817,7 +953,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
      let frame_handle = frames.handle();
      let _ = milestones.events.set(frame_handle.clone());
  
@@ -2670,7 +2670,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      if options.verbose {
          for (name, start, size) in disk.layout() {
              eprintln!("[vmm] partition {name:20} at {:>8} MiB, {:>8} KiB", start >> 20, size >> 10);
-@@ -970,7 +1106,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -972,7 +1108,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
          machine.add_virtio(Box::new(Balloon::new()));
      }
  
@@ -2679,7 +2679,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
      let stop = machine.run(&images.kernel, &initrd, &cmdline, options.timeout)?;
      eprintln!("[vmm] {stop:?}");
      Ok(stop)
-@@ -1058,6 +1194,117 @@ mod shutdown_tests {
+@@ -1060,6 +1196,117 @@ mod shutdown_tests {
      }
  }
  
@@ -2797,7 +2797,7 @@ index 46258dbfa91a86b415d206cc820f9d0152ed530a..e8227065ea3fefd317f431f0b5fdda04
  #[cfg(test)]
  mod recovery_request_tests {
      use super::*;
-@@ -1222,6 +1469,48 @@ mod log_tests {
+@@ -1224,6 +1471,48 @@ mod log_tests {
          std::fs::remove_dir_all(&instance).unwrap();
      }
  
@@ -2928,15 +2928,15 @@ index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..7c24d2ef4db880ea3a07f3cbda7e17b4
      fn composite_disk_has_a_valid_gpt_and_routes_partitions() {
          let dir = std::env::temp_dir().join(format!("avo-disk-test-{}", std::process::id()));
 diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
-index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..05e3b7d9accfad3294dab2202c7b006020c2e576 100644
+index 5455bf5d2550e3448338eba3f92afaa2b1e0897e..932cabcf3b8f30e66abee7731f5fe482e8adb4ab 100644
 --- a/engine/hvf/vmm/src/features.rs
 +++ b/engine/hvf/vmm/src/features.rs
 @@ -5,13 +5,15 @@
  //! from before `features` answers with an error, and has none of them.
  
  /// Every word, in alphabetical order.
--pub const FEATURES: [&str; 17] = [
-+pub const FEATURES: [&str; 21] = [
+-pub const FEATURES: [&str; 18] = [
++pub const FEATURES: [&str; 22] = [
      // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
      "camera-facing",
      // A frame event means new pixels, so an idle display sends none (frames.rs).
@@ -2948,7 +2948,7 @@ index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..05e3b7d9accfad3294dab2202c7b0060
      // SIGTERM and the end of the parent ask Android's guest service to shut down.
      "guest-shutdown",
      // One folder for each release, and `avo-vmm state` (instance.rs).
-@@ -24,6 +26,8 @@ pub const FEATURES: [&str; 17] = [
+@@ -24,6 +26,8 @@ pub const FEATURES: [&str; 18] = [
      "loopback-guard",
      // The `milestone` events, if the image sends them (milestones.rs).
      "milestones",
@@ -2956,8 +2956,8 @@ index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..05e3b7d9accfad3294dab2202c7b0060
 +    "min-rollback",
      // `motion` (sensors.rs).
      "motion",
-     // `--instance` and `--runtime` have to be this user's with mode 0700.
-@@ -42,6 +46,12 @@ pub const FEATURES: [&str; 17] = [
+     // Speaker gain and mute at launch and on the control socket.
+@@ -44,6 +48,12 @@ pub const FEATURES: [&str; 18] = [
      // The `surface-…` commands (virtio/gpu/surfaces.rs). They are refused
      // without a renderer that can copy into IOSurfaces.
      "surfaces",
@@ -2992,7 +2992,7 @@ index ec0b02fcf60d6320738e4c6e1008bbe482f466ca..dd980c4bf28f631514ed4ee3fb1589fe
      pub fn is_pending(&self) -> bool {
          self.held.lock().unwrap().ready().waiting.is_some()
 diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
-index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1919d123a 100644
+index f7726a723bcc34df1b7003773578d36226efd1f0..6bc9444ac8bfa5dad2774c46db72888006baf1de 100644
 --- a/engine/hvf/vmm/src/main.rs
 +++ b/engine/hvf/vmm/src/main.rs
 @@ -8,11 +8,13 @@
@@ -3038,7 +3038,7 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
  //! --bluetooth starts that controller as Android's Bluetooth controller
  //! (bluetooth.rs): Avo's own `rootcanal` (scripts/build-bluetooth.sh), or the
  //! Android Emulator's netsimd (Root Canal inside); without it Android's
-@@ -134,6 +142,7 @@ macro_rules! eprintln {
+@@ -135,6 +143,7 @@ macro_rules! eprintln {
  }
  
  mod android;
@@ -3046,19 +3046,19 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
  mod bluetooth;
  mod bus;
  mod camera;
-@@ -176,9 +185,9 @@ fn version() -> String {
+@@ -177,9 +186,9 @@ fn version() -> String {
  }
  
  const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
 -[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
 +[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] \
  [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
--[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
-+[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
+-[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
++[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
         avo-vmm state --instance DIR
         avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
  
-@@ -216,7 +225,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
+@@ -217,7 +226,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
      let mut properties = None;
      let mut shared_dir = None;
      let mut bluetooth = None;
@@ -3068,7 +3068,7 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
      let mut cellular = None;
      let mut cameras = None;
      let mut cpu = None;
-@@ -263,7 +273,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
+@@ -265,7 +275,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
              "--hwc" => hwc = Some(value(i)?),
              "--shared-dir" => shared_dir = Some(PathBuf::from(value(i)?)),
              "--bluetooth" => bluetooth = Some(PathBuf::from(value(i)?)),
@@ -3080,10 +3080,10 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
              "--cellular" => {
                  let text = value(i)?;
                  cellular = modem::Service::parse(&text.split(':').collect::<Vec<_>>()).map_err(|e| format!("bad --cellular: {e}"))?;
-@@ -346,10 +359,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
+@@ -354,10 +367,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
      Ok(Options {
          images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
-         properties, gpu, shared_dir,
+         properties, gpu, shared_dir, output,
 -        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate,
 +        bluetooth, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate,
      })
@@ -3096,7 +3096,7 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
  fn parse_label(text: String) -> Result<String, String> {
      if !instance::is_label(&text) {
          return Err("bad --label (1-128 of A-Z, a-z, 0-9, ., _ and -)".into());
-@@ -360,6 +377,7 @@ fn parse_label(text: String) -> Result<String, String> {
+@@ -368,6 +385,7 @@ fn parse_label(text: String) -> Result<String, String> {
  fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
      let (mut images, mut revert, mut instance, mut label) = (None, false, None, "-".to_string());
      let mut if_unstarted = None;
@@ -3104,7 +3104,7 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
      let mut args = args.iter();
      while let Some(arg) = args.next() {
          let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
-@@ -372,8 +390,8 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+@@ -380,8 +398,8 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
              }
              "--instance" => instance = Some(PathBuf::from(value()?)),
              "--label" => label = parse_label(value()?)?,
@@ -3115,7 +3115,7 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
              other if images.is_none() && !other.starts_with("--") => images = Some(PathBuf::from(other)),
              other => return Err(format!("unknown argument {other}")),
          }
-@@ -384,7 +402,7 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+@@ -392,7 +410,7 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
      if if_unstarted.is_some() && !revert {
          return Err("--if-unstarted needs --revert".into());
      }
@@ -3124,7 +3124,7 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
  }
  
  /// A name `ro.hardware` can hold that is also safe in a bootconfig value and
-@@ -488,9 +506,13 @@ mod tests {
+@@ -496,9 +514,13 @@ mod tests {
          assert_eq!(options.instance, root.join("instance"));
          assert!(parse(&args(&["--disks"])).is_err(), "needs a value");
          assert_eq!(options.shared_dir, None);
@@ -3141,7 +3141,7 @@ index 670110624e998a8b4611f7774b681bcdd8ebbb29..a157f583741b736d73df82a4aeb93be1
          let shared = parse(&args(&["--shared-dir", "/Users/me/Avo Shared"])).unwrap();
          assert_eq!(shared.shared_dir, Some(PathBuf::from("/Users/me/Avo Shared")));
          // Reboots stay in the process unless the daemon asks otherwise.
-@@ -551,6 +573,7 @@ mod tests {
+@@ -566,6 +588,7 @@ mod tests {
          let parse = |line: &str| parse_update(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
          let update = parse("/new --instance /i --avb-key /k --label v2 --avb-min-rollback 7").unwrap();
          assert_eq!((update.images, update.instance, update.label), (Some("/new".into()), PathBuf::from("/i"), "v2".into()));
