@@ -13,9 +13,9 @@ import Testing
     private let cancelled = Mutex(false)
     var isCancelled: Bool { cancelled.withLock { $0 } }
 
-    init() throws {
+    // Like GuestSocket, this only fails once it connects.
+    init() {
       descriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
-      guard descriptor >= 0 else { throw POSIXError(.EIO) }
     }
 
     deinit { Glibc.close(descriptor) }
@@ -155,9 +155,9 @@ struct VirtualCoordinatorSimulatorTests {
   private func exercise(_ runtime: URL, endByEOF: Bool, input: FileHandle) async throws {
     let path = runtime.appending(path: "vsock.sock").path
     let control = VirtualDeviceControl(
-      path: path, features: { ["vdm"] }, makeSocket: { try SimulatorSocket() })
+      path: path, features: { ["vdm"] }, makeSocket: { SimulatorSocket() })
     let coordinator = VirtualWindowCoordinator(control: control, path: path) { _ in
-      try SimulatorSocket()
+      SimulatorSocket()
     }
     let (steps, sink) = AsyncStream.makeStream(of: Step.self)
     let session = Task {
