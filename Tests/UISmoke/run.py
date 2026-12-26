@@ -346,7 +346,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         def cleanup():
             if process.poll() is None:
                 process.kill()
-                process.wait(timeout=5)
+            process.wait(timeout=5)
 
         stack.callback(cleanup)
         running[name] = process
@@ -1345,19 +1345,24 @@ def smoke_home():
     try:
         yield home
     finally:
-        try:
-            directory.cleanup()
-        except OSError as error:
-            if error.errno != errno.ENOTEMPTY:
-                raise
-            # A late write can arrive between the last directory read and
-            # rmdir. Keep its name in the job log even if cleanup succeeds.
-            print("Late writes during smoke cleanup", sorted(str(p.relative_to(home)) for p in home.rglob("*")))
+        # The process stacks have waited for the managers and launchers.
+        # A system service can still write between the last read and rmdir.
+        deadline = time.monotonic() + 5
+        failures = []
+        while True:
             try:
-                if (home / "removal").exists():
-                    check_removed(home / "removal")
-            finally:
                 directory.cleanup()
+                break
+            except OSError as error:
+                remaining = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
+                print("Late writes during smoke cleanup", remaining)
+                if error.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
+                    raise RuntimeError(f"Smoke cleanup left {remaining}") from error
+                if (home / "removal").exists():
+                    with removal_check(failures, "Late writes"):
+                        check_removed(home / "removal")
+                time.sleep(0.2)
+        check(not failures, "\n".join(failures))
 
 
 @contextmanager
