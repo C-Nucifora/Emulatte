@@ -92,7 +92,9 @@ records, update files and downloaded images with their signed installation
 records. These let Emulatte find the instances and finish setup after a
 reinstall. Select an instance again in **Android Runtime**. If you supplied
 your own engine, images or key, choose them again. Camera and local network
-choices stay with each instance you keep.
+choices stay with each instance you keep. Each instance that remains also
+keeps your decision about sharing Android text and controls, even if its
+move to the Trash failed.
 
 If the list changes while the question is open, Emulatte asks again. If a
 current instance has a pending update or cannot be removed, cancel or keep
@@ -121,7 +123,7 @@ are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
 | Support, `ImageStore` and `TestImageStore` | Delete downloaded Android images, manifests, chunks and unfinished downloads. Keep images, keys, renderers and engines you selected elsewhere. |
 | Support, `Controls` and `Window-<domain>.json` | Move game control layouts and drafts to the Trash. Permanently delete window positions. |
 | Support, `Session.json`, its partial writes, `Displays`, `Manager.lock` and `Launchers.lock` | Delete session records, the accessibility grant and display and app lock files after shutdown. |
-| `~/Library/Preferences/<domain>.plist` and `~/Library/Saved Application State/<domain>.savedState` | Clear app and launcher defaults, including window settings, sharing choices, saved locations and the launcher list. Delete saved window state. |
+| `~/Library/Preferences/<domain>.plist` and `~/Library/Saved Application State/<domain>.savedState` | Clear app and launcher defaults, including window settings, saved locations and the launcher list. Keep accessibility choices for remaining instances and marks for protected files. Delete saved window state. |
 | `~/Library/Caches/<domain>` | Delete app and launcher caches, including GPU files and GetApps installers. |
 | The account's temporary folder | Delete Emulatte's marked `ap.XXXXXX` runtime folders, including control, vsock and optional console sockets, the boot public key and frame names. Delete leftover `emulatte-engine-`, `emulatte-key-` and `emulatte-diagnostics-` folders ending in a UUID. Keep unmarked and externally supplied runtime folders. |
 | Shared memory | Normal engine shutdown releases frame buffers named `/avo.<pid>.<display>.<generation>`. Emulatte also cleans up known names on engine exit. Removal never guesses names from old process IDs. |

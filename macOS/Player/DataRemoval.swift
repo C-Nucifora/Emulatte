@@ -7,6 +7,7 @@ extension LibraryDelegate {
     running: Bool, changed: Bool = false, changedFile: URL? = nil, blocked: String? = nil,
     updates: [URL] = [], bytes: (PlayerData.Group) -> Int64
   ) -> (NSAlert, NSButton) {
+    let sharing = "Instances you keep retain your choice about sharing Android text and controls."
     let alert = NSAlert()
     alert.messageText = running ? "Stop Android before removing data" : "Remove Emulatte data?"
     alert.informativeText = running
@@ -16,14 +17,14 @@ extension LibraryDelegate {
 
         With Android instances selected, Emulatte clears their Mac permissions and moves them to the Trash. It permanently deletes downloaded Android images. You can’t recover those images from the Trash.
 
-        If you keep instances, their logs, images and camera and network choices stay. Select an instance again in Android Runtime. Choose any custom engine, images or key again.
+        If you keep instances, their logs, images and camera and network choices stay. \(sharing) Select an instance again in Android Runtime. Choose any custom engine, images or key again.
         """
     if !running, let blocked {
       alert.messageText = "Keep Android instances and remove the other data?"
       alert.informativeText = """
         Nothing has been removed. \(blocked)
 
-        All instances, logs, downloaded Android images and camera and network choices will stay. Select an instance again in Android Runtime. Choose any custom engine, images or key again.
+        All instances, logs, downloaded Android images and camera and network choices will stay. \(sharing) Select an instance again in Android Runtime. Choose any custom engine, images or key again.
 
         Remove Data moves app launchers, game control layouts and drafts to the Trash. It permanently deletes settings, records and caches, turns off Open at Login and clears notifications.
         """
@@ -170,6 +171,9 @@ extension LibraryDelegate {
     let done = NSAlert()
     done.messageText = left.isEmpty ? "Emulatte removed the selected data" : "Some items remain"
     done.informativeText = "You can now move Emulatte itself to the Trash."
+    if plan.hasRemainingInstances {
+      done.informativeText += "\n\nThe remaining instances kept your choice about sharing Android text and controls."
+    }
     if !left.isEmpty {
       let scroll = NSTextView.scrollableTextView()
       scroll.frame.size = NSSize(width: 420, height: 180)
