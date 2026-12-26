@@ -682,16 +682,7 @@ final class A11yTreeTest {
             A11yNode[] nodes = new A11yNode[A11yTree.MAX_NODES - 1];
             for (int i = 0; i < nodes.length; i++) {
                 A11yNode node = nodes[i] = text(i + 1, "\u0001".repeat(i % 2 == 0 ? 60 : 120));
-                node.editable = node.clickable = node.checkable = node.item = true;
-                node.left = node.top = node.right = node.bottom = Integer.MIN_VALUE;
-                node.row = node.column = node.rowSpan = node.columnSpan = Integer.MAX_VALUE;
-                node.range = new A11yNode.Range(-Float.MAX_VALUE, Float.MAX_VALUE, Float.MIN_VALUE);
-                node.actions.addAll(List.of("click", "longClick", "focus", "a11yFocus",
-                        "scrollForward", "scrollBackward", "scrollUp", "scrollDown", "scrollLeft",
-                        "scrollRight", "setText", "setSelection", "expand", "collapse", "dismiss"));
-                for (int j = 0; j < 2; j++) {
-                    node.customActions.add(new A11yNode.CustomAction(Integer.MIN_VALUE, "\u0001"));
-                }
+                fill(node);
             }
             A11yTree.Snapshot tree = build(nodes);
             equal(A11yTree.MAX_NODES, tree.nodes().size());
@@ -1566,6 +1557,20 @@ final class A11yTreeTest {
         A11yNode window = view(A11yNode.WINDOW);
         window.children.addAll(List.of(views));
         return window;
+    }
+
+    /** Gives a node every field and two custom actions, at their longest. */
+    static void fill(A11yNode node) {
+        node.editable = node.clickable = node.checkable = node.item = true;
+        node.left = node.top = node.right = node.bottom = Integer.MIN_VALUE;
+        node.row = node.column = node.rowSpan = node.columnSpan = Integer.MAX_VALUE;
+        node.range = new A11yNode.Range(-Float.MAX_VALUE, Float.MAX_VALUE, Float.MIN_VALUE);
+        node.actions.addAll(List.of("click", "longClick", "focus", "a11yFocus", "scrollForward",
+                "scrollBackward", "scrollUp", "scrollDown", "scrollLeft", "scrollRight", "setText",
+                "setSelection", "expand", "collapse", "dismiss"));
+        for (int i = 0; i < 2; i++) {
+            node.customActions.add(new A11yNode.CustomAction(Integer.MIN_VALUE, "\u0001"));
+        }
     }
 
     static A11yTree.Snapshot build(A11yNode... views) {
