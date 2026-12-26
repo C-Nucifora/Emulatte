@@ -54,6 +54,8 @@ jobs:
 
       - name: Build release engine
         run: |
+          # Rust can also record source paths outside the Cargo registry.
+          export RUSTFLAGS="--remap-path-prefix=$HOME=home"
           archive="$RUNNER_TEMP/avo.tar.gz"
           if [[ -f "$archive" ]]; then
             Tools/Engine/build-avo-vmm.sh "$archive"
