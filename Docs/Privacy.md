@@ -80,7 +80,7 @@ The command-line option `--diagnostics <output.zip>` accepts `--include-apps` an
 
 Save what you need first. To remove one instance, locate it with **Show in Finder**, stop Android, quit Emulatte and move only that folder to the Trash. This removes its apps, accounts and files from Emulatte. Mac preferences, launchers and exported files can remain.
 
-For a full removal, turn off **Open at login**, stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
+For a full removal, turn off **Open at Login**, stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
 
 | Location | What to remove |
 | --- | --- |

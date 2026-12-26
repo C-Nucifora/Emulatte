@@ -103,7 +103,7 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   display ports disconnect and keeps the session. Reopening Lime resumes
   that session. Quitting the manager shuts down the guest and removes the
   session file.
-* With Keep Android ready on and the library open, Android stays awake for
+* With Keep Android Ready on and the library open, Android stays awake for
   13 seconds after the last app closes. The grace period is ten seconds.
   Closing the library then pauses it.
 * Of two copies started at the same moment, one stays and the other quits.
