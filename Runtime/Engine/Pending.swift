@@ -10,9 +10,9 @@ import Synchronization
 /// must not keep a panel, a quit or a command waiting. Time asleep doesn't count.
 /// `Docs/Design/Admission.md` lists what a person sees.
 public enum LinkLimits {
-  /// The engine answers the commands that free a panel in moments, also under
-  /// load. After this long it counts as not answering, until it does.
-  public static let reclaim = Duration.seconds(10)
+  /// The engine answers each command in moments, also under load. While one takes
+  /// longer than this it counts as not answering. `AnswerWatch` keeps the time.
+  public static let engineAnswers = Duration.seconds(10)
   /// How much sooner than the launcher the manager gives up, so that its reason
   /// arrives. That covers a busy Mac on both sides of the link.
   public static let margin = Duration.seconds(2)
