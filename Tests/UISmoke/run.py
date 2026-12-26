@@ -325,6 +325,7 @@ def exercise(driver, output, home, stack, send_input):
     if send_input:
         grid.unlink()
     first_boot = events()[0]
+    check(not first_boot["returnFreeSpace"], "Unexpected --return-free-space on first start")
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
     edit = {"Undo", "Redo", "Cut", "Copy", "Paste", "Select All"}

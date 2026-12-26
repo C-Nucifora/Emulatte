@@ -57,7 +57,24 @@ struct RuntimeGatesTests {
       let saved = InstanceFeatures.load(instance, store: store)
       #expect(saved.image == ["virtio-balloon"])
       #expect(saved.returnFreeMemory)
+      #expect(!saved.returnFreeSpace)
       #expect(!saved.allowLocalNetwork)
+    }
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func returningSpaceNeedsBothTheEngineAndTheSavedChoice(supported: Bool, enabled: Bool) throws {
+    try withInstance { instance, store in
+      var state = InstanceFeatures.load(instance, store: store)
+      #expect(!state.returnFreeSpace)
+      state.returnFreeSpace = enabled
+      try state.save(instance, store: store)
+      let words: Set<String> = supported ? ["return-free-space"] : ["return-free-memory"]
+      let options = RuntimeGates.bootOptions(
+        for: instance, engine: words, cameraAuthorized: false, store: store)
+      #expect(options.arguments == (supported && enabled ? ["--return-free-space"] : []))
+      let other = try store.create(release: nil).id
+      #expect(!InstanceFeatures.load(other, store: store).returnFreeSpace)
     }
   }
 

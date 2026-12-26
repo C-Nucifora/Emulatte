@@ -51,8 +51,8 @@ class SchemaTests(unittest.TestCase):
                 with self.subTest(group=group, name=name):
                     self.assertLessEqual(item.keys(), allowed | {"status", "app"})
                     self.assertIn(item["status"], ENGINES)
-                    self.assertIn(item.get("app"), (None, "main", "held", "network", "guarded"))
-                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "guarded", "optional"))
+                    self.assertIn(item.get("app"), (None, "main", "held", "network", "space", "guarded"))
+                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "space", "guarded", "optional"))
                     if "sim" in item:
                         self.assertIs(item["sim"], True)
                     if group == "features":
@@ -129,6 +129,8 @@ class SwiftSourceTests(unittest.TestCase):
         stages = {"main", "held"} if self.held else {"main"}
         if self.network:
             stages.add("network")
+        if "public let spaceReturn: Bool" in self.files["RuntimeGates"]:
+            stages.add("space")
         if self.guarded:
             stages.add("guarded")
         return {name for name, item in CONTRACT[group].items() if item.get("app") in stages}
@@ -434,6 +436,11 @@ class SimulatorTests(unittest.TestCase):
         source = script.read_text()
         words = subprocess.check_output([sys.executable, "-B", script, "--features"], text=True)
         stages = {"main", "held"} if (script.parent / "instances.py").exists() else {"main"}
+        if "returnFreeSpace=" in source:
+            stages.add("space")
+            self.assertIn('parser.add_argument("--return-free-space", action="store_true")', source)
+            for counter in CONTRACT["features"]["return-free-space"]["diskCounters"]:
+                self.assertIn(f"{counter}=0", source)
         if "allowLocalNetwork=" in source:
             stages.add("network")
         if CONTRACT["activeEngine"] == "guarded" or "args.if_unstarted" in source:

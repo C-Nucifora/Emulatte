@@ -5,6 +5,7 @@ import Foundation
 public struct InstanceFeatures: Codable, Equatable, Sendable {
   public var image: Set<String> = []
   public var returnFreeMemory = false
+  public var returnFreeSpace = false
   public var allowLocalNetwork = false
 
   public init() {}
@@ -13,6 +14,7 @@ public struct InstanceFeatures: Codable, Equatable, Sendable {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     image = try values.decode(Set<String>.self, forKey: .image)
     returnFreeMemory = try values.decode(Bool.self, forKey: .returnFreeMemory)
+    returnFreeSpace = try values.decodeIfPresent(Bool.self, forKey: .returnFreeSpace) ?? false
     allowLocalNetwork = try values.decodeIfPresent(Bool.self, forKey: .allowLocalNetwork) ?? false
   }
 
@@ -28,12 +30,14 @@ public struct InstanceFeatures: Codable, Equatable, Sendable {
 public struct RuntimeGates: Sendable {
   public let camera: Bool
   public let memoryReturn: Bool
+  public let spaceReturn: Bool
   public let localNetworkGuard: Bool
 
   public init(engine: Set<String>, image: Set<String>) {
     // Without both parts, --cameras can leave Android with no working camera.
     camera = engine.contains("camera-facing") && image.contains("external-camera")
     memoryReturn = engine.contains("return-free-memory") && image.contains("virtio-balloon")
+    spaceReturn = engine.contains("return-free-space")
     localNetworkGuard = engine.contains("local-network-guard")
   }
 
@@ -60,6 +64,7 @@ public struct RuntimeGates: Sendable {
     var arguments: [String] = []
     if let camera { arguments += ["--cameras", camera.rawValue] }
     if gates.memoryReturn && saved.returnFreeMemory { arguments.append("--return-free-memory") }
+    if gates.spaceReturn && saved.returnFreeSpace { arguments.append("--return-free-space") }
     if gates.localNetworkGuard && saved.allowLocalNetwork { arguments.append("--allow-local-network") }
     return (camera, arguments)
   }
