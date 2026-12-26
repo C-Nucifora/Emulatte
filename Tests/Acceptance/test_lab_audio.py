@@ -3,16 +3,19 @@
 from array import array
 from math import pi, sin
 from pathlib import Path
+import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Lab"))
 from audio_metrics import Capture, DATA, RATE, SECOND, analyse, continuous, opening
-from audio import AudioLab, check_mute, guarded_tone, media_volume, STEPS, STOP
+from audio import AudioLab, check_mute, MuteGuard, media_volume, STEPS, STOP
 
 
 def tone(hz, peak=4096):
@@ -78,10 +81,12 @@ class OutputMuteTests(unittest.TestCase):
 
     def test_muted_output_allows_playback_and_stops_the_fixture(self):
         device, child = Mock(), Mock()
-        with guarded_tone(device, child):
-            pass
+        with MuteGuard(AudioLab(Mock())) as guard:
+            guard.attach(child)
+            with guard.tone(device):
+                pass
         device.assert_called_once_with(*STOP)
-        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
         self.assertEqual(self.reads, [(1, b"dOut"), (17, b"mute")])
 
     def test_unmuted_before_boot_never_starts_the_guest(self):
@@ -96,7 +101,7 @@ class OutputMuteTests(unittest.TestCase):
     def test_missing_mute_property_refuses_tone(self):
         self.mutes.clear()
         with self.assertRaisesRegex(RuntimeError, "Before tone.*cannot read.*mute.*status"):
-            with guarded_tone(Mock(), Mock()):
+            with MuteGuard(AudioLab(Mock())) as guard, guard.tone(Mock()):
                 self.fail("Started playback without a mute control")
 
     def test_default_device_call_fails(self):
@@ -110,39 +115,88 @@ class OutputMuteTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected Mac mute value"):
             check_mute("Before tone")
 
-    def test_default_device_change_stops_playback(self):
+    def test_unmute_during_guest_boot_kills_engine(self):
         self.outputs = iter([17, 23])
-        device, child = Mock(), Mock()
-        with self.assertRaisesRegex(ValueError, "During playback.*unmuted"):
-            with guarded_tone(device, child) as failed:
-                self.assertTrue(failed.wait(5))
+        killed = threading.Event()
+        child = Mock()
+        child.kill.side_effect = killed.set
+        with self.assertRaisesRegex(ValueError, "During guest boot.*unmuted"):
+            with MuteGuard(AudioLab(Mock())) as guard:
+                guard.confirm("Before guest boot")
+                guard.attach(child)
+                self.assertTrue(killed.wait(5))
         self.assertEqual(self.reads, [(1, b"dOut"), (17, b"mute"), (1, b"dOut"), (23, b"mute")])
-        device.assert_called_once_with(*STOP)
+        child.kill.assert_called_once_with()
 
-    def test_failed_stop_on_unmute_terminates_the_engine(self):
-        self.outputs = iter([17, 17])
+    def test_failed_stop_kills_engine(self):
         child = Mock()
-        child.poll.return_value = None
         device = Mock(side_effect=OSError("adb disconnected"))
-        with patch("audio.sys.stderr"), self.assertRaisesRegex(ValueError, "During playback.*unmuted"):
-            with guarded_tone(device, child) as failed:
-                self.mutes[17] = 0
-                self.assertTrue(failed.wait(5))
+        with self.assertRaisesRegex(OSError, "adb disconnected"):
+            with MuteGuard(AudioLab(Mock())) as guard:
+                guard.attach(child)
+                with guard.tone(device):
+                    pass
         device.assert_called_once_with(*STOP)
-        child.terminate.assert_called_once_with()
+        child.kill.assert_called_once_with()
 
-    def test_lost_mute_control_terminates_a_blocked_guest(self):
-        self.outputs = iter([17, 24])
-        child = Mock()
-        child.poll.return_value = None
-        terminated = threading.Event()
-        child.terminate.side_effect = terminated.set
-        with patch("audio.sys.stderr") as log:
-            with self.assertRaisesRegex(RuntimeError, "During playback.*cannot read.*object 24"):
-                with guarded_tone(Mock(), child):
-                    self.assertTrue(terminated.wait(5))
-            self.assertIn("During playback", log.write.call_args_list[0].args[0])
-        child.terminate.assert_called_once_with()
+    def test_interrupt_and_deadline_kill_even_during_blocked_adb(self):
+        for cause in (KeyboardInterrupt, TimeoutError):
+            with self.subTest(cause=cause), patch("audio.mac_output_muted", return_value=True):
+                lab = AudioLab(Mock())
+                killed = threading.Event()
+                child = Mock()
+                child.kill.side_effect = killed.set
+                with self.assertRaises(cause):
+                    with MuteGuard(lab) as guard:
+                        guard.attach(child)
+                        with guard.tone(Mock(side_effect=cause)):
+                            if cause is KeyboardInterrupt:
+                                lab.interrupted = True
+                            else:
+                                lab.deadline = 0
+                            self.assertTrue(killed.wait(5))
+                child.kill.assert_called_once_with()
+
+    def test_unmute_and_hung_read_kill_engine_that_ignores_sigterm(self):
+        # No audio or VM. Block the caller as if adb start -W never returned.
+        script = """
+import signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("ready", flush=True)
+signal.pause()
+"""
+        for hung in (False, True):
+            with self.subTest(hung=hung), subprocess.Popen(
+                    [sys.executable, "-c", script], stdout=subprocess.PIPE) as child:
+                release = threading.Event()
+                first = True
+
+                def read():
+                    nonlocal first
+                    if first:
+                        first = False
+                        return True
+                    if hung:
+                        release.wait()
+                    return False
+
+                try:
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
+                    error = RuntimeError if hung else ValueError
+                    reason = "no fresh Mac mute reading" if hung else "unmuted"
+                    with patch("audio.mac_output_muted", side_effect=read), self.assertRaisesRegex(error, reason):
+                        with MuteGuard(AudioLab(Mock())) as guard:
+                            guard.attach(child)
+                            with guard.tone(Mock()):
+                                started = time.monotonic()
+                                status = child.wait(timeout=5)
+                                elapsed = time.monotonic() - started
+                    self.assertEqual(status, -signal.SIGKILL)
+                    # Allow scheduler and waitpid overhead on shared runners.
+                    self.assertLess(elapsed, (1.5 if hung else 0.5) + 1.0)
+                finally:
+                    release.set()
+                    child.kill()
 
 
 class SpeakerTests(unittest.TestCase):

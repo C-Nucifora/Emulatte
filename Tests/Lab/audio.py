@@ -62,43 +62,123 @@ def check_mute(stage):
     require(muted, f"{stage}: Mac output is unmuted")
 
 
-@contextmanager
-def guarded_tone(device, child):
-    # adb start -W and control replies can block even when the tone is playing.
-    finished = threading.Event()
-    failed = threading.Event()
-    failure = None
-    stopped = False
+class MuteGuard:
+    """Keep checking from preflight through engine exit, including blocked adb calls."""
 
-    def monitor():
-        nonlocal failure
-        while not finished.wait(0.5):
-            try:
-                check_mute("During playback")
-            except (ValueError, RuntimeError) as error:
-                failure = error
-                failed.set()
-                # Give the normal force-stop a chance. Never wait on a stuck
-                # adb or control call with the owner's speakers unmuted.
-                if (not finished.wait(0.5) or not stopped) and child.poll() is None:
-                    print(f"{error}. Terminating the lab engine", file=sys.stderr, flush=True)
-                    child.terminate()
+    def __init__(self, lab):
+        self.lab = lab
+        self.child = None
+        self.stage = "Before guest boot"
+        self.changed = threading.Condition()
+        self.wake = threading.Event()
+        self.finished = False
+        self.failure = None
+        self.last = 0
+
+    def __enter__(self):
+        self.expires = time.monotonic() + 1.5
+        self.watchdog = threading.Thread(target=self.watch, name="mute-watchdog")
+        # A Core Audio call can hang forever. Never join this reader on teardown.
+        threading.Thread(target=self.read, name="speaker-mute", daemon=True).start()
+        self.watchdog.start()
+        return self
+
+    def __exit__(self, *exc):
+        with self.changed:
+            self.finished = True
+            self.changed.notify_all()
+            self.wake.set()
+        self.watchdog.join()
+        if self.failure is not None:
+            raise self.failure
+
+    def attach(self, child):
+        # Called immediately after Popen, before waiting for Android to boot.
+        with self.changed:
+            self.child = child
+            self.stage = "During guest boot and setup"
+            if self.failure is not None:
+                child.kill()
+                raise self.failure
+
+    def abort(self, error):
+        with self.changed:
+            if self.finished or self.failure is not None:
                 return
+            self.failure = error
+            if self.child is not None:
+                # SIGTERM allows ten seconds of guest shutdown with sound still playing.
+                self.child.kill()
+            self.changed.notify_all()
+            self.wake.set()
 
-    check_mute("Before tone")
-    watcher = threading.Thread(target=monitor, name="speaker-mute")
-    watcher.start()
-    try:
-        yield failed
-    finally:
+    def confirm(self, stage):
+        # Require a new sample taken after the request, even if a read is in flight.
+        with self.changed:
+            self.stage = stage
+            requested = time.monotonic()
+            self.wake.set()
+            self.changed.wait_for(lambda: self.failure is not None or self.last >= requested)
+            if self.failure is not None:
+                raise self.failure
+
+    def read(self):
+        self.wake.wait()
+        while True:
+            with self.changed:
+                if self.finished or self.failure is not None:
+                    return
+                self.wake.clear()
+                started = time.monotonic()
+                stage = self.stage
+            try:
+                check_mute(stage)
+            except (ValueError, RuntimeError) as error:
+                self.abort(error)
+                return
+            with self.changed:
+                if self.finished or self.failure is not None:
+                    return
+                # A delayed answer cannot extend the deadline with stale data.
+                if time.monotonic() >= self.expires:
+                    self.abort(RuntimeError(f"{stage}: no fresh Mac mute reading for 1.5 seconds"))
+                    return
+                self.last = started
+                self.expires = started + 1.5
+                self.changed.notify_all()
+            self.wake.wait(max(0, started + 0.5 - time.monotonic()))
+
+    def watch(self):
+        with self.changed:
+            while not self.finished and self.failure is None:
+                try:
+                    self.lab.timeout()
+                except (KeyboardInterrupt, TimeoutError) as error:
+                    self.abort(error)
+                    return
+                left = self.expires - time.monotonic()
+                if left <= 0:
+                    self.abort(RuntimeError(f"{self.stage}: no fresh Mac mute reading for 1.5 seconds"))
+                    return
+                self.changed.wait(min(left, 0.1))
+
+    def wait(self, seconds):
+        with self.changed:
+            self.changed.wait_for(lambda: self.failure is not None, seconds)
+            if self.failure is not None:
+                raise self.failure
+
+    @contextmanager
+    def tone(self, device):
+        self.confirm("Before tone")
+        self.stage = "During playback"
         try:
+            yield
             device(*STOP)
-            stopped = True
-        finally:
-            finished.set()
-            watcher.join()
-            if failure is not None:
-                raise failure
+        except BaseException as error:
+            # A cancelled lab cannot run adb force-stop. Do not wait for shutdown.
+            self.abort(error)
+            raise
 
 
 def media_volume(device):
@@ -128,11 +208,11 @@ class AudioLab(Lab):
         info = dict(start_s=time.monotonic() - self.started)
         self.report["boots"].append(info)
         events = {}
-        with tempfile.TemporaryDirectory(prefix="audio.") as tmp:
+        with tempfile.TemporaryDirectory(prefix="audio.") as tmp, MuteGuard(self) as guard:
             root = Path(tmp)
             env = dict(AVO_VMM_OUTPUT_WAV=str(wav), AVO_VMM_MUTE="1")
-            check_mute("Before guest boot")
-            with self.engine(root, False, info, extra_env=env) as (child, _, _):
+            guard.confirm("Before guest boot")
+            with self.engine(root, False, info, extra_env=env, on_start=guard.attach) as (child, _, _):
                 log = (root / "engine.log").read_text(errors="replace")
                 require(any(line.startswith("[vmm] recording speaker audio (AVO_VMM_MUTE=1) to ")
                             for line in log.splitlines()),
@@ -154,10 +234,9 @@ class AudioLab(Lab):
                         while time.monotonic_ns() < target:
                             require(child.poll() is None, "Engine exited during tone")
                             remaining = (target - time.monotonic_ns()) / SECOND
-                            if failed.wait(max(0, min(self.timeout(), remaining, 0.5))):
-                                raise RuntimeError("Mac mute check failed")
+                            guard.wait(max(0, min(self.timeout(), remaining, 0.5)))
 
-                    with guarded_tone(device, child) as failed:
+                    with guard.tone(device):
                         events["request"] = time.monotonic_ns()
                         reply = device(*START)
                         require("Status: ok" in reply, f"AudioActivity failed to start: {reply}")
