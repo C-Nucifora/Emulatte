@@ -179,7 +179,7 @@ public struct ImageSource: Sendable {
   /// The store keeps one package, so the download replaces the old release's.
   /// Going back doesn't need it, because the engine keeps the old images.
   func install(
-    _ offer: ImageOffer, dataSizeGiB: Int, tools: InstanceTools? = nil,
+    _ offer: ImageOffer, storageGB: Int, tools: InstanceTools? = nil,
     progress: AsyncStream<ImageProgress>.Continuation
   ) async throws -> InstanceSelection {
     // Finish the stream even if the session lock fails before install starts.
@@ -188,7 +188,7 @@ public struct ImageSource: Sendable {
       throw PlayerError(offer.refusal ?? "This release can't be installed.")
     }
     // Don't download a gigabyte first and then refuse the disk.
-    if offer.instance == nil { try InstanceStore.validateDataSize(dataSizeGiB) }
+    if offer.instance == nil { try AndroidStorage.validate(storageGB) }
     let store = try store()
     let release: ImageRelease
     do {

@@ -207,7 +207,7 @@ public struct InstanceStore: Sendable {
     self.support = support
   }
 
-  var availableSpaceGiB: Int? {
+  var availableSpaceBytes: Int64? {
     // Setup can run before the first instance directory exists.
     var folder = root
     while !FileManager.default.fileExists(atPath: folder.path) {
@@ -218,13 +218,7 @@ public struct InstanceStore: Sendable {
     guard let volume = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
       let bytes = volume.volumeAvailableCapacity, bytes >= 0
     else { return nil }
-    return bytes >> 30
-  }
-
-  static func validateDataSize(_ sizeGiB: Int) throws {
-    guard sizeGiB > 0, sizeGiB <= Int.max >> 30 else {
-      throw PlayerError("Choose a positive whole number of GiB that fits a 64-bit file size.")
-    }
+    return Int64(bytes)
   }
 
   public func directory(_ id: UUID) -> URL {

@@ -5,7 +5,7 @@ import Foundation
 package struct AndroidStorage {
   package static let choicesGB = [16, 32, 64, 128, 256, 512]
   package static let suggestedGB = 64
-  static let bytesPerGB: Int64 = 1_000_000_000
+  package static let bytesPerGB: Int64 = 1_000_000_000
 
   // The largest system image in the twelve lab sets was 1,180,057,600
   // bytes. Leave room for development images without a usable descriptor.

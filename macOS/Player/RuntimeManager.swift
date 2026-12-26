@@ -492,7 +492,6 @@ final class RuntimeManager: NSObject, ObservableObject {
           // There is a downloaded package but the engine found no disks.
           guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
         }
-        invalidNumbers[.newDisk] = nil
         settings = chosen
       }
     }

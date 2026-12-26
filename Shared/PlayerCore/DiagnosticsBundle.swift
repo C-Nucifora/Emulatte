@@ -453,7 +453,7 @@ extension DiagnosticsBundle {
     let runtime: String?
     let cpus: Int
     let memoryMiB: Int
-    let dataSizeGiB: Int
+    let storageGB: Int
     let returnFreeSpace: Bool?
     let displayWidth: Int
     let displayHeight: Int
@@ -470,7 +470,7 @@ extension DiagnosticsBundle {
       images: settings.images.map { _ in "<images>" },
       renderer: settings.rendererFolder(with: bundled).map { _ in "<renderer>" },
       runtime: runtime.map { _ in "<runtime>" },
-      cpus: settings.cpus, memoryMiB: settings.memoryMiB, dataSizeGiB: settings.dataSizeGiB,
+      cpus: settings.cpus, memoryMiB: settings.memoryMiB, storageGB: settings.storageGB,
       returnFreeSpace: record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace,
       displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
       refreshRate: settings.refreshRate)
@@ -559,7 +559,7 @@ extension DiagnosticsBundle {
     var arguments = [
       "cuttlefish", "Images", "--runtime", runtime == nil ? "<temporary>" : "<runtime>",
       "--instance", instance == nil ? "<unselected>" : "<instance>",
-      "--data-size-gib", String(settings.dataSizeGiB), "--cpus", String(settings.cpus),
+      "--data-size-gib", "<calculated at first start>", "--cpus", String(settings.cpus),
       "--mem", String(settings.memoryMiB), "--display", "\(settings.displayWidth)x\(settings.displayHeight)",
       "--refresh-rate", String(settings.refreshRate), "--no-microphone", "--exit-on-reboot",
     ]

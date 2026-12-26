@@ -146,7 +146,7 @@ public final class ImageSourceModel {
       throw error
     }
     return try await source.install(
-      offer, dataSizeGiB: settings.dataSizeGiB, tools: tools, progress: progress)
+      offer, storageGB: settings.storageGB, tools: tools, progress: progress)
   }
 
   public func cancel() {
