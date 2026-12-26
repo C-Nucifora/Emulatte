@@ -380,6 +380,42 @@ struct InstanceStorageTests {
     }
   }
 
+  @Test(arguments: ["backup/userdata.img", "disks-7/copy.img", "backup/older/data"])
+  func copiesAnywhereInTheInstanceCanShareBlocks(path: String) throws {
+    try withInstance { entry, current, _ in
+      let disk = current.appending(path: "userdata.img")
+      let copy = entry.folder.appending(path: path)
+      try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data(repeating: 1, count: 65536).write(to: disk)
+      func scan(_ sharing: (stat) -> InstanceStorage.Sharing) throws -> InstanceStorage {
+        let result = try InstanceStorage.scan(entry, state: nil) { _, name, info in
+          name == InstanceRecord.fileName ? .init(mayShare: false) : sharing(info)
+        }
+        return try #require(result)
+      }
+
+      try FileManager.default.linkItem(at: disk, to: copy)
+      let linked = try scan { _ in .init() }
+      try FileManager.default.removeItem(at: copy)
+      try FileManager.default.copyItem(at: disk, to: copy)
+      let whole = try scan { _ in .init(cloneID: 31) }
+      let changed = try scan { .init(cloneID: UInt64($0.st_ino)) }
+      let unknown = try scan { _ in .init() }
+      let separate = try scan { _ in .init(mayShare: false) }
+
+      for usage in [linked, whole] {
+        #expect(usage.countedSharedSpace)
+        #expect(usage.summary == "Uses \(usage.total.onDisk) on this Mac")
+      }
+      for usage in [changed, unknown] {
+        #expect(!usage.countedSharedSpace)
+        #expect(usage.summary == "Uses up to \(usage.total.onDisk) on this Mac")
+      }
+      #expect(!separate.countedSharedSpace)
+      #expect(separate.summary == "Uses \(separate.total.onDisk) on this Mac")
+    }
+  }
+
   @Test func ignoresVanishedFilesAndRejectsAReplacedInstance() throws {
     try withInstance { entry, current, _ in
       let file = current.appending(path: "super.img")
@@ -416,6 +452,12 @@ struct InstanceStorageTests {
         #expect(changed.mayOverlap)
         #expect(changed.summary.hasPrefix("Uses up to "))
         #expect(changed.sharingNote?.contains("Emulatte can’t tell") == true)
+
+        let backup = entry.folder.appending(path: "backup")
+        try PlayerPaths.privateDirectory(backup)
+        try FileManager.default.moveItem(at: copy, to: backup.appending(path: "old-data"))
+        let moved = try #require(InstanceStorage.measure(entry, state: nil))
+        #expect(moved.summary == "Uses up to \(moved.total.onDisk) on this Mac")
       }
     }
   #endif
