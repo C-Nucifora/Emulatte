@@ -279,11 +279,7 @@ public struct InstanceStore: Sendable {
 
   /// Only the display name changes. Reread the other settings under the record lock.
   func rename(_ entry: InstanceEntry, to name: String, requireIdle: () throws -> Void = {}) throws {
-    let trimmed = InstanceText.cleanedName(name)
-    guard !trimmed.isEmpty else { throw PlayerError("Enter a name with visible characters.") }
-    guard trimmed.count <= InstanceText.maximumNameLength else {
-      throw PlayerError("Choose a name with at most \(InstanceText.maximumNameLength) characters.")
-    }
+    let trimmed = try InstanceText.proposedName(name)
     let previous = InstanceText.cleanedName(entry.record?.name ?? "Android")
     guard trimmed.filter({ !$0.isWhitespace }) != previous.filter({ !$0.isWhitespace }) else {
       throw PlayerError("Enter a different name. Changing only spaces keeps the same name.")
