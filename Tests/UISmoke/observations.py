@@ -74,3 +74,14 @@ def delivered_tap(driver, pid, code, *flags):
         raise TimeoutError(f"Delivering key {code} to {pid}")
     if driver.stdout.readline() != line:
         raise RuntimeError(f"No delivery acknowledgement for key {code} to {pid}")
+
+
+def select_page(wait, tool, pid, page):
+    wait(f"Library row for {page}", lambda: tool("row-state", pid, page))
+    if not tool("select-row", pid, page):
+        raise RuntimeError(f"Missing row for {page}")
+    wait(f"Showing {page}", lambda: tool("row-state", pid, page) == "selected")
+
+
+def status(tool, pid):
+    return json.loads(tool("status-state", pid))

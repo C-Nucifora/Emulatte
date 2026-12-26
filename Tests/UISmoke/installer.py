@@ -75,12 +75,8 @@ def review(manager, tool, wait, texts, simulator):
 
     for name, blocked in (("install-time.apks", False), ("on-demand.apks", True)):
         tool("open-package", manager, FIXTURES / name)
-        try:
-            wait(f"Installer reviewed {name}", lambda: ready(blocked))
-            if not blocked:
-                install()
-            tool("click", manager, "Remove")
-            wait(f"Installer removed {name}", empty)
-        except TimeoutError:
-            print("Installer at timeout", texts("manager"), buttons())
-            raise
+        wait(f"Installer reviewed {name}", lambda: ready(blocked))
+        if not blocked:
+            install()
+        tool("click", manager, "Remove")
+        wait(f"Installer removed {name}", empty)

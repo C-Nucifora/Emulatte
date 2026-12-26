@@ -124,50 +124,39 @@ def configuration(home):
 
 def check_grid(manager, labels, tool, wait):
     """Count columns from the centres of every app button, independently of SwiftUI."""
-    def width():
-        window, = json.loads(tool("inspect", manager))
-        return round(window["frame"][0] / window["scale"])
-
-    def columns():
-        points = json.loads(tool("app-grid", manager, *labels))
-        if len({tuple(point) for point in points}) != len(labels):
+    def layout():
+        window, = observations.windows(tool, manager)
+        if window["count"] != 1 or tool("row-state", manager, "Applications") != "selected":
             return None
-        return sorted({x for x, _ in points})
+        points = json.loads(tool("app-grid", manager, *labels))
+        if len(points) != len(labels) or len({tuple(point) for point in points}) != len(labels):
+            return None
+        width = round(window["frame"][0] / window["scale"])
+        centres = sorted({x for x, _ in points})
+        return width, len(centres), centres[-1] - centres[0]
 
     tool("hid", "focus", manager)
-    wait("Applications page before resize", lambda: tool("select-row", manager, "Applications"))
-    original = width()
-    try:
-        wait("Library columns before resize", columns)
-    except TimeoutError:
-        print("Library windows", tool("state", manager))
-        print("Library buttons", tool("buttons", manager))
-        print("App centres", tool("app-grid", manager, *labels))
-        raise
-    tool("resize", manager, 1100 - original, 0)
-    # AppKit can constrain the window to the runner's screen.
-    wait("Library widened", lambda: width() > original)
-    wide = wait(f"Library columns at {width()} points", columns)
-    tool("resize", manager, 720 - width(), 0)
-    wait("Library narrowed", lambda: width() < original)
-
-    def reflowed():
-        narrow = columns()
-        return narrow if narrow and len(narrow) < len(wide) else None
-
-    try:
-        wait(f"Fewer columns at {width()} points", reflowed)
-    except TimeoutError:
-        print("Final library width and app centres", width(), tool("app-grid", manager, *labels))
-        raise
-    tool("resize", manager, original - width(), 0)
-    wait("Restored library width", lambda: width() == original)
+    observations.select_page(wait, tool, manager, "Applications")
+    original = wait("Library width and columns before resize", layout)
+    tool("resize", manager, 1100 - original[0], 0)
+    # AppKit can constrain the window to the screen. SwiftUI reflows later.
+    # The hosted screen can fit five columns at both widths. Their centres
+    # must spread out even when the column count stays the same.
+    wide = observations.observe(wait, "Grid filled the wider library", layout,
+                                lambda grid: grid[0] > original[0] and grid[1] >= original[1]
+                                and grid[2] > original[2])
+    tool("resize", manager, 720 - wide[0], 0)
+    narrow = observations.observe(wait, "Fewer columns in the narrower library", layout,
+                                  lambda grid: grid[0] < original[0] and grid[1] < original[1])
+    tool("resize", manager, original[0] - narrow[0], 0)
+    observations.observe(wait, "Restored library width and columns", layout,
+                         lambda grid: grid == original)
 
 
 def runtime_footers(home, manager, tool, wait):
     probe = home / "runtime-footer"
     subprocess.run(["swiftc", HERE / "runtime_footer.swift", "-o", probe], check=True)
-    check(tool("select-row", manager, "Android Runtime"), "Missing Android Runtime")
+    observations.select_page(wait, tool, manager, "Android Runtime")
     observations.observe(wait, "Android Runtime controls", lambda: tool("buttons", manager),
                          lambda buttons: "Rename Instance…" in json.loads(buttons))
 
@@ -225,7 +214,7 @@ def runtime_footers(home, manager, tool, wait):
     measure(top)
     tool("resize", manager, width(original) - width(narrow), 0)
     observations.observe(wait, "Restored Runtime page", read, lambda row: width(row) == width(original))
-    check(tool("select-row", manager, "Applications"), "Missing Applications")
+    observations.select_page(wait, tool, manager, "Applications")
     observations.observe(wait, "Back to Applications", lambda: tool("enabled-button", manager, "Refresh"),
                          lambda state: state == "enabled")
 
@@ -296,9 +285,6 @@ def exercise(driver, output, home, stack, send_input):
     def tool(*args):
         return observations.invoke(driver, env, *args)
 
-    if send_input:
-        print("Core Graphics allows posting. Initial pointer", tool("hid", "pointer"))
-
     def start(name, *args, bundle=None, stdin=None, stdout=log):
         if bundle:
             process = Opened(int(tool("open", bundle, *args)))
@@ -361,13 +347,15 @@ def exercise(driver, output, home, stack, send_input):
                 print(tool("hid", "input-state"))
                 print("Plum at timeout", texts("Plum"))
                 sample("Plum", running["Plum"].pid)
-            print("Menu at timeout", tool("items", running["manager"].pid))
-        except (KeyError, subprocess.SubprocessError) as error:
+            if "manager" in running:
+                print("Manager at timeout", state(), inspect("manager"))
+                print("Menu at timeout", tool("items", running["manager"].pid))
+        except (KeyError, subprocess.SubprocessError, observations.Unavailable) as error:
             print(f"Menu unavailable: {error}")
         raise TimeoutError(description)
 
     def inspect(*names):
-        return json.loads(tool("inspect", *(running[name].pid for name in names)))
+        return observations.windows(tool, *(running[name].pid for name in names))
 
     def check_on_top(enabled):
         pid = running["Plum"].pid
@@ -390,18 +378,49 @@ def exercise(driver, output, home, stack, send_input):
         found = json.loads(tool("state", manager))
         return found["titles"], found["regular"]
 
-    def close_library():
-        # The library's title follows the page it shows.
-        titles, _ = state()
-        library = [title for title in titles if title != system]
-        check(len(library) == 1, f"Expected one library window, got {titles}")
-        tool("close", manager, library[0])
+    def library_title(with_system=False):
+        titles, regular = state()
+        # The hosting window starts as Emulatte. The navigation title follows
+        # the selected page only after SwiftUI has updated the detail view.
+        if (regular and len(titles) == 1 + with_system and (system in titles) == with_system
+                and tool("row-state", manager, "Applications")):
+            return next(title for title in titles if title != system)
+
+    def close_library(with_system=False):
+        page = wait("Library is open", lambda: library_title(with_system))
+        tool("close", manager, page)
+        expected = ([system], True) if with_system else ([], False)
+        wait("Library closed with expected Dock policy", lambda: state() == expected)
+
+    def items():
+        return {title for title, enabled in observations.status(tool, manager).items() if enabled}
 
     def texts(label):
         return json.loads(tool("texts", running[label].pid))
 
-    def waiting(label):
-        return any(text.startswith(("Waiting for", "Opening ")) for text in texts(label))
+    def visible(label, row):
+        return row["count"] == 1 and row["title"] == label and row["bundle"] == bundles[label]
+
+    def healthy(label, row):
+        if not visible(label, row):
+            return False
+        shown = json.loads(tool("window-texts", row["pid"], label))
+        return not any(text.startswith(("Waiting for", "Opening ", "Unlock Android", "Android is paused"))
+                       or "trying again" in text for text in shown)
+
+    def presented(label):
+        # Hiding a ring-backed window clears the input size, even though its old
+        # picture remains visible. Editing requires a frame from the new layout.
+        pid = running[label].pid
+        if hosted:
+            tool("hid", "focus", pid)
+            wait(f"{label} can edit controls",
+                 lambda: tool("hid", "focused", pid) == "yes"
+                 and observations.command_state(tool, pid, "Game", "Edit Game Controls…") == "enabled off")
+        wait(f"{label} shows its picture", lambda: healthy(label, inspect(label)[0]))
+
+    def subscribed(port, cursor):
+        return observations.since(events, cursor, lambda e: e.get("subscribed") == [port])
 
     def open_app(label, launch_services=False):
         package = library[label]["package"]
@@ -415,6 +434,9 @@ def exercise(driver, output, home, stack, send_input):
         else:
             start(label, bundle / "Contents/MacOS/PlayerLauncher", "--session", record["id"])
         return "org.local.emulatte.launcher.h" + key
+
+    if send_input:
+        wait("Core Graphics allows posting. Initial pointer", lambda: tool("hid", "pointer"))
 
     # The development build has no bundled engine. Give a disposable copy
     # the two paths a packaged app uses to decide whether to show setup.
@@ -433,10 +455,10 @@ def exercise(driver, output, home, stack, send_input):
         manager = start("manager", app / "Contents/MacOS/Emulatte", "--wake")
         wait("Setup status item", lambda: inspect("manager") and tool("status", manager))
         tool("menu", manager, "Set Up Android…")
-        wait("Image setup", lambda: "Choose Android Folder…" in json.loads(tool("buttons", manager)))
-        buttons = json.loads(tool("buttons", manager))
-        check(("Download Android" in buttons) == configured, buttons)
-        print("Image setup buttons", buttons)
+        heading = "Set up Android" if configured else "Choose Android system files"
+        wait("Image setup", lambda: heading in texts("manager")
+             and "Choose Android Folder…" in (buttons := json.loads(tool("buttons", manager)))
+             and ("Download Android" in buttons) == configured)
         quit("manager")
     del env["EMULATTE_IMAGE_MANIFEST_URL"], env["EMULATTE_IMAGE_PUBLIC_KEY"]
 
@@ -469,6 +491,7 @@ def exercise(driver, output, home, stack, send_input):
     check(not first_boot["returnFreeSpace"], "Unexpected --return-free-space on first start")
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
+    wait("Library opened", library_title)
     edit = {"Undo", "Redo", "Cut", "Copy", "Paste", "Select All"}
     wait("Library Edit menu", lambda: edit | {"Find…"} <= set(json.loads(tool("bar", manager, "Edit"))))
     app_commands = {"Open", "Get Info", "Show in Android Settings", "Force Stop…", "Uninstall…"}
@@ -505,13 +528,13 @@ def exercise(driver, output, home, stack, send_input):
         return title in json.loads(tool("bar", running[label].pid, "Window"))
 
     wait("Lime offers mute", lambda: window_mute_title("Lime", "Mute Android"))
-    wait("Menu bar offers mute", lambda: "Mute Android" in json.loads(tool("items", manager)))
+    wait("Menu bar offers mute", lambda: "Mute Android" in items())
     tool("menu", manager, "Mute Android")
     wait("Engine muted", lambda: any(e.get("outputMuted") is True for e in events())
          and "output-mute on" in commands())
     wait("Lime offers unmute", lambda: window_mute_title("Lime", "Unmute Android"))
     quit("Lime")
-    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    observations.select_page(wait, tool, manager, "Android Runtime")
 
     def runtime_mute(expected):
         observations.observe(wait, f"Android Runtime mute {expected}",
@@ -528,7 +551,7 @@ def exercise(driver, output, home, stack, send_input):
     tool("dismiss-alert", manager, warning, "OK")
     wait("Sound error closed", lambda: warning not in texts("manager"))
     runtime_mute(True)
-    wait("Menu still offers unmute", lambda: "Unmute Android" in json.loads(tool("items", manager)))
+    wait("Menu still offers unmute", lambda: "Unmute Android" in items())
 
     # The engine accepts this change, then disconnects before replying.
     cursor = len(events())
@@ -539,19 +562,23 @@ def exercise(driver, output, home, stack, send_input):
          and observations.since(events, cursor, lambda e: e.get("command") == "output-level"))
     runtime_mute(False)
     wait("Library offers mute again", lambda: "Mute Android" in json.loads(tool("bar", manager, "Android")))
-    wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
+    observations.select_page(wait, tool, manager, "Sharing")
     observations.observe(
         wait, "Sharing explains how to choose accessibility access", lambda: texts("manager"),
         lambda shown: "Turn on VoiceOver or Switch Control to choose whether to share Android text and controls."
         in shown)
-    wait("Allow local network access", lambda: tool("toggle", manager, "allowLocalNetwork"))
-    wait("Network access on", lambda: tool("toggle-state", manager, "allowLocalNetwork") == "1")
-    wait("Menu offers mute again", lambda: "Mute Android" in json.loads(tool("items", manager)))
+    instance_note = Path(first_boot["instance"]) / "Instance.json"
+    wait("Local network access starts off", lambda: tool("toggle-state", manager, "allowLocalNetwork") == "0")
+    check(tool("toggle", manager, "allowLocalNetwork"), "Missing network switch")
+    wait("Local network access saved",
+         lambda: tool("toggle-state", manager, "allowLocalNetwork") == "1"
+         and json.loads(instance_note.read_text())["settings"].get("features", {}).get("allowLocalNetwork"))
+    wait("Menu offers mute again", lambda: "Mute Android" in items())
     Path(str(trace) + ".hold-output").touch()
     tool("menu", manager, "Mute Android")
     wait("Mute awaiting reply", lambda: any(e.get("heldOutput") == "output-mute on" for e in events()))
     tool("menu", manager, "Stop Android")
-    wait("Android stopped", lambda: "Start Android" in json.loads(tool("items", manager)))
+    wait("Android stopped", lambda: not session.exists() and "Start Android" in items())
     close_library()
     # Keep the window checks and their command counts on the second boot.
     trace.rename(output / "first-boot.jsonl")
@@ -565,7 +592,7 @@ def exercise(driver, output, home, stack, send_input):
         grid.unlink()
     wait("Android started muted", lambda: events() and events()[0].get("outputMuted") is True)
     wait("Menu bar offers unmute after restart",
-         lambda: "output-level" in commands() and "Unmute Android" in json.loads(tool("items", manager)))
+         lambda: "output-level" in commands() and "Unmute Android" in items())
     second_boot = events()[0]
     check(second_boot["instance"] == first_boot["instance"], "Restart changed instances")
     check(second_boot["allowLocalNetwork"], "Missing --allow-local-network after restart")
@@ -600,17 +627,32 @@ def exercise(driver, output, home, stack, send_input):
     bundles = {}
     for label in ("Lime", "Plum"):
         bundles[label] = open_app(label, launch_services=label == "Plum")
-        wait(f"{label} opened", lambda: any(e.get("launched") == label for e in events()))
-    first, second = (row["corner"] for row in inspect(*bundles))
-    # Both are centred before the step, and their sizes can differ by a few points.
-    check(all(24 <= b - a <= 32 for a, b in zip(first, second)),
-          f"No cascade from {first} to {second}")
+        wait(f"{label} opened", lambda: any(e.get("launched") == label for e in events())
+             and visible(label, inspect(label)[0]))
+
+    def cascaded(rows):
+        if not all(visible(label, row) for label, row in zip(bundles, rows)):
+            return False
+        first, second = (row["corner"] for row in rows)
+        return all(24 <= b - a <= 32 for a, b in zip(first, second))
+
+    observations.observe(wait, "Launchers cascaded", lambda: inspect(*bundles), cascaded)
     # Separate them so Metal can present both rings.
     places = {"Lime": [40, 70], "Plum": [490, 70]}
     for label, place in places.items():
         tool("place", running[label].pid, *place)
-    for label in places:
-        wait(f"{label} shows its picture", lambda: not waiting(label))
+    launches = {e["launched"]: e for e in events() if "launched" in e}
+    check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
+    dropped = wait("First stream dropped", lambda: next(
+        ((i, e["dropped"]) for i, e in enumerate(events()) if "dropped" in e), None))
+    for label, launch in launches.items():
+        port = launch["port"]
+        cursor = dropped[0] + 1 if dropped[1] == f"subscribe {port}" else 0
+        wait(f"Accepted subscription for {label}", lambda: subscribed(port, cursor))
+        presented(label)
+    wait("Manager subscribed without frames", lambda: "subscribe none" in commands())
+    check("subscribe" not in commands(), commands())
+
     wait("Both windows show mute after restart",
          lambda: all(window_mute_title(label, "Unmute Android") for label in bundles))
     tool("menu", manager, "Unmute Android")
@@ -618,51 +660,42 @@ def exercise(driver, output, home, stack, send_input):
          and any(e.get("outputMuted") is False for e in events()))
     wait("Both windows show sound is back",
          lambda: all(window_mute_title(label, "Mute Android") for label in bundles))
-    launches = {e["launched"]: e for e in events() if "launched" in e}
-    check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
-    for launch in launches.values():
-        command = f"subscribe {launch['port']}"
-        wait(command, lambda: command in commands())
-    dropped = next(e["dropped"] for e in events() if "dropped" in e)
-    wait("Reconnected frame stream", lambda: commands().count(dropped) >= 2)
-    check("subscribe none" in commands() and "subscribe" not in commands(), commands())
-    time.sleep(2)  # Give the compositor time to present both windows before capture.
-    rows = inspect(*bundles)
-    print("On screen", rows)
-    check(len(rows) == 2 and rows[0]["pid"] != rows[1]["pid"], "Expected two live launchers")
-    for (label, bundle), row in zip(bundles.items(), rows):
-        guest = launches[label]
-        check(row["bundle"] == bundle and row["count"] == 1 and row["title"] == label, row)
-        # WindowServer includes the title bar. Its height varies by AppKit version.
-        width, height = row["frame"]
-        title_height = (height - guest["height"]) / row["scale"]
-        check(width == guest["width"] and 20 <= title_height <= 40, (row, guest))
+
+    def positioned(rows):
+        for label, row in zip(bundles, rows):
+            if not healthy(label, row) or row["corner"] != places[label]:
+                return False
+            guest = launches[label]
+            width, height = row["frame"]
+            title_height = (height - guest["height"]) / row["scale"]
+            if width != guest["width"] or not 20 <= title_height <= 40:
+                return False
+        return True
+
+    rows = observations.observe(wait, "On screen", lambda: inspect(*bundles), positioned)
+    check(rows[0]["pid"] != rows[1]["pid"], "Expected two live launchers")
+    for label, row in zip(bundles, rows):
         capture(row["window"], output / f"{label}.png")
 
     controls = {"Edit Game Controls\u2026", "Enable Game Controls", "Shake"}
     captures = {"Save Screenshot", "Copy Screenshot", "Start Recording",
                 "Capture off to protect private content"}
     for label in bundles:
-        def menu_titles(name):
-            return set(json.loads(tool("bar", running[label].pid, name)))
+        def menu(name, required, forbidden=()):
+            observations.observe(wait, f"{label} {name} menu",
+                                 lambda: set(json.loads(tool("bar", running[label].pid, name))),
+                                 lambda titles: required <= titles and titles.isdisjoint(forbidden))
 
-        wait(f"{label} Edit menu", lambda: edit | {"Delete"} <= menu_titles("Edit"))
-        check("Find…" not in menu_titles("Edit"), "Find belongs to the library")
-        wait(f"{label} application menu",
-             lambda: {"Settings…", "Services"} <= menu_titles("application"))
-        wait(f"{label} Android menu", lambda: "Back" in menu_titles("Android"))
-        wait(f"{label} View menu", lambda: {"Show Frame Rates", "Size"} <= menu_titles("View"))
-        wait(f"{label} Window menu",
-             lambda: {"Bring All to Front", "Rotate", "Always on Top"} <= menu_titles("Window"))
-        wait(f"{label} Help menu", lambda: "Get Apps" in menu_titles("Help"))
-        wait(f"{label} game menu", lambda: controls <= menu_titles("Game"))
-        check("Show Frame Rates" not in menu_titles("Game"), "Frame rates still in Game")
-        file = menu_titles("File")
-        check("Back" not in file, file)
-        check({"Reopen App", "Save"} <= file and captures.isdisjoint(file), file)
+        menu("Edit", edit | {"Delete"}, {"Find…"})
+        menu("application", {"Settings…", "Services"})
+        menu("Android", {"Back"})
+        menu("View", {"Show Frame Rates", "Size"})
+        menu("Window", {"Bring All to Front", "Rotate", "Always on Top"})
+        menu("Help", {"Get Apps"})
+        menu("Game", controls, {"Show Frame Rates"})
+        menu("File", {"Reopen App", "Save"}, captures | {"Back"})
 
     port = launches["Plum"]["port"]
-    check([row["corner"] for row in rows] == list(places.values()), rows)
     if send_input:
         simulator.call("test.hold", port=port, firstFrame=True)
     before_resize = len(events())
@@ -673,10 +706,16 @@ def exercise(driver, output, home, stack, send_input):
     height = launches["Plum"]["height"] + dy
     final = f"display {port} {width} {height} 60"
     turns = []
-    wait("Final display size", lambda: final in commands())
-    resized, = inspect("Plum")
     old_width, old_height = rows[1]["frame"]
-    check(resized["frame"] == [old_width + dx, old_height + dy], resized)
+
+    def resize_complete():
+        if not observations.since(events, before_resize, lambda e: e.get("command") == final):
+            return None
+        row, = inspect("Plum")
+        if visible("Plum", row) and row["frame"] == [old_width + dx, old_height + dy]:
+            return row
+
+    resized = wait("Final display and window size", resize_complete)
     if send_input:
         start("input", driver, "hid", "events", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         with running["input"].stdin, running["input"].stdout:
@@ -703,9 +742,9 @@ def exercise(driver, output, home, stack, send_input):
         check(launch["launched"] == "Plum" and launch["port"] == port
               and launch["id"] == current["id"]
               and (launch["width"], launch["height"]) == (width, height), (current, launch))
-        wait("Plum finished reopening", lambda: not waiting("Plum"))
-        after = inspect("Plum")
-        check(after == [resized], (resized, after))
+        wait("Plum finished reopening",
+             lambda: inspect("Plum") == [resized] and healthy("Plum", resized)
+             and observations.command_state(tool, resized["pid"], "File", "Reopen App") == "enabled off")
         check_lease(session, port, owner)
         check_on_top(False)
         tool("command", resized["pid"], "Window", "Always on Top")
@@ -749,14 +788,22 @@ def exercise(driver, output, home, stack, send_input):
         wait("Plum saved landscape", lambda: placed(height, width, False))
         wait("Landscape is drawn", ready_to_rotate)
         tool("command", pid, "Window", "Lock Aspect Ratio")
+        wait("Landscape aspect locked", lambda: placed(height, width, True)
+             and observations.command_state(tool, pid, "Window", "Lock Aspect Ratio") == "enabled on")
         rotate(final)
         wait("Plum saved portrait and turned its lock", lambda: placed(width, height, True))
 
         # Android can insist on portrait. Expect exactly one correction.
+        def display():
+            return next((d for d in simulator.call("displays")["displays"] if d["port"] == port), None)
+
+        wait("Portrait is drawn", ready_to_rotate)
+        portrait = wait("Current portrait display", display)
         simulator.call("test.portrait", port=port)
         rotate(landscape, final)
-        wait("Portrait is drawn again", ready_to_rotate)
-        wait("Plum kept its portrait lock", lambda: placed(width, height, True))
+        observations.observe(wait, "Corrected portrait drawn with its lock", display,
+                             lambda d: d["id"] != portrait["id"] and (d["width"], d["height"]) == (width, height)
+                             and placed(width, height, True) and ready_to_rotate(), before=portrait)
         simulator.call("test.portrait")
         tool("command", pid, "Window", "Lock Aspect Ratio")
         wait("Plum restored its unlocked placement",
@@ -764,44 +811,48 @@ def exercise(driver, output, home, stack, send_input):
 
     # Restoring starts a new frame stream. The old picture stays visible but
     # cannot take touches until a new frame has been presented.
-    subscription = f"subscribe {port}"
-    starts = commands().count(subscription)
+    def release_since(port, cursor):
+        return observations.since(events, cursor, lambda e: e.get("unsubscribed") == [port])
 
-    def releases(port=port):
-        return sum(event.get("unsubscribed") == [port] for event in events())
+    def restore(hide, show):
+        pid = running["Plum"].pid
+        cursor = len(events())
+        tool(hide, pid)
+        wait(f"{hide} released Plum's stream",
+             lambda: inspect("Plum")[0]["count"] == 0 and release_since(port, cursor))
+        cursor = len(events())
+        tool(show, pid)
+        wait(f"{show} restored Plum's stream",
+             lambda: subscribed(port, cursor) and healthy("Plum", row := inspect("Plum")[0])
+             and (not hosted or row["floating"]))
+        presented("Plum")
 
-    before = releases()
-    tool("minimize", running["Plum"].pid)
-    wait("Minimized window released its stream", lambda: releases() > before)
-    tool("restore", running["Plum"].pid)
-    wait("Restored window subscribed again", lambda: commands().count(subscription) > starts)
+    restore("minimize", "restore")
     if hosted:
-        wait("Restored Plum still floats", lambda: inspect("Plum")[0].get("floating"))
-        tool("hide", running["Plum"].pid)
-        wait("Hidden Plum left the screen", lambda: inspect("Plum")[0]["count"] == 0)
-        tool("unhide", running["Plum"].pid)
-        wait("Unhidden Plum still floats", lambda: inspect("Plum")[0].get("floating"))
+        restore("hide", "unhide")
 
-    tool("menu", manager, "Pause Android")
-    wait("Menu pause", lambda: "pause" in commands())
-    tool("menu", manager, "Resume Android")
-    wait("Menu resume", lambda: "resume" in commands())
+    def change_phase(action, command, expected):
+        cursor = len(events())
+        tool("menu", manager, action)
+        wait(action, lambda: observations.since(events, cursor, lambda e: e.get("command") == command)
+             and expected in items())
+
+    change_phase("Pause Android", "pause", "Resume Android")
+    change_phase("Resume Android", "resume", "Pause Android")
+    for label in bundles:
+        presented(label)
     capture(resized["window"], output / "resized.png")
-    for label in ("Lime", "Plum"):
-        print(f"Text in {label}", texts(label))
     # An engine that takes each connection and drops it again must not leave a window mute.
     refuse = Path(f"{trace}.refuse")
-
-    def complains(label):
-        return any("trying again" in text for text in texts(label))
-
-    check(not complains("Plum"), "Plum reported a failure too early")
     refuse.touch()
-    for label in ("Lime", "Plum"):
-        wait(f"{label} reported its lost stream", lambda: complains(label))
+    for label in bundles:
+        wait(f"{label} reported its lost stream",
+             lambda: any("trying again" in text for text in texts(label)))
+    cursor = len(events())
     refuse.unlink()
-    for label in ("Lime", "Plum"):
-        wait(f"{label} recovered by itself", lambda: not complains(label))
+    for label in bundles:
+        wait(f"{label} recovered by itself", lambda: subscribed(launches[label]["port"], cursor)
+             and healthy(label, inspect(label)[0]))
     quit("Plum")
     if hosted:
         # Count through close so a second, delayed launch cannot pass the wait.
@@ -812,8 +863,8 @@ def exercise(driver, output, home, stack, send_input):
         profile.parent.rmdir()
     changes = [line for line in commands() if line.startswith(f"display {port} ")]
     check(changes[1:] == [final, *turns, f"display {port} off"], changes)
-    check(commands().count("pause") == 1 and inspect("Lime") == rows[:1],
-          "Lime did not stay open and running")
+    wait("Lime stayed open and running",
+         lambda: commands().count("pause") == 1 and inspect("Lime") == rows[:1])
     quit("Lime")
     wait("Last close paused Android", lambda: commands().count("pause") == 2)
     lifecycle = [line for line in commands() if line in ("pause", "resume")
@@ -837,6 +888,7 @@ def exercise(driver, output, home, stack, send_input):
     again = [e for e in events() if e.get("launched") == "Lime"][-1]
     enable = f"surface-enable 1 {again['port']} {record['id']}"
     wait("Window asked for surface frames", lambda: enable in commands())
+    presented("Lime")
     tool("quit", running["Lime"].pid)  # As from the Dock, with the window still open.
     gone("Lime", LAUNCHER_EXIT)
     # Once, for its own display and this session. No pool came, so the ring carried the frames.
@@ -844,47 +896,56 @@ def exercise(driver, output, home, stack, send_input):
     wait("Second idle pause", lambda: commands().count("pause") == 3)
     # With the library open, Android must outlast the ten second grace period.
     tool("menu", manager, "Keep Android Ready")
-    menu = json.loads(tool("items", manager))
-    check({"✓ Keep Android Ready", "Open at Login", "Settings…", "About Emulatte"} <= set(menu), menu)
+    wait("Keep Android Ready is checked",
+         lambda: {"✓ Keep Android Ready", "Open at Login", "Settings…", "About Emulatte"} <= items())
     # A second copy hands over to the first. For a launcher it only gets out of the way.
     start("second", PROGRAM, "--wake")
     gone("second", 20)
-    check(state() == ([], False), "A launcher's copy opened a window")
+    check(wait("Manager state after wake", state) == ([], False), "A launcher's copy opened a window")
     start("second", PROGRAM)
     gone("second", 20)
-    wait("Library opened for a second copy", lambda: state()[0])
+    wait("Library opened for a second copy", lambda: library_title() and "Resume Android" in items())
     check(json.loads(session.read_text()) == record, "A second copy disturbed the session")
-    tool("menu", manager, "Resume Android")
+    change_phase("Resume Android", "resume", "Pause Android")
     wait("Resumed from the menu", lambda: commands().count("resume") == 3)
     open_app("Lime")
     wait("Lime opened over the library",
          lambda: sum(e.get("launched") == "Lime" for e in events()) == 3)
+    presented("Lime")
     quit("Lime")
-    time.sleep(13)
-    check(commands().count("pause") == 3, "Android paused under an open library")
+    # Observe the whole grace period starting when the last launcher has exited.
+    until = time.monotonic() + 13
+
+    def stayed_running():
+        check(commands().count("pause") == 3, "Android paused under an open library")
+        check(library_title(), "Library closed during the grace period")
+        return time.monotonic() >= until
+
+    wait("Open library kept Android running for 13 seconds", stayed_running)
     close_library()
     wait("Closing the library paused Android", lambda: commands().count("pause") == 4)
     # Android System needs the menu bar and the Dock icon, with or without the library.
-    check(state() == ([], False), "The background manager kept its Dock icon")
+    wait("Manager returned to the background", lambda: state() == ([], False))
     tool("menu", manager, "Show Android System")
     wait("Android System opened alone", lambda: state() == ([system], True))
-    system_menu = json.loads(tool("bar", manager, "Window"))
-    check({"Always on Top", "Rotate"}.isdisjoint(system_menu), system_menu)
-    system_view = json.loads(tool("bar", manager, "View"))
-    check("Actual Size" in system_view and "Size" not in system_view, system_view)
+    observations.observe(wait, "Android System Window menu",
+                         lambda: set(json.loads(tool("bar", manager, "Window"))),
+                         lambda menu: "Application Library" in menu
+                         and menu.isdisjoint({"Always on Top", "Rotate"}))
+    observations.observe(wait, "Android System View menu",
+                         lambda: set(json.loads(tool("bar", manager, "View"))),
+                         lambda menu: "Actual Size" in menu and "Size" not in menu)
     # The manager's own window shows display 0 and asks like any other.
     wait("Android System asked for surface frames",
          lambda: f"surface-enable 1 0 {record['id']}" in commands())
     tool("menu", manager, "Open Library")
-    wait("Library joined it", lambda: len(state()[0]) == 2)
-    close_library()
-    wait("Library closed", lambda: state()[0] == [system])
-    time.sleep(1)
-    check(state() == ([system], True), "Closing the library hid the menus of Android System")
+    close_library(with_system=True)
     # Read the saved frames before reopening can overwrite them. Keep the two
     # driver calls out of the interval between the pause and the wake requests.
-    saved = {label: tool("placement", bundle, library[label]["package"], library[label]["activity"])
-             for label, bundle in bundles.items()}
+    saved = wait("Placements before reopening", lambda: {
+        label: tool("placement", bundle, library[label]["package"], library[label]["activity"])
+        for label, bundle in bundles.items()
+    })
     tool("close", manager, system)
     wait("Android System closed", lambda: state() == ([], False))
     wait("Closing Android System paused Android", lambda: commands().count("pause") == 5)
@@ -893,17 +954,27 @@ def exercise(driver, output, home, stack, send_input):
     for label in ("Lime", "Plum"):
         open_app(label, launch_services=label == "Plum")
     wait("Both apps opened again", lambda: sum("launched" in e for e in events()) == opened + 2)
-    windows = {label: next(iter(inspect(label)), {}) for label in places}
-    corners = {label: row.get("corner") for label, row in windows.items()}
-    history = events()
-    if corners != places or (hosted and windows["Plum"].get("frame") != resized["frame"]):
+    windows = {}
+
+    def restored():
+        windows.update(zip(places, inspect(*places)))
+        for (label, row), old in zip(windows.items(), rows):
+            if not visible(label, row) or row["corner"] != places[label] or row["pid"] == old["pid"]:
+                return False
+        return not hosted or windows["Plum"]["frame"] == resized["frame"]
+
+    try:
+        wait("Both windows restored their placements", restored)
+    except TimeoutError:
+        corners = {label: row.get("corner") for label, row in windows.items()}
+        history = events()
         raise RuntimeError(
             f"Windows forgot their places. Expected corners {places}, actual {corners}.\n"
             f"Expected Plum frame {resized['frame']}, reopened windows {windows}.\n"
             f"Saved AppKit frames before reopening {saved}.\n"
             f"engine.jsonl\n{window_history(history, len(before_open))}")
     if hosted:
-        reopened = [e for e in history if "launched" in e][opened:]
+        reopened = [e for e in events() if "launched" in e][opened:]
         plum, = (e for e in reopened if e["launched"] == "Plum")
         check((plum["width"], plum["height"]) == (width, height), (plum, width, height))
         pid = running["Plum"].pid
@@ -928,8 +999,10 @@ def exercise(driver, output, home, stack, send_input):
         start_mode = len(commands())
         tool("full-screen", pid, "on")
         wait("Plum entered full screen",
-             lambda: any(line.startswith(prefix) and line != windowed
-                         for line in commands()[start_mode:]))
+             lambda: tool("full-screen-state", pid) == "on"
+             and any(line.startswith(prefix) and line != windowed and len(line.split()) == 5
+                     and all(field.isdigit() for field in line.split()[2:])
+                     for line in commands()[start_mode:]))
         wait("Always on Top disabled and checked in full screen",
              lambda: tool("command-state", pid, "Window", "Always on Top") == "disabled on")
         wait("Rotate disabled in full screen",
@@ -937,7 +1010,8 @@ def exercise(driver, output, home, stack, send_input):
         wait("Size opens with its presets disabled in full screen", full_screen_sizes)
         start_mode = len(commands())
         tool("full-screen", pid, "off")
-        wait("Plum left full screen", lambda: windowed in commands()[start_mode:])
+        wait("Plum left full screen", lambda: windowed in commands()[start_mode:]
+             and tool("full-screen-state", pid) == "off")
         check_on_top(True)
         tool("command", pid, "Window", "Always on Top")
         check_on_top(False)
@@ -974,27 +1048,46 @@ def exercise(driver, output, home, stack, send_input):
     def look(name):
         path = output / f"{name}.png"
         capture(lime["window"], path)
-        check(not waiting("Lime"), f"Lime is waiting for its display when {name}")
-        return json.loads(tool("colour", path)) if path.exists() else None
+        if path.exists():
+            return wait(f"Colour when {name}", lambda: json.loads(tool("colour", path)))
 
-    lime, = inspect("Lime")
-    port = [e for e in events() if e.get("launched") == "Lime"][-1]["port"]
-    time.sleep(2)
-    before, covered = look("uncovered"), releases(port)
+    port = next(e["port"] for e in reversed(events()) if e.get("launched") == "Lime")
+
+    def active():
+        return next(("subscribed" in e for e in reversed(events())
+                     if e.get("subscribed") == [port] or e.get("unsubscribed") == [port]), False)
+
+    wait("Lime has an active stream", active)
+    presented("Lime")
+    lime = windows["Lime"]
+    before = look("uncovered")
+    check(before is None or any(before), "Lime has a black picture")
+    covered = len(events())
     tool("menu", manager, "Show Android System")
-    wait("Android System opened", lambda: state()[0] == [system])
+    wait("Android System opened", lambda: state() == ([system], True))
     tool("resize", manager, 80, 60)
     tool("place", manager, 10, 40)
-    wait("Covered window released its stream", lambda: releases(port) > covered)
-    time.sleep(1)
+
+    def obscured():
+        cover, beneath = inspect("manager", "Lime")
+        if (cover.get("title") != system or cover.get("corner") != [10, 40]
+                or beneath != lime or not release_since(port, covered) or active()):
+            return False
+        scale = cover["scale"]
+        return all(start <= edge and start + size / scale >= edge + extent / scale
+                   for start, size, edge, extent in zip(cover["corner"], cover["frame"],
+                                                        lime["corner"], lime["frame"]))
+
+    wait("Android System covered Lime and released its stream", obscured)
+    wait("Lime retained its picture", lambda: healthy("Lime", lime))
     during = look("covered")
     print("Covered window", before, during)
     check(during == before, "A covered window lost its picture")
-    starts = commands().count(f"subscribe {port}")
+    cursor = len(events())
     tool("close", manager, system)
-    wait("Uncovered window subscribed again",
-         lambda: commands().count(f"subscribe {port}") > starts)
-    wait("Lime presented a frame after uncovering", lambda: not waiting("Lime"))
+    wait("Uncovered Lime subscribed again",
+         lambda: state() == ([], False) and subscribed(port, cursor) and active())
+    presented("Lime")
     check(look("uncovered again") == before, "An uncovered window has no picture")
     if hosted:
         # Measure inside the launcher. Menu tracking, AX reads and Space
