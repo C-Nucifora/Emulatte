@@ -11,6 +11,9 @@
 # gives macOS at most 250 MB to write, usually about 25 MB, and the hunt stops
 # by itself when less than 500 MB are left. See the engine guide.
 # Set OUT to a new folder for the log and the disks with something wrong.
+# Set KEEP to a folder for the program. It has the commit in its name, and the
+# next run of the same commit uses it and builds nothing. MODE `build` only
+# builds it, for example on another day.
 set -euo pipefail
 
 usage="Usage: $0 mode seconds hits budget-gb [avo.tar.gz]"
@@ -41,10 +44,38 @@ work=$(mktemp -d /tmp/avo.XXXXXXXX)
         grep -E 'File System Personality|Solid State|Protocol|Device Location|FileVault|Encrypted|Volume Free|Container Free|Virtual'
 } 2>&1 | tee "$OUT/machine.txt" || true
 
-"$root/Tools/Engine/engine-source.sh" checkout "$work/engine" "${@:5}"
-cd "$work/engine/engine/hvf"
-program=$(cargo test -p avo-vmm --bin avo-vmm --locked --no-run --message-format=json |
-    python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "avo-vmm"][-1])')
+commit=$(git -C "$root" rev-parse HEAD)
+program=
+if [[ -n ${KEEP:-} ]]; then
+    if [[ -n $(git -C "$root" status --porcelain -- Tools ThirdParty) ]]; then
+        echo "KEEP needs a checkout without changes" >&2
+        exit 2
+    fi
+    mkdir -p "$KEEP"
+    program=$(cd "$KEEP" && pwd -P)/hunt-$commit
+fi
+if [[ -z $program || ! -x $program ]]; then
+    "$root/Tools/Engine/engine-source.sh" checkout "$work/engine" "${@:5}"
+    # Without debug data and the cache for the next build, which nobody uses.
+    built=$(cd "$work/engine/engine/hvf" &&
+        CARGO_TARGET_DIR=$work/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+            cargo test -p avo-vmm --bin avo-vmm --locked --no-run --message-format=json |
+        python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "avo-vmm"][-1])')
+    du -sk "$work" | awk '{ printf "the checkout and the build take %d MB\n", $1 / 1000 }' | tee -a "$OUT/machine.txt"
+    if [[ -n $program ]]; then
+        # Only whole under its name.
+        cp "$built" "$program.part"
+        mv "$program.part" "$program"
+        # Nothing is read from the build any more, so the hunt has its room.
+        rm -rf "$work/engine" "$work/target"
+    else
+        program=$built
+    fi
+else
+    echo "using $program" | tee -a "$OUT/machine.txt"
+fi
+[[ $mode != build ]] || exit 0
+cd "$work"
 TMPDIR=$work AVO_HUNT=$mode AVO_HUNT_SECONDS=$seconds AVO_HUNT_HITS=$hits AVO_HUNT_KEEP=$OUT RUST_BACKTRACE=1 \
     "$program" --exact virtio::block::tests::punch::hunt::hunt --ignored --nocapture 2>&1 | tee "$OUT/hunt.txt"
 grep -E '^===== (plain|places):' "$OUT/hunt.txt"

@@ -856,6 +856,7 @@ The numbers are the seconds, how many finds end it, and the budget in GB for eve
 
 - **A round of 25 kills gives macOS at most 250 MB to write.** That is a new file of 4 MiB and every write of up to 1,000 steps after each kill was due. A test computes it from the steps themselves. If a kill comes later than that, the hunt ends. A usual round is about 25 MB. APFS adds its own bookkeeping, which nobody has measured.
 - **The hunt asks before each round and stops when less than 500 MB are left**, which is two of the largest rounds. Then it prints its count.
+- **Build once.** Set `KEEP` to a folder and the program stays there under the commit's name. The next run of the same commit uses it, and then only the hunt writes. `KEEP=folder Tools/Engine/hunt-kills.sh build 1 1 2` only builds it.
 - **The checkout and the build have no such bound.** The guard looks once a second and ends them at the budget, so they can go over by what is written in that second and what macOS still has to write.
 - If the guard can't read the counter, a disk goes away or the guard itself ends, everything ends within about a second.
 - Three finds keep at most 25 MB in the output folder. The working files in `/tmp` go at the end.
