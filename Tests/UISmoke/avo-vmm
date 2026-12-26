@@ -163,6 +163,17 @@ class WindowSimulator(Simulator):
         if line.startswith("surface-enable 1 "):
             return
         if line.startswith("update-confirm "):
+            fixture = Path(self.trace.name + ".instance")
+            reply = instance_reply(fixture)
+            if reply == "early":
+                fixture.write_text("delayed")
+                raise ValueError("Android has not started from these disks yet")
+            if reply in ("missing", "delayed"):
+                if reply == "delayed":
+                    fixture.write_text("ready")
+                raise ValueError("no data milestone: waiting")
+            if reply == "replace-on-confirm":
+                raise ValueError("replaced: disk folder changed")
             # The driver makes this file to stand for a disk that can't take the manifest.
             unsaved = Path(self.trace.name + ".unsaved").exists()
             # This one for a confirm that comes before Android runs. The engine listens
@@ -449,12 +460,20 @@ def main():
         engine.log(stopped=True, state=instances.state_of(held))
 
 
+def instance_reply(path):
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return ""
+
+
 if __name__ == "__main__":
     # The UI walk can give this simulator replies from the forthcoming engine.
     fixture = Path(os.environ.get("SMOKE_TRACE", os.devnull) + ".instance")
-    if fixture.exists():
+    reply = instance_reply(fixture)
+    if reply:
         FEATURES = " ".join(dict.fromkeys((FEATURES + " instance-held").split()))
-        if sys.argv[1:2] == ["state"] and fixture.read_text() == "held":
+        if sys.argv[1:2] == ["state"] and reply == "held":
             folder = Path(sys.argv[sys.argv.index("--instance") + 1])
             print(instances.state_line(folder), "held=yes")
             sys.exit(0)

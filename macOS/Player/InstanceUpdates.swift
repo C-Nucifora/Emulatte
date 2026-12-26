@@ -237,6 +237,8 @@ final class InstanceUpdates: ObservableObject {
         if let id = snapshot?.id, target == id { session.start() }
       case .stop:
         if let id = snapshot?.id, boot?.plan.selection?.id == id { session.endForUpdate() }
+      case .stopForReplacement:
+        if let id = snapshot?.id, boot?.plan.selection?.id == id { session.endForReplacement() }
       case .revert(let automatic): revert(automatic: automatic)
       case .confirm(let attempt): confirm(attempt)
       case .confirmAgain(let attempt):
@@ -244,7 +246,7 @@ final class InstanceUpdates: ObservableObject {
           try? await Task.sleep(for: UpdateFlow.confirmRetry)
           guard let self, let status = self.flow.waiting?.confirm else { return }
           switch status {
-          case .notSaved, .cannotConnect: self.confirm(attempt)
+          case .waitingForStart, .notSaved, .cannotConnect: self.confirm(attempt)
           default: break
           }
         }
@@ -285,7 +287,7 @@ final class InstanceUpdates: ObservableObject {
         try await control.perform(.updateConfirm(current: attempt.current))
         answer = .confirmed
       } catch let error as EngineError {
-        answer = ConfirmAnswer(.failure(error))
+        answer = ConfirmAnswer(.failure(error), features: plan.snapshot?.engine ?? [])
       } catch {
         // Cancellation ends the wait. The engine's exit checks what it saved.
         return

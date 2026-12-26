@@ -266,6 +266,9 @@ struct UpdateHarness {
     case .stop:
       let exit = engine.stop()
       send(.exited(exit, stop: .requested, androidRan: true, state: engine.state))
+    case .stopForReplacement:
+      let exit = engine.stop()
+      send(.exited(exit, stop: .replaced, androidRan: true, state: engine.state))
     case .revert(let automatic):
       reverts += 1
       let refusal = engine.revert(ifUnstarted: automatic ? flow.waiting?.current : nil)

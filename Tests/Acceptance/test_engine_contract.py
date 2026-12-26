@@ -372,6 +372,11 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertIn('return "update-confirm \\(current)"', self.files["EngineCommand"])
         self.assertEqual(re.findall(r'reason.hasPrefix\("([^"]+)"\)', state),
                          CONTRACT["commands"]["update-confirm"]["errors"])
+        # Pin the optional replies until the engine contract lists them.
+        replies = CONTRACT["commands"]["update-confirm"].get(
+            "lockedErrors", ["Android has not started from these disks yet", "no data milestone", "replaced"])
+        confirm = state.split("public enum ConfirmAnswer")[1].split("public struct BootMilestones")[0]
+        self.assertCountEqual(re.findall(r'case "([^"]+)":', confirm), replies)
 
 
 class SimulatorTests(unittest.TestCase):

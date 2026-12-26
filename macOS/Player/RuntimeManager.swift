@@ -1096,6 +1096,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Ends Android so that the app can go back from an update. The person has
   /// already agreed to lose what the new version wrote.
   func endForUpdate() { stop(.goBack) }
+  func endForReplacement() { stop(.replaced) }
 
   /// Shows a message about the last exit once the update flow has let it pass.
   func report(_ message: String) {
