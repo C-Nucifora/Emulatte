@@ -1,11 +1,11 @@
-# Allowed direction (web, app or reject), ASCII host, input
+# Policy (web, app, swift, java or reject), displayed host, input
 web	example.com	HTTPS://Example.Com:443/a%20b?q=%2f#ok
 web	xn--bcher-kva.example	https://bücher.example/é
 web	xn--bcher-kva.example	https://xn--bcher-kva.example
 web	xn--fsqu00a.xn--0zwm56d	https://例子.测试/
-web	localhost	http://localhost:1
-web	127.0.0.1	http://127.0.0.1:65535/test
-web	[::1]	http://[::1]:8080/
+reject	-	http://localhost:1
+reject	-	http://127.0.0.1:65535/test
+reject	-	http://[::1]:8080/
 web	[2001:db8::2]	https://[2001:db8::2]/
 web	site	https://site?next=https://foo#done
 app	invite	myapp://invite/abc
@@ -75,3 +75,37 @@ reject	-	mmsto://host/item
 reject	-	mailto://host/item
 reject	-	myapp:invite
 reject	-	1app://room
+reject	-	https://aᅟb.example/
+reject	-	https://aᅠb.example/
+reject	-	https://a឴b.example/
+reject	-	https://a឵b.example/
+reject	-	https://aㅤb.example/
+reject	-	https://aﾠb.example/
+reject	-	https://xn--ab-luk.example/
+reject	-	https://xn--he2h/
+reject	-	http://[1:2]/
+reject	-	https://LOCALHOST/
+reject	-	http://a.b.localhost:8000/
+reject	-	myapp://localHost/path
+reject	-	https://127.255.0.33/
+reject	-	http://0.0.0.0/
+reject	-	http://[0:0:0:0:0:0:0:1]/
+reject	-	http://[::]/
+reject	-	http://[::ffff:127.0.0.1]/
+reject	-	http://[::FFFF:7f00:2]/
+reject	-	http://[::ffff:0.0.0.0]/
+web	example.org	http://example.org:80/
+web	example.org:80	https://example.org:80/
+web	example.org:443	http://example.org:443/
+web	localhost.example:1	https://localhost.example:1/
+web	192.0.2.1:65535	http://192.0.2.1:65535/
+web	[2001:db8::2]:8080	https://[2001:db8::2]:8080/
+web	xn--bcher-kva.example:8443	https://bücher.example:8443/
+app	invite:443	myapp://invite:443/test
+# IDNA versions differ on letters assigned after Unicode 3.2.
+swift	xn--ab-b87h.org	https://aꙗb.org/
+# Swift treats the separator and combining mark as one character.
+java	example.org	https://example.org/́
+java	example.org	https://example.org?́
+java	example.org	https://example.org#́
+java	xn--a-wbb.com	https://́a.com/

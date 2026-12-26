@@ -5,6 +5,7 @@ import Foundation
 struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
   static let byteLimit = 8192
   let address: String
+  /// ASCII destination for review, including any nondefault port.
   let host: String
   let isWeb: Bool
   var description: String { "<link>" }
@@ -30,6 +31,7 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
     let authority = rest.prefix { !"/?#".contains($0) }
     let tail = rest.dropFirst(authority.count)
     guard Self.validEscapes(tail), !authority.contains("@"), !authority.contains("%") else { return nil }
+    let name: String
     let end: String.Index
     if authority.first == "[" {
       guard let close = authority.firstIndex(of: "]") else { return nil }
@@ -37,20 +39,33 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
       let literal = String(authority[authority.index(after: authority.startIndex)..<close])
       var bytes = in6_addr()
       guard inet_pton(AF_INET6, literal, &bytes) == 1 else { return nil }
-      host = String(authority[..<end])
+      let octets = withUnsafeBytes(of: bytes) { Array($0) }
+      guard !Self.localIPv6(octets) else { return nil }
+      name = String(authority[..<end])
     } else {
       end = authority.firstIndex(of: ":") ?? authority.endIndex
       guard let ascii = Self.asciiHost(String(authority[..<end])) else { return nil }
-      host = ascii
+      name = ascii
     }
     let port = authority[end...]
-    if !port.isEmpty {
+    if port.isEmpty {
+      host = name
+    } else {
       guard port.wholeMatch(of: /:[0-9]+/) != nil,
         let number = UInt16(port.dropFirst()), number > 0 else { return nil }
+      let standard = (lower == "https" && number == 443) || (lower == "http" && number == 80)
+      host = standard ? name : name + port
     }
     // Preserve signed path, query and fragment bytes. Never round-trip them through URLComponents.
-    address = "\(lower)://\(host)\(port)\(tail)"
+    address = "\(lower)://\(name)\(port)\(tail)"
     guard address.utf8.count <= Self.byteLimit else { return nil }
+  }
+
+  private static func localIPv6(_ bytes: [UInt8]) -> Bool {
+    if bytes.prefix(15).allSatisfy({ $0 == 0 }) { return bytes[15] <= 1 }
+    // Android also treats IPv4-mapped literals as IPv4 addresses.
+    return bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 255 && bytes[11] == 255
+      && (bytes[12] == 127 || bytes.suffix(4).allSatisfy { $0 == 0 })
   }
 
   private static func validEscapes(_ tail: Substring) -> Bool {
@@ -65,17 +80,20 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
     return true
   }
 
+  private static let ambiguous = CharacterSet(charactersIn: "ßς\u{115f}\u{1160}\u{17b4}\u{17b5}\u{3164}\u{ffa0}")
+
   private static func asciiHost(_ input: String) -> String? {
     // IDNA versions disagree on these mappings. Never let the two systems choose different sites.
     let name = input.lowercased().precomposedStringWithCanonicalMapping
-    guard !name.isEmpty, !name.contains("ß"), !name.contains("ς"),
+    guard !name.isEmpty, name.rangeOfCharacter(from: ambiguous) == nil,
       name.wholeMatch(of: /[\p{L}\p{M}\p{Nd}.\-]+/) != nil else { return nil }
     var parts = URLComponents()
     parts.scheme = "https"
     parts.host = name
     guard let ascii = parts.url?.host(), ascii.utf8.count <= 253,
-      let decoded = parts.host, !decoded.contains("ß"), !decoded.contains("ς"),
+      let decoded = parts.host, decoded.rangeOfCharacter(from: ambiguous) == nil,
       decoded.wholeMatch(of: /[\p{L}\p{M}\p{Nd}.\-]+/) != nil else { return nil }
+    guard ascii != "localhost", !ascii.hasSuffix(".localhost") else { return nil }
     let labels = ascii.split(separator: ".", omittingEmptySubsequences: false)
     guard labels.allSatisfy({ label in
       (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
@@ -83,7 +101,8 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
     }) else { return nil }
     // Browsers also recognise shortened, octal and hex forms of IPv4.
     if let last = labels.last, last.wholeMatch(of: /[0-9]+|0x[0-9a-f]*/) != nil {
-      guard labels.count == 4, labels.allSatisfy({ UInt8($0).map { String($0) } == String($0) })
+      guard labels.count == 4, labels.first != "127", ascii != "0.0.0.0",
+        labels.allSatisfy({ UInt8($0).map { String($0) } == String($0) })
       else { return nil }
     }
     return ascii

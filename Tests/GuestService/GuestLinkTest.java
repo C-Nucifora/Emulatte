@@ -23,8 +23,9 @@ final class GuestLinkTest {
             if (row.startsWith("#")) continue;
             String[] fields = row.split("\\t");
             check(fields.length == 3, line);
-            check(host(fields[2], false).equals(fields[0].equals("web") ? fields[1] : "-"), line);
-            check(host(fields[2], true).equals(fields[1]), line);
+            String expected = fields[0].equals("swift") ? "-" : fields[1];
+            check(host(fields[2], false).equals(fields[0].equals("app") ? "-" : expected), line);
+            check(host(fields[2], true).equals(expected), line);
         }
         String prefix = "https://site/";
         String exact = prefix + "x".repeat(8192 - prefix.length() - 2) + "é";
