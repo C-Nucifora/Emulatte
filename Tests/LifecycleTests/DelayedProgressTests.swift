@@ -1,14 +1,17 @@
-import Lifecycle
+import Synchronization
 import Testing
+
+@testable import Lifecycle
 
 @Suite("Progress that doesn't flash", .timeLimit(.minutes(1)))
 @MainActor
 struct DelayedProgressTests {
+  private struct Failed: Error {}
+
   @MainActor private final class Sheet {
     var events: [String] = []
     var shownAt: SuspendingClock.Instant?
     var time = Duration.zero
-    var isDismissed = false
 
     func show() {
       events.append("show")
@@ -20,6 +23,19 @@ struct DelayedProgressTests {
     }
   }
 
+  /// Work that goes on until the test lets it end.
+  private final class Work: Sendable {
+    private let isHeld = Mutex(true)
+    func finish() { isHeld.withLock { $0 = false } }
+    func wait() async throws {
+      while isHeld.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+    }
+  }
+
+  private func waitUntil(_ condition: () -> Bool) async throws {
+    while !condition() { try await Task.sleep(for: .milliseconds(1)) }
+  }
+
   @Test func theLimitsOfTheInterface() {
     #expect(DelayedProgress.delay == .milliseconds(300) && DelayedProgress.minimum == .seconds(1))
   }
@@ -27,113 +43,180 @@ struct DelayedProgressTests {
   @Test func quickWorkShowsNothing() async throws {
     let sheet = Sheet()
     let value = try await DelayedProgress.run(
-      delay: .seconds(30), { 7 }, show: { sheet.show() }, hide: { sheet.hide() })
+      delay: .seconds(1000), { 7 },
+      canShow: {
+        Issue.record("The work had ended")
+        return false
+      }, show: { sheet.show() }, hide: { sheet.hide() })
     #expect(value == 7 && sheet.events.isEmpty)
   }
 
   /// A disk that answers just after the progress appeared.
   @Test func whatAppearsStaysLongEnough() async throws {
     let sheet = Sheet()
+    let work = Work()
     try await DelayedProgress.run(
-      delay: .milliseconds(20), minimum: .milliseconds(200),
-      { while sheet.events.isEmpty { try await Task.sleep(for: .milliseconds(1)) } },
-      show: { sheet.show() }, hide: { sheet.hide() })
-    #expect(sheet.events == ["show", "hide"] && sheet.time >= .milliseconds(190))
-  }
-
-  @Test func aFailureStillHidesIt() async {
-    struct Failed: Error {}
-    let sheet = Sheet()
-    var failed = false
-    do {
-      try await DelayedProgress.run(
-        delay: .milliseconds(1), minimum: .milliseconds(1),
-        {
-          while sheet.events.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
-          throw Failed()
-        }, show: { sheet.show() }, hide: { sheet.hide() })
-    } catch { failed = error is Failed }
-    #expect(failed)
-    #expect(sheet.events == ["show", "hide"])
-  }
-
-  @Test func cancellingEndsItAtOnce() async throws {
-    let sheet = Sheet()
-    let start = SuspendingClock.now
-    try await DelayedProgress.run(
-      delay: .milliseconds(1), minimum: .seconds(30),
-      {
-        while sheet.events.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
-        // Closed while it only stays on for reading.
-        Task {
-          try? await Task.sleep(for: .milliseconds(20))
-          sheet.isDismissed = true
-        }
-      }, show: { sheet.show() }, isDismissed: { sheet.isDismissed }, hide: { sheet.hide() })
-    #expect(sheet.events == ["show"] && SuspendingClock.now - start < .seconds(10))
-  }
-
-  /// The reviewer's case: the scan fails, and Cancel comes while the progress
-  /// only stays on for reading.
-  @Test func cancellingHidesAFailure() async throws {
-    struct Failed: Error {}
-    let sheet = Sheet()
-    let value: Int? = try await DelayedProgress.run(
-      delay: .milliseconds(1), minimum: .seconds(30),
-      {
-        while sheet.events.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
-        Task {
-          try? await Task.sleep(for: .milliseconds(20))
-          sheet.isDismissed = true
-        }
-        throw Failed()
-      }, show: { sheet.show() }, isDismissed: { sheet.isDismissed }, hide: { sheet.hide() })
-    #expect(value == nil && sheet.events == ["show"])
+      delay: .milliseconds(1), minimum: .milliseconds(200), { try await work.wait() },
+      show: {
+        sheet.show()
+        work.finish()
+      }, hide: { sheet.hide() })
+    #expect(sheet.events == ["show", "hide"] && sheet.time >= .milliseconds(200))
   }
 
   /// The system can take its time to show it, also longer than the work takes.
   @Test func theMinimumStartsOnTheScreen() async throws {
     let sheet = Sheet()
-    var isRequested = false
+    let work = Work()
     let value = try await DelayedProgress.run(
       delay: .milliseconds(1), minimum: .milliseconds(200),
       {
-        while !isRequested { try await Task.sleep(for: .milliseconds(1)) }
+        try await work.wait()
         return 7
       },
       show: {
-        isRequested = true
+        work.finish()
         try? await Task.sleep(for: .milliseconds(300))
         sheet.show()
       }, hide: { sheet.hide() })
-    #expect(value == 7 && sheet.events == ["show", "hide"] && sheet.time >= .milliseconds(190))
+    #expect(value == 7 && sheet.events == ["show", "hide"] && sheet.time >= .milliseconds(200))
   }
 
-  /// Nobody could cancel the work behind another sheet, so it ends there.
-  @Test func anotherSheetEndsTheWork() async throws {
-    struct Busy: Error {}
+  @Test func aFailureStillHidesIt() async throws {
     let sheet = Sheet()
-    let (never, end) = AsyncThrowingStream.makeStream(of: Int.self)
-    var asked = 0
-    var wasBusy = false
+    let work = Work()
+    var failed = false
     do {
       try await DelayedProgress.run(
-        delay: .milliseconds(1), minimum: .seconds(30),
-        { for try await _ in never {} },
-        canShow: {
-          asked += 1
-          return false
-        }, blocked: { end.finish(throwing: Busy()) }, show: { sheet.show() },
-        hide: { sheet.hide() })
-    } catch { wasBusy = error is Busy }
-    #expect(wasBusy && asked == 1 && sheet.events.isEmpty)
+        delay: .milliseconds(1), minimum: .milliseconds(1),
+        {
+          try await work.wait()
+          throw Failed()
+        },
+        show: {
+          sheet.show()
+          work.finish()
+        }, hide: { sheet.hide() })
+    } catch { failed = error is Failed }
+    #expect(failed && sheet.events == ["show", "hide"])
   }
 
-  @Test func quickWorkDoesNotCareAboutOtherSheets() async throws {
+  /// Also if the work ended or failed while the progress only stays on for reading.
+  @Test(arguments: [false, true])
+  func cancellingWinsOverWhateverTheWorkDid(fails: Bool) async throws {
+    let sheet = Sheet()
+    let work = Work()
+    let control = DelayedProgress.Control()
+    let ended = Mutex(false)
+    let running = Task {
+      try await DelayedProgress.run(
+        delay: .milliseconds(1), minimum: .seconds(1000), until: control,
+        {
+          try await work.wait()
+          ended.withLock { $0 = true }
+          if fails { throw Failed() }
+        }, show: { sheet.show() }, hide: { sheet.hide() })
+    }
+    try await waitUntil { sheet.events == ["show"] }
+    work.finish()
+    try await waitUntil { ended.withLock { $0 } }
+    control.end(.cancelled)
+    #expect(try await running.value == nil)
+    // It closed itself.
+    #expect(sheet.events == ["show"])
+  }
+
+  /// Nobody could cancel the work behind another sheet, so it ends there. Without
+  /// that, this work would end after a while and give its result.
+  @Test func anotherSheetEndsTheWork() async throws {
+    let sheet = Sheet()
+    let control = DelayedProgress.Control()
+    var asked = 0
     let value = try await DelayedProgress.run(
-      delay: .milliseconds(50), { 7 },
-      canShow: { false }, blocked: { Issue.record("The work had ended") }, show: {}, hide: {})
-    try await Task.sleep(for: .milliseconds(100))
-    #expect(value == 7)
+      delay: .milliseconds(1), until: control,
+      {
+        try await Task.sleep(for: .seconds(5))
+        return 7
+      },
+      canShow: {
+        asked += 1
+        return false
+      }, show: { sheet.show() }, hide: { sheet.hide() })
+    #expect(value == nil && control.reason == .blocked && asked == 1 && sheet.events.isEmpty)
+  }
+
+  /// The reviewer's case: the result is there, but not picked up yet, when another
+  /// sheet turns out to be in the way. Whichever comes first, both must agree.
+  @Test func aResultNeverBeatsTheOtherSheet() async throws {
+    for round in 0..<2000 {
+      let control = DelayedProgress.Control()
+      var asked = false
+      var value: Int?
+      var failed = false
+      do {
+        value = try await DelayedProgress.run(
+          delay: .zero, until: control,
+          {
+            if round % 2 == 0 { throw Failed() }
+            return 7
+          },
+          canShow: {
+            asked = true
+            return false
+          }, show: {}, hide: {})
+      } catch { failed = true }
+      #expect((control.reason == .blocked) == asked)
+      #expect(asked ? value == nil && !failed : failed || value == 7)
+    }
+  }
+
+  /// The same with the order fixed: the work has ended, and then comes the reason.
+  @Test func aReasonThatComesWithTheResultCounts() async throws {
+    let control = DelayedProgress.Control()
+    let value = try await DelayedProgress.run(
+      delay: .seconds(1000), until: control,
+      {
+        await control.end(.blocked)
+        return 7
+      }, show: {}, hide: {})
+    #expect(value == nil)
+    // It is for the whole removal, so the next step doesn't begin.
+    let next = try await DelayedProgress.run(
+      until: control, { Issue.record("The next step began") }, show: {}, hide: {})
+    #expect(next == nil)
+  }
+
+  /// The work may be stuck for good, before or after the progress has appeared.
+  @Test(arguments: [false, true])
+  func closingTheWindowEndsWorkThatIsStuck(isShown: Bool) async throws {
+    let sheet = Sheet()
+    let control = DelayedProgress.Control()
+    let hasBegun = Mutex(false)
+    // Like a disk, it doesn't hear that it was cancelled.
+    let stuck = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let running = Task {
+      try await DelayedProgress.run(
+        delay: isShown ? .milliseconds(1) : .seconds(1000), minimum: .seconds(1000),
+        until: control,
+        {
+          await withCheckedContinuation { continuation in
+            stuck.withLock { $0 = continuation }
+            hasBegun.withLock { $0 = true }
+          }
+        }, show: { sheet.show() }, hide: { sheet.hide() })
+    }
+    try await waitUntil { hasBegun.withLock { $0 } && !sheet.events.isEmpty == isShown }
+    control.end(.closed)
+    #expect(try await running.value == nil)
+    // The sheet must not be there when the window opens again.
+    #expect(sheet.events == (isShown ? ["show", "hide"] : []))
+    stuck.withLock { $0 }?.resume()
+  }
+
+  @Test func theFirstReasonStays() {
+    let control = DelayedProgress.Control()
+    control.end(.blocked)
+    control.end(.closed)
+    #expect(control.reason == .blocked)
   }
 }

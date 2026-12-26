@@ -69,9 +69,13 @@ enum Emulatte {
 final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
   let model: LibraryModel
   private var library: NSWindow?
-  private(set) var libraryIsOpen = false
+  private var libraryIsOpen = false
   var removingData = false
   let removalNotice = DeferredNotice()
+  /// Ends what the removal waits for.
+  var removalControl: DelayedProgress.Control?
+  /// Counts how often the library has closed. It is the same window every time.
+  private(set) var libraryClosings = 0
   var removalLock: SessionLock?
   private static let systemQuitLimit = Duration.seconds(60)
   /// Leftover launchers take moments to move. A disk that hangs must not keep the app open.
@@ -126,6 +130,9 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func windowWillClose(_ notification: Notification) {
     libraryIsOpen = false
+    libraryClosings += 1
+    removalControl?.end(.closed)
+    removalNotice.drop()
     updateActivation()
     // The window still counts as visible until this returns.
     Task { model.session.pauseIfIdle() }
