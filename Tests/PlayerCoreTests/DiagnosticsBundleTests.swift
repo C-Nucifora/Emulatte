@@ -139,6 +139,31 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  @Test func aReportFromTheAppStandsInForTheEngine() async throws {
+    try await withTemporaryFolder { root in
+      var report = DiagnosticsBundle.EngineReport()
+      report.stats = "cpu0.mmio=7 disk.flushes=3 disk.flush_us=0 disk.syncs=0 net.tcp=0 net.udp=0"
+      report.control = .init(phase: "Paused", displays: [2: "640x480"], gpu: "gfxstream")
+      report.apps = [GuestApp(package: "com.example.notes", activity: ".Main", label: "Notes")]
+      report.isolatesWindows = false
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.support = root
+      bundle.includeApps = true
+      // As it arrives from the other process.
+      bundle.report = try JSONDecoder().decode(
+        DiagnosticsBundle.EngineReport.self, from: JSONEncoder().encode(report))
+      let folder = root.appending(path: "report")
+      try await bundle.collect(in: folder)
+      #expect(try contents(folder, "session.json").contains("640x480"))
+      #expect(try contents(folder, "session.json").contains("Paused"))
+      #expect(try contents(folder, "stats.json").contains("3"))
+      #expect(try contents(folder, "packages.json").contains("com.example.notes"))
+      let manifest = try contents(folder, "manifest.json")
+      #expect(manifest.contains("own display"))
+      #expect(!manifest.contains("Control socket unavailable"))
+    }
+  }
+
   @Test func engineExitSurvivesAnotherStart() async throws {
     try await withTemporaryFolder { root in
       var settings = RuntimeConfiguration()
