@@ -174,7 +174,8 @@ class WindowSimulator(Simulator):
                       for s in self.screens.values()]
             fields.append("disk.flushes=0 disk.flush_us=0 disk.syncs=0 net.tcp=0 net.udp=0")
             fields.append("disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 "
-                          "disk.discard_errors=0 disk.punched_bytes=0 disk.punch_errors=0")
+                          "disk.discard_errors=0 disk.punched_bytes=0 disk.punch_errors=0 "
+                          "disk.punch_unsupported=0 disk.punch_us=0 disk.punch_max_us=0")
             return " ".join(fields)
         # A launcher releases any stale touches before plugging in its display.
         if line.startswith("touch ") and len(line.split()) == 2:

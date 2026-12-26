@@ -84,12 +84,26 @@ struct EngineQueryTests {
     let old = try encoded(body)
     #expect(old["disk.punched_bytes"] == nil)
     #expect(old["disk.punch_errors"] == nil)
-    let new = try encoded(body + """
-       disk.discards=3 disk.discard_bytes=8192 disk.discard_rejected=1 disk.discard_errors=0       disk.punched_bytes=4096 disk.punch_errors=0 disk.future=1024
-      """)
-    #expect(Set(new.keys).subtracting(old.keys) == ["disk.punched_bytes", "disk.punch_errors"])
-    #expect(new["disk.punched_bytes"] as? Int == 4096)
-    #expect(new["disk.punch_errors"] as? Int == 0)
+    #expect(try EngineStats(body: body).punchUnsupported == nil)
+    let first = body + """
+       disk.discards=3 disk.discard_bytes=8192 disk.discard_rejected=1 disk.discard_errors=0 \
+      disk.punched_bytes=4096 disk.punch_errors=0 disk.future=1024
+      """
+    let original = try encoded(first)
+    #expect(Set(original.keys).subtracting(old.keys) == ["disk.punched_bytes", "disk.punch_errors"])
+    #expect(original["disk.punched_bytes"] as? Int == 4096)
+    #expect(original["disk.punch_errors"] as? Int == 0)
+    for value in [0, 1] {
+      let reply = first + " disk.punch_unsupported=\(value) disk.punch_us=91 disk.punch_max_us=73"
+      let new = try encoded(reply)
+      #expect(Set(new.keys).subtracting(original.keys) == [
+        "disk.punch_unsupported", "disk.punch_us", "disk.punch_max_us",
+      ])
+      #expect(try EngineStats(body: reply).punchUnsupported == UInt64(value))
+      #expect(new["disk.punch_unsupported"] as? Int == value)
+      #expect(new["disk.punch_us"] as? Int == 91)
+      #expect(new["disk.punch_max_us"] as? Int == 73)
+    }
   }
 
   @Test func sparseCountersAndFutureFields() throws {
