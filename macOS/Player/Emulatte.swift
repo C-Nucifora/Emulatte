@@ -160,6 +160,8 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       item.title = session.settings.isConfigured
         ? (session.settings.mode == .managed ? "Start Android" : "Connect") : "Set Up Android…"
       return session.canChangeInstance
+    case #selector(systemWindow): return session.hasControl
+    case #selector(forceStop): return session.phase == .stopping && session.ownsEngine
     case #selector(stop):
       item.title = session.settings.mode == .managed ? "Stop Android" : "Disconnect"
       return session.phase != .stopped && session.phase != .stopping
@@ -397,7 +399,9 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     command("Start Android", #selector(LibraryDelegate.start))
     command("Pause Android", #selector(LibraryDelegate.togglePause))
     command("Stop Android", #selector(LibraryDelegate.stop))
+    command("Force Stop Android…", #selector(LibraryDelegate.forceStop))
     android.addItem(.separator())
+    command("Show Android System", #selector(LibraryDelegate.systemWindow))
     android.addItem(library.androidSettingsMenu())
     android.addItem(.separator())
     command("Keep Android Ready", #selector(LibraryDelegate.toggleReady))
