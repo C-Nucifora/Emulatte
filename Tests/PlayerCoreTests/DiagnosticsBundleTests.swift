@@ -6,7 +6,10 @@ import Testing
 
 @testable import PlayerCore
 
-@Suite(.timeLimit(.minutes(1)))
+// Two tests move 16 MiB each through a socket, and a hosted Mac took more than ten
+// seconds for one. The app keeps its limit of ten seconds, because a real report
+// is under 1 MiB and a command has to end.
+@Suite(.timeLimit(.minutes(5)))
 struct DiagnosticsBundleTests {
   @Test func redaction() {
     let input = """
