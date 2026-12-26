@@ -1,0 +1,212 @@
+{
+  "Tests/AccessibilityTests/StreamTests.swift": {
+    "withCheckedContinuation": [
+      "await withCheckedContinuation {"
+    ]
+  },
+  "Tests/CaptureTests/MovieSupport.swift": {
+    "withCheckedThrowingContinuation": [
+      "let frames: [Frame] = try await withCheckedThrowingContinuation { continuation in"
+    ]
+  },
+  "Tests/CaptureTests/RecorderTests.swift": {
+    "DispatchSemaphore.wait": [
+      "continuation.resume(returning: done.wait(timeout: .now() + hangGuard) == .success)",
+      "if returned.wait(timeout: .now() + hangGuard) != .success { gate.value = true }"
+    ],
+    "Thread.sleep": [
+      "while recorder.isRecording { Thread.sleep(forTimeInterval: 0.005) }"
+    ],
+    "withCheckedContinuation": [
+      "return await withCheckedContinuation { continuation in"
+    ]
+  },
+  "Tests/EngineClientTests/SurfaceBacklogTests.swift": {
+    "withCheckedContinuation": [
+      "let next = await withCheckedContinuation { mailbox.take($0) }",
+      "let next = await withCheckedContinuation { reader in",
+      "while case .success(let event?) = await withCheckedContinuation({ mailbox.take($0) }) {"
+    ]
+  },
+  "Tests/FileLocksTests/LockFileTests.swift": {
+    "DispatchGroup.wait": [
+      "while starting.wait(timeout: .now()) == .timedOut {"
+    ],
+    "DispatchQueue.global": [
+      "DispatchQueue.global().async(group: starting) {"
+    ]
+  },
+  "Tests/FrameDisplayTests/FrameSnapshotTests.swift": {
+    "withCheckedContinuation": [
+      "await withCheckedContinuation { continuation in"
+    ]
+  },
+  "Tests/FrameDisplayTests/SurfaceBrokerTests.swift": {
+    "DispatchSemaphore.wait": [
+      "finished.wait()"
+    ]
+  },
+  "Tests/FrameDisplayTests/SurfaceViewTests.swift": {
+    "DispatchSemaphore.wait": [
+      "gate.wait()",
+      "gate.wait()",
+      "gate.wait()"
+    ],
+    "withCheckedContinuation": [
+      "let read = await withCheckedContinuation { continuation in",
+      "await withCheckedContinuation { continuation in",
+      "await withCheckedContinuation { continuation in",
+      "await withCheckedContinuation { continuation in"
+    ]
+  },
+  "Tests/ImageStoreTests/ImageSourceTests.swift": {
+    "withCheckedContinuation": [
+      "let release = await withCheckedContinuation { entered = $0 }",
+      "await withCheckedContinuation { entered.resume(returning: $0) }"
+    ]
+  },
+  "Tests/LauncherTests/LauncherCleanupTests.swift": {
+    "DispatchSemaphore.wait": [
+      "semaphore.wait()"
+    ]
+  },
+  "Tests/LauncherTests/LauncherFolderTests.swift": {
+    "DispatchSemaphore.wait": [
+      "done.wait()"
+    ]
+  },
+  "Tests/LauncherTests/NameScanTests.swift": {
+    "DispatchQueue.global": [
+      "DispatchQueue.global().async {"
+    ],
+    "DispatchSemaphore.wait": [
+      "semaphore.wait()"
+    ],
+    "withCheckedContinuation": [
+      "await withCheckedContinuation { continuation in"
+    ]
+  },
+  "Tests/PlayerCoreTests/CameraSharingTests.swift": {
+    "withCheckedContinuation": [
+      "if holdsPrompt { await withCheckedContinuation { prompt = $0 } }"
+    ]
+  },
+  "Tests/PlayerCoreTests/DataRemovalTests.swift": {
+    "DispatchSemaphore.wait": [
+      "done.wait()"
+    ]
+  },
+  "Tests/PlayerCoreTests/DiagnosticsBundleTests.swift": {
+    "withCheckedContinuation": [
+      "await withCheckedContinuation { held.append($0) }"
+    ]
+  },
+  "Tests/PlayerCoreTests/GuestFileTests.swift": {
+    "DispatchSemaphore.wait": [
+      "thrown.wait()"
+    ]
+  },
+  "Tests/PlayerCoreTests/GuestObbTests.swift": {
+    "DispatchSemaphore.wait": [
+      "finished.wait()"
+    ]
+  },
+  "Tests/PlayerCoreTests/GuestOfferTests.swift": {
+    "DispatchSemaphore.wait": [
+      "cancelled.wait()"
+    ]
+  },
+  "Tests/PlayerCoreTests/GuestTestPeer.swift": {
+    "withCheckedThrowingContinuation": [
+      "try await withCheckedThrowingContinuation { continuation in"
+    ]
+  },
+  "Tests/PlayerCoreTests/InstanceEngineTests.swift": {
+    "Thread.sleep": [
+      "Thread.sleep(forTimeInterval: 0.01)"
+    ]
+  },
+  "Tests/PlayerCoreTests/InstanceStorageTests.swift": {
+    "withCheckedContinuation": [
+      "await withCheckedContinuation { continuation in",
+      "let result = await withCheckedContinuation { continuation in",
+      "let unknown = await withCheckedContinuation { continuation in",
+      "let latest = await withCheckedContinuation { continuation in",
+      "let selected = await withCheckedContinuation { continuation in"
+    ]
+  },
+  "Tests/PlayerCoreTests/Packages/InstallProtocolTests.swift": {
+    "DispatchSemaphore.wait": [
+      "resume.wait()"
+    ]
+  },
+  "Tests/PlayerCoreTests/RuntimeGatesTests.swift": {
+    "Thread.sleep": [
+      "Thread.sleep(forTimeInterval: 0.01)"
+    ]
+  },
+  "Tests/PlayerCoreTests/TextInputProtocolTests.swift": {
+    "DispatchQueue.global": [
+      "DispatchQueue.global().async {"
+    ],
+    "withCheckedThrowingContinuation": [
+      "try await withCheckedThrowingContinuation { continuation in"
+    ]
+  },
+  "Tests/PlayerCoreTests/VirtualSimulator.swift": {
+    "DispatchQueue.global": [
+      "DispatchQueue.global().async {"
+    ],
+    "withCheckedContinuation": [
+      "let ready = await withCheckedContinuation { continuation in"
+    ]
+  },
+  "Tests/PlayerCoreTests/VirtualWindowCoordinatorTests.swift": {
+    "DispatchSemaphore.wait": [
+      "available.wait()"
+    ],
+    "withCheckedContinuation": [
+      "await withCheckedContinuation { continuation in"
+    ]
+  },
+  "Tests/PlayerCoreTests/VirtualWindowFramesTests.swift": {
+    "DispatchSemaphore.wait": [
+      "available.wait()",
+      "guest.idle.wait()",
+      "socket: guest, path:             , onReady: { guest.idle.wait() },",
+      "guest.idle.wait()"
+    ]
+  },
+  "Tests/PlayerInputTests/TextInputTests.swift": {
+    "withCheckedThrowingContinuation": [
+      "try await withCheckedThrowingContinuation { continuation in"
+    ]
+  },
+  "Tests/PlayerInputTests/TypingOrderTests.swift": {
+    "withCheckedContinuation": [
+      "await withCheckedContinuation { done in"
+    ]
+  },
+  "Tests/SurfaceProbe/Producer.swift": {
+    "DispatchSemaphore.wait": [
+      "guard finished.wait(timeout: .now()) == .success else { return true }",
+      "finished.wait()"
+    ]
+  },
+  "Tests/UISmoke/main.swift": {
+    "Thread.sleep": [
+      "Thread.sleep(forTimeInterval: 0.1)",
+      "Thread.sleep(forTimeInterval: 0.1)",
+      "Thread.sleep(forTimeInterval: 0.1)",
+      "Thread.sleep(forTimeInterval: 0.1)",
+      "Thread.sleep(forTimeInterval: 0.1)",
+      "Thread.sleep(forTimeInterval: 0.1)",
+      "Thread.sleep(forTimeInterval: 0.05)"
+    ]
+  },
+  "Tests/VirtualWindowProbe/Probe.swift": {
+    "DispatchQueue.global": [
+      "DispatchQueue.global().asyncAfter(deadline: .now() + 60) {"
+    ]
+  }
+}
