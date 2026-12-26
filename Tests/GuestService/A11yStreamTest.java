@@ -93,7 +93,7 @@ final class A11yStreamTest {
             schedule.request(1_002);
             equal(2_000L, schedule.next());
             equal(A11ySchedule.Work.REREAD, schedule.take(2_000));
-            // A quick read afterwards goes back to the short wait.
+            // A quick or a failed read afterwards goes back to the short wait.
             schedule.finished(2_010, 10);
             schedule.changed(2_011);
             equal(2_110L, schedule.next());

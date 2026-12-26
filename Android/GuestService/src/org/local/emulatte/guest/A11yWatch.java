@@ -128,7 +128,9 @@ final class A11yWatch {
                 } else {
                     send(snapshot, read, work);
                 }
-                schedule.finished(SystemClock.elapsedRealtime(), mReadTook);
+                // An app that does not answer has cost a wait, not work, and nothing was read.
+                boolean failed = snapshot == null || reader.anyHung();
+                schedule.finished(SystemClock.elapsedRealtime(), failed ? 0 : mReadTook);
                 if (reader.anyHung()) {
                     // An app can recover without an event.
                     schedule.changed(SystemClock.elapsedRealtime());

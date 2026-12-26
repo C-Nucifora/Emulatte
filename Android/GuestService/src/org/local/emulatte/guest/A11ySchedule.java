@@ -123,7 +123,10 @@ final class A11ySchedule {
         return reread ? Work.REREAD : Work.READ;
     }
 
-    /** {@code took} is how long the read lasted, in milliseconds, without the time to send it. */
+    /**
+     * {@code took} is how long the read lasted, in milliseconds, without the time to send it. A
+     * failed read passes 0.
+     */
     synchronized void finished(long now, long took) {
         mEarliest = now + Math.max(INTERVAL_MS, took);
     }

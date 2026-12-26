@@ -522,10 +522,40 @@ final class A11yPlatformTest {
         }
     }
 
-    /** The watch rests as long as it read, but not as long as the Mac took to receive. */
+    /**
+     * The watch rests as long as it worked. A guest that slept meanwhile, an app that did not
+     * answer, an editor that changed and a Mac that was slow to receive are not work.
+     */
     private static void slowScreen() throws Exception {
-        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 610, "slow");
-        root.onRead = () -> SystemClock.now += 700;
+        check(rest(false, false) == 700);
+        check(rest(true, false) == A11ySchedule.INTERVAL_MS);
+        check(rest(false, true) == A11ySchedule.INTERVAL_MS);
+    }
+
+    private static long rest(boolean hangs, boolean editorChanges) throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 610, "slow") {
+            @Override
+            public String getText() {
+                // The reader asks for the text once in each read.
+                SystemClock.now += 700;
+                SystemClock.asleep += 3_600_000;
+                if (editorChanges) {
+                    A11yEditor.start(7, 0x81);
+                }
+                return super.getText();
+            }
+
+            @Override
+            public int getChildCount() {
+                return hangs ? 1 : 0;
+            }
+
+            @Override
+            public AccessibilityNodeInfo getChild(int index, int flags) {
+                SystemClock.now += 5_000;
+                return null;
+            }
+        };
         show(root);
         long[] rest = {0};
         int[] turns = {0};
@@ -533,8 +563,9 @@ final class A11yPlatformTest {
         A11ySession.stop = () -> {
             if (++turns[0] == 2) {
                 A11yWatch watch = BRIDGE.watches.iterator().next();
-                watch.schedule.changed(SystemClock.now);
-                rest[0] = watch.schedule.next() - SystemClock.now;
+                long now = SystemClock.elapsedRealtime();
+                watch.schedule.changed(now);
+                rest[0] = watch.schedule.next() - now;
             }
             return turns[0] > 1;
         };
@@ -545,9 +576,14 @@ final class A11yPlatformTest {
                 writeBytes(frame);
             }
         };
-        A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out);
-        check(out.toString(StandardCharsets.UTF_8).contains("slow"));
-        check(rest[0] == SystemClock.now % 30_000 && rest[0] >= 700);
+        try {
+            A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out);
+        } finally {
+            SystemClock.asleep = 0;
+            A11yEditor.current().finish();
+        }
+        check(out.toString(StandardCharsets.UTF_8).contains("slow") != editorChanges);
+        return rest[0];
     }
 
     /** What did not fit in the reply can be neither acted on nor announced. */

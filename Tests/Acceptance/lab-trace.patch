@@ -24,7 +24,7 @@ index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 @@ -123,2 +123,5 @@ final class A11yWatch {
-                 schedule.finished(SystemClock.elapsedRealtime(), mReadTook);
+                 schedule.finished(SystemClock.elapsedRealtime(), failed ? 0 : mReadTook);
 +                trace(display, work == A11ySchedule.Work.REREAD ? "freshRead" : "cachedRead", mReadTook);
 +                trace(display, "viewsRead", reader.viewsRead());
 +                trace(display, "nodesSent", mNodes == null ? 0 : mNodes.size());
