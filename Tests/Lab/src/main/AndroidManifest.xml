@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- No AndroidX broadcasts in this app need the compatibility permission. -->
+    <permission android:name="org.local.emulatte.lab.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        tools:node="remove"/>
+    <uses-permission android:name="org.local.emulatte.lab.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        tools:node="remove"/>
+    <application android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:allowBackup="false" android:label="Emulatte lab tests" android:testOnly="true">
+        <activity android:name=".LabActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".FileActivity" android:exported="true"
+            android:taskAffinity="org.local.emulatte.lab.file"/>
+    </application>
+</manifest>
