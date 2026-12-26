@@ -30,6 +30,9 @@ public enum ControlType: String, CaseIterable, Sendable {
 /// The ranges `ControlProfile.validate()` accepts. `ProfileEditingTests` holds
 /// them to it.
 public enum ControlLimits {
+  // A 60 Hz game sees at most 30 taps a second. Radius 0.5, side 1, swipe distance 2 and one turn
+  // follow from the picture's size. The other ends are generous guesses. Narrowing a range would
+  // reject saved profiles.
   public static let tapsPerSecond = 1.0...30
   public static let joystickRadius = 0.01...0.5
   public static let deadZone = 0.0...0.9

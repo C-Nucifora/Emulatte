@@ -73,6 +73,7 @@ public actor GuestClockSession {
   }
 
   public func sync(
+    // The request carries the time, so a late one sets a stale clock. The 5 s is a guess.
     date: Date = .now, timeZone: TimeZone? = .autoupdatingCurrent,
     timeout: Duration = .seconds(5)
   ) async -> GuestClockSync? {

@@ -8,6 +8,7 @@ public struct StreamHealth: Sendable {
   /// listener is back well within this, so a passing gap stays quiet.
   public static let patience = Duration.seconds(3)
   /// How long a connection has to last to end a run of failures.
+  /// Both numbers are guesses.
   public static let steady = Duration.seconds(1)
 
   private var failingSince: ContinuousClock.Instant?

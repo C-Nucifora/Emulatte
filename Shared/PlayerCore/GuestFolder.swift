@@ -38,6 +38,7 @@ extension GuestClient {
 /// on this worker. Access ends when the worker drops FolderAccess.
 private struct FolderChannel {
   let socket: GuestSocket
+  /// The guest protocol's largest read or write, 1 MiB.
   private static let maximumChunk = 1 << 20
 
   private struct Attachment: Encodable {

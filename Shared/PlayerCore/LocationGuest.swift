@@ -9,6 +9,7 @@ extension GuestClient {
   /// Turns Android's location setting on or off with `location.set`. Returns
   /// `.unsupported` if the guest image does not know the operation.
   public func setLocationEnabled(
+    // The 10 s is a guess.
     _ enabled: Bool, timeout: Duration = .seconds(10)
   ) async throws -> GuestLocationSwitch {
     try await withThrowingTaskGroup(of: GuestLocationSwitch.self) { group in

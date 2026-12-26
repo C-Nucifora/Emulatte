@@ -6,6 +6,7 @@ package struct InputWait {
   }
 
   /// Leave short changes of layout silent, including ordinary resizes.
+  /// The 500 ms is a guess.
   package static let delay = Duration.milliseconds(500)
   package private(set) var reason: Reason?
   private var announced = false

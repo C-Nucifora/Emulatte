@@ -326,6 +326,7 @@ public actor GuestHostStateSession {
   /// Returns nil if Android did not answer. A later call can try again.
   public func sync(
     _ state: GuestHostState, resume: Set<GuestHostState.Item> = [],
+    // The 10 s is a guess.
     timeout: Duration = .seconds(10)
   ) async -> GuestHostStateSync? {
     guard isSupported else { return .unsupported }

@@ -234,6 +234,7 @@ private final class PermissionPrompt {
 @MainActor
 final class AccessibilityStream {
   struct Finished: Error {}
+  /// Waits for the guest service to come back. The second is a guess.
   static let retryDelay = Duration.seconds(1)
 
   typealias Features = @MainActor () -> (voiceOver: Bool, switchControl: Bool)
