@@ -50,6 +50,10 @@ def snapshot(pair, deadline, last=0):
             continue
         require(reply["event"] == "snapshot", f"Expected snapshot, got {reply['event']}")
         break
+    return validate_snapshot(reply, last)
+
+
+def validate_snapshot(reply, last):
     seq = reply["seq"]
     require(type(seq) is int and seq > last, "Snapshot sequence did not increase")
     require(type(reply["truncated"]) is bool and isinstance(reply["roots"], list)
