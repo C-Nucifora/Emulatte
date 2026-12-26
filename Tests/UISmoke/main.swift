@@ -253,6 +253,65 @@ func dismissAlert(_ pid: pid_t, message: String, dismiss: String) {
     ? "Alert or \(dismiss) still present after AXPress" : "No enabled \(dismiss) for ‘\(message)’")
 }
 
+// Only retry a missing read. A concrete state (including false) wins on
+// the first observation. Keep menu opening, AXPress and AXCancel outside.
+func menuRead<T>(_ what: String, _ read: () -> T?) -> T {
+  for _ in 0..<5 {
+    if let value = read() { return value }
+    Thread.sleep(forTimeInterval: 0.1)
+  }
+  guard let value = read() else { fail("Cannot read \(what) for \(args.dropFirst())") }
+  return value
+}
+
+func menuRoot(_ pid: pid_t, named name: String, requireActive: Bool = true)
+  -> (root: AXUIElement, roots: [AXUIElement])
+{
+  menuRead("\(name) menu at pid \(pid)") {
+    if requireActive && NSRunningApplication(processIdentifier: pid)?.isActive != true { return nil }
+    guard let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute) else { return nil }
+    let roots = children(bar as! AXUIElement)
+    guard let root = roots.first(where: { title($0) == name }) else { return nil }
+    return (root, roots)
+  }
+}
+
+func menuText(_ item: AXUIElement, _ key: String) -> String {
+  menuRead(key) {
+    var value: CFTypeRef?
+    switch AXUIElementCopyAttributeValue(item, key as CFString, &value) {
+    case .success: return value as? String
+    // Separators have no title. An unchecked item can have no mark.
+    case .noValue, .attributeUnsupported: return ""
+    default: return nil
+    }
+  }
+}
+
+func menuEntries(_ menu: AXUIElement) -> [(item: AXUIElement, title: String)] {
+  let entries: [AXUIElement] = menuRead("menu entries") {
+    let items = children(menu)
+    return items.isEmpty ? nil : items
+  }
+  return entries.map { ($0, menuText($0, kAXTitleAttribute)) }
+}
+
+func menuItem(_ menu: AXUIElement, named name: String) -> AXUIElement {
+  menuRead(name) {
+    children(menu).first { title($0) == name }
+  }
+}
+
+func menuEnabled(_ item: AXUIElement) -> Bool {
+  menuRead(kAXEnabledAttribute) { attribute(item, kAXEnabledAttribute, required: true) as? Bool }
+}
+
+func menuState(_ item: AXUIElement) -> String {
+  let enabled = menuEnabled(item)
+  let mark = menuText(item, "AXMenuItemMarkChar")
+  return (enabled ? "enabled" : "disabled") + (mark.isEmpty ? " off" : " on")
+}
+
 /// One look, without waiting, for callers that poll.
 func statusItemNow(_ app: AXUIElement) -> AXUIElement? {
   guard let bar = attribute(app, kAXExtrasMenuBarAttribute) else { return nil }
@@ -305,8 +364,7 @@ func openMenu(_ item: AXUIElement) -> AXUIElement {
 /// A shortcut can leave Edit highlighted when we ask for File. AppKit can
 /// then open Edit, even though File exposes its AX children (see "bar").
 /// Pressing Open there dispatches it without ending menu tracking.
-func openMainMenu(_ item: AXUIElement, bar: AXUIElement, pid: pid_t) -> AXUIElement {
-  let roots = children(bar)
+func openMainMenu(_ item: AXUIElement, roots: [AXUIElement], pid: pid_t) -> AXUIElement {
   let deadline = Date(timeIntervalSinceNow: 5)
   var requested = false
   repeat {
@@ -333,9 +391,9 @@ func openMainMenu(_ item: AXUIElement, bar: AXUIElement, pid: pid_t) -> AXUIElem
 
 func hasMenuWindow(_ pid: pid_t) -> Bool {
   let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
-  guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
-    as? [[String: Any]]
-  else { fail("Cannot read the on-screen windows") }
+  let windows: [[String: Any]] = menuRead("on-screen windows") {
+    CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+  }
   return windows.contains {
     $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == level
   }
@@ -355,10 +413,8 @@ func waitForMenuToClose(_ pid: pid_t, root: AXUIElement? = nil) {
 
 func selectStatusItem(_ pid: pid_t, title: String) {
   let menu = openStatusMenu(pid)
-  guard let action = children(menu).first(where: {
-    attribute($0, kAXTitleAttribute) as? String == title
-  }) else { fail("Missing menu item \(title)") }
-  guard press(action) == .success else {
+  let action = menuItem(menu, named: title)
+  guard menuEnabled(action), press(action) == .success else {
     fail("Cannot select \(title)")
   }
   waitForMenuToClose(pid)
@@ -367,9 +423,9 @@ func selectStatusItem(_ pid: pid_t, title: String) {
 /// The titles in the status menu, with a tick in front of the ones that are on.
 func readStatusMenu(_ pid: pid_t) -> [String] {
   let menu = openStatusMenu(pid)
-  let items = children(menu).map { item in
-    let mark = attribute(item, "AXMenuItemMarkChar") as? String ?? ""
-    return (mark.isEmpty ? "" : "✓ ") + title(item)
+  let items = menuEntries(menu).map { entry in
+    let mark = menuText(entry.item, "AXMenuItemMarkChar")
+    return (mark.isEmpty ? "" : "✓ ") + entry.title
   }
   AXUIElementPerformAction(menu, kAXCancelAction as CFString)
   waitForMenuToClose(pid)
@@ -932,19 +988,13 @@ case "menu":
 case "command", "command-state":
   requireHostedRunner()
   let pid = pid_t(args[2])!
-  guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
-    let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
-    let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
-  else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
-  let menu = openMainMenu(root, bar: bar as! AXUIElement, pid: pid)
-  guard let item = children(menu).first(where: { title($0) == args[4] }),
-    let enabled = attribute(item, kAXEnabledAttribute) as? Bool
-  else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
+  let (root, roots) = menuRoot(pid, named: args[3])
+  let menu = openMainMenu(root, roots: roots, pid: pid)
+  let item = menuItem(menu, named: args[4])
   if args[1] == "command-state" {
-    let mark = attribute(item, "AXMenuItemMarkChar") as? String ?? ""
-    print(enabled ? "enabled" : "disabled", mark.isEmpty ? "off" : "on")
+    print(menuState(item))
     AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-  } else if !enabled || press(item) != .success {
+  } else if !menuEnabled(item) || press(item) != .success {
     fail("Cannot select \(args[3]) > \(args[4])")
   }
   waitForMenuToClose(pid, root: root)
@@ -952,16 +1002,16 @@ case "reopen":
   requireHostedRunner()
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let pid = pid_t(args[2])!
-  guard let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == args[3],
-    let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
-    let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
-  else { fail("Cannot find the launcher's File menu at pid \(pid)") }
-  let menu = openMainMenu(file, bar: bar as! AXUIElement, pid: pid)
+  guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == args[3]
+  else { fail("Expected the launcher at pid \(pid)") }
+  // Reopen targets the verified launcher even when it isn't frontmost.
+  let (file, roots) = menuRoot(pid, named: "File", requireActive: false)
+  let menu = openMainMenu(file, roots: roots, pid: pid)
   let capture = ["Save Screenshot", "Copy Screenshot", "Start Recording"]
-  guard Set(children(menu).map(title)).isDisjoint(with: capture)
+  let entries = menuEntries(menu)
+  guard Set(entries.map { $0.title }).isDisjoint(with: capture)
   else { fail("Capture requires a source that removes private content") }
-  guard let item = children(menu).first(where: { title($0) == "Reopen App" }),
-    attribute(item, kAXEnabledAttribute) as? Bool == true,
+  guard let item = entries.first(where: { $0.title == "Reopen App" })?.item, menuEnabled(item),
     let trace = FileHandle(forReadingAtPath: args[4]), let offset = try? trace.seekToEnd(),
     press(item) == .success
   else { fail("Cannot select File > Reopen App") }
@@ -1087,16 +1137,21 @@ case "instance", "instance-state":
     }
     return nil
   }
-  let windows = appWindows(pid)
-  guard let control = locate({ windows.lazy.compactMap { picker($0) }.first }) else {
-    if args[1] == "instance-state" { unavailable() }
-    if args.count == 3 { print("missing"); exit(0) }
-    fail("No Android instance picker")
+  func findPicker() -> AXUIElement? {
+    appWindows(pid).lazy.compactMap { picker($0) }.first
   }
-  guard let enabled = attribute(control, kAXEnabledAttribute, required: true) as? Bool else {
-    if args.count == 3 { unavailable() }
-    fail("Cannot read Android instance picker")
+  let control: AXUIElement
+  if isObservation() {
+    guard let found = locate(findPicker) else {
+      if args[1] == "instance-state" { unavailable() }
+      print("missing")
+      exit(0)
+    }
+    control = found
+  } else {
+    control = menuRead("Android instance picker", findPicker)
   }
+  let enabled = menuEnabled(control)
   if args[1] == "instance-state" {
     guard let value = attribute(control, kAXValueAttribute, required: true) as? String else { unavailable() }
     let state: [String: Any] = ["enabled": enabled, "value": value]
@@ -1109,13 +1164,13 @@ case "instance", "instance-state":
   }
   guard enabled else { fail("Android instance picker is disabled") }
   let menu = openMenu(control)
-  guard let item = children(menu).first(where: {
-    title($0).hasSuffix(args[3])
-      || (attribute($0, kAXDescriptionAttribute) as? String)?.hasSuffix(args[3]) == true
-  }) else {
-    fail("No Android instance \(args[3]) in \(children(menu).map(title))")
+  let item: AXUIElement = menuRead("Android instance \(args[3])") {
+    children(menu).first {
+      title($0).hasSuffix(args[3])
+        || (attribute($0, kAXDescriptionAttribute) as? String)?.hasSuffix(args[3]) == true
+    }
   }
-  guard press(item) == .success else {
+  guard menuEnabled(item), press(item) == .success else {
     fail("Could not pick Android instance \(args[3])")
   }
   waitForMenuToClose(pid)
