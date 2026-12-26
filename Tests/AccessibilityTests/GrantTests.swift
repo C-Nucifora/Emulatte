@@ -147,9 +147,9 @@ struct GrantTests {
 
   @Test func onlyConfirmedUnsupportedOperationsNeedAnUpdate() {
     #expect(AccessibilitySession.failureState(GuestAccessibilityError.unsupported) == .unsupported)
-    #expect(AccessibilitySession.failureState(GuestError.invalidReply) == .unavailable)
-    #expect(AccessibilitySession.failureState(GuestAccessibilityError.rejected) == .unavailable)
-    #expect(AccessibilitySession.failureState(GuestAccessibilityError.refused) == .unavailable)
+    #expect(AccessibilitySession.failureState(GuestError.invalidReply) == .failed)
+    #expect(AccessibilitySession.failureState(GuestAccessibilityError.rejected) == .failed)
+    #expect(AccessibilitySession.failureState(GuestAccessibilityError.refused) == .failed)
   }
 
   @Test func aRevokedStreamWaitsForAnotherExplicitStart() async {

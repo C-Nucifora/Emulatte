@@ -12,7 +12,7 @@ struct AccessibilitySessionTests {
     var needed = false
     var status = GuestAccessibilityStatus(
       instance: UUID(), revision: UUID(), revoked: false, enabled: false)
-    var unavailable = false
+    var failure: (any Error)?
     var reads = 0
     var prompts = 0
     var revisions: [UUID] = []
@@ -25,9 +25,9 @@ struct AccessibilitySessionTests {
         consent: consent, features: { (self.needed, false) },
         read: {
           self.reads += 1
-          if self.unavailable {
+          if let failure = self.failure {
             if !self.needed { self.events.continuation.yield("unavailable") }
-            throw GuestAccessibilityError.unavailable
+            throw failure
           }
           return self.status
         },
@@ -105,6 +105,82 @@ struct AccessibilitySessionTests {
   }
 
   @Test(arguments: [false, true])
+  func pausingOffersAResumeStepWithEitherFeatureState(needed: Bool) async throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let guest = Guest()
+    guest.needed = needed
+    guest.status = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: true)
+    let session = guest.session(AccessibilityConsent(managedInstance: nil, defaults: defaults))
+    defer { session.stop() }
+    var events = guest.events.stream.makeAsyncIterator()
+    session.setPaused(true)
+    session.stream.refresh()
+    #expect(session.state == .paused && !session.canRequest)
+    session.requestPermission()
+    await session.inspectPermission()
+    #expect(guest.reads == 0)
+    _ = await events.next()
+    _ = await events.next()
+    session.setPaused(false)
+    _ = await events.next()
+    #expect(session.state == (needed ? .revoked : .inactive))
+    #expect(guest.prompts == 0 && guest.revisions.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func repeatedFailuresOfferRecoveryAndStopSharingEndsRetries(busy: Bool) async throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let id = UUID()
+    let guest = Guest()
+    let key = "accessibilitySharing.\(id).\(guest.status.instance)"
+    defaults.set(guest.status.revision.uuidString, forKey: key)
+    guest.needed = true
+    if busy { guest.failure = GuestAccessibilityError.busy }
+    else { guest.failure = POSIXError(.ECONNRESET) }
+    let session = guest.session(AccessibilityConsent(managedInstance: id, defaults: defaults))
+    defer { session.stop() }
+    var events = guest.events.stream.makeAsyncIterator()
+    session.stream.refresh()
+    for failure in 1...3 {
+      _ = await events.next()
+      #expect(session.state == (failure == 3 ? .unavailable : .checking))
+    }
+    session.turnOff()
+    _ = await events.next()
+    #expect(session.state == .off && !session.canTurnOff && session.canRequest)
+    #expect(defaults.string(forKey: key) == "denied")
+    #expect(guest.prompts == 0 && guest.revisions.isEmpty)
+    guest.failure = nil
+    session.requestPermission()
+    _ = await events.next()
+    let ready = await events.next()
+    #expect(ready == "ready" && guest.prompts == 1)
+  }
+
+  @Test func idleInspectionRetriesASocketFailureWhileSettingsIsOpen() async throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let guest = Guest()
+    guest.failure = POSIXError(.ECONNREFUSED)
+    defaults.set("revoked", forKey: "accessibilitySharing.attached.\(guest.status.instance)")
+    let session = guest.session(AccessibilityConsent(managedInstance: nil, defaults: defaults))
+    defer { session.stop() }
+    var events = guest.events.stream.makeAsyncIterator()
+    let inspection = Task { await session.inspectPermission() }
+    _ = await events.next()
+    #expect(session.state == .unavailable)
+    guest.failure = nil
+    await inspection.value
+    #expect(guest.reads == 2 && session.state == .revoked)
+    #expect(guest.prompts == 0 && guest.revisions.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
   func unavailableKeepsApprovalAndRetries(needed: Bool) async throws {
     let name = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: name))
@@ -118,14 +194,14 @@ struct AccessibilitySessionTests {
     let session = guest.session(consent)
     defer { session.stop() }
     guest.needed = needed
-    guest.unavailable = true
+    guest.failure = GuestAccessibilityError.unavailable
     var events = guest.events.stream.makeAsyncIterator()
     let inspection = Task { await session.inspectPermission() }
     if needed { session.stream.refresh() }
     _ = await events.next()
     #expect(session.state == .unavailable && !session.canRequest)
     #expect(guest.published == nil && guest.prompts == 0 && guest.revisions.isEmpty)
-    guest.unavailable = false
+    guest.failure = nil
     await inspection.value
     if !needed {
       #expect(session.state == .inactive && session.canTurnOff)
