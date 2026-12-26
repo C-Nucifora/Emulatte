@@ -37,6 +37,8 @@ final class A11yIds {
         // A covered window can return with the same ID. Keep its marks, even after a removal
         // event. An empty set stands for a collapsed window and costs one record.
         private final Map<Integer, Set<A11yNode.Key>> mWindows = new HashMap<>();
+        // At most eight full sets fit. Keep their keys for views that turn into labels.
+        private final Set<Integer> mOverflow = new HashSet<>();
         // Only sets of at least two can free space. Avoid scanning thousands of windows on
         // every insertion when many windows have just one or two passwords.
         private final TreeSet<Size> mSizes = new TreeSet<>(
@@ -63,12 +65,11 @@ final class A11yIds {
             } else if (keys.isEmpty() || keys.contains(key)) {
                 return false;
             }
+            if (keys.size() == MAX_SECRETS) {
+                return mOverflow.add(id);
+            }
             if (keys.size() >= 2) {
                 mSizes.remove(new Size(keys.size(), id));
-            }
-            if (keys.size() == MAX_SECRETS) {
-                collapse(id);
-                return true;
             }
             keys.add(key);
             if (keys.size() >= 2) {
@@ -82,6 +83,7 @@ final class A11yIds {
         }
 
         private void collapse(int id) {
+            mOverflow.remove(id);
             mCount -= mWindows.put(id, Set.of()).size() - 1;
         }
 
@@ -89,11 +91,13 @@ final class A11yIds {
             if (node.isWindow()) {
                 return false;
             }
-            Set<A11yNode.Key> keys = mWindows.get(node.key.window());
-            if (keys != null && !keys.isEmpty()) {
-                return keys.contains(node.key);
+            int id = node.key.window();
+            Set<A11yNode.Key> keys = mWindows.get(id);
+            if (keys != null && keys.contains(node.key)) {
+                return true;
             }
-            return (keys != null || mMaskUnknown) && A11yRole.isField(A11yRole.of(node));
+            boolean allFields = keys == null ? mMaskUnknown : keys.isEmpty() || mOverflow.contains(id);
+            return allFields && A11yRole.isField(A11yRole.of(node));
         }
     }
 
