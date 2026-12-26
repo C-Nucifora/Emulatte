@@ -5,10 +5,10 @@
     package func remove(
       android: Bool, settings: RuntimeConfiguration, confirmed: [URL: InstanceState]
     ) throws -> (remaining: [String], lock: SessionLock) {
-      let lock = try confirm { try paths.removalPreview() }
+      let (current, lock) = try confirm { try paths.removalPreview() }
       defer { withExtendedLifetime(lock) {} }
       var tools: InstanceTools?
-      let remaining = try remove(android: android, holding: lock, confirmed: confirmed, checkInstance: { entry in
+      let remaining = try current.remove(android: android, holding: lock, confirmed: confirmed, checkInstance: { entry in
         if tools == nil {
           var local = settings
           local.mode = .managed
@@ -22,7 +22,7 @@
       }, trash: { url in
         try FileManager.default.trashItem(at: url, resultingItemURL: nil)
       }, clear: { id in
-        try clearPreferences(id)
+        try current.clearPreferences(id)
       }, finish: false)
       return (remaining, lock)
     }
