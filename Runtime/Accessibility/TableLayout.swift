@@ -11,8 +11,34 @@ final class TableLayout {
     let columns: NSRange
   }
 
+  /// Finds the cells of one row or column. Reading every row of a long table would otherwise
+  /// look at every cell each time.
+  private struct Lookup {
+    private var single: [Int: [Int]] = [:]
+    private var spanning: [Int] = []
+
+    init(_ ranges: [NSRange]) {
+      for (cell, range) in ranges.enumerated() where range.length > 0 {
+        if range.length == 1 {
+          single[range.location, default: []].append(cell)
+        } else {
+          spanning.append(cell)
+        }
+      }
+    }
+
+    /// Offsets into the ranges, in their order.
+    func cells(at position: Int, in ranges: (Int) -> NSRange) -> [Int] {
+      let wide = spanning.filter { ranges($0).contains(position) }
+      let own = single[position] ?? []
+      return wide.isEmpty ? own : (own + wide).sorted()
+    }
+  }
+
   weak var owner: AndroidElement?
   private(set) var cells: [Cell] = []
+  private var rowLookup: Lookup?
+  private var columnLookup: Lookup?
   private var headers: [AndroidElement] = []
   private var headersByID: [Int: AndroidElement] = [:]
 
@@ -29,7 +55,7 @@ final class TableLayout {
   }
 
   // Most tables are never queried. Don't expand a spanning cell into up to
-  // 3,000 AppKit objects until a client asks for the corresponding axis.
+  // 12,000 AppKit objects until a client asks for the corresponding axis.
   private(set) var cachedRows: [TableAxis]?
   private(set) var cachedColumns: [TableAxis]?
 
@@ -54,6 +80,8 @@ final class TableLayout {
     owner = table.proxy
     let previousCells = cells
     cells = []
+    rowLookup = nil
+    columnLookup = nil
     headers = []
     headersByID = [:]
     var pending = Array(table.children.reversed())
@@ -119,7 +147,7 @@ final class TableLayout {
     // Keep large spans searchable without allocating an object per index.
     let occupied = RangeSet(current.map(\.positions))
     let count = occupied.ranges.reduce(0) { $0 + $1.count }
-    guard count <= 1_500 else {
+    guard count <= GuestAccessibilitySnapshot.nodeLimit else {
       for axis in old { axis.table = nil }
       return nil
     }
@@ -132,6 +160,18 @@ final class TableLayout {
     }
     for removed in previous.values { removed.table = nil }
     return result
+  }
+
+  func row(_ position: Int) -> [Cell] {
+    let lookup = rowLookup ?? Lookup(cells.map(\.rows))
+    rowLookup = lookup
+    return lookup.cells(at: position) { cells[$0].rows }.map { cells[$0] }
+  }
+
+  func column(_ position: Int) -> [Cell] {
+    let lookup = columnLookup ?? Lookup(cells.map(\.columns))
+    columnLookup = lookup
+    return lookup.cells(at: position) { cells[$0].columns }.map { cells[$0] }
   }
 
   func cell(column: Int, row: Int) -> AndroidElement? {
@@ -169,7 +209,7 @@ final class TableAxis: NSAccessibilityElement {
     let isRow = role == .row
     let index = position
     return MainActor.assumeIsolated {
-      let matches = table.cells.filter { (isRow ? $0.rows : $0.columns).contains(index) }
+      let matches = isRow ? table.row(index) : table.column(index)
       let ordered = matches.sorted {
         isRow ? $0.columns.location < $1.columns.location : $0.rows.location < $1.rows.location
       }

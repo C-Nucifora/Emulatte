@@ -192,8 +192,9 @@ headers. Older images omit these fields and keep their original speech.
 Build rows and columns separately when AppKit first asks for each array.
 Update any axes VoiceOver may still hold when a new snapshot arrives.
 The guest can send one cell spanning billions of positions. If a table covers
-more than 1,500 distinct rows or columns, omit that array to avoid allocating
-an object per position. The threshold matches the guest snapshot node limit.
+more than 6,000 distinct rows or columns, omit that array to avoid allocating
+an object per position. The threshold is the snapshot node limit, so only a
+spanning cell can exceed it.
 Counts and direct cell lookup still work. A high index alone costs one entry.
 
 Each Android window with a heading flag offers AppKit’s
@@ -249,9 +250,10 @@ when Android clears the last error in that window.
 Each inline link needs a matching action and a nonempty UTF-16 range inside
 the value. Examine only the first 1,024 spans in guest order, including
 invalid spans. A node offers at most 128 links in reading order, 64 as
-children and 64 more in Actions. When the guest sends more than 1,024 spans, keep named commands and app actions but omit any extra
-link actions from the menu, and mark the node incomplete. If an endpoint splits a character, include the
-whole character in the link text and keep the original action ID.
+children and 64 more in Actions. When the guest sends more than 1,024 spans,
+keep named commands and app actions, omit the extra link actions from the
+menu and mark the node incomplete. If an endpoint splits a character, include
+the whole character in the link text and keep the original action ID.
 Skip spans longer than 4,096 UTF-16 units before or after widening.
 Provide up to 64 link children per node, in reading order. Where links
 overlap, the attributed text points to the later child.
@@ -361,7 +363,7 @@ fields also refuse selection edits. Ordinary typing still works.
 | Link children and Actions menu | 64 each per node | Unchanged | Give named commands priority. Extra links may be available only in Actions. |
 | Header repeated in a cell description | Full received text | 100 characters per header | Keep repeated speech brief. Move to the header to hear its full text. |
 | Spoken field error | 200 characters | Unchanged | Keep the rest of the retained error in Help. |
-| Table rows and columns | 1,500 occupied positions per dimension per table | Unchanged | Omit larger arrays. Numeric counts and direct cell lookup remain available. |
+| Table rows and columns | 1,500 occupied positions per dimension per table | 6,000, the node limit | A table keeps its rows however long it is. Only spanning cells can cover more. Omit those larger arrays. Numeric counts and direct cell lookup remain available. |
 
 Each watch decodes one reply off the main thread, then waits for the main
 thread to apply it before reading the next frame. Separate displays can
