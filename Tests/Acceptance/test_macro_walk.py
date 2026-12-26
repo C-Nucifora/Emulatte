@@ -46,8 +46,8 @@ class MacroWalkTests(unittest.TestCase):
     def test_gap_allows_delayed_receipts_but_rejects_skipped_and_normal_waits(self):
         second = "touch 3 2:24575:24575"
         trace = [dict(command=self.contact, received_ns=0), dict(command=second)]
-        # Delayed first tap, 2× playback, delayed second tap.
-        for ms in (930, 3030, 3520):
+        # Two delayed first taps, 2× playback, delayed second tap.
+        for ms in (260, 930, 3030, 3520):
             trace[1]["received_ns"] = ms * 1_000_000
             with self.subTest(ms=ms):
                 check_pace(trace, self.contact, second)

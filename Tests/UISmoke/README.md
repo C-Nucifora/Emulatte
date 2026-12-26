@@ -369,9 +369,9 @@ from one trace, including input on the wrong display.
 * Shift-Tab and Tab reach **Starting Layout…** from the label field. Space
   opens the chooser. Return and Escape each cancel a replacement. Down
   selects **Direction Pad and Two Buttons**. **Replace Controls** puts six
-  targets on the canvas and leaves the saved file alone. Focus returns to
-  **Starting Layout…** after each dismissal. One Command-Z
-  restores the tap and the recorded macro.
+  targets on the canvas and removes Tap and all seven macro handles. The
+  saved file stays unchanged. Focus returns to **Starting Layout…** after
+  each dismissal. One Command-Z restores Tap and all four macros.
 * On the second boot, Apple and Berry are in Games. Lime and Plum are in
   Other. The driver checks every app name after excluding known controls.
   It logs the static text, groups and headings on the Applications page once
