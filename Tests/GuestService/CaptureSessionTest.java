@@ -43,7 +43,32 @@ final class CaptureSessionTest {
             pixels(session);
         }
         trace();
+        termination();
         System.out.println("Capture session tests passed");
+    }
+
+    private static void termination() throws RequestException {
+        java.util.List<String> log = new java.util.ArrayList<>();
+        CaptureTrace trace = new CaptureTrace(log::add);
+        try (CaptureSession session = CaptureSession.open(1, 10, 10_000, trace)) {
+            proof(session);
+            trace.step("first_frame_sent");
+            CaptureSession.stop(1, session.token);
+            try {
+                session.remaining(100, SharingState.ALLOWED);
+                throw new AssertionError("stopped session still running");
+            } catch (RequestException e) {
+                trace.failed(e);
+            }
+            check(log.size() == 2);
+            check(log.get(1).contains("source=guest ended after=first_frame_sent reason=stopped "));
+            check(!log.toString().contains(session.token));
+        }
+        trace = new CaptureTrace(log::add);
+        trace.step("first_frame_sent");
+        trace.failed(new IllegalStateException("private detail"));
+        check(log.get(3).contains("reason=exception type=IllegalStateException at=org.local.emulatte.guest."));
+        check(!log.get(3).contains("private detail"));
     }
 
     private static void trace() throws RequestException {

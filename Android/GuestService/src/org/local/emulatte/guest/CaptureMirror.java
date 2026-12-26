@@ -120,7 +120,7 @@ final class CaptureMirror {
         if (!Build.IS_DEBUGGABLE || Settings.Global.getInt(mContext.getContentResolver(),
                 "emulatte_lab_capture", 0) != 1) {
             if (!mSession.started()) mSession.trace.step("switch_off");
-            throw new RequestException("Android capture policy does not permit this mirror.", "refused");
+            throw mSession.trace.refused("switch_off", "Android capture policy does not permit this mirror.");
         }
         if (!granted("CAPTURE_VIDEO_OUTPUT") || granted("CAPTURE_SECURE_VIDEO_OUTPUT")
                 || granted("RECORD_SENSITIVE_CONTENT")
@@ -130,8 +130,7 @@ final class CaptureMirror {
                         "disable_screen_share_protections_for_apps_and_notifications", 0) != 0
                 || Settings.Secure.getInt(mContext.getContentResolver(), "disable_secure_windows", 0) != 0) {
             if (!mSession.started()) mSession.trace.step("policy_denied");
-            throw new RequestException(
-                    "Android capture policy does not permit this mirror.", "refused");
+            throw mSession.trace.refused("policy_denied", "Android capture policy does not permit this mirror.");
         }
     }
 
@@ -146,7 +145,7 @@ final class CaptureMirror {
                 return info;
             }
         }
-        throw new RequestException("The requested app display is not available.", "refused");
+        throw mSession.trace.refused("source_unavailable", "The requested app display is not available.");
     }
 
     private void checkMirror(VirtualDisplay mirror, DisplayInfo source) throws RequestException {

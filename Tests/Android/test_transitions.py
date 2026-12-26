@@ -320,6 +320,25 @@ ns=19 source=guest step=panel_black
         self.assertNotIn("unrelated", log.file.getvalue())
         self.assertIn("sample=1", log.file.getvalue())
 
+    def test_stream_end_preserves_startup_and_resets_on_next_accept(self):
+        log = capture_log.CaptureLog()
+        log.file = io.StringIO()
+        log.read(io.StringIO("""start
+ns=1 source=fixture step=palette_added
+ns=2 source=guest step=accepted display=3
+ns=3 source=guest sample=5 stage=MIRROR centre=000000
+ns=4 source=guest step=first_frame_sent
+ns=5 source=guest ended after=first_frame_sent reason=source_changed type=RequestException
+start-end
+"""), "start", threading.Event())
+        log.closed = True
+        self.assertTrue(log.complete())
+        self.assertIn("ended after=first_frame_sent reason=source_changed", log.summary())
+        self.assertIn("source=guest ended", log.file.getvalue())
+        self.assertIsNone(log.failure)
+        log.record("guest", "accepted", "ns=6 source=guest step=accepted display=4")
+        self.assertNotIn("source_changed", log.summary())
+
     def run_control(self, directory, cases, events, failure=None):
         args = SimpleNamespace(runtime=Path(directory), adb="lab", timeout=1, port=1,
                                output=Path(directory) / "out", cases=cases)

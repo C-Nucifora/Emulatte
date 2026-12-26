@@ -345,7 +345,10 @@ with unequal pixels is `mixed`. A failure reports the last completed step, reaso
 sample count, exception type, first guest frame in `at` and the exception message.
 Newlines in messages are escaped. A missing message reads `message=null`.
 Keep the filtered log private because framework messages can include paths
-or identifiers. The probe never samples app pixels. Output ends with `first_frame_sent`.
+or identifiers. The probe never samples app pixels. After `first_frame_sent` the
+development guest logs one `ended` record on stream termination. It includes the
+reason, exception type and guest frame, omitting exception text and the session
+token. The client still gets EOF without a trailing reply.
 
 In session 8, `ClassNotFoundException` after `source_checked` came from using the
 [source name](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/hardware/display/VirtualDisplayConfig.java#19)

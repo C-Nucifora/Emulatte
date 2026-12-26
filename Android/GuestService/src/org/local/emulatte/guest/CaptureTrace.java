@@ -4,7 +4,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.util.function.Consumer;
 
-/** Development startup evidence only. Never sample the source image or log session tokens. */
+/** Development capture evidence only. Never sample the source image or log session tokens. */
 final class CaptureTrace {
     private final Consumer<String> mSink;
     private String mLast = "none";
@@ -42,8 +42,13 @@ final class CaptureTrace {
         return CaptureSession.unavailable();
     }
 
+    RequestException refused(String reason, String message) {
+        mReason = reason;
+        return new RequestException(message, "refused");
+    }
+
     void failed(Throwable error) {
-        if (mSink == null || mLast.equals("first_frame_sent")) return;
+        if (mSink == null) return;
         Throwable cause = error instanceof InvocationTargetException && error.getCause() != null
                 ? error.getCause() : error;
         String reason = mReason;
@@ -52,9 +57,14 @@ final class CaptureTrace {
         }
         String site = guestFrame(cause);
         if (site == null && cause != error) site = guestFrame(error);
-        emit("failed after=" + mLast + " reason=" + reason + " samples=" + mFrames
-                + " type=" + cause.getClass().getSimpleName() + " at=" + (site == null ? "unknown" : site)
-                + " message=" + message(cause.getMessage()));
+        String detail = " type=" + cause.getClass().getSimpleName() + " at=" + (site == null ? "unknown" : site);
+        if (mLast.equals("first_frame_sent")) {
+            // Stops also end by exception. Keep terminal evidence off the pixel stream.
+            emit("ended after=" + mLast + " reason=" + reason + detail);
+        } else {
+            emit("failed after=" + mLast + " reason=" + reason + " samples=" + mFrames
+                    + detail + " message=" + message(cause.getMessage()));
+        }
     }
 
     private static String guestFrame(Throwable error) {

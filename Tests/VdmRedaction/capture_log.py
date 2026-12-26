@@ -1,4 +1,4 @@
-"""Correlate one case with the development guest and fixture's startup messages."""
+"""Correlate one case with the development guest and fixture's capture messages."""
 
 from contextlib import contextmanager
 import re
@@ -9,13 +9,14 @@ import time
 import uuid
 
 TAG = "EmulatteCapture"
-RECORD = re.compile(r"ns=\d+ source=(guest|fixture) (step=\w+|sample=\d+|failed)(?: .*)?")
+RECORD = re.compile(r"ns=\d+ source=(guest|fixture) (step=\w+|sample=\d+|failed|ended)(?: .*)?")
 
 
 class CaptureLog:
     def __init__(self):
         self.last = {}
         self.failure = None
+        self.termination = None
         self.sample = None
         self.file = None
         self.closed = False
@@ -30,8 +31,10 @@ class CaptureLog:
             if step:
                 self.last[source] = step
                 if source == "guest" and step == "accepted":
-                    self.failure = self.sample = None
-            elif " failed " in line:
+                    self.failure = self.termination = self.sample = None
+            elif " source=guest ended " in line:
+                self.termination = line.partition("source=guest ")[2]
+            elif " source=guest failed " in line:
                 self.failure = line.partition(" failed ")[2]
             else:
                 self.sample = line.partition("source=guest ")[2]
@@ -61,6 +64,8 @@ class CaptureLog:
                  f"last_host={self.last.get('host', 'none')}"]
         if self.failure:
             parts.append(self.failure)
+        if self.termination:
+            parts.append(self.termination)
         if self.sample:
             parts.append(self.sample)
         return " ".join(parts)
