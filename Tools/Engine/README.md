@@ -947,11 +947,26 @@ A folder that the engine reached as `disks-<n>` in an instance, or under the nam
 
 The files go in an order that no volume decides: the disks and images by their names, then the `started` mark, then the ticket, and the folder after that. So a folder that still has all its disks still says whether Android ran from them, and a crash after the ticket leaves an empty folder, which the call for empty folders takes. A folder that is listed and has something in it, but no ticket or another one, is never removed. `state` says `leftover-disks` and names it.
 
-**A ticket's life.** A ticket is 32 hex digits from the system's random numbers. `issue` writes it beside the folder, syncs it, and moves it into the folder by one rename, before the manifest that lists it is written. So a folder has a whole ticket or none. Whatever uses a folder empties its ticket first and syncs that, after everything that could refuse the command and before the first write to a disk. A start does it right before Android runs. `adopt` does it for each folder that it puts on record. From then on no manifest lets the folder go, wherever that manifest comes from, because no manifest names an empty ticket. The next time the engine gives the folder up, it gets a new one.
+**A ticket's life.** A ticket is 32 hex digits from the system's random numbers. `issue` writes it beside the folder, syncs it, and moves it into the folder by one rename, before the manifest that lists it is written. So a folder has a whole ticket or none. Whatever uses a folder empties its ticket first and syncs that, after everything that could refuse the command and before the first write to a disk. A start does it right before Android runs. `adopt` does it for every folder that the manifest names, also one that it had given up. From then on no manifest lets the folder go, wherever that manifest comes from, because no manifest names an empty ticket. The next time the engine gives the folder up, it gets a new one.
 
 So a confirm or a going back that was cut off is finished later only for a folder that nothing has used since. A folder that went into another instance, was taken there with `adopt`, was written to and came back stays, and the instance is `leftover`. If `adopt` is cut off after it emptied a ticket and before it wrote its record, the instance is as it was, `replaced`, its folders have no ticket, and nothing removes them. `adopt` can be asked again.
 
 A confirm and a going back by hand are a person's decision to discard a release as it is at that moment. Everything that a start writes later is protected.
+
+**Why a ticket names no instance.** The file `ticket` holds the value and nothing else. Three things have to agree before a folder goes, and together they tie the folder to one instance:
+
+1. the folder holds a ticket value;
+2. the manifest has the same value on a `ticket` line, for that folder's number and with that folder's inode;
+3. the manifest's `folder` line is the inode of the instance folder that the engine has open.
+
+The engine draws a new random value each time it gives a folder up, and writes it into one folder and one manifest. So the questions are how a value gets into another manifest or another folder, and what happens then.
+
+- **The folder is moved into another instance.** That instance's manifest lists the value only if it is a copy of the first one's manifest. A copy has the first instance's `folder` line, so 3 fails, the instance is `replaced` in every state, and nothing is removed. The engine writes an instance's own `folder` line in three places, and none of them brings a ticket from elsewhere: a first start has no folder to give up, `adopt` drops every `ticket` line and empties every ticket, and a manifest of the older layout has none.
+- **A copy of the folder takes its place.** The copy has the same ticket and another inode, so 2 fails. The folder stays, and the instance is `leftover`.
+- **The whole instance is copied.** The copy has the manifest, the tickets and all new inodes. 3 fails for the copy, and it is `replaced` until `adopt`, which leaves it without a ticket before anything is written there. After that, a folder of the copy in the original fails 2, and a folder of the original in the copy fails 2 as well, whatever their tickets say.
+- **A ticket file is copied into a folder.** A value alone lets nothing go: the folder also has to be the one on record under a number that the manifest gives up. If it is, the ticket was that folder's own.
+
+So the name of the instance in the ticket would say again what 2 and 3 check, and it would be a second record of an inode to keep right. [instance_scenarios.json](../../Tests/Acceptance/instance_scenarios.json) has these four cases as scenarios for the engine and the simulator. What this does not cover is the same as for the record itself: a volume that hands out an inode number again after a folder is deleted. APFS does not.
 
 An engine from before layout 2 knows no tickets and empties none. It calls an instance of layout 2 `new-layout` and leaves it alone. It meets one of these folders only if somebody builds an older manifest around it by hand. If that engine then starts Android from a folder that its instance had given up, and the folder is put back, the ticket is still whole and the folder goes. Nothing in the folder says that an older engine used it. Don't run an older engine on folders taken out of an instance.
 
@@ -1060,7 +1075,7 @@ An instance that an engine, an `update` or a `--revert` holds is not taken: `ado
 
 The developer engine has no key, and `adopt` there has a defined answer too. It checks the manifest, the disks and the boot state, which has to be the developer's own, and that the images of each release have the vbmeta digest that the manifest names. It cannot say who made those images, as it cannot at a start. It ignores `--avb-key` and `--avb-min-rollback`. An instance of the release engine answers 79 there, as at a start.
 
-Then it empties the ticket in each folder that it takes, writes the manifest in layout 2 and prints the new `state` line. A folder that the manifest had given up is on no record afterwards and has no ticket line. The engine keeps it, and the instance is `leftover` until somebody moves that folder out. An instance that is already on record prints its state and changes nothing but the manifest's bytes.
+Then it empties the ticket in every folder that the manifest names, writes the manifest in layout 2 and prints the new `state` line. A folder that the manifest had given up is on no record afterwards, and has neither a ticket line nor a ticket. The engine keeps it, and the instance is `leftover` until somebody moves that folder out. An instance that is already on record prints its state and changes nothing but the manifest's bytes.
 
 #### Update an instance
 
