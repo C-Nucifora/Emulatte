@@ -175,10 +175,10 @@
           let call = Task {
             // Ends the wait below if the call fails before the guest gets its request.
             defer { signal.finish() }
-            _ = try await client.list()
+            _ = try await client.exchange(Data(#"{"v":1,"op":"list"}"#.utf8), timeout: nil)
           }
           var requests = received.makeAsyncIterator()
-          _ = await requests.next()
+          try #require(await requests.next() != nil)
           call.cancel()
           await expectError(CancellationError()) { try await call.value }
         })

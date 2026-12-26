@@ -125,7 +125,11 @@
       case "/offline":
         client.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
       case "/hang":
-        break
+        // Report progress for this request, then leave its body unfinished.
+        let response = HTTPURLResponse(
+          url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Data([1]))
       case "/announced", "/endless":
         // Neither body ever ends, so only the limit can stop these.
         let announced = url.path == "/announced"
@@ -319,10 +323,16 @@
           transport: FakeTransport { destination in
             try Data("half".utf8).write(to: destination)
             signal.yield()
-            try await Task.sleep(for: .seconds(50))
+            let stalled = AsyncStream<Void> { _ in }
+            for await _ in stalled {}
+            try Task.checkCancellation()
           })
-        let download = Task { try await downloader.fetch(source(), into: folder) { _ in } }
-        for await _ in started { break }
+        let download = Task {
+          defer { signal.finish() }
+          return try await downloader.fetch(source(), into: folder) { _ in }
+        }
+        var entries = started.makeAsyncIterator()
+        try #require(await entries.next() != nil)
         download.cancel()
         await #expect(throws: CancellationError.self) { _ = try await download.value }
         // A `try` inside the macro alone does not make this closure a throwing one.
@@ -400,24 +410,38 @@
     @Test func cancelsAURLSessionDownload() async throws {
       try await withTemporaryFolder { folder in
         let downloader = AppSourceDownloader(transport: stubbedTransport())
-        for delay in [Duration.zero, .milliseconds(100)] {
+        for waitForProgress in [false, true] {
+          let (started, signal) = AsyncStream<Void>.makeStream()
           let download = Task {
-            try await downloader.fetch(source("https://app.test/hang"), into: folder) { _ in }
+            defer { signal.finish() }
+            return try await downloader.fetch(source("https://app.test/hang"), into: folder) { _ in
+              signal.yield()
+            }
           }
-          try await Task.sleep(for: delay)
+          if waitForProgress {
+            var entries = started.makeAsyncIterator()
+            try #require(await entries.next() != nil)
+          }
           download.cancel()
           await #expect(throws: CancellationError.self) { _ = try await download.value }
         }
         // The transport alone, cancelled before it starts.
         let early = Task {
-          while !Task.isCancelled { await Task.yield() }
+          let stalled = AsyncStream<Void> { _ in }
+          for await _ in stalled {}
           try await stubbedTransport().download(
             URL(string: "https://app.test/hang")!, to: folder.appending(path: "file"), limit: 4
           ) { _ in }
         }
         early.cancel()
-        await #expect(throws: (any Error).self) { try await early.value }
-        #expect(try names(in: folder) == [])
+        do {
+          try await early.value
+          Issue.record("The cancelled transfer completed.")
+        } catch let error as URLError {
+          #expect(error.code == .cancelled)
+        }
+        let left = try names(in: folder)
+        #expect(left.isEmpty)
       }
     }
 
