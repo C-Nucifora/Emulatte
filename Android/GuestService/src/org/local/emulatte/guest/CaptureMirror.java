@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /** A protected mirror has no output surface until Android has blacked out a sensitive window. */
 final class CaptureMirror {
@@ -50,13 +51,16 @@ final class CaptureMirror {
     }
 
     static void stream(Context context, FileInputStream in, long display, String uniqueID,
-            long duration) throws RequestException {
+            long duration, Consumer<String> log) throws RequestException {
+        CaptureTrace trace = new CaptureTrace(log);
         try (CaptureSession session = CaptureSession.open(
-                display, SystemClock.elapsedRealtime(), duration)) {
+                display, SystemClock.elapsedRealtime(), duration, trace)) {
+            trace.step("accepted", "display=" + session.display);
             try {
                 new CaptureMirror(context, session, in.getFD()).capture(uniqueID);
             } catch (Throwable e) {
                 // After the first write even a partial pixel row must end in EOF, never JSON.
+                trace.failed(e);
                 if (!session.started()) {
                     if (e instanceof RequestException failure) throw failure;
                     throw CaptureSession.unavailable();
@@ -66,17 +70,28 @@ final class CaptureMirror {
     }
 
     private void capture(String uniqueID) throws Exception {
+        CaptureTrace trace = mSession.trace;
         check();
+        trace.step("sharing_allowed");
         checkPolicy();
+        trace.step("policy_checked");
         DisplayInfo source = source(uniqueID);
+        trace.step("source_checked");
         VirtualDisplayConfig config = config(source);
+        trace.step("config_checked");
         try {
             new CaptureProbe(mSession, this::check, () -> {
+                trace.step("fresh_yellow");
                 check();
                 mMirror = mManager.createVirtualDisplay(config);
-                if (mMirror == null) throw CaptureSession.unavailable();
+                if (mMirror == null) throw trace.unavailable("mirror_null");
+                Display output = mMirror.getDisplay();
+                trace.step("mirror_created", "surface=false id=" + output.getDisplayId()
+                        + " flags=" + output.getFlags() + " state=" + output.getState());
                 checkMirror(mMirror, source);
+                trace.step("mirror_checked");
             }).verify(mContext, mManager);
+            trace.step("probe_released");
             VirtualDisplay mirror = mMirror;
             checkMirror(mirror, source);
             int flags = Os.fcntlInt(mSocket.fd, OsConstants.F_GETFL, 0);
@@ -86,7 +101,9 @@ final class CaptureMirror {
                 Semaphore ready = new Semaphore(0);
                 reader.setOnImageAvailableListener(r -> ready.release(),
                         new Handler(Looper.getMainLooper()));
+                trace.step("output_reader_created");
                 mirror.setSurface(reader.getSurface());
+                trace.step("surface_attached");
                 frames(mirror, source, reader, ready);
             }
         } finally {
@@ -101,14 +118,18 @@ final class CaptureMirror {
 
     private void checkPolicy() throws RequestException {
         if (!Build.IS_DEBUGGABLE || Settings.Global.getInt(mContext.getContentResolver(),
-                "emulatte_lab_capture", 0) != 1
-                || !granted("CAPTURE_VIDEO_OUTPUT") || granted("CAPTURE_SECURE_VIDEO_OUTPUT")
+                "emulatte_lab_capture", 0) != 1) {
+            if (!mSession.started()) mSession.trace.step("switch_off");
+            throw new RequestException("Android capture policy does not permit this mirror.", "refused");
+        }
+        if (!granted("CAPTURE_VIDEO_OUTPUT") || granted("CAPTURE_SECURE_VIDEO_OUTPUT")
                 || granted("RECORD_SENSITIVE_CONTENT")
                 || mContext.getSystemService(RoleManager.class)
                         .isRoleHeld("android.app.role.COMPANION_DEVICE_APP_STREAMING")
                 || Settings.Global.getInt(mContext.getContentResolver(),
                         "disable_screen_share_protections_for_apps_and_notifications", 0) != 0
                 || Settings.Secure.getInt(mContext.getContentResolver(), "disable_secure_windows", 0) != 0) {
+            if (!mSession.started()) mSession.trace.step("policy_denied");
             throw new RequestException(
                     "Android capture policy does not permit this mirror.", "refused");
         }
@@ -133,13 +154,15 @@ final class CaptureMirror {
         checkPolicy();
         DisplayInfo current = source(source.uniqueId);
         Display output = mirror.getDisplay();
-        if (!output.isValid() || (output.getFlags()
-                & (Display.FLAG_SECURE | Display.FLAG_SUPPORTS_PROTECTED_BUFFERS)) != 0
-                || !source.address.equals(current.address) || source.rotation != current.rotation
+        if (!output.isValid()) throw mSession.trace.unavailable("mirror_invalid");
+        if ((output.getFlags() & (Display.FLAG_SECURE | Display.FLAG_SUPPORTS_PROTECTED_BUFFERS)) != 0) {
+            throw mSession.trace.unavailable("mirror_flags");
+        }
+        if (!source.address.equals(current.address) || source.rotation != current.rotation
                 || source.logicalWidth != current.logicalWidth
                 || source.logicalHeight != current.logicalHeight
                 || source.logicalDensityDpi != current.logicalDensityDpi) {
-            throw CaptureSession.unavailable();
+            throw mSession.trace.unavailable("source_changed");
         }
     }
 
@@ -148,8 +171,9 @@ final class CaptureMirror {
     private VirtualDisplayConfig config(DisplayInfo source) throws Exception {
         if (!Boolean.TRUE.equals(Class.forName("android.companion.virtualdevice.flags.Flags")
                 .getMethod("supportSingleAppMirroring").invoke(null))) {
-            throw CaptureSession.unavailable();
+            throw mSession.trace.unavailable("mirroring_flag_off");
         }
+        mSession.trace.step("mirroring_flag_checked");
         VirtualDisplayConfig.Builder display = new VirtualDisplayConfig.Builder("Emulatte capture",
                 source.logicalWidth, source.logicalHeight, source.logicalDensityDpi)
                 .setFlags(DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR);
@@ -162,13 +186,14 @@ final class CaptureMirror {
         display.getClass().getMethod("setMirroringDisplayConfig", config)
                 .invoke(display, builder.getMethod("build").invoke(mirror));
         VirtualDisplayConfig result = display.build();
+        mSession.trace.step("config_built");
         Object actual = result.getClass().getMethod("getMirroringDisplayConfig").invoke(result);
         if (result.getFlags() != DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
                 || result.getSurface() != null
                 || !Boolean.TRUE.equals(config.getMethod("isSensitiveContentProtectionEnabled")
                         .invoke(actual))
                 || (int) config.getMethod("getDisplayIdToMirror").invoke(actual) != mSession.display) {
-            throw CaptureSession.unavailable();
+            throw mSession.trace.unavailable("config_mismatch");
         }
         return result;
     }
@@ -186,6 +211,7 @@ final class CaptureMirror {
             ready.drainPermits();
             try (Image image = reader.acquireLatestImage()) {
                 if (image == null) continue;
+                if (sequence == 0) mSession.trace.step("first_output_image");
                 ByteBuffer data = pixels(mSession, image, width, height);
                 checkMirror(mirror, source);
                 if (!mSession.started()) {
@@ -193,12 +219,14 @@ final class CaptureMirror {
                             .put("session", mSession.token).toString());
                     mSession.start();
                     write(ByteBuffer.wrap(header));
+                    mSession.trace.step("ready_sent");
                 }
                 write(ByteBuffer.wrap(Wire.frame(event("FRAME").put("sequence", ++sequence)
                         .put("timestampNs", image.getTimestamp()).put("width", width)
                         .put("height", height).put("format", "RGBX8888")
                         .put("bytes", data.remaining()).toString())));
                 write(data);
+                if (sequence == 1) mSession.trace.step("first_frame_sent");
             }
         }
     }
@@ -215,7 +243,7 @@ final class CaptureMirror {
                 || crop.left != 0 || crop.top != 0 || crop.right != width || crop.bottom != height
                 || planes[0].getPixelStride() != 4 || (image.getFormat() != PixelFormat.RGBA_8888
                 && image.getFormat() != PixelFormat.RGBX_8888)) {
-            throw CaptureSession.unavailable();
+            throw session.trace.unavailable("image_layout");
         }
         return session.pixels(planes[0].getBuffer(), width, height, planes[0].getRowStride());
     }
@@ -228,10 +256,10 @@ final class CaptureMirror {
         mSocket.events = (short) OsConstants.POLLIN;
         while (true) {
             try {
-                if (Os.poll(mPending, 0) != 0) throw CaptureSession.unavailable();
+                if (Os.poll(mPending, 0) != 0) throw mSession.trace.unavailable("peer_event");
                 break;
             } catch (ErrnoException e) {
-                if (e.errno != OsConstants.EINTR) throw CaptureSession.unavailable();
+                if (e.errno != OsConstants.EINTR) throw mSession.trace.unavailable("poll_error");
                 remaining();
             }
         }
@@ -245,7 +273,9 @@ final class CaptureMirror {
         long progress = SystemClock.elapsedRealtime();
         while (bytes.hasRemaining()) {
             long now = SystemClock.elapsedRealtime();
-            if (now - progress >= CaptureSession.TIMEOUT_MS) throw CaptureSession.unavailable();
+            if (now - progress >= CaptureSession.TIMEOUT_MS) {
+                throw mSession.trace.unavailable("write_deadline");
+            }
             if (now >= mNextLockCheck) check();
             int wait = (int) Math.min(remaining(), mNextLockCheck - SystemClock.elapsedRealtime());
             if (wait <= 0) continue;
@@ -261,7 +291,7 @@ final class CaptureMirror {
             mSocket.events = (short) (OsConstants.POLLIN | OsConstants.POLLOUT);
             try {
                 if (Os.poll(mPending, wait) != 0 && mSocket.revents != OsConstants.POLLOUT) {
-                    throw CaptureSession.unavailable();
+                    throw mSession.trace.unavailable("write_peer_event");
                 }
             } catch (ErrnoException e) {
                 if (e.errno != OsConstants.EINTR) throw e;

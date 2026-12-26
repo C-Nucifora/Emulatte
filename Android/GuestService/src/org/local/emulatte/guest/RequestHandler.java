@@ -62,7 +62,8 @@ final class RequestHandler {
             }
             case "capture.frames" -> {
                 CaptureMirror.stream(mContext, in, requireInteger(request, "display"),
-                        requireString(request, "uniqueID"), requireInteger(request, "durationMs"));
+                        requireString(request, "uniqueID"), requireInteger(request, "durationMs"),
+                        null /* lab trace */);
                 return true;
             }
             case "capture.stop" -> CaptureSession.stop(

@@ -42,7 +42,33 @@ final class CaptureSessionTest {
             refused("unavailable", () -> session.remaining(10_010, SharingState.ALLOWED));
             pixels(session);
         }
+        trace();
         System.out.println("Capture session tests passed");
+    }
+
+    private static void trace() throws RequestException {
+        java.util.List<String> log = new java.util.ArrayList<>();
+        CaptureTrace trace = new CaptureTrace(log::add);
+        try (CaptureSession session = CaptureSession.open(1, 0, 10_000, trace)) {
+            trace.step("panel_shown");
+            trace.probeFrame(marked(), 16, 1234, Probe.INITIAL);
+            ByteBuffer mixed = panel(0xffff00);
+            mixed.put(4 * (16 * 8 + 6), (byte) 0);
+            trace.probeFrame(mixed, 16, 1235, Probe.SENSITIVE);
+            try {
+                session.remaining(5_000, SharingState.ALLOWED);
+                throw new AssertionError();
+            } catch (RequestException e) {
+                trace.failed(e);
+            }
+            check(log.get(0).matches("ns=[0-9]+ source=guest step=panel_shown"));
+            check(log.get(1).endsWith("left=00ff00 edge=0000ff centre=ffff00 right=00ff00"));
+            check(log.get(2).contains("sample=2 image_ns=1235") && log.get(2).contains("centre=mixed"));
+            check(log.get(3).contains("failed after=panel_shown reason=startup_deadline samples=2"));
+            check(!log.toString().contains(session.token));
+        }
+        new CaptureTrace(log::add).failed(new IllegalArgumentException("private detail"));
+        check(!log.toString().contains("private detail"));
     }
 
     private static void proof(CaptureSession session) throws RequestException {

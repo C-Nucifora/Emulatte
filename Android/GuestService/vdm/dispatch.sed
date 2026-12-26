@@ -4,3 +4,4 @@
                         mContext, request, new VdmChannel(mContext, in, out));\
                 return true;\
             }
+s@null /\* lab trace \*/@CaptureLog.sink()@

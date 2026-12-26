@@ -17,6 +17,8 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
 
+import java.nio.ByteBuffer;
+
 /** Exercise Android's global sensitive-window block on a private display with no app pixels. */
 final class CaptureProbe {
     private static final int SIZE = 128;
@@ -37,15 +39,18 @@ final class CaptureProbe {
         Looper.prepare();
         Handler handler = new Handler(Looper.myLooper());
         try (ImageReader reader = ImageReader.newInstance(SIZE, SIZE, PixelFormat.RGBA_8888, 2)) {
+            mSession.trace.step("probe_reader_created");
             VirtualDisplay test = manager.createVirtualDisplay("Emulatte redaction check",
                     SIZE, SIZE, 160, reader.getSurface(),
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
-            if (test == null) throw CaptureSession.unavailable();
+            if (test == null) throw mSession.trace.unavailable("private_display_null");
             try {
                 Display display = test.getDisplay();
+                mSession.trace.step("private_display_created", "id=" + display.getDisplayId()
+                        + " flags=" + display.getFlags() + " state=" + display.getState());
                 if ((display.getFlags() & (Display.FLAG_PRIVATE | Display.FLAG_SECURE))
                         != Display.FLAG_PRIVATE) {
-                    throw CaptureSession.unavailable();
+                    throw mSession.trace.unavailable("private_flags");
                 }
                 show(context, display, reader, handler);
             } finally {
@@ -55,7 +60,7 @@ final class CaptureProbe {
             handler.getLooper().quit();
         }
         if (mFailure != null) throw mFailure;
-        if (mStage != CaptureSession.Probe.VERIFIED) throw CaptureSession.unavailable();
+        if (mStage != CaptureSession.Probe.VERIFIED) throw mSession.trace.unavailable("probe_ended");
     }
 
     private void show(Context context, Display display, ImageReader reader, Handler handler) {
@@ -77,7 +82,11 @@ final class CaptureProbe {
         panel.setTouchable(false);
         try {
             background.show();
-            green.post(() -> panel.showAtLocation(green, Gravity.CENTER, 0, 0));
+            mSession.trace.step("background_shown");
+            green.post(() -> {
+                panel.showAtLocation(green, Gravity.CENTER, 0, 0);
+                mSession.trace.step("panel_shown", "showing=" + panel.isShowing());
+            });
             reader.setOnImageAvailableListener(r -> observe(r, yellow, marker), handler);
             handler.post(new Runnable() {
                 @Override
@@ -104,17 +113,25 @@ final class CaptureProbe {
     private void observe(ImageReader reader, View panel, View marker) {
         try (Image image = reader.acquireLatestImage()) {
             if (image == null) return;
-            CaptureSession.Probe stage = mSession.observe(
-                    CaptureMirror.pixels(mSession, image, SIZE, SIZE), SIZE);
+            ByteBuffer pixels = CaptureMirror.pixels(mSession, image, SIZE, SIZE);
+            mSession.trace.probeFrame(pixels, SIZE, image.getTimestamp(), mStage);
+            CaptureSession.Probe stage = mSession.observe(pixels, SIZE);
             if (stage == mStage) return;
             mStage = stage;
             switch (stage) {
                 case SENSITIVE -> {
+                    mSession.trace.step("marked_yellow", "width=" + panel.getWidth()
+                            + " height=" + panel.getHeight() + " shown=" + panel.isShown());
                     panel.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE);
+                    mSession.trace.step("sensitivity_set");
                     marker.setVisibility(View.INVISIBLE);
+                    mSession.trace.step("marker_hidden");
                 }
                 case MIRROR -> mCreateMirror.check();
-                case VERIFIED -> Looper.myLooper().quit();
+                case VERIFIED -> {
+                    mSession.trace.step("panel_black");
+                    Looper.myLooper().quit();
+                }
                 default -> throw CaptureSession.unavailable();
             }
         } catch (RequestException e) {

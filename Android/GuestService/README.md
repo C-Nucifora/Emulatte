@@ -334,6 +334,23 @@ During startup the guest needs two virtual displays, then one while streaming. A
 The [stock limits](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/res/values/config.xml#7764)
 are 50 per UID and 100 total. Other virtual windows count too. Exhaustion returns `unavailable`.
 
+#### Diagnose startup on a development guest
+
+The development dispatch supplies the `EmulatteCapture` logcat sink only on a
+debuggable image. The default dispatch supplies no sink. Each startup step carries
+guest `System.nanoTime()` in `ns`. A `sample` records the image timestamp and the
+left, marker, centre and right regions of the private test panel only. Expect green,
+blue, yellow and green, then a yellow marker and finally a black centre. A region
+with unequal pixels is `mixed`. A failure reports the last completed step, reason,
+sample count and exception class and location. The log omits app pixels, session
+tokens and exception messages. Output ends with `first_frame_sent`.
+
+An empty client trace means no complete frame arrived. It says nothing about how
+many private images the guest acquired. Check `adb logcat -d -b main -v raw -s EmulatteCapture:I`
+or use the transition runner's `--cases diagnose` command. Keep the output surface
+detached until `panel_black`. A timeout after `mirror_checked` alone cannot tell
+whether the window was registered or Android needed a surface.
+
 #### What the guest can verify
 
 1. Reject capture unless the guest holds only the intended video grant, lacks
