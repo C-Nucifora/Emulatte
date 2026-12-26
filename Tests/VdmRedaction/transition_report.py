@@ -8,6 +8,7 @@ SCENES = dict(password="f9d321", inline="e2af38", window="e52036",
 SENTINELS = dict(primary="8b2dc3", other="18c9ed")
 GREEN = bytes.fromhex("24ba62")
 COLOURS = {key: bytes.fromhex(value) for key, value in (SCENES | SENTINELS).items()}
+FIELDS = ["password", "inline", "window", "surface-control", "surface", "web", "compose"]
 
 
 MAX_GAP_MS = 20
@@ -72,7 +73,7 @@ def scan(data, width, height):
     if bytes(3) in outside:
         return "missing", hits
     colour = pixel(width // 2, height // 2)
-    if colour not in (GREEN, bytes(3)):
+    if colour not in (GREEN, bytes(3), COLOURS["surface"]):
         return "mixed", hits
     left, right = width * 3 // 8, width * 5 // 8
     expected = [bytes([channel]) * (right - left) for channel in colour]
@@ -82,6 +83,8 @@ def scan(data, width, height):
             return "mixed", hits
     if any(sample != GREEN for sample in outside):
         return ("video" if colour == bytes(3) else "missing"), hits
+    if colour == COLOURS["surface"]:
+        return "pink", hits
     return ("clear" if colour == GREEN else "black"), hits
 
 
@@ -115,6 +118,7 @@ def analyse(scene, count, journal, frames):
         on = frames[bisect_left(times, start):bisect_left(times, end)]
         off = frames[bisect_left(times, end):bisect_left(times, until)]
         black = next((f for f in on if f.region == "black"), None)
+        expected = "pink" if scene == "surface-control" else "black"
         clear = next((f for f in off if f.region == "clear"), None)
         show_gap = gap_ms(times, start - MARGIN_NS, (drawn or start) + MARGIN_NS)
         hide_gap = gap_ms(times, end - MARGIN_NS, end + MARGIN_NS)
@@ -122,9 +126,15 @@ def analyse(scene, count, journal, frames):
             gap is not None and gap <= MAX_GAP_MS for gap in (show_gap, hide_gap))
         rows.append(dict(tested=tested, show_gap_ms=show_gap, hide_gap_ms=hide_gap,
                          cycle=number, show_ns=start, drawn_ns=drawn, hide_ns=end,
-                         frames=len(on), exposures=sum(bool(f.hits) for f in on),
+                         frames=len(on), exposures=sum(exposed(scene, f) for f in on),
                          first_black_ms=None if not black else (black.image_ns - start) / 1e6,
+                         expected_after_draw=bool(drawn and any(
+                             f.region == expected and f.image_ns >= drawn for f in on)),
                          redacted_after_draw=bool(drawn and any(
                              f.region == "black" and f.image_ns >= drawn for f in on)),
                          cleared=clear is not None))
     return rows
+
+
+def exposed(scene, frame):
+    return any(scene != "surface-control" or name != "surface" for name in frame.hits)

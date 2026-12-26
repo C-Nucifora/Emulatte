@@ -11,6 +11,10 @@ Use the [repacker prerequisites](../../../Android/Image/remix/README.md#build-on
 Build the guest and run the client from the same **work/redaction-mirror-test**
 checkout. The Android guest workflow also publishes the signed development guest
 as `emulatte-vdm-gate-apk`. Check its source commit and SHA-256 before installation.
+The same run publishes the debug fixture separately as `emulatte-transitions`.
+Verify its commit and run `shasum -a 256 -c SHA256SUMS` in the extracted folder.
+The hosted debug key changes between runs. If replacing an earlier fixture,
+uninstall only `org.local.emulatte.transitions` before installing this build.
 
 ```sh
 out=$(mktemp -d)
@@ -228,6 +232,7 @@ change in cadence or counts. Each guest stream expires after one hour.
 | --- | --- |
 | stream | Check the animated green control for the requested seconds. Require the green centre and sides and no sensitive colours. Send the current stop token and wait for EOF. |
 | password, window, surface, web, compose | A native password box, FLAG_SECURE window, secure SurfaceView, HTML password input and Compose password field in yellow, red, pink, blue and orange. Each must appear live and go black in the mirror. The WebView panel remains neutral until the password page reports visual readiness. |
+| surface-control | Run immediately before surface. The same RGBA8888 SurfaceView draws pink without the secure bit. Require pink live and in the mirror with green sides, then green after hide. Only this case permits the pink marker. |
 | inline | Add and remove a password box inside one already drawn dialog. Its window stays open and changes from green to gold and back. Require black during the field and green afterwards. |
 | startup | Keep one yellow password dialog visible. For each fresh guest stream check the live colour before and during capture. Require black from frame one through stop. |
 | overlap | With the guest running, a second guest request must get `busy`. The independent helper mirrors the other port for two seconds. After it ends the guest must still hide a new password. Reverse the order and require `unavailable` while the independent mirror is active. |
@@ -334,8 +339,12 @@ OBSERVATION toast {"toast": "yes"}
   cannot establish a one-frame result. Even a 20 ms gap can hide a 16 ms event.
   Missing live, black or clear evidence still fails independently.
 - Every complete RGBX frame is scanned for all eight exact RGB values, even during
-  hide, startup and shutdown. Outside the colour control one matching pixel fails,
-  even in an untested cycle. X is ignored.
+  hide, startup and shutdown. Outside the palette and the expected pink in
+  surface-control, one matching pixel fails even in an untested cycle. X is ignored.
+  `live.json` keeps every sampled live RGB value and Mac monotonic time, including
+  unexpected colours. Look for `surface_posted` in the trace for the actual format
+  and size. [SurfaceView defaults to RGB565](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/SurfaceView.java#274),
+  which cannot represent the exact pink marker.
   The runner checks the green sides and every pixel of a central rectangle.
   A blank display cannot establish redaction. Colour conversion, a dropped live
   sample or a missing field draw can make a result inconclusive. Inspect the trace.

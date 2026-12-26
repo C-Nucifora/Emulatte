@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -78,7 +79,7 @@ class Target : ComponentActivity() {
             val count = intent.getIntExtra("count", 200)
             val hold = intent.getIntExtra("hold", 400).toLong()
             if (active || count <= 0 || hold <= 0 ||
-                (scene !in colours && scene != "control" && scene != "startup")) return
+                (scene !in colours && scene !in listOf("surface-control", "control", "startup"))) return
             active = true
             journal.writeText("")
             cycle = 0
@@ -109,7 +110,7 @@ class Target : ComponentActivity() {
                     }
                 }
                 "startup" -> show("password", count, null)
-                in colours -> show(scene, count, hold)
+                else -> show(scene, count, hold)
             }
             resultCode = Activity.RESULT_OK
         }
@@ -191,7 +192,8 @@ class Target : ComponentActivity() {
         val number = ++cycle
         val panel = openPanel(scene)
         val next = dialog!!
-        val colour = Color.parseColor(colours.getValue(scene))
+        val kind = if (scene == "surface-control") "surface" else scene
+        val colour = Color.parseColor(colours.getValue(kind))
         fun scheduleHide() {
             if (hold == null) return // Keep the startup password visible across captures.
             timer.postDelayed({
@@ -203,22 +205,27 @@ class Target : ComponentActivity() {
                 }, hold)
             }, hold)
         }
-        panel.setBackgroundColor(if (scene == "web" || scene == "surface") Color.GRAY else colour)
+        panel.setBackgroundColor(if (kind == "web" || kind == "surface") Color.GRAY else colour)
         fun drawn() {
             if (cycle == number && dialog === next) log(scene, "drawn")
         }
-        when (scene) {
+        when (kind) {
             "surface" -> panel.addView(object : SurfaceView(next.context), SurfaceHolder.Callback {
                 init {
-                    setSecure(true)
+                    setSecure(scene == "surface")
+                    holder.setFormat(PixelFormat.RGBA_8888)
                     holder.addCallback(this)
                 }
                 override fun surfaceCreated(h: SurfaceHolder) {}
                 override fun surfaceDestroyed(h: SurfaceHolder) {}
                 override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, height: Int) {
                     val canvas = h.lockCanvas() ?: return
-                    canvas.drawColor(colour)
-                    h.unlockCanvasAndPost(canvas)
+                    try {
+                        canvas.drawColor(colour)
+                    } finally {
+                        h.unlockCanvasAndPost(canvas)
+                    }
+                    trace("surface_posted scene=$scene cycle=$number format=$format width=$w height=$height")
                     drawn()
                 }
             })
@@ -255,7 +262,7 @@ class Target : ComponentActivity() {
         }
         if (scene != "web") log(scene, "show")
         next.show()
-        if (scene != "web" && scene != "surface") {
+        if (kind != "web" && kind != "surface") {
             panel.viewTreeObserver.registerFrameCommitCallback { drawn() }
         }
         if (scene != "web") scheduleHide()

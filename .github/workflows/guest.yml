@@ -63,6 +63,28 @@ jobs:
       - name: Compile guests and collect signed lab APKs
         run: python3 -B Tests/Lab/collect.py "$GITHUB_SHA" "$RUNNER_TEMP/guest"
 
+      - name: Build the capture transitions fixture
+        run: |
+          # collect.py has already checked the Gradle distribution digest.
+          unzip -q "$RUNNER_TEMP/guest/gradle-8.11.1-bin.zip" -d "$RUNNER_TEMP"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/transitions-android"
+          fixture=Tests/VdmRedaction/Transitions
+          "$RUNNER_TEMP/gradle-8.11.1/bin/gradle" --no-daemon -p "$fixture" assembleDebug
+          out="$RUNNER_TEMP/transitions"
+          mkdir "$out"
+          cp "$fixture/build/outputs/apk/debug/Transitions-debug.apk" "$out/"
+          cd "$out"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify Transitions-debug.apk
+          echo "$GITHUB_SHA" > source-commit.txt
+          sha256sum Transitions-debug.apk > SHA256SUMS
+
+      - name: Save the capture transitions fixture
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emulatte-transitions
+          path: ${{ runner.temp }}/transitions/
+          if-no-files-found: error
+
       - name: Save the lab session bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

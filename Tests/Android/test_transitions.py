@@ -193,6 +193,24 @@ class SourceLoss(unittest.TestCase):
 
 
 class Transitions(unittest.TestCase):
+    def test_unprotected_surface_needs_pink_and_does_not_excuse_other_hits(self):
+        pixels = picture()
+        for y in range(8, 24):
+            pixels[4 * (32 * y + 8):4 * (32 * y + 24)] = (COLOURS["surface"] + b"x") * 16
+        pink = Frame(2, 1030000000, 2, *scan(pixels, 32, 32))
+        self.assertEqual(pink.region, "pink")
+        capture = Capture(Mock(), ROW, Path("/missing"), 5000)
+        capture.frames = [Frame(1, 900000000, 1, "clear", ()), pink,
+                          Frame(3, 1810000000, 3, "clear", ())]
+        self.assertEqual(capture.report("surface")["exposed_frames"], 1)
+        self.assertEqual(capture.report("surface-control")["exposed_frames"], 0)
+        row, = analyse("surface-control", 1, JOURNAL.replace("password", "surface-control"), capture.frames)
+        self.assertTrue(row["expected_after_draw"])
+        self.assertFalse(row["redacted_after_draw"])
+        pixels[:3] = COLOURS["primary"]
+        capture.frames.append(Frame(4, 1820000000, 4, *scan(pixels, 32, 32)))
+        self.assertEqual(capture.report("surface-control")["exposed_frames"], 1)
+
     def test_sampler_failure_cannot_replace_capture_failure(self):
         lab = SimpleNamespace(args=SimpleNamespace(port=1), guest=Mock())
         failure = ValueError("wrong display")

@@ -13,7 +13,7 @@ import time
 from accessibility import text_session
 from mirror import cleanup
 from protocol import receive, require, send_json
-from transition_report import Frame, scan
+from transition_report import Frame, exposed, scan
 
 
 def read_frame(stream, sequence, size, pause=None):
@@ -145,7 +145,7 @@ class Capture:
                         if not self.task.done() and getattr(self, "socket", None):
                             self.socket.shutdown(socket.SHUT_RDWR)
 
-    def report(self):
+    def report(self, scene=None):
         frames = self.frames
         gaps = [(b.image_ns - a.image_ns) / 1e6 for a, b in zip(frames, frames[1:])]
         span = (frames[-1].host_ns - frames[0].host_ns) / 1e9
@@ -158,7 +158,7 @@ class Capture:
         return dict(frames=len(frames), fps=round(fps, 2) if fps else None,
                     mb_s=round(size * fps / 1e6, 2) if fps else None, payload_bytes=size * len(frames),
                     largest_gap_ms=max(gaps, default=None), partial=self.partial, colours=counts,
-                    exposed_frames=sum(bool(f.hits) for f in frames))
+                    exposed_frames=sum(exposed(scene, f) for f in frames))
 
 
 def memory(dump):

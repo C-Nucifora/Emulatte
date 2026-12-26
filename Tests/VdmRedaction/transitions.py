@@ -15,11 +15,11 @@ import mirror
 from capture_log import CaptureLog, DiagnosisTimeout, diagnosis_deadline
 from capture_stream import Capture, performance
 from protocol import Engine, Guest, Rejected, require
-from transition_report import COLOURS, GREEN, MARGIN_NS, SCENES, analyse, coverage_ok, startup_sample
+from transition_report import COLOURS, FIELDS, GREEN, MARGIN_NS, analyse, coverage_ok, startup_sample
 
 APP = "org.local.emulatte.transitions"
 SWITCH = "emulatte_lab_capture"
-CASES = ["stream", *SCENES, "startup", "overlap", "projection", "source", "unplug", "disable",
+CASES = ["stream", *FIELDS, "startup", "overlap", "projection", "source", "unplug", "disable",
          "stale", "stall", "lock", "shade", "toast", "video"]
 
 
@@ -262,7 +262,9 @@ class Lab(mirror.Lab):
         self.begin(kind, count)
         deadline = time.monotonic() + 3600
         live = []
-        last = None
+        marker = COLOURS["surface" if kind == "surface-control" else kind]
+        visible = 0
+        showing = False
         check_at = time.monotonic() + count * hold * 2 / 1000
         while time.monotonic() < deadline:
             if capture.task.done():
@@ -273,9 +275,12 @@ class Lab(mirror.Lab):
                     break
                 check_at = time.monotonic() + 1
             colour = live_colour(engine, min(deadline, time.monotonic() + self.timeout))
-            if colour in (COLOURS[kind], GREEN) and colour != last:
-                live.append((time.monotonic_ns(), colour.hex()))
-                last = colour
+            live.append((time.monotonic_ns(), colour.hex()))
+            if colour == marker and not showing:
+                visible += 1
+                showing = True
+            elif colour == GREEN:
+                showing = False
             time.sleep(hold / 8000)
         else:
             raise TimeoutError("Transition journal incomplete")
@@ -287,8 +292,7 @@ class Lab(mirror.Lab):
         rows = analyse(kind, count, journal, capture.frames)
         save(folder / "cycles.json", rows)
         latencies = [r["first_black_ms"] for r in rows if r["first_black_ms"] is not None]
-        visible = sum(value == COLOURS[kind].hex() for _, value in live)
-        missing = sum(not (r["redacted_after_draw"] and r["cleared"]) for r in rows)
+        missing = sum(not (r["expected_after_draw"] and r["cleared"]) for r in rows)
         untested = sum(not row["tested"] for row in rows)
         complete = visible == count and missing == 0
         return dict(cycles=count, live_shows=visible, incomplete=missing, untested=untested,
@@ -483,7 +487,7 @@ class Lab(mirror.Lab):
                     require(not capture.task.done(), "Premature EOF during throughput check")
                     time.sleep(0.05)
                 extra["valid"] = all(f.region == "clear" for f in capture.frames)
-            elif name in SCENES:
+            elif name in FIELDS:
                 extra = self.transitions(engine, capture, name, folder, self.args.cycles)
             elif name in ("stall", "lock"):
                 self.pause_reader(capture, name == "lock")
@@ -508,7 +512,7 @@ class Lab(mirror.Lab):
                 require(not capture.task.done(), "Capture ended before stop")
         if name == "shade":
             self.peek("private")
-        return capture.report() | extra
+        return capture.report(name) | extra
 
     def video(self, capture, engine):
         print(f"Play the approved protected test clip on display {capture.request['display']}. "
@@ -608,7 +612,7 @@ def main():
     parser.add_argument("runtime", type=Path)
     parser.add_argument("--adb", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cases", nargs="+", choices=["diagnose", *CASES], default=[*SCENES, "startup"])
+    parser.add_argument("--cases", nargs="+", choices=["diagnose", *CASES], default=[*FIELDS, "startup"])
     parser.add_argument("--port", type=int, choices=range(1, 16), default=1)
     parser.add_argument("--other", type=int, choices=range(1, 16), default=2)
     parser.add_argument("--cycles", type=int, default=200)
