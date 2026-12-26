@@ -48,8 +48,9 @@
         try add("Maker/Suite/Old/Attic.app")
         // One that was moved out of the launchers' folder.
         try add("Clock.app", program: "PlayerLauncher")
-        let names = MacAppNames(
-          MacAppNames.shown(in: [root], launchers: root.appending(path: "Emulatte")))
+        var found: [String] = []
+        MacAppNames.search([root], launchers: root.appending(path: "Emulatte")) { found.append($0) }
+        let names = MacAppNames(found)
         #expect(
           ["Chess", "Draw", "Paint", "Attic", "Clock"].map(names.contains)
             == [true, true, true, false, false])
@@ -129,6 +130,22 @@
           try #expect(shown(app) == Array(repeating: "Notes (Android)", count: 3))
           _ = try make(in: root, notes(label: "Jotter").compared(with: mac))
           try #expect(shown(app) == Array(repeating: "Jotter (Android)", count: 3))
+        }
+      }
+
+      /// A search that was cut short says nothing about the names it didn't reach.
+      @Test func anIncompleteSearchLeavesNamesAsTheyAre() throws {
+        try withFolder { root in
+          let program = try TestProgram.genuine.get()
+          let partial = MacAppNames([], isComplete: false)
+          let app = try make(in: root, notes().compared(with: partial)).url
+          #expect(AppLauncher.repairAll(in: root, executable: program, mac: partial).isEmpty)
+          try #expect(shown(app) == Array(repeating: "Notes", count: 3))
+          // The next search reaches it.
+          #expect(AppLauncher.repairAll(in: root, executable: program, mac: mac).count == 1)
+          #expect(AppLauncher.repairAll(in: root, executable: program, mac: partial).isEmpty)
+          _ = try make(in: root, notes().compared(with: partial))
+          try #expect(shown(app) == Array(repeating: "Notes (Android)", count: 3))
         }
       }
 

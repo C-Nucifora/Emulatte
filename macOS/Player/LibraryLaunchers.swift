@@ -38,7 +38,13 @@ extension LibraryModel {
         .notice("Left alone in the launcher folder: \(names, privacy: .public)")
     }
     guard permit.isValid else { return }
-    let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
+    let mac = MacAppNames.installed(
+      launchers: PlayerPaths.launchers, isWanted: { permit.isValid })
+    guard permit.isValid else { return }
+    if !mac.isComplete {
+      Logger(subsystem: PlayerPaths.identifier, category: "launchers")
+        .notice("Could not look at every Mac app in time. Launchers keep their names for now.")
+    }
     AppLauncher.repairAll(
       in: PlayerPaths.launchers, executable: program, mac: mac, isWanted: { permit.isValid })
       .forEach(AppLauncher.announce)
