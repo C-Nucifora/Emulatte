@@ -528,9 +528,12 @@ esac
         resources = [(node.tag, node.get("name"), node.text) for folder in (display, overlay / "res")
                      for node in ET.parse(folder / "values/config.xml").getroot()
                      if node.tag != "string-array"]
+        swipe = ("bool", "config_disableLockscreenByDefault", "true")
+        self.assertIn(swipe, resources,
+                      "Make the swipe sharing case required for this image before enabling swipe")
         self.assertCountEqual(resources, [
             ("bool", "config_localDisplaysMirrorContent", "false"),
-            ("bool", "config_disableLockscreenByDefault", "true"),
+            swipe,
             ("integer", "config_multiuserMaximumUsers", "1"),
             ("bool", "config_enableMultiUserUI", "false"),
         ])
