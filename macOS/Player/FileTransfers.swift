@@ -167,6 +167,13 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
       }
       progress.cancel()
       status = saved.map { "Saved “\($0.lastPathComponent)” on this Mac." } ?? "No file was saved."
+    } catch let unfinished as GuestFiles.UnfinishedFile {
+      let cancelled = Task.isCancelled || unfinished.cause is CancellationError
+      let reason =
+        cancelled
+        ? (disconnected ? "Android disconnected." : "Cancelled.")
+        : model.session.connectionFailure(unfinished.cause)
+      fail("Couldn’t delete an unfinished file", "\(reason) \(unfinished.advice)", model: model)
     } catch {
       if Task.isCancelled || error is CancellationError {
         let reason = disconnected ? "Android disconnected." : "Cancelled."

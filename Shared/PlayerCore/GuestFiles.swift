@@ -6,6 +6,7 @@ import Foundation
 public struct GuestFiles: Sendable {
   private static let chunkSize = 1 << 20
   private let socketPath: String
+  private let calls: FileCalls
   private let receiveLimit: @Sendable (URL) -> Int64?
 
   public init(socketPath: String) {
@@ -15,10 +16,41 @@ public struct GuestFiles: Sendable {
     }
   }
 
+  /// The calls that can fail while a file from Android is saved. Tests replace them.
+  struct FileCalls: Sendable {
+    var write: @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
+    var close: @Sendable (FileHandle) throws -> Void = { try $0.close() }
+    /// These return an `errno`, or 0. `publish` never replaces a file.
+    var publish: @Sendable (_ from: String, _ to: String) -> Int32 = {
+      renamex_np($0, $1, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+    }
+    var remove: @Sendable (String) -> Int32 = { unlink($0) == 0 ? 0 : errno }
+  }
+
   /// `receiveLimit` returns nil if the volume doesn't say how much is free.
-  init(socketPath: String, receiveLimit: @escaping @Sendable (URL) -> Int64?) {
+  init(
+    socketPath: String, calls: FileCalls = FileCalls(),
+    receiveLimit: @escaping @Sendable (URL) -> Int64?
+  ) {
     self.socketPath = socketPath
+    self.calls = calls
     self.receiveLimit = receiveLimit
+  }
+
+  /// The transfer failed, and its private partial file could not be deleted either.
+  public struct UnfinishedFile: LocalizedError {
+    public let file: URL
+    public let cause: any Error
+
+    public var advice: String {
+      let folder = file.deletingLastPathComponent().lastPathComponent
+      return
+        "Emulatte couldn’t delete the unfinished file “\(file.lastPathComponent)” in “\(folder)”. The file is hidden. In Finder, press Command-Shift-Period to show it, then delete it."
+    }
+
+    public var errorDescription: String? {
+      cause is CancellationError ? advice : "\(cause.localizedDescription) \(advice)"
+    }
   }
 
   /// What the Android app says about the file. The size can be missing or wrong.
@@ -151,22 +183,21 @@ public struct GuestFiles: Sendable {
         // Without either number, an app that never stops sending could fill the disk.
         guard let cap = limit ?? offer.size else {
           throw PlayerError(
-            "Emulatte couldn’t read the free space at that location, and Android didn’t say how large the file is. Choose another location."
+            "Emulatte couldn’t check the available space here. Android didn’t report the file size. Choose another location."
           )
         }
         let tooLarge = limit.map(Self.tooLarge) ?? PlayerError(
-          "The file is larger than Android said, and Emulatte couldn’t read the free space at that location. Choose another location."
+          "The file is larger than Android reported. Emulatte couldn’t check the available space here. Choose another location."
         )
         guard offer.size ?? 0 <= cap else { throw tooLarge }
         do {
-          try Self.save(
+          try save(
             from: socket, to: selected, limit: limit, cap: cap, tooLarge: tooLarge,
             progress: progress)
-        } catch where FullDisk.isCause(of: error) {
-          // The limit is no promise. Other programs use the disk too, and a full one can
-          // still report free space.
-          throw PlayerError(
-            "The disk you chose is full. Free up space or choose another disk, then try again.")
+        } catch let unfinished as UnfinishedFile {
+          throw UnfinishedFile(file: unfinished.file, cause: Self.explaining(unfinished.cause))
+        } catch {
+          throw Self.explaining(error)
         }
         return selected
       }
@@ -193,6 +224,8 @@ public struct GuestFiles: Sendable {
         continuation.resume(returning: Result { try work() })
       }
     }
+    // The person has to learn about a file that stayed behind, also after they cancelled.
+    if case .failure(let error) = result, error is UnfinishedFile { throw error }
     try Task.checkCancellation()
     return try result.get()
   }
@@ -214,6 +247,15 @@ public struct GuestFiles: Sendable {
     }
   }
 
+  /// The limit is no promise. Other programs use the disk too, and a full one can still report
+  /// free space.
+  private static func explaining(_ error: any Error) -> any Error {
+    guard FullDisk.isCause(of: error) else { return error }
+    return PlayerError(
+      "There isn’t enough space available on this disk. Free up space or choose another disk, then try again."
+    )
+  }
+
   private static func tooLarge(_ limit: Int64) -> PlayerError {
     let size = ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)
     return PlayerError(
@@ -223,7 +265,7 @@ public struct GuestFiles: Sendable {
 
   /// An Android app can supply the bytes, and it does not have to stop. The guest gets `limit`
   /// only if it comes from the free space, because it blames that when it stops there.
-  private static func save(
+  private func save(
     from socket: GuestSocket, to destination: URL, limit: Int64?, cap: Int64,
     tooLarge: PlayerError, progress: (Int64) -> Void
   ) throws {
@@ -231,14 +273,14 @@ public struct GuestFiles: Sendable {
     let exists = PlayerError("A file with that name already exists. Choose another name.")
     var info = stat()
     guard lstat(destination.path, &info) != 0 else { throw exists }
-    guard errno == ENOENT else { throw fileError() }
+    guard errno == ENOENT else { throw Self.fileError() }
 
     // Keep the partial file private and on the destination volume. RENAME_EXCL
     // also protects a file created while the transfer is in progress.
     var stage = destination.deletingLastPathComponent().appending(
       path: ".\(UUID().uuidString)", directoryHint: .notDirectory)
     let fd = open(stage.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-    guard fd >= 0 else { throw fileError() }
+    guard fd >= 0 else { throw Self.fileError() }
     let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     do {
       var values = URLResourceValues()
@@ -249,34 +291,33 @@ public struct GuestFiles: Sendable {
       try Request(op: "file.accept", limit: limit).write(to: socket)
       var received: Int64 = 0
       while true {
-        let count = try length(socket)
+        let count = try Self.length(socket)
         if count == 0 { break }
-        guard count <= chunkSize else { throw GuestError.invalidReply }
+        guard count <= Self.chunkSize else { throw GuestError.invalidReply }
         guard Int64(count) <= cap - received else { throw tooLarge }
-        try autoreleasepool { try output.write(contentsOf: socket.read(count)) }
+        try autoreleasepool { try calls.write(output, socket.read(count)) }
         received += Int64(count)
         progress(received)
       }
-      guard case .complete = try reply(socket) else { throw GuestError.invalidReply }
-      try output.close()
+      guard case .complete = try Self.reply(socket) else { throw GuestError.invalidReply }
+      try calls.close(output)
       stage.removeCachedResourceValue(forKey: .quarantinePropertiesKey)
       let saved = try stage.resourceValues(forKeys: [.quarantinePropertiesKey])
       guard saved.quarantineProperties != nil else {
         throw PlayerError("This location can't quarantine the file. Choose another location.")
       }
       guard !socket.isCancelled else { throw CancellationError() }
-      guard renamex_np(stage.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
-        throw errno == EEXIST ? exists : fileError()
-      }
+      let code = calls.publish(stage.path, destination.path)
+      guard code == 0 else { throw code == EEXIST ? exists : Self.fileError(code) }
     } catch {
       try? output.close()
-      unlink(stage.path)
+      guard calls.remove(stage.path) == 0 else { throw UnfinishedFile(file: stage, cause: error) }
       throw error
     }
   }
 
-  private static func fileError() -> POSIXError {
-    POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+  private static func fileError(_ code: Int32 = errno) -> POSIXError {
+    POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
   }
 
   private static func suggestedName(_ name: String) -> String {
