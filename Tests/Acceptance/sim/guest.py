@@ -310,6 +310,8 @@ class Android:
     def operation(self, op, req):
         package = req.get("package")
         if op == "a11y.status":
+            if "status_unavailable" in self.faults:
+                return error("Could not read accessibility settings", "unavailable")
             return dict(instance=self.accessibility_instance, revision=self.accessibility_revision,
                         revoked="revoked" in self.faults,
                         enabled=bool(self.watchers.get("a11y.connect")))
