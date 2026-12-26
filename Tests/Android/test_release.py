@@ -496,6 +496,12 @@ class LabFeatures(Scratch):
         with self.assertRaisesRegex(ValueError, "SwipeLock"):
             self.check()
 
+    def test_trace_patch_without_swipe_lock_in_secondary_dex(self):
+        with ZipFile(self.apk, "a", ZIP_DEFLATED) as guest:
+            guest.writestr("classes2.dex", b"\x00log.tag.EmulatteLabLabels\x00")
+        with self.assertRaisesRegex(ValueError, "EmulatteLab.*classes2.dex"):
+            self.check()
+
     def test_vdm_gpu_rule_without_feature(self):
         self.policy.write_text("(allow player_guest_app gpu_device (chr_file (open read write ioctl)))\n")
         with self.assertRaisesRegex(ValueError, "vdm.*gpu_device"):
