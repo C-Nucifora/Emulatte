@@ -29,6 +29,23 @@ struct InstanceStorageTests {
     try body(entry, current, previous)
   }
 
+  @Test func capacityAndUsageUseTheSameDecimalUnits() {
+    let bytes: Int64 = 64 << 30
+    let size = InstanceStorage.Size(allocated: bytes, apparent: bytes)
+    #expect(size.onDisk == InstanceStorage.formatted(size.apparent))
+    #expect(size.onDisk == bytes.formatted(.byteCount(style: .file)))
+    #expect(size.onDisk != bytes.formatted(.byteCount(style: .binary)))
+  }
+
+  @Test func aFullDiskWhileStoppingHasItsOwnMessage() {
+    let running = InstanceStorage.diskFullMessage(stopping: false)
+    #expect(running.contains("continue on its own"))
+    #expect(running.contains("Don't force quit"))
+    #expect(running.contains("You could lose"))
+    #expect(InstanceStorage.diskFullMessage(stopping: true)
+      == "Free up space on the Mac disk that holds this Android instance so Android can finish stopping.")
+  }
+
   @Test func measuresSparseDisksAndEverythingBesideThemWhileLocked() throws {
     try withInstance { entry, current, previous in
       let lock = try InstanceLock(folder: entry.folder)

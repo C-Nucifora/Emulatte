@@ -286,9 +286,8 @@ struct RuntimeView: View {
   }
 
   private var statusDetail: String {
-    if let warning = session.diskWarning {
-      return session.phase == .stopping
-        ? "\(warning) Android can then finish stopping." : warning
+    if session.diskWarning != nil {
+      return InstanceStorage.diskFullMessage(stopping: session.phase == .stopping)
     }
     if let gpu = session.graphics, session.phase != .stopping, session.phase != .paused {
       return session.gpuHasFrame
