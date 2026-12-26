@@ -8,6 +8,7 @@ import time
 import uuid
 
 from accessibility import session, validate_snapshot, watch
+from lab_timing import Timing
 from launch import adb
 from protocol import receive, require
 
@@ -34,6 +35,8 @@ class Watch:
         self.nodes = {}
         self.focus = None
         self.first_field = None
+        self.locks = 0
+        self.timing = Timing(self)
 
     def run(self, stack, commands):
         status = self.guest.call("a11y.status")
@@ -86,6 +89,8 @@ class Watch:
                 continue
             with self.changed:
                 if event == "locked":
+                    self.locks += 1
+                    self.timing.observe({})
                     self.nodes, self.focus = {}, None
                     self.emit(event=event, received_ns=received)
                     self.changed.notify_all()
@@ -98,12 +103,16 @@ class Watch:
                     reply = dict(reply, nodes=[{k: n[k] for k in keys if k in n}
                                                for n in self.nodes.values()])
                 self.emit(received_ns=received, **reply)
+                self.timing.observe(self.nodes)
                 self.changed.notify_all()
                 if self.args.once:
                     return
 
     def command(self, request):
         require(isinstance(request, dict), "Expected one JSON object per line")
+        if "measure" in request:
+            self.timing.command(request)
+            return
         node = request.get("node")
         with self.changed:
             if self.error:
@@ -122,16 +131,17 @@ class Watch:
         require(phase in ("hidden-focused", "hidden-unfocused", "revealed-focused",
                           "revealed-unfocused", "hidden-again"), "Unknown field phase")
         with self.changed:
-            seq = self.seq
+            original = self.nodes.get(node), self.focus, self.locks
         kind = input_type(adb(self.args, "shell", "dumpsys", "input_method"))
         with self.changed:
-            require(not self.error and self.seq == seq and node in self.nodes,
-                    "The tree changed during dumpsys. Repeat the sample.")
+            require(not self.error and node in self.nodes
+                    and original == (self.nodes[node], self.focus, self.locks),
+                    "The field or focus changed during dumpsys. Repeat the sample.")
             field = self.nodes[node]
             require(field["role"] in ("textField", "textArea"), "Select a field")
             if phase != "hidden-again":
                 require((node == self.focus) == phase.endswith("-focused"), "Unexpected focus")
             if self.first_field is None:
                 self.first_field = node
-            self.emit(event="sample", phase=phase, seq=seq, node=field, focus=self.focus,
+            self.emit(event="sample", phase=phase, seq=self.seq, node=field, focus=self.focus,
                       same_id=node == self.first_field, inputType=kind)

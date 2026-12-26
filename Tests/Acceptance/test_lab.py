@@ -159,3 +159,95 @@ class LabTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "same debuggable"):
                     self.run_lab("--adb", "test", "field", 0, "--allow-accessibility")
         self.assertNotIn("a11y.connect", self.sim.operations)
+
+    def test_fifty_moves_timing_and_typing_with_simulated_guest_events(self):
+        import lab_timing
+
+        trace = ["9 focus 1", "0 start 5"]
+        focused = 2
+
+        def tree(peer):
+            bounds = [0, 0, 100, 100]
+            nodes = [dict(id=1, role="window", bounds=bounds, children=[2, 3, 4])]
+            for node in (2, 3, 4):
+                nodes.append(dict(id=node, role="button" if node == 4 else "textField",
+                                  bounds=bounds, children=[], focused=node == focused))
+            peer.sequence += 1
+            peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=focused,
+                            truncated=False, nodes=nodes))
+
+        original = self.sim.operation
+
+        def operation(op, request):
+            nonlocal focused
+            if op != "a11y.action":
+                return original(op, request)
+            focused = request["node"]
+            now = 10 * len(trace)
+            trace.extend([f"0 focus {now}", f"0 finish {now+1}"])
+            if focused != 4:
+                trace.append(f"0 start {now+4}")
+            peer, = self.sim.watchers["a11y.watch"]
+            tree(peer)
+            return {}
+
+        def commands():
+            yield '{"measure":"focus","password":2,"next":3,"button":4}'
+            yield '{"measure":"form","password":2,"next":3,"ordinary":[3]}'
+            yield '{"measure":"form-end"}'
+            trace.append("0 marks 20")
+            yield '{"measure":"marks"}'
+            trace.extend(["0 marks 1020", "9 marks 9999"])
+            yield '{"measure":"marks"}'
+            yield '{"measure":"begin"}'
+            trace.extend(["0 restart 9000", "9 restart 9999", "0 restart 9005"])
+            yield '{"measure":"end","keys":10}'
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.sim, "tree", tree))
+            stack.enter_context(patch.object(self.sim, "operation", operation))
+            stack.enter_context(patch.object(lab_timing, "time"))
+            stack.enter_context(patch.object(lab_timing, "adb", lambda *args: "\n".join(trace)))
+            stack.enter_context(patch("sys.stdin", commands()))
+            rows = self.run_lab("--adb", "test", "field", 0, "--allow-accessibility")
+        moves = [row for row in rows if row["event"] == "move"]
+        self.assertEqual([row["start_ms"] for row in moves], [4, None] * 25)
+        self.assertEqual([row["finish_ms"] for row in moves], [1] * 50)
+        forms = [row for row in rows if row["event"] == "form"]
+        self.assertEqual([(r["phase"], r["masked"]) for r in forms],
+                         [("one-second", 0), ("end", 0)])
+        self.assertEqual([r["new"] for r in rows if r["event"] == "marks"], [0, 1000])
+        self.assertEqual(rows[-1]["restarts_per_key"], 0.2)
+        self.assertEqual(rows[-1]["restarts"], 2)
+
+    def test_page_focus_interval_ends_when_the_input_also_claims_focus(self):
+        with patch("lab_timing.time") as clock:
+            clock.monotonic_ns.side_effect = [1_000_000, 31_000_000, 84_000_000]
+
+            def tree(peer):
+                bounds = [0, 0, 100, 100]
+                nodes = [dict(id=1, role="window", bounds=bounds, children=[2]),
+                         dict(id=2, role="web", bounds=bounds, children=[3], focused=True),
+                         dict(id=3, role="textField", bounds=bounds, children=[])]
+                for seq in (1, 2, 3):
+                    nodes[2]["focused"] = seq == 3
+                    peer.reply(dict(event="snapshot", seq=seq, roots=[1], focus=2,
+                                    truncated=False, nodes=nodes))
+
+            ready = threading.Event()
+            emit = lab.emit
+
+            def observe(**row):
+                emit(**row)
+                if row.get("event") == "page-focus":
+                    ready.set()
+
+            def commands():
+                self.assertTrue(ready.wait(2))
+                yield ""
+
+            with patch.object(self.sim, "tree", tree), patch.object(lab, "emit", observe), \
+                    patch("sys.stdin", commands()):
+                rows = self.run_lab("watch", 0, "--interactive", "--allow-accessibility")
+            self.assertEqual(rows[-1]["observed_ms"], 83)
+            self.assertEqual(rows[-1]["fields"], [3])

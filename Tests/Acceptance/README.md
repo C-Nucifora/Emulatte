@@ -94,6 +94,165 @@ field, or null when idle. The dump and its history are never saved. Check
 the entire sampled node for the synthetic value and compare its masked value
 and password flag through reveal, focus loss and hide. End with Ctrl-D.
 
+#### Development trace for timing and mark counts
+
+The stock guest lacks input callback timestamps and a mark counter. For those
+two measurements only, use a clean developer checkout with the
+[remix build inputs](../../Android/Image/remix/README.md#update-the-guest-service)
+in `$work`. Set `PATCHES` to the absolute path of **this** Tests/Acceptance
+directory. The focus trace applies to the train at `b95b6160` and the password
+changes at `8d9932d3`. The additional mark counter requires the latter.
+On Linux, run this in the guest source checkout at `8d9932d3`:
+
+```sh
+labgit() { env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy git "$@"; }
+(
+  set -e
+  labgit apply "$PATCHES/lab-trace.patch"
+  trap 'labgit apply -R "$PATCHES/lab-trace.patch"' EXIT
+  labgit apply "$PATCHES/lab-marks.patch"
+  trap 'labgit apply -R "$PATCHES/lab-marks.patch" && labgit apply -R "$PATCHES/lab-trace.patch"' EXIT
+  Android/Image/remix/guest.sh "$work"
+)
+```
+
+Copy the APK to the adb host if necessary. Install it only on the matching
+disposable development image. After reboot, unlock user 0 and create your
+panel again. These commands assume the APK is in `$work` on the adb host.
+
+```sh
+adb -s "$SERIAL" install -r --allow-persistent "$work/EmulatteGuestService.apk" && adb -s "$SERIAL" reboot
+# After unlocking
+previous=$(adb -s "$SERIAL" shell getprop log.tag.EmulatteLab)
+adb -s "$SERIAL" shell setprop log.tag.EmulatteLab DEBUG
+```
+
+The optional patches log only while an authorised watch is live on the
+unlocked display and debug logging is enabled. Each line carries the display,
+event kind and either guest uptime in milliseconds or the process-wide count
+of additions to the exact password sets. No node text, key, input type or
+address is logged. Keep a single watch open. Close unrelated editors and
+disable other keyboard services. Restart a measurement if logcat rotates,
+the guest restarts, focus is ambiguous or logging was off. When done, restore
+the tag and discard the instance or reinstall the unmodified guest and reboot.
+
+```sh
+adb -s "$SERIAL" shell "setprop log.tag.EmulatteLab '${previous}'"
+```
+
+#### Case 2. Focus and keyboard timing
+
+Use a form with two focusable fields and a focusable button. Run field mode
+with the trace enabled. Send the first line and wait for 50 `move` rows.
+Refocus a field, send the next line and wait for `typing`. Type ten synthetic
+characters through the keyboard before sending the last line.
+
+```jsonl
+{"measure":"focus","password":12,"next":14,"button":16,"moves":50}
+{"measure":"begin"}
+{"measure":"end","keys":10}
+```
+
+Each move returns to the password first, then alternates between the next
+field and the button. Allow at least 50 seconds for the 500 ms settling
+interval after each focus plus adb and action time. The signed `start_ms`
+and `finish_ms` compare the first input start or restart and finish with
+the Android focus event time. A negative value means the callback preceded
+the event. Null means no callback was observed during the interval, common
+for buttons. `typing-end` reports starts, restarts and restarts per key.
+Use the actual number of characters typed.
+
+#### Case 3. Ordinary fields on 50 forms
+
+Use 25 separate sign-in and 25 sign-up forms with synthetic credentials.
+Start a fresh field session per form, changing `N` from 1 through 50. Keep all
+ordinary fields in the tree until the final sample. No trace is needed.
+
+```sh
+N=1
+lab --adb "$SERIAL" field "$DISPLAY_ID" --allow-accessibility | tee "$LAB_DIR/form-$N.jsonl"
+```
+
+List **all** ordinary field IDs, including the next field. The first line
+focuses the password, moves focus and counts ordinary nodes flagged as
+passwords one second after observing the move. Wait for the `one-second` row.
+Complete the form with synthetic data. Send the last line before navigating
+away. End with Ctrl-D. Repeat if an ID disappeared or was reused.
+
+```jsonl
+{"measure":"form","password":12,"next":14,"ordinary":[14,15]}
+{"measure":"form-end"}
+```
+
+```sh
+python3 - "$LAB_DIR" <<'PY'
+import json, pathlib, sys
+totals = {"one-second": [0, 0], "end": [0, 0]}
+for n in range(1, 51):
+    with (pathlib.Path(sys.argv[1]) / f"form-{n}.jsonl").open() as stream:
+        rows = [r for r in map(json.loads, stream) if r["event"] == "form"]
+    if [r["phase"] for r in rows] != list(totals):
+        sys.exit(f"Repeat form {n}")
+    for row in rows:
+        total = totals[row["phase"]]
+        total[0] += row["masked"]
+        total[1] += row["fields"]
+for phase, (masked, fields) in totals.items():
+    print(phase, masked, "masked out of", fields)
+PY
+```
+
+#### Case 4. Sharing starts after reveal
+
+Repeat case 1 in Chrome and Compose, first on a still form and then with a
+continuous animation. Use a fresh app window for each case. Reveal and focus
+the password before starting sharing. Sample immediately and again after
+moving to the next field. Check for clear text and for an ordinary field
+remaining masked. In Chrome, look for `page-focus` rows. Each measures the
+observed interval from a snapshot with a focused web page and no focused
+input to a focused field. Check IDs and bounds against the form. This is a
+host observation. It misses time before the first snapshot and transitions
+coalesced by Android or the guest. A missing row does not mean zero delay.
+
+#### Case 5. Scrolling password lists
+
+With both patches enabled, open a blank screen in a fresh fixture window.
+Start field mode and wait for its snapshot. Send the first line for the
+baseline. Open a 1,000-entry list of synthetic password fields. Use its
+scrollable node instead of 22 below. Repeat the scroll action after each
+snapshot until the fixture shows row 1,000. Let the tree settle, then send
+the last line. Repeat in a Compose list and a web app, using fresh sessions.
+
+```jsonl
+{"measure":"marks"}
+{"node":22,"action":"scrollForward"}
+{"measure":"marks"}
+```
+
+Report `new` from the final row. Recycled views can reuse identities, so
+the count need not equal 1,000. This counts exact insertions, excluding
+temporary masks, duplicates and marks that only enter overflow history.
+
+#### Case 6. Nested content and reconnect
+
+Use a fixture with a SurfaceControlViewHost embedding a second one, with a
+synthetic password field and an ordinary sibling in the deepest view. Run
+case 1 there. Focus the deepest field, reveal it and leave it revealed.
+Close the watch with Ctrl-D and open field mode again in the same guest
+process. Identify the field again by bounds. Repeat these lines with the
+current IDs before and after reconnect.
+
+```jsonl
+{"node":12,"action":"focus"}
+{"node":12,"phase":"revealed-focused"}
+{"node":14,"action":"focus"}
+{"node":12,"phase":"revealed-unfocused"}
+```
+
+Verify actions reach the inner view, only the password stays masked and
+the outer controls remain usable. IDs are local to a session. Never replay
+an ID from the previous watch.
+
 ### Log request and retry checks
 
 Keep both machines awake and unlocked. Start each case outside the previous
