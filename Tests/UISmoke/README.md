@@ -75,8 +75,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   It also declines **Show Android System** with **Not Now** after a failed refresh.
 * On the hosted Mac, the driver sends two local APKS files to the running
   manager. The installer selects the base and install-time asset pack for
-  the first. It explains why the on-demand pack blocks the second. The
-  driver removes both from the queue without installing them.
+  the first. The driver starts with Android System closed, waits for it to
+  come to the front and checks the Installer message. It confirms in the
+  simulator and waits for **Installed**. The installer explains why the
+  on-demand pack blocks the second file.
 * The driver selects Start Android in the manager's status menu. The guest
   answers the app list request before the manager publishes its session.
   The driver builds launchers for the returned activities and passes the

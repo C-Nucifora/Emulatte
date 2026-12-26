@@ -695,6 +695,13 @@ case "full-screen":
   let result = AXUIElementSetAttributeValue(
     appWindow(pid_t(args[2])!), "AXFullScreen" as CFString, NSNumber(value: args[3] == "on"))
   guard result == .success else { fail("Changing full screen failed with \(result.rawValue)") }
+case "focused-window":
+  let pid = pid_t(args[2])!
+  if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+    let window = attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
+  {
+    print(title(window as! AXUIElement))
+  }
 case "state":
   let pid = pid_t(args[2])!
   guard let application = NSRunningApplication(processIdentifier: pid) else { unavailable() }
