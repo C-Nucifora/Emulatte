@@ -10,13 +10,15 @@ public enum DelayedProgress {
   /// Nil if the person closed the progress, which `isDismissed` tells. What the work
   /// did doesn't matter then, not even a failure.
   ///
-  /// While `canShow` is false, something else is in the way. If the work ends
-  /// first, nothing appears. `show` returns once the progress is on the screen,
+  /// If `canShow` is false when the progress is due, something else is in the way.
+  /// Nobody could cancel the work then, so `blocked` has to end it, for example with
+  /// an error. Nothing appears. `show` returns once the progress is on the screen,
   /// because the minimum starts there. `hide` is called only after that.
   @discardableResult
   public static func run<Value: Sendable>(
     delay: Duration = delay, minimum: Duration = minimum,
     _ work: () async throws -> Value, canShow: @escaping @MainActor () -> Bool = { true },
+    blocked: @escaping @MainActor () -> Void = {},
     show: @escaping @MainActor () async -> Void,
     isDismissed: () -> Bool = { false }, hide: () async -> Void
   ) async throws -> Value? {
@@ -24,10 +26,10 @@ public enum DelayedProgress {
     let presenting = Task {
       do {
         try await Task.sleep(for: delay)
-        while !canShow() { try await Task.sleep(for: .milliseconds(10)) }
         // The work can have ended while this got its turn.
         try Task.checkCancellation()
       } catch { return }
+      guard canShow() else { return blocked() }
       state.hasBegun = true
       await show()
       state.shown = .now
