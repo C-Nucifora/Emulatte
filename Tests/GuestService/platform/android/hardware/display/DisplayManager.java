@@ -10,8 +10,12 @@ public class DisplayManager {
         void onDisplayRemoved(int id);
     }
     public DisplayListener listener;
+    public Runnable registering = () -> {};
     public void registerDisplayListener(java.util.concurrent.Executor executor, long events,
-            DisplayListener callback) { listener = callback; }
+            DisplayListener callback) {
+        registering.run();
+        listener = callback;
+    }
     public void unregisterDisplayListener(DisplayListener callback) { listener = null; }
 
     public final Display[] panels = {new Display(0, 0), new Display(7, 3), new Display(12, 4)};
