@@ -66,7 +66,7 @@ public enum BootFailure {
       return "Android stopped because it found a damaged block. Restore the whole instance from a backup."
     }
     // A packaged copy can neither select a different key nor run unsigned Android.
-    let restore = "Restore the whole instance from a backup, or set up another copy of Android."
+    let restore = "Restore the whole instance from a backup. \(RuntimeLabels.startFresh)"
     switch refusal.word(of: "verified boot") {
     case "no-key":
       return canChooseKey
@@ -89,7 +89,7 @@ public enum BootFailure {
     case "flags":
       return "This version of Android disables verification. \(restore)"
     case "rollback":
-      return "This Android version is too old for Emulatte or for this instance. Install a newer Android update if one is available in \(RuntimeLabels.page). Otherwise, restore a backup with a supported version."
+      return "This Android version is too old for Emulatte or for this instance. Install a newer Android update if one is available in \(RuntimeLabels.page). The update keeps your apps and data. If no update is available, restore a backup with a supported version."
     default:
       return "Android failed verification. \(RuntimeLabels.report)"
     }

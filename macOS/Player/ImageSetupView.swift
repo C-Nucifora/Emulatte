@@ -101,7 +101,7 @@ struct ImageSetupView: View {
       Text("Android \(offer.version) (\(String(offer.sequence))) can't update this Android").font(.headline)
       if updates.stage == .unidentified {
         Text(
-          "The available download doesn’t match the waiting update. If you set up another copy of Android, it starts without your apps and data. Both versions stay on this Mac."
+          "The available download doesn’t match the waiting update. Both versions stay on this Mac. \(RuntimeLabels.startFresh)"
         )
       } else {
         Text(refusal)

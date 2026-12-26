@@ -32,7 +32,7 @@ public struct InstanceTools: Sendable {
   /// record or installs images. An unstarted download needs its own package.
   func validateSelection(
     _ entry: InstanceEntry, boot mode: InstanceState.Boot, canChooseKey: Bool,
-    downloaded: InstanceRecord.Release?
+    downloaded: InstanceRecord.Release?, hasSelection: Bool = false
   ) throws -> InstanceState {
     let changed = PlayerError("This Android instance changed. Choose it again from the updated list.")
     guard let id = entry.instance, entry.folder.path == store.directory(id).path,
@@ -54,7 +54,7 @@ public struct InstanceTools: Sendable {
     if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
     if state.kind == .none {
       guard let downloaded, entry.record?.release == downloaded, entry.record?.waiting == nil else {
-        throw PlayerError(InstanceText.noDisks)
+        throw PlayerError(InstanceText.noDisks(hasSelection: hasSelection))
       }
     }
     if let made = state.boot,
@@ -96,7 +96,7 @@ public struct InstanceTools: Sendable {
     let folder = store.directory(id)
     let state = try engine.state(of: folder)
     if requiresDisks, state.kind == .none {
-      throw PlayerError(InstanceText.noDisks, damagedInstance: folder)
+      throw PlayerError(InstanceText.noDisks(hasSelection: true), damagedInstance: folder)
     }
     if InstanceText.cannotStart(state.kind) == nil {
       func reconcile(_ record: inout InstanceRecord) {

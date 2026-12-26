@@ -11,6 +11,9 @@ package struct RuntimeLabels: Sendable {
   package static let cpus = "Virtual CPUs"
   package static let local = "Local engine"
   package static let choose = "Choose…"
+  package static let setUpAnother = "Set Up Another Android…"
+  package static let startFresh =
+    "To start fresh, click \(setUpAnother) in \(page). It starts without your apps and data."
   package static let download = "Download Android"
   package static let chooseFolder = "Choose Android Folder…"
   package static let builtIn = "Use Built-in"

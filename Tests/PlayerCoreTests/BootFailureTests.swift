@@ -36,6 +36,12 @@ struct BootFailureTests {
       let message = try #require(BootFailure.message(status: 78, lastError: line, wasRunning: false))
       #expect(message.contains(hint))
       #expect(!message.contains("detail"))
+      if ["missing", "unsigned", "signature", "hash", "flags"].contains(word) {
+        #expect(message.contains("Restore the whole instance from a backup."))
+        #expect(message.contains(RuntimeLabels.startFresh))
+      } else if word == "rollback" {
+        #expect(message.contains("The update keeps your apps and data."))
+      }
     }
     for line in [
       nil, "error: other", "error: verified boot: boot: future: reason",
