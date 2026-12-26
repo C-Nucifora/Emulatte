@@ -6,6 +6,8 @@ public enum InstanceText {
   // and for the actions in alerts, even with records from older versions.
   static let maximumNameLength = 100
   private static let shownNameLength = 40
+  // A single character can contain an arbitrary number of stacked accents.
+  private static let maximumMarksPerCharacter = 16
 
   static func cleanedName(_ name: String) -> String {
     var scalars = String.UnicodeScalarView()
@@ -34,7 +36,20 @@ public enum InstanceText {
       default: return !scalar.properties.isDefaultIgnorableCodePoint
       }
     }) else { return "" }
-    return String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+    var result = String.UnicodeScalarView()
+    for character in String(scalars).trimmingCharacters(in: .whitespacesAndNewlines) {
+      var marks = 0
+      for scalar in character.unicodeScalars {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark:
+          guard marks < maximumMarksPerCharacter else { continue }
+          marks += 1
+        default: break
+        }
+        result.append(scalar)
+      }
+    }
+    return String(result)
   }
 
   static func shortName(_ name: String) -> String {
