@@ -181,7 +181,11 @@ class WindowSimulator(Simulator):
             self.log(dropped=command)
             return False
         # The smoke test creates this file to make the engine misbehave.
-        return not (self.subscribers[stream] and self.refuses_frames)
+        if self.subscribers[stream] and self.refuses_frames:
+            return False
+        if displays := self.subscribers[stream]:
+            self.log(subscribed=sorted(displays))
+        return True
 
     @property
     def refuses_frames(self):

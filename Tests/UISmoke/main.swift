@@ -21,7 +21,8 @@ func isObservation() -> Bool {
   let args = CommandLine.arguments
   switch args[1] {
   case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
-    "instance-state", "toggle-state", "sheets", "row-state", "focused-window": return true
+    "instance-state", "toggle-state", "sheets", "row-state", "button-state", "name-value",
+    "full-screen-state", "window-texts", "focused-window": return true
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
@@ -567,14 +568,14 @@ case "sheets":
 case "buttons":
   let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
   print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
-case "enabled-button":
+case "enabled-button", "button-state":
   if let button = find(
     appWindows(pid_t(args[2])!),
     matching: {
       buttonLabels($0)?.contains(args[3]) == true
     }) {
     guard let enabled = attribute(button, kAXEnabledAttribute) as? Bool else { unavailable() }
-    if enabled { print("enabled") }
+    if args[1] == "button-state" || enabled { print(enabled ? "enabled" : "disabled") }
   }
 case "row-state", "select-row":
   let windows = appWindows(pid_t(args[2])!)
@@ -690,6 +691,10 @@ case "hide", "unhide":
   let result = AXUIElementSetAttributeValue(
     app, kAXHiddenAttribute as CFString, NSNumber(value: args[1] == "hide"))
   guard result == .success else { fail("Changing visibility failed with \(result.rawValue)") }
+case "full-screen-state":
+  guard let full = attribute(appWindow(pid_t(args[2])!), "AXFullScreen") as? Bool
+  else { unavailable() }
+  print(full ? "on" : "off")
 case "full-screen":
   requireHostedRunner()
   let result = AXUIElementSetAttributeValue(
@@ -771,6 +776,36 @@ case "reopen":
   else { fail("Cannot select File > Reopen App") }
   print(offset)
   waitForMenuToClose(pid, root: file)
+case "status-state":
+  // Read enabled states as well as titles. Close the menu even if a query fails.
+  let pid = pid_t(args[2])!
+  let menu = openStatusMenu(pid)
+  var complete = true
+  func read(_ element: AXUIElement, _ key: String, optional: Bool = false) -> CFTypeRef? {
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+    if status != .success && !(optional && (status == .noValue || status == .attributeUnsupported)) {
+      complete = false
+    }
+    return value
+  }
+  var states: [String: Bool] = [:]
+  if let entries = read(menu, kAXChildrenAttribute) as? [AXUIElement] {
+    for entry in entries {
+      guard let label = read(entry, kAXTitleAttribute, optional: true) as? String, !label.isEmpty
+      else { continue }
+      guard let enabled = read(entry, kAXEnabledAttribute) as? Bool else {
+        complete = false
+        break
+      }
+      let mark = read(entry, "AXMenuItemMarkChar", optional: true) as? String ?? ""
+      states[(mark.isEmpty ? "" : "✓ ") + label] = enabled
+    }
+  }
+  AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+  waitForMenuToClose(pid)
+  guard complete, !states.isEmpty else { unavailable() }
+  print(String(decoding: try JSONEncoder().encode(states), as: UTF8.self))
 case "items":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let items = readStatusMenu(pid_t(args[2])!)
@@ -830,13 +865,20 @@ case "press":
   fail("No button \(args[3]) in \(found)")
 case "frontmost":
   print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
-case "instance-name":
+case "instance-name", "name-value":
   guard let field = find(appWindows(pid_t(args[2])!), matching: {
     attribute($0, kAXRoleAttribute) as? String == kAXTextFieldRole
       && attribute($0, kAXIdentifierAttribute) as? String == "android-instance-name"
-  }) else { fail("No Android instance name field") }
-  guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, args[3] as CFString) == .success,
-    attribute(field, kAXValueAttribute) as? String == args[3]
+  }) else {
+    if isObservation() { unavailable() }
+    fail("No Android instance name field")
+  }
+  if args[1] == "name-value" {
+    guard let value = attribute(field, kAXValueAttribute) as? String else { unavailable() }
+    print(value)
+    exit(0)
+  }
+  guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, args[3] as CFString) == .success
   else { fail("Could not change the Android instance name") }
 case "instance", "instance-state":
   let pid = pid_t(args[2])!
@@ -922,13 +964,15 @@ case "colour":
   else { fail("Cannot read \(args[2])") }
   let parts = [colour.redComponent, colour.greenComponent, colour.blueComponent]
   print(String(decoding: try JSONEncoder().encode(parts.map { Int($0 * 255) }), as: UTF8.self))
-case "texts":
+case "texts", "window-texts":
   func texts(_ element: AXUIElement) -> [String] {
     let own = attribute(element, kAXRoleAttribute) as? String == kAXStaticTextRole
       ? [attribute(element, kAXValueAttribute) as? String ?? ""] : []
     return own + children(element).flatMap(texts)
   }
-  let found = appWindows(pid_t(args[2])!).flatMap(texts)
+  let pid = pid_t(args[2])!
+  let windows = args[1] == "window-texts" ? [appWindow(pid, title: args[3])] : appWindows(pid)
+  let found = windows.flatMap(texts)
   print(String(decoding: try JSONEncoder().encode(found), as: UTF8.self))
 case "bar":
   // The titles in one menu of an app's menu bar. Empty until the app has built it.
