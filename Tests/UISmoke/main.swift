@@ -508,7 +508,7 @@ case "status":
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
-case "command":
+case "command", "command-enabled":
   requireHostedRunner()
   let pid = pid_t(args[2])!
   guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
@@ -516,6 +516,14 @@ case "command":
     let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
   let menu = openMenu(root)
+  if args[1] == "command-enabled" {
+    if let item = children(menu).first(where: { title($0) == args[4] }),
+      attribute(item, kAXEnabledAttribute) as? Bool == true
+    { print("enabled") }
+    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+    waitForMenuToClose(pid)
+    exit(0)
+  }
   guard let item = children(menu).first(where: { title($0) == args[4] }),
     attribute(item, kAXEnabledAttribute) as? Bool == true, press(item) == .success
   else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
