@@ -32,6 +32,9 @@ final class A11yNode {
         }
     }
 
+    /** Only for masking. A window registration can change without the views changing. */
+    record Mark(long host, long leash, long view) {}
+
     record Range(float min, float max, float current) {}
 
     record CustomAction(int id, String label) {}
@@ -39,6 +42,7 @@ final class A11yNode {
     record InlineLink(int start, int end, BooleanSupplier click) {}
 
     final Key key;
+    final Mark mark;
     /** Whatever the reader needs to act on this node later. Never inspected or sent. */
     final Object handle;
     final List<A11yNode> children = new ArrayList<>();
@@ -112,7 +116,12 @@ final class A11yNode {
     Key after;
 
     A11yNode(Key key, Object handle) {
+        this(key, handle, new Mark(key.window(), key.realWindow(), key.view()));
+    }
+
+    A11yNode(Key key, Object handle, Mark mark) {
         this.key = key;
+        this.mark = mark;
         this.handle = handle;
     }
 
