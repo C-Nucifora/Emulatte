@@ -591,8 +591,12 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     # Start from a known tab stop. Keyboard navigation changes which other
     # controls are in the loop. Observe each move before posting another Tab.
-    tool("click", pid, "Tap")
-    wait("Label ready for layout traversal", lambda: hid("label-ready", pid) == "ready")
+    before = wait("Delete before layout traversal", lambda: tool("button-state", pid, "Delete"))
+    with obs.pressed(tool, "click", pid, "Tap") as uncertain:
+        if uncertain and before != "disabled":
+            raise RuntimeError("A control was already selected before layout traversal")
+        wait("Tap selected for layout traversal", lambda: hid("label-ready", pid) == "ready"
+             and tool("button-state", pid, "Delete") == "enabled")
     hid("label-focus", pid)
     wait("Tab traversal starts in Tap", lambda: hid("label-text", pid) == "Tap")
     starter = "Starting Layout…"
@@ -640,19 +644,19 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     obs.delivered_tap(driver, pid, 53)  # Escape
     wait("Escape kept the draft", lambda: "Replace Controls" not in buttons() and canvas())
     wait("Escape returned focus to Starting Layout", lambda: starting_layout_button(editor_stop()))
-    tool("click", pid, starter)
-    wait("Reopened the layout chooser", chooser)
+    with obs.pressed(tool, "click", pid, starter):
+        wait("Reopened the layout chooser", chooser)
     obs.delivered_tap(driver, pid, 125)
     wait("Down selected the pad",
          lambda: tool("row-state", pid, "Direction Pad and Two Buttons") == "selected")
-    tool("click", pid, "Replace Controls")
 
     def pad_on_canvas():
         names = set(buttons())
         return ({"Up", "Down", "Left", "Right", "Button 1", "Button 2"} <= names
                 and names.isdisjoint({"Replace Controls", "Tap", "Combo step 1"}))
 
-    wait("The pad replaced the old controls", pad_on_canvas)
+    with obs.pressed(tool, "click", pid, "Replace Controls"):
+        wait("The pad replaced the old controls", pad_on_canvas)
     wait("Replace Controls returned focus to Starting Layout",
          lambda: starting_layout_button(editor_stop()))
     if profile.read_bytes() != saved:
