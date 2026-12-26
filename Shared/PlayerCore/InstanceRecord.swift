@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
 import Foundation
 import ImageStore
 
@@ -8,6 +13,7 @@ import ImageStore
 /// update, unlike the digest of the images.
 public struct InstanceRecord: Codable, Equatable, Sendable {
   public static let fileName = "Instance.json"
+  static let setAsideName = "Instance.json.set-aside"
   public static let currentFormat = 1
 
   /// What the app needs to remember about a release once its package is gone.
@@ -165,16 +171,45 @@ extension InstanceRecord {
     return decoder
   }
 
+  // A failed decode alone can't distinguish two different unreadable files,
+  // or a file that appeared while the question was open.
+  enum FileState: Sendable, Equatable {
+    case missing, setAside, unsafe
+    case present(device: dev_t, inode: ino_t, seconds: Int, nanoseconds: Int)
+
+    static func inspect(_ folder: URL) -> Self {
+      var info = stat()
+      guard lstat(folder.appending(path: fileName).path, &info) == 0 else {
+        guard errno == ENOENT else { return .unsafe }
+        if lstat(folder.appending(path: setAsideName).path, &info) == 0 { return .setAside }
+        return errno == ENOENT ? .missing : .unsafe
+      }
+      guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1 else {
+        return .unsafe
+      }
+      #if canImport(Darwin)
+        let changed = info.st_ctimespec
+      #else
+        let changed = info.st_ctim
+      #endif
+      return .present(
+        device: info.st_dev, inode: info.st_ino, seconds: changed.tv_sec, nanoseconds: changed.tv_nsec)
+    }
+  }
+
   /// Nil if the folder has no record. Throws for one that this app can't read,
   /// so nobody writes a new one over it.
   public static func read(in folder: URL) throws -> InstanceRecord? {
     let file = folder.appending(path: fileName)
+    switch FileState.inspect(folder) {
+    case .missing: return nil
+    case .setAside: throw PlayerError(InstanceText.recordSetAside)
+    case .unsafe: throw PlayerError(InstanceText.unsafeRecord)
+    case .present: break
+    }
     guard let data = FileManager.default.contents(atPath: file.path) else {
-      if FileManager.default.fileExists(atPath: file.path) {
-        throw PlayerError(
-          "This Mac account may not read \(fileName) in this Android instance's folder. Show the folder in the Finder and check the file's permissions.")
-      }
-      return nil
+      throw PlayerError(
+        "This Mac account may not read \(fileName) in this Android instance's folder. Show the folder in the Finder and check the file's permissions.")
     }
     guard let record = try? decoder.decode(InstanceRecord.self, from: data) else {
       throw PlayerError(
@@ -220,7 +255,9 @@ extension InstanceRecord {
     let folder = entry.folder
     lock.lock()
     defer { lock.unlock() }
-    guard let original = try read(in: folder), !original.settings.isEmpty else {
+    try entry.checkRemovalRecord()
+    if entry.needsRecordSetAside { return try moveWithRecordSetAside(entry, move: move) }
+    guard let original = entry.record, !original.settings.isEmpty else {
       return try move(folder)
     }
     var cleared = original
@@ -237,6 +274,37 @@ extension InstanceRecord {
         throw PlayerError(
           "Emulatte couldn’t move this instance to the Trash or restore its settings. The settings were cleared. Camera sharing, local network access, clipboard sharing, notifications, location and accessibility sharing are off.")
       }
+      throw error
+    }
+  }
+
+  private static func moveWithRecordSetAside(
+    _ entry: InstanceEntry, move: (URL) throws -> URL?
+  ) throws -> URL? {
+    let folder = entry.folder
+    let file = folder.appending(path: fileName)
+    let saved = folder.appending(path: setAsideName)
+    func renameExclusively(_ from: URL, _ to: URL) -> Bool {
+      #if canImport(Darwin)
+        return renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) == 0
+      #else
+        // Linux tests use a hard link for exclusive creation on the same volume.
+        guard link(from.path, to.path) == 0 else { return false }
+        return unlink(from.path) == 0
+      #endif
+    }
+    guard renameExclusively(file, saved) else {
+      throw PlayerError(errno == EEXIST ? InstanceText.recordConflict : InstanceText.cannotSetAsideRecord)
+    }
+    do {
+      return try move(folder)
+    } catch {
+      // Never restore over a new record or into a replacement folder.
+      var info = stat()
+      guard entry.stillPresent(), case .present(let device, let inode, _, _) = entry.recordFile,
+        lstat(saved.path, &info) == 0, info.st_dev == device, info.st_ino == inode,
+        renameExclusively(saved, file)
+      else { throw PlayerError(InstanceText.cannotRestoreRecord) }
       throw error
     }
   }
