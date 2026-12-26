@@ -91,7 +91,7 @@ struct Downloader: Sendable {
   }
 
   private func fetch(_ name: String, limit: Int) async throws -> Data {
-    try await retry {
+    try await retry(passingTries: DownloadRetry.otherTries) {
       var data = Data()
       try await get(name, offset: 0) { reply in
         guard reply.statusCode == 200 else { throw Self.refusal(reply.statusCode) }
@@ -108,7 +108,7 @@ struct Downloader: Sendable {
 
   func download(_ chunk: Manifest.Chunk, to url: URL, progress: (Int) -> Void) async throws {
     let part = url.appendingPathExtension("part")
-    try await retry {
+    try await retry(passingTries: DownloadRetry.chunkTries) {
       let output = try openPartial(part)
       defer { try? output.close() }
       var count = Int(try output.seekToEnd())
@@ -172,10 +172,13 @@ struct Downloader: Sendable {
   }
 
   /// Callers only ever see `ImageStoreError.download`.
-  private func retry<T>(_ operation: () async throws -> T) async throws -> T {
+  private func retry<T>(
+    passingTries: Int, _ operation: () async throws -> T
+  ) async throws -> T {
     do {
       return try await DownloadRetry.run(
-        backoff: backoff, isOther: { $0 as? ImageStoreError == .download }, operation)
+        passingTries: passingTries, backoff: backoff,
+        isOther: { $0 as? ImageStoreError == .download }, operation)
     } catch is PassingFailure {
       throw ImageStoreError.download
     }

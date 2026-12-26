@@ -64,9 +64,13 @@ struct HostileServerTests {
       ("stall", .download), ("html", .damagedChunk), ("gzip", .damagedChunk),
       ("endless", .damagedChunk),
     ] as [(String, ImageStoreError)] {
+      // Each try of a stall costs a real timeout, and one shows that it ends. `InstallTests`
+      // counts the tries of a timeout without waiting. The other routes get three.
+      let longestWait: Duration = route == "stall" ? .zero : .seconds(2)
       let downloader = Downloader(
         base: try #require(URL(string: "https://127.0.0.1:\(port)/\(route)")),
-        transport: ImageSession(session), backoff: { _ in })
+        transport: ImageSession(session),
+        backoff: { if $0 > longestWait { throw ImageStoreError.download } })
       let url = fixture.root.appending(path: route + ".xz")
       await #expect(throws: expected, "\(route)") {
         try await downloader.download(chunk, to: url) { _ in }
