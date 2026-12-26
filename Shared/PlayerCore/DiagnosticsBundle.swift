@@ -542,7 +542,7 @@ extension DiagnosticsBundle {
     if let runtime { engine.windowFailure = Self.windowFailure(in: runtime) }
     if let instance {
       if let data = Self.read(instance.appending(path: EngineExit.file))?.data,
-        let exit = try? JSONDecoder().decode(EngineExit.self, from: data)
+        let exit = try? CheckedJSON(data, bytes: Self.logBytes).decode(EngineExit.self)
       {
         engine.lastExit = EngineExit(status: exit.status, lastError: exit.lastError, instance: instance)
       }
@@ -754,7 +754,7 @@ extension DiagnosticsBundle {
       // Modern .ips files have a one-line JSON header followed by the JSON report.
       typealias Object = [String: Any]
       func object(_ bytes: Data) -> Object? {
-        (try? JSONSerialization.jsonObject(with: bytes)) as? Object
+        try? CheckedJSON(bytes, bytes: Self.crashBytes).object()
       }
       let body = data.drop { $0 != 10 }.dropFirst()
       guard let report = object(data) ?? object(Data(body)) else { return nil }

@@ -29,6 +29,12 @@ struct VirtualWindowFrameTests {
     }
   }
 
+  @Test(arguments: ["[", #"{"a":"#])
+  func deepJSON(_ opening: String) throws {
+    let data = Data(String(repeating: opening, count: 513).utf8)
+    #expect(throws: VirtualWindowFrameError.invalidReply) { try decode(body: data) }
+  }
+
   @Test func fullWidthIdentityAndReleaseTuple() throws {
     func fields(_ request: Data) throws -> NSDictionary {
       #expect(request.prefix(4).reduce(0) { ($0 << 8) | Int($1) } == request.count - 4)

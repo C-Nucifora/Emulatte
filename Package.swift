@@ -7,11 +7,12 @@ let package = Package(
   products: [.executable(name: "Emulatte", targets: ["Emulatte"])],
   targets: [
     .target(name: "WindowCapture", path: "Runtime/Capture", exclude: ["README.md"]),
-    .target(name: "APKInspector", path: "Shared/APKInspector"),
+    .target(name: "RecordIO", path: "Shared/RecordIO"),
+    .target(name: "APKInspector", dependencies: ["RecordIO"], path: "Shared/APKInspector"),
     .target(name: "EngineClient", path: "Runtime/Engine"),
     .target(name: "FileLocks", path: "Runtime/FileLocks"),
     .target(
-      name: "ImageStore", dependencies: ["FileLocks"], path: "Runtime/ImageStore",
+      name: "ImageStore", dependencies: ["FileLocks", "RecordIO"], path: "Runtime/ImageStore",
       exclude: ["README.md"]),
     .target(
       name: "FrameMemory", path: "Runtime/FrameMemory",
@@ -22,17 +23,17 @@ let package = Package(
     .target(
       name: "AccessibilityBridge", dependencies: ["PlayerCore", "PlayerInput"],
       path: "Runtime/Accessibility", exclude: ["README.md"]),
-    .target(name: "PlayerWindows", path: "Runtime/Windows"),
+    .target(name: "PlayerWindows", dependencies: ["RecordIO"], path: "Runtime/Windows"),
     .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
-      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore",
+      name: "PlayerCore", dependencies: ["RecordIO", "APKInspector", "EngineClient", "FileLocks", "ImageStore",
         "PlayerWindows", "AppLaunchers", "GameControls"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
       dependencies: [
-        "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
+        "RecordIO", "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
         "PlayerWindows", "Lifecycle", "GameControls", "AccessibilityBridge", "WindowCapture",
       ], path: "macOS/Player"),
     .executableTarget(
@@ -46,7 +47,7 @@ let package = Package(
       dependencies: ["EngineClient", "PlayerCore", "PlayerInput", "PlayerWindows"],
       path: "Tests/VirtualWindowProbe"),
     .target(
-      name: "GameControls", dependencies: ["FileLocks"], path: "Runtime/GameControls",
+      name: "GameControls", dependencies: ["FileLocks", "RecordIO"], path: "Runtime/GameControls",
       exclude: ["README.md"]),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .target(name: "FileLocksTestSupport", path: "Tests/FileLocksTestSupport"),
@@ -76,11 +77,11 @@ let package = Package(
   package.products = []
   package.targets.removeAll { target in
     switch target.name {
-    case "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
+    case "RecordIO", "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
       "GameControlsTests", "EngineClient", "PlayerInputTests", "LauncherTests":
       break
     case "APKInspector":
-      target.dependencies = ["zlib"]
+      target.dependencies = ["zlib", "RecordIO"]
     case "ImageStore":
       target.dependencies = []
       // The rule for replacing a release needs no Mac. The store itself does.
@@ -89,7 +90,7 @@ let package = Package(
         "Transport.swift", "XZ.swift",
       ]
     case "PlayerCore":
-      target.dependencies = ["APKInspector", "EngineClient", "ImageStore", "PlayerWindows", "AppLaunchers", "GameControls"]
+      target.dependencies = ["RecordIO", "APKInspector", "EngineClient", "ImageStore", "PlayerWindows", "AppLaunchers", "GameControls"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
         "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
@@ -121,7 +122,7 @@ let package = Package(
     case "CaptureTests":
       target.exclude = ["MovieSupport.swift", "RecorderTests.swift"]
     case "GameControls":
-      target.dependencies = []
+      target.dependencies = ["RecordIO"]
     case "PlayerInput":
       target.exclude = [
         "GamepadInput.swift", "InputView.swift", "KeyMap.swift", "LayoutKeys.swift",

@@ -55,6 +55,7 @@ struct RecordTests {
         securityPatch: .init(system: "x", vendor: "x", boot: "x")),
       minimumReplaceableSequence: 1)
     for record in [
+      Data(repeating: 91, count: 513), Data(String(repeating: #"{"a":"#, count: 513).utf8),
       try JSONEncoder().encode(unsigned),
       try JSONEncoder().encode(
         InstalledRecord(manifest: highest, signature: sign(highest).derRepresentation)),

@@ -371,7 +371,7 @@ public struct GuestClient: Sendable {
   }
 
   private static func decodeReply(_ body: Data, reportsLock: Bool = false) throws -> Reply {
-    guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
+    guard let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(Reply.self), reply.v == 1 else {
       throw GuestError.invalidReply
     }
     guard reply.ok else {

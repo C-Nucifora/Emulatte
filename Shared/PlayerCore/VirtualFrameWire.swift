@@ -35,7 +35,7 @@ enum VirtualFrameWire: Equatable {
     }
     let body = try read(size)
     guard body.count == size, let count = fieldCount(body),
-      let fields = try? JSONDecoder().decode([String: Field].self, from: body),
+      let fields = try? CheckedJSON(body, bytes: 16 << 20).decode([String: Field].self),
       fields.count == count, fields["v"] == .number(1), case .flag(let ok) = fields["ok"]
     else { throw VirtualWindowFrameError.invalidReply }
     if let session = fields["session"], session != .text(layout.id.session.uuidString.lowercased())

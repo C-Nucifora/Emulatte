@@ -1,4 +1,5 @@
 import Foundation
+import RecordIO
 
 /// Why a profile was refused.
 public enum ProfileError: Error, Equatable, LocalizedError {
@@ -32,11 +33,12 @@ extension ControlProfile {
     var profile: ControlProfile
     do {
       // The version comes first: a newer file may not decode as this one.
-      let version = try JSONDecoder().decode(Header.self, from: data).version
+      let document = try CheckedJSON(data, bytes: ControlLimits.fileBytes)
+      let version = try document.decode(Header.self).version
       guard version == 1 || version == currentVersion else {
         throw ProfileError.unsupportedVersion(version)
       }
-      profile = try JSONDecoder().decode(ControlProfile.self, from: data)
+      profile = try document.decode(ControlProfile.self)
       // Version 2 adds control kinds. All version 1 fields have the same meaning.
       profile.version = currentVersion
     } catch let error as ProfileError {

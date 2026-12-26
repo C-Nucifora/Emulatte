@@ -106,7 +106,7 @@ public struct SessionRecord: Codable, Sendable {
   }
 
   private static func decode(_ data: Data) -> SessionRecord? {
-    guard let record = try? JSONDecoder().decode(Self.self, from: data),
+    guard let record = try? CheckedJSON(data, bytes: data.count).decode(Self.self),
       record.manager > 1, kill(record.manager, 0) == 0, record.runtime.isFileURL
     else { return nil }
     return record

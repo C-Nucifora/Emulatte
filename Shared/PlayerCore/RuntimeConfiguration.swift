@@ -64,7 +64,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   public static func saved(testing: Bool = false, in defaults: UserDefaults = .standard) -> Self? {
     func read(_ key: String) -> Self? {
-      defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+      defaults.data(forKey: key).flatMap { try? CheckedJSON($0, bytes: $0.count).decode(Self.self) }
     }
     if let saved = read(key(testing: testing)) { return saved }
     guard testing, var settings = read(key(testing: false)) else { return nil }

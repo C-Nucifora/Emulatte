@@ -59,9 +59,7 @@ public enum GuestAppError: LocalizedError, Sendable {
 extension GuestClient {
   public func appInfo(package: String) async throws -> GuestAppInfo {
     let body = try await appRequest(AppRequest(op: "app.info", package: package))
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .millisecondsSince1970
-    guard let info = try? decoder.decode(GuestAppInfo.self, from: body) else {
+    guard let info = try? CheckedJSON(body, bytes: 16 << 20).decode(GuestAppInfo.self, dates: .millisecondsSince1970) else {
       throw GuestError.invalidReply
     }
     return info
@@ -102,7 +100,7 @@ extension GuestClient {
   private func appRequest(_ request: AppRequest, asksUser: Bool = false) async throws -> Data {
     let body = try await exchange(
       JSONEncoder().encode(request), timeout: asksUser ? nil : replyTimeout)
-    guard let reply = try? JSONDecoder().decode(AppReply.self, from: body), reply.v == 1 else {
+    guard let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(AppReply.self), reply.v == 1 else {
       throw GuestError.invalidReply
     }
     if reply.ok { return body }

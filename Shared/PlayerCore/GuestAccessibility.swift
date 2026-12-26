@@ -148,7 +148,7 @@ private struct AccessibilityReply: Decodable, Sendable {
       guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
       let body = try socket.read(count)
       do {
-        return try JSONDecoder().decode(Self.self, from: body)
+        return try CheckedJSON(body, bytes: 16 << 20).decode(Self.self)
       } catch let error as GuestAccessibilityError {
         throw error
       } catch {

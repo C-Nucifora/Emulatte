@@ -18,7 +18,7 @@ package enum InstancePreferences {
     // Leave other instances' choices intact, including keys from newer builds.
     for key in [LocationChoiceStore.key, HostStateStore.key] {
       guard let data = defaults.data(forKey: key),
-        var saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        var saved = try? CheckedJSON(data, bytes: data.count).object(),
         saved.removeValue(forKey: id.uuidString) != nil,
         let remaining = try? JSONSerialization.data(withJSONObject: saved)
       else { continue }

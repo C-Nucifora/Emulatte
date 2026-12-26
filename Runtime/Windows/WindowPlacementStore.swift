@@ -1,4 +1,5 @@
 import Foundation
+import RecordIO
 
 #if canImport(Darwin)
   import Darwin
@@ -56,14 +57,13 @@ package final class WindowPlacementStore {
   }
 
   package func load() -> WindowPlacement? {
-    let decoder = JSONDecoder()
     if let data = try? Data(contentsOf: file),
-      let saved = try? decoder.decode(WindowPlacement.self, from: data)
+      let saved = try? CheckedJSON(data, bytes: data.count).decode(WindowPlacement.self)
     {
       return saved
     }
     guard let data = defaults.data(forKey: key) else { return nil }
-    return try? decoder.decode(WindowPlacement.self, from: data)
+    return try? CheckedJSON(data, bytes: data.count).decode(WindowPlacement.self)
   }
 
   package func save(_ placement: WindowPlacement) {

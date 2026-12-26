@@ -2,6 +2,7 @@ import AppKit
 import AppLaunchers
 import PlayerCore
 import PlayerWindows
+import RecordIO
 
 /// Keeps the launchers and icons in step with the apps Android lists.
 extension LibraryModel {
@@ -184,7 +185,7 @@ extension LibraryModel {
   private static var launcherLedger: LauncherLedger {
     get {
       UserDefaults.standard.data(forKey: ledgerKey).flatMap {
-        try? JSONDecoder().decode(LauncherLedger.self, from: $0)
+        try? CheckedJSON($0, bytes: $0.count).decode(LauncherLedger.self)
       } ?? LauncherLedger()
     }
     set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: ledgerKey) }

@@ -185,7 +185,7 @@ private struct FolderChannel {
     guard (1...Self.maximumChunk).contains(count) else { throw GuestError.invalidReply }
     let data = try socket.read(count)
     guard !data.contains(0), String(validating: data, as: UTF8.self) != nil,
-      let value = try? JSONDecoder().decode(T.self, from: data)
+      let value = try? CheckedJSON(data, bytes: Self.maximumChunk).decode(T.self)
     else { throw GuestError.invalidReply }
     return value
   }
