@@ -178,10 +178,10 @@ public enum InstanceText {
     "Emulatte couldn’t check whether Android is using this folder, so it stayed in place. Once you’ve checked that Android has stopped and no update is running, you can move the folder to the Trash in the Finder."
 
   static let noDisks =
-    "The engine found no Android disks in this folder. Restore the whole folder from a backup, or set up a new Android instance with an empty data disk."
+    "Emulatte found no Android disks in this folder. Restore the whole folder from a backup, or set up another copy of Android."
 
   public static let engineTooOld =
-    "This engine is older than this version of Emulatte and can't open its Android instances. Click Use Built-in beside Engine in Runtime. If you built the engine yourself, build it again from this version's sources."
+    "This copy of Emulatte can’t read Android instances. Update or reinstall Emulatte."
 
   private static let restore =
     "Emulatte changed nothing, so no data is lost. Restore the instance's whole folder from a backup."
@@ -218,14 +218,14 @@ public enum InstanceText {
     guard refusal.status == 81 else { return nil }
     switch refusal.word(of: "instance") {
     case "busy":
-      return "Another engine or an update is still using this Android instance. Wait a moment and start Android again. If it stays this way, restart the Mac."
+      return "Another copy of Emulatte or an update is still using this Android instance. Wait a moment and start Android again. If it stays this way, restart the Mac."
     case "old-layout": return cannotStart(.oldLayout)
     case "new-layout": return cannotStart(.newLayout)
     case "damaged": return cannotStart(.damaged(reason: nil))
     case "none":
       return "There is no Android in this instance yet. Start Android to set it up."
     default:
-      return "The engine can't open this Android instance. Nothing was changed. Choose Help > Collect Diagnostics to report this."
+      return "Emulatte can’t open this Android instance. Nothing was changed. \(RuntimeLabels.report)"
     }
   }
 
@@ -239,13 +239,13 @@ public enum InstanceText {
     case (.orange, .orange): nil
     case (.green(let made), .green(let now)) where made == now: nil
     case (.orange, .green):
-      "This instance ran without image verification, so the release engine can't open its data. Only the developer engine in a development build of Emulatte can."
+      "This instance ran without verification. Only a development build of Emulatte can open its data."
     case (.green, .orange):
-      "This instance needs the release engine. Choose avo-vmm and the original Android public key in Runtime."
+      "This instance needs the release engine. Choose avo-vmm and the original Android public key in Android Runtime."
     case (.green, .green):
       canChooseKey
-        ? "This instance was made with a different Android public key. Choose the original key in Runtime."
-        : "This instance was made with a different Android public key than the one in this copy of Emulatte, so this copy can't open it. Nothing was changed. A copy of Emulatte with the original key can still open it."
+        ? "This instance was made with a different Android public key. Choose the original key in Android Runtime."
+        : "This copy of Emulatte can’t verify the Android version in this instance. Nothing was changed. Use the copy of Emulatte that created it."
     }
   }
 }

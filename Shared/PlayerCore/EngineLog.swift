@@ -64,7 +64,9 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
   /// A handle to give the engine.
   func handle() throws -> FileHandle {
     let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
-    guard copy >= 0 else { throw PlayerError("Could not open \(Self.name) for the engine.") }
+    guard copy >= 0 else {
+      throw PlayerError("Emulatte couldn’t open \(Self.name) to record Android’s startup. Quit Emulatte and try again.")
+    }
     return FileHandle(fileDescriptor: copy, closeOnDealloc: true)
   }
 

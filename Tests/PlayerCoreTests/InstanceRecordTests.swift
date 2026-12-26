@@ -179,11 +179,11 @@ struct InstanceRecordTests {
     #expect(InstanceText.otherBoot(made: made, now: made, canChooseKey: false) == nil)
     #expect(InstanceText.otherBoot(made: .orange, now: .orange, canChooseKey: false) == nil)
     let signed = InstanceText.otherBoot(made: made, now: now, canChooseKey: false)
-    #expect(signed?.contains("this copy can't open it") == true)
+    #expect(signed?.contains("can’t verify") == true)
     #expect(signed?.contains("Choose") == false)
     let development = InstanceText.otherBoot(made: made, now: now, canChooseKey: true)
-    #expect(development?.contains("Choose the original key in Runtime") == true)
-    #expect(InstanceText.otherBoot(made: .orange, now: now, canChooseKey: false)?.contains("developer engine") == true)
+    #expect(development?.contains("Choose the original key in Android Runtime") == true)
+    #expect(InstanceText.otherBoot(made: .orange, now: now, canChooseKey: false)?.contains("development build") == true)
     #expect(InstanceText.otherBoot(made: made, now: .orange, canChooseKey: true)?.contains("release engine") == true)
   }
 }

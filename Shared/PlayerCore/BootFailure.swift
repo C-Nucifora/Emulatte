@@ -2,39 +2,53 @@ import Foundation
 
 public enum BootFailure {
   /// Only the word after the partition is stable. The reason can include local paths.
-  public static func message(status: Int32, lastError: @autoclosure () -> String?, wasRunning: Bool)
-    -> String?
-  {
-    message(EngineRefusal(status: status, lastError: lastError()), wasRunning: wasRunning)
+  public static func message(
+    status: Int32, lastError: @autoclosure () -> String?, wasRunning: Bool, canChooseKey: Bool = false
+  ) -> String? {
+    message(
+      EngineRefusal(status: status, lastError: lastError()), wasRunning: wasRunning,
+      canChooseKey: canChooseKey)
   }
 
-  public static func message(_ refusal: EngineRefusal, wasRunning: Bool) -> String? {
+  public static func message(
+    _ refusal: EngineRefusal, wasRunning: Bool, canChooseKey: Bool = false
+  ) -> String? {
     if refusal.status == 79 {
-      return "The engine couldn't confirm this instance's boot settings. Use the original engine, image and public key, or restore the complete instance from a backup."
+      return canChooseKey
+        ? "The engine couldn't confirm this instance's boot settings. Use the original engine, image and public key, or restore the complete instance from a backup."
+        : "Emulatte couldn’t verify this Android instance’s startup settings. Open it with the copy of Emulatte that created it, or restore the whole instance from a backup."
     }
     guard refusal.status == 78 else { return nil }
     if wasRunning {
-      return "Android stopped because it found a damaged block. Download the signed image again and restore the instance from a good backup."
+      return "Android stopped because it found a damaged block. Restore the whole instance from a backup."
     }
-    let fallback = "The Android image failed verification. Check the public key in Runtime and download the signed image again."
+    // A packaged copy can neither select a different key nor run unsigned Android.
+    let restore = "Restore the whole instance from a backup, or set up another copy of Android."
     switch refusal.word(of: "verified boot") {
     case "no-key":
-      return "The Android public key is missing or isn't one. Choose a file from avbtool extract_public_key in Runtime. If Emulatte uses its built-in key, reinstall Emulatte."
+      return canChooseKey
+        ? "The Android public key is missing or invalid. Choose a file from avbtool extract_public_key in Android Runtime."
+        : RuntimeLabels.cannotVerify
     case "missing":
-      return "An Android image file or its verification data is missing. Download the complete signed image again."
+      return "Android system files or the information needed to verify them are missing. \(restore)"
     case "malformed":
-      return "Emulatte can't read the image's verification data. Update Emulatte and download the signed image again."
+      return "Emulatte can’t read the information needed to verify Android. Update Emulatte and try again."
     case "unsigned":
-      return "Part of this Android image is unsigned. Choose a signed release image. Development images need avo-vmm-dev."
+      return canChooseKey
+        ? "Part of this Android image is unsigned. Choose a signed release image. Development images need avo-vmm-dev."
+        : "Some Android system files are unsigned. \(restore)"
     case "key":
-      return "A different key signed this Android image. Choose the matching public key in Runtime or get the correct image."
+      return canChooseKey
+        ? "A different key signed this Android image. Choose the matching public key in Android Runtime or get the correct image."
+        : "This copy of Emulatte can’t verify these Android system files. Use the version of Emulatte they came with."
     case "signature", "hash":
-      return "The Android image is damaged or has changed. Download the signed image again from its publisher."
+      return "The Android system files are damaged or have changed. \(restore)"
     case "flags":
-      return "This Android image disables verification. Choose a release image with verification enabled."
+      return "This version of Android disables verification. \(restore)"
     case "rollback":
-      return "This Android is older than this version of Emulatte allows, or older than this instance has run before. Check for an Android update in Runtime and install it. The update keeps your apps and data."
-    default: return fallback
+      return "This Android version is too old for Emulatte or for this instance. Install a newer Android update if one is available in \(RuntimeLabels.page). Otherwise, restore a backup with a supported version."
+    default:
+      return "Android failed verification. \(RuntimeLabels.report)"
     }
   }
 }

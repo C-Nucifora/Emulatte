@@ -5,7 +5,7 @@ extension AndroidLifecycle.Phase {
   var label: String {
     switch self {
     case .stopped: "Offline"
-    case .starting: "Starting engine"
+    case .starting: "Starting Android"
     case .waitingForAndroid: "Waiting for Android"
     case .running: "Running"
     case .paused: "Paused"
