@@ -5,8 +5,8 @@ Subject: [PATCH] test hole punching against a model and kills
 
 ---
  engine/hvf/vmm/src/virtio/block.rs            |  17 +
- .../hvf/vmm/src/virtio/block/tests/punch.rs   | 635 ++++++++++++++++++
- 2 files changed, 652 insertions(+)
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   | 672 ++++++++++++++++++
+ 2 files changed, 689 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
@@ -53,10 +53,10 @@ index 69d56630e4540b8a36e46d0b2e46ee8930498b12..de39e666ae3f50aaac320f494d03d9e8
          let mut bytes: Vec<_> = (0..4 << 20).map(|i| (i % 251 + 1) as u8).collect();
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..68396e2121d7d8af17f74215d667e880d8796f47
+index 0000000000000000000000000000000000000000..ccaccf6388c77100069b2057bfeaf7cfddafa12e
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,672 @@
 +//! Hole punching on a real file: against a model, on a clone, through kills
 +//! of the process, on a volume that cannot do it and on one that is full.
 +//!
@@ -66,7 +66,7 @@ index 0000000000000000000000000000000000000000..68396e2121d7d8af17f74215d667e880
 +use super::*;
 +use crate::disk::{CompositeDisk, Partition};
 +use std::fs::{self, File};
-+use std::io::{BufRead, BufReader, Read, Write};
++use std::io::{BufRead, BufReader, Write};
 +use std::os::unix::fs::MetadataExt;
 +use std::path::{Path, PathBuf};
 +use std::process::{Command, Stdio};
@@ -557,53 +557,70 @@ index 0000000000000000000000000000000000000000..68396e2121d7d8af17f74215d667e880
 +/// The longest that one `hdiutil` may take. It needs a few seconds.
 +const HDIUTIL_LIMIT: Duration = Duration::from_secs(60);
 +
-+/// Runs `command` and ends it after `limit`.
++/// Runs `command`, and after `limit` ends it with everything it started.
++/// Its messages go to a file and not a pipe: something it leaves running
++/// may hold a pipe open, and nobody waits for that.
 +fn bounded(command: &mut Command, limit: Duration) -> Result<(), String> {
-+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
++    use std::os::unix::process::CommandExt;
++    static NEXT: AtomicU32 = AtomicU32::new(0);
++    let name = format!("avo-messages-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
++    let path = std::env::temp_dir().join(name);
++    let messages = File::create_new(&path).unwrap();
++    let mut child = command.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(messages).spawn().unwrap();
 +    let began = Instant::now();
 +    let status = loop {
 +        if let Some(status) = child.try_wait().unwrap() {
-+            break status;
++            break Some(status);
 +        }
 +        if began.elapsed() > limit {
-+            child.kill().unwrap();
++            // SAFETY: the child leads this group and is not waited for yet,
++            // so the number is still its own.
++            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
 +            child.wait().unwrap();
-+            return Err(format!("{command:?} took longer than {limit:?}"));
++            break None;
 +        }
 +        std::thread::sleep(Duration::from_millis(20));
 +    };
-+    let mut error = String::new();
-+    let _ = child.stderr.take().unwrap().read_to_string(&mut error);
-+    if status.success() { Ok(()) } else { Err(format!("{command:?}: {status}: {error}")) }
-+}
-+
-+fn hdiutil(arguments: &[&str], paths: &[&Path]) -> Result<(), String> {
-+    bounded(Command::new("/usr/bin/hdiutil").args(arguments).args(paths), HDIUTIL_LIMIT)
++    let error = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
++    fs::remove_file(&path).unwrap();
++    match status {
++        Some(status) if status.success() => Ok(()),
++        Some(status) => Err(format!("{command:?}: {status}: {error}")),
++        None => Err(format!("{command:?} took longer than {limit:?}: {error}")),
++    }
 +}
 +
 +/// A folder that a volume may be mounted on. Made before the volume is, so
 +/// that no way out of a test leaves the volume behind.
-+struct MountPoint(PathBuf);
++struct MountPoint {
++    path: PathBuf,
++    /// `hdiutil`, or for a detach that fails something else.
++    tool: &'static str,
++}
 +
 +impl MountPoint {
 +    fn new(path: PathBuf) -> MountPoint {
 +        fs::create_dir(&path).unwrap();
-+        MountPoint(path)
++        MountPoint { path, tool: "/usr/bin/hdiutil" }
++    }
++
++    fn hdiutil(&self, arguments: &[&str], paths: &[&Path]) -> Result<(), String> {
++        bounded(Command::new(self.tool).args(arguments).args(paths), HDIUTIL_LIMIT)
 +    }
 +
 +    /// Also true if nobody can tell. This runs while a test panics too.
 +    fn mounted(&self) -> bool {
 +        let volume = |path: &Path| fs::metadata(path).map(|found| found.dev()).ok();
-+        let (here, around) = (volume(&self.0), self.0.parent().and_then(volume));
++        let (here, around) = (volume(&self.path), self.path.parent().and_then(volume));
 +        here.is_none() || here != around
 +    }
 +
 +    /// Ok only once nothing is mounted here any more.
 +    fn detach(&self) -> Result<(), String> {
 +        if self.mounted() {
-+            hdiutil(&["detach", "-force", "-quiet"], &[&self.0])?;
++            self.hdiutil(&["detach", "-force", "-quiet"], &[&self.path])?;
 +        }
-+        if self.mounted() { Err(format!("{} is still mounted", self.0.display())) } else { Ok(()) }
++        if self.mounted() { Err(format!("{} is still mounted", self.path.display())) } else { Ok(()) }
 +    }
 +}
 +
@@ -616,12 +633,26 @@ index 0000000000000000000000000000000000000000..68396e2121d7d8af17f74215d667e880
 +}
 +
 +#[test]
-+fn a_command_that_hangs_is_ended() {
++fn a_command_that_hangs_is_ended_with_all_it_started() {
++    let dir = folder("punch-bounded");
++    let shell = |script: &str| {
++        let mut command = Command::new("/bin/sh");
++        command.args(["-c", script, "sh"]).arg(dir.join("late"));
++        command
++    };
 +    let began = Instant::now();
-+    let error = bounded(Command::new("/bin/sleep").arg("30"), Duration::from_millis(100)).unwrap_err();
++    // The one that hangs is a child of the child, and holds its messages open.
++    let error = bounded(&mut shell("(sleep 1; echo late > \"$1\"; sleep 30) & wait"), Duration::from_millis(200)).unwrap_err();
 +    assert!(error.contains("took longer than") && began.elapsed() < Duration::from_secs(10), "{error}");
-+    assert!(bounded(Command::new("/bin/sh").args(["-c", "echo no >&2; exit 3"]), HDIUTIL_LIMIT).unwrap_err().contains("no"));
-+    assert_eq!(bounded(&mut Command::new("/usr/bin/true"), HDIUTIL_LIMIT), Ok(()));
++    // One that is left running does not keep a command that has ended, as
++    // `hdiutil attach` may leave what serves the image.
++    let began = Instant::now();
++    assert_eq!(bounded(&mut shell("sleep 20 & exit 0"), HDIUTIL_LIMIT), Ok(()));
++    assert!(began.elapsed() < Duration::from_secs(10));
++    assert!(bounded(&mut shell("echo no >&2; exit 3"), HDIUTIL_LIMIT).unwrap_err().contains("no"));
++    std::thread::sleep(Duration::from_millis(1500));
++    assert!(!dir.join("late").exists(), "what it started went on");
++    fs::remove_dir_all(dir).unwrap();
 +}
 +
 +/// What macOS really answers for a volume that cannot punch: exFAT, in a
@@ -631,13 +662,13 @@ index 0000000000000000000000000000000000000000..68396e2121d7d8af17f74215d667e880
 +    let _timed = timed("exFAT");
 +    let dir = folder("punch-exfat");
 +    let image = dir.join("image.dmg");
-+    let volume = MountPoint::new(dir.join("volume"));
-+    hdiutil(&["create", "-quiet", "-size", "32m", "-fs", "ExFAT", "-volname", "PUNCH"], &[&image]).unwrap();
-+    hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint"], &[&volume.0, &image]).unwrap();
++    let mut volume = MountPoint::new(dir.join("volume"));
++    volume.hdiutil(&["create", "-quiet", "-size", "32m", "-fs", "ExFAT", "-volname", "PUNCH"], &[&image]).unwrap();
++    volume.hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint"], &[&volume.path, &image]).unwrap();
 +    assert!(volume.mounted());
-+    let path = volume.0.join("data");
++    let path = volume.path.join("data");
 +    let bytes = pattern(4 << 20);
-+    fs::write(volume.0.join("metadata"), [9; 4096]).unwrap();
++    fs::write(volume.path.join("metadata"), [9; 4096]).unwrap();
 +    fs::write(&path, &bytes).unwrap();
 +    let (disk, start) = userdata_disk(&path, false);
 +    let length = disk.userdata().unwrap().discard_block as i64;
@@ -649,7 +680,13 @@ index 0000000000000000000000000000000000000000..68396e2121d7d8af17f74215d667e880
 +    assert!(guest.block.shared.cannot_punch.load(Ordering::Relaxed));
 +    assert!(fs::read(&path).unwrap() == bytes);
 +    drop(guest);
-+    // The folder goes only once the volume has.
++    // The folder goes only once the volume has. A detach that fails says so,
++    // and so does one that only claims to have worked.
++    for tool in ["/usr/bin/false", "/usr/bin/true"] {
++        volume.tool = tool;
++        assert!(volume.detach().is_err() && volume.mounted(), "{tool}");
++    }
++    volume.tool = "/usr/bin/hdiutil";
 +    volume.detach().unwrap();
 +    drop(volume);
 +    fs::remove_dir_all(dir).unwrap();
