@@ -71,11 +71,9 @@ enum Diagnostics {
             let answer = try ConnectionService.connect(to: service, for: .report) {
               $0.process == manager && EngineTrust.isSameProgram($0)
             }
-            let data = try FileHandle(fileDescriptor: answer.descriptor, closeOnDealloc: false)
-              .readToEnd()
-            withExtendedLifetime(answer) {}
-            return try JSONDecoder().decode(
-              DiagnosticsBundle.EngineReport.self, from: data ?? Data())
+            defer { withExtendedLifetime(answer) {} }
+            return try DiagnosticsBundle.EngineReport(
+              reading: FileHandle(fileDescriptor: answer.descriptor, closeOnDealloc: false))
           })
       }
     }
