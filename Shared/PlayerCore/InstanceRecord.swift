@@ -72,7 +72,7 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
   public var format = InstanceRecord.currentFormat
   public let id: UUID
   public var name: String
-  public var displayName: String { "\(InstanceText.shortName(name)) · \(id.uuidString.prefix(8))" }
+  public var displayName: String { "\(InstanceText.isolatedName(name)) · \(id.uuidString.prefix(8))" }
   public let created: Date
   /// The release that the instance runs. Nil for images from a folder someone
   /// chose, which have no sequence and no signed facts.

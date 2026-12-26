@@ -647,7 +647,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         return
       }
       do {
-        try await change(entry, "\(entry.name) · \(entry.identifier(in: entries))")
+        try await change(entry, "\(entry.isolatedName) · \(entry.identifier(in: entries))")
       } catch {
         self.error = error.localizedDescription
       }
