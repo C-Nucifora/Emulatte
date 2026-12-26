@@ -76,8 +76,14 @@ struct ControlsPlacementViewTests {
     #expect(document.history.current == profile)
     overlay.mouseDown(with: try mouse(.leftMouseDown, 10, 200))
     #expect(model.placementTarget == nil)
+    var announcements: [String] = []
+    overlay.announce = { _, text in announcements.append(text) }
     try press(48)
     try press(124)
+    let start = ControlsEditorNames.position(ControlPoint(x: 0.25, y: 0.75))
+    let moved = ControlsEditorNames.position(ControlPoint(x: 0.255, y: 0.75))
+    #expect(start != moved)
+    #expect(announcements == ["Tap, " + start, "Tap, " + moved])
     #expect(
       model.selected?.handles(aspect: model.aspect).first?.1 == ControlPoint(x: 0.255, y: 0.75))
     model.undo()
