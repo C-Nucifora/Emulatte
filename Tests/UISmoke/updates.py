@@ -500,27 +500,28 @@ def walk(driver, program, output, home, stack):
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)
     tool("open-dialog", manager, "Rename Instance…")
-    rename = f"Rename {before['name']} · {first[:8]}?"
+    rename = f"Rename \u2068{before['name']}\u2069 · {first[:8]}?"
     wait("Rename names the selected instance", lambda: rename in texts())
-    tool("instance-name", manager, "Reading")
+    reading = "کتاب\u200cها"
+    tool("instance-name", manager, reading)
     tool("dismiss-alert", manager, rename, "Rename")
-    renamed = dict(before, name="Reading")
+    renamed = dict(before, name=reading)
     wait("Only the name changed", lambda: record(folder) == renamed)
 
     def remove_question(name, identifier):
-        title = f"Move {name} · {identifier[:8]} to the Trash?"
+        title = f"Move \u2068{name}\u2069 · {identifier[:8]} to the Trash?"
         wait("Remove is available", lambda: tool("enabled-button", manager, "Remove Instance…"))
         tool("open-dialog", manager, "Remove Instance…")
         wait("Removal names the instance and shows space",
              lambda: title in texts() and any("on this Mac." in text for text in texts()))
         return title
 
-    question = remove_question("Reading", first)
+    question = remove_question(reading, first)
     tool("dismiss-alert", manager, question, "Cancel")
     wait("Cancelled removal", lambda: tool("instance", manager) == "enabled")
     check(record(folder) == renamed and saved().get(permission) == "denied",
           "Cancel changed the instance or its consent")
-    tool("dismiss-alert", manager, remove_question("Reading", first), "Move to Trash")
+    tool("dismiss-alert", manager, remove_question(reading, first), "Move to Trash")
     wait("Removed only the first instance and selected the other",
          lambda: not folder.exists() and permission not in saved() and saved().get(revoked) == "revoked"
          and json.loads(saved()["testRuntimeConfiguration"]).get("selection") == {"id": other})

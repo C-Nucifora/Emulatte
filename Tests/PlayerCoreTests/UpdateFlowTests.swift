@@ -368,7 +368,7 @@ struct UpdateFlowTests {
     for question in [UpdateFlow.Question.erase, .verification, .failed(attempts: 2)] {
       let record = InstanceRecord(name: "Work")
       let text = UpdateText.question(question, instance: record, previousTooOld: true)
-      #expect(text.title.hasPrefix("Work · \(record.id.uuidString.prefix(8))\n"))
+      #expect(text.title.hasPrefix("\u{2068}Work\u{2069} · \(record.id.uuidString.prefix(8))\n"))
       #expect(text.detail.contains("too old") && text.detail.contains("backup"))
       #expect(!text.detail.lowercased().contains("go back"))
     }

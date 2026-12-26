@@ -59,10 +59,16 @@ public enum InstanceText {
     return String(clean.prefix(shownNameLength - 1)) + "…"
   }
 
+  /// Let the name choose its own direction without reordering the ID,
+  /// version or surrounding question. Only labels get the isolates.
+  static func isolatedName(_ name: String) -> String {
+    "\u{2068}\(shortName(name))\u{2069}"
+  }
+
   /// Use the picker's fallback when a damaged folder has no readable record.
   public static func name(of folder: URL) -> String {
     let record = try? InstanceRecord.read(in: folder)
-    return record?.displayName ?? "Android · \(folder.lastPathComponent.prefix(8))"
+    return record?.displayName ?? "\(isolatedName("Android")) · \(folder.lastPathComponent.prefix(8))"
   }
 
   /// Even when a disk cannot be measured, the person can still decide

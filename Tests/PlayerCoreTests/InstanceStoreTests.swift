@@ -84,7 +84,7 @@ struct InstanceStoreTests {
       let renamed = try #require(store.entries().first)
       #expect(renamed.name == "Read and write")
       #expect(renamed.record?.name == renamed.name)
-      #expect(renamed.record?.displayName == "Read and write · \(record.id.uuidString.prefix(8))")
+      #expect(renamed.record?.displayName == "\u{2068}Read and write\u{2069} · \(record.id.uuidString.prefix(8))")
     }
   }
 
@@ -142,14 +142,32 @@ struct InstanceStoreTests {
       let changed = try #require(store.entries().first)
       #expect(changed.editableName == full && changed.record?.name == full)
       #expect(changed.name == String(full.prefix(39)) + "…")
-      #expect(changed.record?.displayName == "\(changed.name) · \(record.id.uuidString.prefix(8))")
+      #expect(changed.record?.displayName == "\u{2068}\(changed.name)\u{2069} · \(record.id.uuidString.prefix(8))")
       try store.rename(changed, to: "Short")
       try InstanceRecord.update(in: entry.folder) { $0.name = "\u{202E}\n\u{200B}" }
-      #expect(InstanceText.name(of: entry.folder) == "Android · \(record.id.uuidString.prefix(8))")
+      #expect(InstanceText.name(of: entry.folder) == "\u{2068}Android\u{2069} · \(record.id.uuidString.prefix(8))")
       try InstanceRecord.update(in: entry.folder) { $0.name = String(repeating: "x", count: 100_000) }
       let legacy = try #require(store.entries().first)
       #expect(legacy.name.count == 40)
       #expect(legacy.editableName.count == 100)
+    }
+  }
+
+  @Test func onlyTheNameInTheLabelControlsItsDirection() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      for name in ["مكتبة", "עבודה", "Books 123"] {
+        let entry = try #require(store.entries().first)
+        // Ignore direction controls supplied by the person or an older record.
+        try store.rename(entry, to: "\u{202E}\u{2069}\(name)\u{2068}")
+        let saved = try #require(store.entries().first)
+        #expect(saved.record?.name == name && saved.editableName == name)
+        let isolated = "\u{2068}\(name)\u{2069}"
+        #expect(saved.isolatedName == isolated)
+        let label = "\(isolated) · \(record.id.uuidString.prefix(8))"
+        #expect(saved.record?.displayName == label)
+        #expect(InstanceText.name(of: saved.folder) == label)
+      }
     }
   }
 
@@ -413,9 +431,9 @@ struct InstanceStoreTests {
       let id = try store.create(release: nil).id
       let folder = store.directory(id)
       try InstanceRecord.update(in: folder) { $0.name = "Work" }
-      #expect(InstanceText.name(of: folder) == "Work · \(id.uuidString.prefix(8))")
+      #expect(InstanceText.name(of: folder) == "\u{2068}Work\u{2069} · \(id.uuidString.prefix(8))")
       try Data("{".utf8).write(to: folder.appending(path: InstanceRecord.fileName))
-      #expect(InstanceText.name(of: folder) == "Android · \(id.uuidString.prefix(8))")
+      #expect(InstanceText.name(of: folder) == "\u{2068}Android\u{2069} · \(id.uuidString.prefix(8))")
     }
   }
 

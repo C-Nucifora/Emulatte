@@ -90,6 +90,7 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
 
   public var id: String { folder.path }
   public var name: String { InstanceText.shortName(record?.name ?? "Android") }
+  package var isolatedName: String { InstanceText.isolatedName(record?.name ?? "Android") }
   package var editableName: String {
     String(InstanceText.cleanedName(record?.name ?? "Android").prefix(InstanceText.maximumNameLength))
   }

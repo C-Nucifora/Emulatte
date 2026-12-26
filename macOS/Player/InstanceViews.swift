@@ -114,7 +114,7 @@ struct InstancePicker: View {
   private func title(_ entry: InstanceEntry) -> String {
     let version = entry.record?.waiting?.version ?? entry.record?.release?.version
     let detail = entry.record == nil ? "No readable record" : version
-    let name = detail.map { "\(entry.name) · \($0)" } ?? entry.name
+    let name = detail.map { "\(entry.isolatedName) · \($0)" } ?? entry.isolatedName
     return "\(name) · \(entry.identifier(in: entries))"
   }
 }
@@ -135,7 +135,7 @@ private struct StorageRow: View {
 
   private var summary: some View {
     Text(storage.summary)
-      .accessibilityLabel("\(entry.name), \(identifier). \(storage.summary)")
+      .accessibilityLabel("\(entry.isolatedName), \(identifier). \(storage.summary)")
   }
 
   var body: some View {
