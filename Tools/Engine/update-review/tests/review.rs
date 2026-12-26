@@ -154,3 +154,165 @@ fn links_are_not_followed() {
     place.is_refused("state=damaged reason=unknown-disks", "damaged");
     assert_eq!(fs::read(place.root.join("elsewhere/precious")).unwrap(), b"data");
 }
+
+/// The same numbers for every run.
+fn random(state: &mut u64, below: usize) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 11) as usize % below.max(1)
+}
+
+/// A manifest with one or two things wrong, as bytes.
+fn spoiled(good: &str, state: &mut u64) -> Vec<u8> {
+    let mut text = good.as_bytes().to_vec();
+    for _ in 0..1 + random(state, 2) {
+        if text.is_empty() {
+            break;
+        }
+        let at = random(state, text.len());
+        match random(state, 7) {
+            0 => text[at] ^= 1 << random(state, 8),
+            1 => text[at] = [0, b'\n', b' ', b'9', 0xff, b'-'][random(state, 6)],
+            2 => text.truncate(at),
+            3 => text.extend_from_slice(&good.as_bytes()[at.min(good.len())..]),
+            4 => {
+                // A whole line again, or gone.
+                let lines: Vec<&str> = good.split_inclusive('\n').collect();
+                let line = random(state, lines.len());
+                let mut all = lines.clone();
+                if random(state, 2) == 0 {
+                    all.insert(line, lines[line]);
+                } else {
+                    all.remove(line);
+                }
+                text = all.concat().into_bytes();
+            }
+            5 => {
+                // A number at the edge of its range.
+                let edge = ["0", "4294967295", "4294967296", "18446744073709551615", "18446744073709551616", "-1", "+1", "01"][random(state, 8)];
+                let digits = text[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+                text.splice(at..at + digits, edge.bytes());
+            }
+            _ => text.insert(at, [b' ', b'\n', b'\r', b'\t', b'='][random(state, 5)]),
+        }
+    }
+    text
+}
+
+/// Attack 3. A manifest that got damaged makes the instance `damaged`, or
+/// `new-layout` if its first line counts up. It ends in no panic and no wait,
+/// and no start, update or revert after it removes or changes a thing.
+#[test]
+fn a_damaged_manifest_costs_nothing() {
+    let place = Place::installed("spoiled");
+    place.update_to(&SECOND).unwrap();
+    drop(place.run("written by 2"));
+    let good = place.manifest();
+    assert!(good.contains("state pending 1\n") && good.contains("previous 1\n"), "{good}");
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let (mut damaged, mut newer) = (0, 0);
+    for round in 0..4000 {
+        let text = spoiled(&good, &mut state);
+        if text == good.as_bytes() {
+            continue;
+        }
+        place.set_manifest(&text);
+        let before = place.everything();
+        let said = place.state();
+        match said.as_str() {
+            "state=damaged reason=manifest" => damaged += 1,
+            "state=new-layout" => newer += 1,
+            other => panic!("round {round}: {other}\n{}", String::from_utf8_lossy(&text)),
+        }
+        let start = prepare(&Request { boot: green(), check: &check, ..place.request() });
+        assert!(matches!(start, Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
+        assert!(matches!(place.update_to(&SECOND), Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
+        assert!(matches!(place.revert(), Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
+        assert!(matches!(place.revert_unused(2), Err(Problem::Update("not-unused", _) | Problem::Refused("new-layout", _))), "round {round}");
+        // `update_to` writes its images into the image folder, outside the instance.
+        assert_eq!(place.everything(), before, "round {round}: {said}");
+    }
+    assert!(damaged > 3000 && newer > 0, "{damaged} {newer}");
+    // And with the right manifest back, everything is as it was.
+    place.set_manifest(&good);
+    assert!(place.state().starts_with("state=pending attempts=1 started=yes current=2 "), "{}", place.state());
+    assert_eq!((place.data(1), place.data(2)), ("written by 1".into(), "written by 2".into()));
+}
+
+/// Attack 3. The parser alone, on many more manifests, also ones whose sum
+/// is right: it takes exactly what the engine would write, and numbers that
+/// make sense together.
+#[test]
+fn the_parser_takes_its_own_text_and_nothing_else() {
+    let place = Place::installed("parser");
+    place.update_to(&SECOND).unwrap();
+    let good = place.manifest();
+    let body = &good[..good.rfind("end ").unwrap()];
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut taken = 0;
+    for _ in 0..300_000 {
+        let text = spoiled(body, &mut state);
+        let Ok(text) = String::from_utf8(text) else { continue };
+        let text = with_sum(&text);
+        let Ok(Some(manifest)) = Manifest::parse(&text) else { continue };
+        taken += 1;
+        assert_eq!(manifest.text(), text);
+        let named: Vec<u32> = manifest.making.into_iter().chain(manifest.dropping).chain(manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number)).collect();
+        assert!(named.iter().all(|number| (1..=manifest.last).contains(number)), "{text}");
+        assert!((1..named.len()).all(|at| !named[..at].contains(&named[at])), "{text}");
+    }
+    assert!(taken > 100, "{taken}");
+}
+
+/// For REPORT.md: what a confirm before the start does on the series as it is.
+#[test]
+#[ignore = "prints, and holds only before fix 01"]
+fn what_an_early_confirm_does_today() {
+    let place = Place::installed("early-today");
+    place.update_to(&SECOND).unwrap();
+    let instance = place.hold();
+    println!("confirm before begin: {:?}", instance.confirm(2));
+    println!("state: {}", place.state());
+    println!("folders: {:?}", place.folders());
+}
+
+/// An engine with an update that waits, and then the app's mistake: it moves
+/// the folder aside while the engine lives and puts another instance there.
+fn moved_under_an_engine(name: &str) -> (Place, Instance, Place) {
+    let place = Place::installed(name);
+    place.update_to(&SECOND).unwrap();
+    let engine = place.begin();
+    let other = Place::installed(&format!("{name}-other"));
+    fs::rename(&place.instance, place.root.join("aside")).unwrap();
+    fs::rename(&other.instance, &place.instance).unwrap();
+    (place, engine, other)
+}
+
+/// Finding 2, and question 16. The engine's lock is on a file, and its writes
+/// go by the folder's path for as long as it lives. After the folder moved,
+/// they may not land in whatever is at that path now.
+#[test]
+fn an_engine_writes_only_into_the_folder_it_holds() {
+    let (place, engine, _other) = moved_under_an_engine("moved");
+    let before = place.everything();
+    assert_eq!(place.state(), format!("state=confirmed current=1 label=first vbmeta={} android=17 patch-system=2026-12-05 patch-vendor=2026-12-05 patch-boot=2026-12-05 rollback=7 boot=green key={} data-size=4096 clone=yes", place.says("vbmeta"), "a".repeat(64)));
+    // The parent is gone: the engine takes its start out of `attempts`.
+    engine.asked_to_stop();
+    assert_eq!(place.everything(), before, "the instance that is there now is not this engine's");
+    assert!(engine.confirm(2).is_err());
+    assert!(engine.begin(Indexes::new()).is_err());
+    assert_eq!(place.everything(), before);
+}
+
+/// For REPORT.md: what the same costs on the series as it is.
+#[test]
+#[ignore = "prints, and holds only before fix 09"]
+fn what_a_moved_folder_costs_today() {
+    let (place, engine, _other) = moved_under_an_engine("moved-today");
+    println!("the other instance: {}", place.state().split(" vbmeta").next().unwrap());
+    engine.asked_to_stop();
+    println!("after the engine's stop: {}", place.state());
+    println!("a confirm for the engine's update: {:?}", engine.confirm(2));
+    println!("then: {} folders {:?}", place.state().split(" vbmeta").next().unwrap(), place.folders());
+}

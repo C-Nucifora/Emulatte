@@ -1,0 +1,23 @@
+Finding 7. A change that reached the disk counts as saved, also when the sync after the rename failed.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 0562a99..ef69f02 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -707,7 +707,14 @@ impl Held {
+     fn change(&mut self, instance: &Path, change: impl FnOnce(&mut Manifest)) -> io::Result<()> {
+         let mut manifest = self.manifest.clone();
+         change(&mut manifest);
+-        manifest.write(instance)?;
++        if let Err(e) = manifest.write(instance) {
++            // The rename may be done, and only the sync after it failed. Then
++            // the disk has the change, and the next start goes by the disk.
++            let there = manifest_text(instance).ok().flatten();
++            if there.as_deref() != Some(manifest.text().as_bytes()) {
++                return Err(e);
++            }
++        }
+         self.manifest = manifest;
+         Ok(())
+     }

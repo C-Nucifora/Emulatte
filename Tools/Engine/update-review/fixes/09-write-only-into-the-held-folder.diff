@@ -1,0 +1,52 @@
+Finding 1. An engine whose folder was moved writes and removes nothing at the old path. Needs fix 02.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index ef69f02..d3703a2 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -732,6 +732,19 @@ impl Held {
+ }
+ 
+ impl Instance {
++    /// Whether the path still leads to the folder that this process locked.
++    /// The lock is on the folder and on a file in it, and both go along when
++    /// an app moves the folder under a running engine. The path does not: it
++    /// may lead nowhere then, or to another instance. Nothing is written or
++    /// removed there.
++    fn in_place(&self) -> io::Result<()> {
++        let (held, there) = (self._lock._folder.metadata()?, fs::symlink_metadata(&self.folder)?);
++        if (held.dev(), held.ino()) != (there.dev(), there.ino()) {
++            return Err(io::Error::other("the instance folder was moved or replaced while the engine ran"));
++        }
++        Ok(())
++    }
++
+     /// The folder with the images and disks to start.
+     pub fn disks(&self) -> PathBuf {
+         folder(&self.folder, self.held.lock().unwrap().ready().current.number)
+@@ -754,6 +767,7 @@ impl Instance {
+ 
+     /// Comes right before Android runs, from images with these indexes.
+     pub fn begin(&self, running: Indexes) -> io::Result<()> {
++        self.in_place()?;
+         // From here on the folder holds somebody's data.
+         mark_started(&self.disks())?;
+         let mut held = self.held.lock().unwrap();
+@@ -767,7 +781,7 @@ impl Instance {
+     pub fn asked_to_stop(&self) {
+         let mut held = self.held.lock().unwrap();
+         held.asked = true;
+-        if let Err(e) = held.count(&self.folder, false) {
++        if let Err(e) = self.in_place().and_then(|()| held.count(&self.folder, false)) {
+             eprintln!("[vmm] this start counts as a failed one: {e}");
+         }
+     }
+@@ -787,6 +801,7 @@ impl Instance {
+         if !held.begun {
+             return Err("Android has not started from these disks yet".into());
+         }
++        self.in_place().map_err(|e| format!("not saved: {e}"))?;
+         let running = held.running.clone();
+         let saved = held.change(&self.folder, |manifest| {
+             let ready = manifest.ready.as_mut().expect("looked above");
