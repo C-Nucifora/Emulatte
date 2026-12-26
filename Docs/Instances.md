@@ -20,7 +20,7 @@ Instances/
   6F96… set aside 2026-12-25 10.31.07/   out of use, with everything in it
 ```
 
-The app never reads or changes the engine's files. It runs `avo-vmm state --instance DIR` and reads the one line that comes back. [InstanceState.swift](../Shared/PlayerCore/InstanceState.swift) is the only file that reads what the engine prints: the `state` line, the last `error:` line, the answer to `update-confirm` and the `milestone` events. A change to the contract is a change to that file.
+The app checks file metadata without reading or changing the contents of the engine’s files. Before accepting restored disks, it checks the engine’s state, the manifest’s identity and change time, and the disk folders’ identities again under both app locks. It runs `avo-vmm state --instance DIR` and reads the one line that comes back. [InstanceState.swift](../Shared/PlayerCore/InstanceState.swift) is the only file that reads what the engine prints: the `state` line, the last `error:` line, the answer to `update-confirm` and the `milestone` events. A change to the contract is a change to that file.
 
 Each `disks-<n>` folder holds eight system images and four writable disks for one release. The engine creates `userdata.img`, `metadata.img`, `misc.img` and `frp.img` at first start. An update clones them and keeps the old folder until confirmation. On later starts the engine ignores the original image path. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
 

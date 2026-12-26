@@ -147,6 +147,28 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
     let inode: ino_t
   }
 
+  // Older state reports can omit both disk numbers. Check the manifest's
+  // identity and last change without opening it or interpreting its contents.
+  struct ManifestStamp: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let seconds: Int
+    let nanoseconds: Int
+  }
+
+  func manifestStamp() throws -> ManifestStamp {
+    var info = stat()
+    guard lstat(folder.appending(path: "instance.manifest").path, &info) == 0,
+      info.st_mode & S_IFMT == S_IFREG else { throw PlayerError(InstanceText.changedFolders) }
+    #if canImport(Darwin)
+      let changed = info.st_ctimespec
+    #else
+      let changed = info.st_ctim
+    #endif
+    return ManifestStamp(
+      device: info.st_dev, inode: info.st_ino, seconds: changed.tv_sec, nanoseconds: changed.tv_nsec)
+  }
+
   func diskFolders() throws -> [String: DiskFolder] {
     var result = [String: DiskFolder]()
     for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
