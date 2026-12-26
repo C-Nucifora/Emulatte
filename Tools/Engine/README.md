@@ -401,7 +401,8 @@ Both engines have these changes.
 - `AVO_VMM_SOUND_TIMING=1` in the engine's environment logs how long each playback took to start. See [Sound timing](#sound-timing).
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
 - An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one. See [Exit codes](#exit-codes). So neither engine can start an instance that the other one made.
-- `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New files get mode 0600 whatever the umask is, and new folders and sockets 0700. With `--shared-dir` the umask applies to all but the disks, because Android's files in that folder follow it too.
+- `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New files get mode 0600 whatever the umask is
+- A start needs `--runtime`, and it must not be the instance's folder or a folder inside it. Sockets are made by their paths, and nothing of an instance is reached by a path
 - The first log line and `--version` name the variant.
 
 The `harden` patches make these changes. The developer engine doesn't have them.
@@ -465,6 +466,8 @@ These are ours. The last line on standard error starts with `error:`.
 | 81 | `error: instance: busy: <reason>` | An engine or an update holds the instance |
 | 81 | `error: instance: none: <reason>` | `update` or `--revert` without an instance |
 | 81 | `error: instance: old-layout: <reason>`, or `new-layout`, or `damaged` | The instance can't start. See [state](#the-state-of-an-instance). Nothing was removed or changed |
+| 81 | `error: instance: replaced: <reason>` | A `disks-` folder of a release is not the folder that the engine made. Nothing was removed or changed. Put the right folder back, or restore the whole instance |
+| 81 | `error: instance: leftover: <reason>` | A `disks-` folder that the instance gave up is still there, and is another folder than the one on record. The engine did not remove it. Look at what it holds and move it out of the instance |
 | 82 | `error: android: wipe: <reason>` | Android asked to erase its data while an update is pending |
 
 The word is for programs and stays the same. The reason is for people and can change.
@@ -640,13 +643,13 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 | `extended` | Local network guard and disk discard at `6a543ab` |
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
-| `locked` | The folder lock and the open folder, `held` in `state`, a confirm that waits for Android, nothing removed before a sync, and a stricter manifest |
+| `locked` | The folder lock and the open folder, folders on record in layout 2, `held` in `state`, a confirm that waits for `milestone data`, nothing removed before a sync, `--runtime` outside the instance, and a stricter manifest |
 
 The default check uses `activeEngine`, now `locked`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
 `app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
-`lockedErrors` has the answers to `update-confirm` that came with `locked`. The Swift client treats them as any other refusal until it handles them, so they are not in `errors`. The same goes for `held` in `state`, which the app's parser passes over.
+`lockedErrors` has the answers to `update-confirm` that came with `locked`, `lockedWords` the words of exit 81 and `lockedValues` the reasons in `state`. `required` on a flag names the stage from which a start refuses to go without it. The Swift client treats them as any other refusal until it handles them, so they are not in `errors`. The same goes for `held` in `state`, which the app's parser passes over.
 
 `releaseRequired` marks the two words packaging requires, `verified-boot` and `min-rollback`. Only the release binary advertises these words, `updates-in-place` and `guarded-revert`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
 
@@ -820,7 +823,23 @@ Nothing in an instance depends on where its folder is. Move it while the engine 
 
 So when a folder is moved under a running engine, or another instance is put in its place, the engine goes on in the folder it opened. It counts its start there, confirms there and removes the old disks there. Whatever has the path now is not touched, whether it is a folder or a link to one on another volume. A `disks-<n>` name that has become a link is not followed either: the engine removes nothing through it and calls the instance `damaged` at the next look. After `update` and `--revert`, the state line is that of the folder they changed. Before Android starts again after a guest restart, the engine checks that the manifest is the one it wrote last and that the disks it has open still have their name, and ends if not.
 
-One kind of name stays outside this. A Unix socket is bound and removed by its path, because macOS has no call that takes a folder for it. The sockets are in `--runtime`, which holds no instance data. Without `--runtime` they are in the instance folder under its path, so pass `--runtime`, as the app does.
+**The engine removes, empties, renames or overwrites nothing unless it holds the folder open and has it on record.** The manifest records the inode of the instance's own folder and of every `disks-<n>` folder when the engine makes it. Right before each step that destroys something, the engine compares the folder it has open with that record, on the open folder and on the instance's own volume. What fails the comparison stays exactly as it is, and the engine says so with a word of its own:
+
+| Step | What is compared | If it differs |
+|---|---|---|
+| A start | Every release's folder with the record | `state=damaged reason=replaced-disks`, exit 81 `replaced` |
+| `update-confirm` | The folder Android runs from and the folder that goes, each with the one this engine opened | `error replaced: <reason>`. Still `pending`, nothing removed |
+| `--revert`, with or without `--if-unstarted` | Both folders with the record when the command opens them, and again after the old system is verified | Exit 81 `replaced`, or 80 `not-unused` with `--if-unstarted`. Nothing removed |
+| Removing a folder that the manifest gave up | The folder under that name, opened through no link, with the record. It is emptied through the open folder, and its name is removed last by a call that takes only an empty folder | `state=damaged reason=leftover-disks`, exit 81 `leftover`. The folder and the manifest stay |
+| Cleaning up after a start or an update that failed | Only a folder that this run made and put on record. A folder that took the number first makes the creation fail and stays | As above |
+
+A new folder is made under a name of its own, opened there, and then given its name by a rename that replaces nothing. So the engine knows which folder it made, whatever has the name afterwards. One case needs no record: an empty folder under a number that the manifest reserved is removed, because that loses nothing.
+
+A `leftover` folder uses space until somebody deals with it. The engine never decides that. Move the `disks-<n>` folder out of the instance, or delete it after a look. The next start then drops the mark and goes on. An app can show the folder and offer both.
+
+A copy or a restore of a whole instance has new inodes throughout, also for the instance's own folder. The engine sees that at the next start or update and puts the folders on record as they are, once. A folder that the manifest had given up keeps no record through that, so it becomes a `leftover`. A restore that puts files back into the same folder, as `rsync` does, gives `replaced`: restore into a new folder instead.
+
+Sockets are the one thing an engine makes by a path, because macOS has no call that takes a folder for it. So a start needs `--runtime`, and refuses one that is the instance's folder or inside it. The engine keeps the runtime folder open. Before it binds a socket it removes what an earlier engine left under that name, through the open folder and only if it is a socket. Anything else there is an error and stays.
 
 There is no migration for an instance of an earlier engine, which kept its disks beside the logs. The engine leaves it alone and refuses it.
 
@@ -864,7 +883,7 @@ A start, an `update` or a `--revert` that ends with 81 for one of the last three
 | `data-size` | Bytes of `userdata.img` |
 | `clone` | Whether the volume can clone files. An instance on one that can't does not update |
 | `held` | `yes` at the end of the line while an engine, an `update` or a `--revert` holds the instance. Not there otherwise, and never from an engine that doesn't list `instance-held`. It is true for the moment of the answer |
-| `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for |
+| `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for, `replaced-disks` for a release's folder that is not the one on record, `leftover-disks` for a folder that the instance gave up and that is another one now |
 
 Ignore keys you don't know.
 
@@ -873,9 +892,12 @@ Ignore keys you don't know.
 ASCII, one item on a line, a single space between fields, at most 64 KiB. This is for people who look inside. Programs use `state`.
 
 ```text
-emulatte-instance 1
+emulatte-instance 2
 state pending 1
 last 2
+folder 1152921500312190161
+inode 1 1152921500312190204
+inode 2 1152921500312191377
 current 2
 previous 1
 disks 1 a91b 77aa 17 2026-12-05 2026-12-05 2026-12-05
@@ -891,6 +913,8 @@ end 1f0c
 ```
 
 Digests are cut short here. The first line has the version of the layout. `state` is `new`, `confirmed` or `pending` with the count of `attempts`. `last` is the highest folder number ever used, so a number never comes back. `making 2` names a folder that is not finished and `dropping 1` one that is going away. They come after `last`, and the engine may remove those two. `state new` with `making 1` is a first install under way, which the command `state` reports as `none`. `current` and `previous` name the folders, and `previous` is there only while an update waits. A `disks` line has the number, label, vbmeta digest, Android version and the patch levels of system, vendor and boot, or four `-` where the images don't say. The older folder comes first. `boot` is `orange`, or `green` with the digest of the key. `size` has the four data disks in this order. `rollback` has one line for each location. `end` is the SHA-256 of every byte before that line.
+
+`folder` is the inode of the instance's own folder, and each `inode` line that of a `disks-<n>` folder, from when the engine made it. They come with layout 2. The engine reads a manifest of layout 1, which has neither, and writes it as layout 2 at the next start, update or going back. An engine from before layout 2 calls such an instance `new-layout` and leaves it alone, so an instance does not go back to an older engine.
 
 The engine takes a manifest only if it would write the same bytes itself. So a wrong sum, a missing line, a line it doesn't know and a number written another way all mean `damaged`. So do an Android version with anything but digits and dots, a patch level that is no date and a rollback location with anything but letters, digits and `_`. A higher version in the first line means `new-layout`. The engine replaces the file with a synced copy and one rename, and never edits it.
 
@@ -921,7 +945,9 @@ While an update is pending, the engine works like this.
 | --- | --- |
 | `pending`, right number | `ok`. The new state is on the disk. The engine raises the rollback indexes in the same step, then deletes the old folder. There is no way back |
 | `confirmed`, right number | `ok`. Nothing changes, so sending it twice is safe |
-| `pending`, right number, before Android runs | `error Android has not started from these disks yet`. The socket listens before the start counts. The engine takes a confirm once the folder is marked, the start is counted on the disk and a processor of Android's has run. A start that failed at one of those stays unconfirmed. Nothing changes, and the old folder stays. Send it again once Android runs |
+| `pending`, right number, before Android runs | `error Android has not started from these disks yet`. The socket listens before the start counts. The engine takes a confirm once the folder is marked and the start is counted on the disk. A start that failed at one of those stays unconfirmed. Nothing changes, and the old folder stays. Send it again once Android runs |
+| `pending`, right number, before Android reached its data | `error no data milestone: <reason>`. The engine waits for [`milestone data`](#milestones) of this boot: Android itself says that init got as far as its data disk. A processor that runs proves nothing, because it counts as running before its first instruction. `start` comes before Android touches its data, and `boot` can come after the app has its own proof, so neither is used. An image that sends no milestones never gets past this. Its update can't be confirmed, the old release stays, and `--revert` still works |
+| `pending`, right number, a `disks-` folder is another one than at the start | `error replaced: <reason>`. The folder Android runs from, or the one that would go, is not the folder this engine opened. Nothing is removed. Stop Android and look at the instance |
 | Another number | `error the current disks are 3` |
 | The manifest can't be written | `error not saved: <reason>`. Still `pending`, and Android goes on. Try again. If the new manifest reached the disk and only the sync after it failed, the answer is `ok`, because the next start would go by the disk. The old folder stays until a sync has worked, in this engine or at the next start: until then a power cut can bring the manifest from before back |
 
