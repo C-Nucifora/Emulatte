@@ -589,7 +589,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Set this Android instance aside?"
+    alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
     alert.informativeText =
       "Emulatte renames its folder and starts a new Android with an empty data disk. Your apps and data stay in the renamed folder. Nothing is deleted, so both take up space."
     alert.addButton(withTitle: "Cancel")
@@ -612,7 +612,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard canChangeInstance, damagedInstanceIsRemovable, let folder = damagedInstance else { return }
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Move this Android instance to the Trash?"
+    alert.messageText = "Move \(InstanceText.name(of: folder)) to the Trash?"
     // The engine calls leftovers the old layout too, so say what is there.
     alert.informativeText =
       "\(InstanceStore.summary(of: folder)) This version of Emulatte can't open an Android in it. The folder stays in the Trash until you empty it, and its space is freed then. Start Android afterwards to set up a new one."

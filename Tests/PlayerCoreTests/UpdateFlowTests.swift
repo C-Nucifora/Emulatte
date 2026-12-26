@@ -98,7 +98,7 @@ struct UpdateFlowTests {
       #expect(app.reverts == 1 && app.engine.deleted == [2])
     }
     for question in [UpdateFlow.Question.verification, .erase] {
-      #expect(UpdateText.question(question).detail.contains(UpdateText.goBackWarning))
+      #expect(UpdateText.question(question, instance: Harness().record).detail.contains(UpdateText.goBackWarning))
     }
   }
 
@@ -329,7 +329,9 @@ struct UpdateFlowTests {
       }
     }
     for question in [UpdateFlow.Question.erase, .verification, .failed(attempts: 2)] {
-      let text = UpdateText.question(question, previousTooOld: true)
+      let record = InstanceRecord(name: "Work")
+      let text = UpdateText.question(question, instance: record, previousTooOld: true)
+      #expect(text.title.hasPrefix("Work · \(record.id.uuidString.prefix(8))\n"))
       #expect(text.detail.contains("too old") && text.detail.contains("backup"))
       #expect(!text.detail.lowercased().contains("go back"))
     }

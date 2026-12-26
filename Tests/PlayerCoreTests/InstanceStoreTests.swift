@@ -211,6 +211,17 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func questionsNameTheFolderEvenIfItsRecordIsUnreadable() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      let folder = store.directory(id)
+      try InstanceRecord.update(in: folder) { $0.name = "Work" }
+      #expect(InstanceText.name(of: folder) == "Work · \(id.uuidString.prefix(8))")
+      try Data("{".utf8).write(to: folder.appending(path: InstanceRecord.fileName))
+      #expect(InstanceText.name(of: folder) == "Android · \(id.uuidString.prefix(8))")
+    }
+  }
+
   @Test func settingsOfAnInstanceLiveInItsRecord() throws {
     try withStore { store in
       let id = try store.create(release: nil).id

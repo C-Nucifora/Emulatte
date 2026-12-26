@@ -2,6 +2,12 @@ import Foundation
 
 /// The words a person reads when an instance can't start as it is.
 public enum InstanceText {
+  /// Use the picker's fallback when a damaged folder has no readable record.
+  public static func name(of folder: URL) -> String {
+    let record = try? InstanceRecord.read(in: folder)
+    return record?.displayName ?? "Android · \(folder.lastPathComponent.prefix(8))"
+  }
+
   static let noDisks =
     "The engine found no Android disks in this folder. Restore the whole folder from a backup, or set up a new Android instance with an empty data disk."
 

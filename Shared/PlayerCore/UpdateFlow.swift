@@ -447,26 +447,26 @@ public enum UpdateText {
     }
   }
 
-  public static func question(_ question: UpdateFlow.Question, previousTooOld: Bool = false)
-    -> (title: String, detail: String)
-  {
+  public static func question(
+    _ question: UpdateFlow.Question, instance: InstanceRecord, previousTooOld: Bool = false
+  ) -> (title: String, detail: String) {
     switch question {
     case .verification:
       (
-        "The new Android version failed verification",
+        "\(instance.displayName)\nThe new Android version failed verification",
         previousTooOld ? self.previousTooOld
           : "Emulatte kept both versions. The update may contain changes. \(goBackWarning)"
       )
     case .erase:
       (
-        "Android asked to erase its data after the update",
+        "\(instance.displayName)\nAndroid asked to erase its data after the update",
         previousTooOld
           ? "Emulatte stopped Android before anything was erased. The previous version is too old for this copy of Emulatte. Restore the whole instance from a backup with a supported Android version."
           : "Emulatte stopped Android before anything was erased. \(goBackWarning)"
       )
     case .failed(let attempts):
       (
-        "The new Android version stopped \(attempts) times",
+        "\(instance.displayName)\nThe new Android version stopped \(attempts) times",
         previousTooOld ? self.previousTooOld
           : "It may not work on this Mac. Try starting the new version again, or try going back to the previous version. Going back loses what you did in Android since the update."
       )

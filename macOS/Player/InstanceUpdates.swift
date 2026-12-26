@@ -213,11 +213,12 @@ final class InstanceUpdates: ObservableObject {
 
   /// The command that is on offer for as long as an update waits.
   func goBack() {
-    guard let id = snapshot?.id, id == target, let current = flow.waiting?.current,
+    guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current,
       !previousTooOld, !flow.isGoingBack, !busy else { return }
+    let id = record.id
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Go back to the previous Android version?"
+    alert.messageText = "Go back to the previous Android version for \(record.displayName)?"
     alert.informativeText = UpdateText.goBackWarning
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Go Back").hasDestructiveAction = true
@@ -323,8 +324,9 @@ final class InstanceUpdates: ObservableObject {
   }
 
   private func ask(_ question: UpdateFlow.Question) {
-    guard let id = snapshot?.id, id == target, let current = flow.waiting?.current else { return }
-    let text = UpdateText.question(question, previousTooOld: previousTooOld)
+    guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current else { return }
+    let id = record.id
+    let text = UpdateText.question(question, instance: record, previousTooOld: previousTooOld)
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = text.title
