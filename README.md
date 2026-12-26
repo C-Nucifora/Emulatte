@@ -48,13 +48,13 @@ A [later test run](Docs/FirstRun.md#third-window-session-on-26-december-2026) on
 
 The hosted tests use a simulated guest. These checks still need a Mac running a real Android guest.
 
-- VoiceOver
+- Using VoiceOver to navigate Android apps
 - Downloading the Android image on first run
 - Game controls beyond the two-tap macro
 
 ### Lab runs on 26 December 2026
 
-Two lab sessions used the developer engine and an Android guest on an M3 Pro with 36 GB of memory and macOS 27.0.1. With the engine built from `f4ca07f8`, the [device suite](Tests/Acceptance/README.md#run-the-device-suite) ran twice. Each run passed 103 checks, skipped 72 and failed none.
+The first two lab sessions used the developer engine and an Android guest on an M3 Pro with 36 GB of memory and macOS 27.0.1. With the engine built from `f4ca07f8`, the [device suite](Tests/Acceptance/README.md#run-the-device-suite) ran twice. Each run passed 103 checks, skipped 72 and failed none.
 
 All eight apps installed, started, drew a picture and stayed alive for 30 seconds. They were Fossify Calculator, Markor, Binary Eye, Open Camera, Puzzles, App Manager, Cromite and SuperTuxKart. Open Camera stopped at the camera permission prompt. App Manager used a split install. Cromite showed `about:blank` after setup. SuperTuxKart reached the control selector. Its picture changed 93 times in the first 20 seconds. We didn't measure the frame rate.
 
@@ -62,13 +62,41 @@ We saw no crashes, "app not responding" messages, renderer errors or audio error
 
 Two engines ran side by side with separate runtime folders, adb servers and GPU caches. We saw no interference. We didn't try three.
 
-The first [disk test](Tools/Engine/README.md#free-disk-space) checked a mounted file system. The revised check passed twice. It confirmed clean unmounts and matching file hashes after a cold boot. The lab has yet to measure the disk space returned to the Mac.
+The first [disk test](Tools/Engine/README.md#free-disk-space) checked a mounted file system. The revised check passed twice. It confirmed clean unmounts and matching file hashes after a cold boot.
 
-The first capture diagnostic failed before its first frame. With a corrected guest, the mirror display delivered frames. The control detected all eight targets and reported zero exposed frames. It counts the expected targets separately. The stream stopped cleanly. The other capture cases still need testing. Capture in the app stays off.
-
-A separate lab run on the same Mac passed the revised `install-locked` test on a real Android guest. Android refused the install immediately while locked. It created no session, showed no prompt and installed no package.
+The first capture diagnostic failed before its first frame. With a corrected guest, the mirror display delivered frames. The control detected all eight targets and reported zero exposed frames. It counts the expected targets separately. The stream stopped cleanly. Later tests [caught password fields in the mirrored picture](Docs/Privacy.md#screenshots-and-recording). Capture in the app stays off.
 
 In a separate [memory test](Tests/Lab/README.md#memory-results-on-26-december-2026), the engine's median idle footprint was 5,262 MiB with memory return off and 5,201 MiB with it on. Both boots shared the Mac's file cache. One run on one Mac can't tell us what a second guest would cost.
+
+### Evening lab results on 26 December 2026
+
+Each part ran headless on the same M3 Pro with a fresh disposable Android guest, a private runtime folder and a private adb server. The developer engine was built from source.
+
+#### Returning freed disk space
+
+With `--return-free-space`, the engine returned space while Android was idle. It punched the first holes in the data disk 40 to 50 seconds after the test deleted a 2 GiB file, before the test requested maintenance or a trim. The data disk's allocation on the Mac fell from 2,301,824 to 179,428 KiB. The engine punched 2,173,337,600 bytes. A retained file's SHA-256 still matched.
+
+A second run wrote and deleted 64 MiB and kept a 32 MiB file. At 60.2 seconds the engine had punched no holes. At 65.2 seconds it had punched 80,089,088 bytes, with 29 discards and no errors. The hashes matched and Android booted cleanly, including after the test replaced the retained file.
+
+An earlier check failed because it read the counters immediately after deletion. It now polls for up to 120 seconds. The engine frees space only on the data partition. It refused four discards aimed at the metadata partition.
+
+Median idle footprint was 5,271.86 MiB with `--return-free-space` off and 5,210.66 MiB with it on. The option stays off by default pending an investigation into interrupted writes. The app has no switch for it.
+
+#### Lock screen and installs
+
+On these images, choosing **Swipe** in Android Settings left **None** selected. Turning the display off and on brought up no lock screen. Set a PIN, pattern or password to lock Android.
+
+With a PIN set, `install-locked` passed. Android refused the install immediately while locked. It created no session, showed no prompt and installed no package. An install question already open before locking stayed on screen across lock and unlock, and the installer resumed. The test sent the cancel key 24 ms after unlock. It didn't establish whether Android always receives a cancellation that soon.
+
+#### VoiceOver and password fields
+
+A test run with accessibility fixes under review found no readable password in 71 samples across native Android, Compose and WebView fields. When an app restarted in the same process slot, its ordinary field was readable again.
+
+After focus moves through a password field, VoiceOver can read an ordinary field as bullets until the Android window goes away. The guest keeps the password mark until it can tell that the control is a different one. Closing the app from Android's recent apps gives it a fresh task and clears the mark. The test didn't check whether closing and reopening the Mac window alone clears it.
+
+#### What the lab didn't check
+
+The run stopped before the nearly full disk test. Recovery from a full disk, the audio output tap and the password mark lifetime test on the newest guest remain unchecked.
 
 ## What you need
 
@@ -88,6 +116,8 @@ The Mac app starts the engine. The first time, the engine copies eight system im
 A compatible signed download can update Android in place. You can go back until the app confirms the update. Going back discards any changes you made in Android since the update.
 
 A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
+
+Emulatte creates the library window once per process, with a content area of 930 by 620 points. Reopening the library in the same process reuses that window. AppKit saves its frame under `Emulatte.Library`. On a fresh launch without a saved frame, macOS chooses the display. Each Android app window has a separate placement record that includes the display's identity.
 
 In an app window, choose **Window > Always on Top** to keep it above ordinary windows. Choose **Window > Rotate** to switch between portrait and landscape. Android can turn the window back if the app requires one orientation.
 
