@@ -247,8 +247,8 @@ struct LauncherNotice {
       try names.map { name in
         let url = folder.appending(path: name)
         guard try FileStatus(url)?.kind == S_IFREG else { throw NoticeError.invalid(url) }
-        let data = try Data(contentsOf: url)
-        guard !data.isEmpty else { throw NoticeError.invalid(url) }
+        guard let data = try? LauncherReader.read(url, limit: LauncherReader.resource), !data.isEmpty
+        else { throw NoticeError.invalid(url) }
         return LauncherNotice(path: prefix + name, data: data)
       }
     }
@@ -344,7 +344,7 @@ private struct LockedFolder {
     let owned = try names.filter { name in
       try name.hasSuffix(".app") && !name.hasPrefix(".")
         && LauncherBundle.owns(
-          url.appending(path: name), identity: bundle.identity)
+          url.appending(path: name), identity: bundle.identity, executableLimit: bundle.program.limit)
     }
     let previous = owned.first(where: { $0 == bundle.fileName }) ?? owned.first
     let name = previous ?? bundle.fileName
@@ -354,7 +354,7 @@ private struct LockedFolder {
     }
     if previous != nil {
       try bundle.keepIconAndSuffix(of: destination)
-      if (try? bundle.verify(destination)) != nil {
+      if try bundle.verify(destination) != nil {
         return AppLauncher.Launcher(url: destination, changed: false)
       }
     }
@@ -376,7 +376,7 @@ private struct LockedFolder {
     try? Self.move(
       built.appending(path: contents), to: destination.appending(path: contents),
       flags: RENAME_SWAP)
-    if (try? bundle.verify(destination)) == nil {
+    if try bundle.verify(destination) == nil {
       // Something other than `Contents` is wrong, so replace the whole bundle.
       let whole = staging.appending(path: "Whole/\(name)", directoryHint: .isDirectory)
       try files.createDirectory(
@@ -390,10 +390,14 @@ private struct LockedFolder {
   func removeLauncher(of identity: LauncherIdentity, trash: Bool = false, isCurrent: () -> Bool) throws {
     let files = FileManager.default
     let names = try files.contentsOfDirectory(atPath: url.path)
+    guard let manager = try FileStatus(AppLauncher.program), manager.kind == S_IFREG else {
+      throw AppLauncherError.invalidExecutable(try AppLauncher.program)
+    }
+    let limit = LauncherReader.executableLimit(sourceBytes: manager.size)
     let owned = try names.filter { name in
       let item = url.appending(path: name)
       return try Self.isStaging(name) || name == ".DS_Store"
-        || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity))
+        || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity, executableLimit: limit))
     }
     if trash {
       let items = owned.count == names.count ? [url] : owned.map { url.appending(path: $0) }

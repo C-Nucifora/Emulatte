@@ -15,7 +15,7 @@ struct LauncherBundle {
 
   private(set) var app: LauncherApp
   let identity: LauncherIdentity
-  private let program: LauncherProgram
+  let program: LauncherProgram
   private var icns: Data?
   private let notices: [LauncherNotice]
 
@@ -51,7 +51,7 @@ struct LauncherBundle {
     if try Self.info(of: url)?[Self.suffixKey] as? Bool == true { app.sharesMacName = true }
     let icon = url.appending(path: Self.icon)
     guard icns == nil, try FileStatus(icon)?.kind == S_IFREG else { return }
-    icns = try Data(contentsOf: icon)
+    icns = try LauncherReader.read(icon, limit: LauncherReader.resource)
   }
 
   /// Adds the suffix if a Mac app has this name by now.
@@ -112,14 +112,32 @@ struct LauncherBundle {
     return files
   }
 
-  /// Whether `url` is a launcher for this identity, in whatever state, and may
-  /// be replaced. Without a readable plist, the program's name decides.
-  static func owns(_ url: URL, identity: LauncherIdentity) throws -> Bool {
+  private static func limit(for path: String) -> Int {
+    path.hasSuffix(".plist") || path.hasSuffix(".strings") || path == seal
+      ? LauncherReader.plist : LauncherReader.resource
+  }
+
+  /// Check every known file before a difference elsewhere can cause a rebuild
+  /// or a cleanup. A program name alone cannot establish ownership.
+  static func owns(_ url: URL, identity: LauncherIdentity, executableLimit: Int) throws -> Bool {
     guard try FileStatus(url)?.kind == S_IFDIR else { return false }
-    guard let identifier = try info(of: url)?["CFBundleIdentifier"] else {
-      return try FileStatus(url.appending(path: executable)) != nil
+    guard let identifier = try info(of: url)?["CFBundleIdentifier"] as? String else {
+      throw LauncherReader.Unreadable(url: url)
     }
-    return identifier as? String == identity.bundleIdentifier
+    guard identifier == identity.bundleIdentifier else { return false }
+    let paths = [
+      executable, seal, icon, "Contents/Resources/en.lproj/InfoPlist.strings",
+      "Contents/Resources/LICENSE", "Contents/Resources/NOTICE",
+      "Contents/Resources/AvoPackages/LICENSE", "Contents/Resources/AvoPackages/NOTICE",
+      "Contents/Resources/AvoPackages/README.md",
+    ]
+    for path in paths {
+      let item = url.appending(path: path)
+      guard try FileStatus(item) != nil else { continue }
+      let limit = path == executable ? executableLimit : Self.limit(for: path)
+      try LauncherReader.openFile(item, limit: limit) { _, _ in }
+    }
+    return true
   }
 
   /// Compares the bundle at `url` with what would be written there now. Returns
@@ -144,11 +162,12 @@ struct LauncherBundle {
     guard paths.isEmpty else { return nil }
 
     for (path, data) in expected {
-      guard try Data(contentsOf: url.appending(path: path)) == data else { return nil }
+      let file = url.appending(path: path)
+      guard try LauncherReader.read(file, limit: Self.limit(for: path)) == data else { return nil }
     }
     let binary = url.appending(path: Self.executable)
     guard FileManager.default.isExecutableFile(atPath: binary.path),
-      LauncherProgram(try Data(contentsOf: binary))?.code == program.code
+      try program.matches(binary)
     else { return nil }
     return CodeSignature.hash(of: url, identifier: identity.bundleIdentifier)
   }
@@ -180,9 +199,12 @@ struct LauncherBundle {
     let plist = url.appending(path: "Contents/Info.plist")
     guard try FileStatus(url)?.kind == S_IFDIR,
       try FileStatus(url.appending(path: "Contents"))?.kind == S_IFDIR,
-      try FileStatus(plist)?.kind == S_IFREG, let data = try? Data(contentsOf: plist)
+      try FileStatus(plist)?.kind == S_IFREG
     else { return nil }
-    return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    let data = try LauncherReader.read(plist, limit: LauncherReader.plist)
+    guard let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    else { throw LauncherReader.Unreadable(url: url) }
+    return info
   }
 }
 
@@ -199,6 +221,7 @@ extension LauncherProgram {
 struct FileStatus {
   let kind: mode_t
   let inode: ino_t
+  let size: Int
 
   /// Returns nil if nothing is at `url`.
   init?(_ url: URL) throws {
@@ -209,5 +232,6 @@ struct FileStatus {
     }
     kind = status.st_mode & S_IFMT
     inode = status.st_ino
+    size = Int(status.st_size)
   }
 }
