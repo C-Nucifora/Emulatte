@@ -32,15 +32,25 @@ extension LibraryModel {
     return field.stringValue
   }
 
-  func removeInstance() {
-    session.manageInstance { [self] entry, name in
+  func removeInstance() { removeInstanceFromList(nil) }
+
+  func removeInstanceFromList(_ row: InstanceEntry?) {
+    session.manageInstance(row: row) { [self] entry, name in
       claimLaunchers()
       guard launcherLock != nil else {
         throw PlayerError("Emulatte couldn’t lock the app launchers. Close any other copy of Emulatte and try again.")
       }
       let requested = session.settings
       let (tools, state) = try await Task.detached(priority: .userInitiated) {
-        guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
+        // The picker may still be on New Android, without an image folder.
+        // Validate the engine for this row without changing the saved selection.
+        guard let id = entry.instance else { throw PlayerError(InstanceText.changedInstance) }
+        var checking = requested
+        checking.images = nil
+        checking.selection = InstanceSelection(id: id)
+        guard let tools = try? checking.instanceTools() else {
+          throw PlayerError(InstanceText.cannotCheckRemoval)
+        }
         return (tools, try tools.checkRemoval(entry))
       }.value
       let usage = await InstanceStorageReader.usageForRemoval(entry, state: state)
@@ -50,7 +60,7 @@ extension LibraryModel {
           InstanceStore.summary(of: entry.folder)
         }.value
       }
-      let detail = InstanceText.removal(kind: state.kind, usage: usage, contents: contents)
+      let detail = InstanceText.removal(kind: state.kind, usage: usage, contents: contents, entry: entry)
       guard session.settings == requested,
         Self.confirmRemoval(entry, named: name, detail: detail),
         session.settings == requested

@@ -30,7 +30,9 @@ Choosing an installed instance saves its UUID and clears the old image path. The
 
 ## Rename or remove an instance
 
-Stop Android and choose an instance in **Android Runtime**. Both commands also appear in the **Android** menu.
+In **Android Runtime**, click **Manage Instances** to see each folder and the space it uses. **Show in Finder** and **Move to Trash…** work from the row, even when Emulatte can’t open an older or damaged instance. Stop Android before removing a folder. Removing a different instance leaves your selection and its settings alone.
+
+To rename or remove the selected instance, use the buttons below the picker or the **Android** menu.
 
 - **Rename Instance…** changes the display name. Enter a different name. Adding or removing spaces alone doesn't count. A name can have up to 100 characters and 1,024 UTF-8 bytes. Some characters, such as emoji, take more space than others. If the name is too long, Emulatte asks for a shorter one and keeps the original. Older names over the limit are shortened at a character boundary for display and editing. Opening an instance leaves its saved name alone. Emulatte keeps up to 16 combining marks per character so a stack of accents can’t make a label impractically large. Line breaks become spaces. Emulatte keeps the joiners and emoji tags used in names and flags. It removes other formatting characters and control characters. A name needs at least one visible character. The picker and alerts shorten names longer than 40 characters with an ellipsis to leave room for the ID and buttons. Rename shows up to 100 characters within the byte limit. Two instances can share a name. The picker shows the first eight characters of each UUID, or the full UUID if those characters match.
 - **Remove Instance…** shows the name, ID and space used on this Mac. If the app can't measure the space, it says so and still asks. For a damaged instance or a newer disk layout, the question explains how to recover the instance. Return shows the folder in the Finder. Escape cancels. Click **Move to Trash** to move the folder, its apps and its data. If an update is waiting, finish it or go back first. Emulatte selects another compatible instance with disks, or shows setup.
@@ -39,7 +41,7 @@ To restore an instance before emptying the Trash, stop Android. In the Finder, o
 
 ### When the settings file can’t be read
 
-Emulatte can’t safely clear individual choices in an unreadable or newer `Instance.json`. Before moving the folder to the Trash, it renames that file to `Instance.json.set-aside` without changing its contents. If that name is already taken, removal stops without replacing either file. If the move fails, Emulatte tries to restore the original name and tells you if it can’t. A folder with no settings file needs no rename.
+Emulatte can’t safely clear individual choices in an unreadable or newer `Instance.json`. Before moving the folder to the Trash, it renames that file to `Instance.json.set-aside` without changing its contents. If that name is already taken, removal stops without replacing either file. If the move fails, Emulatte tries to restore the original name and tells you if it can’t. A folder with no settings file needs no rename. If you remove a folder again after putting it back, the set-aside file stays as it is.
 
 **Put Back** alone won’t make an instance with only `Instance.json.set-aside` usable again. Emulatte never reads that file as settings. To recover the original settings, stop Android, put back the whole folder and check that the file belongs to this instance. Keep a backup. If there is no `Instance.json`, rename `Instance.json.set-aside` to `Instance.json` in the Finder. **This also restores the permissions saved in the file, including camera and local network access.** Use a version of Emulatte that understands the file and check these choices before starting Android. Renaming the file can’t repair damage or convert an old disk layout. Restore a working backup if needed.
 
@@ -123,6 +125,8 @@ Window positions belong to launchers. Emulatte saves them in preferences and in 
 A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Renaming, setting aside or trashing an instance also takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. The shared store has a separate folder lock while a package is installed or handed to the engine.
 
 Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before removal or setting aside, it also checks the lock on `vm.lock`. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
+
+For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, a waiting update, an unknown answer or a failed engine launch stops removal. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
 
 State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
