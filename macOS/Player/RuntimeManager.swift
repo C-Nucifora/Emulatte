@@ -1125,7 +1125,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     defer { withExtendedLifetime(route) {} }
     if let channel = plan.channel {
       host = try LauncherHost(
-        session: id, owner: Self.owner(of: plan), channel: channel, control: control)
+        session: id, owner: Self.owner(of: plan), channel: channel, control: control
+      ) { [weak self] isStalled in
+        guard let self else { return }
+        Task { @MainActor in self.engineStalled(isStalled, token: token) }
+      }
     }
     let session = SessionRecord(
       id: id, runtime: plan.runtime, instance: plan.selection?.id,
@@ -1137,7 +1141,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       do {
         let result = try await Self.sortedLibrary(initialLibrary(session.guest))
         // Before launchers hear of the session, because their first connection
-        // depends on it and can't wait as long as Android may take.
+        // depends on it. This takes 5 seconds at most, and they can ask again.
         await host?.learnImage()
         try Task.checkCancellation()
         guard identifier == token, plan.process?.isRunning != false else { return }
@@ -1220,6 +1224,18 @@ final class RuntimeManager: NSObject, ObservableObject {
         // The engine can be reachable before the vsock device is ready.
       }
       try await Task.sleep(for: .milliseconds(500))
+    }
+  }
+
+  /// Open windows may go on, so this stops nothing. The library shows it with its
+  /// button to Android Runtime, where Android stops and starts.
+  private func engineStalled(_ isStalled: Bool, token: UUID) {
+    guard identifier == token, phase != .stopping, phase != .stopped else { return }
+    if isStalled {
+      error = LinkRefusal.stalledText
+      onShowLibrary?()
+    } else if error == LinkRefusal.stalledText {
+      error = nil
     }
   }
 
