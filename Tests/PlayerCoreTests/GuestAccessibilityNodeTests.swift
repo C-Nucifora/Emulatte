@@ -55,6 +55,61 @@ struct GuestAccessibilityNodeTests {
     #expect(secret.fieldError == nil && secret.spokenRole == nil)
   }
 
+  @Test func validatesInlineLinksInUTF16WithoutSplittingCharacters() throws {
+    let text = try node("""
+      "role":"text","value":"📖 A👋🏽é!",
+      "actions":[{"id":1,"label":"wave"},{"id":2,"label":"Pin"}],
+      "links":[{"start":3,"end":8,"action":1},{"start":1,"end":2,"action":1},
+               {"start":4,"end":6,"action":1},{"start":8,"end":9,"action":1},
+               {"start":8,"end":8,"action":1},{"start":7,"end":1,"action":1},
+               {"start":-1,"end":3,"action":1},{"start":1,"end":\(Int.max),"action":1},
+               {"start":0,"end":2,"action":3}]
+      """)
+    let actions = GuestAccessibilityActions(text)
+    #expect(actions.links.map(\.text) == ["A👋🏽"])
+    #expect(actions.links.first?.range == NSRange(location: 3, length: 5))
+    #expect(actions.menu.map(\.name) == ["Pin"])
+    #expect(!actions.incomplete)
+    let old = try node(#""role":"text","actions":[{"id":1,"label":"Open"}]"#)
+    #expect(GuestAccessibilityActions(old).menu.map(\.name) == ["Open"])
+    let secret = try node("""
+      "role":"textField","password":true,"value":"••","actions":[{"id":1,"label":"Secret"}],
+      "links":[{"start":0,"end":1,"action":1}]
+      """)
+    #expect(GuestAccessibilityActions(secret).links.isEmpty)
+    #expect(GuestAccessibilityActions(secret).menu.isEmpty)
+  }
+
+  @Test(arguments: [64, 65, 25_171])
+  func boundsLinksInReadingOrder(count: Int) throws {
+    let ids = (1...count).reversed()
+    let actions = ids.map { #"{"id":\#($0),"label":"x"}"# }.joined(separator: ",")
+    let links = ids.map {
+      let start = min(64, $0 - 1)
+      return #"{"start":\#(start),"end":\#(start + 1),"action":\#($0)}"#
+    }.joined(separator: ",")
+    let value = String(repeating: "x", count: 65)
+    let text = try node("""
+      "role":"text","value":"\(value)","links":[\(links)],"actions":[\(actions)]
+      """)
+    let offered = GuestAccessibilityActions(text)
+    #expect(offered.links.map(\.range.location) == Array(0..<64))
+    #expect(offered.incomplete == (count > 64))
+    #expect(offered.menu.isEmpty && text.value == value)
+  }
+
+  @Test func reservesStandardCommandsBeforeCappingTheMenu() throws {
+    let apps = (1...200).map { #"{"id":\#($0),"label":"Action \#($0)"}"# }.joined(separator: ",")
+    let control = try node("""
+      "role":"button","actions":["click","expand",\(apps),"collapse","dismiss",
+       "scrollDown","increment","decrement","expand"]
+      """)
+    let offered = GuestAccessibilityActions(control)
+    #expect(offered.menu.count == 64 && offered.incomplete)
+    #expect(offered.menu.prefix(5).map(\.name) == ["Expand", "Collapse", "Dismiss", "Scroll down", "Action 1"])
+    #expect(offered.menu.last?.name == "Action 60")
+  }
+
   @Test func acceptsOlderGuestsWithoutNodeMetadata() throws {
     let old = try node(#""role":"heading","value":"Inbox""#)
     #expect(old.role == .heading)
