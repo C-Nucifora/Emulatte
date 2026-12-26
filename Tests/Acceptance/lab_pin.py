@@ -25,29 +25,57 @@ def pin_command(args):
     return ["adb", "-s", args.adb, "shell", "-T", Path(__file__).with_suffix(".sh").read_text()]
 
 
+def pin_input(stream, *, close=False):
+    try:
+        if close:
+            stream.close()
+        else:
+            stream.write(f"{secrets.randbelow(90000000) + 10000000}\n".encode())
+            stream.flush()
+        return True
+    except BrokenPipeError:
+        # The shell can refuse an existing credential before reading stdin.
+        return False
+    except OSError as error:
+        number = error.errno
+    # Never propagate a stream's copy of the input in the exception chain.
+    raise OSError(number, "PIN shell input failed. Discard this instance.")
+
+
+def finish_pin(proc, timeout):
+    try:
+        pin_input(proc.stdin, close=True)
+    finally:
+        try:
+            status = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()  # adbd sends the remote shell SIGHUP on disconnect.
+            raise TimeoutError("PIN shell still running after EOF. Discard this instance.") from None
+    return status
+
+
 @contextmanager
 def temporary_pin(args):
     # The shell installs its own cleanup before setting the PIN. Never include
     # the PIN in host command arguments, exceptions or the session report.
     with subprocess.Popen(pin_command(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        installed = False
         try:
-            proc.stdin.write(f"{secrets.randbelow(90000000) + 10000000}\n".encode())
-            proc.stdin.flush()
-            ready, _, _ = select.select([proc.stdout], [], [], args.timeout)
-            if not ready:
-                raise TimeoutError("PIN shell did not report ready before the deadline")
-            require(proc.stdout.readline() == b"ready\n",
-                    "Could not install and verify a temporary PIN on an empty guest")
-            yield
+            if pin_input(proc.stdin):
+                ready, _, _ = select.select([proc.stdout], [], [], args.timeout)
+                if not ready:
+                    raise TimeoutError("PIN shell did not report ready before the deadline")
+                installed = proc.stdout.readline() == b"ready\n"
+                if installed:
+                    yield
         finally:
-            proc.stdin.close()
-            try:
-                status = proc.wait(timeout=args.timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()  # adbd sends the remote shell SIGHUP on disconnect.
-                raise TimeoutError("PIN shell still running after EOF. Discard this instance.") from None
-            require(status == 0, "Could not confirm PIN cleanup. Discard this instance.")
+            status = finish_pin(proc, args.timeout)
+            if installed:
+                require(status == 0, f"PIN shell exited with status {status}. "
+                        "Could not confirm PIN cleanup. Discard this instance.")
+        require(installed, f"PIN shell exited with status {status} before ready. "
+                "Check for an existing credential. If setup failed, discard this instance.")
 
 
 def broadcast(run, op, number=0):
