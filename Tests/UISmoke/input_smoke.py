@@ -305,5 +305,17 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # Leaving the pointer over Lime can show a help tag when the library
     # reopens. AppKit includes that window in the later window count.
     move(center)
-    library, = json.loads(tool("state", manager))["titles"]
-    tool("close", manager, library)
+    tool("menu", manager, "Open Library")
+    wait("Library still selects Plum", lambda: hid("selected-app", manager, "Plum"))
+    tool("command", manager, "File", "Uninstall…")
+
+    def confirming():
+        return "Uninstall" in json.loads(tool("buttons", manager))
+
+    wait("Uninstall confirmation", confirming)
+    tap(49)  # Space must not start the uninstall. Escape also works without Keyboard navigation.
+    tap(53)
+    wait("Dismissed without opening Android System",
+         lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
+    tool("close", manager, "Applications")
+    focus("Plum")

@@ -7,6 +7,7 @@ struct AppInfoSheet: View {
   @ObservedObject var session: RuntimeManager
   @State private var info: GuestAppInfo?
   @State private var failure: String?
+  @FocusState private var cancelFocused: Bool
 
   private var app: GuestApp { selection.app }
   private var label: String { info?.label ?? app.label }
@@ -131,13 +132,16 @@ struct AppInfoSheet: View {
         Spacer()
         Button("Cancel") {
           if info == nil { model.appManagement.sheet = nil } else { selection.action = .info }
-        }.keyboardShortcut(.cancelAction)
+        }
+        .keyboardShortcut(.cancelAction)
+        .focused($cancelFocused)
         Button(uninstall ? "Uninstall" : "Force Stop", role: .destructive) {
           model.confirmAppAction(selection)
         }
         .disabled(!session.ready)
       }
     }
+    .defaultFocus($cancelFocused, true)
   }
 
   private func waiting(_ task: Task<Void, Never>) -> some View {
