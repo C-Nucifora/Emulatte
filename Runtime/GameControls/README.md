@@ -45,7 +45,7 @@ A key press is offered in this order.
 
 If the game takes a Shift, Control or Option press, that key stays with the game until release. Holding a bound Control to crouch and pressing an unbound C sends C. A click or a switch to typing also leaves that Control out. The other Control key still works independently.
 
-While `InputView.isTypingText` is true, the keyboard belongs to typing and step 1 is skipped. A person can write in a game's chat box without switching the mapping off. The bound keys, the backtick key and modifier keys all type then. While the Mac's input method has text open, it gets every key, so Space still picks a Pinyin candidate when the profile binds Space. A password field counts like any other field. It has no input context and the keyboard layout types into it, but the rule reads only `isTypingText`.
+While `InputView.isTypingText` is true, the keyboard belongs to typing and step 1 is skipped. A person can write in a game's chat box without switching the mapping off. Bound keys and modifier keys type then. Space still picks a Pinyin candidate when the profile binds Space. The key above Tab types unless it stops playback. A password field counts like any other field. It has no input context and the keyboard layout types into it, but the rule reads only `isTypingText`.
 
 Getting back to playing needs no switch. Keys play again as soon as the editor loses input, for example when the message is sent, when Back closes the field or after a click elsewhere in the game.
 
@@ -53,6 +53,7 @@ A few events still reach the controls while the window types.
 
 | Event | Why |
 | --- | --- |
+| A fresh press of the key above Tab without Command during playback | It stops playback even during composition. The press, repeats and release stay out of the text field |
 | Any key release | A finger that a key put down must lift |
 | A repeat of a key the controls used before the editor took input | The held key must not be typed. A new press of it is typed, even if its release was missed |
 | A press with Command | The controls never use it, and it lifts what they hold |

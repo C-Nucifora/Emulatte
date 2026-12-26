@@ -5,12 +5,13 @@
 /// 3. The engine's keyboard, as a raw key.
 ///
 /// The keyboard belongs to typing while an Android text editor has input. The
-/// controls then get no new key press, so a person can write in a game's chat
-/// box without switching the mapping off, and the Mac's input method gets
-/// every key of a composition. Keys play again as soon as the editor loses
+/// only take a new press to stop playback or release the pointer. A person
+/// can write in a game's chat box without switching the mapping off.
+/// Keys play again as soon as the editor loses
 /// input. A few events still reach the controls while it has input, so that
 /// nothing stays held and nothing is typed by accident:
 ///
+/// - the key above Tab to stop playback, even during composition;
 /// - every key release;
 /// - a repeat of a key whose press the controls used before the editor took input.
 ///   A new press of that key means that its release was missed, so it types;
@@ -30,7 +31,7 @@ public struct KeyOrder: Equatable, Sendable {
     case off
     /// An Android text editor has input.
     case editing
-    /// The Mac's input method also has text open, and every key is its own.
+    /// The Mac's input method also has text open.
     case composing
 
     /// From what the window's `InputView` reports: `isTypingText` and `isComposingText`.
@@ -64,7 +65,11 @@ public struct KeyOrder: Equatable, Sendable {
   public mutating func route(
     _ event: ControlsKeyEvent, to session: ControlsSession, typing: Typing
   ) -> Bool {
-    guard offersToControls(event, typing: typing, isPointerCaptured: session.isPointerCaptured)
+    let stopsPlayback =
+      event.code == session.toggleKey && event.isDown && !event.isRepeat && !event.hasCommand
+      && session.isPlaying
+    guard stopsPlayback
+      || offersToControls(event, typing: typing, isPointerCaptured: session.isPointerCaptured)
     else {
       if usedKeys.remove(event.code) != nil {
         // The press the controls had is over, although nobody saw it end.
