@@ -8,6 +8,16 @@
 
   @Suite("Guest connection failures", .timeLimit(.minutes(1)))
   struct GuestFailureTests {
+    @Test func unavailableServiceOnlyNamesThePortInDevelopmentBuilds() {
+      let failure = GuestError.unavailable
+      let development = RuntimeLabels(development: true)
+      #expect(BootFailure.connection(failure, labels: development).contains("5701"))
+      let message = BootFailure.connection(failure, labels: .packaged)
+      #expect(message == "Android isn’t ready. Wait a moment and try again.")
+      let stopping = BootFailure.connection(failure, labels: .packaged, stopping: true)
+      #expect(!stopping.contains("5701"))
+    }
+
     @Test(arguments: [
       "not JSON",
       #"{"v":2,"ok":true,"sdk":37,"apps":[]}"#,
