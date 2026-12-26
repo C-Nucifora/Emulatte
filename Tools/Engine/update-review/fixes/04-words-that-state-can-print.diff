@@ -1,0 +1,48 @@
+Finding 4. A manifest holds only words that state can print.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 3000edc..4bf64b9 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -253,6 +253,21 @@ fn is_digest(text: &str) -> bool {
+     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+ }
+ 
++/// An Android version and a security patch level, as avb.rs takes them from
++/// signed properties, and a rollback location. `state` prints them between
++/// spaces and after an `=`, so nothing else may be in a manifest.
++fn is_version(text: &str) -> bool {
++    (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
++}
++
++fn is_date(text: &str) -> bool {
++    text.len() == 10 && text.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() })
++}
++
++fn is_location(text: &str) -> bool {
++    (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
++}
++
+ fn digest(bytes: &[u8]) -> String {
+     android::sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
+ }
+@@ -271,6 +286,9 @@ impl Release {
+         let patches: [&str; 3] = patches.try_into().ok()?;
+         let facts = Facts { android: android.to_string(), patches: patches.map(String::from) };
+         let known = *android != "-";
++        if known && !(is_version(android) && patches.iter().all(|patch| is_date(patch))) {
++            return None;
++        }
+         (is_label(label) && is_digest(vbmeta)).then_some(Release {
+             number: number.parse().ok()?,
+             label: label.to_string(),
+@@ -350,7 +368,7 @@ impl Manifest {
+                 ["boot", "orange"] => boot = Some(Boot::Orange),
+                 ["boot", "green", key] if is_digest(key) => boot = Some(Boot::Green(key.into())),
+                 ["size", _, size] => sizes.push(size.parse().ok()?),
+-                ["rollback", location, index] => _ = rollback.insert(location.to_string(), index.parse().ok()?),
++                ["rollback", location, index] if is_location(location) => _ = rollback.insert(location.to_string(), index.parse().ok()?),
+                 ["end", _] => {}
+                 _ => return None,
+             }

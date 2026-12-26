@@ -1,0 +1,61 @@
+Finding 2. The instance folder is locked as well as vm.lock.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 325a352..f55d686 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -581,7 +581,23 @@ pub fn state(instance: &Path) -> io::Result<String> {
+     Ok(line)
+ }
+ 
+-fn lock(instance: &Path) -> Result<File, Problem> {
++/// The instance is its holder's, through two locks. vm.lock is the one that
++/// engines before this took. A restore of the folder puts a new vm.lock in
++/// its place, which a second engine could then lock, so the folder itself is
++/// locked as well. That lock also goes with the folder when it moves.
++struct Lock {
++    _file: File,
++    _folder: File,
++}
++
++fn lock(instance: &Path) -> Result<Lock, Problem> {
++    let busy = || Problem::Refused("busy", "another engine uses it".into());
++    let folder = File::options().read(true).custom_flags(libc::O_NOFOLLOW | O_CLOFORK).open(instance)?;
++    match folder.try_lock() {
++        Ok(()) => {}
++        Err(fs::TryLockError::WouldBlock) => return Err(busy()),
++        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
++    }
+     let file = File::options().write(true).create(true).truncate(false).mode(0o600)
+         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(instance.join("vm.lock"))?;
+     let found = file.metadata()?;
+@@ -589,8 +605,8 @@ fn lock(instance: &Path) -> Result<File, Problem> {
+         return Err(io::Error::other("invalid instance lock").into());
+     }
+     match file.try_lock() {
+-        Ok(()) => Ok(file),
+-        Err(fs::TryLockError::WouldBlock) => Err(Problem::Refused("busy", "another engine uses it".into())),
++        Ok(()) => Ok(Lock { _file: file, _folder: folder }),
++        Err(fs::TryLockError::WouldBlock) => Err(busy()),
+         Err(fs::TryLockError::Error(e)) => Err(e.into()),
+     }
+ }
+@@ -620,7 +636,7 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+ pub struct Instance {
+     folder: PathBuf,
+     held: Mutex<Held>,
+-    _lock: File,
++    _lock: Lock,
+ }
+ 
+ struct Held {
+@@ -738,7 +754,7 @@ impl Instance {
+ }
+ 
+ /// An instance that is there, for a change to it that no engine makes.
+-fn open(instance: &Path, boot: &Boot) -> Result<(File, Manifest, Ready), Problem> {
++fn open(instance: &Path, boot: &Boot) -> Result<(Lock, Manifest, Ready), Problem> {
+     if *boot == Boot::Orange {
+         return Err(Problem::Update("developer", "this engine starts any image, so it cannot tell a good update".into()));
+     }

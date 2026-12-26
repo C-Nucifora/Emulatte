@@ -1,0 +1,27 @@
+Finding 5. A start or update that is refused makes no vm.lock.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 4bf64b9..96dc17b 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -637,6 +637,9 @@ fn lock(instance: &Path) -> Result<Lock, Problem> {
+ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+     let instance = request.instance;
+     private_directory(instance)?;
++    // Before the lock, which makes vm.lock: an instance that is refused
++    // stays exactly as it is. Under the lock once more, for good.
++    checked(instance)?;
+     let lock = lock(instance)?;
+     let manifest = checked(instance)?;
+     same_boot_state(&manifest, &request.boot)?;
+@@ -783,6 +786,9 @@ fn open(instance: &Path, boot: &Boot) -> Result<(Lock, Manifest, Ready), Problem
+     let none = || Problem::Refused("none", "there is no instance in this folder".into());
+     metadata(instance)?.ok_or_else(none)?;
+     check_private(instance)?;
++    if checked(instance)?.ready.is_none() {
++        return Err(none());
++    }
+     let lock = lock(instance)?;
+     let manifest = checked(instance)?;
+     same_boot_state(&manifest, boot)?;

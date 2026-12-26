@@ -1,0 +1,26 @@
+Finding 6. A look at a manifest that keeps changing ends with an error.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 829c2c0..0562a99 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -512,7 +512,9 @@ fn look(instance: &Path) -> io::Result<Look> {
+ 
+ fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge: impl FnMut(Option<&[u8]>) -> io::Result<T>) -> io::Result<T> {
+     let mut text = read()?;
+-    loop {
++    // An engine changes the manifest a few times in its life. Something that
++    // changes it without end is no engine, and gets no answer.
++    for _ in 0..64 {
+         let found = judge(text.as_deref());
+         let now = read()?;
+         if now == text {
+@@ -520,6 +522,7 @@ fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge:
+         }
+         text = now;
+     }
++    Err(io::Error::other("instance.manifest keeps changing"))
+ }
+ 
+ /// Whether Android has certainly never run from the current disks of an update

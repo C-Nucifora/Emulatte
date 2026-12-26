@@ -1,0 +1,27 @@
+Finding 3. A disks- folder counts whatever way its number is written.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index f55d686..3000edc 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -409,13 +409,17 @@ fn manifest_text(instance: &Path) -> io::Result<Option<Vec<u8>>> {
+     }
+ }
+ 
+-/// The numbers of the `disks-` folders, or of whatever has such a name.
++/// The numbers of the `disks-` folders, or of whatever has such a name. A
++/// number that is written in another way than `folder` writes it, or that is
++/// too large, counts as 0: no manifest names that, so nobody overlooks the
++/// folder and nobody removes it.
+ fn numbers(instance: &Path) -> io::Result<Vec<u32>> {
+     let mut found = Vec::new();
+     for entry in fs::read_dir(instance)? {
+         let name = entry?.file_name();
+         let digits = name.to_str().and_then(|name| name.strip_prefix("disks-"));
+-        found.extend(digits.filter(|digits| digits.bytes().all(|b| b.is_ascii_digit())).and_then(|digits| digits.parse::<u32>().ok()));
++        let digits = digits.filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
++        found.extend(digits.map(|digits| digits.parse::<u32>().ok().filter(|number| number.to_string() == digits).unwrap_or(0)));
+     }
+     Ok(found)
+ }

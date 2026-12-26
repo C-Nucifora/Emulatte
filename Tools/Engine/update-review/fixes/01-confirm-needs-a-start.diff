@@ -1,0 +1,46 @@
+Finding 1. A confirm is refused until Android runs from the disks.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index dd980c4..325a352 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -611,7 +611,7 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+         }
+         made?;
+     }
+-    let held = Held { manifest, running: Indexes::new(), counted: false, asked: false };
++    let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false };
+     Ok(Instance { folder: instance.into(), held: Mutex::new(held), _lock: lock })
+ }
+ 
+@@ -631,6 +631,8 @@ struct Held {
+     counted: bool,
+     /// Whether somebody asked for its end.
+     asked: bool,
++    /// Whether `begin` came: Android runs, and `running` says from what.
++    begun: bool,
+ }
+ 
+ impl Held {
+@@ -685,7 +687,7 @@ impl Instance {
+         // From here on the folder holds somebody's data.
+         mark_started(&self.disks())?;
+         let mut held = self.held.lock().unwrap();
+-        held.running = running;
++        (held.running, held.begun) = (running, true);
+         let counts = !held.asked;
+         held.count(&self.folder, counts)
+     }
+@@ -710,6 +712,11 @@ impl Instance {
+         if ready.waiting.is_none() {
+             return Ok(());
+         }
++        // The control socket listens before Android runs. A confirm from then
++        // would raise no index, and throw the old release away for nothing.
++        if !held.begun {
++            return Err("Android has not started from these disks yet".into());
++        }
+         let running = held.running.clone();
+         let saved = held.change(&self.folder, |manifest| {
+             let ready = manifest.ready.as_mut().expect("looked above");

@@ -1,0 +1,49 @@
+Question 16. state appends held=yes while an engine or an update holds the instance.
+Apply after the patch series, in name order: patch -p1 < this file.
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 96dc17b..829c2c0 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -559,6 +559,20 @@ fn clones(path: &Path) -> bool {
+ 
+ /// What `avo-vmm state` prints. Changes nothing and waits for nobody.
+ pub fn state(instance: &Path) -> io::Result<String> {
++    let line = describe(instance)?;
++    Ok(if held(instance) { line + " held=yes" } else { line })
++}
++
++/// Whether an engine or an update holds the instance now. An app that wants
++/// to move the folder asks this, because an engine can outlive it by half a
++/// minute. The question is a shared lock on vm.lock that goes at once, so it
++/// takes the instance from nobody for longer than a moment. It makes no file.
++fn held(instance: &Path) -> bool {
++    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(instance.join("vm.lock"));
++    file.is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
++}
++
++fn describe(instance: &Path) -> io::Result<String> {
+     let (found, unstarted) = match metadata(instance)? {
+         Some(_) => {
+             check_private(instance)?;
+@@ -626,11 +640,16 @@ fn lock(instance: &Path) -> Result<Lock, Problem> {
+     if !found.is_file() || found.nlink() != 1 {
+         return Err(io::Error::other("invalid instance lock").into());
+     }
+-    match file.try_lock() {
+-        Ok(()) => Ok(Lock { _file: file, _folder: folder }),
+-        Err(fs::TryLockError::WouldBlock) => Err(busy()),
+-        Err(fs::TryLockError::Error(e)) => Err(e.into()),
++    // `state` holds a shared lock for the moment of its question. That is no
++    // engine, so a start looks again a few times before it gives up.
++    for _ in 0..20 {
++        match file.try_lock() {
++            Ok(()) => return Ok(Lock { _file: file, _folder: folder }),
++            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(5)),
++            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
++        }
+     }
++    Err(busy())
+ }
+ 
+ /// Finds the instance's disks, or makes them for a first start.
