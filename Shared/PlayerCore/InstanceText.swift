@@ -131,7 +131,8 @@ public enum InstanceText {
   /// Even when a disk cannot be measured, the person can still decide
   /// whether to keep it or move it to the Trash.
   package static func removal(
-    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil, entry: InstanceEntry? = nil
+    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil, entry: InstanceEntry? = nil,
+    sharesPreferences: Bool = false
   ) -> String {
     let advice: String?
     switch kind {
@@ -154,6 +155,8 @@ public enum InstanceText {
     if entry?.setAside != nil {
       let versions = kind == .pending ? "Both Android versions, including the waiting update, will go to the Trash. " : ""
       effects = versions + "The folder takes up space until you empty the Trash. Putting the folder back leaves it set aside and won’t restore its settings. Emulatte keeps Mac preferences shared with another copy. App launchers stay in place."
+    } else if sharesPreferences {
+      effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore its settings or app launchers. Emulatte keeps Mac preferences shared with another copy."
     } else {
       effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore settings, sharing permissions or app launchers."
     }
