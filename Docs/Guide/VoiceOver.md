@@ -35,6 +35,12 @@ Move to a passage or text field. Press VO-Shift-Down Arrow to interact with it.
 
 An accented letter or a combined emoji takes one character step. A line ends at a line break in the text. A long line that wraps across the window still counts as one line. VoiceOver can't tell which characters are visible or where each one sits on the screen. In a recognised password field you can read only the bullets.
 
+## Read a table
+
+When Android identifies a cell's headers, Emulatte gives VoiceOver the row and column names it can find and the cell's position. A cell spanning several rows or columns can include a range. Emulatte includes up to 100 characters from each header. Move to the header itself for the full text.
+
+Emulatte skips this extra description for headers, editable fields and passwords. We haven't yet checked by ear what VoiceOver reads on a Mac. It may repeat a header or position.
+
 ## Stop sharing
 
 Turn off both VoiceOver and Switch Control to pause sharing. To withdraw permission, return to **Android accessibility** and choose **Stop Sharing Android Text and Controls** or **Withdraw Saved Permission**, whichever appears. You can also withdraw a saved choice for a stopped local instance.
