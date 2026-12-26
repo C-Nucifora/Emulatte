@@ -1,0 +1,272 @@
+[
+  {
+    "name": "an update waits, is confirmed, and the old disks go",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["state a", "state=pending attempts=0 started=no current=2 previous=1"],
+      ["start a r2 two", "ok 2"],
+      ["state a", "state=pending attempts=1 started=yes current=2 previous=1 held=yes"],
+      ["confirm 2", "ok"],
+      ["stop", "ok"],
+      ["state a", "state=confirmed current=2"],
+      ["folders a", "2"],
+      ["data a 2", "two"]
+    ]
+  },
+  {
+    "name": "going back by hand takes the new disks, and the old data is as it was",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["start a r2 two", "ok 2"],
+      ["stop", "ok"],
+      ["revert a", "ok"],
+      ["state a", "state=confirmed current=1"],
+      ["folders a", "1"],
+      ["data a 1", "one"]
+    ]
+  },
+  {
+    "name": "going back unasked needs disks that nothing ran from",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["guarded a 1", "unchanged refused not-unused"],
+      ["guarded a 2", "ok"],
+      ["folders a", "1"],
+      ["update a r2", "ok"],
+      ["state a", "state=pending attempts=0 started=no current=3 previous=1"],
+      ["start a r2 two", "ok 3"],
+      ["stop", "ok"],
+      ["guarded a 3", "unchanged refused not-unused"],
+      ["data a 3", "two"]
+    ]
+  },
+  {
+    "name": "an update that is refused changes nothing, also not the layout or the next number",
+    "steps": [
+      ["start a r2 one", "ok 1"],
+      ["stop", "ok"],
+      ["older a", "ok"],
+      ["update a older", "unchanged refused older"],
+      ["update a lower", "unchanged refused rollback"],
+      ["space no", "ok"],
+      ["update a r3", "unchanged refused no-space"],
+      ["space yes", "ok"],
+      ["update a r3 theirs", "unchanged refused key"],
+      ["layout a", "1"],
+      ["next a", "2"],
+      ["update a r3", "ok"],
+      ["layout a", "2"],
+      ["folders a", "1 2"],
+      ["update a r4", "unchanged refused pending"]
+    ]
+  },
+  {
+    "name": "a command that is refused makes no lock file",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["remove a/vm.lock", "ok"],
+      ["start a r1 x theirs", "unchanged refused key"],
+      ["update a r2 theirs", "unchanged refused key"],
+      ["update a older", "unchanged refused older"],
+      ["revert a theirs", "unchanged refused key"],
+      ["revert a", "unchanged refused not-pending"],
+      ["guarded a 77", "unchanged refused not-pending"],
+      ["adopt a theirs", "unchanged refused key"],
+      ["lacks a/vm.lock", "yes"],
+      ["adopt a", "ok"],
+      ["has a/vm.lock", "yes"],
+      ["state a", "state=confirmed current=1"]
+    ]
+  },
+  {
+    "name": "whoever holds an instance is answered for first",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      [{"during": "update a r2", "others": ["start a r1 x", "update a r3", "revert a", "adopt a"]},
+       "ok | refused busy same | refused busy same | refused busy same | refused busy same"],
+      [{"during": "start a r2 two", "others": ["adopt a", "update a r3"]}, "ok 2 | refused busy same | refused busy same"],
+      ["stop", "ok"]
+    ]
+  },
+  {
+    "name": "an adoption during a first installation is busy",
+    "steps": [
+      [{"during": "start a r1 one", "others": ["adopt a"]}, "ok 1 | refused busy same"],
+      ["stop", "ok"],
+      ["state a", "state=confirmed current=1"]
+    ]
+  },
+  {
+    "name": "a first installation that was cut off is another instance's in another folder",
+    "steps": [
+      [{"cut": "start a r1 one", "when": [["has a/disks-1/boot.img", "yes"]]}, "cut"],
+      ["state a", "state=none"],
+      ["copy a b", "ok"],
+      ["state b", "state=damaged reason=replaced-disks"],
+      ["start b r1 two", "unchanged refused replaced"],
+      ["adopt b", "unchanged refused none"],
+      ["folders b", "1"],
+      ["start a r1 one", "ok 2"],
+      ["stop", "ok"],
+      ["folders a", "2"]
+    ]
+  },
+  {
+    "name": "what a command left that was cut off is not for a refused one to remove",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      [{"cut": "update a r2", "when": [["has a/disks-2/boot.img", "yes"]]}, "cut"],
+      ["state a", "state=confirmed current=1"],
+      ["update a older", "unchanged refused older"],
+      ["update a lower", "unchanged refused rollback"],
+      ["space no", "ok"],
+      ["update a r2", "unchanged refused no-space"],
+      ["space yes", "ok"],
+      ["has a/disks-2/boot.img", "yes"],
+      ["update a r2", "ok"],
+      ["state a", "state=pending attempts=0 started=no current=3 previous=1"],
+      ["folders a", "1 3"]
+    ]
+  },
+  {
+    "name": "a going back that was cut off removes nothing that was written since",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["save a", "ok"],
+      [{"cut": "guarded a 2", "when": [["state a", "state=confirmed current=1"], ["has a/disks-2/boot.img", "yes"]]}, "cut"],
+      ["ticket a 2", "live"],
+      ["copy a b", "ok"],
+      ["move b/disks-2 spare", "ok"],
+      ["move a/disks-2 b/disks-2", "ok"],
+      ["file a.instance.manifest b/instance.manifest", "ok"],
+      ["state b", "state=damaged reason=replaced-disks current=2 previous=1"],
+      ["adopt b", "ok"],
+      ["ticket b 2", "spent"],
+      ["state b", "state=pending attempts=0 started=no current=2 previous=1"],
+      ["start b r2 elsewhere", "ok 2"],
+      ["stop", "ok"],
+      ["move b/disks-2 a/disks-2", "ok"],
+      ["state a", "state=damaged reason=leftover-disks leftover=disks-2"],
+      ["start a r1 again", "unchanged refused leftover"],
+      ["update a r2", "unchanged refused leftover"],
+      ["data a 2", "elsewhere"],
+      ["move a/disks-2 looked-at", "ok"],
+      ["start a r1 again", "ok 1"],
+      ["stop", "ok"],
+      ["state a", "state=confirmed current=1"]
+    ]
+  },
+  {
+    "name": "a confirm that was cut off removes nothing that was written since",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["save a", "ok"],
+      ["start a r2 two", "ok 2"],
+      [{"cut": "confirm 2", "when": [["state a", "state=confirmed current=2"], ["has a/disks-1/boot.img", "yes"]]}, "cut"],
+      ["copy a b", "ok"],
+      ["move b/disks-1 spare", "ok"],
+      ["move a/disks-1 b/disks-1", "ok"],
+      ["file a.instance.manifest b/instance.manifest", "ok"],
+      ["adopt b", "ok"],
+      ["state b", "state=pending attempts=0 started=yes current=2 previous=1"],
+      ["revert b", "ok"],
+      ["start b r1 elsewhere", "ok 1"],
+      ["stop", "ok"],
+      ["move b/disks-1 a/disks-1", "ok"],
+      ["state a", "state=damaged reason=leftover-disks leftover=disks-1"],
+      ["start a r2 again", "unchanged refused leftover"],
+      ["data a 1", "elsewhere"]
+    ]
+  },
+  {
+    "name": "disks that Android used stay when an older manifest calls them unfinished",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      [{"during": "update a r2", "others": ["save a"], "when": [["has a.instance.manifest", "yes"], ["saved a making", "yes"]]}, "ok | ok changed"],
+      ["start a r2 two", "ok 2"],
+      ["stop", "ok"],
+      ["put a", "ok"],
+      ["state a", "state=damaged reason=unknown-disks"],
+      ["start a r1 again", "unchanged refused damaged"],
+      ["update a r3", "unchanged refused damaged"],
+      ["data a 2", "two"]
+    ]
+  },
+  {
+    "name": "an adoption that is refused spends no ticket",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["save a", "ok"],
+      [{"cut": "guarded a 2", "when": [["state a", "state=confirmed current=1"], ["has a/disks-2/boot.img", "yes"]]}, "cut"],
+      ["copy a b", "ok"],
+      ["move b/disks-2 spare", "ok"],
+      ["move a/disks-2 b/disks-2", "ok"],
+      ["file a.instance.manifest b/instance.manifest", "ok"],
+      ["adopt b theirs", "unchanged refused key"],
+      ["ticket b 2", "live"],
+      ["move b/disks-2 a/disks-2", "ok"],
+      ["start a r1 again", "ok 1"],
+      ["stop", "ok"],
+      ["folders a", "1"]
+    ]
+  },
+  {
+    "name": "an adoption that is cut off before its record leaves folders that nothing removes",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["save a", "ok"],
+      [{"cut": "guarded a 2", "when": [["state a", "state=confirmed current=1"], ["has a/disks-2/boot.img", "yes"]]}, "cut"],
+      ["copy a b", "ok"],
+      ["move b/disks-2 spare", "ok"],
+      ["move a/disks-2 b/disks-2", "ok"],
+      ["file a.instance.manifest b/instance.manifest", "ok"],
+      [{"cut": "adopt b", "when": [["ticket b 2", "spent"]]}, "cut"],
+      ["state b", "state=damaged reason=replaced-disks current=2 previous=1"],
+      ["start b r2 x", "unchanged refused replaced"],
+      ["move b/disks-2 a/disks-2", "ok"],
+      ["state a", "state=damaged reason=leftover-disks leftover=disks-2"],
+      ["start a r1 again", "unchanged refused leftover"],
+      ["has a/disks-2/userdata.img", "yes"],
+      ["move a/disks-2 b/disks-2", "ok"],
+      ["adopt b", "ok"],
+      ["state b", "state=pending attempts=0 started=no current=2 previous=1"]
+    ]
+  },
+  {
+    "name": "a copy is taken as it is only when somebody asks",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["copy a b", "ok"],
+      ["state b", "state=damaged reason=replaced-disks current=2 previous=1"],
+      ["start b r1 x", "unchanged refused replaced"],
+      ["update b r3", "unchanged refused replaced"],
+      ["revert b", "unchanged refused replaced"],
+      ["guarded b 2", "unchanged refused not-unused"],
+      ["adopt b", "ok"],
+      ["state b", "state=pending attempts=0 started=no current=2 previous=1"],
+      ["guarded b 2", "ok"],
+      ["folders b", "1"],
+      ["state a", "state=pending attempts=0 started=no current=2 previous=1"]
+    ]
+  }
+]

@@ -790,3 +790,21 @@ It can't show what APFS clones do, because on Linux a clone is a copy. Nor does 
 An interruption ends the engine between two changes, and everything before that is on the disk.
 Android is a few bytes in each data disk. The images are signed by nobody, so a wrong key or an old
 release is only a word in a file.
+
+## One table of scenarios for the engine and its simulator
+
+[instance_scenarios.json](instance_scenarios.json) is a list of scenarios, each a list of steps with
+the answer that has to come of it. [test_instance_scenarios.py](test_instance_scenarios.py) runs the
+same table against the engine's instance code and against the simulator of the UI smoke test, and
+holds both to the same answers. So the simulator cannot drift from the engine without a scenario
+saying so. The machines are those of the search above: one command at a time on real files.
+
+The table has the findings of the reviews as scenarios, among them a going back and a confirm that
+were cut off and whose folder was used elsewhere since, disks that Android used under an older
+manifest, refusals that have to leave every byte, and an adoption that is cut off before its record.
+A step in the middle of an operation is not a number, because the two sides make different numbers
+of changes. It is the first place after which the lines under `when` hold. The file's head says what
+a step can be.
+
+Both halves run on Linux, like the search. The engine half needs the engine checkout that the CI
+job makes. To run it yourself, set `RUNNER_TEMP` to a folder with that checkout under `engine`.
