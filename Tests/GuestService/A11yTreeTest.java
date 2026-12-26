@@ -240,6 +240,27 @@ final class A11yTreeTest {
             check(!ids.isSecret(new A11yNode(foreign, null)));
             check(ids.of(embedded) != ids.of(foreign));
         });
+        test("ids: a slow password read can finish after the next session marks a collision", () -> {
+            A11yIds slow = A11yIds.forSession();
+            A11yIds current = A11yIds.forSession();
+            A11yNode.Field field = new A11yNode.Field(A11yNode.WINDOW, 71);
+            current.markSecret(new A11yNode.Mark(88, field, 12));
+            current.markSecret(new A11yNode.Mark(88, field, 13));
+            A11yNode revealed = new A11yNode(new A11yNode.Key(14, 71), null,
+                    new A11yNode.Mark(88, field, 14));
+            revealed.text = "private";
+            check(!current.isSecret(revealed));
+            // The password from window 11 now has registration 14. Its old read arrives last.
+            A11yNode.Mark delayed = new A11yNode.Mark(88, field, 11);
+            check(slow.markSecret(delayed));
+            check(!slow.markSecret(delayed));
+            String body = A11yJson.body(A11yTree.build(List.of(window(revealed)), current, false));
+            check(!body.contains("private") && body.contains("•••••••"));
+            check(!current.isSecret(new A11yNode(new A11yNode.Key(14, 72), null,
+                    new A11yNode.Mark(88, new A11yNode.Field(A11yNode.WINDOW, 72), 14))));
+            check(!current.isSecret(new A11yNode(new A11yNode.Key(14, 71), null,
+                    new A11yNode.Mark(89, field, 14))));
+        });
         test("ids: registrations share the host budget and repeat reads cost nothing", () -> {
             A11yIds ids = new A11yIds();
             A11yNode.Field field = new A11yNode.Field(1, 2);
