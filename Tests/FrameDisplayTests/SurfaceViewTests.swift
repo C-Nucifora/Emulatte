@@ -116,21 +116,39 @@ struct SurfaceViewTests {
   @Test func aRejectedReleaseDuringAReplacementDoesNotDropToTheRing() async throws {
     let first = surfaceOffer()
     let second = surfaceOffer(generation: 2)
-    view.retirementGrace = .milliseconds(100)
+    enum Event: Equatable { case accepted(SurfaceGeneration), rejected, finished }
+    let (events, signal) = AsyncStream<Event>.makeStream()
+    let (grace, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    view.retirementForTesting = (
+      wait: {
+        signal.yield(.rejected)
+        for await _ in grace {}
+      },
+      finished: { signal.yield(.finished) }
+    )
+    var decisions = events.makeAsyncIterator()
     connect(first, answer: { command in
-      if case .accept = command { return .success(()) }
+      if case .accept(let id) = command {
+        signal.yield(.accepted(id))
+        return .success(())
+      }
       return .failure(.rejected(command: "surface-release", reason: "retired pool"))
     })
-    try await eventually { log.commands.contains(.accept(first.id)) }
+    try #require(await decisions.next() == .accepted(first.id))
     let pool = try #require(view.presenter?.source.pool)
     view.signalNewFrame(EngineSurfaceFrame(id: first.id, sequence: 1, slot: 0))
     view.signalNewFrame(EngineSurfaceFrame(id: first.id, sequence: 2, slot: 1))
-    try await Task.sleep(for: .milliseconds(20))
+    try #require(await decisions.next() == .rejected)
     #expect(view.presenter?.source.pool === pool)
 
-    connect(second)
-    try await eventually { log.commands.contains(.accept(second.id)) }
-    try await Task.sleep(for: .milliseconds(200))
+    connect(second, answer: { command in
+      if case .accept(let id) = command { signal.yield(.accepted(id)) }
+      return .success(())
+    })
+    try #require(await decisions.next() == .accepted(second.id))
+    release.finish()
+    try #require(await decisions.next() == .finished)
     #expect(view.presenter?.source.pool?.id == second.id)
     #expect(!log.commands.contains(.fallback(first.id)))
     #expect(!log.commands.contains(.fallback(second.id)))
