@@ -21,6 +21,8 @@ Usage: $0 --avb-key FILE [options]
   --newest-release FILE    manifest.json of the newest image package, needed with --identity
   --manifest-url URL       HTTPS address of manifest.json, paired with --public-key
   --public-key FILE        trusted P-256 public PEM for image downloads, repeat for rotation
+  --expected-manifest-url URL  address from the release record, needed with --identity
+  --public-key-digest SHA256   recorded DER digest, repeat for each trusted key with --identity
   --app PATH               development app (default: build/Emulatte.app)
   --engine DIR             holds avo-vmm and licenses (default: build/Engine)
   --renderer DIR           holds lib64 and licenses (default: build/Renderer)
@@ -35,6 +37,7 @@ EOF
 
 identity=-
 download=()
+record=()
 app="$root/build/Emulatte.app"
 engine="$root/build/Engine"
 renderer="$root/build/Renderer"
@@ -49,6 +52,7 @@ while (( $# )); do
         --min-rollback-index) min_index=$2 ;;
         --newest-release) newest=$2 ;;
         --manifest-url | --public-key) download+=("$1" "$2") ;;
+        --expected-manifest-url | --public-key-digest) record+=("$1" "$2") ;;
         --app) app=$2 ;;
         --engine) engine=$2 ;;
         --renderer) renderer=$2 ;;
@@ -80,8 +84,9 @@ fi
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $BUILD =~ ^[1-9][0-9]*$ ]] ||
     die "Bad VERSION or BUILD in $here/version."
 if [[ -n $newest ]]; then
-    checks+=(--newest-release "$newest")
-elif (( ${#download[@]} )); then
+    checks+=(--newest-release "$newest" ${record[@]+"${record[@]}"})
+    if [[ $identity != - ]]; then record+=(--require-record); fi
+elif (( ${#download[@]} || ${#record[@]} )); then
     die "Pass --newest-release to check the download settings."
 fi
 
@@ -126,7 +131,7 @@ fi
 
 if [[ -n $newest ]]; then
     problem=$(check_newest_release "$newest" "$VERSION" "$avb_digest" "${min_sequence:-1}" "${min_index:-0}" \
-        "$contents/Info.plist" ${download[@]+"${download[@]}"}) || die "$problem"
+        "$contents/Info.plist" ${download[@]+"${download[@]}"} ${record[@]+"${record[@]}"}) || die "$problem"
 fi
 
 # Remove first, so that a link in the development app can't send the copy elsewhere.

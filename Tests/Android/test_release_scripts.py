@@ -4,6 +4,7 @@ This shows what the scripts do with an answer. It doesn't show that codesign,
 spctl and the rest give that answer. Only a Mac can.
 """
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -15,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -129,6 +131,10 @@ def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-
     script = '\necho $0 >> "$STUBS/ran"\ncase $1 in --version) echo %s ;; --features) echo %s ;; esac\nexit\n' % (answer, features)
     write(path, bytes.fromhex("cffaedfe") + script.encode() + data)
     path.chmod(0o755)
+
+
+def pin_digest(public):
+    return hashlib.sha256(base64.b64decode("".join(public.read_text().splitlines()[1:-1]))).hexdigest()
 
 
 def write_manifest(path, signing_key, sequence=SEQUENCE, index=INDEX, key=DIGEST, app="0.1.0"):
@@ -266,8 +272,32 @@ class VerifyTests(ScriptCase):
         result = self.run_script("verify.sh", self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.make_notarized()
-        result = self.run_script("verify.sh", "--notarized", "--avb-digest", DIGEST, *FLOORS, self.app)
+        checks = ("--notarized", "--avb-digest", DIGEST, *FLOORS)
+        self.fails("needs --newest-release", *checks)
+        private, public = self.folder / "download.pem", self.folder / "download.pub"
+        image_package.keygen(private, public)
+        newest = self.folder / "manifest.json"
+        write_manifest(newest, private)
+        url = "https://images.example.org/manifest.json"
+        self.info(CFBundleShortVersionString="0.1.0", EmulatteImagePublicKeys=[public.read_text()],
+                  EmulatteImageManifestURL=url)
+        checks += ("--newest-release", newest)
+        self.fails("--expected-manifest-url", *checks)
+        record = ("--expected-manifest-url", url, "--public-key-digest", pin_digest(public))
+        result = self.run_script("verify.sh", *checks, *record, self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(url, result.stdout)
+        self.assertIn(pin_digest(public), result.stdout)
+        self.fails("differ from the release record", *checks, *record, "--public-key-digest", "0" * 64)
+        self.info(EmulatteImageManifestURL="https://wrong.example.org/manifest.json")
+        self.fails("differ from the release record", *checks, *record)
+        other = self.folder / "other.pub"
+        image_package.keygen(self.folder / "other.pem", other)
+        self.info(EmulatteImageManifestURL=url, EmulatteImagePublicKeys=[other.read_text(), public.read_text()])
+        self.fails("differ from the release record", *checks, *record)
+        result = self.run_script("verify.sh", *checks, *record, "--public-key-digest", pin_digest(other), self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(pin_digest(other), result.stdout)
 
     def test_renderer_patch_id_must_match_the_checkout(self):
         properties = self.app / "Contents/Resources/Renderer/source.properties"
@@ -627,6 +657,15 @@ class PackageTests(ScriptCase):
         image_package.keygen(private, public)
         url = "https://images.example.org/manifest.json"
         release += ("--manifest-url", url, "--public-key", public)
+        write_manifest(newest, private)
+        self.assertIn("--expected-manifest-url", self.package(*release, *FLOORS, "--newest-release", newest).stdout)
+        release += ("--expected-manifest-url", url, "--public-key-digest", pin_digest(public))
+        other = self.folder / "other.pub"
+        image_package.keygen(self.folder / "other.pem", other)
+        result = self.package(*release, *FLOORS, "--newest-release", newest, "--public-key", other)
+        self.assertIn("differ from the release record", result.stdout)
+        self.assertIn(pin_digest(other), result.stdout)
+        self.assertFalse(self.output.exists())
         for change, pattern in (
             ({"sequence": SEQUENCE - 1}, "takes 12 or later"), ({"index": INDEX - 1}, "would start only 1796428801"),
             ({"key": "0" * 64}, "signed with the Android key"), ({"app": "0.1.1"}, "need app version 0.1.1"),
@@ -645,6 +684,28 @@ class PackageTests(ScriptCase):
         self.assertIn("ok    the app takes image sequence 12", result.stdout)
         info = plistlib.loads((self.output / "Contents/Info.plist").read_bytes())
         self.assertEqual((info["EmulatteMinimumImageSequence"], info["EmulatteMinimumRollbackIndex"]), (SEQUENCE, INDEX))
+
+    def test_packaging_removes_trailing_der_bytes(self):
+        newest = self.folder / "manifest.json"
+        private, public = self.folder / "download.pem", self.folder / "download.pub"
+        image_package.keygen(private, public)
+        write_manifest(newest, private)
+        clean = public.read_text()
+        der = base64.b64decode("".join(clean.splitlines()[1:-1]))
+        dirty = "-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n" % textwrap.fill(
+            base64.b64encode(der + b"extra").decode(), 64)
+        public.write_text(dirty)
+        result = self.package("--avb-key", self.key, "--newest-release", newest,
+                              "--manifest-url", "https://images.example.org/manifest.json", "--public-key", public)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        plist = self.output / "Contents/Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        self.assertEqual(info["EmulatteImagePublicKeys"], [clean])
+        info["EmulatteImagePublicKeys"] = [dirty]
+        plist.write_bytes(plistlib.dumps(info))
+        result = self.run_script("verify.sh", "--newest-release", newest, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("noncanonical public key", result.stdout)
 
     def test_only_trusted_downloads_reach_the_bundle(self):
         newest = self.folder / "manifest.json"
