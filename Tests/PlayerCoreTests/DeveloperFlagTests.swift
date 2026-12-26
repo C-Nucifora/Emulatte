@@ -26,3 +26,17 @@ struct DeveloperFlagTests {
     #expect(DeveloperFlag(rawValue: "--diagnostics") == nil)
   }
 }
+
+@Suite("Command line diagnostics")
+struct CommandLineDiagnosticsTests {
+  @Test func aDevelopmentBuildAsksTheRunningSession() {
+    #expect(CommandLineDiagnostics.filesOnlyNotice(isDevelopmentBuild: true) == nil)
+  }
+
+  @Test func aReleaseBuildSaysItReadsOnlyFiles() throws {
+    let notice = try #require(
+      CommandLineDiagnostics.filesOnlyNotice(isDevelopmentBuild: false))
+    #expect(notice.hasPrefix("This build collects only files on this Mac."))
+    #expect(!notice.contains("\n"))
+  }
+}

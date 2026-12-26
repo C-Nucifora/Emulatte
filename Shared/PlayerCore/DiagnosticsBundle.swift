@@ -41,6 +41,8 @@ public struct DiagnosticsBundle: Sendable {
     return reason + " You can still save the other diagnostics."
   }
 
+  /// Read files only. Connect to neither the engine nor Android.
+  public var filesOnly = false
   public var includeApps = false
   public var includeCrashes = false
   public var displays: [Display] = []
@@ -76,7 +78,7 @@ public struct DiagnosticsBundle: Sendable {
     bundle.requestedAndroidLog = true
     bundle.androidLog = nil
     bundle.androidLogError = nil
-    guard let runtime else { return bundle }
+    guard !filesOnly, let runtime else { return bundle }
     let files = GuestFiles(socketPath: GuestClient(runtime: runtime).socketPath)
     let reply: Result<String, GuestError>? = await sample(timeout: Self.androidLogTimeout) { output in
       do {
@@ -182,7 +184,9 @@ public struct DiagnosticsBundle: Sendable {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     async let counters = engineStats()
     let control = await runtimeState()
-    if control == nil {
+    if filesOnly {
+      manifest.omitted.append("The command line of this build did not ask the engine or Android.")
+    } else if control == nil {
       manifest.omitted.append("Control socket unavailable or no events within \(Self.requestTimeout).")
     }
     if bootTime == nil { manifest.omitted.append("Time to app list has not been measured here.") }
@@ -207,7 +211,7 @@ public struct DiagnosticsBundle: Sendable {
     try write("engine.json", encoder.encode(engine))
     if let stats = await counters {
       try write("stats.json", encoder.encode(stats))
-    } else {
+    } else if !filesOnly {
       manifest.omitted.append("Engine counters unavailable.")
     }
 
@@ -246,7 +250,7 @@ public struct DiagnosticsBundle: Sendable {
       if let list = await appList() {
         let packages = Set(list.map { clean($0.package) }.filter { !$0.isEmpty })
         try write("packages.json", encoder.encode(packages.sorted()))
-      } else {
+      } else if !filesOnly {
         manifest.omitted.append("App list unavailable or timed out after \(Self.requestTimeout).")
       }
     } else {
@@ -653,7 +657,7 @@ extension DiagnosticsBundle {
   }
 
   private func engineStats() async -> EngineStats? {
-    guard let runtime else { return nil }
+    guard !filesOnly, let runtime else { return nil }
     return await sample { output in
       guard let control = try? EngineControl(socketPath: runtime.appending(path: "control.sock").path)
       else { return }
@@ -663,7 +667,7 @@ extension DiagnosticsBundle {
   }
 
   private func runtimeState() async -> Control? {
-    guard let runtime else { return nil }
+    guard !filesOnly, let runtime else { return nil }
     return await sample { output in
       do {
         let events = try EngineEvents(socketPath: runtime.appending(path: "control.sock").path)
@@ -692,7 +696,7 @@ extension DiagnosticsBundle {
 
   private func appList() async -> [GuestApp]? {
     if let apps { return apps }
-    guard let runtime else { return nil }
+    guard !filesOnly, let runtime else { return nil }
     return await sample { output in
       if let list = try? await GuestClient(runtime: runtime).list() { output.yield(list.apps) }
     }

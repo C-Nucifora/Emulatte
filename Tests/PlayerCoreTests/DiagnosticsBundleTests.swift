@@ -670,6 +670,76 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  /// A socket that queues connections and never answers. A connection waits in
+  /// the queue, so this shows whether one was made. It cannot show what was asked.
+  private struct Listener: Sendable {
+    let descriptor: Int32
+
+    init(at url: URL) throws {
+      descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+      try #require(descriptor >= 0)
+      var address = sockaddr_un()
+      let path = Array(url.path.utf8)
+      try #require(path.count < MemoryLayout.size(ofValue: address.sun_path))
+      address.sun_family = sa_family_t(AF_UNIX)
+      address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+      withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
+      let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+      }
+      try #require(bound == 0)
+      try #require(listen(descriptor, 8) == 0)
+    }
+
+    /// Never blocks.
+    var hasConnection: Bool {
+      var entry = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+      return poll(&entry, 1, 0) == 1
+    }
+  }
+
+  @Test func aFilesOnlyReportConnectsToNothing() async throws {
+    try await withTemporaryFolder { root in
+      let control = try Listener(at: root.appending(path: "control.sock"))
+      defer { close(control.descriptor) }
+      let guest = try Listener(at: root.appending(path: "vsock.sock"))
+      defer { close(guest.descriptor) }
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.runtime = root
+      bundle.includeApps = true
+      bundle.filesOnly = true
+      let folder = root.appending(path: "diagnostics")
+      try await bundle.collect(in: folder)
+      _ = await bundle.collectingAndroidLog()
+      #expect(!control.hasConnection)
+      #expect(!guest.hasConnection)
+      let manifest = try contents(folder, "manifest.json")
+      #expect(manifest.contains("did not ask the engine or Android"))
+      #expect(!manifest.contains("unavailable or timed out"))
+    }
+  }
+
+  @Test func aFullReportConnectsToTheEngine() async throws {
+    try await withTemporaryFolder { root in
+      let control = try Listener(at: root.appending(path: "control.sock"))
+      defer { close(control.descriptor) }
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.runtime = root
+      // Each deadline passes once a connection is there, however long that takes.
+      // The suite's time limit ends a report that never connects.
+      bundle.wait = { _ in
+        while !control.hasConnection {
+          try Task.checkCancellation()
+          await Task.yield()
+        }
+      }
+      try await bundle.collect(in: root.appending(path: "diagnostics"))
+      #expect(control.hasConnection)
+    }
+  }
+
   @Test func silentControlSocket() async throws {
     try await withTemporaryFolder { root in
       let server = socket(AF_UNIX, SOCK_STREAM, 0)

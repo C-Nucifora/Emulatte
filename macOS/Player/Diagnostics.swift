@@ -20,8 +20,14 @@ enum Diagnostics {
       guard output.pathExtension.lowercased() == "zip", !arguments[1].hasPrefix("--"),
         flags.isSubset(of: ["--include-apps", "--include-crashes", "--replace"])
       else { throw PlayerError(usage) }
-      let bundle = await snapshot(
+      var bundle = await snapshot(
         includeApps: flags.contains("--include-apps"), includeCrashes: flags.contains("--include-crashes"))
+      if let notice = CommandLineDiagnostics.filesOnlyNotice(
+        isDevelopmentBuild: SystemSignatures().isDevelopmentBuild)
+      {
+        bundle.filesOnly = true
+        FileHandle.standardError.write(Data((notice + "\n").utf8))
+      }
       try await bundle.save(to: output, replacing: flags.contains("--replace"))
     case "--inspect":
       let urls = arguments.dropFirst().map { URL(fileURLWithPath: $0) }

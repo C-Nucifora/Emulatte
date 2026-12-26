@@ -13,3 +13,16 @@ public enum DeveloperFlag: String, CaseIterable, Sendable {
     isDevelopmentBuild ? nil : "\(rawValue) needs a development build of Emulatte."
   }
 }
+
+/// `--diagnostics` runs in every build, started by any program of this Mac user.
+/// Outside development it must not lend that program Emulatte's way into the
+/// engine and Android.
+public enum CommandLineDiagnostics {
+  /// The line for standard error, or nil if this build also asks the running
+  /// engine and Android.
+  public static func filesOnlyNotice(isDevelopmentBuild: Bool) -> String? {
+    isDevelopmentBuild
+      ? nil
+      : "This build collects only files on this Mac. For engine and Android details, use Help > Collect Diagnostics… in Emulatte."
+  }
+}
