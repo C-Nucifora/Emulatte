@@ -325,8 +325,7 @@ class InstanceLayoutTests(unittest.TestCase):
                 self.assertEqual(refused.exception.code, 81)
                 with self.assertRaises(instances.Refusal):
                     instances.update(self.instance, self.images(1003), self.key, "third")
-                with self.assertRaises(instances.Refusal):
-                    instances.confirm(self.instance, current)
+                instances.confirm(self.instance, current)
                 self.assertEqual(manifest.read_bytes(), before)
                 self.assertEqual(set(old.iterdir()), saved)
                 link.unlink()
@@ -359,8 +358,7 @@ class InstanceLayoutTests(unittest.TestCase):
                     self.start(self.images(1002))
                 self.assertEqual(refused.exception.code, code)
                 self.assertEqual(self.update(self.images(1003))[0], code)
-                with self.assertRaises(instances.Refusal):
-                    instances.confirm(self.instance, current)
+                instances.confirm(self.instance, current)
                 self.assertEqual(manifest.read_bytes(), before)
                 self.assertEqual(set(old.iterdir()), saved)
                 disk.write_bytes(original)
@@ -392,6 +390,11 @@ class InstanceLayoutTests(unittest.TestCase):
                 self.assertEqual(extra.read_bytes(), b"keep")
             self.assertTrue(self.start(self.images(1002))[1])
             extra.unlink()
+            unsaved = self.root / "trace.unsaved"
+            unsaved.touch()
+            with self.assertRaisesRegex(ValueError, "error not saved: No space left on device"):
+                command(sock, replies, confirm)
+            unsaved.unlink()
             with patch.object(instances, "save", side_effect=OSError("disk full")):
                 with self.assertRaisesRegex(ValueError, "error not saved: disk full"):
                     command(sock, replies, confirm)
@@ -402,7 +405,15 @@ class InstanceLayoutTests(unittest.TestCase):
                 command(sock, replies, confirm)
                 kind, manifest, _ = instances.read(self.instance)
                 self.assertEqual((kind, manifest["dropping"]), ("confirmed", int(pending["previous"])))
+            # A retry acknowledges the saved decision without trying to write or clean up.
+            unsaved.touch()
             command(sock, replies, confirm)
+            self.assertTrue(old.is_dir())
+            self.assertEqual(instances.read(self.instance)[1], manifest)
+            unsaved.unlink()
+            command(sock, replies, confirm)
+            self.assertTrue(old.is_dir())
+        self.start(self.images(1002))
         self.assertFalse(old.exists())
         self.assertNotIn("dropping", instances.read(self.instance)[1])
 
@@ -479,6 +490,8 @@ class InstanceLayoutTests(unittest.TestCase):
         self.assertEqual(extra.read_bytes(), b"keep")
         extra.unlink()
         instances.confirm(self.instance, current)
+        self.assertTrue(old.is_dir())
+        self.start(self.images(1002))
         self.assertFalse(old.exists())
         self.assertNotIn("dropping", instances.read(self.instance)[1])
 

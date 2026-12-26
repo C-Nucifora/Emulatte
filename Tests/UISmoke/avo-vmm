@@ -156,10 +156,9 @@ class WindowSimulator(Simulator):
             return
         if line.startswith("update-confirm "):
             # The driver makes this file to stand for a disk that can't take the manifest.
-            if Path(self.trace.name + ".unsaved").exists():
-                raise OSError("not saved: No space left on device")
+            unsaved = Path(self.trace.name + ".unsaved").exists()
             try:
-                instances.confirm(self.instance, int(line.split()[1]))
+                instances.confirm(self.instance, int(line.split()[1]), unsaved=unsaved)
             except (instances.Refusal, OSError) as error:
                 raise ValueError(f"not saved: {error}") from error
             self.log(confirmed=instances.state_line(self.instance))

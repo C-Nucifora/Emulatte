@@ -168,7 +168,7 @@ def whole(folder, data_size):
     return True
 
 
-def read(instance):
+def read(instance, *, confirming=None):
     """The state word, the manifest if it is readable, and the reason for damage."""
     if (instance / "disks.manifest").exists() or (instance / "userdata.img").exists():
         return "old-layout", None, None
@@ -187,6 +187,9 @@ def read(instance):
     except (ValueError, KeyError, TypeError):
         return "damaged", None, "manifest"
     current, previous = manifest["current"], manifest["previous"]
+    # A repeated confirmation only acknowledges the published manifest.
+    if confirming is not None and confirming == current and previous is None:
+        return "confirmed", manifest, None
     named = [number for number in (current, previous) if number]
     dropping = manifest.get("dropping")
     for number in named:
@@ -455,19 +458,20 @@ def try_clear_retired(instance, manifest):
         pass
 
 
-def confirm(instance, number):
+def confirm(instance, number, *, unsaved=False):
     """The answer to `update-confirm <number>`, without "ok" or "error"."""
-    kind, manifest, _ = read(instance)
+    kind, manifest, _ = read(instance, confirming=number)
     unusable(kind)
     if manifest is None or manifest["current"] != number:
         raise ValueError("the current disks are %s" % (manifest["current"] if manifest else "gone"))
-    if kind != "pending" and manifest.get("dropping") is None:
+    if kind == "confirmed":
         return
+    if unsaved:
+        raise OSError("No space left on device")
     release = installed_release(instance, manifest, number)
-    if kind == "pending":
-        old = manifest["previous"]
-        manifest.update(previous=None, attempts=0, rollback=release["rollback"])
-        publish_retirement(instance, manifest, old)
+    old = manifest["previous"]
+    manifest.update(previous=None, attempts=0, rollback=release["rollback"])
+    publish_retirement(instance, manifest, old)
     try_clear_retired(instance, manifest)
 
 
