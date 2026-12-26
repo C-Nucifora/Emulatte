@@ -83,6 +83,8 @@ python3 -B Android/Image/remix/raw_super.py "$images"
 
 Allow about 2 GB of free space on APFS for the temporary file. The command checks the source folder, writes a raw file beside the original, compares every byte with the expanded source and checks the liblp geometry before replacing `super.img` atomically. It prints the new SHA-256. The other eight files stay unchanged. Repeat the size and allocation checks above. Existing instances keep their own disks.
 
+Only one conversion can run in a folder at a time. If the process is killed, rerun the command to remove its private `.raw-super-*` staging folder and retry. It reports what it removes. On a volume that stores every zero, conversion can use the full 8 GiB. The tool warns and prints the allocated bytes if holes saved no space.
+
 ## Virtual windows
 
 The [lab option](../../GuestService/vdm/README.md) is off by default. Build it in a private work folder with the same pinned inputs plus two Android 17 headers.
