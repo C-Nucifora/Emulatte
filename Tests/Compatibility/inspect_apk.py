@@ -29,6 +29,7 @@ DEFAULT_MANIFEST = Path(__file__).resolve().parent / "apps.json"
 
 # Explicit safety bounds for inspecting untrusted APK/APKS/XAPK packages.
 MAX_ARCHIVE_ENTRIES = 65536
+MAX_TOTAL_ARCHIVE_ENTRIES = 65536  # shared cap across outer archive and all nested APKs
 MAX_CENTRAL_DIRECTORY_BYTES = 16 * 1024 * 1024  # 16 MiB, read before the entries are counted
 MAX_NESTED_APKS = 32
 MAX_NESTED_DEPTH = 1
@@ -423,18 +424,95 @@ def _validate_archive_entries(archive: zipfile.ZipFile) -> List[zipfile.ZipInfo]
     return infos
 
 
-def _open_archive(source: Any) -> zipfile.ZipFile:
-    """Open a ZIP after checking the size of its central directory, which zipfile reads whole."""
+_EOCD_SIG = b"PK\x05\x06"
+_EOCD_MIN_SIZE = 22
+_MAX_ZIP_COMMENT = 65535
+_ZIP64_LOCATOR_SIG = b"PK\x06\x07"
+_ZIP64_LOCATOR_SIZE = 20
+_ZIP64_EOCD_SIG = b"PK\x06\x06"
+_ZIP64_EOCD_MIN_SIZE = 56
+
+
+def _read_zip_eocd(handle: Any) -> Optional[Tuple[int, int]]:
+    """Read (central_directory_entries, central_directory_bytes) from ZIP/ZIP64 end records."""
+    handle.seek(0, io.SEEK_END)
+    file_size = handle.tell()
+    if file_size < _EOCD_MIN_SIZE:
+        handle.seek(0)
+        return None
+
+    tail_len = min(file_size, _MAX_ZIP_COMMENT + _EOCD_MIN_SIZE)
+    tail_start = file_size - tail_len
+    handle.seek(tail_start)
+    tail = handle.read(tail_len)
+
+    pos = len(tail) - _EOCD_MIN_SIZE
+    eocd_pos = -1
+    while pos >= 0:
+        pos = tail.rfind(_EOCD_SIG, 0, pos + 4)
+        if pos == -1:
+            break
+        if pos + _EOCD_MIN_SIZE <= len(tail):
+            comment_len = struct.unpack_from("<H", tail, pos + 20)[0]
+            if pos + _EOCD_MIN_SIZE + comment_len == len(tail):
+                eocd_pos = pos
+                break
+        pos -= 1
+
+    if eocd_pos == -1:
+        handle.seek(0)
+        return None
+
+    cd_entries = struct.unpack_from("<H", tail, eocd_pos + 10)[0]
+    cd_size = struct.unpack_from("<I", tail, eocd_pos + 12)[0]
+    eocd_abs_offset = tail_start + eocd_pos
+
+    if eocd_abs_offset >= _ZIP64_LOCATOR_SIZE:
+        handle.seek(eocd_abs_offset - _ZIP64_LOCATOR_SIZE)
+        locator = handle.read(_ZIP64_LOCATOR_SIZE)
+        if len(locator) == _ZIP64_LOCATOR_SIZE and locator.startswith(_ZIP64_LOCATOR_SIG):
+            z64_offset = struct.unpack_from("<Q", locator, 8)[0]
+            if z64_offset + _ZIP64_EOCD_MIN_SIZE <= file_size:
+                handle.seek(z64_offset)
+                z64 = handle.read(_ZIP64_EOCD_MIN_SIZE)
+                if len(z64) == _ZIP64_EOCD_MIN_SIZE and z64.startswith(_ZIP64_EOCD_SIG):
+                    z64_entries = struct.unpack_from("<Q", z64, 32)[0]
+                    z64_size = struct.unpack_from("<Q", z64, 40)[0]
+                    if cd_entries == 0xFFFF or z64_entries > cd_entries:
+                        cd_entries = z64_entries
+                    if cd_size == 0xFFFFFFFF or z64_size > cd_size:
+                        cd_size = z64_size
+
+    handle.seek(0)
+    return cd_entries, cd_size
+
+
+def _open_archive(
+    source: Any,
+    entries_used: int = 0,
+    total_entries_limit: Optional[int] = None,
+) -> zipfile.ZipFile:
+    """Open a ZIP after checking central directory size and entry count from its end record."""
     handle = open(source, "rb") if isinstance(source, Path) else source
     try:
-        end = zipfile._EndRecData(handle)
+        eocd = _read_zip_eocd(handle)
     finally:
         if handle is not source:
             handle.close()
-    if end is not None and end[zipfile._ECD_SIZE] > MAX_CENTRAL_DIRECTORY_BYTES:
-        raise ValueError(
-            f"Archive central directory exceeds limit of {MAX_CENTRAL_DIRECTORY_BYTES} bytes"
-        )
+    if eocd is not None:
+        cd_entries, cd_size = eocd
+        if cd_size > MAX_CENTRAL_DIRECTORY_BYTES:
+            raise ValueError(
+                f"Archive central directory exceeds limit of {MAX_CENTRAL_DIRECTORY_BYTES} bytes"
+            )
+        if cd_entries > MAX_ARCHIVE_ENTRIES:
+            raise ValueError(
+                f"Archive contains {cd_entries} entries, exceeding limit {MAX_ARCHIVE_ENTRIES}"
+            )
+        if total_entries_limit is not None and entries_used + cd_entries > total_entries_limit:
+            raise ValueError(
+                f"Total archive entries across package exceed limit {total_entries_limit}"
+            )
     return zipfile.ZipFile(source, "r")
 
 
@@ -535,8 +613,14 @@ def _read_package_contents(
 ) -> Tuple[bytes, List[str], List[str], Dict[str, bytes]]:
     """Read manifest bytes, sorted ABIs, member file list, and selected binary blobs."""
     budget = _ReadBudget(MAX_TOTAL_READ_BYTES)
-    with _open_archive(path) as archive:
+    entries_used = 0
+    with _open_archive(path, entries_used=entries_used, total_entries_limit=MAX_TOTAL_ARCHIVE_ENTRIES) as archive:
         infos = _validate_archive_entries(archive)
+        entries_used += len(infos)
+        if entries_used > MAX_TOTAL_ARCHIVE_ENTRIES:
+            raise ValueError(
+                f"Total archive entries across package exceed limit {MAX_TOTAL_ARCHIVE_ENTRIES}"
+            )
         names_list = [info.filename for info in infos]
         info_by_name = {info.filename: info for info in infos}
         if "AndroidManifest.xml" in info_by_name:
@@ -551,6 +635,12 @@ def _read_package_contents(
                         archive, info, MAX_MEMBER_BYTES, budget
                     )
             return manifest_bytes, abis, names_list, blobs
+
+        for info in infos:
+            if info.filename.endswith((".apks", ".xapk")):
+                raise ValueError(
+                    f"Nested archive depth exceeds limit ({MAX_NESTED_DEPTH}) for {info.filename!r}"
+                )
 
         apk_infos = [info for info in infos if info.filename.endswith(".apk")]
         if len(apk_infos) > MAX_NESTED_APKS:
@@ -567,16 +657,29 @@ def _read_package_contents(
         blobs = {}
         for info in apk_infos:
             nested_bytes = _read_zip_member_bounded(archive, info, MAX_NESTED_APK_BYTES, budget)
-            with _open_archive(io.BytesIO(nested_bytes)) as part:
+            with _open_archive(
+                io.BytesIO(nested_bytes),
+                entries_used=entries_used,
+                total_entries_limit=MAX_TOTAL_ARCHIVE_ENTRIES,
+            ) as part:
                 part_infos = _validate_archive_entries(part)
+                entries_used += len(part_infos)
+                if entries_used > MAX_TOTAL_ARCHIVE_ENTRIES:
+                    raise ValueError(
+                        f"Total archive entries across package exceed limit {MAX_TOTAL_ARCHIVE_ENTRIES}"
+                    )
                 part_names = [pinfo.filename for pinfo in part_infos]
-                if any(pname.endswith((".apk", ".apks", ".xapk")) for pname in part_names):
+                part_by_name = {pinfo.filename: pinfo for pinfo in part_infos}
+                # Only reject depth > 1 when a nested archive lacks a manifest and wraps archives;
+                # legitimate APKs (like App Manager) can bundle .apk files as opaque assets that we never open.
+                if "AndroidManifest.xml" not in part_by_name and any(
+                    pname.endswith((".apk", ".apks", ".xapk")) for pname in part_names
+                ):
                     raise ValueError(
                         f"Nested archive depth exceeds limit ({MAX_NESTED_DEPTH}) inside {info.filename!r}"
                     )
                 all_files.extend(part_names)
                 abis_set.update(_abis_in_zip(part))
-                part_by_name = {pinfo.filename: pinfo for pinfo in part_infos}
                 if info.filename == base_name and "AndroidManifest.xml" in part_by_name:
                     manifest_bytes = _read_zip_member_bounded(
                         part, part_by_name["AndroidManifest.xml"], MAX_MANIFEST_BYTES, budget

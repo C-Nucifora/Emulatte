@@ -859,19 +859,38 @@ class TestHostileInputs(unittest.TestCase):
                 inspect_apk.inspect_apk(huge_entry)
 
     def test_rejects_nested_archive_depth_count_and_total_budget(self):
-        # Depth > 1: .apks containing base.apk containing inner.apk.
+        # Depth > 1: .apks containing a manifest-less base.apk wrapping inner.apk,
+        # or .apks containing another .apks/.xapk bundle.
         inner_buf = io.BytesIO()
         with zipfile.ZipFile(inner_buf, "w") as zf:
             zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.inner")))
-        base_buf = io.BytesIO()
-        with zipfile.ZipFile(base_buf, "w") as zf:
-            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.outer")))
+        wrapper_buf = io.BytesIO()
+        with zipfile.ZipFile(wrapper_buf, "w") as zf:
             zf.writestr("nested.apk", inner_buf.getvalue())
         deep_apks = self.root / "deep.apks"
         with zipfile.ZipFile(deep_apks, "w") as zf:
-            zf.writestr("base.apk", base_buf.getvalue())
+            zf.writestr("base.apk", wrapper_buf.getvalue())
         with self.assertRaisesRegex(ValueError, "depth exceeds limit"):
             inspect_apk.inspect_apk(deep_apks)
+
+        nested_bundle = self.root / "nested_bundle.apks"
+        with zipfile.ZipFile(nested_bundle, "w") as zf:
+            zf.writestr("base.apk", inner_buf.getvalue())
+            zf.writestr("extra.apks", inner_buf.getvalue())
+        with self.assertRaisesRegex(ValueError, "depth exceeds limit"):
+            inspect_apk.inspect_apk(nested_bundle)
+
+        # Legitimate split APKS where base.apk has AndroidManifest.xml and carries an .apk asset
+        # (e.g. App Manager's frameworks/android/android-36.apk) must be accepted without recursing.
+        asset_base = io.BytesIO()
+        with zipfile.ZipFile(asset_base, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.withasset")))
+            zf.writestr("frameworks/android/android-36.apk", b"not-even-opened")
+        valid_apks = self.root / "with_apk_asset.apks"
+        with zipfile.ZipFile(valid_apks, "w") as zf:
+            zf.writestr("base.apk", asset_base.getvalue())
+        res = inspect_apk.inspect_apk(valid_apks)
+        self.assertEqual(res["package_name"], "org.example.withasset")
 
         # Too many nested APKs (> MAX_NESTED_APKS).
         clean_base = io.BytesIO()
@@ -1124,6 +1143,93 @@ class TestInspectorBounds(unittest.TestCase):
         path.write_bytes(b"not a zip")
         self._refuses(path, "Invalid package")
         self.assertEqual(inspect_apk.main([str(path)]), 1)
+
+    def test_bounds_member_nested_apk_and_meta_json_sizes(self):
+        # MAX_MEMBER_BYTES: declared size over limit.
+        so_apk = self._apk([("AndroidManifest.xml", self.manifest), ("lib/arm64-v8a/liba.so", b"A" * 256)])
+        with patch.object(inspect_apk, "MAX_MEMBER_BYTES", 128):
+            self._refuses(so_apk, "exceeding limit 128")
+
+        # MAX_NESTED_APK_BYTES: split APK inside an .apks over limit.
+        base_buf = io.BytesIO()
+        with zipfile.ZipFile(base_buf, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("AndroidManifest.xml", self.manifest)
+        apks_path = self.root / "nested_limit.apks"
+        with zipfile.ZipFile(apks_path, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("base.apk", base_buf.getvalue())
+        with patch.object(inspect_apk, "MAX_NESTED_APK_BYTES", 64):
+            self._refuses(apks_path, "exceeding limit 64")
+
+        # MAX_META_JSON_BYTES: manifest.json inside an .xapk over limit.
+        xapk_path = self.root / "meta_limit.xapk"
+        with zipfile.ZipFile(xapk_path, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("manifest.json", '{"package_name":"org.example.bounds","pad":"' + ("x" * 128) + '"}')
+            zf.writestr("org.example.bounds.apk", base_buf.getvalue())
+        with patch.object(inspect_apk, "MAX_META_JSON_BYTES", 32):
+            self._refuses(xapk_path, "exceeding limit 32")
+
+    def test_bounds_total_entries_across_nested_apks(self):
+        # Two split APKs each under MAX_ARCHIVE_ENTRIES whose combined entry count exceeds
+        # MAX_TOTAL_ARCHIVE_ENTRIES must be rejected.
+        split_a = io.BytesIO()
+        with zipfile.ZipFile(split_a, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("AndroidManifest.xml", self.manifest)
+            for i in range(4):
+                zf.writestr(f"res/a{i}.txt", b"x")
+        split_b = io.BytesIO()
+        with zipfile.ZipFile(split_b, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("AndroidManifest.xml", self.manifest)
+            for i in range(4):
+                zf.writestr(f"res/b{i}.txt", b"y")
+        apks_path = self.root / "total_entries.apks"
+        with zipfile.ZipFile(apks_path, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("base.apk", split_a.getvalue())
+            zf.writestr("config.en.apk", split_b.getvalue())
+        # Outer has 2 entries, base.apk has 5, config.en.apk has 5 -> 12 total (> 10).
+        with patch.object(inspect_apk, "MAX_ARCHIVE_ENTRIES", 10), patch.object(
+            inspect_apk, "MAX_TOTAL_ARCHIVE_ENTRIES", 10
+        ):
+            self._refuses(apks_path, "Total archive entries across package exceed limit 10")
+
+    def test_reads_zip_and_zip64_eocd_without_private_zipfile_api(self):
+        # Normal ZIP with a comment (including a decoy EOCD signature inside the comment).
+        commented = self.root / "commented.apk"
+        with zipfile.ZipFile(commented, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("AndroidManifest.xml", self.manifest)
+            zf.writestr("assets/a.txt", b"hello")
+            zf.comment = b"comment with decoy PK\x05\x06 bytes"
+        with commented.open("rb") as handle:
+            eocd = inspect_apk._read_zip_eocd(handle)
+        self.assertIsNotNone(eocd)
+        assert eocd is not None
+        entries, cd_size = eocd
+        self.assertEqual(entries, 2)
+        self.assertGreater(cd_size, 0)
+
+        # Synthetic ZIP64 EOCD + locator + EOCD reporting oversized central directory / entries.
+        z64_offset = 0
+        z64_entries = 100_000
+        z64_cd_size = inspect_apk.MAX_CENTRAL_DIRECTORY_BYTES + 4096
+        z64_eocd = struct.pack(
+            "<4sQHHIIQQQQ",
+            b"PK\x06\x06",
+            44,
+            45,
+            45,
+            0,
+            0,
+            z64_entries,
+            z64_entries,
+            z64_cd_size,
+            0,
+        )
+        z64_locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, z64_offset, 1)
+        eocd_rec = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+        buf = io.BytesIO(z64_eocd + z64_locator + eocd_rec)
+        self.assertEqual(inspect_apk._read_zip_eocd(buf), (z64_entries, z64_cd_size))
+        self.assertEqual(buf.tell(), 0)
+        with self.assertRaisesRegex(ValueError, "central directory exceeds"):
+            inspect_apk._open_archive(buf)
 
 
 if __name__ == "__main__":
