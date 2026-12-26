@@ -27,6 +27,8 @@ final class LocationFeed: ObservableObject {
     return !(description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
+  func forget(_ id: UUID) { sharesMac.remove(id.uuidString) }
+
   /// Android is ready, on an engine this app started.
   func attach(control: EngineControl, guest: GuestClient, instance: URL?) {
     detach()

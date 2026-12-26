@@ -116,6 +116,8 @@ public final class CameraSharing {
   public var isOn: Bool { settings.enabled && isChosen }
   private var isChosen: Bool { trustsSavedChoice || instance.map(chosen.contains) == true }
 
+  package func forget(_ id: UUID) { chosen.remove(id) }
+
   public func connect(instance: UUID, controlPath: String, camera: EngineCamera?) {
     // A permission prompt or stream from the previous boot can still be open.
     if self.instance != nil { disconnect() }

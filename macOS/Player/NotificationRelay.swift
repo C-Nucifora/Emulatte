@@ -26,7 +26,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
 
   private static let ready = Notification.Name("org.local.emulatte.notificationWindowReady")
   private nonisolated static let category = "org.local.emulatte.android"
-  private static let instancesKey = "notificationInstances"
+  private static let instancesKey = InstancePreferences.notifications
   private nonisolated static let prefix = "org.local.emulatte.relay."
   private static let offline = "Start Android to use notifications."
   private static let off = "Android notifications are off."
