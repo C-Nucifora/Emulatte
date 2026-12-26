@@ -35,7 +35,7 @@ class FileActivity : Activity() {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
                         putExtra(DocumentsContract.EXTRA_INITIAL_URI,
-                            DocumentsContract.buildDocumentUri(authority, "test"))
+                            DocumentsContract.buildRootUri(authority, "test"))
                     }, 1)
                 }
                 "write" -> transfer(false)

@@ -1,0 +1,112 @@
+"""Drive the synthetic picker, public posts and PIN lock on a disposable image."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import re
+import socket
+import sys
+import time
+import uuid
+
+from accessibility import snapshot, watch
+from device_common import ROOT
+from lab_cases import PACKAGE, named
+from lab_lock import check_lock, pending_write
+from launch import adb
+from protocol import Rejected, require
+
+LISTENER = "org.local.emulatte.guest/.PublicNotifications"
+
+
+class Worker:
+    def __init__(self, guest, args):
+        self.guest, self.args = guest, args
+        self.run = uuid.uuid4().hex
+
+    def shell(self, *command):
+        return adb(self.args, "shell", *command)
+
+    def step(self, op, number=0):
+        reply = self.shell("am", "broadcast", "--receiver-foreground", "-p", PACKAGE,
+                           "-a", PACKAGE + ".STEP", "--es", "run", self.run,
+                           "--es", "op", op, "--ei", "number", str(number))
+        match = re.search(r'data="([a-z-]+)"', reply)
+        require(match, "No reply from the lab file worker")
+        return match[1]
+
+    def wait(self, predicate, message):
+        deadline = time.monotonic() + self.args.timeout
+        while not predicate():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(message)
+            time.sleep(0.1)
+
+    def post(self, number):
+        self.step("post", number)
+
+    @staticmethod
+    def verify(post, number):
+        require(post["package"] == PACKAGE and post["text"] == f"Synthetic notification {number}",
+                "Expected only the lab notification")
+
+    def open_file(self, grant, folder, root):
+        # The picker queries the folder over the reverse socket before it can show the file.
+        with ThreadPoolExecutor() as worker, ExitStack() as stack:
+            pending = worker.submit(pending_write, folder, root, self.args.bytes, True)
+            try:
+                primary = watch(stack, self.guest, 0, grant)
+                self.step("pick")
+                deadline = time.monotonic() + self.args.timeout
+                last = 0
+                while True:
+                    last, nodes, _, _ = snapshot(primary, deadline, last)
+                    node = named(nodes, "lab.bin")
+                    if node:
+                        self.guest.call("a11y.action", display=0, grant=grant, node=node, action="click")
+                        break
+                self.wait(lambda: self.step("status") == "open", "Picker did not open lab.bin")
+                self.step("write")
+                return pending.result(timeout=self.args.timeout)
+            finally:
+                if not pending.done():
+                    folder[0].shutdown(socket.SHUT_RDWR)
+
+    def lock(self):
+        self.shell("input", "keyevent", "KEYCODE_SLEEP")
+
+        def locked():
+            # A second attach cannot replace the active share.
+            try:
+                self.guest.call("folder.attach", root=ROOT)
+            except Rejected as error:
+                return error.code == "locked"
+            raise ValueError("The existing lab folder disappeared")
+
+        self.wait(locked, "Android did not lock. Check the PIN and immediate lock setting.")
+
+    def retry(self):
+        self.wait(lambda: self.step("status") in ("short", "written"), "Write did not finish")
+        self.step("retry")
+        self.wait(lambda: self.step("status") == "blocked", "Open file access was not blocked")
+
+    def wake(self):
+        self.shell("input", "keyevent", "KEYCODE_WAKEUP")
+        self.shell("input", "keyevent", "KEYCODE_MENU")
+        print("Enter the PIN in Android System now.", file=sys.stderr, flush=True)
+
+
+def pin_case(cases):
+    args, guest = cases.args, cases.lab.guest
+    args.bytes = 16 << 20
+    driver = Worker(guest, args)
+    with ExitStack() as stack:
+        if not guest.call("notifications.status")["allowed"]:
+            driver.shell("cmd", "notification", "allow_listener", LISTENER)
+            stack.callback(driver.shell, "cmd", "notification", "disallow_listener", LISTENER)
+            driver.wait(lambda: guest.call("notifications.status")["allowed"],
+                        "Android did not grant notification access")
+        cases.launch("large")
+        launch = driver.shell("am", "start", "-W", "--display", "0", "-n",
+                              PACKAGE + "/.FileActivity", "--es", "run", driver.run)
+        require("Status: ok" in launch, "Could not start the file worker")
+        check_lock(stack, guest, args, cases.emit, driver)

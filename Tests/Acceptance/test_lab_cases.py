@@ -1,0 +1,221 @@
+"""Drive the automatic fixture runner over simulator sockets with synthetic Android callbacks."""
+
+from contextlib import ExitStack, nullcontext, redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.request import build_opener, ProxyHandler
+
+import lab
+import lab_cases
+from sim import Simulator, Service
+
+
+class CasesTest(unittest.TestCase):
+    def setUp(self):
+        stack = self.stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.sim = stack.enter_context(Simulator(self.root, primary=True))
+        self.kind = "blank"
+        self.trace = []
+        self.props = {"ro.debuggable": "1", "ro.build.type": "userdebug",
+                      "ro.build.fingerprint": "lab", "log.tag.EmulatteLab": "INFO"}
+        self.start = 1
+        self.original = self.sim.operation
+        self.status = "ready"
+        self.picker = False
+        self.commands = []
+        for module in ("lab", "lab_cases", "lab_pin", "lab_timing", "lab_watch"):
+            stack.enter_context(patch(module + ".adb", self.adb))
+        for module in ("lab_cases", "lab_timing"):
+            stack.enter_context(patch(module + ".time"))
+        stack.enter_context(patch.object(self.sim, "operation", self.operation))
+        stack.enter_context(patch.object(self.sim, "tree", self.tree))
+
+    def run_cases(self, *args):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases",
+                      *args, "--allow-accessibility", "--allow-notifications"])
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def tree(self, peer):
+        if self.sim.locked:
+            peer.reply(dict(event="locked"))
+            return
+        nodes = []
+
+        def add(role, label, **fields):
+            idx = len(nodes) + 2
+            nodes.append(dict(id=idx, role=role, bounds=[0, idx, 200, idx + 1], children=[],
+                              label=label, **fields))
+
+        if peer.display == 0:
+            add("button", "lab.bin" if self.picker else "Worker", actions=["click"])
+        elif self.kind in ("blank", "large"):
+            add("text", "Lab ready")
+        elif self.kind.endswith("-list"):
+            add("text", f"Lab rows {self.start}")
+            add("button", "Next rows", actions=["click"])
+            for _ in range(5):
+                add("textField", "", password=True)
+        else:
+            add("text", f"Lab {self.kind} {self.number}")
+            add("textField", "", password=True)
+            add("button", "Hide" if self.revealed else "Reveal", actions=["click"])
+            add("textField", "email")
+            if self.signup:
+                add("textField", "name")
+            add("button", "Continue")
+        for n in nodes:
+            n["focused"] = n["id"] == self.focus
+        root = dict(id=1, role="window", bounds=[0, 0, 720, 1280], children=[n["id"] for n in nodes])
+        peer.sequence += 1
+        focus = self.focus if any(n["focused"] for n in nodes) else None
+        peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=focus,
+                        truncated=False, nodes=[root, *nodes]))
+
+    def refresh(self):
+        with self.sim.lock:
+            for peer in list(self.sim.watchers.get("a11y.watch", ())):
+                self.tree(peer)
+
+    def operation(self, op, request):
+        if op != "a11y.action" or self.sim.locked:
+            return self.original(op, request)
+        if request["display"] == 0:
+            self.status = "open"
+        elif request["action"] == "focus":
+            self.focus = request["node"]
+            self.trace.append(f"{request['display']} focus {len(self.trace)}")
+            if self.focus != 6:
+                self.trace.append(f"{request['display']} start {len(self.trace)}")
+        elif self.kind.endswith("-list"):
+            self.start += 5
+            self.trace.append(f"{request['display']} marks {self.start + 4}")
+        else:
+            self.revealed = not self.revealed
+        self.refresh()
+        return {}
+
+    def adb(self, args, _, *parts):
+        self.commands.append(parts)
+        if parts[0] == "getprop":
+            return self.props[parts[1]]
+        if parts[:2] == ("pm", "path"):
+            return "package:fixture.apk"
+        if parts[:2] == ("am", "start"):
+            if "case" in parts:
+                self.kind = parts[parts.index("case") + 1]
+                self.revealed = parts[parts.index("revealed") + 1] == "true"
+                self.signup = parts[parts.index("signup") + 1] == "true"
+                self.number = int(parts[parts.index("form") + 1])
+                self.focus = 3 if self.kind not in ("blank", "large") else None
+                self.start = 1
+                if self.kind == "blank":
+                    self.trace = [f"{args.display} marks 0"]
+                self.refresh()
+            return "Status: ok"
+        if parts[0] == "dumpsys":
+            return "mInputStarted=true\nmInputEditorInfo:\n  inputType=0x81"
+        if parts[0] == "-d":
+            return "\n".join(self.trace)
+        if parts[:2] == ("input", "keyevent"):
+            self.sim.locked = parts[-1] == "KEYCODE_SLEEP"
+        if parts[:2] == ("am", "broadcast"):
+            op = parts[parts.index("op") + 1]
+            if op == "post":
+                n = int(parts[-1])
+                if not self.sim.locked:
+                    self.sim.emit("notifications.watch", event="posted", id=str(n),
+                                  package=lab_cases.PACKAGE, text=f"Synthetic notification {n}")
+                    peer, = self.sim.watchers["notifications.watch"]
+                    peer.posts[str(n)] = False
+            if op == "pick":
+                self.picker = True
+                self.refresh()
+            if op == "write":
+                self.status = "written"
+            if op == "retry":
+                self.status = "blocked"
+            return f'Broadcast completed: result=0, data="{self.status}"'
+        return ""
+
+    def test_fields_nested_reconnect_and_typing(self):
+        for case in ("fields", "nested", "timing"):
+            rows = self.run_cases(case)
+            self.assertIn(dict(case=case, event="complete"),
+                          [dict(case=r.get("case"), event=r.get("event")) for r in rows])
+            self.assertFalse(self.sim.screens)
+            self.assertIn(("setprop", "log.tag.EmulatteLab", "INFO"), self.commands)
+            if case == "timing":
+                self.assertEqual(sum(r.get("event") == "move" for r in rows), 50)
+            if case == "nested":
+                self.assertTrue(any(r.get("event") == "reconnect" for r in rows))
+
+    def test_revealed_matrix_and_missing_browser_are_reported_separately(self):
+        with patch.object(lab_cases, "browser_page", return_value=nullcontext((None, None, None))):
+            rows = self.run_cases("revealed")
+        observed = [(r["fixture"], r["animated"]) for r in rows if r.get("event") == "initial"]
+        self.assertEqual(observed, [(kind, animated) for kind in ("native", "compose", "web")
+                                    for animated in (False, True)])
+        self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
+
+    def test_fifty_forms_and_both_thousand_entry_lists(self):
+        rows = self.run_cases("forms")
+        self.assertEqual([r["fields"] for r in rows if r.get("event") == "forms"], [75, 75])
+        rows = self.run_cases("lists")
+        self.assertEqual([r["new"] for r in rows if r.get("event") == "marks"], [0, 1000] * 2)
+
+    def test_pin_and_picker(self):
+        original = Service.stream
+
+        def file(peer, req):
+            if req["op"] != "folder.attach":
+                return original(peer, req)
+            if self.sim.watchers.get("folder.attach"):
+                return peer.reply(dict(ok=False, error="busy"))
+            self.sim.watchers["folder.attach"] = {peer}
+            peer.reply({})
+            peer.send(b'{"op":"open","id":"data","mode":"rw","v":1}')
+            handle = peer.read()["handle"]
+            peer.send(json.dumps(dict(v=1, op="write", handle=handle, size=4096)).encode())
+            peer.wfile.write(bytes(4096))
+            peer.read()
+            peer.rfile.read(1)
+
+        with patch.object(Service, "stream", file), patch("builtins.input", side_effect=AssertionError):
+            rows = self.run_cases("lock")
+        self.assertIn("resumed", [r.get("event") for r in rows])
+        self.assertFalse(self.sim.screens)
+
+    def test_browser_listener_is_loopback_only_and_removes_forward(self):
+        calls = []
+
+        def adb(args, *command):
+            calls.append(command)
+            if command[:2] == ("reverse", "tcp:0"):
+                return command[2].split(":")[1]
+            return "com.android.chrome/.Main"
+
+        with patch.object(lab_cases, "adb", adb), lab_cases.browser_page(None) as (package, url, loaded):
+            self.assertEqual(package, "com.android.chrome")
+            self.assertTrue(url.startswith("http://127.0.0.1:"))
+            with build_opener(ProxyHandler({})).open(url) as response:
+                self.assertIn(b"LabOnly729", response.read())
+            self.assertTrue(loaded.wait(2))
+        self.assertEqual(calls[-1][:2], ("reverse", "--remove"))
+
+    def test_cleanup_after_failure_and_explicit_consent(self):
+        with self.assertRaisesRegex(ValueError, "allow-notifications"):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases", "--allow-accessibility"])
+        self.assertNotIn("a11y.connect", self.sim.operations)
+        with patch.object(lab_cases.Cases, "run", side_effect=ValueError("case failed")):
+            with self.assertRaisesRegex(ValueError, "case failed"):
+                self.run_cases("fields")
+        self.assertFalse(self.sim.screens)
+        self.assertIn(("setprop", "log.tag.EmulatteLab", "INFO"), self.commands)

@@ -22,14 +22,15 @@ def answer(sock, **fields):
     sock.sendall(struct.pack(">I", len(frame)) + frame)
 
 
-def pending_write(pair, root, size):
+def pending_write(pair, root, size, automatic=False):
     """Serve a zero-filled file without opening any path on the Mac."""
     sock, stream = pair
     file = dict(root, id="data", name="lab.bin", size=size, directory=False, writable=True)
     handles = {}
     # The operator needs time to open the file through the picker and start a write.
-    sock.settimeout(None)
-    print("Open Mac/lab.bin read-write, read it, then start a large write.", file=sys.stderr)
+    if not automatic:
+        sock.settimeout(None)
+        print("Open Mac/lab.bin read-write, read it, then start a large write.", file=sys.stderr)
     while True:
         length = reply_size(stream)
         require(length <= 1 << 20, "Oversized folder request")
@@ -67,26 +68,38 @@ def pending_write(pair, root, size):
             raise ValueError("Unexpected operation on lab.bin")
 
 
-def check_lock(stack, guest, args, emit):
+def check_lock(stack, guest, args, emit, driver=None):
     require(args.bytes > 0, "Specify a positive synthetic file size")
     grant = str(uuid.uuid4())
     session(stack, guest, grant, guest.call("a11y.status"))
     posts = stack.enter_context(guest.request("notifications.watch"))
     event(posts[1], "ready")
-    prompt("Post one public test notification. Press Return.")
-    token = event(posts[1], "posted")["id"]
+    if driver:
+        driver.post(1)
+    else:
+        prompt("Post one public test notification. Press Return.")
+    initial = event(posts[1], "posted")
+    if driver:
+        driver.verify(initial, 1)
+    token = initial["id"]
 
     root = dict(ROOT, name="Lab")
     folder = stack.enter_context(guest.request("folder.attach", root=root))
     receive(folder[1])
-    count = pending_write(folder, root, args.bytes)
+    if driver:
+        count = driver.open_file(grant, folder, root)
+    else:
+        count = pending_write(folder, root, args.bytes)
     folder[0].settimeout(guest.timeout)
     # Both frames have started. They may already be queued in the transport.
     trees = watch(stack, guest, args.display, grant)
     stream = trees[1]
     size = reply_size(stream)
     emit(event="paused", snapshot_bytes=size, write_bytes=count)
-    prompt("Lock Android. Leave the PIN screen visible and press Return.")
+    if driver:
+        driver.lock()
+    else:
+        prompt("Lock Android. Leave the PIN screen visible and press Return.")
     refused(lambda: guest.call("clipboard.get"), "locked")
     read_exact(folder[1], count)
     answer(folder[0], size=count)
@@ -98,11 +111,24 @@ def check_lock(stack, guest, args, emit):
     refused(lambda: guest.call("a11y.action", display=args.display, grant=grant,
                                node=next(iter(nodes)), action="focus"), "locked")
     emit(event="locked", drained_seq=seq)
-    prompt("Retry the open handle and post a notification while locked. Keep it open. Press Return.")
+    if driver:
+        driver.retry()
+        driver.post(2)
+    else:
+        prompt("Retry the open handle and post a notification while locked. Keep it open. Press Return.")
     refused(lambda: guest.call("clipboard.get"), "locked")
     for pair in (folder, trees, posts):
         StateChecks.quiet(pair)
-    prompt("Unlock Android, post one fresh test notification and press Return.")
-    resumed, _, _, _ = snapshot(trees, time.monotonic() + guest.timeout, seq)
-    require(event(posts[1], "posted")["id"] != token, "Old notification token reused")
+    if driver:
+        driver.wake()
+        trees[0].settimeout(None)
+        resumed, _, _, _ = validate_snapshot(event(stream, "snapshot"), seq)
+        driver.post(3)
+    else:
+        prompt("Unlock Android, post one fresh test notification and press Return.")
+        resumed, _, _, _ = snapshot(trees, time.monotonic() + guest.timeout, seq)
+    fresh = event(posts[1], "posted")
+    if driver:
+        driver.verify(fresh, 3)
+    require(fresh["id"] != token, "Old notification token reused")
     emit(event="resumed", seq=resumed)

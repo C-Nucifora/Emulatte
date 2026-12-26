@@ -1,0 +1,301 @@
+"""Run synthetic accessibility cases on an already verified development guest."""
+
+from argparse import Namespace
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import threading
+import time
+import uuid
+
+from lab_watch import Watch
+from launch import adb
+from protocol import require
+
+PACKAGE = "org.local.emulatte.lab"
+CASES = ("fields", "timing", "forms", "revealed", "lists", "nested", "lock")
+FIELDS = ("textField", "textArea")
+
+
+def named(nodes, title):
+    """Return the clickable ancestor when Android splits a control and its text."""
+    for node in nodes.values():
+        if title in (node.get("label"), node.get("value")):
+            current = node
+            visited = set()
+            while current and "click" not in current.get("actions", []):
+                require(current["id"] not in visited, "Cycle in accessibility tree")
+                visited.add(current["id"])
+                current = next((n for n in nodes.values() if current["id"] in n["children"]), None)
+            return (current or node)["id"]
+    return None
+
+
+def fields(nodes, browser=False):
+    # A browser can also expose its address bar. Only count editors inside the page.
+    if browser:
+        pages = [n for n in nodes.values() if n["role"] == "web"]
+        if not pages:
+            return []
+        inside = set()
+        while pages:
+            node = pages.pop()
+            if node["id"] not in inside:
+                inside.add(node["id"])
+                pages.extend(nodes[i] for i in node["children"])
+        nodes = {i: nodes[i] for i in inside}
+    return [n["id"] for n in sorted(nodes.values(), key=lambda n: n["bounds"][1])
+            if n["role"] in FIELDS]
+
+
+@contextmanager
+def browser_page(args):
+    page = (Path(__file__).resolve().parents[1] / "Lab/src/main/assets/lab.html").read_bytes()
+    path = "/" + uuid.uuid4().hex
+    loaded = threading.Event()
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != path:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+            loaded.set()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        port = adb(args, "reverse", "tcp:0", f"tcp:{server.server_port}")
+        require(port.isdigit(), "adb reverse did not allocate a port")
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{port}{path}"
+            handlers = adb(args, "shell", "cmd", "package", "query-activities", "--brief",
+                           "--components", "-a", "android.intent.action.VIEW", "-d", url)
+            packages = {line.split("/")[0] for line in handlers.splitlines() if "/" in line}
+            browser = next((p for p in ("com.android.chrome", "org.chromium.chrome",
+                           "org.chromium.webview_shell", "com.android.webview.shell",
+                           "com.android.browser") if p in packages), None)
+            yield browser, url, loaded
+        finally:
+            server.shutdown()
+            worker.join()
+            adb(args, "reverse", "--remove", "tcp:" + port)
+
+
+class Cases:
+    def __init__(self, lab, args, emit):
+        self.lab, self.args, self.emit = lab, args, emit
+        self.browser = None
+        self.context = {}
+        self.totals = {"one-second": [0, 0], "end": [0, 0]}
+
+    def record(self, **row):
+        # Never save unrelated app text, notification bodies or editor dumps.
+        event = row["event"]
+        if event == "snapshot":
+            if row["seq"] == 1:
+                self.emit(**self.context, event="first-snapshot", focus=row["focus"],
+                          focused=[n["id"] for n in row["nodes"] if n.get("focused")])
+            if "LabOnly729" in json.dumps(row):
+                self.emit(**self.context, event="clear-text", seq=row["seq"])
+            return
+        if event == "sample":
+            node = row.pop("node")
+            row.update(node=node["id"], masked=bool(node.get("password")),
+                       exposed="LabOnly729" in json.dumps(node))
+        if event == "form":
+            total = self.totals[row["phase"]]
+            total[0] += row["masked"]
+            total[1] += row["fields"]
+        if event != "action":
+            self.emit(**self.context, **row)
+
+    @contextmanager
+    def live(self):
+        options = Namespace(**vars(self.args))
+        options.command, options.once = "field", False
+        options.fixture = True
+        with ExitStack() as stack:
+            watch = Watch(self.lab.guest, options, self.record)
+            with watch.live(stack):
+                yield watch
+
+    def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
+        self.context = dict(fixture=kind, revealed=revealed, animated=animated, form=form)
+        command = ["shell", "am", "start", "-W", "--display", str(self.args.display),
+                   "-f", "0x10008000"]
+        if kind == "browser":
+            browser, url, loaded = self.browser
+            loaded.clear()
+            flags = f"form-{revealed}-{animated}-{signup}-{form}".lower()
+            command += ["-a", "android.intent.action.VIEW", "-p", browser, "-d", url + "#" + flags]
+        else:
+            command += ["-n", PACKAGE + "/.LabActivity", "--es", "case", kind,
+                        "--ez", "revealed", str(revealed).lower(), "--ez", "animated",
+                        str(animated).lower(), "--ez", "signup", str(signup).lower(),
+                        "--ei", "form", str(form)]
+        output = adb(self.args, *command)
+        require("Status: ok" in output, f"Could not start {kind} on the test display")
+        if kind == "browser":
+            require(loaded.wait(self.args.timeout), "Browser did not request the lab page")
+        if revealed:
+            # Give the newly launched app a chance to focus its already revealed editor.
+            time.sleep(0.5)
+
+    def form(self, watch, count=2, title=None):
+        browser = self.context["fixture"] == "browser"
+        watch.wait_for(lambda: len(fields(watch.nodes, browser)) == count
+                       and (not title or named(watch.nodes, title)))
+        with watch.changed:
+            return fields(watch.nodes, browser)
+
+    def toggle(self, watch, title):
+        watch.wait_for(lambda: named(watch.nodes, title))
+        watch.command(dict(node=named(watch.nodes, title), action="click"))
+        watch.wait_for(lambda: named(watch.nodes, "Reveal" if title == "Hide" else "Hide"))
+
+    def inspect(self, kind, revealed=False, animated=False):
+        self.launch(kind, revealed, animated)
+        with self.live() as watch:
+            password, ordinary = self.form(watch)
+            self.record(event="initial", focus=watch.focus, password=password,
+                        focused=[i for i, n in watch.nodes.items() if n.get("focused")])
+            if not revealed:
+                watch.timing.focus(password)
+                watch.sample("hidden-focused", password)
+                watch.timing.focus(ordinary)
+                watch.sample("hidden-unfocused", password)
+                self.toggle(watch, "Reveal")
+                password, ordinary = self.form(watch)
+            watch.timing.focus(password)
+            watch.sample("revealed-focused", password)
+            watch.timing.focus(ordinary)
+            watch.sample("revealed-unfocused", password)
+            if kind != "nested":
+                self.toggle(watch, "Hide")
+                watch.sample("hidden-again", self.form(watch)[0])
+        if kind == "nested":
+            with self.live() as fresh:
+                password, ordinary = self.form(fresh)
+                self.record(event="reconnect", masked=bool(fresh.nodes[password].get("password")))
+                fresh.timing.focus(password)
+                fresh.sample("revealed-focused", password)
+                fresh.timing.focus(ordinary)
+                fresh.sample("revealed-unfocused", password)
+
+    def timing(self):
+        self.launch("native")
+        with self.live() as watch:
+            password, ordinary = self.form(watch)
+            watch.command(dict(measure="focus", password=password, next=ordinary,
+                               button=named(watch.nodes, "Continue")))
+            watch.timing.focus(ordinary)
+            watch.command(dict(measure="begin"))
+            adb(self.args, "shell", "input", "-d", str(self.args.display), "text", "abcdefghij")
+            time.sleep(0.5)
+            watch.command(dict(measure="end", keys=10))
+
+    def forms(self):
+        self.launch("blank")
+        with self.live() as watch:
+            for number in range(1, 51):
+                kind = ("native", "compose", "web")[(number - 1) % 3]
+                signup = number > 25
+                self.launch(kind, signup=signup, form=number)
+                password, *ordinary = self.form(watch, 3 if signup else 2, f"Lab {kind} {number}")
+                watch.command(dict(measure="form", password=password, next=ordinary[0],
+                                   ordinary=ordinary))
+                self.toggle(watch, "Reveal")
+                self.toggle(watch, "Hide")
+                if signup:
+                    watch.timing.focus(ordinary[-1])
+                watch.command(dict(measure="form-end"))
+        for phase, (masked, total) in self.totals.items():
+            self.emit(event="forms", phase=phase, masked=masked, fields=total, forms=50)
+
+    def lists(self):
+        for kind in ("compose-list", "web-list"):
+            self.launch("blank")
+            with self.live() as watch:
+                watch.wait_for(lambda: named(watch.nodes, "Lab ready"))
+                self.context = dict(fixture=kind)
+                watch.command(dict(measure="marks"))
+                self.launch(kind)
+                for first in range(1, 1001, 5):
+                    watch.wait_for(lambda: named(watch.nodes, f"Lab rows {first}")
+                                   and len(fields(watch.nodes)) >= 5)
+                    if first < 996:
+                        watch.command(dict(node=named(watch.nodes, "Next rows"), action="click"))
+                time.sleep(0.5)
+                watch.command(dict(measure="marks"))
+
+    def run(self, selected):
+        if selected == "fields":
+            for kind in ("native", "compose", "web"):
+                self.inspect(kind)
+        elif selected == "revealed":
+            for kind in ("native", "compose", "web"):
+                for animated in (False, True):
+                    self.inspect(kind, True, animated)
+            with browser_page(self.args) as self.browser:
+                self.emit(event="browser", package=self.browser[0])
+                if self.browser[0]:
+                    try:
+                        self.inspect("browser")
+                        for animated in (False, True):
+                            self.inspect("browser", True, animated)
+                    except TimeoutError as error:
+                        self.emit(event="unavailable", fixture="browser", reason=str(error))
+                else:
+                    self.emit(event="unavailable", fixture="browser", reason="no supported browser")
+        elif selected == "nested":
+            self.inspect("nested")
+        elif selected == "forms":
+            self.forms()
+        elif selected == "timing":
+            self.timing()
+        elif selected == "lists":
+            self.lists()
+
+
+def run_cases(lab, args, emit):
+    require(args.adb and args.allow_accessibility,
+            "Use --adb SERIAL and confirm with --allow-accessibility")
+    require(args.case not in ("all", "lock") or args.allow_notifications,
+            "The lock fixture needs --allow-notifications")
+    require(adb(args, "shell", "pm", "path", PACKAGE).startswith("package:"),
+            "Install the standalone EmulatteLab APK first")
+    require(lab.guest.call("a11y.status")["revoked"] is False, "Sharing was revoked")
+    panels = lab.screens()
+    port = next((n for n in range(1, 16) if n not in panels), None)
+    require(port, "No available app panel")
+    panel = Namespace(command="create", port=port, width=720, height=1280, hz=60, timeout=args.timeout)
+    with ExitStack() as stack:
+        lab.change(panel)
+        args.display = lab.screens()[port]["id"]
+        stack.callback(lab.change, Namespace(command="remove", port=port,
+                                            display=args.display, timeout=args.timeout))
+        previous = adb(args, "shell", "getprop", "log.tag.EmulatteLab")
+        require(re.fullmatch(r"[A-Za-z0-9]*", previous), "Unexpected existing trace tag")
+        adb(args, "shell", "setprop", "log.tag.EmulatteLab", "DEBUG")
+        stack.callback(adb, args, "shell", "setprop", "log.tag.EmulatteLab", previous or "''")
+        stack.callback(adb, args, "shell", "am", "force-stop", PACKAGE)
+        cases = Cases(lab, args, emit)
+        for name in CASES if args.case == "all" else (args.case,):
+            emit(event="case", case=name)
+            if name == "lock":
+                from lab_pin import pin_case
+                pin_case(cases)
+            else:
+                cases.run(name)
+            emit(event="complete", case=name)
