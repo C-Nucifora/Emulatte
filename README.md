@@ -34,16 +34,17 @@ On 26 December 2026 we ran a development image headless from the command line wi
 
 For the first time, an agent started Android through the packaged app's windows. The [run on an M3 Pro](Docs/FirstRun.md#results-from-26-december-2026) used the developer engine and a development image. The agent installed a calculator and a notes app from APKs. Both opened in their own windows with their own Dock icons and took touch input. Typing and scrolling worked in the notes app. Resizing and rotating a window changed the app's layout.
 
-We found six faults.
+We found five faults in this session.
 
 1. On both starts before we installed any apps, **Applications** grew taller than its window when the list arrived. The sidebar and list were off screen. The window looked blank. This stopped after we installed both apps.
 2. An instance in an older disk layout showed "No readable record". We couldn't select, rename or remove it.
 3. With Android's confirmation behind another window, the Mac said only "Installing app…" and "Waiting for Android display 0…".
 4. On the first install Android asked "Allow Emulatte Guest Service to install apps?" even though the image should grant this on first boot.
-5. After we uncovered a window, a click could be lost while the old picture was still visible. We saw this when closing the game controls editor.
-6. At the default window size the two help paragraphs under **Runtime** in **Android Runtime** sat side by side. The left paragraph was right-aligned.
+5. At the default window size the two help paragraphs under **Runtime** in **Android Runtime** sat side by side. The left paragraph was right-aligned.
 
-The hosted Mac [window tests](Tests/UISmoke/README.md) use a simulated guest. These checks still need a Mac running a real Android guest.
+The same day, the [hosted window tests](Tests/UISmoke/README.md) and a review of the code revealed a separate fault. When a window is uncovered, for example when the game controls editor closes, the old picture stays visible until the first new frame appears. The app drops clicks in that gap. In one hosted run the window was ready 2.25 seconds after it became the key window. Nobody has timed the gap on a real Mac yet.
+
+The hosted tests use a simulated guest. These checks still need a Mac running a real Android guest.
 
 - VoiceOver
 - Downloading the Android image on first run
