@@ -283,7 +283,8 @@ struct LibraryView: View {
             ForEach(results) { tile($0, showsPackage: shared.contains($0.label)) }
           }
         }
-        .frame(maxWidth: .infinity)
+        // Measure the available width even when the old columns no longer fit.
+        .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: Int.self) { geometry in
           max(1, Int((geometry.size.width + gap) / (minimum + gap)))
         } action: { columns = $0 }
