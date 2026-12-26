@@ -3,6 +3,42 @@
 Run these checks from the repository root with Python 3.9 or later. They use
 the standard library. Neither runner boots Android.
 
+## Development lab
+
+Use a disposable, unlocked `userdebug` or `eng` image with a current developer
+engine. Keep Android System open for prompts. Close other display managers and
+accessibility sessions and disable automatic pause. Use a test account with
+synthetic text. Set `RUNTIME` to the private socket directory of the running
+engine and `SERIAL` to that same guest's adb serial. Every lab command checks
+the engine's features and Android's build type before acting. With `--adb` it
+also checks debuggability and compares build type and fingerprint. Two VMs
+from the same build can match, so check the serial yourself.
+
+Use a free app port from 1 to 15. The example adds a 720 by 1280 panel at
+60 Hz without creating a Mac window. Keep the logical Android ID returned
+by `create` for the other commands. Port and ID are different.
+
+```sh
+lab() { python3 -B Tests/Acceptance/lab.py --runtime "$RUNTIME" "$@"; }
+lab displays
+DISPLAY_ID=$(lab create 1 720 1280 60 | python3 -c 'import json,sys; print(json.load(sys.stdin)["display"]["id"])')
+lab displays
+lab launch "$DISPLAY_ID" com.android.settings
+lab launch "$DISPLAY_ID" com.android.settings com.android.settings.Settings
+```
+
+The guest accepts only launcher activities. Omit the activity for packages
+with one launcher. Use the package and full launcher class of your test app
+for the form checks. Normal RPCs use the device suite's 10 second timeout,
+adjustable with `--timeout` before the command. A display stays attached
+until you remove it. If creation times out, run `lab displays` to check.
+
+At the end, remove only the panel you created. Both port and ID must match.
+
+```sh
+lab remove 1 "$DISPLAY_ID"
+```
+
 ## Run the device suite
 
 Use a disposable, running guest. Unlock user 0. Disable automatic pause, close
