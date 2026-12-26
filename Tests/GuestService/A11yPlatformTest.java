@@ -28,6 +28,7 @@ final class A11yPlatformTest {
             reconnect();
             refresh();
             watch();
+            silentClick();
             announcements();
         } finally {
             BRIDGE.onDestroy();
@@ -295,6 +296,42 @@ final class A11yPlatformTest {
         check(!once().contains("snapshot"));
         GuestApplication.onCheck = () -> {};
         A11yEditor.current().finish();
+    }
+
+    private static void silentClick() throws Exception {
+        SystemClock.now = 0;
+        AccessibilityNodeInfo button = new AccessibilityNodeInfo(42, 81, "Hide");
+        show(button);
+        int[] turns = {0};
+        int clears = BRIDGE.clears;
+        A11ySession.stop = () -> {
+            A11yWatch watch = BRIDGE.watches.iterator().next();
+            switch (++turns[0]) {
+                case 1 -> {}
+                case 2 -> {
+                    int id = BRIDGE.ids.of(new A11yNode.Key(42, 81));
+                    JSONObject click = new JSONObject(Map.of("display", 7, "node", id,
+                            "grant", "test", "action", "click"));
+                    try {
+                        A11yActor.act(BRIDGE, click);
+                    } catch (RequestException e) {
+                        throw new AssertionError(e);
+                    }
+                    check(watch.schedule.next() == 100);
+                    SystemClock.now = 100;
+                }
+                case 3 -> {
+                    check(BRIDGE.clears == clears + 1 && watch.schedule.next() == 500);
+                    // Compose updates later without another accessibility event.
+                    button.text = "Reveal";
+                    SystemClock.now = 500;
+                }
+                default -> { return true; }
+            }
+            return false;
+        };
+        String wire = stream();
+        check(wire.contains("Hide") && wire.contains("Reveal") && BRIDGE.clears == clears + 2);
     }
 
     private static void announcements() throws Exception {
