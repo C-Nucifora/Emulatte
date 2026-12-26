@@ -810,7 +810,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         start("input", driver, "hid", "events", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         with running["input"].stdin, running["input"].stdout:
             exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
-                           resized, width, height, profile)
+                           resized, width, height, profile, output)
         gone("input", 30)
     if hosted:
         # The simulator replaced the display on the resized port. Reopen must

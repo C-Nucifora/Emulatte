@@ -76,6 +76,18 @@ func children(_ element: AXUIElement) -> [AXUIElement] {
   attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
 }
 
+func frame(_ element: AXUIElement) -> CGRect? {
+  var point = CGPoint.zero
+  var size = CGSize.zero
+  guard let origin = attribute(element, kAXPositionAttribute),
+    let bounds = attribute(element, kAXSizeAttribute),
+    AXValueGetValue(origin as! AXValue, .cgPoint, &point),
+    AXValueGetValue(bounds as! AXValue, .cgSize, &size),
+    size.width > 0, size.height > 0
+  else { return nil }
+  return CGRect(origin: point, size: size)
+}
+
 // SwiftUI can put a button's label in AXDescription instead of AXTitle.
 func buttonLabels(_ element: AXUIElement) -> [String]? {
   guard attribute(element, kAXRoleAttribute) as? String == kAXButtonRole else { return nil }
@@ -556,19 +568,31 @@ case "temporary-directory":
   print(FileManager.default.temporaryDirectory.path)
 case "image-key":
   print(P256.Signing.PrivateKey().publicKey.pemRepresentation)
+case "library-elements":
+  // Diagnostic only. Keep the rest of the tree even if a field is unavailable.
+  var rows: [[String: Any]] = []
+  func visit(_ element: AXUIElement) {
+    let role = attribute(element, kAXRoleAttribute) as? String ?? ""
+    let subrole = attribute(element, kAXSubroleAttribute) as? String ?? ""
+    let heading = [role, subrole].contains { $0.contains("Heading") || $0.contains("Header") }
+    if role == kAXStaticTextRole || role == kAXGroupRole || heading {
+      var row: [String: Any] = [
+        "role": role, "subrole": subrole, "title": title(element),
+        "description": attribute(element, kAXDescriptionAttribute) as? String ?? "",
+        "value": attribute(element, kAXValueAttribute) as? String ?? "",
+        "frame": NSNull(),
+      ]
+      if let rect = frame(element) {
+        row["frame"] = [rect.minX, rect.minY, rect.width, rect.height]
+      }
+      rows.append(row)
+    }
+    children(element).forEach(visit)
+  }
+  appWindows(pid_t(args[2])!).forEach(visit)
+  print(String(decoding: try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys]), as: UTF8.self))
 case "library-visible":
   let apps = Set(args.dropFirst(3))
-  func frame(_ element: AXUIElement) -> CGRect? {
-    var point = CGPoint.zero
-    var size = CGSize.zero
-    guard let origin = attribute(element, kAXPositionAttribute),
-      let bounds = attribute(element, kAXSizeAttribute),
-      AXValueGetValue(origin as! AXValue, .cgPoint, &point),
-      AXValueGetValue(bounds as! AXValue, .cgSize, &size),
-      size.width > 0, size.height > 0
-    else { return nil }
-    return CGRect(origin: point, size: size)
-  }
   for window in appWindows(pid_t(args[2])!) {
     guard let bounds = frame(window) else { continue }
     var rows = 0
