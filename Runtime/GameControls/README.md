@@ -161,9 +161,9 @@ A nonempty recording replaces the macro's steps in one edit. Undo restores the p
 
 ### Playing a macro
 
-**Repeat count** sets the total runs per press, from 1 to 999. Three digits keep a mistyped count from starting thousands of runs. The player reuses the same steps. Pressing again during playback queues one more sequence with the same count. The window shows how many runs follow the current one, including any queued sequence.
+**Repeat count** sets the total runs per press, from 1 to 999. Three digits keep a mistyped count from starting thousands of runs. The player reuses the same steps. With a count of 1, another press during playback queues one replay. With a higher count, extra presses do nothing until the last run ends. The window shows how many runs follow the current one.
 
-**Speed** divides each duration by 0.5, 1, 2 or 4. Waits can reach zero. Taps and swipes keep the recorder's 10 ms minimum. The player finishes at most one step per tick and sends the last swipe position before lifting. A slow display can stretch short steps.
+**Speed** divides each duration by 0.5, 1, 2 or 4. At half speed a 60 second hold or wait lasts 120 seconds. Waits can reach zero. Taps and swipes keep the recorder's 10 ms minimum. The player finishes at most one step per tick and sends the last swipe position before lifting. A slow display can stretch short steps.
 
 Android sets no single minimum that works for every game. Its [input tool](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/input/InputShellCommand.java) sends a tap with the same timestamp for down and up. For a swipe it sends moves during the requested time. Check fast gestures in the target game.
 

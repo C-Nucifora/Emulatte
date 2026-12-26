@@ -124,6 +124,20 @@ struct SwipeTests {
     #expect(!rig.engine.needsTicks)
   }
 
+  @Test func halfSpeedDoublesTheLongestHoldAndWait() throws {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)], steps: [.tap(at: point(0, 0), duration: 60), .wait(duration: 60)],
+      speed: .half)
+    var rig = try Rig([Control(id: "a", label: "Slow", kind: .macro(body))])
+    rig.send(.keyDown(Keys.r))
+    #expect(rig.tick(119.99).isEmpty)
+    #expect(rig.tick(120).phases == [.up])
+    rig.tick(239.99)
+    #expect(rig.engine.needsTicks)
+    rig.tick(240)
+    #expect(!rig.engine.needsTicks)
+  }
+
   @Test func maximumCountEndsWithoutAnotherPress() throws {
     let body = MacroControl(
       bindings: [.controller(.y)], steps: [.tap(at: point(0, 0), duration: 0.01)],

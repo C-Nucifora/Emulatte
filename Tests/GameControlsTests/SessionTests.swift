@@ -77,37 +77,48 @@ struct SessionTests {
     #expect(sink.sent == [[2: Spot(0, 0)], [2: Spot(1, 1)], [:]])
   }
 
-  private func repeatedTap() throws -> ControlsSession {
+  private func repeatedTap(count: Int) throws -> ControlsSession {
     let body = MacroControl(
-      bindings: [.key(Keys.r)], steps: [.tap(at: point(0, 0), duration: 0.1)], repeatCount: 2)
+      bindings: [.key(Keys.r)], steps: [.tap(at: point(0, 0), duration: 0.1)], repeatCount: count)
     return try makeSession([Control(id: "a", label: "Tap", kind: .macro(body))])
   }
 
-  @Test func countsQueuedRunsAndClearsProgressAfterTheLastLift() throws {
-    let session = try repeatedTap()
+  @Test(arguments: [1, 2, 999])
+  func onlySingleRunsQueueOneReplay(_ count: Int) throws {
+    let session = try repeatedTap(count: count)
     for _ in 0..<3 {
       #expect(press(session, Keys.r))
       #expect(lift(session, Keys.r))
     }
-    for left in (0...3).reversed() {
-      #expect(session.repeatingMacros == [.init(label: "Tap", repeatsLeft: left)])
-      session.tick(at: Double(4 - left) / 10)
+    let runs = count == 1 ? 2 : count
+    for run in 1...runs {
+      if count == 1 {
+        #expect(session.repeatingMacros.isEmpty)
+      } else {
+        #expect(session.repeatingMacros == [.init(label: "Tap", repeatsLeft: count - run)])
+        if run == count {
+          // A press in the final run must not add another sequence either.
+          #expect(press(session, Keys.r))
+          #expect(lift(session, Keys.r))
+        }
+      }
+      session.tick(at: Double(run) / 10)
     }
     #expect(session.repeatingMacros.isEmpty)
     #expect(!session.needsTicks)
-    #expect(sink.sent.count == 8)
+    #expect(sink.sent.count == runs * 2)
   }
 
   enum Stop: CaseIterable { case toggleKey, lostFocus, editor, appClosed, androidStopped }
 
   @Test(arguments: Stop.allCases)
-  func stopsCurrentAndQueuedRuns(_ reason: Stop) throws {
-    let session = try repeatedTap()
+  func stopsRepeatingPlayback(_ reason: Stop) throws {
+    let session = try repeatedTap(count: 3)
     #expect(press(session, Keys.r))
     #expect(lift(session, Keys.r))
     #expect(press(session, Keys.r))
     session.tick(at: 0.1)
-    #expect(session.repeatingMacros.first?.repeatsLeft == 2)
+    #expect(session.repeatingMacros.first?.repeatsLeft == 1)
     switch reason {
     case .toggleKey: #expect(press(session, session.toggleKey))
     case .lostFocus:

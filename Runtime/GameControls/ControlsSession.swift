@@ -115,7 +115,7 @@ public final class ControlsSession {
 
   public struct MacroProgress: Equatable, Sendable {
     public let label: String
-    /// Runs after the current one, including any queued press.
+    /// Runs after the current one.
     public let repeatsLeft: Int
   }
 
@@ -123,9 +123,7 @@ public final class ControlsSession {
     engine.states.indices.compactMap { index in
       guard let play = engine.states[index].playback, play.runCount > 1 else { return nil }
       let label = profile.controls[index].label
-      return MacroProgress(
-        label: label.isEmpty ? "Macro" : label,
-        repeatsLeft: play.repeatsLeft + (play.runsAgain ? play.runCount : 0))
+      return MacroProgress(label: label.isEmpty ? "Macro" : label, repeatsLeft: play.repeatsLeft)
     }
   }
   /// Fingers the controls have down.
