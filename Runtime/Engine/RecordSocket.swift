@@ -25,7 +25,9 @@ public final class OwnedDescriptor: Sendable {
     }
   }
 
-  deinit {
+  deinit { close() }
+
+  func close() {
     guard let descriptor = take() else { return }
     #if canImport(Darwin)
       Darwin.close(descriptor)
@@ -98,12 +100,18 @@ final class RecordSocket: Sendable {
     onEnd: @escaping @Sendable (EngineError) -> Void
   ) {
     self.socket = socket
+    // macOS ignores MSG_DONTWAIT when it sends.
+    _ = fcntl(socket.descriptor, F_SETFL, fcntl(socket.descriptor, F_GETFL) | O_NONBLOCK)
     let reads = DispatchQueue(label: "EngineClient.record.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: socket.descriptor, queue: reads)
     source.setEventHandler { self.receive(bodyLength, onRecord) }
     source.setCancelHandler {
       self.partial.withLock { $0 = Partial() }
       onEnd(self.end.withLock { $0 } ?? .closed)
+      // Close now, even if somebody keeps this object. On macOS a peer that is
+      // blocked in a send wakes only then. Nothing can queue a write any more, so
+      // this runs after the last one.
+      self.writes.async { self.socket.close() }
     }
     source.activate()
   }
@@ -130,7 +138,7 @@ final class RecordSocket: Sendable {
     end.withLock { end in
       guard end == nil else { return }
       end = reason
-      // Wakes the other side. The descriptor closes with this object.
+      // Tells a peer that reads. The cancel handler closes the descriptor.
       shutdown(socket.descriptor, Int32(SHUT_RDWR))
       source.cancel()
     }
