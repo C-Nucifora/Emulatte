@@ -9,11 +9,24 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
   private static let attached = "attached"
   private var apps: [String: Set<String>] = [:]
 
-  public init() {}
+  private var rebuilding: Bool?
+  public var needsInventory: Bool { rebuilding == true }
+
+  public init(rebuilding: Bool = false) {
+    self.rebuilding = rebuilding ? true : nil
+  }
+
+  /// A damaged ledger cannot tell us which external apps shared a launcher.
+  /// Require fresh inventories from both kinds of owner before any cleanup.
+  public mutating func finishRecovery(managed: Set<String>) {
+    guard needsInventory, apps[Self.attached] != nil, managed.isSubset(of: apps.keys) else { return }
+    rebuilding = nil
+  }
 
   /// Lists from before every spelling of an activity counted as one app.
   public init(from decoder: any Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
+    rebuilding = try values.decodeIfPresent(Bool.self, forKey: .rebuilding)
     apps = try values.decode([String: Set<String>].self, forKey: .apps).mapValues(Self.canonical)
   }
 
@@ -38,6 +51,10 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
   public mutating func record(
     _ listed: Set<String>, instance: String?, confirming missing: Set<String>? = nil
   ) -> Step {
+    if needsInventory {
+      apps[instance ?? Self.attached] = Self.canonical(listed)
+      return .done
+    }
     guard let instance else {
       replaceAttached(listed)
       return .done
@@ -67,6 +84,7 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
   public mutating func forget(
     _ removed: Set<String>, instance: String, removeLauncher: (String) throws -> Void
   ) {
+    guard !needsInventory else { return }
     for id in apps[instance, default: []].intersection(Self.canonical(removed)) {
       do {
         try removeLauncher(id)
@@ -78,6 +96,7 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
   /// Release every claim when the instance goes to the Trash. A failed move
   /// keeps its claim for another try. Returns whether nothing is left.
   public mutating func forget(instance: String, removeLauncher: (String) throws -> Void) -> Bool {
+    guard !needsInventory else { return false }
     forget(apps[instance, default: []], instance: instance, removeLauncher: removeLauncher)
     guard apps[instance]?.isEmpty != false else { return false }
     apps[instance] = nil
@@ -86,11 +105,13 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
 
   /// The instances whose launchers are left over.
   public func deleted(where isDeleted: (String) -> Bool) -> [String] {
-    apps.keys.filter { $0 != Self.attached && isDeleted($0) }.sorted()
+    guard !needsInventory else { return [] }
+    return apps.keys.filter { $0 != Self.attached && isDeleted($0) }.sorted()
   }
 
   /// Takes one instance's claims from a copy that removed launchers meanwhile.
   public mutating func adopt(_ instance: String, from other: LauncherLedger) {
+    guard !needsInventory, !other.needsInventory else { return }
     apps[instance] = other.apps[instance]
   }
 }

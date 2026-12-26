@@ -3,7 +3,6 @@ import AppLaunchers
 import PlayerCore
 import OSLog
 import PlayerWindows
-import RecordIO
 
 /// Keeps the launchers and icons in step with the apps Android lists.
 extension LibraryModel {
@@ -151,18 +150,29 @@ extension LibraryModel {
     let apps = session.library
     let owner = session.launcherOwner
     // A switch can cancel even the first icon lookup. Save this owner's claim now.
-    var ledger = Self.launcherLedger
-    let step = ledger.record(
-      Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous)
-    Self.launcherLedger = ledger
-    let deleted = ledger.deleted(where: Self.isGone)
+    let previousLedger = Self.launcherLedger
+    var ledger: LauncherLedger
+    switch previousLedger {
+    case .missing: ledger = LauncherLedger()
+    case .valid(let saved): ledger = saved
+    case .damaged: ledger = LauncherLedger(rebuilding: true)
+    }
+    var step = ledger.record(
+      Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
+    )
+    if ledger.needsInventory, let owners = try? InstanceStore().launcherOwners() {
+      ledger.finishRecovery(managed: owners)
+    }
+    let saved = previousLedger.canReplace && saveLedger(ledger)
+    if !saved { step = .done }
+    let deleted = saved ? ledger.deleted(where: Self.isGone) : []
     if case .remove(let removed, _) = step {
       pendingLauncherRemoval = removed
     } else {
       pendingLauncherRemoval = nil
     }
     launcherRecheck = nil
-    syncTask = launcherWork.run { [self, ledger] in
+    syncTask = launcherWork.run { [self, ledger, step] in
       defer {
         if !Task.isCancelled {
           syncTask = nil
@@ -229,13 +239,20 @@ extension LibraryModel {
     }
   }
 
-  private static var launcherLedger: LauncherLedger {
-    get {
-      UserDefaults.standard.data(forKey: ledgerKey).flatMap {
-        try? CheckedJSON($0, bytes: $0.count).decode(LauncherLedger.self)
-      } ?? LauncherLedger()
+  private static var launcherLedger: SavedRecord<LauncherLedger> {
+    .launcherLedger(ledgerKey)
+  }
+
+  @discardableResult
+  private func saveLedger(_ ledger: LauncherLedger) -> Bool {
+    guard Self.launcherLedger.canReplace else { return false }
+    guard let data = try? SavedRecord<LauncherLedger>.ledgerData(ledger) else {
+      error = LibraryFailure("Couldn’t save the launcher list",
+                             "The list was too large. Emulatte left your launchers in place.")
+      return false
     }
-    set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: ledgerKey) }
+    UserDefaults.standard.set(data, forKey: Self.ledgerKey)
+    return true
   }
 
   nonisolated static func forgetPlacement(
@@ -267,7 +284,7 @@ extension LibraryModel {
   func trashLaunchers(
     of folder: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
   ) async throws {
-    let ledger = Self.launcherLedger
+    guard let ledger = Self.launcherLedger.value, !ledger.needsInventory else { return }
     let (updated, complete) = try await Self.offPool {
       var updated = ledger
       let complete = updated.forget(instance: folder.path) { id in
@@ -281,9 +298,9 @@ extension LibraryModel {
       return (updated, complete)
     }
     // Another list can have arrived for the instance that runs.
-    var latest = Self.launcherLedger
+    guard var latest = Self.launcherLedger.value, !latest.needsInventory else { return }
     latest.adopt(folder.path, from: updated)
-    Self.launcherLedger = latest
+    saveLedger(latest)
     if !complete {
       throw PlayerError("The Android instance is in the Trash. Emulatte couldn’t move all its app launchers or window positions to the Trash.")
     }
@@ -292,7 +309,7 @@ extension LibraryModel {
   private func removeUninstalled(
     _ removed: Set<String>, instance: String, ledger: LauncherLedger, record: SessionRecord
   ) async {
-    guard let task = syncTask else { return }
+    guard let task = syncTask, Self.launcherLedger.value == ledger else { return }
     let updated = try? await Self.offPool {
       var updated = ledger
       updated.forget(removed, instance: instance) { id in
@@ -307,9 +324,9 @@ extension LibraryModel {
     }
     // A new list may have named these apps again while removal was in flight.
     guard let updated, !Task.isCancelled, record.id == session.record?.id else { return }
-    var latest = Self.launcherLedger
+    guard var latest = Self.launcherLedger.value, !latest.needsInventory else { return }
     latest.adopt(instance, from: updated)
-    Self.launcherLedger = latest
+    saveLedger(latest)
   }
 
   /// A launcher whose code is not this copy of Emulatte's never gets a session.
@@ -334,7 +351,7 @@ extension LibraryModel {
         }
         guard isFirst, process.isTerminated, let fresh else {
           throw PlayerError(
-            "Emulatte refused a launcher that does not match its own. Open the app from Applications in Emulatte.")
+            "Emulatte refused a launcher that does not match its own. In Emulatte, click Applications in the sidebar, then double-click the app.")
         }
         _ = try await NSWorkspace.shared.openApplication(
           at: fresh.url, configuration: NSWorkspace.OpenConfiguration())

@@ -5,6 +5,7 @@
 #endif
 import Foundation
 import ImageStore
+import RecordIO
 
 /// The app's own file about one Android instance, `Instance.json` in the
 /// instance's folder beside the engine's files. The engine leaves it alone.
@@ -12,6 +13,13 @@ import ImageStore
 /// The folder's name is the instance's identity. It stays the same through every
 /// update, unlike the digest of the images.
 public struct InstanceRecord: Codable, Equatable, Sendable {
+  static let fileBytes = 4 << 20
+
+  @discardableResult
+  static func checkSize(_ data: Data) throws -> CheckedJSON {
+    try CheckedJSON(data, bytes: fileBytes, values: 65_536)
+  }
+
   public static let fileName = "Instance.json"
   static let setAsideName = "Instance.json.set-aside"
   public static let currentFormat = 1
@@ -148,12 +156,12 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
 extension InstanceRecord {
   public func setting<Value: Decodable>(_ key: String, as type: Value.Type = Value.self) -> Value? {
     guard let value = settings[key], let data = try? JSONEncoder().encode(value) else { return nil }
-    return try? CheckedJSON(data, bytes: data.count).decode(type)
+    return try? Self.checkSize(data).decode(type)
   }
 
   public mutating func set<Value: Encodable>(_ value: Value, for key: String) throws {
     let data = try JSONEncoder().encode(value)
-    settings[key] = try CheckedJSON(data, bytes: data.count).decode(JSONValue.self)
+    settings[key] = try Self.checkSize(data).decode(JSONValue.self)
   }
 
   private static let lock = NSLock()
@@ -216,14 +224,23 @@ extension InstanceRecord {
     case .unsafe: throw PlayerError(InstanceText.unsafeRecord)
     case .present: break
     }
-    guard let data = FileManager.default.contents(atPath: file.path) else {
+    let document: CheckedJSON
+    do {
+      document = try checkSize(RecordFile.read(file, limit: fileBytes))
+    } catch JSONScan.Failure.tooLarge {
+      throw PlayerError(
+        "Emulatte can’t open this Android because its settings file is larger than Emulatte reads. Restore Instance.json from a backup.")
+    } catch JSONScan.Failure.malformed {
+      throw PlayerError(
+        "Emulatte can’t read this Android’s settings file, Instance.json. Restore it from a backup or move it out of the folder to start with fresh settings. Your apps and data are separate.")
+    } catch {
       throw PlayerError(
         "Emulatte can’t read this Android’s settings file, \(fileName). Check the file’s permissions in the Finder.")
     }
-    guard let record = try? CheckedJSON(data, bytes: data.count).decode(InstanceRecord.self, dates: .iso8601) else {
+    guard let record = try? document.decode(InstanceRecord.self, dates: .iso8601) else {
       // A future format may also change fields required by this version.
       struct Header: Decodable { let format: Int }
-      if let header = try? CheckedJSON(data, bytes: data.count).decode(Header.self), header.format > currentFormat {
+      if let header = try? document.decode(Header.self), header.format > currentFormat {
         return .newer
       }
       throw PlayerError(
@@ -240,7 +257,9 @@ extension InstanceRecord {
   public func write(in folder: URL) throws {
     let file = folder.appending(path: Self.fileName)
     do {
-      try Self.encoder.encode(self).write(to: file, options: .atomic)
+      let data = try Self.encoder.encode(self)
+      try Self.checkSize(data)
+      try data.write(to: file, options: .atomic)
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     } catch {
       throw PlayerError(
@@ -255,7 +274,7 @@ extension InstanceRecord {
     defer { Self.lock.unlock() }
     let file = folder.appending(path: Self.fileName)
     guard let expected = try? Self.encoder.encode(self),
-      FileManager.default.contents(atPath: file.path) == expected
+      (try? RecordFile.read(file, limit: Self.fileBytes)) == expected
     else { return false }
     return unlink(file.path) == 0
   }

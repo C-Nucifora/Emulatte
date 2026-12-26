@@ -23,6 +23,7 @@ final class WindowControls {
   private let defaults = UserDefaults.standard
   private var files: ProfileFiles?
   private var loading: Task<Void, Never>?
+  private var importFailed = false
   private var opening: Task<Void, Never>?
   private var session: ControlsSession?
   private var events: ControlsEvents?
@@ -73,7 +74,11 @@ final class WindowControls {
       } catch {
         guard !Task.isCancelled else { return }
         self?.startSession(ControlProfile(name: title))
-        self?.onError?(error)
+        if error is ProfileFiles.LegacyImportFailure {
+          self?.importFailed = true
+        } else {
+          self?.onError?(error)
+        }
       }
     }
   }
@@ -173,6 +178,11 @@ final class WindowControls {
       let contents = await files.openEditor()
       guard let self, !Task.isCancelled, self.session != nil else { return }
       let document = ProfileDocument(files: files, contents: contents)
+      if self.importFailed, contents.saved?.origin != .user {
+        let reason = "Emulatte couldn’t import your previous game controls. You can set up new controls in the editor."
+        document.message = [document.message, reason].compactMap { $0 }.joined(separator: " ")
+        self.importFailed = false
+      }
       let editor = ControlsEditorWindow(
         document: document, input: self.input,
         displaySize: self.input.sourceSize == .zero ? size : self.input.sourceSize,
