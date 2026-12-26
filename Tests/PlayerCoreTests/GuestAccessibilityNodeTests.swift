@@ -150,6 +150,40 @@ struct GuestAccessibilityNodeTests {
     }
   }
 
+  @Test(arguments: [8192, 8193])
+  func limitsLinkedValuesInUTF16(_ length: Int) throws {
+    let value = String(repeating: "📖", count: 4096) + (length == 8192 ? "" : "x")
+    let text = try node("""
+      "role":"text","value":"\(value)","links":[{"start":0,"end":2,"action":1}],
+      "actions":[{"id":1,"label":"Book"},{"id":2,"label":"Save"}]
+      """)
+    let offered = GuestAccessibilityActions(text)
+    #expect(text.value == value)
+    #expect(offered.menu.map(\.name) == ["Save"])
+    #expect(offered.incomplete == (length > 8192))
+    #expect(offered.links.map(\.text) == (length == 8192 ? ["📖"] : []))
+    #expect(offered.menuLinks == offered.links)
+
+    let plain = try node(#""role":"text","value":"\#(value)","actions":["expand"]"#)
+    #expect(!GuestAccessibilityActions(plain).incomplete)
+  }
+
+  @Test func skipsThousandsOfSpansInsideOneOversizedCharacter() throws {
+    let character = "a" + String(repeating: "\u{301}", count: 16_384)
+    let spans = (1...4096).map {
+      #"{"start":\#($0),"end":\#($0 + 1),"action":1}"#
+    }.joined(separator: ",")
+    let end = character.utf16.count
+    let text = try node("""
+      "role":"text","value":"\(character)!",
+      "links":[\(spans),{"start":\(end),"end":\(end + 1),"action":2}],
+      "actions":[{"id":1,"label":"Inside"},{"id":2,"label":"After"}]
+      """)
+    let offered = GuestAccessibilityActions(text)
+    #expect(offered.incomplete && offered.links.isEmpty && offered.menuLinks.isEmpty)
+    #expect(offered.menu.isEmpty)
+  }
+
   @Test(arguments: [64, 65, 25_171])
   func boundsLinksInReadingOrder(count: Int) throws {
     let ids = (1...count).reversed()
