@@ -159,13 +159,15 @@ public enum AppLauncher {
 
   /// Removing an instance is reversible. Return the bundle ID even if the
   /// launcher has already gone, so its window placement can go with it.
-  public static func trash(package: String, activity: String, in directory: URL) throws -> String {
+  public static func trash(package: String, activity: String, in directory: URL) throws
+    -> (bundleID: String, appID: String)
+  {
     let identity = try LauncherIdentity(package: package, activity: activity)
     if let folder = try LockedFolder(for: identity, in: directory, create: false) {
       defer { folder.unlock() }
       try folder.removeLauncher(of: identity, trash: true, isCurrent: { true })
     }
-    return identity.bundleIdentifier
+    return (identity.bundleIdentifier, identity.package + "/" + identity.activity)
   }
 
   /// Whether `process` is running the launcher at `url`, and that launcher is
