@@ -80,6 +80,18 @@ struct ControlsAlignmentTests {
       let snap = try #require(game.item(withTitle: "Snap to Controls"))
       #expect(snap.state == .on)
       #expect(game.item(withTitle: "Align Controls")?.submenu == nil)
+      // An external write between displaying the checkmark and selecting the item.
+      snapping.enabled = false
+      let toggle = try #require(snap.action)
+      let switchedOff = NSApplication.shared.sendAction(toggle, to: snap.target, from: snap)
+      #expect(switchedOff)
+      #expect(snap.state == .off)
+      #expect(!snapping.enabled)
+      snapping.enabled = true
+      let switchedOn = NSApplication.shared.sendAction(toggle, to: snap.target, from: snap)
+      #expect(switchedOn)
+      #expect(snap.state == .on)
+      #expect(snapping.enabled)
       game.performActionForItem(at: game.index(of: snap))
       #expect(!snapping.enabled)
       #expect(!model.document.history.canUndo)
@@ -158,6 +170,48 @@ struct ControlsAlignmentTests {
     #expect(model.draft.controls[1] == profile.controls[1])
   }
 
+  @Test func updatingTheGameMenuKeepsTheTrackedItems() throws {
+    _ = NSApplication.shared
+    let model = editor(profile, .shared)
+    let window = ControlsProfileWindow(
+      contentRect: CGRect(origin: .zero, size: size),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.editor = model
+    let game = NSMenu(title: "Game")
+    let menu = ControlsAlignmentMenu { window }
+    menu.install(in: game)
+    model.selection = "a"
+    menu.menuNeedsUpdate(game)
+    let align = try #require(game.item(withTitle: "Align Controls"))
+    let axes = try #require(align.submenu)
+    let rows = try #require(axes.item(withTitle: "Match Row With")?.submenu)
+    let columns = try #require(axes.item(withTitle: "Match Column With")?.submenu)
+    let first = try #require(rows.items.first)
+    menu.menuNeedsUpdate(game)
+    #expect(align.submenu === axes)
+    #expect(axes.item(withTitle: "Match Row With")?.submenu === rows)
+    #expect(axes.item(withTitle: "Match Column With")?.submenu === columns)
+    #expect(rows.items.first === first)
+
+    var renamed = profile.controls[1]
+    renamed.label = "Run"
+    model.update(renamed)
+    menu.menuNeedsUpdate(game)
+    #expect(rows.items.first === first)
+    #expect(first.title == "Run")
+    #expect(columns.items.map(\.title) == ["Run"])
+    model.add(.fire)
+    menu.menuNeedsUpdate(game)
+    #expect(rows.items.map(\.title) == ["Tap", "Run"])
+    model.undo()
+    model.selection = "b"
+    menu.menuNeedsUpdate(game)
+    #expect(align.submenu === axes)
+    #expect(rows.items.map(\.title) == ["Tap"])
+    #expect(
+      rows.items.first?.representedObject as? ControlGuide == ControlGuide(.row, reference: "a"))
+  }
+
   @Test func blockedStickNamesTheProblemAndMenuDistinguishesDuplicates() throws {
     _ = NSApplication.shared
     let point = ControlPoint(x: 0.98, y: 0.03)
@@ -182,8 +236,8 @@ struct ControlsAlignmentTests {
     menu.menuNeedsUpdate(game)
     let axes = try #require(game.item(withTitle: "Align Controls")?.submenu)
     let rows = try #require(axes.item(withTitle: "Match Row With")?.submenu)
-    #expect(Set(rows.items.map(\.title)).count == 2)
-    #expect(rows.items.allSatisfy { $0.title.contains(ControlsEditorNames.position(point)) })
+    let title = "Tap (\(ControlsEditorNames.position(point)))"
+    #expect(rows.items.map(\.title) == [title + " [1]", title + " [2]"])
     rows.performActionForItem(at: 0)
     #expect(model.alignmentProblem == "Move can’t fit on Tap’s row")
     #expect(messages == ["Move can’t fit on Tap’s row"])
