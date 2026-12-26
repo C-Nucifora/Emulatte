@@ -81,6 +81,7 @@ final class RecordSocket: Sendable {
   private let source: any DispatchSourceRead
   private let writes = DispatchQueue(label: "EngineClient.record.write", qos: .userInteractive)
   private let end = Mutex<EngineError?>(nil)
+  private let stallLimit: Duration
 
   private struct Partial {
     var bytes: [UInt8] = []
@@ -95,13 +96,15 @@ final class RecordSocket: Sendable {
   /// follow a record, or nil to end the connection. `onEnd` is called once, after
   /// the last record. An error thrown by `onRecord` ends the connection.
   init(
-    _ socket: OwnedDescriptor, bodyLength: @escaping @Sendable ([UInt8]) -> Int? = { _ in 0 },
+    _ socket: OwnedDescriptor, stallLimit: Duration = LinkLimits.linkStall,
+    bodyLength: @escaping @Sendable ([UInt8]) -> Int? = { _ in 0 },
     onRecord: @escaping @Sendable (RecordSocket, Record) throws(EngineError) -> Void,
     onEnd: @escaping @Sendable (EngineError) -> Void
   ) {
     self.socket = socket
+    self.stallLimit = stallLimit
     // macOS ignores MSG_DONTWAIT when it sends.
-    _ = fcntl(socket.descriptor, F_SETFL, fcntl(socket.descriptor, F_GETFL) | O_NONBLOCK)
+    socket.setNonBlocking()
     let reads = DispatchQueue(label: "EngineClient.record.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: socket.descriptor, queue: reads)
     source.setEventHandler { self.receive(bodyLength, onRecord) }
@@ -146,18 +149,26 @@ final class RecordSocket: Sendable {
 
   private func write(_ bytes: [UInt8], passing passed: OwnedDescriptor?) {
     var sent = 0
+    var stalled: SuspendingClock.Instant?
     while sent < bytes.count, end.withLock({ $0 == nil }) {
       // The descriptor goes with the first byte, and only once.
       let count = Self.send(
         bytes[sent...], passing: sent == 0 ? passed?.descriptor : nil, on: socket.descriptor)
       if count >= 0 {
         sent += count
+        stalled = nil
         continue
       }
       switch errno {
       case EINTR: continue
       // The other side reads slowly, or macOS is briefly out of socket buffers.
-      case EAGAIN, ENOBUFS: usleep(1000)
+      case EAGAIN, ENOBUFS:
+        let since = stalled ?? .now
+        stalled = since
+        guard SuspendingClock.now - since < stallLimit else {
+          return finish(.noReply(command: "a connection that nobody reads"))
+        }
+        usleep(1000)
       case EPIPE, ECONNRESET: return finish(.disconnected)
       case let code: return finish(.transport(code: code))
       }
