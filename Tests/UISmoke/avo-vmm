@@ -450,4 +450,12 @@ def main():
 
 
 if __name__ == "__main__":
+    # The UI walk can give this simulator replies from the forthcoming engine.
+    fixture = Path(os.environ.get("SMOKE_TRACE", os.devnull) + ".instance")
+    if fixture.exists():
+        FEATURES = " ".join(dict.fromkeys((FEATURES + " instance-held").split()))
+        if sys.argv[1:2] == ["state"] and fixture.read_text() == "held":
+            folder = Path(sys.argv[sys.argv.index("--instance") + 1])
+            print(instances.state_line(folder), "held=yes")
+            sys.exit(0)
     main()

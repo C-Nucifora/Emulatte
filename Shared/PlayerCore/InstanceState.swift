@@ -11,6 +11,8 @@ import ImageStore
 public enum EngineWord {
   /// The `disks-<n>` layout, `state`, `--label` and exit 81.
   public static let instanceState = "instance-state"
+  /// The engine reports when an instance is in use and checks the start before confirmation.
+  public static let instanceHeld = "instance-held"
   /// `update`, `--revert`, `update-confirm`, exit 80 and 82.
   public static let updatesInPlace = "updates-in-place"
   /// The engine can refuse to revert a release that has ever started.
@@ -63,6 +65,10 @@ public struct InstanceState: Equatable, Sendable {
   public let started: Bool?
   /// Whether the engine holds this instance. Older engines omit this field.
   public let held: Bool?
+  func isHeld(by engine: Set<String>) -> Bool {
+    engine.contains(EngineWord.instanceHeld) && held == true
+  }
+
   /// Nil with `boot=orange`.
   public let android: Android?
   /// The highest index that a confirmed release of this instance had.

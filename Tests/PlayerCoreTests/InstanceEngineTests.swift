@@ -157,6 +157,43 @@ struct InstanceEngineTests {
     #expect(try calls(folder) == ["update \(folder.path) --instance \(folder.path) --avb-key \(folder.path)"])
   }
 
+  @Test func aHeldFolderCannotBeChangedEvenAfterTheDialogOpens() throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo 'instance-state verified-boot updates-in-place instance-held' ;;
+        state) echo '\(InstanceStateTests.pending(attempts: 1)) held=yes' ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let record = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
+    #expect(try tools.snapshot(of: record.id).inUse)
+    #expect(throws: PlayerError.self) { try tools.rename(entry, to: "Work") }
+    #expect(throws: PlayerError.self) { try tools.setAside(entry.folder) }
+    #expect(throws: PlayerError.self) { try tools.checkRemoval(entry) }
+    let next = TestRelease.make(2)
+    let release = ImageRelease(
+      version: "2", sequence: 2, identity: next.identity, hashes: [:], android: next.android,
+      minimumReplaceableSequence: 1)
+    #expect(throws: PlayerError.self) { try tools.selectForFirstStart(release, of: record.id) }
+    for name in InstanceEngine.systemImages {
+      try Data([1]).write(to: folder.appending(path: name))
+    }
+    let update = #expect(throws: PlayerError.self) {
+      try tools.update(record.id, images: folder, release: release)
+    }
+    #expect(update?.message == UpdateDecision.Refusal.inUse.explanation)
+    let failure = #expect(throws: PlayerError.self) {
+      try tools.revert(record.id, automatic: false, current: 2)
+    }
+    #expect(failure?.message == UpdateDecision.Refusal.inUse.explanation)
+    #expect(try calls(folder).allSatisfy { !$0.hasPrefix("update ") })
+    #expect(try InstanceRecord.read(in: entry.folder) == record)
+  }
+
   @Test func automaticRevertsRecheckTheDisksAndNeverFallBack() throws {
     for (features, state, commands) in [
       ("", "started=no", 0), ("guarded-revert", "", 0), ("guarded-revert", "started=yes", 0),

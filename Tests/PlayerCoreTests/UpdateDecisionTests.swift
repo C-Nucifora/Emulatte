@@ -40,6 +40,12 @@ struct UpdateDecisionTests {
       developerEngine: developer)
   }
 
+  @Test func aHeldInstanceDoesNotOfferAnUpdate() throws {
+    let held = try state("state=confirmed current=1 boot=green key=\(TestRelease.key) held=yes")
+    #expect(decide(offered(6), held, engine: words.union(["instance-held"])) == .refused(.inUse))
+    #expect(decide(offered(6), held) == .inPlace)
+  }
+
   @Test func aNewerReleaseInTheSameChainUpdatesInPlace() throws {
     #expect(decide(offered(6), try state()) == .inPlace)
     #expect(decide(offered(6, patch: "2027-01-05", from: 5), try state()) == .inPlace)
