@@ -137,8 +137,10 @@ def walk(driver, program, output, home, stack):
         record = json.loads(session.read_text())
         return record["instance"], record["id"]
 
-    def ended(name):
-        observe(f"{name} quit", lambda: running[name].poll(), lambda status: status is not None)
+    def ended(name, *, killed=False):
+        status = observe(f"{name} quit", lambda: running[name].poll(), lambda code: code is not None)
+        if not killed:
+            check(status == 0, f"{name} exited with {status}")
 
     def ask_to_replace(name, other, before, label="Plum"):
         """The launcher asks, and the start that ran before it opened goes on running."""
@@ -193,7 +195,7 @@ def walk(driver, program, output, home, stack):
     tool("click", running["first"].pid, "Stop and Open")
     observe("The second instance stops", active, lambda name: name != second)
     running["first"].kill()
-    ended("first")
+    ended("first", killed=True)
     observe("The switch finishes without its launcher", active, lambda name: name == first)
     observe("One more start", starts, lambda names: names == [first, second, first])
     ended("second")
