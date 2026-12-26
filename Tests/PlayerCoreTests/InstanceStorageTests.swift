@@ -126,6 +126,7 @@ struct InstanceStorageTests {
     let finish = try #require(await iterator.next())
     let declined = await reader.usage(other, state: nil)
     finish(usage)
+    release.finish()
     try #require(declined == nil)
     #expect(await request.value == usage)
   }
