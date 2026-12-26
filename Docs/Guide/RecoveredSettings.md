@@ -7,6 +7,8 @@ In Finder, press Shift-Command-G and enter `~/Library/Application Support/Emulat
 ## Check what changed
 
 - If Emulatte reset the connection or startup settings, open **Android Runtime**. Select your instance again and check the settings before starting Android.
+- If **Match this Mac** is off for existing and new Android instances, open **Android Runtime**. Under **Match this Mac**, turn on the settings you want.
+- If Emulatte couldn't read the launcher list, start each available Android instance to rebuild it. Stop each one before starting the next.
 - If Emulatte reset sharing, open **Sharing** and turn on only the features you want. If it lost your accessibility choice, [allow access again](VoiceOver.md).
 - If Emulatte moved an oversized instance settings file, the instance can appear as **Android**. Check its ID. Its other settings and version details reset. Your Android apps and data stay in place.
 - If Emulatte couldn't save a copy, it leaves the original in place. Follow the alert, then try saving again. If the alert asks for more space, [free space on your Mac](Storage.md).

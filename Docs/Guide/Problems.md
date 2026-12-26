@@ -8,7 +8,7 @@ Open **Android Runtime** in the library. If you closed the library, click Emulat
 | An app window went blank after going back | Choose **File > Reopen App** in that window. |
 | An app won't open from the Dock | If Emulatte is switching instances, wait for it to finish and try again. If you moved or copied the launcher, open the app from **Applications** in the library instead. |
 | A launcher belongs to an instance you removed or set aside | Choose **Move to Trash** to remove the launcher. If you restore the instance, open the app from the library to make a new launcher. |
-| Emulatte can't read a saved setting | Click **Show in Finder**. [Check which settings changed](RecoveredSettings.md) before starting Android. |
+| **Emulatte couldn’t read saved settings** | Click **Show in Finder**. [Check which settings changed](RecoveredSettings.md) before starting Android. |
 | The app details or game data list were too large | Close the window. Select the app in **Applications** and choose **File > Get Info** again. The game files you saw may be from the last successful check. |
 | **This Android instance can't start** | Use **Show in Finder** to identify the folder. Restore the whole instance from a backup if possible. **Set Aside and Start Fresh…** keeps the old folder and starts with empty data. It won't recover the old apps. |
 | **This copy of Emulatte is incomplete. Reinstall Emulatte.** | Reinstall the Mac app. Keep your instance folders intact. |
