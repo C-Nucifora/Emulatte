@@ -383,6 +383,15 @@ class ImagePackageTests(unittest.TestCase):
                 "verify", str(self.package), "--public-key", str(self.public), "--installed-sequence", "2"])
         self.assertIn("older", str(failure.exception))
 
+    def test_build_refuses_sparse_super_even_with_matching_facts(self):
+        images, facts = self.folder / "images", self.folder / "facts.json"
+        shutil.copytree(self.images, images)
+        (images / "super.img").write_bytes(bytes.fromhex("3aff26ed") + bytes(4096))
+        image_fixture.write_facts(images, facts, image_fixture.android_key(), 1000)
+        with self.assertRaisesRegex(image_package.PackageError, "super.img is Android sparse.*release.py"):
+            build(images, self.folder / "out", self.key, facts=facts)
+        self.assertFalse((self.folder / "out").exists())
+
     def test_build_refuses_bad_inputs(self):
         images = self.folder / "images"
         shutil.copytree(self.images, images)
