@@ -524,6 +524,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
 
     if send_input:
         wait("Core Graphics allows posting. Initial pointer", lambda: tool("hid", "pointer"))
+        import accessibility
+        accessibility.walk(home, start, running, wait, tool, gone)
 
     # The development build has no bundled engine. Give a disposable copy
     # the two paths a packaged app uses to decide whether to show setup.

@@ -24,6 +24,7 @@ func isObservation() -> Bool {
     "instance-state", "toggle-state", "sheets", "row-state", "button-state", "button-selection",
     "name-value", "alert-ready", "full-screen-state", "window-texts", "focused-window",
     "library-visible", "macro-fields", "macro-speed-state": return true
+  case "android-snapshot": return true
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
@@ -81,15 +82,24 @@ func describeElement(_ element: AXUIElement) -> String {
     + " description=\(string(kAXDescriptionAttribute))"
 }
 
-func attribute(_ element: AXUIElement, _ key: String, required: Bool = false) -> CFTypeRef? {
+func attribute(
+  _ element: AXUIElement, _ key: String, required: Bool = false, parameter: CFTypeRef? = nil
+) -> CFTypeRef? {
   var result: CFTypeRef?
-  let status = AXUIElementCopyAttributeValue(element, key as CFString, &result)
+  let status: AXError
+  if let parameter {
+    status = AXUIElementCopyParameterizedAttributeValue(element, key as CFString, parameter, &result)
+    if !required && status == .parameterizedAttributeUnsupported { return nil }
+    guard status != .success || result != nil else { unavailable(["Empty reply for \(key)"]) }
+  } else {
+    status = AXUIElementCopyAttributeValue(element, key as CFString, &result)
+  }
   if isObservation() {
     switch status {
     case .success: break
     case .attributeUnsupported, .noValue:
       // Optional labels and the children of leaves can be absent.
-      if !required && key != kAXRoleAttribute && key != kAXWindowsAttribute { return nil }
+      if parameter == nil && !required && key != kAXRoleAttribute && key != kAXWindowsAttribute { return nil }
       fallthrough
     default:
       let error = "Unavailable \(key), AX error \(status.rawValue) \(describeElement(element))"
@@ -925,6 +935,8 @@ case "make":
       owner: LauncherOwner(args[3])!, package: args[4], activity: args[5], label: args[6]),
     icns: nil)
   print(launcher.url.path)
+case "android-snapshot":
+  try readAndroidWindow(pid_t(args[2])!, sequence: args[3])
 case "inspect":
   let pids = args.dropFirst(2).compactMap { pid_t($0) }
   guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
