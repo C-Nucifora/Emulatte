@@ -160,15 +160,15 @@ def check_grid(manager, labels, tool, wait):
                          lambda grid: grid == original)
 
 
-def runtime_footers(home, manager, tool, wait):
+def runtime_footers(home, manager, tool, wait, reads):
     probe = home / "runtime-footer"
     subprocess.run(["swiftc", HERE / "runtime_footer.swift", "-o", probe], check=True)
     observations.select_page(wait, tool, manager, "Android Runtime")
-    observations.observe(wait, "Android Runtime controls", lambda: tool("buttons", manager),
+    observations.observe(wait, "Android Runtime controls", lambda: tool("buttons", manager, presence=True),
                          lambda buttons: "Rename Instance…" in json.loads(buttons))
 
     def read():
-        return json.loads(observations.invoke(probe, os.environ, manager))
+        return json.loads(observations.invoke(probe, os.environ, manager, reads=reads, presence=True))
 
     def inside(box, rect):
         return box[0] <= rect[0] < rect[2] <= box[2] and box[1] <= rect[1] < rect[3] <= box[3]
@@ -181,12 +181,14 @@ def runtime_footers(home, manager, tool, wait):
         pending = [["region", "motion", "language"], ["setup", "data"],
                    ["mac", "display"], ["ready", "pause", "awake"]]
         leading = None
+        errors = Counter()
         for step in range(11):
             if step:
                 position = step / 10
                 observations.invoke(probe, os.environ, manager, position)
                 layout = observations.observe(wait, f"Runtime scroll to {position}", read,
                                               lambda row: abs(row["scroll"][0] - position) < 0.01)
+            errors.update(reads.errors)
             for group in pending.copy():
                 names = group
                 if group[0] == "mac":
@@ -203,6 +205,8 @@ def runtime_footers(home, manager, tool, wait):
                 pending.remove(group)
             if not pending:
                 return
+        if errors:
+            print("Unavailable reads during Runtime measurements", dict(errors))
         raise RuntimeError(f"Runtime paragraphs never visible together: {pending}, {layout}")
 
     original = observations.observe(wait, "Runtime scroll area", read, bool)
@@ -594,7 +598,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         check_grid(manager, labels, tool, wait)
         if hosted:
             app_info(driver, manager, tool, wait, texts, events, state)
-            runtime_footers(home, manager, tool, wait)
+            runtime_footers(home, manager, tool, wait, reads)
         refuse_list = Path(str(trace) + ".refuse-list")
         refuse_list.touch()
         tool("click", manager, "Refresh")
