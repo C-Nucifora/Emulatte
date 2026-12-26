@@ -43,10 +43,20 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         navigation = hid("keyboard-navigation")
         print("AppKit keyboard navigation", navigation)
 
+    def display_focus(label):
+        target = running[label].pid
+        if hid("focused", target) != "yes":
+            return None
+        # With guest accessibility off, the input view can be represented
+        # by its containing window. Never accept a field, toolbar or sheet.
+        item = obs.focus(tool, target)
+        if item and (item[0] == "AXGroup" or (item[0] == "AXWindow" and item[3] == label)):
+            return item
+        return None
+
     def focus(label):
-        pid = running[label].pid
-        hid("focus", pid)
-        wait(f"{label} is key", lambda: hid("focused", pid) == "yes")
+        hid("focus", running[label].pid)
+        wait(f"{label} has keyboard focus", lambda: display_focus(label))
 
     def post(*fields):
         line = (" ".join(map(str, fields)) + "\n").encode()
@@ -54,14 +64,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         driver.stdin.flush()
         return line
 
-    def pointer(action, point):
-        line = post(action, *point)
+    def acknowledged(action, *fields):
+        line = post(action, *fields)
         if not select.select([driver.stdout], [], [], 30)[0]:
             raise TimeoutError(f"Posting {action} at {point}")
-        # The driver writes one acknowledgement per pointer command in a single write.
         reply = driver.stdout.read1()
         if reply != line:
-            raise RuntimeError(f"Expected pointer acknowledgement {line!r}, got {reply!r}")
+            raise RuntimeError(f"Expected HID acknowledgement {line!r}, got {reply!r}")
+
+    def pointer(action, point):
+        acknowledged(action, *point)
         print(f"Posted HID {action} at {point}")
 
     def tap(code, *flags):
@@ -69,6 +81,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         post("release", code, *flags)
 
     def move(point):
+        # A move can target the current point. The acknowledgement proves
+        # posting, and each subsequent click or drag has its own receipt.
         pointer("move", point)
         x, y = point
         wait(f"HID pointer at {x} {y}", lambda: hid("pointer") == f"{x} {y}")
@@ -131,18 +145,22 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     focus("Lime")
     focus("Plum")
+    plum = running["Plum"].pid
+    wait("Saved game controls are active",
+         lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled on")
+    wait("Plum ready after the Game menu", lambda: display_focus("Plum"))
     cursor = len(inputs())
     center = point(0.5, 0.5)
     move(center)
     pointer("scroll", center)
-    tap(0)  # Bound A
-    tap(1)  # Unbound S
-    wait("Plum asks for a click", lambda: "Click inside this window to type" in texts("Plum"))
+    obs.delivered_tap(driver, plum, 0)  # Bound A
+    obs.delivered_tap(driver, plum, 1)  # Unbound S
+    prompt = "Click inside this window to type"
+    wait("Plum asks for a click", lambda: display_focus("Plum") and prompt in texts("Plum"))
     # If the wheel or either key sent input, it will appear before this click.
     click(point(0.27, 0.31))
     wait("Plum kept focus after the click",
-         lambda: hid("focused", running["Plum"].pid) == "yes" and
-         "Click inside this window to type" not in texts("Plum"))
+         lambda: display_focus("Plum") and prompt not in texts("Plum"))
     tap(0)
     expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
     tap(1)
@@ -181,12 +199,13 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         if sorted(released) != ["key 31 0", "key 32 0"]:
             raise RuntimeError(f"Wrong releases on focus loss {released}")
     finally:
-        post("release", 2)
-        post("release", 1)
+        acknowledged("release-ack", 2)
+        acknowledged("release-ack", 1)
 
     focus("Plum")
-    tap(0)
-    wait("Plum needs another click", lambda: "Click inside this window to type" in texts("Plum"))
+    wait("Prompt cleared on focus loss", lambda: prompt not in texts("Plum"))
+    obs.delivered_tap(driver, plum, 0)
+    wait("Plum needs another click", lambda: display_focus("Plum") and prompt in texts("Plum"))
     click(point(0.6, 0.36))
 
     # Record before the guest opens its text editor, while R can play a macro.
@@ -290,10 +309,29 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         raise RuntimeError(f"Wrong macro playback {sent}")
     cursor += len(sent)
 
+    def text_connection():
+        session = guest.call("test.text-session", port=port)
+        if session["display"] == launch["id"]:
+            return session["connection"]
+
+    connection = wait("Plum has a current text session", text_connection)
+
     def editor(password):
-        guest.call("test.editor", port=port, password=password)
         state = "yes" if password else "no"
-        wait(f"Secure event input {state}", lambda: hid("secure") == state)
+        previous = "no" if password else "yes"
+        wait("Plum owns the keyboard before changing editors",
+             lambda: display_focus("Plum") and hid("secure") == previous)
+        start = len(events())
+        guest.call("test.editor", port=port, display=launch["id"],
+                   connection=connection, password=password)
+
+        def changed():
+            sent = obs.since(events, start, lambda e: e.get("editor") == launch["id"]
+                             and e["connection"] == connection and e["password"] is password)
+            return (sent and text_connection() == connection and display_focus("Plum")
+                    and hid("secure") == state)
+
+        wait(f"Secure event input {state} in Plum", changed)
 
     def commit(sequence, text):
         return port, dict(v=1, op="commit", seq=sequence, text=text)
@@ -315,7 +353,6 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             raise RuntimeError(f"{description} expected {commits} then {commands} and "
                                f"{questions}, got {actual}")
 
-    wait("Plum has a text session", lambda: any(e.get("attached") == port for e in events()))
     editor(True)
     tap(0, "substitute")
     expect("Password used the layout", commit(1, "a"))
@@ -352,13 +389,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # The editor stays open. Neither activation nor the left margin selects it.
     focus("Lime")
     focus("Plum")
+    wait("No stale prompt on returning to Plum", lambda: prompt not in texts("Plum"))
     margin = round((window["corner"][0] + left) / 2), center[1]
     move(margin)
     pointer("down", margin)
     pointer("up", margin)
     tap(0, "substitute")
     wait("Plum still needs a picture click",
-         lambda: "Click inside this window to type" in texts("Plum"))
+         lambda: display_focus("Plum") and prompt in texts("Plum"))
 
     # The first click must both activate Plum and reach Android.
     focus("Lime")
@@ -369,6 +407,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     finally:
         pointer("up", center)
     expect_settled("Activating click ended", [], [contact(center), lift], [settle(10)])
+    wait("Activating click focused Plum", lambda: display_focus("Plum") and prompt not in texts("Plum"))
     tap(1)
     expect("Only S reached the editor", commit(11, "s"))
 
