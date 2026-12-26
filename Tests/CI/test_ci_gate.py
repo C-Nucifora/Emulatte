@@ -228,6 +228,15 @@ class BranchTests(unittest.TestCase):
 
 
 class DependencyTests(unittest.TestCase):
+    def test_mac_diagnostics(self):
+        for workflow in ("ci", "ui-smoke"):
+            source = (ROOT / ".github/workflows" / f"{workflow}.yml").read_text()
+            mac = source.split("\n  macos:\n", 1)[1].split("\n  linux-swift:", 1)[0]
+            self.assertIn("run: sysctl hw.activecpu hw.logicalcpu hw.physicalcpu hw.memsize",
+                          mac.split("- name: Select Xcode")[0])
+            if workflow == "ci":
+                self.assertIn("run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors", mac)
+
     def test_ci_inputs(self):
         for path in ("Package.swift", "Tests/Fixtures/data", "Tests/KernelGuest/go.mod",
                      "Tools/Release/image-package.py", "Tools/build-macos.sh",

@@ -52,6 +52,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Report Mac CPU and memory
+        run: sysctl hw.activecpu hw.logicalcpu hw.physicalcpu hw.memsize
+
       - name: Select Xcode
         run: |
           sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
