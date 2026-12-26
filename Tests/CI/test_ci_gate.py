@@ -262,8 +262,27 @@ class DependencyTests(unittest.TestCase):
 
     def test_window_probe_inputs(self):
         for path in ("Tests/VirtualWindowProbe/Probe.swift", "Tests/Acceptance/window_probe_guest.py",
-                     "Tests/SurfaceProbe/WindowCheck.swift"):
+                     "Tests/SurfaceProbe/WindowCheck.swift", "Tests/AccessibilityWindowProbe/Probe.swift"):
             self.assertTrue(ci_gate.depends_on("ui-smoke", path), path)
+
+    def test_accessibility_probe_does_not_expand_the_public_api(self):
+        # Only the session and watch expose an API outside this package.
+        bridge = ROOT / "Runtime/Accessibility"
+        allowed = {
+            "AccessibilitySession.swift": [
+                "AccessibilitySession", "State", "state", "explanation", "init", "setPaused",
+                "stop", "canTurnOff", "canRequest", "inspectPermission", "requestPermission", "turnOff",
+            ],
+            "AccessibilityWatch.swift": [
+                "AccessibilityWatch", "display", "sessionPublished", "setPaused", "stop",
+            ],
+        }
+        for path in bridge.rglob("*.swift"):
+            source = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', "", path.read_text(), flags=re.S)
+            declarations = re.findall(
+                r"\b(?:public\s+|open[ \t]+)(?:(?:final|static|convenience|private\(set\))\s+)*"
+                r"(?:(?:class|enum|var|let|func)\s+)?(\w+)", source)
+            self.assertCountEqual(declarations, allowed.get(path.name, []), path)
 
     def test_push_paths_match_gate(self):
         for workflow, rules in ci_gate.PATHS.items():

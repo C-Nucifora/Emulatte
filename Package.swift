@@ -43,6 +43,10 @@ let package = Package(
       ],
       path: "Tests/SurfaceProbe"),
     .executableTarget(
+      name: "AccessibilityWindowProbe",
+      dependencies: ["AccessibilityBridge", "EngineClient", "PlayerCore", "PlayerInput"],
+      path: "Tests/AccessibilityWindowProbe"),
+    .executableTarget(
       name: "VirtualWindowProbe",
       dependencies: ["EngineClient", "PlayerCore", "PlayerInput", "PlayerWindows"],
       path: "Tests/VirtualWindowProbe"),
