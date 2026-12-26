@@ -34,10 +34,24 @@ import java.io.File
 private val colours = mapOf("password" to "#f9d321", "window" to "#e52036",
     "surface" to "#da19b2", "web" to "#1465e8", "compose" to "#ee7623")
 
+// Keep all three displays producing frames even when the test panel is black.
+private class Tick(context: Context) : View(context) {
+    private var toggle = false
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        canvas.drawColor(if (toggle) Color.WHITE else Color.GRAY)
+        toggle = !toggle
+        postInvalidateOnAnimation()
+    }
+}
+
 open class Sentinel(private val colour: String) : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(View(this).apply { setBackgroundColor(Color.parseColor(colour)) })
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(colour))
+            addView(Tick(context), 24, 24)
+        })
     }
 }
 
@@ -69,16 +83,7 @@ class Target : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val backdrop = FrameLayout(this)
         backdrop.setBackgroundColor(Color.parseColor("#24ba62"))
-        // Damage a corner on every vsync, including during a fully black panel.
-        val tick = object : View(this) {
-            override fun onDraw(canvas: android.graphics.Canvas) {
-                canvas.drawColor(if (toggle) Color.WHITE else Color.GRAY)
-                toggle = !toggle
-                postInvalidateOnAnimation()
-            }
-            private var toggle = false
-        }
-        backdrop.addView(tick, 24, 24)
+        backdrop.addView(Tick(this), 24, 24)
         val editor = EditText(this).apply {
             isSingleLine = true
             showSoftInputOnFocus = false
