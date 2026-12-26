@@ -158,7 +158,7 @@ class CasesTest(unittest.TestCase):
                 self.status = "Opened terms"
         elif request["action"] == "focus":
             self.focus = request["node"]
-            if self.focus == 3:
+            if self.focus == 3 and self.unknown_display is not None:
                 self.trace.append(f"{request['display']} passwordDisplay {int(self.unknown_display)}")
             self.trace.append(f"{request['display']} focus {len(self.trace)}")
             if self.focus != 6:
@@ -389,6 +389,14 @@ class CasesTest(unittest.TestCase):
             row, = [r for r in rows if r.get("event") == "unknown-display"]
             self.assertGreater(row["reports"], 0)
             self.assertEqual(row["unknown"], row["reports"] if unknown else 0)
+
+    def test_unknown_display_requires_a_password_report(self):
+        self.unknown_display = None
+        with patch.object(lab_cases, "browser_page", return_value=nullcontext((None, None, None))):
+            for case in ("fields", "revealed"):
+                with self.subTest(case=case), self.assertRaisesRegex(ValueError, "No password editor reports"):
+                    self.run_cases(case)
+                self.assertFalse(self.sim.screens)
 
     def test_samples_identify_ambiguous_masking_and_time_since_first_snapshot(self):
         rows = self.run_cases("nested")

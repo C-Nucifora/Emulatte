@@ -480,4 +480,5 @@ def run_cases(lab, args, emit):
                 if before is not None:
                     reports = [v for k, v in since(args, before) if k == "passwordDisplay"]
                     emit(event="unknown-display", case=name, reports=len(reports), unknown=sum(reports))
+                    require(reports, "No password editor reports. Check the lab guest, trace and keyboard.")
             emit(event="complete", case=name)
