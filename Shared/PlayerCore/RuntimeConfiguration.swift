@@ -272,7 +272,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
       requiresDisks: images == nil)
     guard !snapshot.inUse else { throw InstanceStore.engineBusy }
-    if let message = InstanceText.cannotStart(snapshot.state.kind) {
+    if let message = InstanceText.cannotStart(snapshot.state.kind, leftover: snapshot.state.leftover) {
       throw PlayerError(
         message, damagedInstance: InstanceRecovery(snapshot.state.kind) == nil ? instance : nil,
         offersRemoval: InstanceText.offersRemoval(snapshot.state.kind))

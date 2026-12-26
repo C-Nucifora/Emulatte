@@ -86,7 +86,8 @@ extension LibraryModel {
           InstanceStore.summary(of: entry.folder)
         }.value
       }
-      let detail = InstanceText.removal(kind: state.kind, usage: usage, contents: contents, entry: entry)
+      let detail = InstanceText.removal(
+        kind: state.kind, usage: usage, contents: contents, entry: entry, leftover: state.leftover)
       guard session.settings == requested,
         Self.confirmRemoval(entry, named: name, detail: detail),
         session.settings == requested

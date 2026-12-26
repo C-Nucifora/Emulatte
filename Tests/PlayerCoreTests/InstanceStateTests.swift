@@ -33,6 +33,26 @@ struct InstanceStateTests {
     #expect(throws: InstanceState.Unreadable.self) { try InstanceState(line: "state=none held=maybe") }
   }
 
+  @Test func onlyTheReportedLeftoverNameIsShown() throws {
+    let line = "state=damaged reason=leftover-disks"
+    for name in ["disks-1", ".disks-27.new", "disks-4294967295"] {
+      let state = try InstanceState(line: "\(line) leftover=\(name) held=yes")
+      #expect(state.leftover == name && state.held == true)
+      let message = try #require(InstanceText.cannotStart(state.kind, leftover: state.leftover))
+      #expect(message.contains(name) && message.contains("Show in Finder"))
+    }
+    let missing = try InstanceState(line: line)
+    #expect(missing.leftover == nil)
+    let advice = try #require(InstanceText.cannotStart(missing.kind))
+    #expect(advice.contains("Leave its disk folders in place") && advice.contains("Show in Finder"))
+    for name in ["", "disks-0", "disks-01", "disks-+1", "disks-١", "disks-4294967296",
+                 ".disks-1", "disks-1.new", ".disks-1.new/", "../disks-1", "disks-2/ticket",
+                 "disks-1 leftover=disks-2"] {
+      #expect(throws: InstanceState.Unreadable.self) { try InstanceState(line: "\(line) leftover=\(name)") }
+    }
+    #expect(throws: InstanceState.Unreadable.self) { try InstanceState(line: "state=none leftover=disks-1") }
+  }
+
   @Test func readsEveryStateOfTheContract() throws {
     let none = try InstanceState(line: "state=none clone=yes\n")
     #expect(none == InstanceState(kind: .none))

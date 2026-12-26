@@ -126,12 +126,13 @@ public enum InstanceText {
   /// Even when a disk cannot be measured, the person can still decide
   /// whether to keep it or move it to the Trash.
   package static func removal(
-    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil, entry: InstanceEntry? = nil
+    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil, entry: InstanceEntry? = nil,
+    leftover: String? = nil
   ) -> String {
     let advice: String?
     switch kind {
     case .oldLayout: advice = oldFolder
-    case .damaged, .newLayout: advice = cannotStart(kind)
+    case .damaged, .newLayout: advice = cannotStart(kind, leftover: leftover)
     default: advice = nil
     }
     let record: String?
@@ -213,13 +214,16 @@ public enum InstanceText {
   static let adoptionFailed =
     "The engine couldn’t accept these Android disks. Check the instance folder and try again."
 
-  package static func recovery(_ issue: InstanceRecovery) -> String {
+  package static func recovery(_ issue: InstanceRecovery, leftover: String? = nil) -> String {
     switch issue {
     case .replaced:
       "Emulatte can't tell whether these are the disks it last used. This can happen after a copy, a restore or an app update. Check the folder before you use it."
     case .leftover:
-      // Wait for the engine to identify the folder before suggesting any move.
-      "Emulatte can’t start this Android instance. Leave its disk folders in place and choose Help > Collect Diagnostics to report this."
+      if let leftover {
+        "Emulatte can’t start this Android instance. It couldn’t tell whether it was safe to remove “\(leftover)”. Click Show in Finder to check the instance folder."
+      } else {
+        "Emulatte can’t start this Android instance. Click Show in Finder to check the instance folder. Leave its disk folders in place and choose Help > Collect Diagnostics… in the library."
+      }
     }
   }
 
@@ -258,8 +262,8 @@ public enum InstanceText {
   }
 
   /// Nil for a state that starts.
-  public static func cannotStart(_ kind: InstanceState.Kind) -> String? {
-    if let issue = InstanceRecovery(kind) { return recovery(issue) }
+  public static func cannotStart(_ kind: InstanceState.Kind, leftover: String? = nil) -> String? {
+    if let issue = InstanceRecovery(kind) { return recovery(issue, leftover: leftover) }
     return switch kind {
     case .none, .confirmed, .pending: nil
     case .oldLayout:

@@ -352,11 +352,14 @@ class SwiftSourceTests(unittest.TestCase):
         keys = set(re.findall(r'(?:fields\[|(?:number|date|digest|flag)\()"([\w-]+)"', parser))
         for args in re.findall(r'try disks\((.*?)\)', parser):
             keys.update(quoted(args))
-        # The app also reads the optional lock report ahead of the engine release. What else
-        # comes with `locked` it reads once it shows it. Until then it ignores the key.
         expected = {key for key, item in CONTRACT["state"].items()
-                    if (self.guarded or item["status"] != "guarded") and (item["status"] != "locked" or key in keys)}
-        self.assertEqual(keys, expected | {"held"})
+                    if self.guarded or item["status"] != "guarded"}
+        self.assertEqual(keys, expected)
+        self.assertIn('fields["leftover"]', parser)
+        leftover = CONTRACT["state"]["leftover"]
+        self.assertTrue(leftover["optional"])
+        for form in leftover["forms"]:
+            self.assertIn('name == "' + form.replace("<n>", r"\(number)") + '"', parser)
         self.assertIn('held = try flag("held")', parser)
         if self.guarded:
             self.assertIn('started = try flag("started")', parser)

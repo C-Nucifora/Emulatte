@@ -69,8 +69,8 @@ struct RuntimeView: View {
           Spacer()
           controls
         }.padding(.vertical, 4)
-        if let issue = updates.recovery {
-          Text(InstanceText.recovery(issue)).fixedSize(horizontal: false, vertical: true)
+        if let message = updates.recovery {
+          Text(message).fixedSize(horizontal: false, vertical: true)
           HStack {
             if updates.canAdopt {
               Button(InstanceText.useAndroidCommand, action: model.useThisAndroid)

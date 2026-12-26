@@ -40,15 +40,22 @@ final class InstanceUpdates: ObservableObject {
   // Our own engine normally holds the folder. Go Back stops it first.
   var inUse: Bool { boot == nil && snapshot?.id == target && snapshot?.inUse == true }
 
-  var recovery: InstanceRecovery? {
+  private var recoveryState: InstanceState? {
+    guard session.phase == .stopped, !inUse, problem == nil, let snapshot, snapshot.id == target else { return nil }
+    return snapshot.state
+  }
+
+  var recovery: String? {
     guard session.phase == .stopped, !inUse else { return nil }
-    if let snapshot, snapshot.id == target, let issue = InstanceRecovery(snapshot.state.kind) { return issue }
-    return session.exitRecovery
+    if let state = recoveryState, let issue = InstanceRecovery(state.kind) {
+      return InstanceText.recovery(issue, leftover: state.leftover)
+    }
+    return session.exitRecovery.map { InstanceText.recovery($0) }
   }
 
   var canAdopt: Bool {
-    recovery == .replaced && snapshot?.id == target
-      && snapshot?.engine.contains(EngineWord.instanceAdopt) == true
+    guard let state = recoveryState else { return false }
+    return InstanceRecovery(state.kind) == .replaced && snapshot?.engine.contains(EngineWord.instanceAdopt) == true
   }
 
   var isWaiting: Bool { flow.waiting != nil }

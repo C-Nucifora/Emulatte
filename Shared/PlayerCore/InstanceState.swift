@@ -60,6 +60,8 @@ public struct InstanceState: Equatable, Sendable {
   public let current: Disks?
   /// Only while an update waits.
   public let previous: Disks?
+  /// What the engine saw during this read. For display only, never a path to act on.
+  package let leftover: String?
   /// Starts of the waiting release that nobody ended on purpose. 0 unless `pending`.
   public let attempts: Int
   /// Unlike attempts, this stays true after a clean shutdown. Older engines omit it.
@@ -88,6 +90,7 @@ public struct InstanceState: Equatable, Sendable {
     self.kind = kind
     self.current = current
     self.previous = previous
+    leftover = nil
     self.attempts = attempts
     self.started = started
     self.held = held
@@ -157,6 +160,15 @@ public struct InstanceState: Equatable, Sendable {
     }
     current = try disks("current", "label", "vbmeta")
     previous = try disks("previous", "previous-label", "previous-vbmeta")
+    if let name = fields["leftover"] {
+      let digits = name.drop(while: { !$0.isNumber }).prefix(while: \.isNumber)
+      guard InstanceRecovery(kind) == .leftover, let number = UInt32(digits), number > 0,
+        name == "disks-\(number)" || name == ".disks-\(number).new"
+      else { throw Unreadable(detail: "invalid leftover folder") }
+      leftover = String(name)
+    } else {
+      leftover = nil
+    }
     attempts = try number("attempts", from: 0) ?? 0
     func flag(_ key: String) throws(Unreadable) -> Bool? {
       switch fields[key] {

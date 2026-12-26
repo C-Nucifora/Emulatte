@@ -298,7 +298,7 @@ public struct InstanceTools: Sendable {
     defer { withExtendedLifetime(lock) {} }
     let before = try snapshot(of: id, holding: lock)
     guard !before.inUse else { throw InstanceStore.engineBusy }
-    if let problem = InstanceText.cannotStart(before.state.kind) { throw PlayerError(problem) }
+    if let problem = InstanceText.cannotStart(before.state.kind, leftover: before.state.leftover) { throw PlayerError(problem) }
     guard before.state.kind == .pending else {
       return (EngineRefusal(status: 80, subject: "update", word: "not-pending"), before)
     }
