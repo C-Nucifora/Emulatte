@@ -23,6 +23,7 @@ class PlayerStorageTests(unittest.TestCase):
             "InstanceStore.swift": ['path: "Instances"'],
             "WindowStateKeys.swift": ['component: "Window-', 'path: "Controls"'],
             "PersonalFiles.swift": ["suiteName: PlayerPaths.identifier"],
+            "ControlsAlignmentMenu.swift": ["suiteName: PlayerPaths.identifier"],
             "DropView.swift": ["suiteName: PlayerPaths.identifier"],
             "LauncherDelegate.swift": ["suiteName: PlayerPaths.identifier"],
             "LibraryLaunchers.swift": ["suiteName: bundleID"],
