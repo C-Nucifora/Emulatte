@@ -163,6 +163,11 @@ class CasesTest(unittest.TestCase):
                      "locksettings clear", "wm dismiss-keyguard", "disallow_listener"):
             self.assertIn(text, preview)
         self.assertNotIn("locksettings set-pin", self.preview("fields"))
+        setup = Path(__file__).resolve().parents[1] / "Lab/install.md"
+        instructions = setup.read_text().split("All seven cases")[0].replace('"$SERIAL"', "test")
+        for row in preview.splitlines():
+            if row.startswith("# adb ") and " getprop ro." not in row:
+                self.assertIn(row[2:], instructions)
 
     def test_preview_matches_simulated_commands(self):
         for case in ("fields", "nested", "timing", "forms", "lists"):

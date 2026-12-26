@@ -70,7 +70,17 @@ def preview(args):
         shell("cmd", "notification", "disallow_listener", LISTENER)
 
     selected = CASES if args.case == "all" else (args.case,)
-    print("# Offline preview after installation. Angle brackets stand for runtime values.")
+    print("# Offline preview. Angle brackets stand for runtime values.")
+    print("# One-time installation from the bundle is separate from cases.")
+    print("# Check SHA256SUMS and the source commit. Run displays to check the engine and build.")
+    for parts in (("shell", "getprop", "ro.debuggable"), ("shell", "getprop", "ro.build.type"),
+                  ("shell", "getprop", "ro.build.fingerprint"), ("shell", "am", "get-current-user"),
+                  ("shell", "locksettings", "verify", "--user", "0"),
+                  ("install", "-t", "-g", "EmulatteLab.apk"),
+                  ("install", "-r", "--allow-persistent", "EmulatteGuestService-lab.apk"),
+                  ("reboot",), ("wait-for-device",), ("shell", "getprop", "sys.boot_completed")):
+        print("#", shlex.join(["adb", "-s", args.adb, *parts]))
+    print("# Repeat the boot check every second until 1. Begin cases.")
     print("# Check private engine sockets, developer features, image type and adb fingerprint.")
     for prop in ("ro.debuggable", "ro.build.type", "ro.build.fingerprint"):
         shell("getprop", prop)
