@@ -8,6 +8,14 @@ struct UpdateFlowTests {
   typealias Harness = UpdateHarness
   let second = TestRelease.make(2, patch: "2027-01-05")
 
+  @Test func restartingLeavesTheReasonForTheRetryVisible() {
+    for notice in [UpdateFlow.Notice.startedAgain, .connectionFailed("Bad first reply"),
+                   .wentBack(automatic: true, word: nil)] {
+      #expect(notice.afterStart == notice)
+    }
+    #expect(UpdateFlow.Notice.replaced.afterStart == nil)
+  }
+
   @Test func aBadGuestAnswerCountsEvenWhenShutdownSucceeds() {
     var app = Harness()
     _ = app.update(to: second, .hangs)
