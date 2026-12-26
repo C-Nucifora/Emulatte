@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Testing
+import TestSupport
 
 @testable import ImageStore
 
@@ -235,9 +236,13 @@ struct InstallTests {
       defer { signal.finish() }
       return try await store.install(from: base)
     }
-    for await _ in started { break }
-    task.cancel()
-    await #expect(throws: ImageStoreError.cancelled) { try await task.value }
+    defer { task.cancel() }
+    let result = try await bounded {
+      try #require(await started.first { _ in true } != nil)
+      task.cancel()
+      return await task.result
+    }
+    #expect(throws: ImageStoreError.cancelled) { try result.get() }
     #expect(try store.installed() == nil)
     #expect(!FileManager.default.fileExists(atPath: fixture.storeRoot.appending(path: "Staging").path))
     server.pause = nil

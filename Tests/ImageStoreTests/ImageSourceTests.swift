@@ -137,7 +137,7 @@ struct ImageSourceTests {
       settings.selection = selection
       #expect(!updated)
     }
-    await task?.value
+    try await finishInstall(task)
     let selected = try #require(settings.selection)
     #expect(model.message == nil)
     #expect(!model.installing)
@@ -197,10 +197,14 @@ struct ImageSourceTests {
       Issue.record("Cancelled setup selected an instance")
     }
     let download = try #require(task)
-    for await _ in paused { break }
-    model.cancel()
-    #expect(model.cancelling)
-    await download.value
+    defer { download.cancel() }
+    try await bounded { @MainActor in
+      var iterator = paused.makeAsyncIterator()
+      try #require(await iterator.next(isolation: MainActor.shared) != nil)
+      model.cancel()
+      #expect(model.cancelling)
+      await download.value
+    }
     #expect(refreshed)
     #expect(!model.cancelling)
     #expect(model.message == ImageSourceModel.explain(ImageStoreError.cancelled))
@@ -215,7 +219,7 @@ struct ImageSourceTests {
     let retry = resumed.install(settings: RuntimeConfiguration()) { _, selection, _ in
       selected = selection
     }
-    await retry?.value
+    try await finishInstall(retry)
     #expect(selected != nil)
     let chunks = await server.requests.chunks
     #expect(chunks.first?.value(forHTTPHeaderField: "Range") == "bytes=10-")
@@ -351,10 +355,11 @@ struct ImageSourceTests {
     var invalid = settings
     invalid.storageGB = Int.max
     var refreshed = false
-    await notice.install(settings: invalid, onFailure: {
+    let failed = notice.install(settings: invalid, onFailure: {
       #expect(!notice.installing && notice.offer == nil)
       refreshed = true
-    }) { _, _, _ in Issue.record("Started Android after a failed update") }?.value
+    }) { _, _, _ in Issue.record("Started Android after a failed update") }
+    try await finishInstall(failed)
     #expect(refreshed && notice.message != nil)
     // Nothing is downloaded for the decision.
     #expect(await changed.requests.chunks.isEmpty)
@@ -525,6 +530,12 @@ struct ImageSourceTests {
     try fixture.check(fixture.store(Server(files: [:]), at: source.root), sequence: 1)
   }
 
+  private func finishInstall(_ installation: Task<Void, Never>?) async throws {
+    let task = try #require(installation)
+    defer { task.cancel() }
+    try await bounded { await task.value }
+  }
+
   private func install(_ source: ImageSource) async throws -> RuntimeConfiguration {
     let model = ImageSourceModel(source: source)
     await model.check(instance: nil)
@@ -533,7 +544,7 @@ struct ImageSourceTests {
       settings.images = images
       settings.selection = selection
     }
-    await task?.value
+    try await finishInstall(task)
     _ = try #require(settings.selection)
     return settings
   }
@@ -566,7 +577,7 @@ struct ImageSourceTests {
       current.selection = selected
       #expect(!updated)
     }
-    await task?.value
+    try await finishInstall(task)
     // Repair reuses the intact images only when the volume can clone them.
     #expect(await server.requests.chunks.count == repair)
     #expect(try source.installed() == release)
@@ -639,7 +650,7 @@ struct ImageSourceTests {
     let task = model.install(settings: settings) { _, selected, updated in
       #expect(selected == selection && !updated)
     }
-    await task?.value
+    try await finishInstall(task)
     #expect(model.message == nil && model.offer == nil)
     #expect(try InstanceRecord.read(in: before.folder) == before.record)
     let restored = try ImageSource.release(of: source.images, source: source, support: source.support)
@@ -687,17 +698,19 @@ struct ImageSourceTests {
     await model.check(instance: nil)
     var settings = RuntimeConfiguration()
     settings.storageGB = Int.max
-    await model.install(settings: settings) { _, _, _ in Issue.record("Accepted the disk") }?.value
+    let invalid = model.install(settings: settings) { _, _, _ in Issue.record("Accepted the disk") }
+    try await finishInstall(invalid)
     #expect(model.message?.contains("64, 128, 256 or 512 GB") == true)
 
     let lock = try SessionLock(support: source.support)
     var refreshed = false
-    await model.install(settings: RuntimeConfiguration(), onFailure: {
+    let locked = model.install(settings: RuntimeConfiguration(), onFailure: {
       #expect(!model.installing)
       refreshed = true
     }) { _, _, _ in
       Issue.record("Ignored the lock")
-    }?.value
+    }
+    try await finishInstall(locked)
     withExtendedLifetime(lock) {}
     #expect(refreshed)
     #expect(model.message == "Another copy of Emulatte is managing this session.")
