@@ -407,7 +407,7 @@ public final class PackageArchive: Sendable {
 
     // Inspect names up to 255 ASCII bytes. Report the shorter install limit separately.
     private static func validPackageName(_ name: String) -> Bool {
-      name.utf8.count <= 255
+      name.utf8.count <= 255 && name.utf8.allSatisfy { $0 < 128 }
         && name.wholeMatch(of: #/[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+/#) != nil
     }
 
