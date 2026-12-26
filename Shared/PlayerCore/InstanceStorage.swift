@@ -46,7 +46,7 @@ public struct InstanceStorage: Equatable, Sendable {
 
   private struct File {
     let folder: Int?
-    let dataDisk: Bool
+    let diskName: String?
     let inode: Identity
     let size: Size
     let sharing: Sharing?
@@ -60,7 +60,7 @@ public struct InstanceStorage: Equatable, Sendable {
   private struct Account {
     var files: Set<Identity> = []
     var streams: Set<Identity> = []
-    var possibleSharing: Set<dev_t> = []
+    var possibleSharing: [dev_t: [String: Int]] = [:]
     var mayOverlap = false
     var countedSharedSpace = false
 
@@ -77,8 +77,14 @@ public struct InstanceStorage: Equatable, Sendable {
         countedSharedSpace = true
         return Size(allocated: 0, apparent: file.size.apparent)
       }
-      // Different streams can still share some extents after a write.
-      if sharing.mayShare, !possibleSharing.insert(volume).inserted { mayOverlap = true }
+      // At first start every image may share with the download store. Only
+      // matching names across versions can share within the instance.
+      if sharing.mayShare, let number = file.folder, let name = file.diskName,
+        let previous = possibleSharing[volume, default: [:]].updateValue(number, forKey: name),
+        previous != number
+      {
+        mayOverlap = true
+      }
       return file.size
     }
   }
@@ -100,7 +106,8 @@ public struct InstanceStorage: Equatable, Sendable {
         try Task.checkCancellation()
         errno = 0
         guard let item = readdir(stream) else {
-          if errno != 0 { throw POSIXError(.EIO) }
+          // Confirmation can remove the directory we are enumerating.
+          if errno != 0 && errno != ENOENT { throw POSIXError(.EIO) }
           return
         }
         let name = withUnsafeBytes(of: &item.pointee.d_name) {
@@ -136,9 +143,10 @@ public struct InstanceStorage: Equatable, Sendable {
         else { throw POSIXError(.EOVERFLOW) }
         let inode = Identity(volume: info.st_dev, number: UInt64(info.st_ino))
         let size = Size(allocated: Int64(info.st_blocks) * 512, apparent: Int64(info.st_size))
-        let blocks = kind == S_IFREG && size.allocated > 0 ? sharing(fd, name, info) : nil
+        let checkSharing = kind == S_IFREG && size.allocated > 0 && state?.canClone != false
         files[row, default: []].append(
-          File(folder: number, dataDisk: dataDisk, inode: inode, size: size, sharing: blocks))
+          File(folder: number, diskName: image ? name : nil, inode: inode, size: size,
+            sharing: checkSharing ? sharing(fd, name, info) : nil))
         if kind == S_IFDIR {
           let child = openat(fd, name, flags)
           guard child >= 0 else {
@@ -162,7 +170,7 @@ public struct InstanceStorage: Equatable, Sendable {
         let local = folders[file.folder, default: Account()].charge(file)
         if let number = file.folder {
           try result.disks[number, default: Disks()].total.add(local)
-          if file.dataDisk { result.disks[number]?.dataDisk = file.size }
+          if file.diskName == "userdata.img" { result.disks[number]?.dataDisk = file.size }
         } else {
           try result.outsideDisks.add(local)
         }
@@ -187,32 +195,28 @@ public struct InstanceStorage: Equatable, Sendable {
 
     static func read(_ parent: Int32, _ name: String, _ info: stat) -> Self {
       #if canImport(Darwin)
-        // Ask for metadata only. Check the file identity again after openat
-        // so a replacement can't supply the clone ID for a different file.
-        guard name != "vm.lock", name != InstanceLock.fileName else { return Self() }
-        let fd = openat(parent, name, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        guard fd >= 0 else { return Self() }
-        defer { close(fd) }
-        var current = stat()
-        guard fstat(fd, &current) == 0, current.st_dev == info.st_dev, current.st_ino == info.st_ino
-        else { return Self() }
-
-        // getattrlist packs the returned bitmap after the length, then the two
-        // 64-bit attributes in bit order. Keep slots even for unsupported fields.
+        // Read identity and clone information together without opening the disk.
+        // getattrlistat packs attributes in bit order on four-byte boundaries.
+        // Including the object type keeps the 64-bit fields aligned.
         struct Reply {
           var length: UInt32 = 0
           var returned = attribute_set_t()
+          var device: dev_t = 0
+          var objectType: UInt32 = 0
+          var inode: UInt64 = 0
           var cloneID: UInt64 = 0
           var flags: UInt64 = 0
         }
+        let identity = attrgroup_t(ATTR_CMN_DEVID | ATTR_CMN_FILEID)
         var request = attrlist()
         request.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-        request.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
+        request.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_OBJTYPE) | identity
         request.forkattr = attrgroup_t(ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS)
         var reply = Reply()
-        let options = UInt32(FSOPT_ATTR_CMN_EXTENDED | FSOPT_PACK_INVAL_ATTRS)
-        guard fgetattrlist(fd, &request, &reply, MemoryLayout<Reply>.size, options) == 0,
-          reply.length == MemoryLayout<Reply>.size
+        let options = UInt(FSOPT_ATTR_CMN_EXTENDED | FSOPT_PACK_INVAL_ATTRS | FSOPT_NOFOLLOW)
+        guard getattrlistat(parent, name, &request, &reply, MemoryLayout<Reply>.size, options) == 0,
+          reply.length == MemoryLayout<Reply>.size, reply.returned.commonattr & identity == identity,
+          reply.device == info.st_dev, reply.inode == info.st_ino
         else { return Self() }
         let returned = reply.returned.forkattr
         return Self(
@@ -239,7 +243,7 @@ extension InstanceStorage {
 
   public var sharingNote: String? {
     if mayOverlap {
-      return "Files can share space. macOS can’t tell how much they share, so the actual total may be lower."
+      return "Files can share space. Emulatte can’t tell how much they share, so the actual total may be lower."
     }
     if countedSharedSpace { return "Shared space counts once in the total." }
     return nil

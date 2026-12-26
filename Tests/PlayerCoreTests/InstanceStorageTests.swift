@@ -80,6 +80,34 @@ struct InstanceStorageTests {
     }
   }
 
+  @Test func imagesClonedFromTheStoreDoNotOverlapEachOther() throws {
+    try withInstance { entry, current, previous in
+      try FileManager.default.removeItem(at: previous)
+      for name in InstanceEngine.systemImages {
+        try Data(repeating: 4, count: 8192).write(to: current.appending(path: name))
+      }
+      let state = try InstanceState(line: "state=confirmed current=7 boot=orange")
+      let result = try InstanceStorage.scan(entry, state: state) { _, _, info in
+        .init(cloneID: UInt64(info.st_ino), mayShare: true)
+      }
+      let usage = try #require(result)
+      #expect(usage.summary == "Uses \(usage.total.onDisk) on this Mac")
+      #expect(usage.sharingNote == nil)
+    }
+  }
+
+  @Test func noCloneVolumeNeedsNoSharingEstimate() throws {
+    try withInstance { entry, current, previous in
+      for folder in [current, previous] {
+        try Data(repeating: 1, count: 65536).write(to: folder.appending(path: "userdata.img"))
+      }
+      let state = try InstanceState(line: "state=pending current=7 previous=2 attempts=0 boot=orange clone=no")
+      let usage = try #require(InstanceStorage.measure(entry, state: state))
+      #expect(!usage.mayOverlap && !usage.countedSharedSpace)
+      #expect(usage.kept == usage.disks[2]?.total)
+    }
+  }
+
   @Test func distinguishesSharedStreamsFromPossiblePartialSharing() throws {
     try withInstance { entry, current, previous in
       for folder in [current, previous] {
@@ -133,13 +161,20 @@ struct InstanceStorageTests {
         let disk = current.appending(path: "userdata.img")
         let copy = previous.appending(path: "userdata.img")
         try Data(repeating: 4, count: 1 << 20).write(to: disk)
-        guard clonefile(disk.path, copy.path, 0) == 0 else {
-          #expect(errno == ENOTSUP)
-          return
-        }
+        try #require(clonefile(disk.path, copy.path, 0) == 0)
+        print("APFS cloned userdata.img")
         let result = try #require(InstanceStorage.measure(entry, state: try pending))
         #expect(result.countedSharedSpace)
         #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous) - result.data.allocated)
+
+        let handle = try FileHandle(forWritingTo: disk)
+        try handle.write(contentsOf: Data(repeating: 7, count: 4096))
+        try handle.synchronize()
+        try handle.close()
+        let changed = try #require(InstanceStorage.measure(entry, state: try pending))
+        #expect(changed.mayOverlap)
+        #expect(changed.summary.hasPrefix("Uses up to "))
+        #expect(changed.sharingNote?.contains("Emulatte can’t tell") == true)
       }
     }
   #endif
