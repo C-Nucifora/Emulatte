@@ -1,6 +1,7 @@
 #if os(macOS)
   import Foundation
   import Testing
+  import Synchronization
 
   @testable import PlayerCore
 
@@ -59,7 +60,6 @@
         (image + #","features":["external-camera","future"]}}"#, ["external-camera", "future"]),
         // Android gave no answer, so the saved one must stay.
         (#"{"v":1,"ok":false,"error":"Android could not complete the request."}"#, nil),
-        (#"{"v":1,"ok":true}"#, nil),
       ]
       for (reply, expected) in cases {
         try await withGuest(
@@ -68,16 +68,66 @@
             try guest.reply(reply)
           },
           test: { client in
-            let words = await client.imageFeatures()
+            let words = try await client.imageFeatures()
             #expect(words == expected)
           })
       }
     }
 
+    @Test func oversizedImageFeaturesNeverEnableAPrefix() async throws {
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          let words = String(repeating: #""vdm","#, count: 256) + #""keyboard""#
+          try guest.reply(#"{"v":1,"ok":true,"image":{"features":[\#(words)]}}"#)
+        },
+        test: { client in
+          await expectError(GuestError.replyTooLarge) { _ = try await client.imageFeatures() }
+        })
+    }
+
+    @Test func malformedFeaturesAreDifferentFromNoAnswer() async throws {
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in
+          await expectError(GuestError.invalidReply) { _ = try await client.imageFeatures() }
+        })
+    }
+
     @Test func aLostAnswerSaysNothingAboutTheImage() async throws {
       try await withGuest(
         script: { guest in try guest.expectRequest(["v": 1, "op": "image.info"]) },
-        test: { client in #expect(await client.imageFeatures() == nil) })
+        test: { client in #expect(try await client.imageFeatures() == nil) })
+    }
+
+    @Test func aRejectedDisplaySnapshotDoesNotReplaceThePreviousOne() async throws {
+      let seen = Mutex<[Int]>([])
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          func snapshot(_ items: String) throws {
+            try guest.reply(#"{"v":1,"ok":true,"event":"displays","displays":[\#(items)]}"#)
+          }
+          try snapshot(#"{"id":1,"port":1,"width":1,"height":1,"rotation":0,"density":160}"#)
+          try snapshot(String(repeating: "{},", count: 64) + "{}")
+          try snapshot(#"{"id":2,"port":1,"width":1,"height":1,"rotation":0,"density":160}"#)
+          try guest.reply(#"{"v":1,"ok":false,"error":"done"}"#)
+        },
+        test: { client in
+          await expectError(GuestError.rejected("done")) {
+            try await client.watchDisplays(onFailure: { error in
+              #expect(seen.withLock { $0 } == [1])
+              #expect(error.localizedDescription == GuestError.replyTooLarge.localizedDescription)
+              seen.withLock { $0.append(-1) }
+            }) { displays in
+              seen.withLock { $0.append(displays.first?.id ?? 0) }
+            }
+          }
+          #expect(seen.withLock { $0 } == [1, -1, 2])
+        })
     }
 
     @Test func displaysReturnsEveryField() async throws {

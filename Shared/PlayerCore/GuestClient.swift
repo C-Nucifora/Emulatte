@@ -8,6 +8,7 @@ public enum GuestError: LocalizedError, Sendable {
   case unavailable
   case transport(Int32)
   case invalidReply
+  case replyTooLarge
   case locked
   /// Android does not allow the guest service as an install source.
   case gameDataRefused
@@ -22,6 +23,7 @@ public enum GuestError: LocalizedError, Sendable {
     case .unavailable: "Android hasn't opened the guest service on port 5701."
     case .transport(ETIMEDOUT): "Android didn't answer in time. Try again, or restart Android."
     case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
+    case .replyTooLarge: "Android sent more information than Emulatte could read. Restart Android and try again."
     case .invalidReply: "Android sent an invalid response. Check the guest service version."
     case .locked: "Unlock Android in the Android System window, then try again."
     case .gameDataRefused:
@@ -141,9 +143,13 @@ public struct GuestClient: Sendable {
 
   /// Guests can predate either the field or the whole request. Returns nil if Android gave no
   /// usable answer, which says nothing about the image.
-  public func imageFeatures() async -> Set<String>? {
+  public func imageFeatures() async throws -> Set<String>? {
     do {
       return Set(try await imageInfo().features ?? [])
+    } catch GuestError.replyTooLarge {
+      throw GuestError.replyTooLarge
+    } catch GuestError.invalidReply {
+      throw GuestError.invalidReply
     } catch GuestError.rejected("unknown operation") {
       return []
     } catch {
@@ -290,7 +296,7 @@ public struct GuestClient: Sendable {
       JSONEncoder().encode(request), archive: archive, prompt: prompt,
       timeout: archive == nil ? replyTimeout : nil)
     let reportsLock = request.op == "launch" || request.op == "install" || request.op.hasPrefix("obb.")
-    return try Self.decodeReply(body, reportsLock: reportsLock)
+    return try Self.decodeReply(body, operation: request.op, reportsLock: reportsLock)
   }
 
   /// Keep blocking I/O off Swift's cooperative pool. Pass no timeout for a request
@@ -368,12 +374,20 @@ public struct GuestClient: Sendable {
 
   private static func readFrame(_ socket: GuestSocket) throws -> Data {
     let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
-    guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
+    guard count > 0 else { throw GuestError.invalidReply }
+    guard count <= 16 << 20 else { throw GuestError.replyTooLarge }
     return try socket.read(count)
   }
 
-  private static func decodeReply(_ body: Data, reportsLock: Bool = false) throws -> Reply {
-    guard let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(Reply.self), reply.v == 1 else {
+  static func checkReply(_ body: Data, operation: String) throws -> CheckedJSON {
+    do { return try GuestReplyScan.check(body, operation: operation) }
+    catch JSONScan.Failure.tooLarge { throw GuestError.replyTooLarge }
+    catch { throw GuestError.invalidReply }
+  }
+
+  private static func decodeReply(_ body: Data, operation: String = "install", reportsLock: Bool = false) throws -> Reply {
+    let document = try checkReply(body, operation: operation)
+    guard let reply = try? document.decode(Reply.self), reply.v == 1 else {
       throw GuestError.invalidReply
     }
     guard reply.ok else {

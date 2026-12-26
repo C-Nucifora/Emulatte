@@ -367,7 +367,18 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             continue
           }
           let previous = self?.accessibilityWatch
-          let devices = try await guest.displayStates()
+          let devices: [GuestDisplayState]
+          do {
+            devices = try await guest.displayStates()
+          } catch GuestError.replyTooLarge {
+            self?.displayReadFailed(.replyTooLarge)
+            try await Task.sleep(for: .milliseconds(150))
+            continue
+          } catch GuestError.invalidReply {
+            self?.displayReadFailed(.invalidReply)
+            try await Task.sleep(for: .milliseconds(150))
+            continue
+          }
           try Task.checkCancellation()
           let display = GuestDisplayState.confirmed(on: index, in: devices)
           if let previous, self?.accessibilityWatch === previous, previous.display != display?.id {
@@ -450,6 +461,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 
+  private var reportedDisplayFailure = false
+
+  private func displayReadFailed(_ error: GuestError) {
+    guard !reportedDisplayFailure, !Task.isCancelled else { return }
+    reportedDisplayFailure = true
+    showError(PlayerError("Emulatte couldn’t read the display list. It will try again automatically."),
+              title: "Couldn’t update Android displays")
+  }
+
   private func watchDisplays(_ guest: GuestClient) {
     guard displayTask == nil else { return }
     displayGuest = guest
@@ -457,7 +477,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       defer { if !Task.isCancelled { self?.displayTask = nil } }
       while !Task.isCancelled {
         do {
-          try await guest.watchDisplays { [weak self] states in
+          try await guest.watchDisplays(onFailure: { [weak self] error in
+            await self?.displayReadFailed(error)
+          }) { [weak self] states in
             await self?.receiveDisplays(states)
           }
         } catch {
@@ -494,6 +516,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   private func receiveDisplays(_ states: [GuestDisplayState]) {
     guard !closing, !Task.isCancelled, let guest = displayGuest else { return }
+    reportedDisplayFailure = false
     guard let display = GuestDisplayState.confirmed(on: index, in: states),
       let degrees = display.rotation
     else {
@@ -848,6 +871,14 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func present(_ error: Error) {
     guard !closing, !(error is CancellationError) else { return }
+    if case GuestError.replyTooLarge = error {
+      showError(error, title: "Couldn’t update the Android window")
+      return
+    }
+    if case EngineError.replyTooLarge = error {
+      showError(error, title: "Couldn’t update the Android window")
+      return
+    }
     if case EngineError.disconnected = error {
       Task { await connectionLost() }
       return

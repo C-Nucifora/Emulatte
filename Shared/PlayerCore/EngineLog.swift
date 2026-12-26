@@ -105,6 +105,7 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
       case .untrustedPeer: return "Untrusted peer"
       case .rejected(let command, let why):
         return "Request rejected\(commandName(command)): \(reason(why))"
+      case .replyTooLarge: return "Engine reply too large"
       case .protocolViolation(let line): return "Unexpected protocol line: \(reason(line))"
       case .disconnected: return "Peer disconnected"
       case .transport(let code): return "Transport failure (errno \(code))"
@@ -115,6 +116,7 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
     if let failure = error as? GuestError {
       switch failure {
       case .unavailable: return "Guest service unavailable on port 5701"
+      case .replyTooLarge: return "Guest reply too large"
       case .invalidReply: return "Invalid guest reply"
       case .transport(let code): return "Guest transport failure (errno \(code))"
       default: break
