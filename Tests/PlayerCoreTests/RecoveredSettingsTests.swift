@@ -120,8 +120,11 @@ struct RecoveryNoticeTests {
     #expect(messages.last?.contains("Your previous settings are in Recovered Settings.") == true)
   }
 
-  @Test(arguments: [true, false])
-  func failedReplacementRestoresOnlyToAnEmptyPath(conflict: Bool) throws {
+  enum Replacement: CaseIterable { case missing, other, saved }
+
+  @Test(arguments: Replacement.allCases)
+  func failedReplacementRestoresOnlyToAnEmptyPath(_ replacement: Replacement) throws {
+    let conflict = replacement != .missing
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     defer { try? files.removeItem(at: root) }
@@ -140,9 +143,13 @@ struct RecoveryNoticeTests {
     }
     defer { RecoveredSettings.onNotice(nil) }
     let failure = #expect(throws: (any Error).self) {
-      _ = try InstanceRecord.update(in: folder, recoveringIn: root, writeReplacement: { _, _ in
+      _ = try InstanceRecord.update(in: folder, recoveringIn: root, writeReplacement: { record, folder in
         #expect(!files.fileExists(atPath: file.path))
-        if conflict { try Data([7]).write(to: file) }
+        if replacement == .saved {
+          try record.write(in: folder)
+          throw POSIXError(.EPERM)
+        }
+        if replacement == .other { try Data([7]).write(to: file) }
         throw POSIXError(.ENOSPC)
       }) { try $0.set(true, for: "camera") }
     }
@@ -150,8 +157,17 @@ struct RecoveryNoticeTests {
     let copies = try files.contentsOfDirectory(
       at: RecoveredSettings.folder(in: root), includingPropertiesForKeys: nil)
     if conflict {
-      #expect((failure as? PlayerError)?.message.contains("Recovered Settings") == true)
-      #expect(try Data(contentsOf: file) == Data([7]))
+      let message = try #require((failure as? PlayerError)?.message)
+      #expect(message.contains("Go > Go to Folder…"))
+      #expect(message.contains(RecoveredSettings.folder(in: root).path))
+      if replacement == .saved {
+        #expect(message.contains("saved the new Instance.json"))
+        #expect(!message.contains("couldn’t restore"))
+        #expect(store.setting("camera", of: id, fallback: false))
+      } else {
+        #expect(message.contains("couldn’t restore Instance.json"))
+        #expect(try Data(contentsOf: file) == Data([7]))
+      }
       #expect(copies.count == 1)
     } else {
       #expect((failure as? POSIXError)?.code == .ENOSPC)
