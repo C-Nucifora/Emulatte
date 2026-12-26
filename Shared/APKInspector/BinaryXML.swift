@@ -98,9 +98,13 @@ struct StringPool {
     else {
       throw .malformed("Invalid UTF-16 string length.")
     }
-    var units: [UInt16] = []
-    units.reserveCapacity(length)
-    for _ in 0..<length { units.append(try cursor.u16()) }
+    // Copy the checked range once. A string pool need not start on a UInt16 boundary.
+    let encoded = try cursor.slice(length * 2)
+    var units = [UInt16](repeating: 0, count: length)
+    units.withUnsafeMutableBytes { $0.copyBytes(from: encoded) }
+    #if _endian(big)
+      for index in units.indices { units[index] = UInt16(littleEndian: units[index]) }
+    #endif
     return String(decoding: units, as: UTF16.self)
   }
 
