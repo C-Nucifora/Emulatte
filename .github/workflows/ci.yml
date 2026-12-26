@@ -52,8 +52,9 @@ jobs:
           swift_hash=$(swift --version | shasum -a 256 | awk '{print $1}')
           echo "swift_hash=${swift_hash}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Swift build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Swift build
+        id: swift_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
           key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.swift_hash }}-${{ hashFiles('Package.swift') }}
@@ -79,6 +80,13 @@ jobs:
           GOWORK: off
           GOPROXY: off
         run: go vet ./...
+
+      - name: Save Swift build
+        if: github.ref == 'refs/heads/main' && steps.swift_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.swift_cache.outputs.cache-primary-key }}
 
   linux-swift:
     name: Linux Swift
