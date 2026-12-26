@@ -342,7 +342,8 @@ def walk(driver, program, output, home, stack):
         check("waiting" not in record(instance), record(instance))
         tool("menu", manager, "Start Android")
         message = "Another copy of Emulatte is managing this session."
-        wait("The other manager blocked startup", lambda: message in texts() and "OK" in buttons())
+        wait("The other manager blocked startup",
+             lambda: {message, "Android Runtime needs attention"} <= set(texts()) and "OK" in buttons())
         try:
             tool("dismiss-alert", manager, message)
         except subprocess.CalledProcessError:

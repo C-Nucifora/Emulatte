@@ -213,7 +213,9 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       guard session.onTermination != nil else { return }
       session.onTermination = nil
       sender.reply(toApplicationShouldTerminate: false)
-      session.error = "Android is still stopping, so Emulatte cancelled the restart or logout."
+      model.error = LibraryFailure(
+        "Emulatte cancelled the restart or logout", "Android is still stopping.",
+        recovery: .page(.runtime))
       showLibrary()
     }
     session.onTermination = { allowed in
