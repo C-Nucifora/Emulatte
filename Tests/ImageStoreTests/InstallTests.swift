@@ -219,10 +219,10 @@ struct InstallTests {
       waits.withLock { $0.append(wait) }
     }
     let chunk = Manifest.Chunk(size: 1, compressedSize: 1, digest: String(repeating: "0", count: 64))
-    try await withTemporaryFolder { folder in
-      await #expect(throws: ImageStoreError.download) {
-        try await downloader.download(chunk, to: folder.appending(path: "chunk.xz")) { _ in }
-      }
+    let fixture = try Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    await #expect(throws: ImageStoreError.download) {
+      try await downloader.download(chunk, to: fixture.root.appending(path: "chunk.xz")) { _ in }
     }
     #expect(await server.requests.all.count == tries)
     #expect(waits.withLock { $0 } == [1, 2, 4, 8, 16].prefix(tries - 1).map { .seconds($0) })
