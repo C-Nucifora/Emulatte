@@ -63,6 +63,17 @@ signed packages of made-up images with [image-package.py](../../Tools/Release/im
 and puts them in a folder, which a development build reads in place of a server.
 An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 
+A third part, [launchers.py](launchers.py), has two instances with the same
+apps. It checks that Plum has a bundle identifier in each, and that the later
+Lime is called "Lime (Android 2)". It opens the launcher of the stopped second
+instance while the first is selected, and expects the second to start. Then the
+first instance's launcher has to ask before it stops the second. The driver kills
+that launcher after **Stop and Open**, and the first instance still has to start.
+Lime asked the same question meanwhile. It has to close it and open. A launcher
+whose instance folder is gone has to offer to remove itself. The Dock is not
+part of this check. A copy of a launcher outside its folder has to say so and
+leave the original alone.
+
 ## What a pass means
 
 * The first start omits `--allow-local-network`. The driver turns on local
@@ -316,7 +327,8 @@ Return never chooses the destructive button.
 
 The update walk keeps its own files in the artifact: `updates.jsonl`,
 `updates-player.log`, `updates-engine.log` and `updates-instance.log`, which is
-the last `Instance.json`.
+the last `Instance.json`. The launcher walk keeps `launchers.jsonl` and
+`launchers-player.log`.
 
 Download the `ui-smoke` artifact for the simulator trace, player log and,
 when capture works, images of Lime and Plum and the resized Plum window.
