@@ -190,8 +190,7 @@ final class A11yReader {
             AccessibilityNodeInfo after = ask(info::getTraversalAfter);
             node.before = related(node, before);
             node.after = related(node, after);
-            if (!node.isSecret() && A11yRole.isField(A11yRole.of(node))
-                    && A11yTree.isBlank(node.description) && A11yTree.isBlank(node.title)) {
+            if (!node.isSecret()) {
                 AccessibilityNodeInfo label = ask(info::getLabeledBy);
                 node.labeledBy = related(node, label);
             }

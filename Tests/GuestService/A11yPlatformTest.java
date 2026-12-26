@@ -21,6 +21,7 @@ final class A11yPlatformTest {
     public static void main(String[] args) throws Exception {
         BRIDGE.onServiceConnected();
         try {
+            metadata();
             windows();
             refresh();
             watch();
@@ -43,6 +44,23 @@ final class A11yPlatformTest {
 
     private static String read() {
         return A11yJson.body(new A11yReader(BRIDGE).read(7, new A11yRead(7)));
+    }
+
+    private static void metadata() {
+        AccessibilityNodeInfo label = new AccessibilityNodeInfo(42, 32, "Town");
+        AccessibilityNodeInfo field = new AccessibilityNodeInfo(42, 33, "x") {
+            @Override public AccessibilityNodeInfo getLabeledBy() { return label; }
+            @Override public String getError() { return "Invalid"; }
+            @Override public String getContentDescription() { return "City"; }
+        };
+        field.editable = true;
+        field.children.add(label);
+        show(field);
+        String body = read();
+        check(body.contains("\"labeledBy\":") && body.contains("\"label\":\"City\""));
+        check(body.contains("\"error\":\"Invalid\""));
+        label.host = 43;
+        check(!read().contains("labeledBy"));
     }
 
     private static void windows() {
