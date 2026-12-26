@@ -21,6 +21,21 @@ struct UpdateFlowTests {
     #expect(app.engine.deleted.isEmpty && !app.engine.running)
   }
 
+  @Test func goBackDuringAFailureStopRunsBeforeAnyRestart() {
+    var app = Harness()
+    _ = app.update(to: second, .hangs)
+    app.start()
+    #expect(app.flow.handle(.goBack) == [.stop])
+    let exit = app.engine.stop()
+    app.send(.exited(exit, stop: .failure("Bad reply"), androidRan: true, state: app.engine.state))
+    #expect(app.told == [.wentBack(automatic: false, word: nil)])
+    #expect(!app.flow.isGoingBack && app.reverts == 1)
+    #expect(app.engine.running && app.engine.state.current?.number == 1)
+    let next = app.engine.stop()
+    app.send(.exited(next, stop: .requested, androidRan: true, state: app.engine.state))
+    #expect(app.reverts == 1 && app.engine.deleted == [2])
+  }
+
   @Test func theServiceAnswerConfirmsTheUpdate() {
     var app = Harness()
     #expect(app.update(to: second) == nil)

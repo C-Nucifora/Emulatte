@@ -230,13 +230,14 @@ public struct UpdateFlow: Equatable, Sendable {
         goingBack = nil
         return []
       }
+      // Go Back can be chosen while a connection failure is already stopping Android.
+      if case .byHand = goingBack { return [.revert(automatic: false)] }
       if case .failure(let message) = stop {
         // The engine can exit cleanly in response to our shutdown request.
         return failedStart(update, message: message)
       }
       if stop != nil {
         // A stop that somebody asked for is not a failure. The update goes on waiting.
-        if case .byHand = goingBack { return [.revert(automatic: false)] }
         return []
       }
       switch refusal.status {
