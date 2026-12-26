@@ -130,6 +130,8 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   ) -> String? {
     guard header == nil, password != true, !role.isField else { return nil }
     var parts: [String] = []
+    // Listen with VoiceOver's table announcements on and off before deciding
+    // whether the header elements and index ranges already speak this context.
     var hasTitle = false
     func add(_ source: Self?, axis: Header, id: Int?) {
       guard let source, source.id == id, source.id != self.id, source.header == axis,
@@ -137,7 +139,8 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
         !name.allSatisfy(\.isWhitespace)
       else { return }
       hasTitle = true
-      if name != label, name != value, !parts.contains(name) { parts.append(name) }
+      let spoken = String(name.prefix(100))
+      if name != label, name != value, !parts.contains(spoken) { parts.append(spoken) }
     }
     add(rowTitle, axis: .row, id: rowHeader)
     add(columnTitle, axis: .column, id: columnHeader)

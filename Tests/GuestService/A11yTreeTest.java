@@ -129,6 +129,45 @@ final class A11yTreeTest {
             cell.rowSpan = 2;
             equal(A11yNode.UNKNOWN, only(grid).children.get(0).rowHeader);
         });
+        test("headers: a zero span covers no part of a row or column", () -> {
+            A11yNode grid = table(1);
+            A11yNode item = cell(2, 1, 1, "menuItem", "Delete");
+            item.rowSpan = item.columnSpan = 0;
+            grid.children.addAll(List.of(item, cell(3, 1, 0, "rowHeader", "March"),
+                    cell(4, 0, 1, "columnHeader", "Name")));
+            A11yTree.Item value = only(grid).children.get(0);
+            equal(A11yNode.UNKNOWN, value.rowHeader);
+            equal(A11yNode.UNKNOWN, value.columnHeader);
+        });
+        test("headers: the opposite axis cannot supply a label", () -> {
+            A11yNode grid = table(1);
+            grid.children.addAll(List.of(cell(2, 1, 2, "cell", "42"),
+                    cell(3, 0, 2, "rowHeader", "March"),
+                    cell(4, 1, 0, "columnHeader", "Revenue")));
+            A11yTree.Item value = only(grid).children.get(0);
+            equal(A11yNode.UNKNOWN, value.rowHeader);
+            equal(A11yNode.UNKNOWN, value.columnHeader);
+        });
+        test("headers: a cell before the start of a header range is outside it", () -> {
+            A11yNode grid = table(1);
+            grid.children.addAll(List.of(cell(2, 1, 1, "cell", "42"),
+                    cell(3, 2, 0, "rowHeader", "March"),
+                    cell(4, 0, 2, "columnHeader", "Revenue")));
+            A11yTree.Item value = only(grid).children.get(0);
+            equal(A11yNode.UNKNOWN, value.rowHeader);
+            equal(A11yNode.UNKNOWN, value.columnHeader);
+        });
+        test("headers: neither end of a span wraps past the largest index", () -> {
+            A11yNode grid = table(1);
+            A11yNode item = cell(2, 1, 1, "cell", "42");
+            item.rowSpan = Integer.MAX_VALUE;
+            A11yNode column = cell(3, 0, 1, "columnHeader", "Revenue");
+            column.columnSpan = Integer.MAX_VALUE;
+            grid.children.addAll(List.of(item, column, cell(4, 1, 0, "rowHeader", "March")));
+            A11yTree.Item table = only(grid);
+            equal(A11yNode.UNKNOWN, table.children.get(0).rowHeader);
+            equal(table.children.get(1).id, table.children.get(0).columnHeader);
+        });
         test("headers: skip ambiguous axes unless Android supplies a direct label", () -> {
             A11yNode grid = table(1);
             A11yNode cell = cell(2, 0, 0, "gridCell", "42");
@@ -170,6 +209,23 @@ final class A11yTreeTest {
             grid.children.addAll(List.of(cell, nested, embedded));
             String json = A11yJson.body(build(grid));
             check(!json.contains("rowHeader") && !json.contains("columnHeader"));
+
+            // Menus and tab bars have their own collection indices even with positive spans.
+            A11yNode menu = view(6);
+            menu.webRole = "menu";
+            menu.collection = true;
+            menu.children.add(cell(7, 0, 0, "menuItem", "Delete"));
+            A11yNode tabs = view(8);
+            tabs.webRole = "tabList";
+            tabs.collection = true;
+            tabs.children.add(cell(9, 0, 0, "tab", "Recent"));
+            cell.children.addAll(List.of(menu, tabs));
+            grid.children.add(cell(10, 0, 0, "columnHeader", "Name"));
+            A11yTree.Item tools = only(grid).children.get(0);
+            equal(2, tools.children.size());
+            for (A11yTree.Item collection : tools.children) {
+                equal(A11yNode.UNKNOWN, collection.children.get(0).columnHeader);
+            }
         });
         test("headers: a direct label can name an unindexed header until it is pruned", () -> {
             A11yNode grid = table(1);

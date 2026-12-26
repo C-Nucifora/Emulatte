@@ -50,6 +50,19 @@ struct GuestAccessibilityNodeTests {
     #expect(cell.tableContext(in: table, rowTitle: nil, columnTitle: nil) == nil)
   }
 
+  @Test(arguments: ["👩🏽‍💻", "e\u{301}"])
+  func limitsEachRepeatedHeaderToWholeCharacters(character: String) throws {
+    let table = try node(#""role":"grid","rows":12"#)
+    let cell = try node(#""role":"cell","row":2,"rowHeader":2,"columnHeader":3"#, id: 4)
+    let prefix = String(repeating: "r", count: 99) + character
+    let full = prefix + String(repeating: "x", count: 3900)
+    let row = try node(#""role":"heading","header":"row","value":"\#(full)""#, id: 2)
+    let column = try node(#""role":"cell","header":"column","label":"\#(character)\#(full)""#, id: 3)
+    let context = cell.tableContext(in: table, rowTitle: row, columnTitle: column)
+    #expect(context == prefix + ", " + character + String(repeating: "r", count: 99) + ", row 3 of 12")
+    #expect(row.value == full && column.label == character + full)
+  }
+
   @Test func ignoresPrivateUnknownAndMissingHeaderMetadata() throws {
     let table = try node(#""role":"grid","futureField":{"version":2}"#)
     let old = try node(#""role":"cell","row":0,"column":0"#)
