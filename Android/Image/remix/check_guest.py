@@ -80,12 +80,8 @@ def build_lab_guest(output):
     lab = Path.cwd() / "lab-source"
     shutil.copytree(app["source"], lab)
     app["source"] = lab
-    tests = remix.ROOT / "Tests"
-    ids = lab / "src/org/local/emulatte/guest/A11yIds.java"
-    # The harness branch predates the bounded store. Its set only grows, so size is exact.
-    counter = (tests / "Acceptance/lab-marks.patch" if "MAX_TOTAL_SECRETS" in ids.read_text()
-               else tests / "Lab/lab-marks-base.patch")
-    for patch in (tests / "Acceptance/lab-trace.patch", counter):
+    tests = remix.ROOT / "Tests/Acceptance"
+    for patch in (tests / "lab-trace.patch", tests / "lab-marks.patch"):
         subprocess.run(["git", "apply", "--no-index", "-p3", patch], cwd=lab, check=True)
     Path(packages.GUEST).rename("previous-guest")
     Path("packages").mkdir(exist_ok=True)

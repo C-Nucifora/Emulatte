@@ -130,5 +130,6 @@ source commit, install instructions and checksums. Never publish the build
 directory or its caches. The APK signing keys for standalone apps are local
 to the build. The instrumented guest has the development platform signature.
 The build applies the timing and mark patches only in a temporary source
-directory. On the earlier harness base the mark set only grows, so its size
-counts all insertions. On the bounded guest a separate counter tracks them.
+directory. The instrumented guest uses this commit's bounded password store
+and counts additions to it across sessions. It has the same 8,192-key window
+and 65,536-record overall budgets as the guest in the source tree.
