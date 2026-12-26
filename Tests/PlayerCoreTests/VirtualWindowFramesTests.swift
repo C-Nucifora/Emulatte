@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -86,9 +87,8 @@ private final class FrameGuest: VirtualFrameSocket {
     idle.signal()
   }
 
-  func waitingFor() async -> Int? {
-    var iterator = waiting.stream.makeAsyncIterator()
-    return await iterator.next()
+  func waitingFor() async throws -> Int? {
+    try await bounded { [waiting] in await waiting.stream.first { _ in true } }
   }
 
   func send(_ data: Data) {
@@ -199,8 +199,11 @@ struct VirtualWindowFramesTests {
         socket: guest, path: "vsock.sock", onReady: {},
         onFrame: { _ in Issue.record("The retired window presented a frame.") })
     }
-    defer { reading.cancel() }
-    #expect(await guest.waitingFor() == 16)
+    defer {
+      reading.cancel()
+      guest.cancel()
+    }
+    try #require(try await guest.waitingFor() == 16)
     old.retire()
     #expect(!guest.closed && guest.releases.isEmpty)
 
@@ -216,7 +219,7 @@ struct VirtualWindowFramesTests {
         guest.send(Data(count: 16))
         current.retire()
       })
-    try await reading.value
+    try await bounded { try await reading.value }
     #expect(guest.closed && guest.releases == [67])
     #expect(newGuest.closed && newGuest.releases == [1])
   }
@@ -231,11 +234,15 @@ struct VirtualWindowFramesTests {
         socket: guest, path: "vsock.sock", onReady: {},
         onFrame: { _ in Issue.record("Presented after a failed release.") })
     }
-    defer { reading.cancel() }
-    #expect(await guest.waitingFor() == 16)
+    defer {
+      reading.cancel()
+      guest.cancel()
+    }
+    try #require(try await guest.waitingFor() == 16)
     owner.retire()
     guest.send(Data(count: 16))
-    await #expect(throws: FrameGuest.Failure.disconnected) { try await reading.value }
+    let result = try await bounded { await reading.result }
+    #expect(throws: FrameGuest.Failure.disconnected) { try result.get() }
     #expect(guest.closed && guest.releases == [4])
   }
 
@@ -252,14 +259,18 @@ struct VirtualWindowFramesTests {
         socket: guest, path: "vsock.sock", onReady: {},
         onFrame: { _ in Issue.record("Presented an incomplete frame.") })
     }
-    defer { reading.cancel() }
-    #expect(await guest.waitingFor() == (payload ? 16 : 4))
+    defer {
+      reading.cancel()
+      guest.cancel()
+    }
+    try #require(try await guest.waitingFor() == (payload ? 16 : 4))
     await #expect(throws: VirtualWindowFrameError.alreadyRunning) {
       try await owner.run(
         socket: FrameGuest(id), path: "vsock.sock", onReady: {}, onFrame: { _ in })
     }
     reading.cancel()
-    await #expect(throws: CancellationError.self) { try await reading.value }
+    let result = try await bounded { await reading.result }
+    #expect(throws: CancellationError.self) { try result.get() }
     #expect(guest.closed && guest.releases.isEmpty)
   }
 

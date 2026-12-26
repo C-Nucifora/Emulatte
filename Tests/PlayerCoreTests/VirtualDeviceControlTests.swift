@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -117,8 +118,8 @@ struct VirtualDeviceControlTests {
         return ["vdm"]
       }, makeSocket: { peer })
     let task = Task { try await first.run { _ in } }
-    var iterator = started.makeAsyncIterator()
-    _ = await iterator.next()
+    defer { task.cancel() }
+    try await bounded { try #require(await started.first { _ in true } != nil) }
     let second = client(peer)
     await #expect(throws: VirtualDeviceError.busy) { try await second.run { _ in } }
     let otherPeer = ControlPeer([[locked]])
@@ -126,7 +127,7 @@ struct VirtualDeviceControlTests {
       path: path + "-other", features: { ["vdm"] }, makeSocket: { otherPeer })
     await #expect(throws: VirtualDeviceError.locked) { try await other.run { _ in } }
     first.disconnect()
-    try await task.value
+    try await bounded { try await task.value }
     #expect(peer.path == nil)
     await #expect(throws: VirtualDeviceError.locked) { try await second.run { _ in } }
     #expect(peer.path == path)
@@ -221,21 +222,25 @@ struct VirtualDeviceControlTests {
     }
   }
 
-  @Test func cancellationInterruptsAnIdleRead() async {
+  @Test func cancellationInterruptsAnIdleRead() async throws {
     let (waiting, signal) = AsyncStream.makeStream(of: Void.self)
     let peer = ControlPeer([[pending]], idle: true, waiting: { signal.yield() })
     let control = client(peer)
     var events: [VirtualDeviceEvent] = []
     let task = Task { try await control.run { events.append($0) } }
-    var iterator = waiting.makeAsyncIterator()
-    _ = await iterator.next()
+    defer {
+      task.cancel()
+      peer.cancel()
+    }
+    try await bounded { try #require(await waiting.first { _ in true } != nil) }
     task.cancel()
-    await #expect(throws: CancellationError.self) { try await task.value }
+    let result = try await bounded { await task.result }
+    #expect(throws: CancellationError.self) { try result.get() }
     #expect(peer.isCancelled)
     #expect(events == [.pending, .disconnected])
   }
 
-  @Test func cancellingDuringRetirementSkipsTheReplacementBind() async {
+  @Test func cancellingDuringRetirementSkipsTheReplacementBind() async throws {
     let resized = #"{"v":1,"ok":true,"request":2,"window":0,"generation":3,"display":5}"#
     let peer = ControlPeer([[ready], [opened], [resized]], idle: true)
     let control = client(peer)
@@ -260,7 +265,12 @@ struct VirtualDeviceControlTests {
         }
       }
     }
-    await #expect(throws: CancellationError.self) { try await task.value }
+    defer {
+      task.cancel()
+      peer.cancel()
+    }
+    let result = try await bounded { await task.result }
+    #expect(throws: CancellationError.self) { try result.get() }
     let replacement = VirtualWindowID(session: session, window: 0, generation: 3)
     #expect(!events.contains(.bind(replacement, geometry: size, display: 5)))
     #expect(events.last == .disconnected)
