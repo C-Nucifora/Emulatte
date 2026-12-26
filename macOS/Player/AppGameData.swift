@@ -32,8 +32,11 @@ final class AppGameData: ObservableObject {
       message = nil
     } catch {
       // Get Info asks about every app. A failed first list says nothing about game data.
-      if !files.isEmpty { message = Self.recovery(error) }
-      files = []
+      if case GuestError.replyTooLarge = error {
+        message = error.localizedDescription
+      } else if !files.isEmpty {
+        message = Self.recovery(error)
+      }
     }
   }
 

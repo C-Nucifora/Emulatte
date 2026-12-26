@@ -5,6 +5,7 @@ import Testing
 
 struct GuestReplyScanTests {
   @Test(arguments: [
+    ("files", 16_384),
     ("activities", 4_096), ("permissions", 4_096), ("apps", 16_384),
   ])
   func lists(_ key: String, _ limit: Int) throws {
