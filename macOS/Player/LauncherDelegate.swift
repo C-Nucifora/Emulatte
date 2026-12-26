@@ -130,7 +130,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
           MainActor.assumeIsolated {
             let alert = NSAlert()
             alert.messageText = "Cannot open \(app.label)"
-            alert.informativeText = error.localizedDescription
+            alert.informativeText = BootFailure.connection(error, labels: .current)
             alert.runModal()
             finished()
           }

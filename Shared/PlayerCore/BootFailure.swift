@@ -4,14 +4,26 @@ import Foundation
 public enum BootFailure {
   /// A failed connection can also surface as a waiting update's notice.
   /// Keep command text, paths and protocol replies in development builds.
-  package static func connection(_ error: any Error, labels: RuntimeLabels) -> String {
+  package static func connection(
+    _ error: any Error, labels: RuntimeLabels, stopping: Bool = false
+  ) -> String {
     guard !labels.development else { return error.localizedDescription }
+    // The shutdown alert already offers to wait or force a stop. A restart
+    // isn't possible while that decision is pending.
+    let communication = "Emulatte couldn’t communicate with Android."
+    if stopping, let failure = error as? EngineError {
+      if failure == .untrustedPeer {
+        return "Another program answered in place of Android. Emulatte sent it nothing."
+      }
+      return communication
+    }
     #if canImport(Darwin)
       if let failure = error as? GuestError {
-        switch failure {
-        case .invalidReply:
+        switch (failure, stopping) {
+        case (.invalidReply, true), (.transport, true): return communication
+        case (.invalidReply, false):
           return "Android sent a reply Emulatte couldn’t read. Update Emulatte and try again."
-        case .transport:
+        case (.transport, false):
           return "Emulatte lost its connection to Android. Restart Android and try again."
         default: return failure.localizedDescription
         }
@@ -28,7 +40,7 @@ public enum BootFailure {
     case .disconnected, .closed, .transport:
       return "Emulatte lost its connection to Android. Restart Android and try again."
     case .invalidCommand, .socketPathTooLong, .rejected, .protocolViolation:
-      return "Emulatte couldn’t communicate with Android. \(RuntimeLabels.report)"
+      return "\(communication) \(RuntimeLabels.report)"
     }
   }
 
