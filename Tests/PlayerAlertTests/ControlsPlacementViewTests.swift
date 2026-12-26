@@ -55,7 +55,18 @@ struct ControlsPlacementViewTests {
     let row = try #require(overlay.subviews.compactMap { $0 as? NSStackView }.first)
     let done = try #require(row.arrangedSubviews.compactMap { $0 as? NSButton }.first)
     let center = NSPoint(x: done.bounds.midX, y: done.bounds.midY)
-    #expect(content.hitTest(done.convert(center, to: content.superview)) === done)
+    let formerButton = done.convert(center, to: content.superview)
+    #expect(content.hitTest(formerButton) === done)
+    let moveBar = try #require(row.arrangedSubviews.last as? NSButton)
+    let moveCenter = NSPoint(x: moveBar.bounds.midX, y: moveBar.bounds.midY)
+    #expect(content.hitTest(moveBar.convert(moveCenter, to: content.superview)) === moveBar)
+    moveBar.performClick(nil)
+    content.layoutSubtreeIfNeeded()
+    #expect(content.hitTest(formerButton) === overlay)
+    #expect(row.frame.midY < overlay.bounds.midY)
+    moveBar.performClick(nil)
+    content.layoutSubtreeIfNeeded()
+    #expect(content.hitTest(formerButton) === done)
 
     func press(_ code: UInt16) throws {
       let event = try #require(

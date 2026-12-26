@@ -10,6 +10,9 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
   private let model: ControlsEditorModel
   private let canvas: NSHostingView<ControlsEditorCanvas>
   private let done = NSButton(title: "Done", target: nil, action: nil)
+  private let moveBar = NSButton(title: "", target: nil, action: nil)
+  private let bar = NSStackView()
+  private var barEdge: NSLayoutConstraint?
   private let finish: () -> Void
   private var drag: (target: PlacementTarget, origin: CGPoint)?
 
@@ -40,7 +43,14 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     done.action = #selector(leave)
     done.refusesFirstResponder = true
     done.setAccessibilityLabel("Done editing game controls")
-    let bar = NSStackView(views: [title, done])
+    moveBar.target = self
+    moveBar.action = #selector(moveEditingBar)
+    moveBar.refusesFirstResponder = true
+    moveBar.imagePosition = .imageOnly
+    moveBar.bezelStyle = .push
+    bar.addArrangedSubview(title)
+    bar.addArrangedSubview(done)
+    bar.addArrangedSubview(moveBar)
     bar.orientation = .horizontal
     bar.toolTip = "Press Tab to select a handle, then use the arrow keys to move it."
     bar.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 6)
@@ -49,8 +59,8 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     bar.layer?.cornerRadius = 10
     bar.translatesAutoresizingMaskIntoConstraints = false
     addSubview(bar)
+    placeBar(atTop: true)
     NSLayoutConstraint.activate([
-      bar.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
       bar.centerXAnchor.constraint(equalTo: centerXAnchor),
       bar.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -12),
     ])
@@ -58,6 +68,25 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
+  @objc private func moveEditingBar() {
+    placeBar(atTop: barEdge?.firstAttribute == .bottom)
+  }
+
+  private func placeBar(atTop: Bool) {
+    barEdge?.isActive = false
+    barEdge =
+      atTop
+      ? bar.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8)
+      : bar.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8)
+    barEdge?.isActive = true
+    let label = atTop ? "Move Editing Bar to Bottom" : "Move Editing Bar to Top"
+    moveBar.image = NSImage(
+      systemSymbolName: atTop ? "arrow.down" : "arrow.up",
+      accessibilityDescription: label)
+    moveBar.setAccessibilityLabel(label)
+    moveBar.toolTip = label
+  }
 
   func align(to picture: CGRect) {
     guard canvas.frame != picture else { return }
@@ -74,7 +103,10 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
   // The SwiftUI markers expose their own accessibility actions.
   override func hitTest(_ point: NSPoint) -> NSView? {
     guard let hit = super.hitTest(point) else { return nil }
-    return hit === done || hit.isDescendant(of: done) ? hit : self
+    for button in [done, moveBar] where hit === button || hit.isDescendant(of: button) {
+      return hit
+    }
+    return self
   }
 
   private func location(_ event: NSEvent) -> CGPoint {
@@ -184,6 +216,17 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     guard canEdit, model.document.canSave else { return }
     endDrag()
     model.save(placing: true)
+    guard let save = model.document.pending else { return }
+    Task { [weak self] in
+      // Leaving during a write brings the editor back with its own message.
+      let success = await save.value
+      guard !success, let self, let window = self.window, let message = model.document.message
+      else { return }
+      let alert = NSAlert()
+      alert.messageText = "Couldn’t finish saving game controls"
+      alert.informativeText = message
+      alert.beginSheetModal(for: window)
+    }
   }
 
   @objc func delete(_ sender: Any?) {
