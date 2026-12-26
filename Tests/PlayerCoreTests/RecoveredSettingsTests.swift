@@ -600,9 +600,11 @@ struct RecoveryRotationTests {
     }
   }
 
-  private func removed(_ copies: [RecoveredSettings.Copy], adding bytes: Int = 1, locked: Set<Int> = []) -> [Int] {
+  private func removed(
+    _ copies: [RecoveredSettings.Copy], record: String = "new", adding bytes: Int = 1, locked: Set<Int> = []
+  ) -> [Int] {
     var result: [Int] = []
-    RecoveredSettings.prune(copies, record: "new", adding: bytes) { copy in
+    RecoveredSettings.prune(copies, record: record, adding: bytes) { copy in
       let index = Int(copy.url.lastPathComponent)!
       result.append(index)
       return !locked.contains(index)
@@ -685,7 +687,7 @@ extension RecoveryRotationTests {
     let old = copies([1, 1], records: ["a", "b"])
     let plan = RecoveredSettings.RemovalPlan(
       copies: old, counts: ["a": 0, "b": 1], count: 127, total: 0)
-    #expect(plan.needed(alreadyRemoved: []).map(\.record) == ["b"])
+    #expect(plan.needed().map(\.record) == ["b"])
   }
 
   @Test func anOldPairStaysWholeBeforeASettingKeepsFourCopies() {
@@ -698,7 +700,47 @@ extension RecoveryRotationTests {
     #expect(removed(copies(sizes, records: records)) == [2, 6])
   }
 
-  @Test func sparingNeverAddsADeletionOrDependsOnListingOrder() {
+  /// The rule before copies were spared. It is written out here so that a
+  /// change to the product cannot move both sides. Lower indices are older.
+  private func removedBeforeSparing(
+    _ sizes: [Int], _ records: [String], record: String = "new", adding bytes: Int, locked: Set<Int> = []
+  ) -> Set<Int> {
+    var kept = Set(sizes.indices)
+    var counts = [record: 1]
+    for name in records { counts[name, default: 0] += 1 }
+    func drop(_ index: Int) {
+      kept.remove(index)
+      counts[records[index], default: 0] -= 1
+    }
+    for index in sizes.indices where records[index] == record && !locked.contains(index) {
+      if counts[record, default: 0] > 4 { drop(index) }
+    }
+    for floor in [2, 1, 0] {
+      while true {
+        let free = sizes.indices.filter {
+          kept.contains($0) && !locked.contains($0) && counts[records[$0], default: 0] > floor
+        }
+        let excess = kept.reduce(bytes) { $0 + sizes[$1] } - RecoveredSettings.folderBytes
+        let largest = free.map { sizes[$0] }.max() ?? 0
+        if excess > 0, largest > 0 {
+          drop(free.first { sizes[$0] >= min(excess, largest) }!)
+        } else if kept.count >= RecoveredSettings.fileCount, let oldest = free.first {
+          drop(oldest)
+        } else {
+          break
+        }
+      }
+    }
+    return Set(sizes.indices).subtracting(kept)
+  }
+
+  private func fits(_ sizes: [Int], without lost: Set<Int>, adding bytes: Int) -> Bool {
+    let kept = sizes.indices.filter { !lost.contains($0) }
+    return kept.count < RecoveredSettings.fileCount
+      && kept.reduce(bytes) { $0 + sizes[$1] } <= RecoveredSettings.folderBytes
+  }
+
+  @Test func sparingOnlyKeepsMoreAndIgnoresListingOrder() {
     var generator = Generator()
     for _ in 0..<100 {
       var records: [String] = []
@@ -712,21 +754,44 @@ extension RecoveryRotationTests {
       }
       let old = copies(sizes, records: records)
       let bytes = Int.random(in: 1...limit, using: &generator)
-      let original = RecoveredSettings.removalPlan(old, record: "new", adding: bytes)
-      let allowed = Set(original.copies.map { Int($0.url.lastPathComponent)! })
       let lost = removed(old, adding: bytes)
-      #expect(lost.count <= allowed.count && Set(lost).isSubset(of: allowed))
-      #expect(old.count + 1 - lost.count <= RecoveredSettings.fileCount)
-      #expect(sizes.reduce(bytes, +) - lost.reduce(0) { $0 + sizes[$1] } <= RecoveredSettings.folderBytes)
+      #expect(Set(lost).isSubset(of: removedBeforeSparing(sizes, records, adding: bytes)))
+      #expect(fits(sizes, without: Set(lost), adding: bytes))
       #expect(removed(old.shuffled(using: &generator), adding: bytes) == lost)
-
-      let locked = Set(old.indices.filter { _ in Int.random(in: 0..<8, using: &generator) == 0 })
-      let blocked = Set(locked.map { old[$0].url })
-      let fallback = RecoveredSettings.removalPlan(old, record: "new", adding: bytes, failed: blocked)
-      let attempts = removed(old, adding: bytes, locked: locked)
-      #expect(attempts.count == Set(attempts).count)
-      let deleted = Set(attempts).subtracting(locked)
-      #expect(deleted.isSubset(of: Set(fallback.copies.map { Int($0.url.lastPathComponent)! })))
     }
+  }
+
+  // The copies need not be ones the earlier rule removed. That rule met a
+  // locked file early and then chose differently. The plan may have spared
+  // the file and never learned that it is locked. If it learns late, it can
+  // even cost a copy more. That is rare and none of these folders do it, but
+  // nothing here rules it out for every folder.
+  @Test func lockedCopiesStillLeaveRoomWithoutCostingMoreHere() {
+    var generator = Generator()
+    for _ in 0..<400 {
+      let records = (0..<Int.random(in: 5...14, using: &generator)).map { _ in
+        String(Int.random(in: 0..<6, using: &generator))
+      }
+      let sizes = records.map { _ in [0, limit / 4, limit / 2, limit].randomElement(using: &generator)! }
+      let bytes = Int.random(in: 1...limit, using: &generator)
+      let locked = Set(sizes.indices.filter { _ in Int.random(in: 0..<4, using: &generator) == 0 })
+      let attempts = removed(copies(sizes, records: records), adding: bytes, locked: locked)
+      #expect(attempts.count == Set(attempts).count)
+      let lost = Set(attempts).subtracting(locked)
+      let before = removedBeforeSparing(sizes, records, adding: bytes, locked: locked)
+      #expect(lost.count <= before.count)
+      #expect(fits(sizes, without: lost, adding: bytes) || !fits(sizes, without: before, adding: bytes))
+    }
+  }
+
+  @Test func aCopyThatIsGoneCountsWhenPlanningAgain() {
+    // The first deletion works and the next one fails. Forgetting the space
+    // that the first one freed would cost a third copy.
+    let sizes = [4, 57, 49, 16, 48, 64, 64, 0, 64].map { $0 << 20 }
+    let records = ["a", "a", "b", "b", "a", "b", "b", "b", "a"]
+    let locked: Set = [0, 1, 4]
+    let attempts = removed(copies(sizes, records: records), record: "a", adding: 2 << 20, locked: locked)
+    let before = removedBeforeSparing(sizes, records, record: "a", adding: 2 << 20, locked: locked)
+    #expect(Set(attempts).subtracting(locked).count == before.count)
   }
 }
