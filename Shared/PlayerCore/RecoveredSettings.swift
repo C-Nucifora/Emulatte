@@ -207,8 +207,15 @@ package enum RecoveredSettings {
   /// Called only by a writer about to replace a record. Inventory and
   /// diagnostic reads must never move a file or manufacture a fresh record.
   @discardableResult
-  package static func moveLargeFile(_ file: URL, record: String, support: URL) throws -> Bool {
-    var location = file
+  package static func moveLargeFile(
+    _ file: URL, record: String, support: URL, reportFailure: Bool = true,
+    updateAttributes: (URL) throws -> Void = { target in
+      // Rotation orders copies by recovery date. A rename keeps the source date.
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o600, .modificationDate: Date()], ofItemAtPath: target.path)
+    }
+  ) throws -> Bool {
+    var warning = ""
     do {
       var original = stat()
       guard lstat(file.path, &original) == 0 else {
@@ -240,21 +247,22 @@ package enum RecoveredSettings {
         #else
           guard rename(file.path, target.path) == 0 else { throw fileError() }
         #endif
-        location = target
-        // Rotation orders copies by recovery date. A rename keeps the source date.
-        try FileManager.default.setAttributes(
-          [.posixPermissions: 0o600, .modificationDate: Date()], ofItemAtPath: target.path)
+        // The original is already safe. The caller must still write its replacement.
+        do {
+          try updateAttributes(target)
+        } catch {
+          warning = " Emulatte couldn’t update the copy’s date or permissions. " + error.localizedDescription
+        }
         prune(previous, adding: 0)
         return target
       }
-      report(moveMessage(for: file) + keepCopy, at: moved, record: record, support: support)
+      report(moveMessage(for: file) + warning + keepCopy, at: moved, record: record, support: support)
       return true
     } catch {
-      let message = location == file
-        ? "Emulatte couldn’t move \(file.path) to Recovered Settings. " + moveReason(error)
-        : "Emulatte moved \(file.lastPathComponent) to Recovered Settings but couldn’t update the copy. "
-          + error.localizedDescription + keepCopy
-      report(message, at: location, record: record, support: support, error: error)
+      let message = "Emulatte couldn’t move \(file.path) to Recovered Settings. " + moveReason(error)
+      if reportFailure {
+        report(message, at: file, record: record, support: support, error: error)
+      }
       throw PlayerError(message)
     }
   }

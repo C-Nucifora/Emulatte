@@ -359,8 +359,10 @@ extension InstanceRecord {
     defer { lock.unlock() }
     if let support, let id = UUID(uuidString: folder.lastPathComponent),
       try RecoveredSettings.withUserAction({
+        // The library already shows the thrown save error.
         try RecoveredSettings.moveLargeFile(
-          folder.appending(path: fileName), record: "Instance." + id.uuidString, support: support)
+          folder.appending(path: fileName), record: "Instance." + id.uuidString,
+          support: support, reportFailure: false)
       })
     {
       var fresh = InstanceRecord(id: id, name: "Android")
