@@ -392,6 +392,12 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         tap(51)
         wait("Clearing search restored the grid", lambda: len(visible_apps()) == 4 and selected("Plum"))
 
+    with measure("File > Open"):
+        tool("command", manager, "File", "Open")
+        wait("File > Open activated Plum", lambda: hid("focused", pid) == "yes")
+        hid("focus", manager)
+        wait("Plum remains selected in the library", lambda: selected("Plum"))
+
     tool("command", manager, "File", "Uninstall…")
 
     def confirming():
