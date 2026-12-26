@@ -1,6 +1,6 @@
 # Remove Emulatte from your Mac
 
-To remove just one copy of Android, use [Remove Instance…](Instances.md) instead.
+To remove one Android app, [uninstall it](Uninstall.md). To remove just one copy of Android, use [Remove Instance…](Instances.md) instead.
 
 Save files you want to keep outside Emulatte's folders. [Export game layouts](Layouts.md) before you start. Check your backups. Some items are deleted permanently.
 

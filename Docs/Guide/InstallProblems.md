@@ -5,6 +5,7 @@ Read the detail under the message in **Installer**. You can review files while A
 | What you see | What to do |
 | --- | --- |
 | **Cannot read this package** | Check that the download finished. Get a fresh copy if the checksum fails or a file is missing. Encrypted archives and some compression methods aren't supported. |
+| **Cannot read this package** followed by **The package is invalid. The game data in this file is damaged.** | Emulatte stopped before sending the game data to Android. Download a fresh copy of the complete XAPK from the publisher. |
 | **The package has no base APK.** | Select the base APK and its matching splits together. A split alone isn't a complete app. |
 | **Installation unavailable** | Read the compatibility warning. For a processor mismatch, get the arm64-v8a build. If the minimum Android API is too high, look for a compatible version. For unsupported asset packs, get a build that includes the packs at install time. |
 | **Choose an XAPK that includes the game data.** | Get the complete XAPK from the publisher. Don't select a loose OBB with the APK. |
