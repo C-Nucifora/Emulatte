@@ -1,9 +1,78 @@
 import Foundation
 import Testing
+import Synchronization
 
 @testable import PlayerCore
 
 struct RecoveredSettingsTests {
+  @Test func automaticReadsAndSeparateActionsReportOnlyOnce() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let notices = Mutex<[String]>([])
+    RecoveredSettings.onNotice { message, file in
+      if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
+    }
+    defer {
+      RecoveredSettings.onNotice(nil)
+      defaults.removePersistentDomain(forName: suite)
+      try? files.removeItem(at: root)
+    }
+    let key = InstancePreferences.clipboard
+    defaults.set("damaged", forKey: key)
+    defaults.set("damaged", forKey: InstancePreferences.notifications)
+    try Data().write(to: root)
+    func read(_ name: String = key) {
+      _ = InstancePreferences.sharing(name, defaults: defaults, support: root)
+    }
+    for _ in 0..<5 { read() }
+    #expect(notices.withLock { $0.count } == 1)
+    for _ in 0..<2 {
+      RecoveredSettings.withUserAction {
+        read()
+        let saved = RecoveredSettings.withUserAction {
+          InstancePreferences.setSharing(true, for: suite, key: key, defaults: defaults, support: root)
+        }
+        #expect(!saved)
+      }
+    }
+    read()
+    #expect(notices.withLock { $0.count } == 3)
+    read(InstancePreferences.notifications)
+    #expect(notices.withLock { $0.count } == 4)
+    defaults.removeObject(forKey: key)
+    read()
+    defaults.set("damaged", forKey: key)
+    read()
+    #expect(notices.withLock { $0.count } == 5)
+    try files.removeItem(at: root)
+    try PlayerPaths.privateDirectory(root)
+    let folder = RecoveredSettings.folder(in: root)
+    try Data().write(to: folder)
+    read()
+    read()
+    #expect(notices.withLock { $0.count } == 6)
+    try files.removeItem(at: folder)
+    read()
+    read()
+    #expect(notices.withLock { $0.count } == 7)
+    try files.removeItem(at: folder)
+    try Data().write(to: folder)
+    read()
+    #expect(notices.withLock { $0.count } == 8)
+  }
+
+  @Test func recoveryMessagesExplainWhatToDo() {
+    for (bytes, rounded) in [(1, "1 MB"), (1_000_001, "2 MB"), (1_000_000_001, "2 GB")] {
+      #expect(RecoveredSettings.RecoveryError.space(bytes).localizedDescription.contains(rounded))
+    }
+    let reason = RecoveredSettings.moveReason(POSIXError(.EXDEV))
+    #expect(reason.contains("different volumes"))
+    let reset = RecoveredSettings.moveMessage(for: URL(filePath: "/Instance.json"))
+    #expect(reset.contains("“Android”") && reset.contains("settings and release details"))
+  }
+
   @Test func recoveryIsPrivateAndKeepsOnlyFourDistinctCopies() throws {
     let support = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     let files = FileManager.default

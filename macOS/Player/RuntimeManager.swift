@@ -72,7 +72,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   let imageSetup = ImageSourceModel.configured()
   @Published var settings: RuntimeConfiguration {
     didSet {
-      settings.save(testing: imageSetup?.testHost != nil)
+      RecoveredSettings.withUserAction { settings.save(testing: imageSetup?.testHost != nil) }
       if settings.images != oldValue.images || settings.mode != oldValue.mode
         || settings.selection != oldValue.selection
       {
@@ -1206,7 +1206,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   func changeOutput(_ change: OutputLevel.Change) {
     guard output != nil, phase != .stopping else { return }
-    output?.select(change, for: runningInstanceID)
+    RecoveredSettings.withUserAction { output?.select(change, for: runningInstanceID) }
     updateOutput()
   }
 

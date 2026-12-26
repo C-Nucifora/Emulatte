@@ -74,20 +74,18 @@ final class ClipboardSync: NSObject, ObservableObject {
   }
 
   private var remembered: Set<String> {
-    get { InstancePreferences.sharing(Self.instancesKey).value ?? [] }
-    set {
-      guard InstancePreferences.sharing(Self.instancesKey).canReplace else { return }
-      UserDefaults.standard.set(newValue.sorted(), forKey: Self.instancesKey)
-    }
+    InstancePreferences.sharing(Self.instancesKey).value ?? []
   }
 
   func setEnabled(_ value: Bool) {
     guard record != nil, supported, enabled != value else { return }
-    if value, instance != nil, !InstancePreferences.sharing(Self.instancesKey).canReplace { return }
-    enabled = value
     if let instance {
-      if value { remembered.insert(instance) } else { remembered.remove(instance) }
+      let saved = RecoveredSettings.withUserAction {
+        InstancePreferences.setSharing(value, for: instance, key: Self.instancesKey)
+      }
+      if value && !saved { return }
     }
+    enabled = value
     if value {
       changes.reset(to: NSPasteboard.general.changeCount)
       start()

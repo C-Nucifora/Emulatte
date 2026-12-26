@@ -358,8 +358,10 @@ extension InstanceRecord {
     lock.lock()
     defer { lock.unlock() }
     if let support, let id = UUID(uuidString: folder.lastPathComponent),
-      try RecoveredSettings.moveLargeFile(
-        folder.appending(path: fileName), record: "Instance." + id.uuidString, support: support)
+      try RecoveredSettings.withUserAction({
+        try RecoveredSettings.moveLargeFile(
+          folder.appending(path: fileName), record: "Instance." + id.uuidString, support: support)
+      })
     {
       var fresh = InstanceRecord(id: id, name: "Android")
       try change(&fresh)
