@@ -61,6 +61,8 @@ public struct InstanceState: Equatable, Sendable {
   public let attempts: Int
   /// Unlike attempts, this stays true after a clean shutdown. Older engines omit it.
   public let started: Bool?
+  /// Whether the engine holds this instance. Older engines omit this field.
+  public let held: Bool?
   /// Nil with `boot=orange`.
   public let android: Android?
   /// The highest index that a confirmed release of this instance had.
@@ -74,13 +76,14 @@ public struct InstanceState: Equatable, Sendable {
   public init(
     kind: Kind, current: Disks? = nil, previous: Disks? = nil, attempts: Int = 0,
     android: Android? = nil, rollback: Int? = nil, boot: Boot? = nil, dataSize: Int64? = nil,
-    canClone: Bool = true, started: Bool? = nil
+    canClone: Bool = true, started: Bool? = nil, held: Bool? = nil
   ) {
     self.kind = kind
     self.current = current
     self.previous = previous
     self.attempts = attempts
     self.started = started
+    self.held = held
     self.android = android
     self.rollback = rollback
     self.boot = boot
@@ -148,12 +151,16 @@ public struct InstanceState: Equatable, Sendable {
     current = try disks("current", "label", "vbmeta")
     previous = try disks("previous", "previous-label", "previous-vbmeta")
     attempts = try number("attempts", from: 0) ?? 0
-    switch fields["started"] {
-    case nil: started = nil
-    case "yes": started = true
-    case "no": started = false
-    case let other?: throw Unreadable(detail: "started=\(other)")
+    func flag(_ key: String) throws(Unreadable) -> Bool? {
+      switch fields[key] {
+      case nil: return nil
+      case "yes": return true
+      case "no": return false
+      case let other?: throw Unreadable(detail: "\(key)=\(other)")
+      }
     }
+    started = try flag("started")
+    held = try flag("held")
     let reportedRollback = try number("rollback", from: 0)
     dataSize = try number("data-size", from: 1).map(Int64.init)
     canClone = fields["clone"] != "no"
