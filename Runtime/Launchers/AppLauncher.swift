@@ -157,6 +157,17 @@ public enum AppLauncher {
     try folder.removeLauncher(of: identity, isCurrent: isCurrent)
   }
 
+  /// Removing an instance is reversible. Return the bundle ID even if the
+  /// launcher has already gone, so its window placement can go with it.
+  public static func trash(package: String, activity: String, in directory: URL) throws -> String {
+    let identity = try LauncherIdentity(package: package, activity: activity)
+    if let folder = try LockedFolder(for: identity, in: directory, create: false) {
+      defer { folder.unlock() }
+      try folder.removeLauncher(of: identity, trash: true, isCurrent: { true })
+    }
+    return identity.bundleIdentifier
+  }
+
   /// Whether `process` is running the launcher at `url`, and that launcher is
   /// one this copy of Emulatte would write. Its name and icon come from the
   /// bundle itself, because Android may not be running to compare them with.
@@ -374,16 +385,22 @@ private struct LockedFolder {
     return AppLauncher.Launcher(url: destination, changed: true)
   }
 
-  func removeLauncher(of identity: LauncherIdentity, isCurrent: () -> Bool) throws {
+  func removeLauncher(of identity: LauncherIdentity, trash: Bool = false, isCurrent: () -> Bool) throws {
     let files = FileManager.default
-    for name in try files.contentsOfDirectory(atPath: url.path) {
+    let names = try files.contentsOfDirectory(atPath: url.path)
+    let owned = try names.filter { name in
       let item = url.appending(path: name)
-      if try Self.isStaging(name) || name == ".DS_Store"
+      return try Self.isStaging(name) || name == ".DS_Store"
         || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity))
-      {
-        guard isCurrent() else { throw CancellationError() }
-        try files.removeItem(at: item)
-      }
+    }
+    if trash {
+      let items = owned.count == names.count ? [url] : owned.map { url.appending(path: $0) }
+      for item in items { try files.trashItem(at: item, resultingItemURL: nil) }
+      return
+    }
+    for name in owned {
+      guard isCurrent() else { throw CancellationError() }
+      try files.removeItem(at: url.appending(path: name))
     }
     // Fails if something else is in the folder, which is then not ours to delete.
     rmdir(url.path)
