@@ -18,7 +18,7 @@ public struct InstanceSelection: Codable, Equatable, Sendable {
   public var folder: URL { InstanceStore(support: PlayerPaths.support).directory(id) }
 }
 
-/// The app owns this lock. Only the engine ever opens vm.lock.
+/// The app owns this lock. Only the engine takes vm.lock on macOS.
 final class InstanceLock: Sendable {
   static let fileName = "Instance.lock"
   private let descriptor: Int32
@@ -272,6 +272,42 @@ public struct InstanceStore: Sendable {
     }
   }
 
+  private static let engineBusy = PlayerError(
+    "The engine is using this Android instance. Stop Android or wait for the update to finish, then try again.")
+
+  /// A previous manager may have quit while its engine is still shutting down.
+  /// Under both app locks, ask about the engine's lock without creating it.
+  private static func requireIdleEngine(in folder: URL) throws {
+    let failed = PlayerError(
+      "Emulatte couldn’t check whether Android is using this instance. Show its folder in the Finder and check the permissions on vm.lock.")
+    let path = folder.appending(path: "vm.lock").path
+    let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK
+    #if canImport(Darwin)
+      let fd = LockFile.open(path, flags)
+    #else
+      let fd = open(path, flags | O_CLOEXEC)
+    #endif
+    guard fd >= 0 else {
+      if errno == ENOENT { return }
+      throw failed
+    }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_uid == getuid(), info.st_nlink == 1
+    else { throw failed }
+    #if canImport(Darwin)
+      guard let held = LockFile.exclusiveLockStatus(fd) else { throw failed }
+      if held { throw engineBusy }
+    #else
+      // Linux tests only. F_GETLK there cannot see flock, so probe with a
+      // nonblocking shared lock. Closing the descriptor releases it.
+      if flock(fd, LOCK_SH | LOCK_NB) != 0 {
+        throw errno == EWOULDBLOCK ? engineBusy : failed
+      }
+    #endif
+  }
+
   /// Renames an instance's folder, which takes it out of use. Nothing is deleted.
   /// Returns its new place, or nil if the folder is already gone. Fails while
   /// Android runs from the instance.
@@ -290,6 +326,7 @@ public struct InstanceStore: Sendable {
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: folder)
     defer { withExtendedLifetime((manager, lock)) {} }
+    try Self.requireIdleEngine(in: folder)
     #if canImport(Darwin)
       // RENAME_EXCL protects a folder that has the new name anyway.
       let renamed = renamex_np(folder.path, target.path, UInt32(RENAME_EXCL)) == 0
@@ -311,9 +348,7 @@ public struct InstanceStore: Sendable {
     guard try InstanceRecord.read(in: entry.folder) == entry.record else {
       throw PlayerError("This Android instance changed. Choose it again from the updated list.")
     }
-    guard state.held != true else {
-      throw PlayerError("The engine is using this Android instance. Stop Android or wait for the update to finish, then try again.")
-    }
+    guard state.held != true else { throw Self.engineBusy }
     if state.kind == .pending {
       throw PlayerError("An Android update is waiting. Start Android to finish the update or go back to the previous version before removing this instance.")
     }
@@ -332,6 +367,7 @@ public struct InstanceStore: Sendable {
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
     try checkRemoval(entry, state: state())
+    try Self.requireIdleEngine(in: entry.folder)
     return try InstanceRecord.moveWithoutSettings(in: entry.folder, move: move)
   }
 

@@ -240,6 +240,70 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func anEngineThatOutlivesTheAppStillProtectsItsFolder() throws {
+    try withStore { store in
+      _ = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      let file = entry.folder.appending(path: "vm.lock")
+      let engine = Process()
+      let ready = Pipe(), stop = Pipe()
+      engine.executableURL = URL(filePath: "/usr/bin/env")
+      engine.arguments = ["python3", "-B", "-c", """
+        import fcntl, sys
+        with open(sys.argv[1], "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            print("1", flush=True)
+            sys.stdin.read()
+        """, file.path]
+      engine.standardOutput = ready
+      engine.standardInput = stop
+      try launchProcess(engine)
+      do {
+        defer {
+          stop.fileHandleForWriting.closeFile()
+          engine.waitUntilExit()
+        }
+        try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
+        for held in [nil, false] {
+          #expect(throws: PlayerError.self) {
+            try store.remove(entry, state: { InstanceState(kind: .confirmed, held: held) }) { _ in
+              Issue.record("Moved the engine’s open disks")
+              return nil
+            }
+          }
+        }
+        #expect(throws: PlayerError.self) { try store.setAside(entry.folder) }
+        #expect(entry.stillPresent())
+      }
+      #expect(engine.terminationStatus == 0)
+      #expect(try store.setAside(entry.folder) != nil)
+    }
+  }
+
+  @Test func aLockThatCannotBeCheckedBlocksBothMoves() throws {
+    try withStore { store in
+      _ = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      let file = entry.folder.appending(path: "vm.lock")
+      let files = FileManager.default
+      for directory in [false, true] {
+        if directory {
+          try files.createDirectory(at: file, withIntermediateDirectories: false)
+        } else {
+          try files.createSymbolicLink(at: file, withDestinationURL: store.support.appending(path: "gone"))
+        }
+        #expect(throws: PlayerError.self) {
+          try store.remove(entry, state: { InstanceState(kind: .none) }) { _ in
+            Issue.record("Ignored an invalid lock")
+            return nil
+          }
+        }
+        #expect(throws: PlayerError.self) { try store.setAside(entry.folder) }
+        try files.removeItem(at: file)
+      }
+    }
+  }
+
   @Test func theAppsLockMustBeAnOrdinaryFileInThisInstance() throws {
     try withStore { store in
       let folder = store.directory(try store.create(release: nil).id)
