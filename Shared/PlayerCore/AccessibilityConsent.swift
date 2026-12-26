@@ -88,6 +88,18 @@ package final class AccessibilityConsent {
     }
   }
 
+  /// Preserve decisions for surviving disks, including linked withdrawals
+  /// when the same guest was also opened through Running Engine.
+  nonisolated static func retainedKeys(for instances: Set<UUID>, defaults: UserDefaults) -> Set<String> {
+    let choices = Choice.saved(in: defaults)
+    let local = choices.filter { choice in
+      choice.managed.map(instances.contains) == true
+    }
+    let guests = Set(local.map(\.guest))
+    let linked = choices.filter { $0.managed == nil && guests.contains($0.guest) }
+    return Set((local + linked).map(\.key))
+  }
+
   /// A guest may also have been opened through Running Engine. Leave an
   /// attached choice alone if another managed disk shares that guest identity.
   nonisolated static func forget(managedInstance id: UUID, defaults: UserDefaults) -> () -> Void {
