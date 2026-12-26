@@ -1,6 +1,7 @@
 #if os(macOS)
   import Foundation
   import Testing
+  import Synchronization
 
   @testable import PlayerCore
 
@@ -78,6 +79,33 @@
       try await withGuest(
         script: { guest in try guest.expectRequest(["v": 1, "op": "image.info"]) },
         test: { client in #expect(await client.imageFeatures() == nil) })
+    }
+
+    @Test func aRejectedDisplaySnapshotDoesNotReplaceThePreviousOne() async throws {
+      let seen = Mutex<[Int]>([])
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          func snapshot(_ items: String) throws {
+            try guest.reply(#"{"v":1,"ok":true,"event":"displays","displays":[\#(items)]}"#)
+          }
+          try snapshot(#"{"id":1,"port":1,"width":1,"height":1,"rotation":0,"density":160}"#)
+          try snapshot(String(repeating: "{},", count: 64) + "{}")
+          try snapshot(#"{"id":2,"port":1,"width":1,"height":1,"rotation":0,"density":160}"#)
+          try guest.reply(#"{"v":1,"ok":false,"error":"done"}"#)
+        },
+        test: { client in
+          await expectError(GuestError.rejected("done")) {
+            try await client.watchDisplays(onFailure: { error in
+              #expect(seen.withLock { $0 } == [1])
+              #expect(error.localizedDescription == GuestError.replyTooLarge.localizedDescription)
+              seen.withLock { $0.append(-1) }
+            }) { displays in
+              seen.withLock { $0.append(displays.first?.id ?? 0) }
+            }
+          }
+          #expect(seen.withLock { $0 } == [1, -1, 2])
+        })
     }
 
     @Test func displaysReturnsEveryField() async throws {

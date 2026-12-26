@@ -5,6 +5,7 @@ import Testing
 
 struct GuestReplyScanTests {
   @Test(arguments: [
+    ("displays", 64),
     ("files", 16_384),
     ("activities", 4_096), ("permissions", 4_096), ("apps", 16_384),
   ])
