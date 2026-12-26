@@ -11,7 +11,7 @@ Subject: [PATCH] harden by serving only passed connections
  4 files changed, 62 insertions(+), 37 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 87327580b36433c93147e9618e29efc763eb06ac..08e315b400177495d491c17b3de675f6fe903c4f 100644
+index 660a8676913ae674d0f3e7842fddf7ed2d4636a1..f621cd07a31db3b93cfa8977240aab20f2c88aed 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -119,8 +119,11 @@ use crate::virtio::input::{self, Event, GamepadReport, InputSender};

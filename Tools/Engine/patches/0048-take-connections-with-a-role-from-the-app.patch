@@ -4,7 +4,7 @@ Date: Sat, 26 Dec 2026 10:32:27 +0000
 Subject: [PATCH] take connections with a role from the app
 
 ---
- engine/hvf/vmm/src/control.rs                 | 301 +++++++--
+ engine/hvf/vmm/src/control.rs                 | 303 +++++++--
  engine/hvf/vmm/src/cuttlefish.rs              |  39 +-
  engine/hvf/vmm/src/features.rs                |   4 +-
  engine/hvf/vmm/src/main.rs                    |  17 +-
@@ -12,12 +12,12 @@ Subject: [PATCH] take connections with a role from the app
  engine/hvf/vmm/src/passed/tests.rs            | 591 ++++++++++++++++++
  .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   3 +-
  engine/hvf/vmm/src/virtio/vsock.rs            | 261 ++++++--
- 8 files changed, 1560 insertions(+), 119 deletions(-)
+ 8 files changed, 1561 insertions(+), 120 deletions(-)
  create mode 100644 engine/hvf/vmm/src/passed.rs
  create mode 100644 engine/hvf/vmm/src/passed/tests.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 6a32b87a30d84da2d73a2e926713a45fde3a661d..87327580b36433c93147e9618e29efc763eb06ac 100644
+index 6a32b87a30d84da2d73a2e926713a45fde3a661d..660a8676913ae674d0f3e7842fddf7ed2d4636a1 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -75,6 +75,10 @@
@@ -274,6 +274,15 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..87327580b36433c93147e9618e29efc7
          let (ours, mut theirs) = UnixStream::pair().unwrap();
          // Before the subscriber can go: on a socket whose peer is gone
          // macOS refuses SO_RCVTIMEO with EINVAL.
+@@ -1006,7 +1048,7 @@ mod tests {
+         let handle = frames.handle();
+         let displays = crate::virtio::gpu::Gpu::new(&[(64, 64)], Box::new(frames)).control();
+         let sender = || input::Input::new(input::Description::keyboard("Test Keyboard")).sender();
+-        let controls = Controls::with_subscribers(vec![sender()], sender(), sender(), displays, handle, (64, 64), Gnss::new(),
++        let controls = Controls::with_subscribers(vec![sender(), sender(), sender()], sender(), sender(), displays, handle, (64, 64), Gnss::new(),
+                                                   Sensors::new(), dir.clone(), gain::Control::default(), subscribers);
+         (controls, dir)
+     }
 @@ -1020,8 +1062,12 @@ mod tests {
          std::fs::remove_dir_all(dir).unwrap();
      }
