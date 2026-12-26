@@ -29,6 +29,55 @@ struct InstanceStorageTests {
     try body(entry, current, previous)
   }
 
+  @Test @MainActor func refreshesOnlyWhileVisibleAndRunning() {
+    for running in [true, false] {
+      for visible in [true, false] {
+        let interval = InstanceStorageReader.refreshInterval(running: running, visible: visible)
+        #expect(interval == (running && visible ? .seconds(60) : nil))
+      }
+    }
+  }
+
+  @Test @MainActor func refreshSkipsOverlappingScansAndFollowsTheLastSelection() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let first = try store.create(release: nil).id
+    let second = try store.create(release: nil).id
+    let folder = store.directory(second)
+    let current = folder.appending(path: "disks-7")
+    let previous = folder.appending(path: "disks-2")
+    try PlayerPaths.privateDirectory(current)
+    try PlayerPaths.privateDirectory(previous)
+    let disk = current.appending(path: "userdata.img")
+    try Data(repeating: 4, count: 4096).write(to: disk)
+    let reader = InstanceStorageReader(store: store)
+    let state = try pending
+    let result = await withCheckedContinuation { continuation in
+      let started = reader.refresh(selected: first, state: nil) { _ in Issue.record("Stale selection") }
+      let repeated = reader.refresh(selected: first, state: nil) { _ in Issue.record("Duplicate scan") }
+      let switched = reader.refresh(selected: second, state: state) { continuation.resume(returning: $0) }
+      #expect(started && !repeated && !switched)
+    }
+    #expect(result.selected == second)
+    #expect(result.canShowBreakdown)
+    #expect(result.usage?.data.apparent == 4096)
+    try FileManager.default.removeItem(at: previous)
+    try Data(repeating: 5, count: 8192).write(to: disk)
+    let unknown = await withCheckedContinuation { continuation in
+      reader.refresh(selected: second, state: nil) { continuation.resume(returning: $0) }
+    }
+    #expect(unknown.usage != nil)
+    #expect(!unknown.canShowBreakdown)
+    let confirmed = try InstanceState(line: "state=confirmed current=7 boot=orange")
+    let latest = await withCheckedContinuation { continuation in
+      reader.refresh(selected: second, state: confirmed) { continuation.resume(returning: $0) }
+    }
+    #expect(latest.canShowBreakdown)
+    #expect(latest.usage?.data.apparent == 8192)
+    #expect(latest.usage?.kept.allocated == 0)
+  }
+
   @Test func capacityAndUsageUseTheSameDecimalUnits() {
     let bytes: Int64 = 64 << 30
     let size = InstanceStorage.Size(allocated: bytes, apparent: bytes)
