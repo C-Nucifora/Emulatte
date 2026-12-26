@@ -5,6 +5,7 @@
 #endif
 import Foundation
 import ImageStore
+import RecordIO
 
 /// The app's own file about one Android instance, `Instance.json` in the
 /// instance's folder beside the engine's files. The engine leaves it alone.
@@ -12,6 +13,13 @@ import ImageStore
 /// The folder's name is the instance's identity. It stays the same through every
 /// update, unlike the digest of the images.
 public struct InstanceRecord: Codable, Equatable, Sendable {
+  static let fileBytes = 4 << 20
+
+  static func checkSize(_ data: Data) throws {
+    guard data.count <= fileBytes else { throw JSONScan.Failure.tooLarge }
+    try JSONScan.read(data, maxValues: 65_536)
+  }
+
   public static let fileName = "Instance.json"
   static let setAsideName = "Instance.json.set-aside"
   public static let currentFormat = 1
@@ -222,7 +230,17 @@ extension InstanceRecord {
     case .unsafe: throw PlayerError(InstanceText.unsafeRecord)
     case .present: break
     }
-    guard let data = FileManager.default.contents(atPath: file.path) else {
+    let data: Data
+    do {
+      data = try RecordFile.read(file, limit: fileBytes)
+      try checkSize(data)
+    } catch JSONScan.Failure.tooLarge {
+      throw PlayerError(
+        "Emulatte can’t open this Android because its settings file is larger than Emulatte reads. Restore Instance.json from a backup.")
+    } catch JSONScan.Failure.malformed {
+      throw PlayerError(
+        "Emulatte can’t read this Android’s settings file, Instance.json. Restore it from a backup or move it out of the folder to start with fresh settings. Your apps and data are separate.")
+    } catch {
       throw PlayerError(
         "Emulatte can’t read this Android’s settings file, \(fileName). Check the file’s permissions in the Finder.")
     }
@@ -246,7 +264,9 @@ extension InstanceRecord {
   public func write(in folder: URL) throws {
     let file = folder.appending(path: Self.fileName)
     do {
-      try Self.encoder.encode(self).write(to: file, options: .atomic)
+      let data = try Self.encoder.encode(self)
+      try Self.checkSize(data)
+      try data.write(to: file, options: .atomic)
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     } catch {
       throw PlayerError(
@@ -261,7 +281,7 @@ extension InstanceRecord {
     defer { Self.lock.unlock() }
     let file = folder.appending(path: Self.fileName)
     guard let expected = try? Self.encoder.encode(self),
-      FileManager.default.contents(atPath: file.path) == expected
+      (try? RecordFile.read(file, limit: Self.fileBytes)) == expected
     else { return false }
     return unlink(file.path) == 0
   }

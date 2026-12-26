@@ -7,6 +7,7 @@ let package = Package(
   products: [.executable(name: "Emulatte", targets: ["Emulatte"])],
   targets: [
     .target(name: "WindowCapture", path: "Runtime/Capture", exclude: ["README.md"]),
+    .target(name: "RecordIO", path: "Shared/RecordIO"),
     .target(name: "APKInspector", path: "Shared/APKInspector"),
     .target(name: "EngineClient", path: "Runtime/Engine"),
     .target(name: "FileLocks", path: "Runtime/FileLocks"),
@@ -22,11 +23,11 @@ let package = Package(
     .target(
       name: "AccessibilityBridge", dependencies: ["PlayerCore", "PlayerInput"],
       path: "Runtime/Accessibility", exclude: ["README.md"]),
-    .target(name: "PlayerWindows", path: "Runtime/Windows"),
+    .target(name: "PlayerWindows", dependencies: ["RecordIO"], path: "Runtime/Windows"),
     .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
-      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore"],
+      name: "PlayerCore", dependencies: ["RecordIO", "APKInspector", "EngineClient", "FileLocks", "ImageStore"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
@@ -45,7 +46,7 @@ let package = Package(
       dependencies: ["EngineClient", "PlayerCore", "PlayerInput", "PlayerWindows"],
       path: "Tests/VirtualWindowProbe"),
     .target(
-      name: "GameControls", dependencies: ["FileLocks"], path: "Runtime/GameControls",
+      name: "GameControls", dependencies: ["FileLocks", "RecordIO"], path: "Runtime/GameControls",
       exclude: ["README.md"]),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .target(name: "FileLocksTestSupport", path: "Tests/FileLocksTestSupport"),
@@ -75,7 +76,7 @@ let package = Package(
   package.products = []
   package.targets.removeAll { target in
     switch target.name {
-    case "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
+    case "RecordIO", "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
       "GameControlsTests", "EngineClient", "PlayerInputTests", "LauncherTests":
       break
     case "APKInspector":
@@ -88,7 +89,7 @@ let package = Package(
         "Transport.swift", "XZ.swift",
       ]
     case "PlayerCore":
-      target.dependencies = ["APKInspector", "EngineClient", "ImageStore"]
+      target.dependencies = ["RecordIO", "APKInspector", "EngineClient", "ImageStore"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
         "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
@@ -120,7 +121,7 @@ let package = Package(
     case "CaptureTests":
       target.exclude = ["MovieSupport.swift", "RecorderTests.swift"]
     case "GameControls":
-      target.dependencies = []
+      target.dependencies = ["RecordIO"]
     case "PlayerInput":
       target.exclude = [
         "GamepadInput.swift", "InputView.swift", "KeyMap.swift", "LayoutKeys.swift",

@@ -51,6 +51,29 @@ struct InstanceRecordTests {
     #expect(mode[.posixPermissions] as? Int == 0o600)
   }
 
+  @Test func oversizedSettingsRemainInPlace() throws {
+    let record = InstanceRecord(name: "Android")
+    let folder = try folder(record.id)
+    defer { remove(folder) }
+    let file = folder.appending(path: InstanceRecord.fileName)
+    try record.write(in: folder)
+    var bytes = try Data(contentsOf: file)
+    bytes.append(Data(repeating: 32, count: (4 << 20) - bytes.count))
+    try bytes.write(to: file)
+    #expect(try InstanceRecord.read(in: folder) == record)
+    bytes.append(32)
+    try bytes.write(to: file)
+    let error = #expect(throws: PlayerError.self) { try InstanceRecord.update(in: folder) { $0.name = "New" } }
+    #expect(error?.message.contains("larger than Emulatte reads") == true)
+    #expect(!record.discardIfUnchanged(in: folder))
+    #expect(try Data(contentsOf: file) == bytes)
+    let items = String(repeating: "0,", count: 65_534)
+    try InstanceRecord.checkSize(Data(("[" + items + "0]").utf8))
+    #expect(throws: JSONScan.Failure.tooLarge) {
+      try InstanceRecord.checkSize(Data(("[" + items + "0,0]").utf8))
+    }
+  }
+
   @Test func refusesRecordsItCannotVouchFor() throws {
     let record = InstanceRecord(name: "Android")
     let folder = try folder(record.id)
