@@ -58,6 +58,13 @@ has the `disks-<n>` layout, `state`, `update`, `update --revert`, `update-confir
 `attempts`, the milestones and exit codes 78 to 82. The driver asks it for the
 `state` of each instance and checks the key digest there.
 
+On the GitHub-hosted Mac only, the driver waits for the manager, launchers
+and engine to exit. It starts a new manager with its own temporary home
+and cache, checks its lock there and confirms **Remove All Emulatte Data**.
+It checks for leftover files after quitting from the report and again after
+the update walk. If a file appears during cleanup, the job lists its path
+relative to the test home before retrying cleanup.
+
 A second part, [updates.py](updates.py), runs in a home of its own. It builds
 signed packages of made-up images with [image-package.py](../../Tools/Release/image-package.py)
 and puts them in a folder, which a development build reads in place of a server.
