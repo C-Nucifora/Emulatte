@@ -534,7 +534,9 @@ struct InstanceEngineTests {
 
   /// The engine that the UI smoke test uses, with the made-up images of the
   /// fixtures. This keeps the app's parser and the simulated engine in step.
-  private func prepareEngine(in root: URL, instance: URL) throws -> InstanceEngine {
+  private func prepareEngine(
+    in root: URL, instance: URL, interrupted: String = "none"
+  ) throws -> InstanceEngine {
     let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     // Makes two image sets and does what a first start does before Android runs.
     let prepare = """
@@ -550,11 +552,16 @@ struct InstanceEngineTests {
           for name in ("boot", "init_boot", "vendor_boot", "super", "userdata"):
               (folder / (name + ".img")).write_bytes(name.encode())
           image_fixture.prepare(folder, root / ("%d.json" % index), index)
-      instances.start(Path(sys.argv[3]), root / "1001", root / "key", "first", 1)[0].close()
+      instance = Path(sys.argv[3])
+      instances.start(instance, root / "1001", root / "key", "first", 1)[0].close()
+      if sys.argv[4] != "none":
+          import updates
+          updates.interrupt_update(instance, root / "1002", root / "key", hidden=sys.argv[4] == "hidden")
+          updates.replace_disk(instance / "disks-1")
       """
     let python = Process()
     python.executableURL = URL(filePath: "/usr/bin/env")
-    python.arguments = ["python3", "-B", "-c", prepare, tests.path, root.path, instance.path]
+    python.arguments = ["python3", "-B", "-c", prepare, tests.path, root.path, instance.path, interrupted]
     try launchProcess(python)
     python.waitUntilExit()
     try #require(python.terminationStatus == 0)
@@ -562,19 +569,21 @@ struct InstanceEngineTests {
     return InstanceEngine(binary: tests.appending(path: "UISmoke/avo-vmm"))
   }
 
-  @Test func simulatorExitAndStateAgreeOnRecovery() throws {
+  @Test(arguments: ["hidden", "visible"])
+  func simulatorExitAndStateAgreeOnRecovery(interrupted: String) throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let instance = root.appending(path: "instance", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(
       at: instance, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: root) }
-    let simulated = try prepareEngine(in: root, instance: instance)
-    var env = simulated.environment
-    env["SMOKE_TRACE"] = root.appending(path: "trace").path
-    let engine = InstanceEngine(binary: simulated.binary, environment: env)
+    let engine = try prepareEngine(in: root, instance: instance, interrupted: interrupted)
     let key = root.appending(path: "key")
-    for issue in [InstanceRecovery.leftover, .replaced] {
-      try Data("exit-\(issue.rawValue)".utf8).write(to: root.appending(path: "trace.instance"))
+    let name = interrupted == "hidden" ? ".disks-2.new" : "disks-2"
+    let unfinished = instance.appending(path: name)
+    let ticket = unfinished.appending(path: "ticket")
+    if interrupted == "hidden" { try Data("different".utf8).write(to: ticket) }
+    #expect(try !Data(contentsOf: ticket).isEmpty)
+    for issue in [InstanceRecovery.replaced, .leftover] {
       let result = try engine.run(
         ["cuttlefish", instance.path, "--instance", instance.path, "--runtime", root.path, "--avb-key", key.path],
         timeout: InstanceEngine.stateTimeout)
@@ -586,8 +595,18 @@ struct InstanceEngineTests {
       #expect(UpdateText.explain(update: refusal) == InstanceText.recovery(issue))
       #expect(UpdateText.notice(.cannotGoBack(refusal)) == InstanceText.recovery(issue))
       #expect(!InstanceText.offersRemoval(state.kind))
+      if issue == .replaced {
+        #expect(state.current?.number == 1)
+        try #require(try engine.adopt(instance: instance, key: key, minimumRollback: nil) == nil)
+        #expect(try Data(contentsOf: ticket).isEmpty)
+      } else {
+        #expect(state.leftover == name)
+        let message = InstanceText.cannotStart(state.kind, leftover: state.leftover)
+        #expect(message?.contains(name) == true)
+        #expect(InstanceText.refusedStart(refusal)?.contains(name) == false)
+      }
     }
-    #expect(try engine.adopt(instance: instance, key: key, minimumRollback: nil) == nil)
+    try FileManager.default.moveItem(at: unfinished, to: root.appending(path: "checked"))
     #expect(try engine.state(of: instance).kind == .confirmed)
   }
 

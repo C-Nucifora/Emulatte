@@ -183,11 +183,23 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   release 5 on the first instance. Its waiting note and local package record are
   missing. A failed start refreshes the state, and the signed manifest restores
   the note. The simulator initially refuses to save confirmation, leaving both
-  disk sets in place. On retry it deletes the old disks and closes the
-  connection before replying. The library replaces its retry message with
-  a confirmation after checking the saved state.
-  Go Back disappears from the library and the menu while Android is running.
-  The manager can still send the resume command that precedes shutdown.
+  disk sets in place. On retry the simulator publishes the new manifest,
+  fails to sync the folder and closes the connection before replying.
+  Go Back disappears from the library and the menu after the app checks
+  the saved state, even though the old disks still occupy space. The manager
+  can still send the resume command before shutdown. A refused update leaves
+  the old disks and unfinished files alone. Installing release 6 clears them.
+* **A delayed confirmation.** Without a data milestone, release 6 stays
+  pending. After shutdown, a second engine lock hides Go Back until the
+  lock is released. Changing a disk folder during the next start stops
+  Android. With the original folder back, the last start confirms after
+  the engine reports that Android has started and reached its data.
+* **Restored disks.** An interrupted update leaves a hidden folder with
+  a different ticket. The library names the folder after the engine releases
+  the instance. Replacing the current disk folder prompts for approval.
+  Cancel keeps the warning. Accepting the restored disks empties the ticket
+  and leaves the hidden folder for inspection. The driver moves it aside
+  and checks that the warning clears.
 * **Withdrawing permission while Android is stopped.** After the update checks,
   the driver gives a temporary copy of the development app a unique bundle
   ID and signs the copy ad hoc. It uses macOS `defaults` to save the runtime

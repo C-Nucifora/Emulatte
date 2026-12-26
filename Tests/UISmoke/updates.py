@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import instances
@@ -71,6 +72,25 @@ class Releases:
         link = self.folder / "next"
         link.symlink_to(package.name)
         os.replace(link, self.current)
+
+
+def interrupt_update(instance, images, key, *, hidden):
+    """Stop after the simulator records the folder, before or after it gives it a ticket."""
+    with patch.object(instances, "issue" if hidden else "copy_system", side_effect=KeyboardInterrupt):
+        try:
+            instances.update(instance, images, key, "interrupted")
+        except KeyboardInterrupt:
+            return
+    raise AssertionError("The update never reached the interruption")
+
+
+def replace_disk(folder):
+    """Keep all the files, including the sparse data disk, but give the folder a new inode."""
+    original = folder.rename(folder.with_name("." + folder.name + ".original"))
+    folder.mkdir(mode=0o700)
+    for file in original.iterdir():
+        file.rename(folder / file.name)
+    return original
 
 
 def sharing_instances(home, releases):
@@ -372,24 +392,43 @@ def walk(driver, program, output, home, stack):
     wait("The manager explains why it will retry",
          lambda: any("Emulatte keeps trying" in text for text in texts()))
     check(disk.parent.exists() and state(instance)["state"] == "pending", "Lost the rollback copy")
+    # The manifest rename succeeds, but the folder cannot sync. Cleanup has to wait.
+    unsynced = Path(f"{trace}.unsynced")
+    unsynced.touch()
     unsaved.unlink()
     wait("The restored note allows guest confirmation",
          lambda: any("droppedConfirm" in event for event in events()))
-    check(not disk.parent.exists(), "The previous disks survived confirmation")
+    check(disk.exists() and (disk.parent / "ticket").stat().st_size,
+          "The engine removed disks before the manifest was safe")
     wait("The manager recognised the update despite the lost reply",
          lambda: session.exists() and runs(5, instance))
     wait("The library no longer offers Go Back",
          lambda: "Stop" in (names := buttons()) and GO_BACK not in names)
     wait("The success message replaced the retry notice",
-         lambda: "Android is up to date." in (shown := " ".join(texts()))
+         lambda: "Android is up to date. You can no longer go back." in (shown := " ".join(texts()))
          and "Emulatte keeps trying" not in shown)
     items = json.loads(tool("items", manager))
     check("Stop Android" in items and GO_BACK not in items, items)
     check(record(second)["id"] == second.name and "waiting" not in record(second), record(second))
+    unsynced.unlink()
     before_stop = len(events())
     stop()
     check(any(e.get("command") == "resume" for e in events()[before_stop:]),
           "Losing the confirmation reply disconnected the manager")
+
+    # A refusal leaves the earlier interrupted work alone, even after copying the images.
+    partials = [instance / (name + suffix) for name in ("instance.manifest.partial", "ticket.partial")
+                for suffix in ("", ".1")]
+    for path in partials:
+        path.write_bytes(b"unfinished")
+    try:
+        instances.update(instance, releases.folder / "images-2", releases.android, "older")
+    except instances.Refusal as refusal:
+        check(refusal.code == 78 and refusal.word == "rollback", refusal)
+    else:
+        raise AssertionError("The simulator accepted an older release")
+    check(disk.exists() and all(path.read_bytes() == b"unfinished" for path in partials),
+          "A refused update cleaned up after an earlier command")
 
     # A matching guest cannot confirm an update if its data milestone never comes.
     fixture = Path(f"{trace}.instance")
@@ -399,18 +438,40 @@ def walk(driver, program, output, home, stack):
          lambda: any("didn’t report reaching its data disk" in text
                      and "Restart Android to try again" in text for text in texts()))
     check(state(instance)["state"] == "pending" and GO_BACK in buttons(), state(instance))
-    fixture.write_text("held")
+    check(not disk.parent.exists() and not any(path.exists() for path in partials),
+          "The successful update did not finish cleanup")
     stop()
-    wait("Another engine holds the waiting update",
-         lambda: any("The engine is using this Android instance" in text for text in texts()))
-    check(GO_BACK not in buttons() and GO_BACK not in json.loads(tool("items", manager)),
-          "Go Back was offered for an instance in use")
-    fixture.write_text("replace-on-confirm")
+    wait("Picker ready after stopping", lambda: tool("instance", manager) == "enabled")
+    tool("instance", manager, second.name[:8])
+    wait("The other instance has no waiting update",
+         lambda: tool("instance", manager) == "enabled" and GO_BACK not in buttons())
+    with instances.lock(instance):
+        tool("instance", manager, instance.name[:8])
+        wait("Another engine holds the waiting update",
+             lambda: any("The engine is using this Android instance" in text for text in texts()))
+        check(GO_BACK not in buttons() and GO_BACK not in json.loads(tool("items", manager)),
+              "Go Back was offered for an instance in use")
     wait("Go Back returns automatically when the engine lets go", lambda: GO_BACK in buttons())
+
+    # Keep confirmation waiting while a restore changes the folder of the previous release.
+    early = Path(f"{trace}.early")
+    early.touch()
+    previous = len(events())
     tool("menu", manager, "Start Android")
+    wait("The running engine has opened both versions",
+         lambda: any(e.get("command", "").startswith("update-confirm ") for e in events()[previous:]))
+    old = instances.disks(instance, int(state(instance)["previous"]))
+    original = replace_disk(old)
     wait("Changing a disk folder stops Android",
          lambda: not session.exists() and any("Emulatte stopped Android. Emulatte can't tell" in text
-                                             for text in texts()))
+                                             for text in texts()) and "Use This Android…" in buttons())
+    early.unlink()
+    for file in old.iterdir():
+        file.rename(original / file.name)
+    old.rmdir()
+    original.rename(old)
+    click("Check Again")
+    wait("The original pair still offers Go Back", lambda: GO_BACK in buttons())
     check(state(instance)["state"] == "pending", state(instance))
 
     # A new boot may confirm after both early answers have cleared.
@@ -535,8 +596,13 @@ def walk(driver, program, output, home, stack):
     legacy.mkdir(mode=0o700)
     marker = legacy / "userdata.img"
     marker.write_bytes(b"old disk")
-    fixture = Path(f"{offline_trace}.instance")
-    fixture.write_text("held")
+    folder = sharing_session.parent / "Instances" / first
+    interrupt_update(folder, releases.folder / "images-2", releases.android, hidden=True)
+    hidden, = folder.glob(".disks-*.new")
+    ticket = hidden / "ticket"
+    ticket.write_bytes(b"different")
+    check(state(folder).get("leftover") == hidden.name, state(folder))
+    held = stack.enter_context(instances.lock(folder))
     process = launch(executable)
     manager = process.pid
     wait("Status item", lambda: tool("status", manager))
@@ -546,7 +612,6 @@ def walk(driver, program, output, home, stack):
          lambda: any("The engine is using this Android instance" in text for text in texts()))
     for action in ("Rename Instance…", "Remove Instance…"):
         check(not tool("enabled-button", manager, action), f"{action} available while held")
-    folder = sharing_session.parent / "Instances" / first
     before = record(folder)
     held_row = f"Move \u2068{before['name']}\u2069 · {first[:8]} to Trash…"
     click("Manage Instances")
@@ -554,15 +619,15 @@ def walk(driver, program, output, home, stack):
          lambda: held_row in buttons() and not tool("enabled-button", manager, held_row))
     click("Hide Instance List")
     wait("The held row closed", lambda: "Manage Instances" in buttons() and held_row not in buttons())
-    fixture.write_text("leftover")
+    held.close()
     wait("Instance actions return automatically when the engine lets go",
          lambda: all(tool("enabled-button", manager, action)
                      for action in ("Rename Instance…", "Remove Instance…")))
-    wait("An unnamed disk folder stays in place",
-         lambda: "Show in Finder" in buttons()
-         and any("Leave its disk folders in place" in text for text in texts()))
+    wait("The warning names the hidden folder",
+         lambda: "Show in Finder" in buttons() and any(hidden.name in text for text in texts()))
     check("Use This Android…" not in buttons(), "Offered to accept a leftover folder")
-    fixture.write_text("replaced")
+    check(ticket.read_bytes() == b"different", "Inspecting the folder changed its ticket")
+    replace_disk(folder / "disks-1")
     click("Check Again")
     wait("A restored instance offers adoption", lambda: "Use This Android…" in buttons())
     question = f"Use \u2068{before['name']}\u2069 · {first[:8]} with these disk folders?"
@@ -574,12 +639,16 @@ def walk(driver, program, output, home, stack):
              and "turns off accessibility sharing" in " ".join(texts()))
         tool("dismiss-alert", manager, question, choice)
         if choice == "Cancel":
-            check(fixture.read_text() == "replaced", "Cancel accepted the disk folders")
-    wait("Acceptance clears the warning without starting Android",
-         lambda: fixture.read_text() == "adopted" and "Use This Android…" not in buttons()
-         and not sharing_session.exists())
+            check(state(folder).get("reason") == "replaced-disks", "Cancel accepted the disk folders")
+    wait("Acceptance leaves the hidden folder for inspection",
+         lambda: "Use This Android…" not in buttons() and any(hidden.name in text for text in texts())
+         and state(folder).get("leftover") == hidden.name)
+    check(not ticket.read_bytes() and not sharing_session.exists(), "Adoption did not empty the ticket while stopped")
     check(record(folder) == before, "Accepting the folders changed the instance record")
-    fixture.unlink()
+    hidden.rename(offline / "checked")
+    click("Check Again")
+    wait("Moving the inspected folder clears the warning",
+         lambda: "Check Again" not in buttons() and state(folder)["state"] == "confirmed")
     wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
 
     def still_selected():

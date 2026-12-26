@@ -169,13 +169,8 @@ class WindowSimulator(Simulator):
             reply = instance_reply(fixture)
             if reply == "early":
                 fixture.write_text("delayed")
-                raise ValueError("Android has not started from these disks yet")
-            if reply in ("missing", "delayed"):
-                if reply == "delayed":
-                    fixture.write_text("ready")
-                raise ValueError("no data milestone: waiting")
-            if reply == "replace-on-confirm":
-                raise ValueError("replaced: disk folder changed")
+            elif reply == "delayed":
+                fixture.write_text("ready")
             # The driver makes this file to stand for a disk that can't take the manifest.
             unsaved = Path(self.trace.name + ".unsaved").exists()
             # This one for a confirm that comes before Android runs. The engine listens
@@ -190,8 +185,9 @@ class WindowSimulator(Simulator):
             try:
                 # Android says itself that it reached its data. Until then a confirm waits,
                 # and with an image that sends no milestones it waits for good.
-                instances.confirm(self.instance, int(line.split()[1]), held, begun, unsaved=unsaved,
-                                  reached_data="data" in self.milestones)
+                data = "data" in self.milestones and reply not in ("missing", "delayed")
+                instances.confirm(self.instance, int(line.split()[1]), held, begun and reply != "early",
+                                  unsaved=unsaved, reached_data=data)
             except (instances.Refusal, OSError) as error:
                 raise ValueError(f"not saved: {error}") from error
             finally:
@@ -470,37 +466,4 @@ def instance_reply(path):
 
 
 if __name__ == "__main__":
-    # The UI walk can give this simulator replies from the forthcoming engine.
-    fixture = Path(os.environ.get("SMOKE_TRACE", os.devnull) + ".instance")
-    reply = instance_reply(fixture)
-    if reply:
-        FEATURES = " ".join(dict.fromkeys((FEATURES + " instance-held instance-adopt").split()))
-        if sys.argv[1:2] == ["state"]:
-            folder = Path(sys.argv[sys.argv.index("--instance") + 1])
-            if reply == "held":
-                print(instances.state_line(folder), "held=yes")
-                sys.exit(0)
-            if reply in ("replaced", "leftover"):
-                numbers = []
-                if reply == "replaced":
-                    numbers = [pair for pair in instances.state_line(folder).split()
-                               if pair.startswith(("current=", "previous="))]
-                print(f"state=damaged reason={reply}-disks", *numbers)
-                sys.exit(0)
-        if sys.argv[1:2] == ["cuttlefish"] and reply in ("exit-replaced", "exit-leftover"):
-            issue = reply.removeprefix("exit-")
-            fixture.write_text(issue)
-            fail(instances.Refusal(81, "instance", issue))
-        if sys.argv[1:2] == ["adopt"]:
-            parser = argparse.ArgumentParser(allow_abbrev=False)
-            parser.add_argument("--instance", required=True, type=Path)
-            parser.add_argument("--avb-key", required=True, type=Path)
-            parser.add_argument("--avb-min-rollback", type=int, default=0)
-            args = parser.parse_args(sys.argv[2:])
-            check_smoke_settings(parser, args)
-            if reply != "replaced":
-                fail(instances.Refusal(81, "instance", "busy"))
-            fixture.write_text("adopted")
-            print(instances.state_line(args.instance))
-            sys.exit(0)
     main()
