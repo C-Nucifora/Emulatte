@@ -135,7 +135,10 @@ public enum InstanceText {
     }
     let record: String?
     if let entry, entry.needsRecordSetAside {
-      record = "Emulatte can’t use this instance because it can’t read Instance.json. The file may be damaged or from another version. Emulatte will rename it to \(InstanceRecord.setAsideName) before moving the folder."
+      let reason = entry.contents == .newer
+        ? newerRecord
+        : "Emulatte can’t use this Android’s settings file, Instance.json."
+      record = "\(reason) Emulatte will rename the file to \(InstanceRecord.setAsideName) before moving the folder."
     } else if entry?.recordFile == .setAside {
       record = recordSetAside
     } else {
@@ -147,20 +150,23 @@ public enum InstanceText {
 
   package static let changedInstance = "This Android instance changed. Choose it again from the updated list."
 
+  static let newerRecord =
+    "A newer version of Emulatte wrote this Android’s settings file, Instance.json. Update Emulatte to use it."
+
   static let unsafeRecord =
-    "Emulatte couldn’t check Instance.json. Show the folder in the Finder and check that the file belongs to this Mac account and isn’t a link."
+    "Emulatte couldn’t check this Android’s settings file, Instance.json. Show the folder in the Finder and check that the file belongs to this Mac account and isn’t a link."
 
   static let recordSetAside =
     "Emulatte set aside this Android’s settings file. To use this Android without its old settings, move \(InstanceRecord.setAsideName) out of the folder. Camera and local network access will be off. This won’t repair damaged disks or change an older layout."
 
   static let recordConflict =
-    "This folder already contains \(InstanceRecord.setAsideName). Emulatte can’t set aside Instance.json without replacing that file. Check both files in the Finder."
+    "Emulatte can’t rename this Android’s settings file, Instance.json, because \(InstanceRecord.setAsideName) already exists. Check both files in the Finder."
 
   static let cannotSetAsideRecord =
-    "Emulatte couldn’t set aside Instance.json. The folder is still in place. Check its permissions in the Finder."
+    "Emulatte couldn’t set aside this Android’s settings file, Instance.json. The folder is still in place. Check its permissions in the Finder."
 
   static let cannotRestoreRecord =
-    "Emulatte couldn’t move this folder to the Trash or rename \(InstanceRecord.setAsideName) back to Instance.json. The folder is still in place. Its original settings haven’t been restored. Check both names in the Finder before starting Android."
+    "Emulatte couldn’t move this folder to the Trash or rename its settings file from \(InstanceRecord.setAsideName) back to Instance.json. The folder is still in place. Its original settings haven’t been restored. Check both names in the Finder before starting Android."
 
   package static let cannotCheckRemoval =
     "Emulatte couldn’t check whether Android is using this folder, so it stayed in place. Once you’ve checked that Android has stopped and no update is running, you can move the folder to the Trash in the Finder."
