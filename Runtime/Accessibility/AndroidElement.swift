@@ -108,6 +108,10 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
 
   override func isAccessibilityElement() -> Bool { cached != nil }
 
+  // Rotor targets require a nonoptional identifier. Android assigns a
+  // unique number for the session, independent of the element's text.
+  override func accessibilityIdentifier() -> String { "android-\(state.id)" }
+
   override func accessibilityParent() -> Any? {
     onMain(nil) { $0.parent as AnyObject? ?? $0.tree?.host }
   }
