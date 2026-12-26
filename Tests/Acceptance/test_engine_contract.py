@@ -42,7 +42,7 @@ class SchemaTests(unittest.TestCase):
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "audio"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -102,6 +102,16 @@ class SchemaTests(unittest.TestCase):
                     forms.append(line + " --if-unstarted <current>")
         self.assertCountEqual(forms, CONTRACT["verbs"]["update"]["args"])
 
+    def test_output_gain(self):
+        self.assertCountEqual(CONTRACT["features"]["output-gain"]["variants"], CONTRACT["variants"])
+        for flag in ("--output-gain", "--output-muted"):
+            self.assertEqual(CONTRACT["flags"][flag]["feature"], "output-gain")
+        commands = CONTRACT["commands"]
+        self.assertEqual(commands["output-gain"]["args"], ["<gain>"])
+        self.assertEqual(commands["output-mute"]["args"], ["on|off"])
+        self.assertEqual(commands["output-level"]["args"], [""])
+        self.assertEqual(commands["output-level"]["reply"], "gain=<gain> mute=on|off")
+
     def test_guarded_revert(self):
         guard = CONTRACT["flags"]["--if-unstarted"]
         self.assertEqual(guard["feature"], "guarded-revert")
@@ -121,7 +131,7 @@ class SwiftSourceTests(unittest.TestCase):
                      for p in (ROOT / folder).glob("*.swift")}
         cls.held = "InstanceState" in cls.files
         cls.network = "public let localNetworkGuard: Bool" in cls.files["RuntimeGates"]
-        cls.guarded = (CONTRACT["activeEngine"] == "guarded"
+        cls.guarded = (ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded")
                        or "guardedRevert" in cls.files.get("InstanceState", "")
                        or "ifUnstarted" in cls.files.get("InstanceEngine", ""))
 
@@ -433,7 +443,7 @@ class SimulatorTests(unittest.TestCase):
         stages = {"main", "held"} if (script.parent / "instances.py").exists() else {"main"}
         if "allowLocalNetwork=" in source:
             stages.add("network")
-        if CONTRACT["activeEngine"] == "guarded" or "args.if_unstarted" in source:
+        if ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded") or "args.if_unstarted" in source:
             stages.add("guarded")
             self.assertIn('parser.add_argument("--if-unstarted", type=disk_number)', source)
             self.assertIn("args.avb_min_rollback, args.if_unstarted", source)

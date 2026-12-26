@@ -48,10 +48,10 @@ index 51d3837d7e27df4265d2b136101b670c669a9e02..0fff8a2250301c4bfe9817092a2e2df6
  /// initrd: text, NUL padding to 4 bytes, size, checksum, "#BOOTCONFIG\n".
  pub fn append_bootconfig(initrd: &mut Vec<u8>, text: &str) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 07bc2afcaf69f9bd6ea7122a97d974e48be6c4ce..46258dbfa91a86b415d206cc820f9d0152ed530a 100644
+index 674f7193418d24d942404b4553c349c7539f0999..0cc7979fb37488ea8329b4d2b55a906cbba9a1ea 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -786,13 +786,10 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -787,13 +787,10 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
      let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
      keep_bootconfig(&options.instance, &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
      let mut initrd = images.ramdisk;

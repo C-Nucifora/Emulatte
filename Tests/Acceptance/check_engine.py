@@ -122,6 +122,18 @@ class EngineTests(unittest.TestCase):
                         version = entry["args"][0].split()[0]
                         self.assertIn(f'words.get(1) != Some(&"{version}")', surfaces)
 
+    def test_output_gain(self):
+        if "audio" not in self.stages:
+            self.skipTest("before output-gain")
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                control = files["control.rs"]
+                self.assertIn('[value] => self.output.set_gain(value)?', control)
+                for word in CONTRACT["commands"]["output-mute"]["args"][0].split("|"):
+                    self.assertIn(f'["{word}"] => {str(word == "on").lower()}', control)
+                self.assertIn('words == ["output-level"] => format!("ok {}\\n", controls.output.line())', control)
+                self.assertIn('sound.set_output(options.output.clone())', files["cuttlefish.rs"])
+
     def test_event_formats(self):
         for binary, files in self.builds.items():
             source = "\n".join(files.values())

@@ -553,6 +553,9 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `subscribe 3 5` | Turns the connection into an event stream with frames from displays 3 and 5 only |
 | `subscribe none` | The same without any frames. All other events still arrive |
 | `subscribe` | Frames from every display, as before |
+| `output-gain <gain>` | Sets linear speaker gain from 0 to 1, including both endpoints |
+| `output-mute on` or `output-mute off` | Silences or restores this instance without changing its gain |
+| `output-level` | Returns the requested level, for example `ok gain=0.5 mute=on` |
 | `stats` | Answers `ok` and one line of counters |
 | `update-confirm <number>` | The release in `disks-<number>` works. See [Update an instance](#update-an-instance) |
 | `features` | Answers `ok` and what the engine supports, as words on one line |
@@ -614,6 +617,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `milestones` | The `milestone` events, if the image sends them. See [Milestones](#milestones) |
 | `min-rollback` | `--avb-min-rollback`. Only in `avo-vmm` |
 | `motion` | The `motion` command |
+| `output-gain` | [Speaker gain and mute](#speaker-gain-and-mute) at launch and on the control socket |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `return-free-memory` | `--return-free-memory` |
 | `return-free-space` | `--return-free-space` |
@@ -639,8 +643,9 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 | `extended` | Local network guard and disk discard at `6a543ab` |
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
+| `audio` | Per-instance speaker gain and mute |
 
-The default check uses `activeEngine`, now `guarded`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+The default check uses `activeEngine`, now `audio`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
 `app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
@@ -740,6 +745,14 @@ on property:sys.user.0.ce_available=true
 The `\n` has to come after the closing quote, because init knows no escapes inside quotes. Without it the kernel keeps the line back until something else is logged.
 
 The engine takes a line only if this is all of its text after the kernel's time and thread. So a message that quotes one doesn't count. It passes over a word it doesn't know and a line that comes twice.
+
+### Speaker gain and mute
+
+Check for `output-gain` in `--features` before passing `--output-gain 0.5` or `--output-muted` to `cuttlefish`. The default is full volume, unmuted. Both flags take effect on the first sample. Gain multiplies the amplitude of each channel. A gain of 1 leaves samples unchanged, 0.5 is about −6 dB and 0 is silent. The engine refuses nonfinite values and numbers outside 0 through 1.
+
+Use `output-gain 0.5` and `output-mute on` on the control socket. Changing gain while muted stays silent. `output-mute off` restores the latest gain. Query `output-level` to read both settings, including during a fade. They survive a disconnect, device reset or guest reboot in the same engine process. A new process needs the flags again.
+
+Live changes fade over 5 ms, starting with the next period sent to the output worker. Audio already queued can still play first. Android's mixer and clock keep running. Screen recordings keep Android's original audio even while the speakers are muted. The engine retains the original samples of attenuated buffers until their playback callbacks, reusing storage per buffer. This takes up to one extra copy of the output pool. The microphone is independent.
 
 ### Sound timing
 

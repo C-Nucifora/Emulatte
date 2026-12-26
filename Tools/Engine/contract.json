@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "engineStages": ["main", "instances", "updates", "extended", "guarded"],
-  "activeEngine": "guarded",
+  "engineStages": ["main", "instances", "updates", "extended", "guarded", "audio"],
+  "activeEngine": "audio",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
@@ -16,6 +16,7 @@
     "milestones": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "min-rollback": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true},
     "motion": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true},
+    "output-gain": {"status": "audio", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "private-folders": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "return-free-memory": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
     "return-free-space": {
@@ -43,7 +44,7 @@
     "<gz>": "6.0", "<mx>": "7.0", "<my>": "8.0", "<mz>": "9.0",
     "<x>": "33", "<y>": "66", "<x1>": "0", "<y1>": "1", "<x2>": "90", "<y2>": "100",
     "<path>": "shot.bmp", "<down-kbps>": "256", "<up-kbps>": "64", "<latency-ms>": "50",
-    "<bars>": "3", "<device>": "Apple M3", "<port>": "1024",
+    "<gain>": "0.5", "<bars>": "3", "<device>": "Apple M3", "<port>": "1024",
     "<dir>": "instance", "<file>": "public.key", "<images>": "images", "<label>": "v2",
     "<index>": "1796428801", "<count>": "4", "<MiB>": "4096", "<GiB>": "64",
     "<widthxheight>": "720x1280", "<Hz>": "60"
@@ -59,6 +60,9 @@
     "microphone": {"status": "main", "args": ["on|off"], "app": "main", "sim": true},
     "motion": {"status": "main", "args": ["<ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>", "off"], "app": "main", "sim": true},
     "network": {"status": "main", "args": ["<down-kbps> <up-kbps> <latency-ms>", "off"]},
+    "output-gain": {"status": "audio", "args": ["<gain>"]},
+    "output-level": {"status": "audio", "args": [""], "reply": "gain=<gain> mute=on|off"},
+    "output-mute": {"status": "audio", "args": ["on|off"]},
     "pause": {"status": "main", "args": [""], "app": "main", "sim": true},
     "resume": {"status": "main", "args": [""], "app": "main", "sim": true},
     "shake": {"status": "main", "args": [""]},
@@ -98,7 +102,7 @@
     "cuttlefish": {
       "status": "main", "app": "main",
       "args": ["<images> --runtime <dir> --instance <dir> --data-size-gib <GiB> --cpus <count> --mem <MiB> --display <widthxheight> --refresh-rate <Hz> --no-microphone --exit-on-reboot"],
-      "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory", "--allow-local-network", "--return-free-space"],
+      "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory", "--allow-local-network", "--return-free-space", "--output-gain <gain>", "--output-muted"],
       "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback"]
     },
     "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
@@ -132,6 +136,8 @@
     "--label": {"status": "instances", "arg": "label", "app": "held"},
     "--mem": {"status": "main", "arg": "MiB", "app": "main"},
     "--no-microphone": {"status": "main", "app": "main"},
+    "--output-gain": {"status": "audio", "arg": "gain", "feature": "output-gain"},
+    "--output-muted": {"status": "audio", "feature": "output-gain"},
     "--refresh-rate": {"status": "main", "arg": "Hz", "app": "main"},
     "--return-free-memory": {"status": "main", "app": "main"},
     "--return-free-space": {"status": "extended", "feature": "return-free-space"},
