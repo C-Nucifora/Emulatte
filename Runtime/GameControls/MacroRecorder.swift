@@ -1,3 +1,5 @@
+import Foundation
+
 /// Records completed pointer gestures. Only the endpoints matter because a
 /// macro can play one straight line per swipe.
 package struct MacroRecorder {
@@ -7,13 +9,18 @@ package struct MacroRecorder {
   private var press: (point: ControlPoint, time: Double)?
   private var lastRelease: Double?
 
-  package init() {}
+  private let tapThreshold: Double
+
+  /// Distance in Android display pixels below which a click counts as a tap.
+  package init(tapThreshold: Double) {
+    self.tapThreshold = tapThreshold
+  }
 
   package mutating func begin(at point: ControlPoint, time: Double) {
     press = (point, time)
   }
 
-  package mutating func end(at point: ControlPoint, time: Double) {
+  package mutating func end(at point: ControlPoint, time: Double, displaySize: CGSize) {
     guard let press, !isFull else { return }
     self.press = nil
     let end = ControlPoint(x: min(1, max(0, point.x)), y: min(1, max(0, point.y)))
@@ -33,8 +40,10 @@ package struct MacroRecorder {
     let held = ((time - press.time) * 100).rounded() / 100
     if held > range.upperBound { shortenedHold = true }
     let duration = min(range.upperBound, max(range.lowerBound, held))
+    let dx = (end.x - press.point.x) * displaySize.width
+    let dy = (end.y - press.point.y) * displaySize.height
     steps.append(
-      press.point == end
+      hypot(dx, dy) < tapThreshold
         ? .tap(at: press.point, duration: duration)
         : .swipe(from: press.point, to: end, duration: duration))
     lastRelease = time
@@ -43,7 +52,7 @@ package struct MacroRecorder {
 
   /// An unfinished gesture has no release position. Keep only earlier steps.
   package mutating func stop() -> [MacroStep] {
-    defer { self = MacroRecorder() }
+    defer { self = MacroRecorder(tapThreshold: tapThreshold) }
     return steps
   }
 }
