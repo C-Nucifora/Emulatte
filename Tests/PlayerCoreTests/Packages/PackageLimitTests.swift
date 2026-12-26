@@ -74,6 +74,24 @@
       }
     }
 
+    @Test func theUTF16TerminatorMustFitInsideTheStringData() throws {
+      // Two code units leave no padding after the terminator.
+      let bytes = Array(stringPool(["ab"], utf8: false))
+      var exact = try StringPool(chunk: bytes)
+      #expect(try exact.string(0, InspectionBudget()) == "ab")
+
+      var unterminated = bytes
+      unterminated[bytes.count - 1] = 1
+      var invalid = try StringPool(chunk: unterminated)
+      #expect(try invalid.string(0, InspectionBudget()) == nil)
+
+      // The two zero bytes are still readable, but belong to the style data.
+      var styled = bytes
+      styled[24] = UInt8(bytes.count - 2)
+      var short = try StringPool(chunk: styled)
+      #expect(try short.string(0, InspectionBudget()) == nil)
+    }
+
     @Test func ordinaryManifestsWithRepeatedStringsStillParse() throws {
       let permissions = (0..<5000).map {
         Node("uses-permission", [("name", .string("com.example.permission.\($0 % 50)"))])
