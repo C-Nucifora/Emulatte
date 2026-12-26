@@ -307,8 +307,9 @@ public struct InstanceStore: Sendable {
 
   /// A previous manager may have quit while its engine is still shutting down.
   /// Under both app locks, ask about the engine's lock without creating it.
-  private static func requireIdleEngine(in folder: URL) throws {
-    let failed = PlayerError(InstanceText.cannotCheckRemoval)
+  private static func requireIdleEngine(in folder: URL, forRemoval: Bool = false) throws {
+    let failed = PlayerError(forRemoval ? InstanceText.cannotCheckRemoval :
+      "Emulatte couldn’t check whether Android is using this instance. Show its folder in the Finder and check the permissions on vm.lock.")
     let path = folder.appending(path: "vm.lock").path
     let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK
     #if canImport(Darwin)
@@ -394,7 +395,7 @@ public struct InstanceStore: Sendable {
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
     try checkRemoval(entry, state: state())
-    try Self.requireIdleEngine(in: entry.folder)
+    try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
     return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
       try InstancePreferences.forget(id, defaults: defaults)
       do {
@@ -406,7 +407,7 @@ public struct InstanceStore: Sendable {
             throw PlayerError(InstanceText.changedInstance)
           }
         }
-        try Self.requireIdleEngine(in: folder)
+        try Self.requireIdleEngine(in: folder, forRemoval: true)
         return try move(folder)
       } catch {
         throw PlayerError(
