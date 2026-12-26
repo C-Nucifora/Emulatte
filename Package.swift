@@ -26,7 +26,8 @@ let package = Package(
     .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
-      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore"],
+      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore",
+        "AppLaunchers"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
@@ -66,7 +67,9 @@ let package = Package(
       dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),
     .testTarget(
       name: "PlayerCoreTests",
-      dependencies: ["PlayerCore", "APKInspector", "EngineClient", "FileLocks", "ImageStore"]),
+      dependencies: [
+        "PlayerCore", "APKInspector", "EngineClient", "FileLocks", "ImageStore", "AppLaunchers",
+      ]),
     .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
 
@@ -88,7 +91,7 @@ let package = Package(
         "Transport.swift", "XZ.swift",
       ]
     case "PlayerCore":
-      target.dependencies = ["APKInspector", "EngineClient", "ImageStore"]
+      target.dependencies = ["APKInspector", "EngineClient", "ImageStore", "AppLaunchers"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
         "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
@@ -102,7 +105,9 @@ let package = Package(
         "ReleaseFloors.swift", "TextInputWire.swift",
       ]
     case "PlayerCoreTests":
-      target.dependencies = ["APKInspector", "EngineClient", "ImageStore", "PlayerCore", "zlib"]
+      target.dependencies = [
+        "APKInspector", "EngineClient", "ImageStore", "PlayerCore", "AppLaunchers", "zlib",
+      ]
       target.exclude = ["DiagnosticsBundleTests.swift", "VerifiedBootTests.swift"]
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]

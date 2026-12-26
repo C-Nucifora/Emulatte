@@ -52,8 +52,10 @@ public enum LauncherIcon {
 
   /// Every size an `.icns` file can hold, from 16 points to 512 points at 2x.
   /// The last one also serves 1024 points at 1x. The format has nothing larger.
-  public static func icns(_ icon: AndroidIcon) throws(AppLauncherError) -> Data {
-    let artwork = try Artwork(icon)
+  public static func icns(
+    _ icon: AndroidIcon, badge: LauncherOwner? = nil
+  ) throws(AppLauncherError) -> Data {
+    let artwork = try Artwork(icon, badge: badge)
     let variants = [16, 32, 128, 256, 512].flatMap { [(points: $0, scale: 1), ($0, 2)] }
     let output = NSMutableData()
     guard
@@ -84,8 +86,10 @@ public enum LauncherIcon {
     let adaptive: Bool
     /// A white glyph would vanish on the usual light plate.
     let needsDarkPlate: Bool
+    let badge: LauncherOwner?
 
-    init(_ icon: AndroidIcon) throws(AppLauncherError) {
+    init(_ icon: AndroidIcon, badge: LauncherOwner? = nil) throws(AppLauncherError) {
+      self.badge = badge
       guard let file = CGImageSourceCreateWithData(icon.png as CFData, nil),
         CGImageSourceGetType(file) as String? == UTType.png.identifier,
         let properties = CGImageSourceCopyPropertiesAtIndex(file, 0, nil) as? [CFString: Any],
@@ -125,8 +129,21 @@ public enum LauncherIcon {
         context.draw(source, in: fitted(in: body.insetBy(dx: inset, dy: inset)))
       }
       context.endTransparencyLayer()
+      if let badge { drawBadge(context, body, colour: badge.colour) }
       guard let image = context.makeImage() else { throw .invalidIcon }
       return image
+    }
+
+    /// A white-ringed dot in the lower right corner. Its colour comes from the
+    /// instance, so all launchers of one instance have the same dot.
+    private func drawBadge(_ context: CGContext, _ body: CGRect, colour: CGColor) {
+      let size = body.width * 0.3
+      let ring = CGRect(x: body.maxX - size, y: body.minY, width: size, height: size)
+      context.setShadow(offset: .zero, blur: 0, color: nil)
+      context.setFillColor(CGColor(gray: 1, alpha: 1))
+      context.fillEllipse(in: ring)
+      context.setFillColor(colour)
+      context.fillEllipse(in: ring.insetBy(dx: size * 0.12, dy: size * 0.12))
     }
 
     private func fillPlate(_ context: CGContext, _ body: CGRect) throws(AppLauncherError) {
@@ -181,16 +198,37 @@ public enum LauncherIcon {
   }
 }
 
+extension LauncherOwner {
+  /// The UUID is random, so its first byte spreads instances over the hues.
+  fileprivate var colour: CGColor {
+    guard case .instance(let id) = self else { return CGColor(gray: 0.4, alpha: 1) }
+    let hue = CGFloat(id.uuid.0) / 256 * 6
+    // One saturated and one dark channel, so white stands out against each hue.
+    func channel(_ offset: CGFloat) -> CGFloat {
+      let position = (hue + offset).truncatingRemainder(dividingBy: 6)
+      return 0.1 + 0.7 * min(max(abs(position - 3) - 1, 0), 1)
+    }
+    return CGColor(srgbRed: channel(0), green: channel(4), blue: channel(2), alpha: 1)
+  }
+}
+
 /// Keeps each package's finished icon until its version or its picture changes.
 public actor LauncherIconCache {
   public struct Rendered: Sendable {
-    public let icns: Data
+    let icns: Data
+    let badged: Data?
     public let preview: CGImage
+
+    /// The badge goes with the name of the instance.
+    public func icns(for app: LauncherApp) -> Data {
+      app.instanceName == nil ? icns : badged ?? icns
+    }
   }
 
   private struct Entry {
     let version: Int64
     let source: AndroidIcon
+    let badge: LauncherOwner?
     let rendered: Rendered
   }
 
@@ -201,15 +239,18 @@ public actor LauncherIconCache {
   public init(previewPixels: Int) { self.previewPixels = previewPixels }
 
   public func render(
-    _ icon: AndroidIcon, package: String, version: Int64
+    _ icon: AndroidIcon, package: String, version: Int64, badge: LauncherOwner? = nil
   ) throws -> Rendered {
-    if let entry = entries[package], entry.version == version, entry.source == icon {
+    if let entry = entries[package], entry.version == version, entry.source == icon,
+      entry.badge == badge
+    {
       return entry.rendered
     }
     let rendered = Rendered(
       icns: try LauncherIcon.icns(icon),
+      badged: try badge.map { try LauncherIcon.icns(icon, badge: $0) },
       preview: try LauncherIcon.image(icon, pixels: previewPixels))
-    entries[package] = Entry(version: version, source: icon, rendered: rendered)
+    entries[package] = Entry(version: version, source: icon, badge: badge, rendered: rendered)
     renderCount += 1
     return rendered
   }

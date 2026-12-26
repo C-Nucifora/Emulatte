@@ -1,3 +1,5 @@
+import AppLaunchers
+
 #if canImport(Darwin)
   import Darwin
   import FileLocks
@@ -315,6 +317,27 @@ public struct InstanceStore: Sendable {
     }.sorted {
       ($0.instance == nil ? 1 : 0, $0.folder.path) < ($1.instance == nil ? 1 : 0, $1.folder.path)
     }
+  }
+
+  /// False only if the folder is certainly gone, such as after a removal or
+  /// after setting the instance aside. Any other failure is no proof of that.
+  public func exists(_ id: UUID) -> Bool {
+    var info = stat()
+    return lstat(directory(id).path, &info) == 0 || errno != ENOENT
+  }
+
+  /// The name for app launchers and questions. Two instances can have the same
+  /// name, and then the ID tells them apart as it does in the picker.
+  public func shownName(of id: UUID) -> String {
+    let entries = entries().filter { $0.instance != nil }
+    guard let entry = entries.first(where: { $0.instance == id }) else { return "Android" }
+    // Compare what people see. A long name can lose the part that differs.
+    let shown = LauncherApp.instanceName(entry.name)
+    let isShared = entries.contains {
+      $0.id != entry.id && LauncherApp.instanceName($0.name) == shown
+    }
+    return LauncherApp.instanceName(
+      entry.name, identifier: isShared ? entry.identifier(in: entries) : nil)
   }
 
   /// Whether another instance is here than the one named.
