@@ -19,9 +19,12 @@ Tools/Engine/build-avo-vmm.sh
 Tools/Engine/build-renderer.sh
 ```
 
-Set `VERSION` and raise `BUILD` in [version](version). Then
+Publish the [Android image package](image-package.md) before the app that needs it.
+
+Set `VERSION` and raise `BUILD` in [version](version). For Android downloads, set `EmulatteImageManifestURL` in `macOS/Bundle/Info.plist` to the HTTPS address of `manifest.json`, without a query or fragment. Put the trusted P-256 public keys in PEM format in the `EmulatteImagePublicKeys` array. The checkout leaves both entries empty. `package.sh` does not fill them in.
 
 ```sh
+. Tools/Release/version
 Tools/build-macos.sh
 mkdir -p build/release
 dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
@@ -32,7 +35,7 @@ Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${ol
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte.app
 Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" "${oldest[@]}" build/release/Emulatte.app
 Tools/Release/dmg.sh --identity "$identity" build/release/Emulatte.app
-Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte-0.1.0.dmg
+Tools/Release/notarize.sh --keychain-profile emulatte-notary "build/release/Emulatte-$VERSION.dmg"
 ```
 
 Take the two numbers in `oldest` from [the rule below](#the-oldest-android-a-release-takes). The manifest is the one of the newest image package.
@@ -49,13 +52,13 @@ xcrun notarytool store-credentials emulatte-notary --apple-id YOU --team-id TEAM
 
 Notarising the app before the disk image puts a ticket inside the copy people drag to Applications, so it opens offline. Apple only needs the disk image to be notarised. Skip the first `notarize.sh` if you don't care about that.
 
-Then publish the [update feed](updates.md) and, when the Android image changes, its [package](image-package.md).
+Once the app can check for Mac updates with Sparkle, publish the [update feed](updates.md) too.
 
 ## Release checklist
 
 1. The images came from one [release.py](../../Android/Image/release/README.md) run and passed its checks and [verify-images.sh](../../Android/Image/verify-images.md).
 2. `avb_digest` is the SHA-256 in your release records. Don't copy it from the output of `package.sh`, which only repeats what it was given.
-3. No private key for the images or the image package is on the packaging Mac. The `.avbpubkey` file is all it needs.
+3. No private key for the images or the image package is on the packaging Mac. Bring the `.avbpubkey` file, the newest package manifest and the package verification keys.
 4. The [image package](image-package.md) was built with the facts file from the same run, and with `--avb-key` and the same key file.
 5. `--replaces-from` names the oldest release whose users keep their data. `compare.py` passed for every release from there on.
 6. The image package is on the server before the app that names it. `image-package.py verify` passed on the published copy with `--avb-key`, `--minimum-sequence` and `--minimum-rollback-index` set to what the app carries.
@@ -91,7 +94,7 @@ Any program that runs under the person's account can edit or delete everything i
 | `EmulatteMinimumImageSequence` | `--min-image-sequence` | Downloads, and new instances made from them |
 | `EmulatteMinimumRollbackIndex` | `--min-rollback-index` | Every start of every instance. The engine gets it as `--avb-min-rollback`. The app starts no engine that doesn't list `min-rollback` |
 
-A Developer ID build needs both and has no default. Without them the signed app refuses to download or start Android. An ad hoc build can leave both out. The app then takes any image, and `verify.sh` warns. It can't have only one.
+A Developer ID build needs both and has no default. Without them the signed app refuses to download or start Android. An ad hoc build can leave both out. `verify.sh` warns if both are missing. The release engine still checks the Android key and the image store still verifies package signatures. If you set either minimum, set both.
 
 **Only the rollback index stops a hostile program.** The sequence is checked when images are downloaded or imported from the app's own store. A program can also edit the saved settings to name a folder with older signed images. The engine then checks the key and the rollback index, and never sees a sequence.
 
@@ -120,7 +123,7 @@ Raise the index only if all of these hold.
 3. The app updates images in place. When the engine ends with exit code 78 and the word `rollback` for an instance it could otherwise start, the app offers the update and not a fresh start.
 4. People have had time to update. Someone who is offline can't use Android until they have downloaded the new images.
 
-**The app has no update in place yet, so keep the first release's index until it does.**
+The app can update compatible signed releases in place. Keep the first release's index until all four checks pass, including recovery after a rollback refusal.
 
 ## If the Android key changes
 
@@ -238,6 +241,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
 - The engine calls itself a release one when run with `--version`. `package.sh` checks this first and refuses a developer engine, whatever its file name.
 - The engine lists `verified-boot`, `min-rollback` and `local-network-guard` when run with `--features`. A release engine without the first starts any image, and one without the second starts older ones. The third blocks local network access by default.
+- Check `instance-state` too. The app needs it to start Android. Check `updates-in-place` before offering updates that keep the user's data.
 - The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
 - `Info.plist` has the oldest image sequence and rollback index, as whole numbers that aren't swapped, and equal to `--min-image-sequence` and `--min-rollback-index`. A Developer ID build fails without those options. An ad hoc build without the two keys only warns.
 - With `--newest-release`, the app takes the newest image package. Its sequence, rollback index, Android key and app version all fit.
