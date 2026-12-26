@@ -437,11 +437,22 @@ struct InstanceStoreTests {
           }
         }
       }
-      #expect(throws: CocoaError.self) {
-        try store.remove(entry, state: { try InstanceState(line: "state=none held=no") }) { _ in
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let keys = [InstancePreferences.clipboard, InstancePreferences.notifications]
+      for key in keys { defaults.set([record.id.uuidString], forKey: key) }
+      let failure = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { try InstanceState(line: "state=none held=no") }, defaults: defaults) { _ in
+          // Simulate an exit immediately after the folder moves. Nothing
+          // after this callback should be needed to turn off sharing.
+          let saved = try #require(UserDefaults(suiteName: suite))
+          for key in keys { #expect(saved.stringArray(forKey: key) == []) }
           throw CocoaError(.fileWriteNoPermission)
         }
       }
+      #expect(failure?.message.contains("sharing are off") == true)
+      for key in keys { #expect(defaults.stringArray(forKey: key) == []) }
       #expect(try InstanceRecord.read(in: entry.folder) == entry.record)
       let destination = store.support.appending(path: "Trash").appending(path: record.id.uuidString)
       try PlayerPaths.privateDirectory(destination.deletingLastPathComponent())

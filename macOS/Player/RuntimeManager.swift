@@ -662,7 +662,10 @@ final class RuntimeManager: NSObject, ObservableObject {
       !updates.busy, !updates.flow.isGoingBack
     else { return }
     removingInstance = true
+    // Keep the Match this Mac switches from writing the old choices back.
+    hostState.select(nil)
     defer {
+      selectHostState()
       removingInstance = false
       replyToQuit(true)
     }
@@ -675,7 +678,6 @@ final class RuntimeManager: NSObject, ObservableObject {
     settings = setup
     camera.forget(id)
     location.forget(id)
-    InstancePreferences.forget(id)
     let source = imageSetup?.source
     let next = await Task.detached(priority: .userInitiated) { [setup] in
       for candidate in InstanceStore().entries() where candidate.instance != nil && candidate.instance != id {
