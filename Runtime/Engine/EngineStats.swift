@@ -29,6 +29,16 @@ public struct EngineStats: Encodable, Sendable {
   public let tcp: UInt64
   public let udp: UInt64
 
+  // Only the diagnostics archive gets these, and only on engines that report them.
+  private let punchedBytes: UInt64?
+  private let punchErrors: UInt64?
+
+  private enum CodingKeys: String, CodingKey {
+    case exits, mmio, displays, flushes, flushMicroseconds, syncs, tcp, udp
+    case punchedBytes = "disk.punched_bytes"
+    case punchErrors = "disk.punch_errors"
+  }
+
   init(body: String) throws(EngineError) {
     let invalid = EngineError.protocolViolation(line: "ok \(body)")
     var counters: [Substring: UInt64] = [:]
@@ -46,6 +56,8 @@ public struct EngineStats: Encodable, Sendable {
     self.syncs = syncs
     self.tcp = tcp
     self.udp = udp
+    punchedBytes = counters["disk.punched_bytes"]
+    punchErrors = counters["disk.punch_errors"]
     for (key, count) in counters {
       if let field = key.wholeMatch(of: /cpu([0-9]+)\.([a-z0-9_]+)/) {
         guard let index = Int(field.1) else { throw invalid }
