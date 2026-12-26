@@ -50,13 +50,16 @@ class RemoveTestRootTests(unittest.TestCase):
         self.assertFalse((self.tools / "hdiutil.log").exists())
 
     def test_a_volume_is_detached_first(self):
-        self.mounted(self.volume, self.volume / "inner")
+        # macOS normally lists the physical path. Also exercise the /tmp
+        # spelling in the failure cases below.
+        volume = self.volume.resolve()
+        self.mounted(volume, volume / "inner")
         self.tool("hdiutil", f'echo "$*" >> "$0.log"; [ -e "{self.volume}/data" ] || exit 9; '
                              f'grep -vF " on $3 (" "{self.table}" > "$0.new"; mv "$0.new" "{self.table}"')
         done = self.run_script()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((self.tools / "hdiutil.log").read_text().splitlines(),
-                         [f"detach -force {self.volume}/inner", f"detach -force {self.volume}"])
+                         [f"detach -force {volume}/inner", f"detach -force {volume}"])
         self.assertFalse(self.root.exists())
 
     def test_nothing_is_deleted_if_the_detach_fails(self):
@@ -65,7 +68,8 @@ class RemoveTestRootTests(unittest.TestCase):
             self.tool("hdiutil", body)
             done = self.run_script()
             self.assertEqual(done.returncode, 1)
-            self.assertIn(f"::error::Still mounted, so {self.root} stays: {self.volume}", done.stderr)
+            self.assertIn(f"::error::Still mounted, so {self.root.resolve()} stays: {self.volume.resolve()}",
+                          done.stderr)
             self.assertEqual((self.volume / "data").read_text(), "on the volume")
 
     def test_a_detach_that_hangs_is_ended_with_all_it_started(self):
@@ -76,7 +80,7 @@ class RemoveTestRootTests(unittest.TestCase):
         done = self.run_script(DETACH_LIMIT="1")
         self.assertLess(time.monotonic() - began, 30)
         self.assertEqual(done.returncode, 1)
-        self.assertIn(f"hdiutil did not detach {self.volume} in 1 seconds", done.stderr)
+        self.assertIn(f"hdiutil did not detach {self.volume.resolve()} in 1 seconds", done.stderr)
         self.assertIn("::error::Still mounted", done.stderr)
         self.assertEqual((self.volume / "data").read_text(), "on the volume")
         time.sleep(3)

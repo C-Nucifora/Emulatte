@@ -11,6 +11,12 @@ if [[ ! $root =~ ^/(private/)?tmp/avo\.[A-Za-z0-9]+$ ]]; then
     echo "$root is not a folder that the workflow makes" >&2
     exit 2
 fi
+# On macOS pwd -P expands /tmp to /private/tmp. Match either spelling
+# in the mount table only when they name the same directory.
+alias_root=$root
+if [[ $root == /private/tmp/* && /tmp -ef /private/tmp ]]; then
+    alias_root=/tmp/${root##*/}
+fi
 
 # Seconds for one detach. The tests of this script use fewer.
 limit=${DETACH_LIMIT:-60}
@@ -41,8 +47,12 @@ volumes() {
     while IFS= read -r path; do
         path=${path#* on }
         path=${path% (*}
-        # Linux also names the type there.
-        path=${path% type *}
+        # Only Linux adds " type fs" after the mount point.
+        if [[ $OSTYPE == linux* ]]; then path=${path% type *}; fi
+        # Sort nested mounts under one name even if the table mixes spellings.
+        if [[ $path == "$alias_root" || $path == "$alias_root"/* ]]; then
+            path=$root${path#"$alias_root"}
+        fi
         if [[ $path == "$root" || $path == "$root"/* ]]; then
             printf '%s\n' "$path"
         fi
