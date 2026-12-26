@@ -442,6 +442,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       keyEquivalent: "1"
     ).target = library
   } else {
+    window.addItem(WindowHost.sizeMenu)
     window.addItem(
       withTitle: "Rotate", action: #selector(WindowHost.rotateWindow(_:)), keyEquivalent: "")
     window.addItem(

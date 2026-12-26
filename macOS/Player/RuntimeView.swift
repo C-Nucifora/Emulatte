@@ -1,6 +1,7 @@
 import AccessibilityBridge
 import AppKit
 import PlayerCore
+import PlayerWindows
 import SwiftUI
 
 struct RuntimeView: View {
@@ -224,8 +225,7 @@ struct RuntimeView: View {
         Section {
           numeric("Virtual CPUs", value: $session.settings.cpus, unit: "CPUs")
           numeric("Memory", value: $session.settings.memoryMiB, unit: "MiB")
-          numeric("System display width", value: $session.settings.displayWidth, unit: "px")
-          numeric("System display height", value: $session.settings.displayHeight, unit: "px")
+          systemDisplaySize
           numeric("Refresh rate", value: $session.settings.refreshRate, unit: "Hz")
         } header: {
           Text("Virtual machine")
@@ -437,6 +437,38 @@ struct RuntimeView: View {
     {
       value.wrappedValue = url
     }
+  }
+
+  @ViewBuilder private var systemDisplaySize: some View {
+    let width = "System display width"
+    let height = "System display height"
+    let landscape = session.settings.displayWidth > session.settings.displayHeight
+    let sizes = DisplayPreset.all.map { $0.oriented(landscape: landscape) }
+    let selection = Binding<DisplayPreset?>(
+      get: {
+        guard session.invalidNumbers[width] == nil, session.invalidNumbers[height] == nil
+        else { return nil }
+        return sizes.first {
+          $0.width == session.settings.displayWidth && $0.height == session.settings.displayHeight
+        }
+      },
+      set: { size in
+        guard let size, session.phase == .stopped else { return }
+        session.invalidNumbers[width] = nil
+        session.invalidNumbers[height] = nil
+        var settings = session.settings
+        settings.displayWidth = size.width
+        settings.displayHeight = size.height
+        session.settings = settings
+      })
+    Picker("System display size", selection: selection) {
+      Text("Custom").tag(nil as DisplayPreset?).disabled(true)
+      ForEach(sizes, id: \.self) { size in
+        Text(size.title).tag(Optional(size))
+      }
+    }.pickerStyle(.menu)
+    numeric(width, value: $session.settings.displayWidth, unit: "px")
+    numeric(height, value: $session.settings.displayHeight, unit: "px")
   }
 
   private func numeric(_ name: String, value: Binding<Int>, unit: String) -> some View {

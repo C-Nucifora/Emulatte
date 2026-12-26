@@ -118,6 +118,14 @@ Return to an app window. Choose **Window > Always on Top** to keep it above ordi
 The launcher remembers the choice for that app. Full screen and Split View
 suspend it until the window returns to the desktop. **Android System** has no such command.
 
+Choose **Window > Size** to give an app a phone or tablet display in its current
+orientation. Sizes are in Android pixels. A checkmark shows an exact match.
+Sizes that would put part of the window off screen or change a locked aspect
+ratio are dimmed. You can still drag a window edge to choose your own size.
+
+For **Android System**, stop Android and choose **System display size** under
+**Android Runtime > Virtual machine**. You can also type the width and height.
+
 Choose **Window > Rotate** to switch between portrait and landscape. The app
 lays out its content for the new size. Android can turn the window back if
 the app requires one orientation. **Lock Aspect Ratio** turns with the window.
