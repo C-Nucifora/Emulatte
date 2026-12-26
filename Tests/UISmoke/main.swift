@@ -233,6 +233,18 @@ case "hid":
     fail("Core Graphics denied PostEvent access. Accessibility trusted: \(AXIsProcessTrusted())")
   }
   switch args[2] {
+  case "button-point":
+    let pid = pid_t(args[3])!
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let button = find(appWindows(pid), matching: { buttonLabels($0)?.contains(args[4]) == true }),
+      let origin = attribute(button, kAXPositionAttribute), let size = attribute(button, kAXSizeAttribute)
+    else { exit(0) }
+    var point = CGPoint.zero
+    var bounds = CGSize.zero
+    guard AXValueGetValue(origin as! AXValue, .cgPoint, &point),
+      AXValueGetValue(size as! AXValue, .cgSize, &bounds)
+    else { fail("Cannot locate \(args[4])") }
+    print(Int(point.x + bounds.width / 2), Int(point.y + bounds.height / 2))
   case "pointer":
     guard let point = CGEvent(source: nil)?.location else { fail("Cannot read the pointer") }
     print(Int(point.x), Int(point.y))
