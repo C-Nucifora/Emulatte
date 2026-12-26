@@ -262,6 +262,15 @@ final class A11yTreeTest {
             other.editable = true;
             check(!ids.isSecret(other));
         });
+        test("ids: overflow preserves marks even when an input becomes a label", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= A11yIds.MAX_SECRETS + 1; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            A11yNode label = text(1, "private");
+            String body = A11yJson.body(A11yTree.build(List.of(window(label)), ids, false));
+            check(!body.contains("private") && ids.isSecret(view(1)));
+        });
         test("ids: keyboard overflow discards the already encoded snapshot", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
