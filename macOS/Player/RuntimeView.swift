@@ -529,7 +529,7 @@ struct RuntimeView: View {
   ) -> some View {
     let label = RuntimeLabels.current.label(field)
     let text = Binding(
-      get: { session.invalidNumbers[field] ?? String(value.wrappedValue) },
+      get: { session.invalidNumbers[field] ?? RuntimeLabels.number(value.wrappedValue) },
       set: { input in
         guard session.phase == .stopped else { return }
         guard let number = Int(input), number > 0 else {
