@@ -3,7 +3,9 @@ import Testing
 
 @testable import PlayerWindows
 
-@Suite("Launcher window persistence")
+// On Linux, concurrent UserDefaults suites can return nil just after a write,
+// even when each case uses a different suite name.
+@Suite("Launcher window persistence", .serialized)
 struct WindowPlacementStoreTests {
   private let app = "local.emulatte.plum/local.emulatte.plum.DisplayActivity"
   private let screen = WindowScreen(
@@ -96,6 +98,10 @@ struct WindowPlacementStoreTests {
     original.save(resized)
     await original.finish().value
 
+    let file = WindowStateKeys.placementFile(for: "org.launcher.plum", in: folder)
+    let snapshot = try Data(contentsOf: file)
+    #expect(try JSONDecoder().decode(WindowPlacement.self, from: snapshot) == resized)
+
     defaults.set(old, forKey: key)
     #expect(launcher().load() == resized)
     defaults.removeObject(forKey: key)
@@ -107,7 +113,6 @@ struct WindowPlacementStoreTests {
       points: CGSize(width: frame.width, height: frame.height - 28), scale: 1, rate: 60)
     #expect(mode.width == 399 && mode.height == 459)
 
-    let file = WindowStateKeys.placementFile(for: "org.launcher.plum", in: folder)
     try Data("incomplete".utf8).write(to: file)
     defaults.set(old, forKey: key)
     #expect(launcher().load() == first)
