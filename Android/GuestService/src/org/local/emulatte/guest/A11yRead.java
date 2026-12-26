@@ -8,7 +8,7 @@ final class A11yRead {
     private final A11yEditor mEditor = A11yEditor.current();
     private final boolean mMaskAll;
     private A11yNode.Key mMatch;
-    private boolean mCompose;
+    private boolean mImmediate;
     private boolean mCut;
 
     A11yRead(int display) {
@@ -34,7 +34,7 @@ final class A11yRead {
         }
         A11yNode field = mEditor.mark(mDisplay, windows);
         mMatch = field == null ? null : field.key;
-        mCompose = field != null && field.compose;
+        mImmediate = field != null && (field.compose || field.inputType == 0);
         mCut = cut;
         return A11yTree.build(windows, ids, cut);
     }
@@ -52,11 +52,10 @@ final class A11yRead {
             schedule.rejected(now);
             return false;
         }
-        // A revealed Compose field can lose its only signal as soon as focus moves.
+        // A revealed Compose or untyped field can lose its only signal as soon as focus moves.
         // Protect the first exact match even if another part of the tree was cut. A
         // second field seen under the same editor must still pass the settled check.
-        if (mMatch != null && mEditor.firstMatch() && mCompose
-                && mEditor.on(mDisplay) == A11yEditor.State.PASSWORD && ids.markSecret(mMatch)) {
+        if (mMatch != null && mEditor.firstMatch() && mImmediate && ids.markSecret(mMatch)) {
             // Overflow changed the policy for fields already encoded.
             schedule.request(now);
             return false;
