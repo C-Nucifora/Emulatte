@@ -214,7 +214,7 @@ public struct ProfileStore: Sendable {
 
   /// Letters, digits, underscores and dots. That keeps a name from leaving the
   /// folder or hiding in it.
-  static func isPackageName(_ name: String) -> Bool {
+  package static func isPackageName(_ name: String) -> Bool {
     !name.isEmpty && !name.hasPrefix(".") && !name.contains("..")
       && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }
   }

@@ -32,6 +32,10 @@ package struct PlayerData: Sendable {
     func inFolder(_ support: URL) -> URL { support.appending(component: rawValue) }
   }
 
+  static func sessionPartial(_ url: URL, id: UUID = UUID()) -> URL {
+    url.deletingLastPathComponent().appending(component: ".\(url.lastPathComponent).\(id.uuidString)")
+  }
+
   /// One entry for each system-managed location keyed by a bundle identifier.
   enum Domain: String, CaseIterable {
     case preferences = "Preferences"
@@ -57,6 +61,7 @@ package struct PlayerData: Sendable {
   package var installers: URL { cache.appending(path: "GetApps", directoryHint: .isDirectory) }
   var gpu: URL { cache.appending(path: "GPU", directoryHint: .isDirectory) }
   var instances: URL { InstanceStore(support: support).root }
+  var drafts: URL { WindowStateKeys.drafts(in: support) }
   var controls: URL { WindowStateKeys.controls(in: support) }
   func placement(_ id: String) -> URL { WindowStateKeys.placementFile(for: id, in: support) }
 
