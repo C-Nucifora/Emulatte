@@ -59,6 +59,23 @@ struct ControlPlacementTests {
     #expect(abs(body.radius - 0.15) < 0.00001)
   }
 
+  @MainActor
+  @Test func placementRequiresAnAvailableGameAndAnIdleEditor() {
+    let availability = PlacementAvailability()
+    let profile = ControlProfile(name: "test", controls: [.make(.tap, id: "tap", at: point(0.5, 0.5))])
+    for ready in [false, true] {
+      availability.hasLivePicture = ready
+      for sheet in [false, true] {
+        availability.hasGameSheet = sheet
+        for busy in [false, true] {
+          #expect(availability.allows(profile, busy: busy) == (ready && !sheet && !busy))
+          #expect(!availability.allows(nil, busy: busy))
+          #expect(!availability.allows(ControlProfile(name: "empty"), busy: busy))
+        }
+      }
+    }
+  }
+
   @Test func motionAndWaitingAloneHaveNoPlacement() {
     var profile = ControlProfile(
       name: "test",
