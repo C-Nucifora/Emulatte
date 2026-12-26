@@ -93,7 +93,7 @@ struct ImageSetupView: View {
   }
 
   private var installTitle: String {
-    firstRun || currentOffer?.isUpdate != true ? "Download Android" : "Install Update"
+    firstRun || currentOffer?.isUpdate != true ? RuntimeLabels.download : "Install Update"
   }
 
   @ViewBuilder private func details(_ offer: ImageOffer) -> some View {

@@ -167,8 +167,8 @@ public final class ImageSourceModel {
     case .checkingSpace: "Checking free space"
     case .downloading: "Downloading Android"
     case .assembling: "Unpacking Android"
-    case .verifying: "Checking the images"
-    case .publishing: "Saving the images"
+    case .verifying: "Checking the Android system files"
+    case .publishing: "Saving the Android system files"
     case .complete: "Preparing the Android instance"
     }
   }
@@ -178,11 +178,11 @@ public final class ImageSourceModel {
     // These already say what to do.
     if let failure = error as? PlayerError { return failure.message }
     guard let failure = error as? ImageStoreError else {
-      return "Emulatte couldn't finish the installation. Check the instance folder and try again."
+      return "Emulatte couldn’t finish setting up Android. \(RuntimeLabels.report)"
     }
     switch failure {
     case .insecureURL:
-      return "The download needs an HTTPS address. Check the image source or update Emulatte."
+      return "Emulatte needs an HTTPS address to download Android. Update or reinstall Emulatte."
     case .download:
       return "The download failed. Check your connection and try again."
     case .tooLarge:
@@ -190,11 +190,11 @@ public final class ImageSourceModel {
     case .badSignature:
       return "Emulatte could not verify the signature. Update Emulatte and try again."
     case .badManifest:
-      return "The image package is invalid. Check for a newer release."
+      return "The Android download is invalid. Check for a newer release."
     case .updateRequired(let version):
-      return "Update Emulatte to version \(version) or later to use these images."
+      return "Update Emulatte to version \(version) or later to use this version of Android."
     case .otherAndroidKey:
-      return "These Android images are for another version of Emulatte. Update Emulatte and try again."
+      return "This Android download is for another version of Emulatte. Update Emulatte and try again."
     case .belowMinimum, .belowRollbackMinimum:
       return "This Android release is too old for this version of Emulatte. Check for a newer release."
     case .downgrade:
@@ -202,7 +202,7 @@ public final class ImageSourceModel {
     case .releaseChanged:
       return "The release changed. Check the new download size and try again."
     case .sequenceConflict(let sequence):
-      return "Release \(sequence) has conflicting images. Wait for a newer release."
+      return "Release \(sequence) has conflicting Android system files. Wait for a newer release."
     case .damagedChunk:
       return "Part of the download is damaged. Try the download again."
     case .invalidXZ:
@@ -214,13 +214,13 @@ public final class ImageSourceModel {
     case .insufficientSpace(let required, let available):
       return "Android needs \(required) bytes and \(available) are free. Free up space and try again."
     case .busy:
-      return "Another image installation is running. Wait for it to finish and try again."
+      return "Another Android installation is running. Wait for it to finish and try again."
     case .untrustedRecord:
       return "Emulatte could not verify the installed release. Download it again to repair it."
     case .publicationUnconfirmed:
-      return "The disk could not confirm the new images. Check the disk and reinstall before use."
+      return "Emulatte couldn’t confirm that it saved the Android system files. Check the disk and download Android again."
     case .storage:
-      return "Emulatte could not save the images. Check disk space and folder permissions, then try again."
+      return "Emulatte couldn’t save the Android system files. Check disk space and folder permissions, then try again."
     case .cancelled:
       return "Setup stopped. Choose the download again to resume."
     }

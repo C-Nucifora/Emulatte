@@ -567,14 +567,17 @@ struct ImageSourceTests {
       try ImageSource.release(of: source.images, source: rekeyed, support: support)
     }
     // Without the source that installed them, nothing vouches for these files.
-    #expect(throws: PlayerError.self) {
+    let unavailable = #expect(throws: PlayerError.self) {
       try ImageSource.release(of: source.images, source: nil, support: support)
     }
+    #expect(unavailable?.message.contains(RuntimeLabels.download) == false)
+    #expect(unavailable?.message.contains(RuntimeLabels.page) == true)
     try Data("{}".utf8).write(to: source.images.appending(path: "installed.json"))
     let error = #expect(throws: PlayerError.self) {
       try ImageSource.release(of: source.images, source: source, support: support)
     }
     #expect(error?.message.contains("Download Android again") == true)
+    #expect(error?.message.contains(RuntimeLabels.page) == true)
     #expect(source.knownReleases.isEmpty)
   }
 
@@ -683,6 +686,7 @@ struct ImageSourceTests {
     for (error, advice) in cases {
       let text = ImageSourceModel.explain(error)
       #expect(text.contains(advice))
+      #expect(!text.contains("image source") && !text.contains("in Runtime"))
       #expect(text.hasSuffix("."))
     }
   }
