@@ -24,6 +24,11 @@ record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked
         return new A11yConsent(instance, revision, true, false);
     }
 
+    /** The entry can still be absent between accepting a grant and enabling the service. */
+    A11yConsent status(boolean listed, boolean published) {
+        return published && !listed ? finish(false) : this;
+    }
+
     /** A later Settings write can put the entry back before close. Record its absence now. */
     boolean checkListed(boolean listed, Consumer<A11yConsent> save) {
         if (!active) {

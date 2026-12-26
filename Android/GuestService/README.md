@@ -174,7 +174,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.dismiss` | `id` | none |
 | `folder.attach` | `root` | reverse RPC stream |
 | `text.attach` | `port` | event stream, with operations from the Mac |
-| `a11y.status` | none | `instance`, `revision`, `revoked` |
+| `a11y.status` | none | `instance`, `revision`, `revoked`, optional `enabled` |
 | `a11y.connect` | `revision`, `grant` | event stream |
 | `a11y.watch` | `grant`, `display` | event stream |
 | `a11y.action` | `grant`, `display`, `node`, `action`, with `text` for `setText` and `selection` for `setSelection` | none |
@@ -761,7 +761,9 @@ None of this has run on Android. Use a development build, a Mac layout other tha
 
 VoiceOver and Switch Control use these operations to read Android windows and act on controls. Some banking apps and games refuse to run while an accessibility service is on.
 
-**`a11y.status`** reads no window data and leaves the service off. It returns an Android data disk's `instance` UUID, a permission `revision` UUID and a `revoked` flag. The manager asks once for this instance while VoiceOver or Switch Control is running. It remembers a refusal or the revision the user allowed. Only an explicit choice in Emulatte Settings can replace a refusal or an outdated revision.
+**`a11y.status`** reads no window data and never turns on the service. It returns an Android data disk's `instance` UUID, a permission `revision` UUID, a `revoked` flag and an optional boolean `enabled`. Older guests omit `enabled`. A successful reply means the guest could read the status. `enabled` says whether Android lists this component in `ENABLED_ACCESSIBILITY_SERVICES`. Other services can keep the global accessibility flag on.
+
+An idle bridge normally has `enabled: false` and `revoked: false`. Only the Mac knows whether it has asked yet. If the entry disappears during a live grant, a status read saves the revocation and changes the revision before replying. `revoked: true` blocks automatic reconnection even if a later write puts the entry back. A provider or storage failure gives `unavailable`. The manager asks once for this instance while VoiceOver or Switch Control is running. It remembers a refusal or the revision the user allowed. Only an explicit choice in Emulatte Settings can replace a refusal or an outdated revision.
 
 **`a11y.connect`** requires that revision and a fresh `grant` UUID for this connection. It sends `ready` and can end with `disconnected` or `revoked`. The old session operation is gone. An older guest does not know these operations, so the Mac leaves sharing off. A stale revision fails with code `revoked`. A second session gets `busy`. A request during cleanup waits for it to finish. A storage failure or failure to connect within 10 seconds gives `unavailable`.
 

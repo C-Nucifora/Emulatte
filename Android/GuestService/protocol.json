@@ -194,7 +194,7 @@
       "lock": "content"
     },
     "a11y.status": {
-      "reply": {"instance": "string", "revision": "string", "revoked": "boolean"},
+      "reply": {"instance": "string", "revision": "string", "revoked": "boolean", "enabled?": "boolean"},
       "codes": ["unavailable"],
       "lock": "any"
     },
