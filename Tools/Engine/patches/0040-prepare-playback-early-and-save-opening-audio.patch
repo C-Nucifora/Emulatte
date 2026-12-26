@@ -5,9 +5,9 @@ Subject: [PATCH] prepare playback early and save opening audio
 
 ---
  engine/hvf/vmm/src/pause.rs                 |    9 +
- engine/hvf/vmm/src/virtio/sound.rs          | 1046 +++++++++++++++----
+ engine/hvf/vmm/src/virtio/sound.rs          | 1087 +++++++++++++++----
  engine/hvf/vmm/src/virtio/sound/playback.rs |  375 +++++++
- 3 files changed, 1202 insertions(+), 228 deletions(-)
+ 3 files changed, 1239 insertions(+), 232 deletions(-)
  create mode 100644 engine/hvf/vmm/src/virtio/sound/playback.rs
 
 diff --git a/engine/hvf/vmm/src/pause.rs b/engine/hvf/vmm/src/pause.rs
@@ -31,7 +31,7 @@ index 5af1b3f4657013c5c386bfc1d1b9d8e384ab409e..bae29da5ff9b4f371696c4c88bc54f6c
          state.observers.retain_mut(|observer| observer(paused));
      }
 diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
-index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874c68c4095 100644
+index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea 100644
 --- a/engine/hvf/vmm/src/virtio/sound.rs
 +++ b/engine/hvf/vmm/src/virtio/sound.rs
 @@ -23,8 +23,10 @@
@@ -515,7 +515,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
      }
  }
  
-@@ -762,86 +848,148 @@ fn release_stale(active: &mut Active, queue: usize, stream: &mut Stream) {
+@@ -762,86 +848,160 @@ fn release_stale(active: &mut Active, queue: usize, stream: &mut Stream) {
      }
  }
  
@@ -685,7 +685,19 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
 +    fn dispose(&mut self);
 +}
 +
-+impl Output for QueueRef {
++struct CoreOutput {
++    queue: AudioQueueRef,
++    stop: unsafe extern "C" fn(AudioQueueRef, u8) -> i32,
++    dispose: unsafe extern "C" fn(AudioQueueRef, u8) -> i32,
++}
++
++impl CoreOutput {
++    fn new(queue: QueueRef) -> Self {
++        Self { queue: queue.0, stop: AudioQueueStop, dispose: AudioQueueDispose }
++    }
++}
++
++impl Output for CoreOutput {
 +    fn playhead(&mut self) -> Option<f64> {
          let mut now = AudioTimeStamp::default();
 -        if unsafe { AudioQueueGetCurrentTime(queue.0, std::ptr::null_mut(), &mut now, std::ptr::null_mut()) } == 0
@@ -698,7 +710,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
 -            };
 -            let null = std::ptr::null();
 -            return unsafe { AudioQueueEnqueueBufferWithParameters(queue.0, buffer, 0, null, 0, 0, 0, null, &start, std::ptr::null_mut()) };
-+        let status = unsafe { AudioQueueGetCurrentTime(self.0, std::ptr::null_mut(), &mut now, std::ptr::null_mut()) };
++        let status = unsafe { AudioQueueGetCurrentTime(self.queue, std::ptr::null_mut(), &mut now, std::ptr::null_mut()) };
 +        (status == 0 && now.flags & SAMPLE_TIME_VALID != 0).then_some(now.sample_time)
 +    }
 +
@@ -706,29 +718,29 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
 +        let null = std::ptr::null();
 +        if let Some(sample_time) = start {
 +            let at = AudioTimeStamp { sample_time, flags: SAMPLE_TIME_VALID, ..Default::default() };
-+            unsafe { AudioQueueEnqueueBufferWithParameters(self.0, buffer.0, 0, null, 0, 0, 0, null, &at, std::ptr::null_mut()) }
++            unsafe { AudioQueueEnqueueBufferWithParameters(self.queue, buffer.0, 0, null, 0, 0, 0, null, &at, std::ptr::null_mut()) }
 +        } else {
-+            unsafe { AudioQueueEnqueueBuffer(self.0, buffer.0, 0, null) }
++            unsafe { AudioQueueEnqueueBuffer(self.queue, buffer.0, 0, null) }
 +        }
 +    }
 +
 +    fn pause(&mut self, paused: bool) {
 +        unsafe {
-+            if paused { AudioQueuePause(self.0); } else { AudioQueueStart(self.0, std::ptr::null()); }
++            if paused { AudioQueuePause(self.queue); } else { AudioQueueStart(self.queue, std::ptr::null()); }
 +        }
 +    }
 +
 +    fn dispose(&mut self) {
 +        unsafe {
-+            AudioQueueStop(self.0, 1);
-+            AudioQueueDispose(self.0, 1);
++            (self.stop)(self.queue, 1);
++            (self.dispose)(self.queue, 1);
          }
      }
 -    unsafe { AudioQueueEnqueueBuffer(queue.0, buffer, 0, std::ptr::null()) }
  }
  
  /// One tick of the capture clock: the oldest waiting message gets a whole
-@@ -919,12 +1067,12 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+@@ -919,12 +1079,12 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
              let mut state = state.lock().unwrap();
              let State { active, streams, .. } = &mut *state;
              let entry = &mut streams[stream];
@@ -743,7 +755,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
              } else {
                  record_period(active, entry, params, MICROPHONE.allowed());
                  report_stats(entry, CAPTURE);
-@@ -933,12 +1081,18 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+@@ -933,12 +1093,18 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
      });
  }
  
@@ -768,7 +780,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
  }
  
  /// Opens and starts the Mac's output for one playback run, off the vCPU
-@@ -948,10 +1102,19 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -948,10 +1114,19 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
          let began = Instant::now();
          let mut opening = timing().then(|| Opening { worker: Some(began), ..Default::default() });
          let opened = open_queue(PLAYBACK, &params, &tag, opening.as_mut()).and_then(|(queue, mut buffers)| {
@@ -788,7 +800,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
                  let Some(buffer) = buffers.pop() else { break };
                  unsafe {
                      std::ptr::write_bytes((*buffer.0).data as *mut u8, 0, params.period_bytes as usize);
-@@ -968,12 +1131,16 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -968,12 +1143,16 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
              if let Some(times) = &mut opening {
                  times.lead_in = Some(Instant::now());
              }
@@ -806,7 +818,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
                  status => {
                      unsafe { AudioQueueDispose(queue.0, 1) };
                      Err(status)
-@@ -985,60 +1152,130 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -985,60 +1164,130 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
          } else if debug() {
              eprintln!("[vmm] sound: output queue up in {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
          }
@@ -828,10 +840,10 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
 -                audio.heard = Instant::now();
 -                if let Some(startup) = entry.startup.as_mut() {
 -                    startup.installed = Some(audio.heard);
-+            Ok((mut queue, buffers, total)) => {
++            Ok((queue, buffers, total)) => {
 +                let receiver = install_output(&state, id, params, opening, buffers, total);
 +                drop(state);
-+                drive_output(&tag, receiver, params.rate, &mut queue);
++                drive_output(&tag, receiver, params.rate, &mut CoreOutput::new(queue));
 +            }
 +            Err(status) => {
 +                let mut guard = state.lock().unwrap();
@@ -975,7 +987,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
      let weak = Arc::downgrade(state);
      let _ = std::thread::Builder::new().name("avo-sound-watch".into()).spawn(move || loop {
          std::thread::sleep(WATCH_INTERVAL);
-@@ -1046,19 +1283,20 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+@@ -1046,19 +1295,20 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
          let mut guard = state.lock().unwrap();
          let State { active, streams, .. } = &mut *guard;
          let entry = &mut streams[PLAYBACK];
@@ -1001,7 +1013,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
                  let startup = entry.startup.take().unwrap();
                  drop(guard);
                  startup.report();
-@@ -1067,24 +1305,12 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+@@ -1067,24 +1317,12 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
          }
          let Some(params) = entry.params else { return };
          eprintln!("[vmm] sound: the Mac's audio output played nothing for {} ms; opening it again", silent.as_millis());
@@ -1030,7 +1042,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
          return;
      });
  }
-@@ -1121,7 +1347,7 @@ fn report_stats(stream: &mut Stream, kind: usize) {
+@@ -1121,7 +1359,7 @@ fn report_stats(stream: &mut Stream, kind: usize) {
          );
          return;
      }
@@ -1039,7 +1051,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
      let stats = &mut stream.stats;
      eprintln!(
          "[vmm] sound: playback received {} played {} dropped {} held {} restarts {} longest-wait {:.1} ms; pending {} queued {} held-now {} idle {idle} queue {queued}",
-@@ -1192,7 +1418,7 @@ fn open_microphone(state: Arc<Mutex<State>>, params: Params, tag: Arc<Tag>) {
+@@ -1192,7 +1430,7 @@ fn open_microphone(state: Arc<Mutex<State>>, params: Params, tag: Arc<Tag>) {
              // Pause while the opener still owns the queue. Once installed,
              // a stop or revocation can dispose it immediately.
              let _devices = MICROPHONE.devices.lock().unwrap();
@@ -1048,7 +1060,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
                  unsafe { AudioQueuePause(queue.0) };
              }
              if install_microphone(&state, &tag, queue, &MICROPHONE) {
-@@ -1266,7 +1492,10 @@ impl VirtioDevice for Sound {
+@@ -1266,7 +1504,10 @@ impl VirtioDevice for Sound {
          for stream in [PLAYBACK, CAPTURE] {
              self.stop(stream);
          }
@@ -1060,7 +1072,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
          self.report();
      }
  
-@@ -1452,6 +1681,7 @@ extern "C" fn played(user: *mut c_void, _queue: AudioQueueRef, buffer: *mut Audi
+@@ -1452,6 +1693,7 @@ extern "C" fn played(user: *mut c_void, _queue: AudioQueueRef, buffer: *mut Audi
      }
      // The clock handed its period back already; this is for recordings.
      if !lead_in {
@@ -1068,7 +1080,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
          if let Some(params) = stream.params {
              let pcm = unsafe { std::slice::from_raw_parts((*buffer).data as *const u8, (*buffer).size as usize) };
              tap::played(tag.id, params.rate, params.channels, pcm);
-@@ -1468,7 +1698,10 @@ extern "C" fn recorded(user: *mut c_void, queue: AudioQueueRef, buffer: *mut Aud
+@@ -1468,7 +1710,10 @@ extern "C" fn recorded(user: *mut c_void, queue: AudioQueueRef, buffer: *mut Aud
      let mut state = state.lock().unwrap();
      let stream = &mut state.streams[tag.stream];
      let bytes = unsafe { std::slice::from_raw_parts((*buffer).data as *const u8, (*buffer).size as usize) };
@@ -1080,7 +1092,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
          unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, std::ptr::null()) };
      }
  }
-@@ -1575,9 +1808,9 @@ mod tests {
+@@ -1575,9 +1820,9 @@ mod tests {
          }
          assert_eq!(returned(&active), [0, 1, 2], "the guest's position must not go all the way round");
          assert!(stream.held.is_some());
@@ -1092,7 +1104,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
  
          // The guest sends the next period: the held one goes back first.
          stream.pending.push_back(chains.next().unwrap());
-@@ -1604,7 +1837,7 @@ mod tests {
+@@ -1604,7 +1849,7 @@ mod tests {
      }
  
      /// The clock does one period per tick whatever the Mac's queue does:
@@ -1101,7 +1113,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
      /// guest's next.
      #[test]
      fn the_clock_does_one_period_per_tick() {
-@@ -1613,18 +1846,364 @@ mod tests {
+@@ -1613,18 +1858,388 @@ mod tests {
          let params = Params { buffer_bytes: 64, period_bytes: 16, channels: 2, rate: 48000 };
          stream.audio = Some(Audio::new(7, None));
          stream.pending.extend(chains.into_iter().take(3));
@@ -1298,6 +1310,30 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
 +    }
 +
 +    #[test]
++    fn an_uninstalled_output_stops_then_disposes_its_queue() {
++        #[derive(Default)]
++        struct FakeQueue {
++            calls: Vec<(&'static str, u8)>,
++        }
++
++        unsafe extern "C" fn stop(queue: AudioQueueRef, immediate: u8) -> i32 {
++            unsafe { (*queue.cast::<FakeQueue>()).calls.push(("stop", immediate)) };
++            0
++        }
++
++        unsafe extern "C" fn dispose(queue: AudioQueueRef, immediate: u8) -> i32 {
++            unsafe { (*queue.cast::<FakeQueue>()).calls.push(("dispose", immediate)) };
++            0
++        }
++
++        let mut fake = FakeQueue::default();
++        let mut output = CoreOutput { queue: std::ptr::from_mut(&mut fake).cast(), stop, dispose };
++        let tag = Tag { state: Weak::new(), stream: PLAYBACK, id: 1 };
++        drive_output(&tag, None, RECORDING.rate, &mut output);
++        assert_eq!(fake.calls, [("stop", 1), ("dispose", 1)]);
++    }
++
++    #[test]
 +    fn the_launched_watchdog_disconnects_and_disposes_an_unused_output() {
 +        let mut sound = Sound::new();
 +        sound.open_output = |_, _, _, _| {};
@@ -1471,7 +1507,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
      }
  
      #[test]
-@@ -1645,7 +2224,7 @@ mod tests {
+@@ -1645,7 +2260,7 @@ mod tests {
              startup.summary(start),
              "[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period - \
               worker - created - allocated - lead-in - started - installed 355 enqueued - callback 350 \
@@ -1480,7 +1516,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
          );
      }
  
-@@ -1653,15 +2232,17 @@ mod tests {
+@@ -1653,15 +2268,17 @@ mod tests {
      fn startup_counts_only_drops_before_the_first_data_callback() {
          let (mut active, chains) = transmit();
          let mut stream = Stream { startup: Some(Box::default()), audio: Some(Audio::new(7, None)), ..Default::default() };
@@ -1503,7 +1539,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
          let startup = stream.startup.as_ref().unwrap();
          assert!(startup.first_period.is_some());
          assert!(startup.first_enqueue.is_none());
-@@ -1670,6 +2251,13 @@ mod tests {
+@@ -1670,6 +2287,13 @@ mod tests {
          assert_eq!(returned(&active), [0, 1, 2]);
      }
  
@@ -1517,18 +1553,34 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
      #[test]
      fn the_macs_queue_holds_whole_periods_up_to_its_limit() {
          let stock = Params { buffer_bytes: 4 * 16384, period_bytes: 16384, channels: 2, rate: 48000 };
-@@ -1733,7 +2321,9 @@ mod tests {
+@@ -1724,6 +2348,7 @@ mod tests {
+         // A tone, one period per period, as the clock hands it over.
+         let mut phase = 0f64;
+         let mut heard = 0f32;
++        let mut output = CoreOutput::new(queue);
+         for (index, buffer) in buffers.into_iter().enumerate() {
+             unsafe {
+                 let samples = std::slice::from_raw_parts_mut((*buffer.0).data as *mut i16, params.period_bytes as usize / 2);
+@@ -1733,15 +2358,13 @@ mod tests {
                      phase += 2.0 * std::f64::consts::PI * 440.0 / 48000.0;
                  }
                  (*buffer.0).size = params.period_bytes;
 -                assert_eq!(enqueue(queue, buffer.0, index == 0, params.rate), 0);
-+                let mut output = queue;
 +                let start = if index == 0 { output.playhead().map(|t| t + LEAD_IN.as_secs_f64() * params.rate as f64) } else { None };
 +                assert_eq!(output.submit(buffer, start), 0);
              }
              std::thread::sleep(params.period());
              heard = heard.max(level());
-@@ -1872,7 +2462,7 @@ mod tests {
+         }
+-        unsafe {
+-            AudioQueueStop(queue.0, 1);
+-            AudioQueueDispose(queue.0, 1);
+-        }
++        output.dispose();
+         assert!(heard > 0.1, "the queue played silence (level {heard})");
+     }
+ 
+@@ -1872,7 +2495,7 @@ mod tests {
          microphone.register(&state);
          let tag = Arc::new(Tag { state: Arc::downgrade(&state), stream: CAPTURE, id: 7 });
          state.lock().unwrap().streams[CAPTURE].params = Some(RECORDING);
