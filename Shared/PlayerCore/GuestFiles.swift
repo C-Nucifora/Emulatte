@@ -1,23 +1,24 @@
 import APKInspector
 import CoreServices
 import Darwin
+import EngineClient
 import Foundation
 
 public struct GuestFiles: Sendable {
   private static let chunkSize = 1 << 20
-  private let socketPath: String
+  private let route: EngineRoute
   private let receiveLimit: @Sendable (URL) -> Int64
 
-  public init(socketPath: String) {
-    self.init(socketPath: socketPath) { destination in
+  public init(route: EngineRoute) {
+    self.init(route: route) { destination in
       // A volume that cannot say how much is free still reports when it fills up.
       FreeSpace.bytes(at: destination.deletingLastPathComponent())
         .map { GuestLimits.receivedBytes(free: Int64(clamping: $0)) } ?? .max
     }
   }
 
-  init(socketPath: String, receiveLimit: @escaping @Sendable (URL) -> Int64) {
-    self.socketPath = socketPath
+  init(route: EngineRoute, receiveLimit: @escaping @Sendable (URL) -> Int64) {
+    self.route = route
     self.receiveLimit = receiveLimit
   }
 
@@ -41,7 +42,7 @@ public struct GuestFiles: Sendable {
         guard info.st_mode & S_IFMT == S_IFREG, info.st_size >= 0 else {
           throw PlayerError("Choose a regular file to send to Android.")
         }
-        try socket.connect(path: socketPath)
+        try socket.connect(route)
         let request = Request(op: "file.import", name: source.lastPathComponent, size: info.st_size)
         try request.write(to: socket)
         return (input, info.st_size)
@@ -63,7 +64,7 @@ public struct GuestFiles: Sendable {
       try await Self.io {
         // With an empty entry the header alone can publish the file.
         if size == 0 { try write(socket) }
-        try socket.connect(path: socketPath)
+        try socket.connect(route)
         try Request(op: "obb.import", package: package, name: name, size: size).write(to: socket)
       }
       let reply = try await Self.upload(socket) {
@@ -100,7 +101,7 @@ public struct GuestFiles: Sendable {
   func diagnosticLog() async throws -> String {
     try await withSocket { socket in
       try await Self.io {
-        try socket.connect(path: socketPath)
+        try socket.connect(route)
         try Request(op: "diagnostics.log").write(to: socket)
         guard case .complete = try Self.reply(socket) else { throw GuestError.invalidReply }
         var data = Data()
@@ -134,7 +135,7 @@ public struct GuestFiles: Sendable {
   ) async throws -> URL? {
     try await withSocket { socket in
       let offer = try await Self.io { () -> Offer? in
-        try socket.connect(path: socketPath)
+        try socket.connect(route)
         try Request(op: "file.export").write(to: socket)
         switch try Self.reply(socket) {
         case .cancelled: return nil

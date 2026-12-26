@@ -30,8 +30,9 @@
     test: (GuestClient) async throws -> Void
   ) async throws {
     let client = GuestClient(runtime: runtime)
-    let listener = try GuestListener(path: client.socketPath)
-    defer { unlink(client.socketPath) }
+    let path = runtime.appending(path: "vsock.sock").path
+    let listener = try GuestListener(path: path)
+    defer { unlink(path) }
     try await withTaskCancellationHandler {
       async let served: Void = listener.serve(connections, handshake: handshake, script: script)
       do {
