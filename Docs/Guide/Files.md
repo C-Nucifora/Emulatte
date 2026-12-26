@@ -1,0 +1,21 @@
+# Send or receive a file
+
+Start Android and unlock it. Choose what to send each time. A transfer makes a copy. To edit the Mac original, [share a folder](Folder.md) instead.
+
+## Send files to Android
+
+In the library, open **Sharing** and click **Send Files…**, or drop files on that page. Find the copies in **Downloads** in Android. Dropping on another library page opens the package inspector.
+
+To open files in a particular Android app, drop them on its Mac window. Use ordinary files saved on the Mac. Folders, packages, aliases and links won't work. If the app can't open a file, check **Downloads** before sending it again.
+
+You can also drop one plain text item onto an app that accepts text. Drop text and files separately.
+
+## Save a file on the Mac
+
+1. Under **Sharing > Files**, click **Receive a File…**.
+2. Choose one file in **Android System**.
+3. Pick a folder and a new filename on your Mac. Emulatte won't replace an existing file.
+
+If you cancel near the end or lose the connection, check the destination first. The file may already be there.
+
+[Share a folder](Folder.md) · [User guide](README.md)
