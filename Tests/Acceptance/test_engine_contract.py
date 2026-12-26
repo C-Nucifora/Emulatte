@@ -165,8 +165,8 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(match[1]))
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
-        # The Mac app recognises these optional words ahead of the engine release.
-        self.assertEqual(words, self.expected("features") | {"instance-held", "instance-adopt"})
+        locked = {name for name, item in CONTRACT["features"].items() if item["status"] == "locked"}
+        self.assertEqual(words, self.expected("features") | locked)
 
     def test_local_network_consent(self):
         if not self.network:
@@ -224,7 +224,9 @@ class SwiftSourceTests(unittest.TestCase):
         flags = set(re.findall(r'"(--[\w-]+)"', text))
         verbs = set(re.findall(r'argument: "(--[\w-]+)"', text))
         verbs.update(re.findall(r'\[\s*"([a-z]+)",\s*(?:\w+\.path|"--)', text))
-        self.assertEqual(verbs, self.expected("verbs") | {"adopt"})
+        locked = {name for name, item in CONTRACT["verbs"].items() if item["status"] == "locked"}
+        self.assertEqual(verbs, self.expected("verbs") | locked)
+        self.assertEqual(CONTRACT["verbs"]["adopt"]["feature"], "instance-adopt")
         self.assertIn('["adopt", "--instance", instance.path] '
                       '+ BootMode.arguments(key: key, minimumRollback: minimumRollback)',
                       " ".join(self.files["InstanceEngine"].split()))
@@ -335,8 +337,7 @@ class SwiftSourceTests(unittest.TestCase):
                 extra = entry.get("guardedWords", []) if self.guarded else []
                 if number == "81":
                     recovery = state.split("enum InstanceRecovery:")[1].split("package init?")[0]
-                    self.assertCountEqual(re.findall(r"case (\w+)", recovery),
-                                          entry.get("lockedWords", ["replaced", "leftover"]))
+                    self.assertCountEqual(re.findall(r"case (\w+)", recovery), entry["lockedWords"])
                 self.assertEqual(set(words), set(entry["words"] + entry.get("updateWords", []) + extra))
             fixture = (ROOT / "Tests/UISmoke/instances.py").read_text()
             wipe = CONTRACT["exits"]["82"]
@@ -358,6 +359,7 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertIn('fields["leftover"]', parser)
         leftover = CONTRACT["state"]["leftover"]
         self.assertTrue(leftover["optional"])
+        self.assertCountEqual(leftover["forms"], ["disks-<n>", ".disks-<n>.new"])
         for form in leftover["forms"]:
             self.assertIn('name == "' + form.replace("<n>", r"\(number)") + '"', parser)
         self.assertIn('held = try flag("held")', parser)
@@ -372,7 +374,7 @@ class SwiftSourceTests(unittest.TestCase):
                               CONTRACT["state"]["reason"]["values"])
         self.assertIn('fields["clone"] != "no"', parser)
         self.assertCountEqual(re.findall(r'\.damaged\(reason: "([\w-]+)"\)', state),
-                              CONTRACT["state"]["reason"].get("lockedValues", ["replaced-disks", "leftover-disks"]))
+                              CONTRACT["state"]["reason"]["lockedValues"])
         for name, item in CONTRACT["state"].items():
             if item.get("type") in ("positive", "unsigned") and name not in ("current", "previous"):
                 minimum = int(item["type"] == "positive")
@@ -384,9 +386,7 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertIn('return "update-confirm \\(current)"', self.files["EngineCommand"])
         self.assertEqual(re.findall(r'reason.hasPrefix\("([^"]+)"\)', state),
                          CONTRACT["commands"]["update-confirm"]["errors"])
-        # Pin the optional replies until the engine contract lists them.
-        replies = CONTRACT["commands"]["update-confirm"].get(
-            "lockedErrors", ["Android has not started from these disks yet", "no data milestone", "replaced"])
+        replies = CONTRACT["commands"]["update-confirm"]["lockedErrors"]
         confirm = state.split("public enum ConfirmAnswer")[1].split("public struct BootMilestones")[0]
         self.assertCountEqual(re.findall(r'case "([^"]+)":', confirm), replies)
 
