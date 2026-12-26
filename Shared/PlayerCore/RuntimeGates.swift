@@ -4,6 +4,13 @@ import Foundation
 /// Like CameraSettings, this belongs to one instance and is kept in its record.
 public struct InstanceFeatures: Codable, Equatable, Sendable {
   public var image: Set<String> = []
+  public var imageIdentity: String?
+
+  public func cachedImage(for identity: String?, pending: Bool) -> Set<String> {
+    // Older settings did not record the label. Do not reuse them across an update.
+    if let imageIdentity { return imageIdentity == identity ? image : [] }
+    return pending ? [] : image
+  }
   public var returnFreeMemory = false
   public var returnFreeSpace = false
   public var allowLocalNetwork = false
@@ -12,6 +19,7 @@ public struct InstanceFeatures: Codable, Equatable, Sendable {
 
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
+    imageIdentity = try values.decodeIfPresent(String.self, forKey: .imageIdentity)
     image = try values.decode(Set<String>.self, forKey: .image)
     returnFreeMemory = try values.decode(Bool.self, forKey: .returnFreeMemory)
     returnFreeSpace = try values.decodeIfPresent(Bool.self, forKey: .returnFreeSpace) ?? false
@@ -33,7 +41,10 @@ public struct RuntimeGates: Sendable {
   public let spaceReturn: Bool
   public let localNetworkGuard: Bool
 
-  public init(engine: Set<String>, image: Set<String>) {
+  private let engineKnown: Bool
+
+  public init(engine: Set<String>, image: Set<String>, engineKnown: Bool = true) {
+    self.engineKnown = engineKnown
     // Without both parts, --cameras can leave Android with no working camera.
     camera = engine.contains("camera-facing") && image.contains("external-camera")
     memoryReturn = engine.contains("return-free-memory") && image.contains("virtio-balloon")
@@ -47,6 +58,9 @@ public struct RuntimeGates: Sendable {
   }
 
   public func localNetworkMessage(allowed: Bool) -> String {
+    guard engineKnown else {
+      return "Emulatte couldn’t check whether Android apps can reach your local network. Restart Android and try again."
+    }
     guard localNetworkGuard else {
       return "This engine does not restrict local network access. Android apps may reach nearby devices and network services on this Mac."
     }

@@ -60,7 +60,6 @@
         (image + #","features":["external-camera","future"]}}"#, ["external-camera", "future"]),
         // Android gave no answer, so the saved one must stay.
         (#"{"v":1,"ok":false,"error":"Android could not complete the request."}"#, nil),
-        (#"{"v":1,"ok":true}"#, nil),
       ]
       for (reply, expected) in cases {
         try await withGuest(
@@ -84,6 +83,17 @@
         },
         test: { client in
           await expectError(GuestError.replyTooLarge) { _ = try await client.imageFeatures() }
+        })
+    }
+
+    @Test func malformedFeaturesAreDifferentFromNoAnswer() async throws {
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in
+          await expectError(GuestError.invalidReply) { _ = try await client.imageFeatures() }
         })
     }
 

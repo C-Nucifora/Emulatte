@@ -16,6 +16,17 @@ struct RuntimeGatesTests {
   private let engine: Set<String> = ["camera-facing", "return-free-memory"]
   private let image: Set<String> = ["external-camera", "keyboard", "virtio-balloon"]
 
+  @Test func onlyReuseFeaturesForTheSameImage() {
+    var state = InstanceFeatures()
+    state.image = image
+    #expect(state.cachedImage(for: "new", pending: true).isEmpty)
+    state.imageIdentity = "old"
+    #expect(state.cachedImage(for: "new", pending: false).isEmpty)
+    #expect(state.cachedImage(for: "old", pending: false) == image)
+    let unknown = RuntimeGates(engine: [], image: [], engineKnown: false)
+    #expect(unknown.localNetworkMessage(allowed: false).contains("couldn’t check"))
+  }
+
   @Test func instanceKeepsItsOwnImageReportAndPreference() throws {
     try withInstance { instance, store in try keepsItsOwn(instance, store) }
   }

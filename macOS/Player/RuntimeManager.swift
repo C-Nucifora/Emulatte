@@ -741,11 +741,13 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     guard let control else { throw EngineError.disconnected }
     let features: Set<String>
+    var engineKnown = true
     do {
       features = try await control.features()
     } catch EngineError.replyTooLarge {
       self.error = EngineError.replyTooLarge.localizedDescription
       features = []
+      engineKnown = false
     }
     try Task.checkCancellation()
     // An attached guest can reboot without dropping its socket. Watch its
@@ -754,7 +756,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     if ownsEngine, frames != .all { try ManagedFrameNames.prepare(in: plan.runtime) }
     // Local network access depends only on the engine, even before Android answers.
     if let selection = plan.selection { instanceFeatures = InstanceFeatures.load(selection.id) }
-    gates = RuntimeGates(engine: features, image: [])
+    gates = RuntimeGates(engine: features, image: [], engineKnown: engineKnown)
     hasControl = true
     if features.contains(OutputLevel.feature) { updateOutput(read: true) }
     // Keep any stream request that arrives before the guest service is ready.
@@ -808,16 +810,18 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     let session = SessionRecord(
       runtime: plan.runtime, refreshRate: ownsEngine ? settings.refreshRate : nil)
+    let listFailure = "Emulatte couldn’t read the app list from Android. It will try again."
     var reportedLibraryFailure = false
     while true {
       try Task.checkCancellation()
       do {
-        let result = try await initialLibrary(session.guest)
+        let result = try await Self.sortedLibrary(initialLibrary(session.guest))
         try Task.checkCancellation()
         guard identifier == token, plan.process?.isRunning != false else { return }
         try session.publish()
         record = session
         publishMute()
+        if reportedLibraryFailure, self.error == listFailure { self.error = nil }
         replaceLibrary(result)
         bootTime = started.duration(to: .now)
         phase = .running
@@ -841,22 +845,27 @@ final class RuntimeManager: NSObject, ObservableObject {
         pauseIfIdle()
         if ownsEngine { updates.guestReady(session.guest, control: control) }
         if let selection = plan.selection {
+          let disks = plan.snapshot?.state.current
+          let identity = disks?.label ?? disks?.vbmeta ?? plan.snapshot?.record.release?.identity
+          var cached = instanceFeatures.cachedImage(
+            for: identity, pending: plan.snapshot?.state.kind == .pending)
           let image: Set<String>?
           do {
             image = try await session.guest.imageFeatures()
-          } catch GuestError.replyTooLarge {
+          } catch {
             guard !Task.isCancelled, record?.id == session.id else { return }
-            self.error = GuestError.replyTooLarge.localizedDescription
+            self.error = error.localizedDescription
+            cached = []
             image = nil
           }
           guard !Task.isCancelled, record?.id == session.id else { return }
           if let image {
             instanceFeatures.image = image
+            instanceFeatures.imageIdentity = identity
             do { try instanceFeatures.save(selection.id) }
             catch { self.error = error.localizedDescription }
           }
-          // Preserve the previous answer on disk, but require a fresh one for this session.
-          gates = RuntimeGates(engine: features, image: image ?? [])
+          gates = RuntimeGates(engine: features, image: image ?? cached, engineKnown: engineKnown)
           if gates.camera {
             if plan.camera == nil {
               camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: nil)
@@ -872,7 +881,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         guard identifier == token, !Task.isCancelled else { return }
         if !reportedLibraryFailure {
           reportedLibraryFailure = true
-          self.error = "Emulatte couldn’t read the app list from Android. It will try again."
+          self.error = listFailure
         }
       } catch GuestError.unavailable {
         // The guest starts listening after Android unlocks the primary user.
@@ -1000,12 +1009,19 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  private nonisolated static func sortedLibrary(_ result: GuestClient.Library) async -> GuestClient.Library {
+    await Task.detached(priority: .userInitiated) {
+      var seen = Set<String>()
+      let apps = result.apps.filter { seen.insert($0.id).inserted }
+        .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+      return (result.sdk, apps, result.installPrompt)
+    }.value
+  }
+
   private func replaceLibrary(_ result: GuestClient.Library) {
     sdk = result.sdk
     supportsInstallPrompt = result.installPrompt
-    var seen = Set<String>()
-    library = result.apps.filter { seen.insert($0.id).inserted }
-      .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+    library = result.apps
   }
 
   func removedPackage(_ package: String) {
@@ -1021,7 +1037,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let request = UUID()
     latestRefresh = request
     let result: Result<GuestClient.Library, Error>
-    do { result = .success(try await record.guest.list()) } catch { result = .failure(error) }
+    do { result = .success(try await Self.sortedLibrary(record.guest.list())) } catch { result = .failure(error) }
     try Task.checkCancellation()
     guard record.id == self.record?.id, request == latestRefresh else { throw CancellationError() }
     replaceLibrary(try result.get())

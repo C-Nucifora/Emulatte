@@ -146,6 +146,8 @@ public struct GuestClient: Sendable {
       return Set(try await imageInfo().features ?? [])
     } catch GuestError.replyTooLarge {
       throw GuestError.replyTooLarge
+    } catch GuestError.invalidReply {
+      throw GuestError.invalidReply
     } catch GuestError.rejected("unknown operation") {
       return []
     } catch {

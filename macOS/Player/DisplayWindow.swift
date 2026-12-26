@@ -831,6 +831,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func present(_ error: Error) {
     guard !closing, !(error is CancellationError) else { return }
+    if case GuestError.replyTooLarge = error {
+      showError(error, title: "Couldn’t update the Android window")
+      return
+    }
     if case EngineError.replyTooLarge = error {
       showError(error, title: "Couldn’t update the Android window")
       return
