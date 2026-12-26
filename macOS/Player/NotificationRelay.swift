@@ -374,11 +374,29 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     }
   }
 
-  /// A crash leaves alerts behind in Notification Center.
-  private func removeLeftovers() async {
-    let found = await Self.delivered()
+  /// No session of this copy exists at launch, so every alert it finds was left by
+  /// a run that ended without clearing it. A copy that manages Android shows its
+  /// own alerts under the same identifiers' prefix, so leave them all to it.
+  @discardableResult
+  func removeLeftoversAtLaunch(
+    holdsLauncherLock: Bool, managedElsewhere: Bool,
+    delivered: @escaping @Sendable () async -> [String] = { await NotificationRelay.delivered() },
+    withdraw: @escaping @MainActor ([String]) -> Void = { NotificationRelay.withdraw($0) }
+  ) -> Task<Void, Never>? {
+    guard holdsLauncherLock, !managedElsewhere else { return nil }
+    return Task { await removeLeftovers(delivered: delivered, withdraw: withdraw) }
+  }
+
+  /// A leftover is an alert of ours in Notification Center that this run does not
+  /// show. A crash leaves them behind.
+  private func removeLeftovers(
+    delivered: @Sendable () async -> [String] = { await NotificationRelay.delivered() },
+    withdraw: @MainActor ([String]) -> Void = { NotificationRelay.withdraw($0) }
+  ) async {
+    let found = await delivered()
+    // Read after the wait. An alert shown meanwhile is not a leftover.
     let current = Set(alerts.values.map(\.identifier))
-    Self.withdraw(found.filter { !current.contains($0) })
+    withdraw(found.filter { $0.hasPrefix(Self.prefix) && !current.contains($0) })
   }
 
   private func isCurrent(_ identifier: String) -> Bool {
@@ -488,8 +506,12 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       == .authorized
   }
 
-  private nonisolated static func delivered() async -> [String] {
-    await UNUserNotificationCenter.current().deliveredNotifications()
+  nonisolated static func delivered() async -> [String] {
+    // UNUserNotificationCenter raises an exception outside an app bundle.
+    guard Bundle.main.bundleIdentifier == PlayerPaths.identifier,
+      Bundle.main.bundleURL.pathExtension == "app"
+    else { return [] }
+    return await UNUserNotificationCenter.current().deliveredNotifications()
       .map(\.request.identifier).filter { $0.hasPrefix(prefix) }
   }
 
@@ -508,7 +530,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
   }
 
-  private nonisolated static func withdraw(_ identifiers: [String]) {
+  nonisolated static func withdraw(_ identifiers: [String]) {
     guard !identifiers.isEmpty else { return }
     let center = UNUserNotificationCenter.current()
     center.removePendingNotificationRequests(withIdentifiers: identifiers)
