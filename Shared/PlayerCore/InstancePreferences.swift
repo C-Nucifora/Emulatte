@@ -8,7 +8,8 @@ package enum InstancePreferences {
 
   @discardableResult
   static func forget(
-    _ id: UUID, defaults: UserDefaults, stillPresent: () -> Bool = { true }
+    _ id: UUID, defaults: UserDefaults, output: OutputPreferences? = nil,
+    stillPresent: () -> Bool = { true }
   ) throws -> () -> Void {
     for key in [clipboard, notifications] {
       guard let saved = defaults.stringArray(forKey: key), saved.contains(id.uuidString) else { continue }
@@ -23,7 +24,7 @@ package enum InstancePreferences {
       else { continue }
       defaults.set(remaining, forKey: key)
     }
-    defaults.removeObject(forKey: AndroidOutput.key(id))
+    (output ?? OutputPreferences(defaults: defaults)).forget(id)
     let restoreAccessibility = AccessibilityConsent.forget(managedInstance: id, defaults: defaults)
     // Finish writing the choices before the folder can be put back from the
     // Trash, even if the manager exits immediately after the move.
