@@ -30,7 +30,7 @@ extension GuestClient {
       try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {
           do {
-            try socket.connect(path: socketPath)
+            try socket.connect(route)
             var size = UInt32(payload.count).bigEndian
             try socket.write(withUnsafeBytes(of: &size) { Data($0) })
             try socket.write(payload)

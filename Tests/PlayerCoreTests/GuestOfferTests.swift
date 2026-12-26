@@ -38,7 +38,7 @@
                   progress: { index, _ in updates.withLock { $0.append(index) } },
                   importFile: { url in
                     if url == other { return "second.txt" }
-                    return try await GuestFiles(socketPath: importer.socketPath).send(url)
+                    return try await GuestFiles(route: importer.route).send(url)
                   })
                 #expect(updates.withLock { $0 } == [1, 2])
               })

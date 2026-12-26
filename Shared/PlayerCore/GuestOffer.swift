@@ -33,7 +33,7 @@ public actor GuestOfferSession {
     _ content: GuestOffer, package: String, display: Int,
     progress: @escaping @Sendable (Int, String) async -> Void = { _, _ in }
   ) async throws {
-    let files = GuestFiles(socketPath: guest.socketPath)
+    let files = GuestFiles(route: guest.route)
     try await send(content, package: package, display: display, progress: progress) {
       try await files.send($0)
     }
