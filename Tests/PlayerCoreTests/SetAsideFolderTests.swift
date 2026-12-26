@@ -24,6 +24,21 @@ struct SetAsideFolderTests {
     return folder
   }
 
+  @Test func currentInstanceQuestionExplainsPreferencesSharedWithADatedCopy() throws {
+    try withStore { store, record in
+      let current = try #require(store.entries().first)
+      func question() throws -> String {
+        InstanceText.removal(
+          kind: .none, usage: nil, entry: current, sharesPreferences: try store.sharesPreferences(current))
+      }
+      #expect(try question().contains("won’t restore settings, sharing permissions or app launchers"))
+      _ = try copy(record, in: store, stamp: stamp)
+      let shared = try question()
+      #expect(shared.contains("Emulatte keeps Mac preferences shared with another copy."))
+      #expect(!shared.contains("sharing permissions or app launchers"))
+    }
+  }
+
   @Test func recogniseOnlyCompleteNamesAndKeepFinderCopiesReadOnly() throws {
     try withStore { store, record in
       let valid = try copy(record, in: store, stamp: stamp)

@@ -80,7 +80,7 @@ The command-line option `--diagnostics <output.zip>` accepts `--include-apps` an
 
 ## Removing data
 
-Save what you need first. Stop Android, choose the instance in **Android Runtime**, then click **Remove Instance…**. Check the name and ID before clicking **Move to Trash**. The Trash still holds the Android apps, accounts and files until you empty it. You can [put the folder back](Instances.md#rename-or-remove-an-instance). This won't restore the instance's Mac settings, sharing permissions or launchers. Other instances keep their launchers and window positions. Exported files and shared game controls stay where they are.
+Save what you need first. Stop Android, choose the instance in **Android Runtime**, then click **Remove Instance…**. Check the name and ID before clicking **Move to Trash**. The Trash still holds the Android apps, accounts and files until you empty it. You can [put the folder back](Instances.md#rename-or-remove-an-instance). Putting the folder back won’t restore its settings or launchers. If another folder has the same UUID, Emulatte keeps shared Mac preferences, including sharing permissions. Otherwise it clears them. Other instances keep their launchers and window positions. Exported files and shared game controls stay where they are.
 
 ## Uninstall
 
@@ -125,7 +125,7 @@ are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
 | Support, `Session.json`, its partial writes, `Displays`, `Manager.lock` and `Launchers.lock` | Delete session records, the accessibility grant and display and app lock files after shutdown. |
 | `~/Library/Preferences/<domain>.plist` and `~/Library/Saved Application State/<domain>.savedState` | Clear app and launcher defaults, including window settings, saved locations and the launcher list. Keep accessibility choices for remaining instances and marks for protected files. Delete saved window state. |
 | `~/Library/Caches/<domain>` | Delete app and launcher caches, including GPU files and GetApps installers. |
-| The account's temporary folder | Delete Emulatte's marked `ap.XXXXXX` runtime folders, including control, vsock and optional console sockets, the boot public key and frame names. Delete leftover `emulatte-engine-`, `emulatte-key-` and `emulatte-diagnostics-` folders ending in a UUID. Keep unmarked and externally supplied runtime folders. |
+| The system temporary folder for this Mac account | Delete Emulatte's marked `ap.XXXXXX` runtime folders, including control, vsock and optional console sockets, the boot public key and frame names. Delete leftover `emulatte-engine-`, `emulatte-key-` and `emulatte-diagnostics-` folders ending in a UUID. Keep unmarked and externally supplied runtime folders. |
 | Shared memory | Normal engine shutdown releases frame buffers named `/avo.<pid>.<display>.<generation>`. Emulatte also cleans up known names on engine exit. Removal never guesses names from old process IDs. |
 | Login and notifications | Turn off Open at Login and clear Emulatte notifications. macOS keeps its own background item history and permission records. |
 | Left in place | Shared folder contents, exported game control layouts, saved screenshots and recordings, files saved from Android to a folder you chose, diagnostics archives and original image folders. The shared folder choice lasts for one session. Emulatte saves no bookmark or Keychain item. |
