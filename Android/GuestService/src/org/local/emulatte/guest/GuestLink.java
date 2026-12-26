@@ -3,6 +3,7 @@ package org.local.emulatte.guest;
 import android.net.InetAddresses;
 
 import java.net.IDN;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
@@ -17,6 +18,8 @@ final class GuestLink {
     private static final Set<String> BLOCKED = Set.of(
             "file", "content", "android.resource", "resource", "local", "filesystem", "jar", "about",
             "data", "javascript", "intent", "blob", "tel", "sms", "smsto", "mms", "mmsto", "mailto");
+    private static final Set<String> LOCAL_NAMES = Set.of(
+            "localhost", "ip6-localhost", "ip6-loopback", "localhost6", "localhost.localdomain");
     private static final Pattern LINK = Pattern.compile(
             "([a-zA-Z][a-zA-Z0-9+.\\-]*)://(\\[[0-9a-fA-F:.]+\\]|[^:/?#@%]+)(:[0-9]+)?([/?#].*)?");
     private static final Pattern HOST = Pattern.compile("[\\p{L}\\p{M}\\p{Nd}.\\-]+");
@@ -59,7 +62,7 @@ final class GuestLink {
                 if (number < 1 || number > 65535) throw invalid();
                 boolean standard = (scheme.equals("https") && number == 443)
                         || (scheme.equals("http") && number == 80);
-                if (!standard) display += port;
+                if (!standard) display += ":" + number;
             } catch (NumberFormatException e) {
                 throw invalid();
             }
@@ -88,6 +91,8 @@ final class GuestLink {
             try {
                 InetAddress ip = InetAddresses.parseNumericAddress(host.substring(1, host.length() - 1));
                 if (ip.isLoopbackAddress() || ip.isAnyLocalAddress()) throw invalid();
+                if (ip instanceof Inet6Address ipv6 && ipv6.isIPv4CompatibleAddress()
+                        && ipv6.getAddress()[12] == 127) throw invalid();
             } catch (IllegalArgumentException e) {
                 throw invalid();
             }
@@ -96,7 +101,7 @@ final class GuestLink {
         String name = Normalizer.normalize(host.toLowerCase(Locale.ROOT), Normalizer.Form.NFC);
         if (!validName(name)) throw invalid();
         String ascii = idn(name);
-        if (ascii.length() > 253 || ascii.equals("localhost") || ascii.endsWith(".localhost")
+        if (ascii.length() > 253 || LOCAL_NAMES.contains(ascii) || ascii.endsWith(".localhost")
                 || ascii.equals("0.0.0.0")) throw invalid();
         String[] labels = ascii.split("\\.", -1);
         if (labels[labels.length - 1].matches("[0-9]+|0x[0-9a-f]*")) {
