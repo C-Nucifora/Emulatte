@@ -219,12 +219,17 @@ public struct InstanceTools: Sendable {
     return Adoption(entry: entry, state: state, manifest: manifest, folders: folders)
   }
 
-  package func adopt(_ accepted: Adoption) throws {
+  package func adopt(_ accepted: Adoption, defaults: UserDefaults = .standard) throws {
     let entry = accepted.entry
     let manager = try SessionLock(support: store.support, shared: true)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
-    guard try checkAdoption(entry) == accepted else { throw PlayerError(InstanceText.changedFolders) }
+    guard let id = entry.instance, try checkAdoption(entry) == accepted else {
+      throw PlayerError(InstanceText.changedFolders)
+    }
+    // A restored disk may still contain a permission since withdrawn in Android.
+    // Even a failed command may have changed which disks start next.
+    AccessibilityConsent.withdraw(managedInstance: id, defaults: defaults)
     let refusal: EngineRefusal?
     switch boot {
     case .release:

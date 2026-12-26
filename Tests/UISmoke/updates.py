@@ -564,7 +564,8 @@ def walk(driver, program, output, home, stack):
         tool("open-dialog", manager, "Use This Android…")
         wait("The question identifies the instance and disk folders",
              lambda: question in texts()
-             and first in " ".join(texts()) and "disks-1 (starts next)" in " ".join(texts()))
+             and first in " ".join(texts()) and "disks-1 (starts next)" in " ".join(texts())
+             and "turns off accessibility sharing" in " ".join(texts()))
         tool("dismiss-alert", manager, question, choice)
         if choice == "Cancel":
             check(fixture.read_text() == "replaced", "Cancel accepted the disk folders")
