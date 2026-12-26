@@ -9,9 +9,10 @@ Subject: [PATCH] control speaker gain and mute per instance
  engine/hvf/vmm/src/features.rs                |   4 +-
  engine/hvf/vmm/src/main.rs                    |  19 ++-
  .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   1 +
- engine/hvf/vmm/src/virtio/sound.rs            |  86 +++++++++-
+ engine/hvf/vmm/src/virtio/sound.rs            |  87 ++++++++++-
  engine/hvf/vmm/src/virtio/sound/gain.rs       | 147 ++++++++++++++++++
- 7 files changed, 286 insertions(+), 13 deletions(-)
+ engine/hvf/vmm/src/virtio/sound/tap.rs        |  32 +++-
+ 8 files changed, 318 insertions(+), 14 deletions(-)
  create mode 100644 engine/hvf/vmm/src/virtio/sound/gain.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
@@ -253,7 +254,7 @@ index 66bdc01e1f23bcbf9eb8d2ba2cb54b2871586001..600d25b5499f466e01a86bfe9f50ace7
          let ring = Arc::new(AtomicBool::new(true));
          let socket = dir.join("control.sock");
 diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
-index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..e8791f5c2ae6fb1717c5298409109782a068c28d 100644
+index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..32cf59d0e4df0710d254d3955b45f602e1106fff 100644
 --- a/engine/hvf/vmm/src/virtio/sound.rs
 +++ b/engine/hvf/vmm/src/virtio/sound.rs
 @@ -35,6 +35,7 @@
@@ -374,7 +375,7 @@ index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..e8791f5c2ae6fb1717c5298409109782
          }
          stream.stats.played += 1;
      }
-@@ -1848,6 +1876,56 @@ mod tests {
+@@ -1848,6 +1876,57 @@ mod tests {
          assert_eq!(stream.stats.held, 2);
      }
  
@@ -401,9 +402,11 @@ index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..e8791f5c2ae6fb1717c5298409109782
 +        buffer.data = samples.as_mut_ptr().cast();
 +        let slot = BufferRef(&mut buffer);
 +        let receiver = install_output(&sound.state, tag.id, params, None, vec![slot], 1).unwrap();
-+        let pcm = [24000i16.to_le_bytes(); 8].concat();
++        let recording = tap::test_recording();
 +        for tick in 0..6 {
 +            if tick == 4 { level.mute(false) }
++            let sample = if tick < 4 { 16000 + tick as i16 } else { 24000 };
++            let pcm = [sample.to_le_bytes(); 8].concat();
 +            assert!(active.memory.write(RAM + 0x2004 + tick * 0x100, &pcm));
 +            {
 +                let mut state = sound.state.lock().unwrap();
@@ -411,8 +414,6 @@ index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..e8791f5c2ae6fb1717c5298409109782
 +                play_period(&mut active, stream, params);
 +                assert_eq!(returned(&active), (0..=tick as u16).collect::<Vec<_>>());
 +                assert_eq!(stream.stats.dropped, 0);
-+                let audio = stream.audio.as_ref().unwrap();
-+                assert_eq!(audio.originals[&(slot.0 as usize)], pcm);
 +            }
 +            let OutputJob::Play(sent, _) = receiver.try_recv().unwrap() else { panic!("missing period") };
 +            assert_eq!(sent.0, slot.0);
@@ -423,6 +424,7 @@ index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..e8791f5c2ae6fb1717c5298409109782
 +                assert_eq!(first, if tick == 4 { 100 } else { 500 });
 +            }
 +            played(Arc::as_ptr(&tag) as *mut c_void, std::ptr::null_mut(), sent.0);
++            assert_eq!(recording(tick + 1), pcm);
 +        }
 +        assert_eq!(sound.state.lock().unwrap().streams[PLAYBACK].stats.played, 6);
 +        sound.reset();
@@ -582,5 +584,54 @@ index 0000000000000000000000000000000000000000..8230cebc71f23b2645d2566a504531ce
 +            assert!(control.set_gain(bad).is_err());
 +            assert_eq!(control.line(), "gain=0.75 mute=off");
 +        }
++    }
++}
+diff --git a/engine/hvf/vmm/src/virtio/sound/tap.rs b/engine/hvf/vmm/src/virtio/sound/tap.rs
+index 6bca74f54f67f5f6570c4a3e7ee2f396f67d8641..3078d6cd38edefbef75d8d06cb15ced063cd9ffd 100644
+--- a/engine/hvf/vmm/src/virtio/sound/tap.rs
++++ b/engine/hvf/vmm/src/virtio/sound/tap.rs
+@@ -179,9 +179,16 @@ pub fn open(directory: &Path) -> Option<String> {
+ /// Audio of stream run `run` (S16, interleaved) that has just been played:
+ /// its last frame ended now.
+ pub fn played(run: u64, rate: u32, channels: u8, pcm: &[u8]) {
+-    if let Some(Some(ring)) = RING.get() {
++    let publish = |ring: &Mutex<Ring>| {
+         let now = unsafe { mach_absolute_time() };
+         ring.lock().unwrap().write(run, rate, channels, pcm, now);
++    };
++    #[cfg(test)]
++    if TEST_RING.with(|ring| ring.get().map(publish)).is_some() {
++        return;
++    }
++    if let Some(Some(ring)) = RING.get() {
++        publish(ring);
+     }
+ }
+ 
+@@ -255,3 +262,26 @@ mod tests {
+         drop(new);
+     }
+ }
++
++// This test drives the callback synchronously. Other tests can play
++// concurrently without writing into its recording or keeping the ring alive.
++#[cfg(test)]
++thread_local! {
++    static TEST_RING: std::cell::OnceCell<Mutex<Ring>> = const { std::cell::OnceCell::new() };
++}
++
++#[cfg(test)]
++pub(super) fn test_recording() -> impl Fn(u64) -> Vec<u8> {
++    let name = crate::shm::name("test.mute");
++    let ring = Ring::create(&name, 2, 128).unwrap();
++    TEST_RING.with(|cell| assert!(cell.set(Mutex::new(ring)).is_ok()));
++    move |sequence| {
++        let data = crate::shm::read(&name).unwrap();
++        assert_eq!(&data[32..40], &sequence.to_le_bytes());
++        let slot = &data[HEADER + (sequence as usize % 2) * 128..];
++        assert_eq!(&slot[..8], &sequence.to_le_bytes());
++        let frames = u32::from_le_bytes(slot[24..28].try_into().unwrap()) as usize;
++        let channels = u16::from_le_bytes(slot[20..22].try_into().unwrap()) as usize;
++        slot[SLOT_HEADER..SLOT_HEADER + frames * channels * 2].to_vec()
 +    }
 +}
