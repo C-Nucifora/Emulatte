@@ -14,6 +14,9 @@ final class RuntimeManager: NSObject, ObservableObject {
   static let requestWake = Notification.Name("org.local.emulatte.wake")
   static let requestGetApps = Notification.Name("org.local.emulatte.getApps")
   static let requestSettings = Notification.Name("org.local.emulatte.showSettings")
+  static let requestMute = Notification.Name("org.local.emulatte.mute")
+  static let requestUnmute = Notification.Name("org.local.emulatte.unmute")
+  static let speakerKey = "androidSpeakerSession"
   static let requestSystem = Notification.Name("org.local.emulatte.showSystem")
   static let wakeReady = Notification.Name("org.local.emulatte.wakeReady")
   static let startFailed = Notification.Name("org.local.emulatte.startFailed")
@@ -64,10 +67,11 @@ final class RuntimeManager: NSObject, ObservableObject {
         damagedInstanceIsRemovable = false
       }
       selectHostState()
-      if settings.selection != oldValue.selection || settings.mode != oldValue.mode,
+      if settings.selection != oldValue.selection || settings.mode != oldValue.mode
+        || settings.executable != oldValue.executable,
         phase == .stopped
       {
-        updates.refresh()
+        updates.refresh(engineChanged: settings.executable != oldValue.executable)
       }
     }
   }
@@ -127,6 +131,9 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var frameNames = Set<String>()
   private var attachedPrimaryGeneration: UInt32?
   private var control: EngineControl?
+  @Published private(set) var output: AndroidOutput?
+  private var outputWorker: Task<Void, Never>?
+  private var readOutput = false
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
   private var stopReason: UpdateFlow.Stop?
@@ -204,7 +211,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     selectHostState()
     // A quit or a crash can have left an update waiting. The engine says so.
     updates.refresh()
-    for name in [Self.requestWake, Self.requestSystem, Self.requestSettings, Self.requestGetApps] {
+    for name in [Self.requestWake, Self.requestSystem, Self.requestSettings, Self.requestGetApps,
+                 Self.requestMute, Self.requestUnmute] {
       DistributedNotificationCenter.default().addObserver(
         self, selector: #selector(wake(_:)), name: name, object: nil)
     }
@@ -387,6 +395,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     launchers[request.pid] = source
     if let expected = request.session ?? launcherSessions[request.pid], record?.id != expected {
       answer(request, success: false)
+      return
+    }
+    if held.name == Self.requestMute || held.name == Self.requestUnmute {
+      guard request.session != nil, launcherSessions[request.pid] == request.session else { return }
+      changeOutput(.mute(held.name == Self.requestMute))
       return
     }
     if held.name == Self.requestGetApps {
@@ -715,6 +728,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     if let selection = plan.selection { instanceFeatures = InstanceFeatures.load(selection.id) }
     gates = RuntimeGates(engine: features, image: [])
     hasControl = true
+    if features.contains(OutputLevel.feature) { updateOutput(read: true) }
     // Keep any stream request that arrives before the guest service is ready.
     if plan.camera != nil, features.contains("camera-facing"), let selection = plan.selection {
       camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: plan.camera)
@@ -742,6 +756,7 @@ final class RuntimeManager: NSObject, ObservableObject {
                 events = try EngineEvents(socketPath: plan.controlPath, frames: frames)
                 // A replay of the same primary layout is not a guest reboot.
                 self?.attachedPrimaryGeneration = nil
+                if features.contains(OutputLevel.feature) { self?.updateOutput(read: true) }
                 break
               } catch EngineError.cannotConnect { continue }
             }
@@ -769,6 +784,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         guard identifier == token, plan.process?.isRunning != false else { return }
         try session.publish()
         record = session
+        publishMute()
         replaceLibrary(result)
         bootTime = started.duration(to: .now)
         phase = .running
@@ -819,6 +835,60 @@ final class RuntimeManager: NSObject, ObservableObject {
         // The engine can be reachable before the vsock device is ready.
       }
       try await Task.sleep(for: .milliseconds(500))
+    }
+  }
+
+  // Launchers observe the manager's defaults. A new session never inherits
+  // a menu title from a previous session, even after a crash.
+  private func publishMute() {
+    guard let id = record?.id, let output else { return }
+    UserDefaults.standard.set([id.uuidString: output.acknowledged.muted], forKey: Self.speakerKey)
+  }
+
+  func changeOutput(_ change: OutputLevel.Change) {
+    guard output != nil, phase != .stopping else { return }
+    output?.select(change)
+    updateOutput()
+  }
+
+  // Keep reads and changes in order, including a read after a stream reconnect.
+  private func updateOutput(read: Bool = false) {
+    guard let control, phase != .stopping else { return }
+    if read { readOutput = true }
+    guard outputWorker == nil else { return }
+    outputWorker = Task {
+      while self.control === control, !Task.isCancelled {
+        do {
+          if readOutput {
+            readOutput = false
+            let level = try await control.outputLevel()
+            guard !Task.isCancelled else { return }
+            if output == nil { output = AndroidOutput(level) } else { output?.refresh(level) }
+            publishMute()
+          } else if let change = output?.next {
+            do {
+              try await control.changeOutput(change)
+            } catch {
+              guard !Task.isCancelled else { return }
+              output?.finish(succeeded: false)
+              throw error
+            }
+            guard !Task.isCancelled else { return }
+            output?.finish(succeeded: true)
+            if case .mute = change { publishMute() }
+          } else {
+            outputWorker = nil
+            return
+          }
+          if let id = runningInstanceID, let output {
+            AndroidOutput.save(output.acknowledged, for: id)
+          }
+        } catch {
+          guard !Task.isCancelled else { return }
+          self.error = "Couldn’t update Android sound. \(error.localizedDescription)"
+          onShowLibrary?()
+        }
+      }
     }
   }
 
@@ -1159,6 +1229,11 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Leaves the event subscription running. Android can still fill the disk while it
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
+    outputWorker?.cancel()
+    outputWorker = nil
+    readOutput = false
+    if output != nil { UserDefaults.standard.removeObject(forKey: Self.speakerKey) }
+    output = nil
     gates = RuntimeGates(engine: [], image: [])
     instanceFeatures = InstanceFeatures()
     spaceReturnNotice = nil
