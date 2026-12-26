@@ -118,8 +118,14 @@ struct InstanceStorageTests {
     _ = try store.create(release: nil)
     let entry = try #require(store.entries().first)
     let state = InstanceState(kind: .none)
-    let measured = await InstanceStorageReader.usageForRemoval(entry, state: state)
-    #expect(measured != nil && measured == InstanceStorage.measure(entry, state: state))
+    // Only Instance.json exists before first boot. Its allocated blocks can change
+    // between scans even when the file's contents stay the same.
+    let record = try Data(contentsOf: entry.folder.appending(path: InstanceRecord.fileName))
+    let measured = try #require(await InstanceStorageReader.usageForRemoval(entry, state: state))
+    #expect(measured.total.apparent == Int64(record.count))
+    #expect(measured.other == measured.total)
+    #expect(measured.outsideDisks == measured.total)
+    #expect(measured.disks.isEmpty)
     _ = try store.setAside(entry.folder)
     let missing = await InstanceStorageReader.usageForRemoval(entry, state: state)
     #expect(missing == nil)
