@@ -151,7 +151,7 @@ public enum InstanceText {
     "Emulatte couldn’t check Instance.json. Show the folder in the Finder and check that the file belongs to this Mac account and isn’t a link."
 
   static let recordSetAside =
-    "Emulatte set aside this instance’s settings when it went to the Trash. Putting the folder back doesn’t restore them. Check \(InstanceRecord.setAsideName) in the Finder before restoring any settings."
+    "Emulatte set aside this Android’s settings file. To use this Android without its old settings, move \(InstanceRecord.setAsideName) out of the folder. Camera and local network access will be off. This won’t repair damaged disks or change an older layout."
 
   static let recordConflict =
     "This folder already contains \(InstanceRecord.setAsideName). Emulatte can’t set aside Instance.json without replacing that file. Check both files in the Finder."

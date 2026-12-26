@@ -625,6 +625,7 @@ struct InstanceStoreTests {
         to: folder.appending(path: InstanceRecord.setAsideName))
       let entry = try #require(store.entries().first)
       #expect(entry.record == nil && entry.instance == id)
+      #expect(entry.recoveryAdvice == InstanceText.recordSetAside)
       #expect(!store.setting("localNetwork", of: id, fallback: false))
       #expect(throws: PlayerError.self) { try store.record(of: id) }
       #expect(!FileManager.default.fileExists(atPath: folder.appending(path: InstanceRecord.fileName).path))
