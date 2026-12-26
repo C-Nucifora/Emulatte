@@ -50,7 +50,11 @@ To run the Mac side you need an Apple silicon Mac with macOS 15 or later.
 
 ## How the pieces fit
 
-The Mac app starts the engine. The first time, the engine copies eight system images from the image folder into a new instance and makes a blank data disk. Later starts use the instance's own disks. A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
+The Mac app starts the engine. The first time, the engine copies eight system images from the image folder into a new instance and makes a blank data disk. Each release has a `disks-<n>` folder inside the instance. Later starts use those disks.
+
+A compatible signed download can update Android in place. You can go back until the app confirms the update. Going back discards any changes you made in Android since the update.
+
+A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
 
 | Piece | Source | What it does |
 | --- | --- | --- |
@@ -71,7 +75,7 @@ There are three ways to make the Android image.
 
 ## Build and run from source
 
-Use a repacked image only for development. Keep it on an isolated network, put no personal data in it and never distribute it.
+Use a repacked image only for development. Keep it on an isolated network, put no personal data in it and never distribute it. It saves Android system and app messages on the Mac even when you don't collect diagnostics. Release images leave out that log stream.
 
 1. On the Mac, from the checkout, build the developer engine, the renderer and the app. The repacked image is a `userdebug` build, and the [engine guide](Tools/Engine/README.md#build-the-developer-engine) says to use the developer engine for those.
 
@@ -106,17 +110,19 @@ Use a repacked image only for development. Keep it on an isolated network, put n
 
 5. In **Android Runtime**, keep **Local engine**. Set **Engine** to `build/Engine/avo-vmm-dev` and leave **Android public key** empty. Set **Android images** to the copied folder and **GPU renderer** to `build/Renderer`. Keep the suggested 64 GiB for **New data disk** and click **Start Android**.
 
-[First run](Docs/FirstRun.md) goes through unlocking, installing apps and sharing.
+[First run](Docs/FirstRun.md) goes through unlocking, installing apps and sharing. If you use VoiceOver or Switch Control, Emulatte asks before sharing Android text and controls. It remembers your answer for each instance.
 
 Android can use the internet. By default the engine refuses its connections to your local network and to the Mac. To allow the local network for one instance, turn on **Allow Android apps to reach your local network** in **Sharing** while Android runs, then stop and start Android. Apps can then also reach services that listen on the Mac's network addresses. The Mac's `127.0.0.1` stays closed.
 
-To try the release engine, use an image that you [signed with your own keys](Android/Image/release/README.md). Set **Engine** to `build/Engine/avo-vmm` and **Android public key** to the `.avbpubkey` file that the signing tool wrote beside the image folder. Choosing the image folder makes a new instance. Neither engine can start an instance that the other one made.
+To try the release engine, use an image that you [signed with your own keys](Android/Image/release/README.md). Set **Engine** to `build/Engine/avo-vmm` and **Android public key** to the `.avbpubkey` file that the signing tool wrote beside the image folder. Choosing a different folder asks you to set up a new instance. To start fresh from the same folder, choose **Set Up Another Android…** first. Neither engine can start an instance that the other one made.
 
 The app can also inspect a package without starting a VM.
 
 ```sh
 build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 ```
+
+Use `--probe <socket-folder>` to list apps and displays on a running guest. Use `--diagnostics <output.zip>` to save [diagnostics](Docs/Privacy.md#diagnostics). Review the archive before sharing it.
 
 ## Read more
 
