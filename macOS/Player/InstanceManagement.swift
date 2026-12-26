@@ -43,11 +43,11 @@ extension LibraryModel {
         }
       }
       let requested = session.settings
-      let (tools, state) = try await Task.detached(priority: .userInitiated) {
+      let (tools, state, shared) = try await Task.detached(priority: .userInitiated) {
         guard let tools = try? requested.removalTools() else {
           throw PlayerError(InstanceText.cannotCheckRemoval)
         }
-        return (tools, try tools.checkRemoval(entry))
+        return (tools, try tools.checkRemoval(entry), try InstanceStore().sharesPreferences(entry))
       }.value
       let usage = await InstanceStorageReader.usageForRemoval(entry, state: state)
       var contents: String?
@@ -56,7 +56,8 @@ extension LibraryModel {
           InstanceStore.summary(of: entry.folder)
         }.value
       }
-      let detail = InstanceText.removal(kind: state.kind, usage: usage, contents: contents, entry: entry)
+      let detail = InstanceText.removal(
+        kind: state.kind, usage: usage, contents: contents, entry: entry, sharesPreferences: shared)
       guard session.settings == requested,
         Self.confirmRemoval(entry, named: name, detail: detail),
         session.settings == requested
