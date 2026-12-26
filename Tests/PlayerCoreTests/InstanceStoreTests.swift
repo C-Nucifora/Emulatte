@@ -560,7 +560,7 @@ struct InstanceStoreTests {
     }
   }
 
-  @Test(arguments: ["damaged", "newer", "wrong instance", "missing", "empty"])
+  @Test(arguments: ["damaged", "newer", "newer fields", "wrong instance", "missing", "empty"])
   func removeWithoutAReadableRecord(kind: String) throws {
     try withStore { store in
       let selected = try store.create(release: nil)
@@ -575,6 +575,7 @@ struct InstanceStoreTests {
       case "newer":
         record.format += 1
         try record.write(in: folder)
+      case "newer fields": try Data(#"{"format":2,"renamed":true}"#.utf8).write(to: file)
       case "wrong instance": try selected.write(in: folder)
       case "missing": try Data([1]).write(to: folder.appending(path: "userdata.img"))
       default: break
@@ -582,6 +583,15 @@ struct InstanceStoreTests {
       let bytes = try? Data(contentsOf: file)
       let entry = try #require(store.entries().first { $0.instance == id })
       #expect(entry.record == nil)
+      let text = InstanceText.removal(kind: .confirmed, usage: nil, entry: entry)
+      if kind.hasPrefix("newer") {
+        #expect(text.contains("Update Emulatte to use it.") && !text.contains("damaged"))
+        let failure = #expect(throws: PlayerError.self) { try store.record(of: id) }
+        #expect(failure?.message == InstanceText.newerRecord)
+      } else {
+        #expect(!text.contains("Update Emulatte"))
+      }
+      if bytes != nil { #expect(text.contains("settings file, Instance.json")) }
       let state = InstanceState(kind: kind == "empty" ? .none : .oldLayout)
       try store.checkRemoval(entry, state: state)
       let suite = UUID().uuidString

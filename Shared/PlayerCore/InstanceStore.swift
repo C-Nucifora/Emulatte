@@ -82,7 +82,11 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   public let instance: UUID?
   /// Nil if the folder has no record that this app can read, as with an
   /// instance from before the `disks-<n>` layout.
-  public let record: InstanceRecord?
+  public var record: InstanceRecord? {
+    guard case .record(let value) = contents else { return nil }
+    return value
+  }
+  let contents: InstanceRecord.Contents?
   let recordFile: InstanceRecord.FileState
 
   package var recoveryAdvice: String? {
@@ -243,9 +247,10 @@ public struct InstanceStore: Sendable {
       var info = stat()
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
       if let id = UUID(uuidString: name) {
+        let state = InstanceRecord.FileState.inspect(folder)
         return InstanceEntry(
-          folder: folder, instance: id, record: try? InstanceRecord.read(in: folder),
-          recordFile: .inspect(folder), setAside: nil,
+          folder: folder, instance: id, contents: try? InstanceRecord.contents(in: folder, state: state),
+          recordFile: state, setAside: nil,
           device: info.st_dev, inode: info.st_ino)
       }
       guard let mark = name.range(of: Self.setAsideMark),
@@ -255,7 +260,7 @@ public struct InstanceStore: Sendable {
       let record = (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
         .flatMap(InstanceRecord.decode)
       return InstanceEntry(
-        folder: folder, instance: nil, record: record, recordFile: .inspect(folder),
+        folder: folder, instance: nil, contents: record.map(InstanceRecord.Contents.record), recordFile: .inspect(folder),
         setAside: String(name[mark.upperBound...]),
         device: info.st_dev, inode: info.st_ino)
     }.sorted {
@@ -302,7 +307,7 @@ public struct InstanceStore: Sendable {
       record.name = trimmed
     }
     guard updated != nil else {
-      throw PlayerError("Emulatte couldn’t find Instance.json. Check the instance folder and try again.")
+      throw PlayerError("Emulatte couldn’t find this Android’s settings file, Instance.json. Check the instance folder and try again.")
     }
   }
 
@@ -447,7 +452,7 @@ extension InstanceStore {
   /// instance. An instance without a record has nowhere to keep one.
   public func save<Value: Codable>(_ value: Value, as key: String, of instance: UUID) throws {
     guard try InstanceRecord.update(in: directory(instance), { try $0.set(value, for: key) }) != nil else {
-      throw PlayerError("Emulatte couldn't find Instance.json to save this setting. Check the instance folder and try again.")
+      throw PlayerError("Emulatte couldn’t find this Android’s settings file, Instance.json. Check the instance folder and try again.")
     }
   }
 }

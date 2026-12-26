@@ -197,11 +197,24 @@ extension InstanceRecord {
     }
   }
 
+  enum Contents: Equatable, Sendable {
+    case record(InstanceRecord)
+    case newer
+  }
+
   /// Nil if the folder has no record. Throws for one that this app can't read,
   /// so nobody writes a new one over it.
   public static func read(in folder: URL) throws -> InstanceRecord? {
+    switch try contents(in: folder, state: .inspect(folder)) {
+    case .record(let record): return record
+    case .newer: throw PlayerError(InstanceText.newerRecord)
+    case nil: return nil
+    }
+  }
+
+  static func contents(in folder: URL, state: FileState) throws -> Contents? {
     let file = folder.appending(path: fileName)
-    switch FileState.inspect(folder) {
+    switch state {
     case .missing: return nil
     case .setAside: throw PlayerError(InstanceText.recordSetAside)
     case .unsafe: throw PlayerError(InstanceText.unsafeRecord)
@@ -209,21 +222,23 @@ extension InstanceRecord {
     }
     guard let data = FileManager.default.contents(atPath: file.path) else {
       throw PlayerError(
-        "This Mac account may not read \(fileName) in this Android instance's folder. Show the folder in the Finder and check the file's permissions.")
+        "Emulatte can’t read this Android’s settings file, \(fileName). Check the file’s permissions in the Finder.")
     }
     guard let record = try? decoder.decode(InstanceRecord.self, from: data) else {
+      // A future format may also change fields required by this version.
+      struct Header: Decodable { let format: Int }
+      if let header = try? decoder.decode(Header.self, from: data), header.format > currentFormat {
+        return .newer
+      }
       throw PlayerError(
-        "\(fileName) in this Android instance's folder is not what Emulatte wrote. Restore the file from a backup, or move it away to let Emulatte write a new one. Your apps and data are not in that file.")
+        "Emulatte can’t read this Android’s settings file, \(fileName). Restore it from a backup or move it out of the folder to start with fresh settings. Your apps and data are separate.")
     }
-    guard record.format <= currentFormat else {
-      throw PlayerError(
-        "A newer version of Emulatte wrote \(fileName) in this Android instance's folder. Update Emulatte to use this instance.")
-    }
+    guard record.format <= currentFormat else { return .newer }
     guard record.id.uuidString == folder.lastPathComponent else {
       throw PlayerError(
-        "\(fileName) in this Android instance's folder belongs to another instance. Restore the whole folder from a backup.")
+        "This Android’s settings file, \(fileName), belongs to another instance. Restore the whole folder from a backup.")
     }
-    return record
+    return .record(record)
   }
 
   public func write(in folder: URL) throws {
@@ -233,7 +248,7 @@ extension InstanceRecord {
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     } catch {
       throw PlayerError(
-        "Emulatte couldn't save \(Self.fileName) in this Android instance's folder. Check free space and the folder's permissions.")
+        "Emulatte couldn’t save this Android’s settings file, \(Self.fileName). Check free space and the folder's permissions.")
     }
   }
 
