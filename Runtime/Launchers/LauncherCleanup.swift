@@ -54,20 +54,42 @@ public final class LauncherCleanup {
     }
   }
 
+  /// When to stop waiting. Tests decide that themselves, after a signal, because a
+  /// busy machine can use up any time before the work has even begun.
+  struct Deadline {
+    let isOver: @Sendable () -> Bool
+    let wait: @Sendable () async throws -> Void
+
+    init(isOver: @escaping @Sendable () -> Bool, wait: @escaping @Sendable () async throws -> Void) {
+      self.isOver = isOver
+      self.wait = wait
+    }
+
+    /// Time asleep doesn't count.
+    init(after limit: Duration) {
+      let end = SuspendingClock.now + limit
+      isOver = { end <= SuspendingClock.now }
+      wait = { try await Task.sleep(until: end, clock: .suspending) }
+    }
+  }
+
   /// Returns when everything that is gone by now has had its attempt, or after
   /// `limit`. An attempt that is under way ends first. It can have started before
   /// the last instance went, so another one follows with the latest claims.
   public func run(
     within limit: Duration? = nil, latest: @MainActor () -> LauncherLedger, _ work: Work
   ) async {
-    let deadline = limit.map { SuspendingClock.now + $0 }
+    await run(until: limit.map(Deadline.init(after:)), latest: latest, work)
+  }
+
+  func run(until deadline: Deadline?, latest: @MainActor () -> LauncherLedger, _ work: Work) async {
     if isRunning {
       await waitForEnd(until: deadline)
       guard !isRunning else { return }
     }
     let ledger = latest()
     guard Self.mayBeNeeded(ledger) else { return }
-    if let deadline, deadline <= SuspendingClock.now { return }
+    if let deadline, deadline.isOver() { return }
     // Somebody else can have started one while this waited.
     if !isRunning { start(ledger, work) }
     await waitForEnd(until: deadline)
@@ -80,13 +102,16 @@ public final class LauncherCleanup {
     await waitForEnd(until: nil)
   }
 
-  private func waitForEnd(until deadline: SuspendingClock.Instant?) async {
+  private func waitForEnd(until deadline: Deadline?) async {
     guard let attempt = current else { return }
     let (ended, end) = AsyncStream.makeStream(of: Void.self)
     waiting.append { end.finish() }
     let timer = deadline.map { deadline in
       Task {
-        do { try await Task.sleep(until: deadline, clock: .suspending) } catch { return }
+        do {
+          try await deadline.wait()
+          try Task.checkCancellation()
+        } catch { return }
         attempt.invalidate()
         end.finish()
       }

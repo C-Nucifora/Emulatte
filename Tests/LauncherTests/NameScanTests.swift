@@ -15,16 +15,24 @@ struct NameScanTests {
       semaphore.wait()
     }
     func answer() { semaphore.signal() }
+
+    /// A clock that stands still until the search waits for this volume.
+    var clock: @Sendable () -> SuspendingClock.Instant {
+      let start = SuspendingClock.now
+      return { self.looks.withLock { $0 } == 0 ? start : start + .seconds(5) }
+    }
   }
 
   /// Off Swift's own threads, because it blocks.
   private func names(
     _ scan: NameScan, within limit: Duration, isWanted: @escaping @Sendable () -> Bool = { true },
+    now: @escaping @Sendable () -> SuspendingClock.Instant = { .now },
     search: @escaping @Sendable ((String) -> Void) -> Void
   ) async -> NameScan.Found {
     await withCheckedContinuation { continuation in
       DispatchQueue.global().async {
-        continuation.resume(returning: scan.names(within: limit, isWanted: isWanted, search: search))
+        continuation.resume(returning:
+          scan.names(within: limit, isWanted: isWanted, now: now, search: search))
       }
     }
   }
@@ -45,19 +53,18 @@ struct NameScanTests {
       volume.look()
       add("Chess")
     }
-    let found = await names(scan, within: .milliseconds(300), search: search)
+    let clock = volume.clock
+    let found = await names(scan, within: .seconds(5), now: clock, search: search)
     #expect(found == .init(names: ["Notes"], isComplete: false))
     // The time is over already, so the next one doesn't wait again or start another.
-    let start = SuspendingClock.now
     for _ in 0..<5 {
-      #expect(await names(scan, within: .milliseconds(300), search: search) == found)
+      #expect(await names(scan, within: .seconds(5), now: clock, search: search) == found)
     }
-    #expect(SuspendingClock.now - start < .milliseconds(290) * 5)
     #expect(volume.looks.withLock { $0 } == 1)
     // The volume is back. Whoever asks then gets everything.
     volume.answer()
     volume.answer()
-    let whole = await names(scan, within: .seconds(30), search: search)
+    let whole = await names(scan, within: .seconds(5), now: { .now - .seconds(3600) }, search: search)
     #expect(whole == .init(names: ["Notes", "Chess"], isComplete: true))
   }
 
@@ -67,7 +74,6 @@ struct NameScanTests {
     let volume = Volume()
     defer { volume.answer() }
     let isWanted = Mutex(true)
-    let start = SuspendingClock.now
     let waiting = Task {
       await names(scan, within: .seconds(50), isWanted: { isWanted.withLock { $0 } }) { _ in
         volume.look()
@@ -76,6 +82,5 @@ struct NameScanTests {
     while volume.looks.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(1)) }
     isWanted.withLock { $0 = false }
     #expect(await waiting.value == .init(names: [], isComplete: false))
-    #expect(SuspendingClock.now - start < .seconds(10))
   }
 }

@@ -1,10 +1,12 @@
-import AppLaunchers
 import Dispatch
 import Synchronization
 import Testing
 
-/// Stand-ins for a disk that stalls. The app gives the clean-up five seconds, and
-/// these use much shorter times.
+@testable import AppLaunchers
+
+/// Stand-ins for a disk that stalls. The app gives the clean-up five seconds. Here
+/// the time is up when a test says so, after a signal that the work got where the
+/// test wants it.
 @Suite("Launcher clean-up with a deadline", .timeLimit(.minutes(1)))
 @MainActor
 struct LauncherCleanupTests {
@@ -20,6 +22,31 @@ struct LauncherCleanupTests {
       semaphore.signal()
     }
     func open() { semaphore.signal() }
+  }
+
+  /// Time that is up when the test says so.
+  private final class Limit: Sendable {
+    private let isOver = Mutex(false)
+
+    var deadline: LauncherCleanup.Deadline {
+      let isOver: @Sendable () -> Bool = { self.isOver.withLock { $0 } }
+      return .init(
+        isOver: isOver,
+        wait: { while !isOver() { try await Task.sleep(for: .milliseconds(1)) } })
+    }
+    func pass() { isOver.withLock { $0 = true } }
+  }
+
+  /// Starts something and returns once it has got as far as it can without waiting.
+  /// It runs on the main actor too, so nothing sees the flag before that.
+  private func started(_ body: @escaping @MainActor () async -> Void) async throws -> Task<Void, Never> {
+    var hasBegun = false
+    let task = Task {
+      hasBegun = true
+      await body()
+    }
+    try await waitUntil { hasBegun }
+    return task
   }
 
   private func ledger(_ apps: Set<String> = ["a/A", "b/B"]) -> LauncherLedger {
@@ -71,10 +98,9 @@ struct LauncherCleanupTests {
     let gate = Gate()
     let hasMoved = Mutex(false)
     let saved = Saved(ledger(["a/A"]))
-    let start = SuspendingClock.now
-    await cleanup.run(
-      within: .milliseconds(100), latest: { saved.ledger },
-      .init(
+    let limit = Limit()
+    let quit = try await started {
+      await cleanup.run(until: limit.deadline, latest: { saved.ledger }, .init(
         isDeleted: { path in
           let moved = hasMoved.withLock { $0 }
           if place == "finding" && !moved || place == "confirming" && moved { gate.pass() }
@@ -84,9 +110,13 @@ struct LauncherCleanupTests {
           if place == "moving" { gate.pass() }
           hasMoved.withLock { $0 = true }
         }, keep: saved.keep))
-    #expect(SuspendingClock.now - start < .seconds(5))
+    }
+    // The disk stalls in the place that this case is about, and stays that way.
+    try await waitUntil { gate.isReached }
+    limit.pass()
+    await quit.value
     // Whoever removes the same files has to wait for the operation itself.
-    #expect(gate.isReached && cleanup.isRunning)
+    #expect(cleanup.isRunning)
     gate.open()
     try await waitUntil { !cleanup.isRunning }
     // The result came too late. Another copy may have cleared the claims by now.
@@ -101,9 +131,9 @@ struct LauncherCleanupTests {
     let gate = Gate()
     let moved = Mutex(0)
     let saved = Saved(ledger())
-    await cleanup.run(
-      within: .milliseconds(50), latest: { saved.ledger },
-      .init(
+    let limit = Limit()
+    let quit = try await started {
+      await cleanup.run(until: limit.deadline, latest: { saved.ledger }, .init(
         isDeleted: { $0 == "/gone" },
         remove: { _, _, isWanted in
           // Two bundles of one launcher, each with a look at the disk before it.
@@ -113,6 +143,10 @@ struct LauncherCleanupTests {
             moved.withLock { $0 += 1 }
           }
         }, keep: saved.keep))
+    }
+    try await waitUntil { gate.isReached }
+    limit.pass()
+    await quit.value
     gate.open()
     try await waitUntil { !cleanup.isRunning }
     #expect(moved.withLock { $0 } == 0 && saved.saves == 0)
@@ -165,8 +199,7 @@ struct LauncherCleanupTests {
           }, keep: saved.keep))
     }
     try await waitUntil { gate.isReached }
-    let stopping = Task { await cleanup.stop() }
-    for _ in 0..<20 { await Task.yield() }
+    let stopping = try await started { await cleanup.stop() }
     #expect(cleanup.isRunning)
     gate.open()
     await stopping.value
@@ -193,8 +226,7 @@ struct LauncherCleanupTests {
           }, remove: { _, _, _ in Issue.record("Moved after the stop") }, keep: saved.keep))
     }
     try await waitUntil { gate.isReached }
-    let stopping = Task { await cleanup.stop() }
-    for _ in 0..<20 { await Task.yield() }
+    let stopping = try await started { await cleanup.stop() }
     gate.open()
     await stopping.value
     await running.value
@@ -218,8 +250,9 @@ struct LauncherCleanupTests {
     let first = Task { await cleanup.run(latest: { saved.ledger }, work) }
     try await waitUntil { gate.isReached }
     gone.withLock { _ = $0.insert("/kept") }
-    let quit = Task { await cleanup.run(within: .seconds(20), latest: { saved.ledger }, work) }
-    for _ in 0..<20 { await Task.yield() }
+    let quit = try await started {
+      await cleanup.run(until: Limit().deadline, latest: { saved.ledger }, work)
+    }
     gate.open()
     await first.value
     await quit.value
@@ -235,9 +268,9 @@ struct LauncherCleanupTests {
       isDeleted: { $0 == "/gone" }, remove: { _, _, _ in gate.pass() }, keep: saved.keep)
     let first = Task { await cleanup.run(latest: { saved.ledger }, work) }
     try await waitUntil { gate.isReached }
-    let start = SuspendingClock.now
-    await cleanup.run(within: .milliseconds(100), latest: { saved.ledger }, work)
-    #expect(SuspendingClock.now - start < .seconds(5) && cleanup.isRunning)
+    // This one goes by the real clock. The gate holds the first attempt past it.
+    await cleanup.run(within: .milliseconds(20), latest: { saved.ledger }, work)
+    #expect(cleanup.isRunning)
     gate.open()
     await first.value
     #expect(saved.saves == 0)
